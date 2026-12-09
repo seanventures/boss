@@ -421,14 +421,14 @@ class LocalGitAdapter:
         GitHubAdapter.open_pull_request_for, for pr_follow_up.prepare_branch."""
         with self._tx("open_pull_request_for", read=True) as c:
             row = c.execute(text(
-                "SELECT number, title FROM local_change_sets WHERE repository = :r "
+                "SELECT number, title, base_branch FROM local_change_sets WHERE repository = :r "
                 "AND branch = :b AND state = 'open' ORDER BY number DESC LIMIT 1"),
                 {"r": self.repository_full_name, "b": branch_name}).mappings().first()
         if row is None:
             return None
         return {"number": int(row["number"]),
                 "url": change_set_url(self.repository_full_name, row["number"]),
-                "title": str(row["title"] or "")}
+                "title": str(row["title"] or ""), "base": row["base_branch"] or None}
 
     def open_pull_request_with_prefix(self, prefix: str,
                                       rest: Optional[str] = None) -> Optional[dict]:

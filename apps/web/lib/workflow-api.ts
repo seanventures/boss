@@ -421,6 +421,8 @@ function toPack(raw: unknown): MarketPack {
     ...(PACK_STATES.includes(p.state as PackState) ? { state: p.state as PackState } : {}),
     ...(typeof p.fit_score === "number" ? { fit_score: p.fit_score } : {}),
     samples: list(p.samples).map(toSample).filter((x) => x.key),
+    // The sample project this pack sets up (engine Sample.pack): the card's door into it.
+    sample_project: str(p.sample_project) || null,
     rules: toRules(p.rules),
     ...(str(p.icon) ? { icon: str(p.icon) } : {}),
     ...(p.kind === "standards" ? { kind: "standards" as const } : { kind: "pack" as const }),
@@ -487,6 +489,8 @@ export async function previewPack(projectId: string, packId: string): Promise<Pa
       return { key: str(row.key), name: str(row.name) || str(row.key), definition_id: str(row.definition_id),
                replaceable: row.replaceable !== false };
     }).filter((c) => c.key),
+    // The project it adds to, by name (C4).
+    ...(str(asObj(body.project).id) ? { project: { id: str(asObj(body.project).id), name: str(asObj(body.project).name) } } : {}),
   };
 }
 

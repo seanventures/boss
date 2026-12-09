@@ -648,3 +648,71 @@ describe("re-walk 3 Q-11 · after Add the card stays where it was", () => {
     expect(css).toMatch(/\.wf-boss-card-top > \.wf-tag \{ flex: none; white-space: nowrap; \}/);
   });
 });
+
+describe("wireframe parity 2026-12-08 · the Library's door into sample setup (A5 / C5 / C4)", () => {
+  const withSample = () => fresh().map((x) => x.id === "api-gateway-onboarding" ? { ...x, sample_project: "api-partner-onboarding" }
+    : x.id === "banking-aml" ? { ...x, sample_project: "aml" } : { ...x, sample_project: null });
+
+  it("A5: a pack with a sample project offers Set up the sample project, which opens THAT sample", async () => {
+    PACKS = withSample();
+    const onSetupSample = vi.fn();
+    await mount({ onSetupSample });
+    expect($('[data-testid="wf-boss-sample-sre-helpdesk"]')).toBeNull();   // no sample: no door
+    const door = $('[data-testid="wf-boss-sample-api-gateway-onboarding"]')!;
+    expect(door.getAttribute("data-permission")).toBe("project:create");
+    expect(door.querySelector("svg")).not.toBeNull();
+    expect(door.title).toContain("sample data");
+    await click(door);
+    expect(onSetupSample).toHaveBeenCalledWith("api-partner-onboarding");
+    await click($('[data-testid="wf-boss-sample-banking-aml"]'));
+    expect(onSetupSample).toHaveBeenLastCalledWith("aml");
+  });
+
+  it("A5: without project:create the door is held and opens nothing", async () => {
+    PACKS = withSample();
+    denied.add("project:create");
+    const onSetupSample = vi.fn();
+    await mount({ onSetupSample });
+    const door = $('[data-testid="wf-boss-sample-api-gateway-onboarding"]')!;
+    expect(door.getAttribute("aria-disabled")).toBe("true");
+    expect(door.title).toContain("project:create");
+    await click(door);
+    expect(onSetupSample).not.toHaveBeenCalled();
+  });
+
+  it("C5: the Add confirm's ghost link sets up the sample instead; C4: the Project chip names the project", async () => {
+    PACKS = withSample();
+    const real = fakeFetch;
+    vi.stubGlobal("fetch", vi.fn(async (input: unknown, init?: RequestInit) => {
+      const r = await real(input, init);
+      const body = init?.body ? JSON.parse(String(init.body)) as Obj : {};
+      return body.dry_run ? Response.json({ ...(await r.json()), project: { id: "p1", name: "Northgate Gateway" } }) : r;
+    }));
+    const onSetupSample = vi.fn();
+    await mount({ onSetupSample });
+    await click($('[data-testid="wf-boss-add-api-gateway-onboarding"]'));
+    expect($('[data-testid="wf-boss-chip-project"]')?.textContent).toContain("Northgate Gateway");
+    expect($('[data-testid="wf-boss-chip-project"]')?.textContent).not.toContain("p1");
+    await click($('[data-testid="wf-boss-add-sample"]'));
+    expect(onSetupSample).toHaveBeenCalledWith("api-partner-onboarding");
+    expect($('[data-testid="wf-boss-dialog"]')).toBeNull();
+    expect(installs()).toHaveLength(0);
+  });
+
+  it("the Library passes the door, and opening it asks for that sample's confirm in the address", async () => {
+    const src = readFileSync(join(__dirname, "../app/workflows/library.tsx"), "utf8");
+    expect(src).toMatch(/onSetupSample=\{openSampleSetup\}/);
+    const { openSampleSetup } = await import("../lib/samples");
+    window.history.replaceState(null, "", "/?org=org_1&project_id=p1&area=delivery_workflows&tab=library");
+    let heard = 0;
+    const on = () => { heard += 1; };
+    window.addEventListener("popstate", on);
+    openSampleSetup("api-partner-onboarding");
+    window.removeEventListener("popstate", on);
+    const q = new URLSearchParams(window.location.search);
+    expect(q.get("new_project")).toBe("sample");
+    expect(q.get("sample")).toBe("api-partner-onboarding");
+    expect(q.get("project_id")).toBe("p1");
+    expect(heard).toBe(1);
+  });
+});

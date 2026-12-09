@@ -220,6 +220,9 @@ export type PlanDetail = WorkPlan & {
  *  and POST …/work's `text` max_length — one number; a test reads the Python and keeps them
  *  equal. The box never cuts at it: a counter shows near it, and Start says why it is held. */
 export const MAX_BRIEF_CHARS = 20000;
+
+/** What New work's doors say to someone who may look but not start (start card F / G9). */
+export const VIEW_ONLY_TIP = "View only: see who would do each step and why. Starting work needs workflow_run:start; ask a project owner.";
 /** Where the counter starts showing (90% of the limit). */
 export const BRIEF_COUNTER_FROM = Math.floor(MAX_BRIEF_CHARS * 0.9);
 /** What the box says about its length: nothing well below the limit, a count near it, a refusal past it. */

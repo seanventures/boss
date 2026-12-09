@@ -103,7 +103,11 @@ describe("who can approve", () => {
   it("parses the engine's eligible list", () => {
     const sep = parseSeparation({ rule: "x", category: "production", approvers_words: "Who can approve: …",
       approvers: { holders: ["Ana Diaz", "Raj Patel"], seat_words: "the CEO or CAO seat" } });
-    expect(sep?.approvers).toEqual({ holders: ["Ana Diaz", "Raj Patel"], seatWords: "the CEO or CAO seat" });
+    expect(sep?.approvers).toEqual({ holders: ["Ana Diaz", "Raj Patel"], seatWords: "the CEO or CAO seat", seats: [], vacant: [], href: "" });
+    // No eligible holder is kept too (parity 2026-12-08): that is when the card says Name one.
+    expect(parseSeparation({ rule: "x", category: "production",
+      approvers: { holders: [], seats: ["ceo", "cao"], vacant: ["cao"], href: "/identity/seats", seat_words: "the CEO or CAO seat" } })?.approvers)
+      .toEqual({ holders: [], seatWords: "the CEO or CAO seat", seats: ["ceo", "cao"], vacant: ["cao"], href: "/identity/seats" });
   });
 });
 

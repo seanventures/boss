@@ -165,6 +165,22 @@ def _iso(epoch: str, tz: str) -> Optional[str]:
         return None
 
 
+def _previous(raw: str) -> dict[str, Optional[str]]:
+    """git blame --porcelain's `previous <sha> <path>`: the commit before this one that touched
+    the file, and the file's path there. {previous_sha, previous_path}, both None without one."""
+    sha, _, path = str(raw or "").partition(" ")
+    if not _SHA.match(sha) or not path:
+        return {"previous_sha": None, "previous_path": None}
+    if path.startswith('"') and path.endswith('"'):
+        # A quoted name (git's C-style quoting for unusual characters): unquoted once.
+        try:
+            path = (path[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
+                    .encode("latin-1").decode("utf-8"))
+        except (UnicodeError, ValueError):
+            return {"previous_sha": sha, "previous_path": None}
+    return {"previous_sha": sha, "previous_path": path}
+
+
 _STAT = re.compile(r"(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?")
 
 
@@ -728,7 +744,11 @@ class GitRepo:
                                  "date": _iso(meta.get("author-time", ""),
                                               meta.get("author-tz", "+0000")),
                                  "message": meta.get("summary", ""),
-                                 "boundary": "boundary" in meta})
+                                 "boundary": "boundary" in meta,
+                                 # THE FILE BEFORE THIS COMMIT (W3b ↺): its parent and the
+                                 # file's name there (a rename keeps its old name). Absent on a
+                                 # boundary or root commit, where there is no "before".
+                                 **_previous(meta.get("previous", ""))})
                 lines.append({"line": len(lines) + 1, "sha": current, "orig_line": orig,
                               "author": info["author"], "date": info["date"],
                               "content": raw_line[1:].decode("utf-8", "replace")})
@@ -887,10 +907,10 @@ def binding_for(c: Any, project_id: str, repo: Optional[str] = None) -> dict[str
 Opener = Callable[[], GitRepo]
 
 
-def _local_provider(c: Any, settings: Any, project_id: str, row: dict[str, Any]) -> Opener:
-    """BOSS's own bare repository — only the CALLING project's. A local owner names the project
-    whose directory it reads (`local_<project>`), so a binding row naming another project's
-    owner must never open that project's repository (BOSSAPP-1576 review, blocker 1)."""
+def require_own_local(project_id: str, row: dict[str, Any]) -> None:
+    """A local owner names the project whose directory it is (`local_<project>`): a binding row
+    naming another project's owner is never this project's repository — for a read or a write
+    (BOSSAPP-1576 review, blocker 1; #503 review, blocker 3)."""
     try:
         owner_project = local_repo.project_of(str(row.get("owner") or ""))
     except local_repo.LocalRepoError:
@@ -898,6 +918,11 @@ def _local_provider(c: Any, settings: Any, project_id: str, row: dict[str, Any])
     if owner_project != project_id:
         raise RepoBrowseError("That repository is not bound to this project.", 404,
                               "repository_not_bound")
+
+
+def _local_provider(c: Any, settings: Any, project_id: str, row: dict[str, Any]) -> Opener:
+    """BOSS's own bare repository — only the CALLING project's (require_own_local)."""
+    require_own_local(project_id, row)
     git_dir = local_repo.bare_path(row["owner"], row["name"], settings)
 
     def opener() -> GitRepo:
@@ -1230,6 +1255,26 @@ def locate(c: Any, settings: Any, project_id: str, repo: Optional[str] = None) -
         found.binding = binding
         return found
     return opened
+
+
+def pull_host(c: Any, settings: Any, project_id: str, repo: Optional[str] = None, *,
+              engine: Any = None) -> tuple[Any, dict[str, Any], bool]:
+    """THE WRITE SIDE OF locate: the repository host adapter that opens a PR on the binding
+    `repo` names (default the primary) — (adapter, binding row, is_local). The same binding rule
+    and the same local-owner guard as a read: a row naming another project's local repository
+    is refused before any write."""
+    row = binding_for(c, project_id, repo)
+    local = local_repo.is_local_owner(row.get("owner")) or str(row.get("host") or "") == "local"
+    if local:
+        require_own_local(project_id, row)
+        from .local_repo_host import LocalGitAdapter
+
+        owner, _, name = str(row["full_name"]).partition("/")
+        return (LocalGitAdapter(settings, owner=owner, repo=name, project_id=project_id,
+                                engine=engine), row, True)
+    from . import change_review
+
+    return change_review.github_adapter_for(c, settings, project_id, str(row["id"])), row, False
 
 
 def open_repo(c: Any, settings: Any, project_id: str, repo: Optional[str] = None) -> GitRepo:

@@ -651,3 +651,19 @@ def test_a_recursive_tree_of_a_huge_repository_stops_at_its_byte_bound(repo, mon
     assert out["truncated"] is True
     got = [i["path"] for i in out["items"]]
     assert got and len(got) < len(whole) and set(got) <= set(whole)
+
+
+def test_blame_names_each_commits_parent_and_the_files_path_there(repo, fixture_repo):
+    """W3b ↺: "the file before this commit" is the commit's parent at the file's path there —
+    never the commit itself (which only repeats the same blame). A rename keeps the old name;
+    the first commit has no parent."""
+    first, second = fixture_repo["first"], fixture_repo["second"]
+    out = repo.blame("main", "app.py")
+    assert out["commits"][second]["previous_sha"] == first
+    assert out["commits"][second]["previous_path"] == "app.py"
+    assert out["commits"][first]["previous_sha"] is None
+    renamed = repo.blame("main", "lib/new.py")
+    # lib/new.py's one line was written in the first commit as lib/old.py (blame follows it).
+    assert {ln["sha"] for ln in renamed["lines"]} == {first}
+    before = repo.blame(first, "app.py")
+    assert before["commits"][first].get("previous_sha") is None

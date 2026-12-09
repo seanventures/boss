@@ -464,6 +464,8 @@ export type Environment = {
   host_name: string;
   /** How many projects share this server (the "runs on" tooltip). */
   host_projects: number | null;
+  /** A sample's stand-in (engine deployments.stand_in, wireframe G8): labelled "sample". */
+  sample?: boolean;
   /** Where p95 comes from: the app's own metrics, or BOSS's probe. */
   p95_source?: string;
   /** The window uptime and p95 are measured over ("24 h"), said beside them. */
@@ -1175,7 +1177,7 @@ export const parseDeployments = (v: unknown): Deployments => {
       return { key: s(y.key), label: s(y.label, s(y.key)), url: s(y.url), health: oneOf(y.health, HEALTHS, "unknown"), host: s(y.host),
                host_href: s(y.host_href), target_id: s(y.target_id), app: s(y.app), manage_href: s(y.manage_href),
                host_name: s(y.host_name) || s(y.host), host_projects: nn(y.host_projects), p95_source: s(y.p95_source),
-               window: s(y.window), health_reason: s(y.health_reason),
+               window: s(y.window), health_reason: s(y.health_reason), sample: y.sample === true,
                uptime_pct: nn(y.uptime_pct), p95_ms: nn(y.p95_ms), error_rate: nn(y.error_rate), series: nums(y.series),
                hours: a(y.hours).map((h) => { const z = o(h); return { at: s(z.at), n: n(z.n), ok: n(z.ok),
                  state: oneOf(z.state, ["healthy", "degraded", "down", "none"] as const, "none") }; }),

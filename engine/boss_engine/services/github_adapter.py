@@ -952,7 +952,8 @@ class GitHubAdapter:
             return None
         pr = rows[0]
         return {"number": int(pr["number"]), "url": str(pr.get("html_url") or ""),
-                "title": str(pr.get("title") or "")}
+                "title": str(pr.get("title") or ""),
+                "base": str((pr.get("base") or {}).get("ref") or "") or None}
 
     def last_merged_pull_request(self, branch_name: str) -> Optional[dict]:
         """The newest MERGED pull request from this branch ({number, url, head_sha, merged_at,

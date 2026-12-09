@@ -344,7 +344,7 @@ def latest_failures(connection: Any, project_ids: Iterable[str], *,
                             "label": short_title(_root_title(members, root) or "Build"),
                             "word": waits["label"], "waits_on": waits, "follow_up": False,
                             "at": _iso(latest["updated_at"]), "reason": waits["detail"],
-                            "work_href": project_href(pid, tab="work", drawer=f"build:{root}"),
+                            "work_href": project_href(pid, tab="work", drawer=f"work:{root}"),
                             "see_href": href(pid, area="code_tasks", build=latest["id"]),
                             "retry": None, "fix": {"label": waits["label"], "href": waits["href"],
                                                    "detail": waits["detail"]},
@@ -357,7 +357,7 @@ def latest_failures(connection: Any, project_ids: Iterable[str], *,
                        "label": short_title(_root_title(members, root) or "Build"),
                        "word": "Follow-up failed" if follow_up else "Build failed",
                        "follow_up": follow_up, "at": _iso(latest["updated_at"]),
-                       "work_href": project_href(pid, tab="work", drawer=f"build:{root}"),
+                       "work_href": project_href(pid, tab="work", drawer=f"work:{root}"),
                        "see_href": see, "reason": failure_words(latest["error"])}
             # HOW MANY AUTOMATIC RETRIES, FROM THE LINEAGE: every attempt BOSS started itself.
             auto_n = sum(1 for m in members if str(m.get("auto_retries") or "").strip()
