@@ -15065,7 +15065,11 @@ paths:
       tags:
       - setup
       summary: Get Model Catalogue
-      description: The provider's own model list, with the key this project stored for it.
+      description: 'The provider''s own model list, with the key this project stored for it — sent only
+
+        to the address stored with that key. There is no base_url here: a URL from the request
+
+        travels only with a key pasted in the same request (the POST below).'
       operationId: get_v1_setup_models_provider_catalogue_c30f7a8a
       parameters:
       - name: provider
@@ -15087,13 +15091,6 @@ paths:
           type: string
           default: ''
           title: Source Id
-      - name: base_url
-        in: query
-        required: false
-        schema:
-          type: string
-          default: ''
-          title: Base Url
       responses:
         '200':
           description: Successful Response

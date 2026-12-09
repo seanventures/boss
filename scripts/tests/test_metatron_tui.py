@@ -1854,3 +1854,48 @@ def test_the_written_contract_has_one_binary_form_and_no_host_names():
     assert "contentMediaType: application/octet-stream" not in text
     assert "format: binary" in text
     assert "boss-1" not in text, "an internal host name copied from a docstring"
+
+
+_CLEAN_DOC = {"paths": {"/v1/infra/storage/clean": {"post": {
+    "operationId": "x",
+    "parameters": [{"in": "query", "name": "limit", "required": False, "schema": {"type": "integer"}}],
+    # an optional body: FastAPI writes it as anyOf [$ref, null]
+    "requestBody": {"content": {"application/json": {"schema": {
+        "anyOf": [{"$ref": "#/components/schemas/CleanBody"}, {"type": "null"}]}}}}}}},
+    "components": {"schemas": {"CleanBody": {"type": "object", "required": ["project_id"],
+                                              "properties": {"project_id": {"type": "string"},
+                                                             "host_id": {"type": "string"}}}}}}
+
+
+def test_the_contract_check_sees_drift_in_an_optional_body_required_flags_and_parameter_types():
+    import copy
+
+    exporter = _exporter()
+    assert exporter.differences(copy.deepcopy(_CLEAN_DOC), _CLEAN_DOC) == []
+    renamed = copy.deepcopy(_CLEAN_DOC)
+    props = renamed["components"]["schemas"]["CleanBody"]["properties"]
+    props["host"] = props.pop("host_id")
+    assert exporter.differences(renamed, _CLEAN_DOC) == ["changed: POST /v1/infra/storage/clean"]
+    unrequired = copy.deepcopy(_CLEAN_DOC)
+    unrequired["components"]["schemas"]["CleanBody"]["required"] = []
+    assert exporter.differences(unrequired, _CLEAN_DOC) == ["changed: POST /v1/infra/storage/clean"]
+    retyped = copy.deepcopy(_CLEAN_DOC)
+    retyped["paths"]["/v1/infra/storage/clean"]["post"]["parameters"][0]["schema"] = {"type": "string"}
+    assert exporter.differences(retyped, _CLEAN_DOC) == ["changed: POST /v1/infra/storage/clean"]
+
+
+def test_the_contract_check_sees_the_reviewers_two_drifts_in_the_written_contract():
+    import copy
+
+    yaml = pytest.importorskip("yaml")
+    exporter = _exporter()
+    contract = yaml.safe_load((ROOT / "api" / "openapi.yaml").read_text(encoding="utf-8"))
+    schemas = contract["components"]["schemas"]
+    assert exporter.differences(copy.deepcopy(contract), contract) == []
+    for name, change in (("CleanBody", lambda s: s["properties"].update(
+                              {"host": s["properties"].pop("host_id")})),
+                         ("A2AAcknowledgeRequest", lambda s: s.update({"required": []}))):
+        assert name in schemas, name
+        drifted = copy.deepcopy(contract)
+        change(drifted["components"]["schemas"][name])
+        assert exporter.differences(drifted, contract), f"{name} drift not seen"

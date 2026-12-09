@@ -12,8 +12,8 @@ kept from the file already there: the version is the release's to bump.
 ONE FORM, WHATEVER THE FASTAPI VERSION. A file field is written `{type: string, format: binary}`
 (the pinned FastAPI's form; newer ones say `contentMediaType: application/octet-stream`), so the
 file does not churn with the laptop's library. `--check` compares only what the terminal and MCP
-depend on — each operation's method, path and id, its parameters, and its request body's media
-types and field names with their binary-ness — never the YAML byte for byte, so a schema detail
+depend on — each operation's method, path and id, its parameters (with their types), and its
+request body's media types and fields with their required flags and binary-ness — never the YAML byte for byte, so a schema detail
 another FastAPI renders differently is not a stale contract.
 """
 from __future__ import annotations
@@ -79,8 +79,11 @@ def _resolve(document: dict[str, Any], schema: Any, seen: frozenset[str] = froze
 
 
 def projection(document: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
-    """What the terminal and MCP read from the contract, per (METHOD, path)."""
-    from scripts.metatron_tui import is_binary_schema
+    """What the terminal and MCP read from the contract, per (METHOD, path), resolved with the
+    terminal's own resolver (metatron_tui._object_schema: $ref, allOf, an optional body's
+    anyOf with null): each parameter's location, name, required flag and type, and each body
+    media type's fields with their required flag and binary-ness."""
+    from scripts.metatron_tui import _field_type, _object_schema, is_binary_schema
 
     out: dict[tuple[str, str], dict[str, Any]] = {}
     for path, methods in (document.get("paths") or {}).items():
@@ -90,17 +93,22 @@ def projection(document: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]
         for method, spec in methods.items():
             if method not in HTTP_METHODS or not isinstance(spec, dict):
                 continue
-            params = sorted({(str(p.get("in")), str(p.get("name")), bool(p.get("required")))
+            params = sorted({(str(p.get("in")), str(p.get("name")), bool(p.get("required")),
+                              _field_type(_resolve(document, p.get("schema")) or {}))
                              for p in shared + list(spec.get("parameters") or [])
                              if isinstance(p, dict)})
             body = spec.get("requestBody") or {}
             media = {}
             for kind, content in ((body.get("content") or {}) if isinstance(body, dict) else {}).items():
-                schema = _resolve(document, (content or {}).get("schema"))
-                media[kind] = sorted((name, is_binary_schema(_resolve(document, field)))
+                schema = _object_schema(document, (content or {}).get("schema") or {})
+                required = set(schema.get("required") or [])
+                media[kind] = sorted((name, name in required,
+                                      is_binary_schema(_resolve(document, field)))
                                      for name, field in (schema.get("properties") or {}).items())
             out[(method.upper(), path)] = {"operation_id": spec.get("operationId"),
-                                           "parameters": params, "body": media}
+                                           "parameters": params, "body": media,
+                                           "body_required": bool(isinstance(body, dict)
+                                                                 and body.get("required"))}
     return out
 
 
