@@ -247,6 +247,15 @@ class UnderstandBody(BaseModel):
     workflow_key: Optional[str] = None
 
 
+#: Helm's reads (re-walk 5, Q-2): a small pool of their own, so a read past its bound finishes in
+#: the background without holding the request, and a burst of them cannot take the API's threads.
+from concurrent.futures import ThreadPoolExecutor as _Pool
+
+_HELM_READS = _Pool(max_workers=6, thread_name_prefix="helm-read")
+#: How long past the bound the request waits for a read that is finishing (its commit, its JSON).
+_HELM_GRACE_S = 0.5
+
+
 @router.post("/v1/projects/{project_id}/work/understand")
 @permit(P.ASSISTANT_CHAT, scope=Scope.project(path="project_id"))
 def project_work_understand(project_id: str, payload: UnderstandBody,
@@ -269,23 +278,40 @@ def project_work_understand(project_id: str, payload: UnderstandBody,
     # NEVER A TRANSACTION ACROSS THE MODEL'S 15-40 s (re-walk 2, N-4): what the turn wrote before
     # the model is asked (an agent's acting events hold the org's audit lock) is committed first,
     # so a start card's read, a sign-in or any audited write in the org never waits on Helm.
-    with _engine.connect() as connection:
-        _require_project(connection, project_id)
-        workflows = new_work.options(connection, project_id, kind)
-        # THE 15 S BOUND RUNS FROM THE REQUEST'S ARRIVAL (re-walk 4, Q-2): the queue for a worker,
-        # the identity check and the reads above spend it too, so the read answers `no_model`
-        # within READ_SECONDS of the person's press however busy the host is.
-        from apps.api.app.request_metrics import left_of
+    from apps.api.app.request_metrics import left_of, request_age_s
 
-        with chat_turns.committing_before_model_calls(connection):
-            out = understanding.understand(
-                connection, _settings, project_id, actor=_actor(request), kind=kind,
-                words=payload.text or "",
-                chat=[m for m in payload.chat if isinstance(m, dict)][-24:],
-                brief=payload.brief, hint=payload.hint or "", draft=draft, workflows=workflows,
-                seconds=left_of(understanding.READ_SECONDS))
-        connection.commit()
-        return out
+    actor = _actor(request)
+    chat = [m for m in payload.chat if isinstance(m, dict)][-24:]
+
+    def read() -> dict[str, Any]:
+        with _engine.connect() as connection:
+            _require_project(connection, project_id)
+            workflows = new_work.options(connection, project_id, kind)
+            # THE 15 S BOUND RUNS FROM THE REQUEST'S ARRIVAL (re-walk 4, Q-2): the queue for a
+            # worker, the identity check and the reads above spend it too.
+            with chat_turns.committing_before_model_calls(connection):
+                out = understanding.understand(
+                    connection, _settings, project_id, actor=actor, kind=kind,
+                    words=payload.text or "", chat=chat,
+                    brief=payload.brief, hint=payload.hint or "", draft=draft,
+                    workflows=workflows, seconds=left_of(understanding.READ_SECONDS))
+            connection.commit()
+            return out
+
+    # A HARD BOUND, WHATEVER INSIDE IGNORES IT (re-walk 5, Q-2: `no_model` after 23.4 s against
+    # 15). The model call is cut by call_deadline, but the turn's own DB work is not: a write that
+    # queues behind another turn's lock on the org's audit row or the draft's thread, a slow
+    # commit, an adapter that overruns its timeout. The read runs on its own connection in a
+    # worker; the person gets the answer when it is ready, or `no_model` at the bound — and the
+    # worker finishes (and commits) on its own.
+    import contextvars
+    from concurrent.futures import TimeoutError as _Late
+
+    job = _HELM_READS.submit(contextvars.copy_context().run, read)
+    try:
+        return job.result(timeout=left_of(understanding.READ_SECONDS) + _HELM_GRACE_S)
+    except _Late:
+        return understanding.out_of_time(chat, seconds=request_age_s())
 
 
 #: THE BRIEF'S LIMIT (AR-21) is the directive's (add_project.MAX_DIRECTIVE): longer words are
