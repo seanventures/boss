@@ -19,6 +19,7 @@
  * The org's "BOSS samples" switch (Setup › Features) off: none of this shows.
  */
 // React by name: the suite renders with renderToStaticMarkup (classic runtime).
+import { loadedCount } from "../../lib/loaded-count";
 import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -63,6 +64,9 @@ export function orderPacks(packs: MarketPack[]): MarketPack[] {
  * under the pointer. Packs already on screen keep their places for as long as the list is open;
  * a pack that is new to it goes after them, in `orderPacks` order. A fresh visit sorts afresh.
  */
+/** Each project's pack order as last drawn in this document (BossPacks, Q-11). */
+export const DRAWN_PLACES = new Map<string, string[]>();
+
 export function keepPlaces(drawn: readonly string[], next: readonly MarketPack[]): MarketPack[] {
   const at = new Map(drawn.map((id, i) => [id, i]));
   const known = next.filter((p) => at.has(p.id)).sort((a, b) => at.get(a.id)! - at.get(b.id)!);
@@ -226,11 +230,13 @@ export function BossPacks(props: BossPacksProps) {
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  const placed = useRef<{ projectId: string; ids: string[] }>({ projectId, ids: [] });
+  // THE PLACES OUTLIVE THIS MOUNT (UI re-walk 4, Q-11): the card kept its slot on Add, then
+  // moved to the last slot when the pack list re-mounted (the start form closed), because the
+  // places lived in this instance. They live per project for the document now (DRAWN_PLACES).
   const ordered = useMemo(() => {
-    const drawn = placed.current.projectId === projectId ? placed.current.ids : [];
-    const next = keepPlaces(drawn, orderPacks(packs ?? []));
-    placed.current = { projectId, ids: next.map((p) => p.id) };
+    if (!packs) return [];
+    const next = keepPlaces(DRAWN_PLACES.get(projectId) ?? [], orderPacks(packs));
+    DRAWN_PLACES.set(projectId, next.map((p) => p.id));
     return next;
   }, [packs, projectId]);
   const tags = useMemo(() => {
@@ -347,7 +353,7 @@ export function BossPacks(props: BossPacksProps) {
         </div>
       ) : (
         <div className="wf-lib-divider wf-boss-stripbar" data-testid="wf-boss-strip-head">
-          <span>From BOSS · {toAdd} to add</span>
+          <span>From BOSS{loadedCount(toAdd, packs !== null) === null ? "" : ` · ${toAdd} to add`}</span>
           <button type="button" className="wf-link" data-testid="wf-boss-see-all"
                   title="Every workflow BOSS ships" onClick={() => setExpanded(true)}>
             See all <CaretRight size={11} weight="bold" aria-hidden />

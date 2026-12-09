@@ -68,11 +68,12 @@ describe("which areas a render includes", () => {
       .toEqual(new Set(["overview", ...CLIENT_FED_AREAS]));
   });
 
-  it("the cookie round-trips and only grows", () => {
+  it("the cookie round-trips, newest last, and keeps only the last few (KEPT_AREAS)", () => {
     const one = cookieWith("", "workforce");
     const two = cookieWith(one, "decisions");
     expect(parseLoadedAreas(two)).toEqual(["workforce", "decisions"]);
-    expect(cookieWith(two, "workforce")).toBe(two);
+    // Opening one again makes it the newest (a small LRU), never a second entry.
+    expect(cookieWith(two, "workforce")).toBe("decisions,workforce");
     const header = loadedAreasCookie(two);
     expect(header).toContain("path=/");
     expect(header).toContain("SameSite=Lax");

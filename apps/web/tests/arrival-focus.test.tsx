@@ -199,3 +199,48 @@ describe("arrival survives the page growing above the place (re-walk 3 N-2)", ()
     expect(scrolled.mock.calls.length).toBe(after);
   });
 });
+
+describe("re-walk 4 N-2: the arrival stays with its place when the place is drawn again", () => {
+  it("a place re-drawn after the landing (a late re-read) is landed on again; the person's scroll ends it", async () => {
+    window.history.replaceState(null, "", "/?area=knowledge&kg_tab=documents&kg_focus=dq-rulebook");
+    const scrolled: Element[] = [];
+    (HTMLElement.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = function (this: Element) { scrolled.push(this); };
+    await mount();
+    await act(async () => { showLate(true); });
+    await wait(40);
+    const first = place()!;
+    expect(scrolled).toContain(first);
+    // About 5 s later the list re-renders: the place goes and is drawn again, a new element.
+    await act(async () => { showLate(false); });
+    await act(async () => { showLate(true); });
+    await wait(40);
+    const again = place()!;
+    expect(again).not.toBe(first);
+    expect(scrolled).toContain(again);
+    expect(again.getAttribute(ARRIVED_ATTR)).toBe("true");
+    // Once the person scrolls, a later re-draw leaves the page where they put it.
+    window.dispatchEvent(new Event("wheel"));
+    const before = scrolled.length;
+    await act(async () => { showLate(false); });
+    await act(async () => { showLate(true); });
+    await wait(40);
+    expect(scrolled.length).toBe(before);
+  });
+});
+
+describe("#507 review: a press or a scrollbar drag is the person's too", () => {
+  it("pointerdown ends the re-landing", async () => {
+    window.history.replaceState(null, "", "/?area=knowledge&kg_tab=documents&kg_focus=dq-rulebook");
+    const scrolled: Element[] = [];
+    (HTMLElement.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = function (this: Element) { scrolled.push(this); };
+    await mount();
+    await act(async () => { showLate(true); });
+    await wait(40);
+    window.dispatchEvent(new Event("pointerdown"));
+    const before = scrolled.length;
+    await act(async () => { showLate(false); });
+    await act(async () => { showLate(true); });
+    await wait(40);
+    expect(scrolled.length).toBe(before);
+  });
+});

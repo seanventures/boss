@@ -619,7 +619,9 @@ describe("UI walk (merge wave) · Library gaps", () => {
 describe("re-walk 3 Q-11 · after Add the card stays where it was", () => {
   const order = () => $$('[data-testid="wf-boss-grid"] > article').map((c) => c.dataset.testid);
 
-  it("keeps its slot while the list is open (a fresh visit sorts afresh)", async () => {
+  it("keeps its slot, also when the list re-mounts (re-walk 4 Q-11); a fresh visit sorts afresh", async () => {
+    const { DRAWN_PLACES } = await import("../app/workflows/library-boss-packs");
+    DRAWN_PLACES.clear();
     await mount();
     const before = order();
     expect(before[1]).toBe("wf-boss-card-sre-helpdesk");
@@ -627,6 +629,11 @@ describe("re-walk 3 Q-11 · after Add the card stays where it was", () => {
     await click($('[data-testid="wf-boss-add-go"]'));
     expect($('[data-testid="wf-boss-added-sre-helpdesk"]')).not.toBeNull();
     expect(order()).toEqual(before);
+    // The start form closed and the list re-mounted: the card is where the person left it.
+    await remount();
+    expect(order().indexOf("wf-boss-card-sre-helpdesk")).toBe(1);
+    // A new visit (a fresh document: no drawn places) sorts afresh.
+    DRAWN_PLACES.clear();
     await remount();
     expect(order().indexOf("wf-boss-card-sre-helpdesk")).toBeGreaterThan(1);
   });

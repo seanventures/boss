@@ -190,9 +190,22 @@ export const AREA_ONE_SHOT_PARAMS = ["focus", "open",
   // section and list filters belong to the area that wrote them.
   "tab", "drawer", "section", "status", "flow", "rq", "run"] as const;
 
-/** Set `area` on `params`; when it is a different area, drop the previous area's instructions. */
+/**
+ * WHAT CROSSES INTO ANOTHER AREA: who you are, which project, and the dock (it sits beside every
+ * area). Nothing else — an area's own params are its own. A list of keys to DROP missed every key
+ * nobody had listed yet: Skills & MCP opened with Infra's `view=deploys`, Compare kept an old
+ * `ref` (UI re-walk 4, R4-11). So it is a list of keys to KEEP.
+ */
+export const CROSS_AREA_PARAMS = [...IDENTITY_PARAMS, ...PLACE_PARAMS, "area", "px_demo",
+  "agent", "dock_mode", "dock_role", "dock_role_key", "dock_act"] as const;
+
+/** Set `area` on `params`; when it is a different area, keep only what crosses areas. */
 export function moveToArea(params: URLSearchParams, area: string): URLSearchParams {
-  if (params.get("area") !== area) for (const key of AREA_ONE_SHOT_PARAMS) params.delete(key);
+  if (params.get("area") !== area) {
+    for (const key of [...params.keys()]) {
+      if (!(CROSS_AREA_PARAMS as readonly string[]).includes(key)) params.delete(key);
+    }
+  }
   params.set("area", area);
   return params;
 }

@@ -21,6 +21,7 @@
  * Reuses the change page's tree (file-tree.tsx), dock (review-dock.tsx) and diff
  * (review-panes.tsx DiffBrowser); nothing of review is copied here.
  */
+import { loadedCountWords } from "../../../lib/loaded-count";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowClockwise, ArrowsLeftRight, CaretDown, ClockCounterClockwise, Code, Copy, FileCode, FolderOpen, GearSix, GitBranch, Key, GitCommit, Hammer, Info, TestTube,
@@ -84,7 +85,11 @@ function useRepoUrl(): [RepoState, (s: Partial<RepoState>, mode?: "push" | "repl
   const go = useCallback((s: Partial<RepoState>, mode: "push" | "replace" = "push") => {
     // THE REF STAYS UNLESS A MOVE NAMES ONE (walk R-6): Compare, a commit's diff and back to
     // Commits are all still on the branch the person picked. `ref: null` is the default branch.
-    const next = "ref" in s ? s : { ...s, ref: readRepoState(window.location.search).ref };
+    // A COMPARE THAT NAMES ITS BRANCH IS ON THAT BRANCH (UI re-walk 4, R4-11): the bar's branch
+    // picker read the old `ref` ("7a89ce6") while comparing another branch.
+    const next = "ref" in s ? s
+      : s.view === "compare" && s.head && !s.sha ? { ...s, ref: s.head }
+      : { ...s, ref: readRepoState(window.location.search).ref };
     writePxUrl(repoPatch(next), mode);
     setSt(readRepoState(window.location.search));
   }, []);
@@ -772,7 +777,11 @@ function CommitsView({ pid, st, go, refName, onCommit, about, repository }: {
       {loading ? <div className="cs-loading" role="status" aria-label="Reading the commits"><i /><i /></div> : null}
       {!loading && !items.length && !err ? <p className="cs-empty">No commits{st.path ? " touch this file" : ""}.</p> : null}
       <div className="rp-more">
-        <span className="cs-faint cs-small" data-testid="rp-commit-count">{shown.length} commit{shown.length === 1 ? "" : "s"}{next != null ? " so far" : ""}</span>
+        {/* Said once the list has answered, never "0 commits" beside its own skeleton (R4-5). */}
+        {loadedCountWords(shown.length, !loading || shown.length > 0, "commit") ? (
+          <span className="cs-faint cs-small" data-testid="rp-commit-count">
+            {loadedCountWords(shown.length, true, "commit")}{next != null ? " so far" : ""}</span>
+        ) : null}
         {next != null ? <button type="button" className="lr-btn" onClick={() => void load(false)} disabled={loading} data-testid="rp-older"
                                 title="Load the next page of older commits"><CaretDown size={13} aria-hidden />Older</button> : null}
       </div>
