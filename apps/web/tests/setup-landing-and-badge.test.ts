@@ -28,7 +28,7 @@ describe("landing", () => {
 
   it("is the area this render shows and the shell opens — rendered, not redirected", () => {
     const PAGE = codeOnly("app/page.tsx");
-    expect(PAGE).toContain("landingArea(requestedArea, setupSummary)");
+    expect(PAGE).toContain("landingArea(requestedArea, await setupSummaryP)");
     expect(PAGE).toContain("requested: landing ?? shownArea");
     expect(PAGE).toContain("initialArea={initialArea}");
     expect(PAGE).not.toMatch(/\bredirect\(/);

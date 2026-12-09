@@ -19,10 +19,11 @@ import { parseYourApp, type YourApp } from "./your-app";
 import { parseAbout, parseExplained, type About, type Explained } from "./explained";
 import { parseValidation, type Validation } from "./validation-review";
 import { parseDiagnosis, parseWaitReason, type Diagnosis, type WaitReason } from "./stuck-work";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
 import { onChanged } from "../app/changed";
+import { cachedPx, pxGet } from "./px-cache";
 import { obsWrite } from "../app/observability/obs-write";
 import { useAreaShown } from "./area-shown";
 import { isConsoleLive, subscribeConsoleLive } from "./console-live";
@@ -1465,8 +1466,17 @@ export const isMissingStatus = (status: number): boolean => status === 404 || st
  */
 export function usePxRead<T>(url: string | null, parse: (raw: unknown) => T, opts: { everyMs?: number; demo?: () => T | null } = {}): PxRead<T> {
   const demoMode = usePageSearch().get("px_demo") === "1";
-  const [data, setData] = useState<T | null>(() => (demoMode && opts.demo ? opts.demo() : null));
-  const [state, setState] = useState<ReadState>(demoMode && opts.demo ? "ready" : url ? "loading" : "missing");
+  // THE LAST ANSWER FIRST (lib/px-cache.ts): a reader mounting after hydration (a tab switched
+  // back to, a remount) starts from what this URL said last, and refreshes it in the background.
+  // Before hydration it renders as the server did; the layout effect below fills it in then.
+  const [seed] = useState<{ data: T | null; state: ReadState }>(() => {
+    if (demoMode && opts.demo) return { data: opts.demo(), state: "ready" };
+    if (!url) return { data: null, state: "missing" };
+    const kept = isHydrated() ? seeded(url, parse) : null;
+    return kept ? { data: kept.data, state: "ready" } : { data: null, state: "loading" };
+  });
+  const [data, setData] = useState<T | null>(seed.data);
+  const [state, setState] = useState<ReadState>(seed.state);
   const [error, setError] = useState<string | null>(null);
   const parser = useRef(parse);
   parser.current = parse;
@@ -1475,8 +1485,16 @@ export function usePxRead<T>(url: string | null, parse: (raw: unknown) => T, opt
   const shown = useAreaShown();
   const shownRef = useRef(shown);
   shownRef.current = shown;
-  const kick = useRef<() => void>(() => {});
+  const kick = useRef<(fresh?: boolean) => void>(() => {});
   const every = opts.everyMs ?? 20_000;
+
+  // A URL with a kept answer draws it before the browser paints (a page load: the rail's
+  // projects and the tab you landed on, without a skeleton while the first fetch is in flight).
+  useIsoLayoutEffect(() => {
+    if (!url || (demoMode && demo.current)) return;
+    const kept = seeded(url, parser.current);
+    if (kept) { setData(kept.data); setState("ready"); setError(null); }
+  }, [url, demoMode]);
 
   useEffect(() => {
     // Times on these screens are the viewer's (lib/local-time.ts): mounted means hydrated.
@@ -1490,22 +1508,24 @@ export function usePxRead<T>(url: string | null, parse: (raw: unknown) => T, opt
     let timer: ReturnType<typeof setTimeout> | null = null;
     let gen = 0;
     setState((cur) => (cur === "ready" ? cur : "loading"));
-    const tick = async (mine: number) => {
+    const tick = async (mine: number, fresh: boolean) => {
       if (stopped || mine !== gen) return;
       const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
       let wait = every;
       if (!hidden && isConsoleLive() && shownRef.current) {
         try {
-          const r = await fetch(url, { cache: "no-store" });
+          // ONE request for every reader of this URL asking now (lib/px-cache.ts).
+          const r = await pxGet(url, { fresh });
           if (stopped || mine !== gen) return;
           if (r.ok) {
-            const parsed = parser.current(await r.json());
+            if (!r.parsed) throw new Error("BOSS answered with something that is not JSON.");
+            const parsed = parser.current(r.body);
             setData(parsed); setState("ready"); setError(null);
           } else if (isMissingStatus(r.status)) {
             setState("missing"); setError(null); wait = 5 * 60_000;
           } else {
-            let said = "";
-            try { const b = o(await r.json()); said = s(b.detail) || s(b.error); } catch { /* none */ }
+            const b = o(r.body);
+            const said = s(b.detail) || s(b.error);
             setError(said || `BOSS answered ${r.status}.`);
             setState((cur) => (cur === "ready" ? cur : "error"));
           }
@@ -1515,17 +1535,18 @@ export function usePxRead<T>(url: string | null, parse: (raw: unknown) => T, opt
           setState((cur) => (cur === "ready" ? cur : "error"));
         }
       }
-      if (!stopped && mine === gen) timer = setTimeout(() => void tick(mine), wait);
+      if (!stopped && mine === gen) timer = setTimeout(() => void tick(mine, false), wait);
     };
-    const restart = () => {
+    const restart = (fresh = false) => {
       if (stopped) return;
       if (timer) clearTimeout(timer);
       gen += 1;
-      void tick(gen);
+      void tick(gen, fresh);
     };
     kick.current = restart;
     restart();
-    const offChanged = onChanged(() => restart());
+    // Something changed: never an answer from before the change.
+    const offChanged = onChanged(() => restart(true));
     const offLive = subscribeConsoleLive((on) => { if (on) restart(); });
     const onVis = () => { if (document.visibilityState === "visible") restart(); };
     document.addEventListener("visibilitychange", onVis);
@@ -1543,9 +1564,19 @@ export function usePxRead<T>(url: string | null, parse: (raw: unknown) => T, opt
     if (shown && !wasShown.current) kick.current();
     wasShown.current = shown;
   }, [shown]);
-  const refresh = useCallback(() => kick.current(), []);
+  // Retry: a fresh answer, never one shared from before the press.
+  const refresh = useCallback(() => kick.current(true), []);
   return { data, state, error, demo: demoMode && Boolean(opts.demo), refresh };
 }
+
+/** A kept answer for `url`, parsed; null when there is none or it no longer parses. */
+function seeded<T>(url: string, parse: (raw: unknown) => T): { data: T } | null {
+  const hit = cachedPx(url);
+  if (!hit) return null;
+  try { return { data: parse(hit.body) }; } catch { return null; }
+}
+
+const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 // ── writes ───────────────────────────────────────────────────────────────────────────────────
 

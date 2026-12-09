@@ -343,18 +343,32 @@ def prod_host_card(project_id: str) -> dict[str, Any]:
                        "href": href(project_id, area="infra", add="target", env="production")}}
 
 
+#: Easy Mode MVP (BOSSAPP-1406), per project row `p`: launched through the Easy Mode workflow
+#: or the Factory's launch. One fragment, read by the single-project and the batched reader.
+_EASY_MODE_SQL = (
+    "(EXISTS (SELECT 1 FROM workflow_runs r "
+    "         JOIN workflow_versions v ON v.id = r.workflow_version_id "
+    "         JOIN workflow_definitions d ON d.id = v.workflow_definition_id "
+    "         WHERE r.project_id = p.id AND d.workflow_key = 'easy_mode_mvp')"
+    " OR EXISTS (SELECT 1 FROM receipts WHERE project_id = p.id AND effect_kind = 'factory.launch'))")
+#: A non-production environment is live (a healthy deploy on an active target).
+_STAGED_SQL = (
+    "EXISTS (SELECT 1 FROM stack_deployments s JOIN deployment_targets t ON "
+    " t.id = s.target_id WHERE t.project_id = p.id AND t.status = 'active' AND s.status = "
+    " 'healthy' AND lower(COALESCE(t.environment, '')) NOT IN ('production', 'prod'))")
+#: An active production target exists.
+_PROD_SQL = (
+    "EXISTS (SELECT 1 FROM deployment_targets WHERE project_id = p.id AND status = 'active' "
+    " AND lower(COALESCE(environment, '')) IN ('production', 'prod'))")
+
+
 def _is_easy_mode_project(connection: Connection, project_id: str) -> bool:
     """True when this project was launched as Easy Mode MVP and has not been promoted to a
     non-Easy-Mode production workflow/target (BOSSAPP-1406: Easy Mode MVP never asks to pick a
     prod host)."""
     row = connection.execute(text(
-        "SELECT ("
-        " EXISTS (SELECT 1 FROM workflow_runs r "
-        "         JOIN workflow_versions v ON v.id = r.workflow_version_id "
-        "         JOIN workflow_definitions d ON d.id = v.workflow_definition_id "
-        "         WHERE r.project_id = :p AND d.workflow_key = 'easy_mode_mvp')"
-        " OR EXISTS (SELECT 1 FROM receipts WHERE project_id = :p AND effect_kind = 'factory.launch')"
-        ") AS easy_mode"), {"p": project_id}).mappings().first()
+        f"SELECT {_EASY_MODE_SQL} AS easy_mode FROM (SELECT CAST(:p AS TEXT) AS id) AS p"),
+        {"p": project_id}).mappings().first()
     return bool(row and row["easy_mode"])
 
 
@@ -362,16 +376,28 @@ def prod_waits(connection: Connection, project_id: str) -> bool:
     """Production waits on a person: a non-production environment is live (a healthy deploy on
     an active target) and the project has no active production target. Easy Mode MVP projects
     run as previews/staging and never ask 'Pick a prod host'."""
-    if _is_easy_mode_project(connection, project_id):
-        return False
-    row = connection.execute(text(
-        "SELECT EXISTS (SELECT 1 FROM stack_deployments s JOIN deployment_targets t ON "
-        " t.id = s.target_id WHERE t.project_id = :p AND t.status = 'active' AND s.status = "
-        " 'healthy' AND lower(COALESCE(t.environment, '')) NOT IN ('production', 'prod')) AS staged, "
-        "EXISTS (SELECT 1 FROM deployment_targets WHERE project_id = :p AND status = 'active' "
-        " AND lower(COALESCE(environment, '')) IN ('production', 'prod')) AS prod"),
-        {"p": project_id}).mappings().first()
-    return bool(row and row["staged"] and not row["prod"])
+    return prod_waits_by_project(connection, [project_id]).get(project_id, False)
+
+
+def prod_waits_by_project(connection: Connection, project_ids: list[str]) -> dict[str, bool]:
+    """`prod_waits` for many projects in one round trip (the Projects list)."""
+    ids = list(dict.fromkeys(str(p) for p in project_ids if p))
+    if not ids:
+        return {}
+    rows = connection.execute(text(
+        f"SELECT p.id, {_EASY_MODE_SQL} AS easy, {_STAGED_SQL} AS staged, {_PROD_SQL} AS prod "
+        "FROM unnest(CAST(:ids AS TEXT[])) AS p(id)"), {"ids": ids}).mappings().all()
+    return {str(r["id"]): bool(not r["easy"] and r["staged"] and not r["prod"]) for r in rows}
+
+
+def samples_of(connection: Connection, project_ids: list[str]) -> set[str]:
+    """Which of these projects are Try a sample's (projects.sample_key set), in one read."""
+    ids = list(dict.fromkeys(str(p) for p in project_ids if p))
+    if not ids:
+        return set()
+    return {str(r[0]) for r in connection.execute(text(
+        "SELECT id FROM projects WHERE id = ANY(:ids) AND sample_key IS NOT NULL "
+        "AND sample_key <> ''"), {"ids": ids}).all()}
 
 
 #: "Only you" items a sample project (projects.sample_key) does not need on its PR path.
@@ -388,20 +414,21 @@ def _is_sample(connection: Connection, project_id: str) -> bool:
 def setup_cards(connection: Connection, project_id: str,
                 onboarding: Optional[Mapping[str, Any]] = None,
                 production_waits: Optional[bool] = None,
-                onboarding_row: Optional[str] = None) -> list[dict[str, Any]]:
+                onboarding_row: Optional[str] = None,
+                sample: Optional[bool] = None) -> list[dict[str, Any]]:
     """THE ONE LIST of what only a person can set up on this project (not decisions): the
     onboarding agent's "only you" items and "Pick a prod host". The Project page's Needs you
     and the top bar's bell both count it, so they never disagree. `onboarding_row` is the Work
     tab's Onboarding row: the "only you" items hang on it (`work_id`)."""
     if onboarding is None:
+        # Only the "only you" items, never the whole onboarding page (its log, backlog and
+        # stages: ~40 statements) — the bell and every Projects card read this.
         from . import onboarding as onboarding_service
 
-        has_run = connection.execute(text(
-            "SELECT 1 FROM project_onboarding_runs WHERE project_id = :p LIMIT 1"),
-            {"p": project_id}).first()
-        onboarding = onboarding_service.view(connection, project_id) if has_run else {}
+        onboarding = {"only_you": onboarding_service.only_you(connection, project_id)}
     out = []
-    sample = _is_sample(connection, project_id)
+    if sample is None:
+        sample = _is_sample(connection, project_id)
     for item in (onboarding or {}).get("only_you") or []:
         # A SAMPLE NEVER WAITS ON A SERVER (stranger test r3, 2026-11-18): Try a sample builds and
         # opens its PR with no host — its own checklist says so — yet "Pick a staging host" sat in

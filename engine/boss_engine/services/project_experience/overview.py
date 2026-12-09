@@ -760,8 +760,6 @@ def is_placeholder(project_id: str, *, repo: Any, worked: bool, targets: bool,
 
 def summary(connection: Connection, project_ids: Iterable[str], *,
             now: Optional[datetime] = None) -> list[dict[str, Any]]:
-    from ..decision_actions import count_waiting_on_operator
-
     ids = list(dict.fromkeys(str(p) for p in project_ids))
     if not ids:
         return []
@@ -837,6 +835,19 @@ def summary(connection: Connection, project_ids: Iterable[str], *,
             kept_launches = factory_launch.kept_for_projects(connection, ids)
     except Exception:  # noqa: BLE001 — missing receipts table or read error never breaks summary
         kept_launches = {}
+    # ONE READ PER FACT FOR EVERY CARD, not one per card (console navigation perf, 2026-12-08):
+    # the waiting decisions, whether production waits on a person and which projects are
+    # samples were read once per project here — the rail, the breadcrumbs and the Command
+    # Center ask this on every console load, and 28 projects made it the API's slowest read.
+    # The same readers the project page uses, batched; a project that ran onboarding reads only
+    # its "only you" items (onboarding.only_you), never the whole onboarding page per card.
+    from ..decision_actions import waiting_on_operator_by_project
+    from . import onboarding as onboarding_service
+    from .needs import prod_waits_by_project, samples_of, setup_cards
+
+    waiting_by = waiting_on_operator_by_project(connection, ids, now=now)
+    waits_by = prod_waits_by_project(connection, ids)
+    samples = samples_of(connection, ids)
     out = []
     for pid in ids:
         p = projects.get(pid)
@@ -847,14 +858,16 @@ def summary(connection: Connection, project_ids: Iterable[str], *,
         onb = onboarding.get(pid, {})
         # The same count as the project's Needs-you bar and the bell: decisions waiting on a
         # person plus what only a person can set up (needs.setup_cards).
-        from .needs import setup_cards
-
         try:
             with connection.begin_nested():
-                setup_n = len(setup_cards(connection, pid))
+                setup_n = len(setup_cards(
+                    connection, pid,
+                    onboarding={"only_you": onboarding_service.only_you(connection, pid)}
+                    if onb else {},
+                    production_waits=waits_by.get(pid, False), sample=pid in samples))
         except Exception:  # noqa: BLE001 — a card never fails over its setup line
             setup_n = 0
-        decided = count_waiting_on_operator(connection, pid, now=now)
+        decided = len(waiting_by.get(pid, []))
         failed = failed_now.get(pid) if build_failure.is_failure(failed_now.get(pid)) else None
         # The project page's Needs you leads with a failed latest build (build_failure.needs_card): the
         # card counts it too, so the two numbers agree.
