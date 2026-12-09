@@ -284,6 +284,10 @@ def project_work_understand(project_id: str, payload: UnderstandBody,
     chat = [m for m in payload.chat if isinstance(m, dict)][-24:]
 
     def read() -> dict[str, Any]:
+        # A read that waited in the queue past its bound has already been answered `no_model`;
+        # it never takes a DB connection for work nobody will read (review of #512).
+        if left_of(understanding.READ_SECONDS) <= 0:
+            return understanding.out_of_time(chat, seconds=request_age_s())
         with _engine.connect() as connection:
             _require_project(connection, project_id)
             workflows = new_work.options(connection, project_id, kind)
