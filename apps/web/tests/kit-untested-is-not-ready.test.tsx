@@ -63,7 +63,7 @@ describe("Not tested", () => {
     expect($('[data-testid="kit-progress"]')!.textContent).toBe(`${kit.abilities.length} not tested yet`);
     expect($('[data-testid="kit-test-all"]')!.textContent).toContain("Test all");
     await click('[data-testid="kit-test-all"]');
-    expect(calls.some((c) => c.body?.action === "test_all" || c.path?.includes("test"))).toBe(true);
+    expect(calls.some((c) => c.method === "POST" && (c.body?.action === "test_all" || c.url.includes("test")))).toBe(true);
   });
 
   it("Turn on says so", async () => {
