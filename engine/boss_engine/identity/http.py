@@ -113,6 +113,51 @@ def internal_looking(host: str) -> bool:
     return "." not in host or host.endswith(INTERNAL_SUFFIXES)
 
 
+def public_destination(url: str, *, allow_proxy_only: bool = False) -> list[str]:
+    """The SAME address rules as `fetch`, for a caller that opens its own connection (web-intel's
+    page fetches and its browser). Returns the host's addresses, every one of them public, for the
+    caller to PIN; [] for an address literal that is public (nothing to rebind), or — only with
+    ``allow_proxy_only`` — a name only the configured proxy can resolve (the company proxy may
+    reach the intranet, so that is the operator's explicit choice). Raises OutboundRefused for a non-http(s) URL, a single-label or
+    internal-suffix name (compose services such as api, kg-mcp, host.docker.internal), or a name or
+    literal that is — or resolves to ANY — loopback, private, link-local (cloud metadata), CGNAT,
+    ULA, IPv4-mapped/6to4/NAT64 forms of those, multicast or unspecified. No private allow-list:
+    an agent-driven fetch never reaches inside the network."""
+    parts = urlsplit(url)
+    scheme = (parts.scheme or "").lower()
+    host = (parts.hostname or "").lower().rstrip(".")
+    if scheme not in ("http", "https") or not host:
+        raise OutboundRefused("only absolute http(s) URLs are fetched")
+    if parts.username or parts.password:
+        raise OutboundRefused("credentials in URLs are refused")
+    try:
+        literal = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        literal = None
+    if literal is not None:
+        if not _is_public(str(literal)):
+            raise OutboundRefused(f"{host} is a private, loopback or link-local address")
+        return []
+    if internal_looking(host):
+        raise OutboundRefused(f"{host} is an internal name")
+    try:
+        port = parts.port or (443 if scheme == "https" else 80)
+    except ValueError as exc:
+        raise OutboundRefused("invalid port") from exc
+    try:
+        addrs = _resolve(host, port)
+    except OSError as exc:
+        if allow_proxy_only and _proxy_for(url) is not None:
+            return []                         # the proxy resolves it (outside names only, above)
+        raise OutboundRefused(f"cannot resolve {host} ({type(exc).__name__})") from exc
+    if not addrs:
+        raise OutboundRefused(f"{host} has no address")
+    if any(not _is_public(a) for a in addrs):
+        # ANY private answer refuses the host: a rebinding resolver mixing answers gets nothing.
+        raise OutboundRefused(f"{host} resolves to a private, loopback or link-local address")
+    return _candidates(addrs)
+
+
 def _proxy_for(url: str) -> Optional[str]:
     from ..services.outbound_proxy import proxy_for
 

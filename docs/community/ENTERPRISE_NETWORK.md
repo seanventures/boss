@@ -178,6 +178,12 @@ value). `BOSS_APT_PREFLIGHT=warn` lets the install go on anyway.
 * Sandboxed runs never talk to the proxy themselves: they reach the internet only through
   BOSS's fence (`boss-egress`), which chains each allowed connection through the proxy. A name
   the company DNS cannot resolve is left for the proxy to resolve.
+* The built-in web-intel tools (an agent studying a website) refuse any address inside the
+  network, and by default also refuse a name this machine cannot resolve, because the company
+  proxy could resolve it to an intranet host. If your DNS resolves no outside names and web
+  research must go through the proxy, set `BOSS_WEB_INTEL_ALLOW_PROXY_ONLY_NAMES=1` in `.env`
+  and recreate the containers (`boss upgrade`). The proxy can then reach any intranet host it
+  resolves, so set it only when the proxy itself blocks internal destinations.
 
 **A proxy that needs a login** (HTTP 407, NTLM, Kerberos) is not supported directly: the login
 would sit in `.env` and in every container's environment. Run a local authenticating proxy

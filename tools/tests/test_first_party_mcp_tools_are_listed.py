@@ -55,7 +55,7 @@ def test_tools_list_returns_the_implemented_tools(speak, name, monkeypatch):
     module, want = OFFERED[name]
     speak(module.app)
     monkeypatch.setenv("BOSS_MCP_TOOLS_TOKEN", "test-first-party-mcp-tools-token")
-    listed = [tool["name"] for tool in MCPClient(None).list_tools("http://mcp-tools/mcp")]
+    listed = [tool["name"] for tool in MCPClient(None).list_tools("http://mcp-tools:8765/mcp")]
     assert listed == want
     missing = [tool for tool in want if tool not in module.TOOL_FNS]
     assert missing == []

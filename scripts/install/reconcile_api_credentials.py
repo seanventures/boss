@@ -15,6 +15,11 @@ import tempfile
 from pathlib import Path
 
 
+#: Internal service-to-service tokens this script mints when missing (never rotates). Must equal
+#: internal_tokens.INTERNAL_TOKENS (guard test); kept literal because this runs by path, stdlib only.
+INTERNAL_SERVICE_TOKENS = ("BOSS_KG_MCP_HTTP_TOKEN", "BOSS_MCP_TOOLS_TOKEN")
+
+
 def _values(lines: list[str]) -> dict[str, str]:
     values: dict[str, str] = {}
     for line in lines:
@@ -107,10 +112,20 @@ def reconcile(path: Path, *, ensure_worker: bool = False) -> None:
     updates.append(("BOSS_WORKER_PRINCIPAL", "system"))
     for key, value in updates:
         lines = _set(lines, key, value)
-    # THE KNOWLEDGE-GRAPH MCP SERVER'S TOKEN, for installs that predate it. An archive update
-    # does not run install.sh, and compose refuses every service when it is missing.
-    if ensure_worker and not values.get("BOSS_KG_MCP_HTTP_TOKEN", "").strip():
-        lines = _set(lines, "BOSS_KG_MCP_HTTP_TOKEN", secrets.token_hex(24))
+    # INTERNAL SERVICE-TO-SERVICE TOKENS (engine/boss_engine/services/internal_tokens.py): one BOSS
+    # container presents it, another requires it. Minted when missing on every path that passes
+    # through here (a fresh install, `boss upgrade` / an installer rerun, `remote.sh update`) and
+    # NEVER rotated: an existing value is kept as it is.
+    #   BOSS_KG_MCP_HTTP_TOKEN: kg-mcp listens on the compose network, so it refuses to start
+    #     without one; an archive update does not run install.sh.
+    #   BOSS_MCP_TOOLS_TOKEN: BOSSAPP-1532 (35a42e529) made the bundled mcp-tools servers refuse
+    #     any caller without a credential, and no installer ever wrote this, so every install's
+    #     built-in MCP servers answered 401 to BOSS ("Token rejected").
+    # A guard test (scripts/tests/test_internal_service_tokens.py) keeps this list equal to the
+    # registry's.
+    for key in INTERNAL_SERVICE_TOKENS:
+        if not values.get(key, "").strip():
+            lines = _set(lines, key, secrets.token_hex(24))
     # THE SECRET STORE'S MASTER KEY, kept out of the database (BOSSAPP-897). No installer wrote it
     # before, so every database-store install kept its key in Postgres and refused to store a
     # Claude sign-in. Both an install (install.sh) and an archive update (remote.sh) pass through

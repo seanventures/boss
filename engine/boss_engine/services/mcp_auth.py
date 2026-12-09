@@ -199,11 +199,79 @@ def mcp_tools_client_headers(
     token = (os.environ.get(MCP_TOOLS_TOKEN_ENV) or "").strip()
     if not token:
         return headers
-    parsed = urlparse(str(url or ""))
-    host = (parsed.hostname or "").lower()
-    if host in ("mcp-tools", "127.0.0.1", "localhost", "::1"):
+    if is_bundled_mcp_tools_url(url):
         headers["Authorization"] = f"Bearer {token}"
     return headers
+
+
+def _bundled_hosts() -> frozenset[str]:
+    # BOSS_MCP_TOOLS_HOST names the host for a BOSS run outside compose (bootstrap.MCP_TOOLS_HOST);
+    # the built-in servers are registered at that host, so it is first-party too.
+    configured = (os.environ.get("BOSS_MCP_TOOLS_HOST") or "").strip().lower()
+    hosts = {"mcp-tools", "127.0.0.1", "localhost", "::1"}
+    if configured:
+        hosts.add(configured)
+    return frozenset(hosts)
+
+
+def bundled_mcp_tools_ports() -> frozenset[int]:
+    """Every port the mcp-tools service listens on (tools/mcp_tools_mux.SERVERS): the four
+    built-ins (BOSS_MCP_TOOLS_PORTS) and the AML / DQ samples (BOSS_MCP_AML_PORT / _DQ_PORT)."""
+    from ..bootstrap import mcp_tools_ports
+
+    ports = set(mcp_tools_ports())
+    for env, default in (("BOSS_MCP_AML_PORT", 8773), ("BOSS_MCP_DQ_PORT", 8774)):
+        try:
+            ports.add(int((os.environ.get(env) or "").strip() or default))
+        except ValueError:
+            ports.add(default)
+    return frozenset(ports)
+
+
+def _host_port(url: str) -> tuple[str, Optional[int]]:
+    parsed = urlparse(str(url or ""))
+    host = (parsed.hostname or "").lower()
+    try:
+        port = parsed.port or ({"http": 80, "https": 443}.get(parsed.scheme or ""))
+    except ValueError:
+        port = None
+    return host, port
+
+
+def is_bundled_mcp_tools_url(url: str) -> bool:
+    """Is this URL one of BOSS's own bundled mcp-tools servers (which take BOSS_MCP_TOOLS_TOKEN)?
+    Host AND port: the token never goes to another listener on the same host (a user's own server
+    at 127.0.0.1:<other port>)."""
+    host, port = _host_port(url)
+    return bool(host) and host in _bundled_hosts() and port in bundled_mcp_tools_ports()
+
+
+#: Compose services that are BOSS's own internals, never a person's MCP server.
+INTERNAL_MCP_HOSTS = frozenset({"mcp-tools", "kg-mcp"})
+
+
+def internal_mcp_host_problem(url: str) -> Optional[str]:
+    """Why a person may not register (or re-point) an MCP server at ``url``, or None. BOSS's own
+    tool hosts (mcp-tools, kg-mcp, BOSS_MCP_TOOLS_HOST) and the loopback listeners of mcp-tools'
+    ports are first-party: BOSS presents its service token there, so a server a person points
+    at them would be handed BOSS's sign-in. The built-ins are seeded by BOSS itself."""
+    host, port = _host_port(url)
+    if not host:
+        return None
+    configured = (os.environ.get("BOSS_MCP_TOOLS_HOST") or "").strip().lower()
+    loopback = host in ("127.0.0.1", "localhost", "::1")
+    if host in INTERNAL_MCP_HOSTS or (configured and host == configured) or (
+            loopback and port in bundled_mcp_tools_ports()):
+        return (f"{host}{f':{port}' if port else ''} is one of BOSS's own built-in tool servers; "
+                "it cannot be added as your own MCP server. Use the built-in server already in "
+                "Skills & MCP, or point this at your server's own address.")
+    return None
+
+
+def missing_mcp_tools_token() -> bool:
+    """mcp-tools requires a caller credential and this process has no BOSS_MCP_TOOLS_TOKEN to
+    present: every call BOSS itself makes to a built-in server is refused (HTTP 401)."""
+    return mcp_tools_auth_required() and not (os.environ.get(MCP_TOOLS_TOKEN_ENV) or "").strip()
 
 
 class McpToolsAuthMiddleware:

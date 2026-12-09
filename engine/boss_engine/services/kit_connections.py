@@ -80,6 +80,9 @@ _TLS = re.compile(r"starttls|smtpnotsupported|ssl|wrong version number|tls", re.
 _NOT_FOUND = re.compile(r"\b404\b|not found", re.I)
 _MISSING = re.compile(r"\bneeds\b|\brequired\b|\bfirst\b", re.I)
 _RAW = re.compile(r"[{}\":]|error|exception|http", re.I)
+#: An install that never provisioned one of its own internal tokens (internal_tokens.py) says so by
+#: name: "<VAR> is not set on this install". Checked FIRST, so it never reads as "Token rejected".
+_UNSET = re.compile(r"\b(BOSS_[A-Z0-9_]+) is not set on this install\b")
 
 
 def short_error(message: Optional[str]) -> str:
@@ -90,6 +93,9 @@ def short_error(message: Optional[str]) -> str:
     cannot be reached, a TLS mismatch, not found — and a message BOSS wrote itself, short and
     plain, is kept. apps/web/app/skills/kit-copy.ts `shortError` applies the same rules."""
     said = str(message or "").strip()
+    unset = _UNSET.search(said)
+    if unset:
+        return f"{unset.group(1)} not set"
     if _TOKEN.search(said):
         return "Token rejected"
     if _REACH.search(said):

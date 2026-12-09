@@ -426,7 +426,7 @@ def _ensure_builtin_mcp_servers(connection: Connection, project_id: str) -> None
                     description=srv["description"],
                     publisher={"id": "boss", "name": "BOSS", "kind": "system"},
                     provenance=builtin_provenance(),
-                    respect_operator=True,
+                    respect_operator=True, _seed=True,
                 )
         except Exception:  # noqa: BLE001 — the MCP sync reports a server it cannot find
             _log.warning("shipped cast: MCP server %s not ensured for %s", srv["name"],

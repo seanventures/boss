@@ -283,6 +283,16 @@ def _validated_server_identity(name: str, url: str, transport: str) -> None:
             "MCP server url must be an absolute HTTP(S) URL, e.g. http://web-intel:8770/mcp")
 
 
+def _refuse_internal_host(url: str) -> None:
+    """A person's server never sits at BOSS's own tool hosts (mcp_auth.internal_mcp_host_problem):
+    BOSS presents its mcp-tools service token there."""
+    from .mcp_auth import internal_mcp_host_problem
+
+    problem = internal_mcp_host_problem(url)
+    if problem:
+        raise McpServerError(problem)
+
+
 def _validated_stdio_target(connection: Connection, project_id: str, url: str,
                             transport: str) -> None:
     """A stdio server's address must name a template of its OWN project (BOSSAPP-850)."""
@@ -1154,9 +1164,15 @@ def register_mcp_server(
     auth: Optional[dict[str, Any]] = None,
     tool_policy: Optional[dict[str, str]] = None,
     settings: Any = None,
+    _seed: bool = False,
 ) -> dict:
+    """``_seed`` is BOSS's own seed (ensure_mcp_server: built-ins, the AML/DQ samples) and is the
+    ONLY exemption from the internal-host refusal. It is a code path, never a value a caller
+    can send: no route passes it, and a request's provenance or actor decides nothing here."""
     _validated_server_identity(name, url, transport)
     _validated_stdio_target(connection, project_id, url, transport)
+    if not _seed:
+        _refuse_internal_host(url)
     enforce_mcp_url_allowlist(connection, project_id, url, transport=transport, settings=settings)
     risk_tier = _validated_risk(risk_tier)
     data_boundary = normalize_data_boundary(data_boundary)
@@ -1276,6 +1292,8 @@ def update_mcp_server(
     transport = str(given.get("transport", current["transport"])).strip()
     _validated_server_identity(name, url, transport)
     _validated_stdio_target(connection, project_id, url, transport)
+    if url != str(current["url"]).strip():
+        _refuse_internal_host(url)
     enforce_mcp_url_allowlist(connection, project_id, url, transport=transport, settings=settings)
     if name.lower() != current["name"].lower() and _name_taken(
             connection, project_id, name, except_id=server_id):
@@ -1555,8 +1573,13 @@ def ensure_mcp_server(
     provenance: Optional[dict[str, Any]] = None,
     tool_risk_overrides: Optional[dict[str, int]] = None,
     respect_operator: bool = False,
+    _seed: bool = False,
 ) -> Optional[dict]:
     """Idempotently register a server by (project, name).
+
+    ``_seed`` is set only by BOSS's own seed of the servers it ships (bootstrap, shipped_cast,
+    step_agents, the AML/DQ samples): those may sit at mcp-tools. A bundle import is a person's
+    and is held to the internal-host refusal like any registration.
 
     Returns None, and writes nothing, for a server an operator deleted: the seed is additive
     only and never resurrects what a person removed. That memory is seed_exclusions (kind
@@ -1576,6 +1599,8 @@ def ensure_mcp_server(
     if seed_exclusions.is_excluded(connection, project_id, "mcp_server", name):
         return None
     _validated_server_identity(name, url, transport)
+    if not _seed:
+        _refuse_internal_host(url)
     enforce_mcp_url_allowlist(connection, project_id, url, transport=transport)
     risk_tier = _validated_risk(risk_tier)
     data_boundary = normalize_data_boundary(data_boundary)
@@ -1610,7 +1635,7 @@ def ensure_mcp_server(
         connection, project_id, name, url,
         transport=transport, risk_tier=risk_tier, data_boundary=data_boundary, description=description,
         publisher=publisher, provenance=provenance,
-        tool_risk_overrides=tool_risk_overrides, actor="bootstrap",
+        tool_risk_overrides=tool_risk_overrides, actor="bootstrap", _seed=_seed,
     )
 
 
