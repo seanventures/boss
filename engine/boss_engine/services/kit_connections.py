@@ -82,6 +82,8 @@ _MISSING = re.compile(r"\bneeds\b|\brequired\b|\bfirst\b", re.I)
 _RAW = re.compile(r"[{}\":]|error|exception|http", re.I)
 #: An install that never provisioned one of its own internal tokens (internal_tokens.py) says so by
 #: name: "<VAR> is not set on this install". Checked FIRST, so it never reads as "Token rejected".
+#: A step-up not completed (R5-3): the confirmation to do, never the code.
+_STEP_UP = re.compile(r"confirm it.s you|\bstep_up_(?:required|not_confirmed)\b", re.I)
 _UNSET = re.compile(r"\b(BOSS_[A-Z0-9_]+) is not set on this install\b")
 
 
@@ -96,6 +98,8 @@ def short_error(message: Optional[str]) -> str:
     unset = _UNSET.search(said)
     if unset:
         return f"{unset.group(1)} not set"
+    if _STEP_UP.search(said):
+        return "Confirm it's you"
     if _TOKEN.search(said):
         return "Token rejected"
     if _REACH.search(said):

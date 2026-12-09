@@ -413,6 +413,18 @@ async def _enforce_access(conn: HTTPConnection) -> None:
             if ctx is not None:
                 _bind_actor(conn, route, ctx, body)
         return
+    if (not outcome.allowed and outcome.reason == authz.DenyReason.STEP_UP_REQUIRED
+            and mode == AuthzMode.ENFORCE and isinstance(conn, Request)):
+        # A REQUEST THAT CAN NEVER SUCCEED SAYS SO BEFORE STEP-UP (R5-2): the caller is signed in
+        # and allowed, only the fresh check is missing; asking them to confirm who they are, then
+        # refusing what they sent, wastes the confirmation and hides the reason.
+        check = before_step_up_check(endpoint)
+        if check is not None:
+            problem = await run_in_threadpool(check, body if isinstance(body, dict) else {})
+            if problem:
+                from fastapi import HTTPException
+
+                raise HTTPException(status_code=422, detail=problem)
     method = conn.scope.get("method") or "WS"
     path_template = getattr(route, "path", None) or conn.scope.get("path", "")
     LEDGER.record(router_key=router_key, method=method, path_template=path_template,
@@ -473,6 +485,25 @@ def actor_is_a_filter(fn: Any) -> Any:
     route's own permission (audit:read) already decides what may be filtered."""
     fn._boss_actor_is_filter = True
     return fn
+
+
+BEFORE_STEP_UP_ATTR = "_boss_before_step_up"
+
+
+def checks_before_step_up(check: Callable[[dict], Optional[str]]) -> Callable[[Any], Any]:
+    """Mark a route whose request body can be refused on its own, before step-up is asked for.
+    ``check(body)`` returns the refusal sentence (answered 422), or None. It sees only the
+    request's own body, reads nothing else, and runs only for a caller who is signed in and
+    holds the permission (the sole missing piece being step-up). The handler still enforces the
+    same rule itself; this only moves the answer in front of the confirmation."""
+    def deco(fn: Any) -> Any:
+        setattr(fn, BEFORE_STEP_UP_ATTR, check)
+        return fn
+    return deco
+
+
+def before_step_up_check(endpoint: Any) -> Optional[Callable[[dict], Optional[str]]]:
+    return getattr(endpoint, BEFORE_STEP_UP_ATTR, None)
 
 
 def _route_takes_actor(route: Any) -> tuple[bool, bool]:

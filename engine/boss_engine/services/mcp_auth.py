@@ -186,22 +186,53 @@ def verify_mcp_tools_caller(
     )
 
 
-def mcp_tools_client_headers(
-    url: str,
-    *,
-    existing_headers: Optional[Mapping[str, str]] = None,
+#: The provenance sources only BOSS's own seed writes (mcp_registry: register/ensure with
+#: ``_seed``; any other caller's claim of them is rewritten on the way in).
+SEEDED_SOURCES = frozenset({"builtin", "builtin_edited"})
+
+
+def _provenance(server: Mapping[str, Any]) -> dict[str, Any]:
+    raw = server.get("provenance") if isinstance(server, Mapping) else None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "{}")
+        except ValueError:
+            raw = {}
+    return dict(raw) if isinstance(raw, Mapping) else {}
+
+
+def is_seeded_row(server: Mapping[str, Any]) -> bool:
+    """Is this MCP server ROW one BOSS itself seeded, still at the address it seeded? A built-in
+    a person re-pointed ("builtin_edited" at another URL) is theirs now; one whose only edit was
+    the Reviewed tick keeps its seeded address and stays first-party."""
+    prov = _provenance(server)
+    source = str(prov.get("source") or "")
+    url = str((server or {}).get("url") or "").strip()
+    if source == "builtin":
+        return True
+    return source == "builtin_edited" and url == str(prov.get("seeded_url") or "").strip()
+
+
+def seeded_row_headers(
+    server: Mapping[str, Any],
+    headers: Optional[Mapping[str, str]] = None,
 ) -> dict[str, str]:
-    """Attach the first-party ``BOSS_MCP_TOOLS_TOKEN`` bearer when calling a bundled mcp-tools
-    host and no Authorization header is already set."""
-    headers = dict(existing_headers or {})
-    if any(k.lower() == "authorization" for k in headers):
-        return headers
+    """THE ONE PLACE BOSS's service token is attached to an outgoing MCP request (R5-2).
+
+    Bound to the ROW, not the URL: only a server row BOSS seeded (``is_seeded_row``) at one of
+    mcp-tools' own listeners (``is_bundled_mcp_tools_url``) gets ``BOSS_MCP_TOOLS_TOKEN``, and
+    only when the row carries no sign-in of its own. A URL a person typed — Test connection, a
+    probe before saving, a registration — has no seeded row and never carries it.
+    mcp_registry.auth_headers, which every saved-server road uses, is the only caller."""
+    out = dict(headers or {})
+    if any(k.lower() == "authorization" for k in out):
+        return out
+    if not is_seeded_row(server) or not is_bundled_mcp_tools_url(str(server.get("url") or "")):
+        return out
     token = (os.environ.get(MCP_TOOLS_TOKEN_ENV) or "").strip()
-    if not token:
-        return headers
-    if is_bundled_mcp_tools_url(url):
-        headers["Authorization"] = f"Bearer {token}"
-    return headers
+    if token:
+        out["Authorization"] = f"Bearer {token}"
+    return out
 
 
 def _bundled_hosts() -> frozenset[str]:
@@ -248,6 +279,13 @@ def is_bundled_mcp_tools_url(url: str) -> bool:
 
 #: Compose services that are BOSS's own internals, never a person's MCP server.
 INTERNAL_MCP_HOSTS = frozenset({"mcp-tools", "kg-mcp"})
+
+
+def internal_host_problem_in_body(body: Mapping[str, Any]) -> Optional[str]:
+    """The internal-host refusal for a request body's ``url`` (the API's before-step-up check on
+    every route that contacts or saves a person-supplied MCP URL)."""
+    url = body.get("url") if isinstance(body, Mapping) else None
+    return internal_mcp_host_problem(str(url)) if isinstance(url, str) and url.strip() else None
 
 
 def internal_mcp_host_problem(url: str) -> Optional[str]:

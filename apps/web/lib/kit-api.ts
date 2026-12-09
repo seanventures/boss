@@ -3,7 +3,8 @@
  * through apiWrite (one press, one effect). A failed write resolves to `{ok: false, error,
  * field}` rather than throwing, so a drawer can put the sentence where it belongs.
  */
-import { apiWrite } from "./api-write";
+import { stepUpCode } from "./api-error";
+import { apiWrite, stepUpRetrySentence } from "./api-write";
 import type { Ability, CrewTest, GrantResult, Kit, McpCatalogueEntry, McpTestResult, TestResult } from "./kit-types";
 
 export type Result<T> = { ok: true; data: T } | { ok: false; error: string; field?: string | null; status?: number };
@@ -22,7 +23,8 @@ async function read<T>(url: string): Promise<Result<T>> {
   }
 }
 
-async function write<T>(url: string, body: Record<string, unknown>, _label: string): Promise<Result<T>> {
+async function write<T>(url: string, body: Record<string, unknown>, label: string,
+                        purpose?: string): Promise<Result<T>> {
   try {
     // No press scope: a long Test all must not refuse a toggle pressed meanwhile. apiWrite still
     // makes each press one effect (its Idempotency-Key and in-flight dedupe).
@@ -30,7 +32,14 @@ async function write<T>(url: string, body: Record<string, unknown>, _label: stri
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) return { ok: false, error: String(data?.error ?? `HTTP ${r.status}`), field: data?.field ?? null, status: r.status };
+    if (!r.ok) {
+      // A STEP-UP THAT WAS NOT COMPLETED (R5-3) is said in words with the retry, never as the
+      // API's code "step_up_required" under a field or in a toast.
+      if (stepUpCode(data).code) {
+        return { ok: false, error: stepUpRetrySentence(label, purpose), field: null, status: r.status };
+      }
+      return { ok: false, error: String(data?.error ?? `HTTP ${r.status}`), field: data?.field ?? null, status: r.status };
+    }
     return { ok: true, data: data as T };
   } catch (e) {
     return { ok: false, error: String((e as Error)?.message ?? e), status: 0 };
@@ -85,7 +94,7 @@ export const mcpApi = {
   test: (projectId: string, actor: string, url: string, auth: McpAuthInput | null) =>
     write<McpTestResult>("/api/mcp", { action: "test", project_id: projectId, actor, url, auth }, "Save & test"),
   register: (projectId: string, actor: string, server: Record<string, unknown>) =>
-    write<McpServer>("/api/mcp", { action: "register", project_id: projectId, actor, server }, "Save & test"),
+    write<McpServer>("/api/mcp", { action: "register", project_id: projectId, actor, server }, "Add server", "add a server"),
   update: (projectId: string, actor: string, serverId: string, changes: Record<string, unknown>) =>
     write<McpServer>("/api/mcp", { action: "update", project_id: projectId, actor, server_id: serverId, changes }, "Save"),
   review: (projectId: string, actor: string, serverId: string) =>

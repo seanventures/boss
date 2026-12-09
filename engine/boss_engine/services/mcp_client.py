@@ -433,10 +433,10 @@ class MCPClient:
         # No token passthrough (IDENTITY.md §7.14): an upstream server gets only its OWN stored auth,
         # never a BOSS session, key, run token, DPoP proof or egress credential.
         from boss_engine.identity.tokens import refuse_passthrough
-        from .mcp_auth import mcp_tools_client_headers
 
+        # BOSS's service token is never added here by URL (R5-2): it travels only in the headers
+        # mcp_registry.auth_headers built for a seeded server row (mcp_auth.seeded_row_headers).
         upstream = refuse_passthrough(headers or {})
-        upstream = mcp_tools_client_headers(url, existing_headers=upstream)
         if url.startswith("stdio://"):
             # A STDIO SERVER (BOSSAPP-850): the supervisor runs it in a sandboxed container and
             # bridges it to a loopback streamable-HTTP listener. Its own auth becomes the env
@@ -665,10 +665,8 @@ class MCPClient:
     def _upstream(self, url: str, headers: Optional[dict], extra: Optional[dict] = None
                   ) -> dict:
         from boss_engine.identity.tokens import refuse_passthrough
-        from .mcp_auth import mcp_tools_client_headers
 
         upstream = refuse_passthrough(headers or {})
-        upstream = mcp_tools_client_headers(url, existing_headers=upstream)
         if extra:
             upstream = {**upstream, **refuse_passthrough(extra)}
         return upstream

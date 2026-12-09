@@ -291,7 +291,10 @@ def test_doctor_and_setup_name_the_missing_token(monkeypatch):
 
 def test_with_the_token_bosss_calls_reach_mcp_tools(monkeypatch):
     """Both sides read the same variable: the client attaches it, the server accepts it."""
-    from boss_engine.services.mcp_auth import mcp_tools_client_headers, verify_mcp_tools_caller
+    from boss_engine.services.mcp_auth import seeded_row_headers, verify_mcp_tools_caller
+
+    def mcp_tools_client_headers(url):    # a row BOSS seeded at `url` (R5-2: row, not URL)
+        return seeded_row_headers({"url": url, "provenance": {"source": "builtin"}}, {})
 
     monkeypatch.setenv("BOSS_MCP_TOOLS_TOKEN", "fixture-token")
     monkeypatch.delenv("BOSS_MCP_TOOLS_REQUIRE_AUTH", raising=False)
@@ -306,7 +309,10 @@ def test_with_the_token_bosss_calls_reach_mcp_tools(monkeypatch):
 # ---- the token goes only to BOSS's own tool servers ------------------------------------------
 
 def test_the_token_goes_only_to_mcp_tools_ports(monkeypatch):
-    from boss_engine.services.mcp_auth import mcp_tools_client_headers
+    from boss_engine.services.mcp_auth import seeded_row_headers
+
+    def mcp_tools_client_headers(url):    # a row BOSS seeded at `url`
+        return seeded_row_headers({"url": url, "provenance": {"source": "builtin"}}, {})
 
     monkeypatch.setenv("BOSS_MCP_TOOLS_TOKEN", "fixture-token")
     for env in ("BOSS_MCP_TOOLS_PORTS", "BOSS_MCP_AML_PORT", "BOSS_MCP_DQ_PORT", "BOSS_MCP_TOOLS_HOST"):
