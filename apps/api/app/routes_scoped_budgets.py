@@ -25,6 +25,7 @@ from fastapi import APIRouter, Body, Request
 from fastapi.responses import JSONResponse
 
 from boss_engine.identity import P, Scope, permit
+from .request_bodies import ScopedBudgetSetBody
 
 
 def _refuse(status: int, error: str, detail: str = "") -> JSONResponse:
@@ -76,7 +77,8 @@ def build_scoped_budgets_router(engine_getter: Optional[Callable[[], Any]] = Non
 
     @router.post("/v1/budget-policies/scoped", status_code=201)
     @permit(P.BUDGET_MANAGE, scope=Scope.org())
-    def set_scoped_budget(request: Request, payload: dict = Body(...)) -> Any:
+    def set_scoped_budget(request: Request, payload: ScopedBudgetSetBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         body = payload or {}
         try:
             body = scoped_budgets.apply_preset(body)

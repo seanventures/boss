@@ -31,6 +31,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from boss_engine.identity import P, Scope, audit, permit
 from boss_engine.identity.declarations import PublicReason, public
+from .request_bodies import ExtensionInstallBody, ExtensionPreviewBody
 
 
 def _refuse(status: int, error: str, detail: str = "") -> JSONResponse:
@@ -113,7 +114,8 @@ def build_extensions_router(engine_getter: Optional[Callable[[], Any]] = None,
 
     @router.post("/v1/extensions/preview")
     @permit(P.INSTANCE_MANAGE, scope=Scope.org(), readonly_post=True)
-    def preview_extension(payload: dict = Body(...)) -> Any:
+    def preview_extension(payload: ExtensionPreviewBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         source = str((payload or {}).get("source") or "").strip()
         if not source:
             return _refuse(422, "source_required", "give the path of a bundle directory or archive")
@@ -124,7 +126,8 @@ def build_extensions_router(engine_getter: Optional[Callable[[], Any]] = None,
 
     @router.post("/v1/extensions/install")
     @permit(P.INSTANCE_MANAGE, scope=Scope.org())
-    def install_extension(request: Request, payload: dict = Body(...)) -> Any:
+    def install_extension(request: Request, payload: ExtensionInstallBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         body = payload or {}
         source = str(body.get("source") or "").strip()
         accept = body.get("accept")

@@ -674,6 +674,10 @@ ID_PARAM_KINDS: dict[str, tuple[str, ...]] = {
     "recommendation_id": ("boss_recommendation",),
     #: the org's registry repository, or a project's binding of one
     "repo_id": ("github_repo", "github_repository_binding"), "repo_ids": ("github_repo",),
+    #: the org registry's allow-list (PUT /v1/github/repos/allowed), and a suggestion's bindings
+    "allowed_ids": ("github_repo",), "binding_ids": ("github_repository_binding",),
+    #: the project a role-scoped budget applies in (POST /v1/budget-policies/scoped)
+    "role_project_id": ("project",),
     "rerun_id": ("validation_rerun",),
     "review_id": ("architecture_review", "deliverable_review"),
     "draft_id": ("workflow_design_draft",),

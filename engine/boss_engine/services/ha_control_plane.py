@@ -346,7 +346,11 @@ class PostgresLeaseBackend:
         self.connection = connection
 
     def ensure_table(self) -> None:
-        self.connection.execute(text(_SCHEDULER_LEASES_DDL))
+        """The owner's migration applies the table (db.SERVICE_SCHEMAS); this runs its DDL only
+        when it is really missing (a database the boot never migrated)."""
+        from ..db import ensure_service_schema
+
+        ensure_service_schema(self.connection, _SCHEDULER_LEASES_DDL)
 
     def _try_advisory_lock(self, family: str) -> tuple[bool, int]:
         lock_key = advisory_lock_key_for_family(family)

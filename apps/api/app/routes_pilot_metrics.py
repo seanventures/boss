@@ -18,6 +18,7 @@ from fastapi import APIRouter, Body, Request
 from fastapi.responses import JSONResponse, Response
 
 from boss_engine.identity import P, Scope, permit
+from .request_bodies import PilotBaselineBody
 
 
 def _refuse(status: int, error: str, detail: str = "") -> JSONResponse:
@@ -106,7 +107,8 @@ def build_pilot_metrics_router(engine_getter: Optional[Callable[[], Any]] = None
 
     @router.post("/v1/pilot-metrics/baseline")
     @permit(P.BUDGET_MANAGE, scope=Scope.org())
-    def set_pilot_baseline(request: Request, payload: dict = Body(...)) -> Any:
+    def set_pilot_baseline(request: Request, payload: PilotBaselineBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         body = payload or {}
         values = body.get("values")
         if not isinstance(values, dict):

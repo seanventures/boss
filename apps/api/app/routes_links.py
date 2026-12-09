@@ -26,6 +26,7 @@ from sqlalchemy import text
 
 from boss_engine.db import begin
 from boss_engine.identity import P, Scope, audit, permit
+from .request_bodies import AppLinkCreateBody, TestUsersRevealBody
 
 SPEC = "APP_TEMPLATES_AND_SECURITY_LOOP.md §5.6"
 
@@ -74,7 +75,8 @@ def build_links_router() -> APIRouter:
 
     @router.post("/v1/apps/{app_key}/links")
     @permit(P.APP_LINK_MANAGE, scope=Scope.project(body="project_id"))
-    def create_link(app_key: str, request: Request, payload: dict = Body(...)) -> Any:
+    def create_link(app_key: str, request: Request, payload: AppLinkCreateBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         project_id = str(payload.get("project_id") or "")
         try:
             with begin() as db:
@@ -127,7 +129,8 @@ def build_links_router() -> APIRouter:
     # D9: the generated test-user passwords, behind app_secret:write (step-up), audited.
     @router.post("/v1/apps/{app_key}/test-users/reveal")
     @permit(P.APP_SECRET_WRITE, scope=Scope.project(body="project_id"))
-    def reveal_test_users(app_key: str, request: Request, payload: dict = Body(...)) -> Any:
+    def reveal_test_users(app_key: str, request: Request, payload: TestUsersRevealBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         project_id = str(payload.get("project_id") or "")
         env = str(payload.get("env") or "preview")
         if env not in links.ENVS:

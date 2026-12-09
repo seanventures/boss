@@ -17,6 +17,7 @@ from fastapi import APIRouter, Body, Request
 from fastapi.responses import JSONResponse
 
 from boss_engine.identity import P, Scope, audit, permit
+from .request_bodies import InstanceAdminAddBody
 
 
 def _refuse(status: int, error: str, detail: str = "") -> JSONResponse:
@@ -69,7 +70,8 @@ def build_instance_router(engine_getter: Optional[Callable[[], Any]] = None) -> 
 
     @router.post("/v1/instance/admins", status_code=201)
     @permit(P.INSTANCE_MANAGE, scope=Scope.org())
-    def add_instance_admin(request: Request, payload: dict = Body(...)) -> Any:
+    def add_instance_admin(request: Request, payload: InstanceAdminAddBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         principal_id = str((payload or {}).get("principal_id") or "").strip()
         if not principal_id:
             return _refuse(422, "principal_id_required")

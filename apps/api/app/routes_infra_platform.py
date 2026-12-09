@@ -28,6 +28,7 @@ from boss_engine.db import begin
 
 from .request_bodies import StackDeployExecuteBody  # job_id, worker_id, lease_token
 from boss_engine.identity import P, Scope, audit, permit
+from .request_bodies import InfraOperationBody
 
 
 def _refuse(status: int, error: str, detail: str = "") -> JSONResponse:
@@ -140,7 +141,8 @@ def build_infra_platform_router() -> APIRouter:
 
     @router.post("/v1/infra/platform/resources/operations")
     @permit(P.INFRA_PROVISION, scope=Scope.project(body="project_id"))
-    def request_infra_operation(request: Request, payload: dict = Body(...)) -> Any:
+    def request_infra_operation(request: Request, payload: InfraOperationBody = Body(...)) -> Any:
+        payload = payload.payload()  # the dict it always read (documented fields)
         from boss_engine.config import get_settings
         from boss_engine.platform.operations import OperationRefused, request_operation
         try:
