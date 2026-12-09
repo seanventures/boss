@@ -26,6 +26,12 @@ BUCKETS = frozenset({
     # A run's public hook door (services/run_hooks.py, BOSSAPP-1516): per caller address and per
     # token, counted before anything is looked up, so a guesser learns nothing from being slowed.
     "run_hook.ip", "run_hook.token",
+    # The API's high-cost paths (apps/api/app/main.py DbRateLimiter, BOSSAPP-1506/1640): per
+    # (client address, project, actor), shared by every API process.
+    "api.high_cost",
+    # The start card's model judgment, once per JUDGE_EVERY_S per (person, project)
+    # (apps/api/app/routers/project_experience.py).
+    "staffing.judge",
 })
 
 

@@ -44,6 +44,8 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import text
 
+from ..read_memo import per_read
+
 logger = logging.getLogger(__name__)
 
 #: The org_settings key prefix for a model knob, and the row naming the org's model home.
@@ -102,6 +104,7 @@ def _decode(value: Any) -> Any:
     return value
 
 
+@per_read("org_models.org_of", tables=("projects", "workspaces"))
 def org_of(connection: Any, project_id: Optional[str]) -> Optional[str]:
     """The org a project belongs to; None when it cannot be said (no such project or tables)."""
     if not project_id or connection is None:
@@ -116,8 +119,29 @@ def org_of(connection: Any, project_id: Optional[str]) -> Optional[str]:
     return str(value) if value else None
 
 
+def prime_orgs_of(connection: Any, project_ids: Iterable[str]) -> None:
+    """Inside a GET (boss_engine/read_memo.py): every project's org in ONE statement, so each
+    org_of that follows is a memo hit (the Projects summary asked once per card). Outside a GET,
+    nothing: org_of reads as it always did."""
+    from .. import read_memo
+
+    ids = [str(p) for p in dict.fromkeys(project_ids) if p]
+    if not ids or connection is None or not read_memo.active():
+        return
+    try:
+        with _nested(connection):
+            rows = connection.execute(text(
+                "SELECT p.id, w.org_id FROM projects p JOIN workspaces w ON w.id = p.workspace_id "
+                "WHERE p.id = ANY(:ids)"), {"ids": ids}).all()
+    except Exception:  # noqa: BLE001 — org_of reads each one itself, as before
+        return
+    found = {str(r[0]): (str(r[1]) if r[1] else None) for r in rows}
+    read_memo.prime("org_models.org_of", {(pid,): found.get(pid) for pid in ids})
+
+
 # ── the knobs ────────────────────────────────────────────────────────────────────────────────
 
+@per_read("org_models.org_values", tables=("projects", "workspaces", "org_settings"))
 def org_values(connection: Any, project_id: Optional[str], *, org_id: Optional[str] = None
                ) -> dict[str, Any]:
     """{knob: value} the project's org has set. Never raises: an install without the table, or a
@@ -140,6 +164,7 @@ def org_values(connection: Any, project_id: Optional[str], *, org_id: Optional[s
     return out
 
 
+@per_read("org_models.org_row", tables=("org_settings",))
 def org_row(connection: Any, org_id: str, knob: str) -> Optional[dict[str, Any]]:
     try:
         with _nested(connection):

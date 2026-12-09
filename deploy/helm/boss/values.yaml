@@ -98,6 +98,11 @@ serviceAccount:
 # ==============================================================================
 api:
   replicaCount: 2
+  # Worker processes in each API pod (apps/api/serve.py BOSS_API_WORKERS): "auto" is the pod's CPU
+  # limit in whole cores (cgroup cpu.max; 1 with the 1000m limit below), or a number. Served with
+  # ONE until every piece of state the API keeps in memory has moved to the database
+  # (BOSSAPP-1640). Each process is ~400-600 MiB: raise resources.limits.memory with it.
+  workers: "auto"
   port: 8000
   terminationGracePeriodSeconds: 60
   preStopSleepSeconds: 5

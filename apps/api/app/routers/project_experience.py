@@ -491,21 +491,30 @@ class StaffingBody(NewWorkBody):
 
 #: A person's card may ask the model at most once per this many seconds per project; a call
 #: inside the window shows what is already judged, or the rule's pick (it never waits).
-JUDGE_EVERY_S = 6.0
-_JUDGED_AT: dict[tuple[str, str], float] = {}
+#: Counted in Postgres (identity_rate_limits), so every API process shares the window
+#: (BOSSAPP-1640: no limit is kept in one process's memory).
+JUDGE_EVERY_S = 6
+JUDGE_BUCKET = "staffing.judge"
 
 
 def _may_judge_now(actor: str, project_id: str) -> bool:
-    import time
+    from boss_engine.identity import ratelimit
 
-    now = time.monotonic()
-    for key in [k for k, at in _JUDGED_AT.items() if now - at > 600]:
-        _JUDGED_AT.pop(key, None)
-    last = _JUDGED_AT.get((actor, project_id))
-    if last is not None and now - last < JUDGE_EVERY_S:
+    try:
+        with begin(_engine) as connection:
+            return ratelimit.hit(JUDGE_BUCKET, f"{actor}|{project_id}", limit=1,
+                                 window_seconds=JUDGE_EVERY_S, db=connection).allowed
+    except Exception:  # noqa: BLE001 — an unreadable window: the rule's pick shows, no model call
         return False
-    _JUDGED_AT[(actor, project_id)] = now
-    return True
+
+
+def forget_judged() -> None:
+    """Every person's window ends now (tests: 'past the per-person window')."""
+    from sqlalchemy import text
+
+    with begin(_engine) as connection:
+        connection.execute(text("DELETE FROM identity_rate_limits WHERE bucket = :b"),
+                           {"b": JUDGE_BUCKET})
 
 
 @router.post("/v1/projects/{project_id}/work/staffing")

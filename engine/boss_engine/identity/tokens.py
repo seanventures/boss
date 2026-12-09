@@ -20,9 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
-import threading
 import time
-from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
@@ -522,44 +520,17 @@ def _verify_actor(token: str, *, db: Any, now: int) -> dict[str, Any]:
     return raw
 
 
-# in-process fallback limiter (used only while S1's Postgres limiter is not built; it still limits)
-_LOCAL_HITS_MAX = 4_096
-_local_hits: "OrderedDict[str, deque]" = OrderedDict()
-_local_lock = threading.Lock()
-
-
 def _rate_limit(run_id: str, *, db: Any) -> None:
+    """60 exchanges a minute per run, counted in Postgres (identity_rate_limits): every API
+    process shares the window (BOSSAPP-1640; the in-process fallback kept for before S1's limiter
+    existed is gone)."""
     from . import ratelimit
 
-    try:
-        decision = ratelimit.hit("token_exchange.run", run_id, limit=EXCHANGE_LIMIT_PER_MINUTE,
-                                 window_seconds=60, db=db)
-        allowed, retry = decision.allowed, decision.retry_after_seconds
-    except NotImplementedError:
-        now = time.monotonic()
-        with _local_lock:
-            q = _local_hits.get(run_id)
-            if q is None:
-                if len(_local_hits) >= _LOCAL_HITS_MAX:
-                    stale = [k for k, v in _local_hits.items() if not v or now - v[-1] > 60]
-                    for k in stale:
-                        _local_hits.pop(k, None)
-                    while len(_local_hits) >= _LOCAL_HITS_MAX:
-                        _local_hits.popitem(last=False)
-                q = deque()
-                _local_hits[run_id] = q
-            else:
-                _local_hits.move_to_end(run_id)
-            while q and now - q[0] > 60:
-                q.popleft()
-            allowed = len(q) < EXCHANGE_LIMIT_PER_MINUTE
-            if allowed:
-                q.append(now)
-            retry = int(60 - (now - q[0])) + 1 if q and not allowed else None
-            if not q:
-                _local_hits.pop(run_id, None)
-    if not allowed:
-        raise TokenError("rate_limited", 429, "exchange_flood", retry_after=retry or 60)
+    decision = ratelimit.hit("token_exchange.run", run_id, limit=EXCHANGE_LIMIT_PER_MINUTE,
+                             window_seconds=60, db=db)
+    if not decision.allowed:
+        raise TokenError("rate_limited", 429, "exchange_flood",
+                         retry_after=decision.retry_after_seconds or 60)
 
 
 def exchange_token(request: TokenExchangeRequest, *, htm: str, htu: str, db: Any) -> IssuedToken:

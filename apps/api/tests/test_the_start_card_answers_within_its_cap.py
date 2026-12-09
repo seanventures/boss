@@ -58,7 +58,7 @@ def slow_model(monkeypatch):
     judge.calls = calls
     monkeypatch.setattr(step_staffing, "_model_ready", lambda *a, **k: True)
     monkeypatch.setattr(step_staffing, "ask_model", judge)
-    monkeypatch.setattr(px, "_JUDGED_AT", {})
+    px.forget_judged()
     yield judge
     release.set()
     deadline = time.monotonic() + 10
@@ -100,7 +100,7 @@ def test_a_card_read_answers_within_its_cap_while_the_model_is_slow(world, clien
         assert first.json()["pending"] is True and first.json()["steps"]
         assert len(slow_model.calls) == 1
         # The console reads again while the judgment still runs: joined, never waited on.
-        px._JUDGED_AT.clear()  # noqa: SLF001 — past the per-person window
+        px.forget_judged()  # past the per-person window
         again, took = _timed(lambda: client.post(path, json={"kind": "feature", "text": UI}))
         assert again.status_code == 200, again.text
         assert took < cap, f"the second read took {took:.1f}s (cap {cap:.1f}s)"
