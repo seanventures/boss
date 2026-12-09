@@ -11,6 +11,10 @@
  */
 export const WRITING_GET_TWIN_SUFFIX = "/load";
 
+/** Sent by the console's own writing-GET twin call (lib/console-reads.ts) so lib/px-cache.ts can
+ *  tell that read from a real write whose path merely ends in `/load` (Agent ops' Load demo). */
+export const WRITING_GET_TWIN_HEADER = "x-boss-writing-get-twin";
+
 /** `/v1/kit?project_id=x` → `/v1/kit/load?project_id=x` (an absolute URL works too). */
 export function loadPath(path: string): string {
   const cut = path.search(/[?#]/);

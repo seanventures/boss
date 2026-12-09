@@ -25,7 +25,7 @@ import {
 import { compileAgentProcessAction, saveAgentProcessTemplateAction, startAgentProcessAction } from "./agent-process-actions";
 import { SubmitButton } from "./submit-button";
 
-import { callAction } from "../lib/call-action";
+import { callAction, callRead } from "../lib/call-action";
 import { couldNot } from "../lib/action-result";
 const DEFAULT_PROCESS_KEY = "prd_to_accepted_work";
 
@@ -54,8 +54,8 @@ export function AgentProcesses({
 
   const reload = () =>
     Promise.all([
-      callAction(readAgentProcessTemplates, undefined, "autopilot:read")(projectId),
-      callAction(readAgentProcessRuns, undefined, "autopilot:read")(projectId),
+      callRead(readAgentProcessTemplates, "autopilot:read")(projectId),
+      callRead(readAgentProcessRuns, "autopilot:read")(projectId),
     ]).then(([templateResult, runResult]) => {
       const nextErrors: string[] = [];
       if (templateResult.ok && templateResult.data) {
@@ -75,8 +75,8 @@ export function AgentProcesses({
     let alive = true;
     setLoading(true);
     Promise.all([
-      callAction(readAgentProcessTemplates, undefined, "autopilot:read")(projectId),
-      callAction(readAgentProcessRuns, undefined, "autopilot:read")(projectId),
+      callRead(readAgentProcessTemplates, "autopilot:read")(projectId),
+      callRead(readAgentProcessRuns, "autopilot:read")(projectId),
     ]).then(([templateResult, runResult]) => {
       if (!alive) return;
       const nextErrors: string[] = [];
@@ -125,7 +125,7 @@ export function AgentProcesses({
     setDetailLoading(true);
     setError(null);
     startTransition(async () => {
-      const result = await callAction(readAgentProcessRun, undefined, "autopilot:read")(projectId, runId);
+      const result = await callRead(readAgentProcessRun, "autopilot:read")(projectId, runId);
       if (result.ok && result.data) {
         setSteps(mapProcessSteps(result.data));
         setDetailLoading(false);

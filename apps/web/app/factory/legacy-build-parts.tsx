@@ -97,7 +97,7 @@ export function failingGatesOf(ctx: Record<string, unknown> | null | undefined):
   return [];
 }
 
-import { callAction } from "../../lib/call-action";
+import { callAction, callRead } from "../../lib/call-action";
 import { useOnScreen } from "../../lib/area-shown";
 export function RetryControls(
   { runId, failingGates = [], compact = false }:
@@ -1748,7 +1748,7 @@ export function QaBenchmarkEvidence({ runId, benchmarkName }: { runId: string; b
   const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     let cancelled = false;
-    void callAction(readQaBenchmarkReport, undefined, "code_task:read")(runId).then((value) => {
+    void callRead(readQaBenchmarkReport, "code_task:read")(runId).then((value) => {
       if (!cancelled) {
         setReport(value);
         setLoaded(true);
@@ -1888,7 +1888,7 @@ export function CodeTaskSteps({ runId, live, phaseTimings, currentPhase, current
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
-      const data = await callAction(readCodeTaskActivity, undefined, "code_task:read")(runId);
+      const data = await callRead(readCodeTaskActivity, "code_task:read")(runId);
       if (!cancelled) { setCalls(data); setLoaded(true); }
     };
     void load();

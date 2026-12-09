@@ -17,6 +17,16 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/",
 }));
 
+// THE BROWSER'S RULE, HERE: the press relay is a server action, and React refuses a browser
+// function handed to it. In vitest it would be a plain function and hide the mistake.
+const relay = vi.hoisted(() => ({ calls: 0 }));
+vi.mock("../app/press-relay", () => ({
+  runPressedAction: async () => {
+    relay.calls += 1;
+    throw new Error("Client Functions cannot be passed directly to Server Functions");
+  },
+}));
+
 const cache = await import("../lib/px-cache");
 const { FocusedAgents } = await import("../app/focused-agents-ui");
 const { ProcessManager } = await import("../app/process-manager-ui");
@@ -25,6 +35,7 @@ const { readProcessManager } = await import("../lib/console-reads");
 const keptKeys = () => Object.keys(window.sessionStorage).filter((k) => k.startsWith("boss.px1:"));
 let calls: Call[];
 beforeEach(() => {
+  relay.calls = 0;
   cache.resetPxCache();
   window.sessionStorage.clear();
   calls = stubFetch((c) => (c.path === "/v1/projects/summary" ? { body: { items: [] } }
@@ -47,6 +58,9 @@ it.each([
   await act(async () => { $("[data-testid=open-panel]")!.click(); });
   for (let i = 0; i < 6; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
   expect(calls.some((c) => c.path === "/v1/focused-agents" || c.path === "/v1/process-manager")).toBe(true);
+  // Through the real UI call path (callRead), never the press relay a browser would refuse.
+  expect(relay.calls).toBe(0);
+  expect(document.body.textContent ?? "").not.toMatch(/Client Functions|unavailable/i);
   expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
   expect(cache.cachedPx("/v1/projects/summary")).not.toBeNull();
   expect(keptKeys().some((k) => k.endsWith("/v1/projects/summary"))).toBe(true);
@@ -62,7 +76,7 @@ it("their loads are GETs, never server actions (a server action is a POST the wa
   const { codeOnly } = await import("./_helpers/source");
   for (const [file, read] of [["app/focused-agents-ui.tsx", "readFocusedAgents("], ["app/process-manager-ui.tsx", "readProcessManager("]]) {
     const code = codeOnly(file);
-    expect(code, file).toContain(`callAction(${read.replace("(", "")}, undefined, "autopilot:read")`);
+    expect(code, file).toContain(`callRead(${read.replace("(", "")}, "autopilot:read")`);
     expect(code, file).not.toMatch(/callAction\(load[A-Za-z]*Action/);
   }
 });

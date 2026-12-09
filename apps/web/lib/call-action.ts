@@ -149,37 +149,60 @@ export function callAction<A extends unknown[], R>(
     fingerprint: fingerprintOf(action, args),
   }, (key) => runPressedAction({ [INTENT_FIELD]: key } as { __boss_intent: string },
                                action, ...argsForPress(args, key)));
-  return async (...args: A) => {
-    let first: { value?: R; error?: unknown };
-    try { first = { value: await once(...args) }; } catch (error) { first = { error }; }
-    // The installed mirror, or the provider still on the page (lib/identity/mirror.ts).
-    const mirror = currentMirror() ?? liveMirror();
-    if (mirror && askedForStepUp(first)) {
-      const reason = permission ? `This needs “${permissionName(permission)}”.` : "This needs a fresh check.";
-      if (await mirror.stepUp(reason)) {
-        const again = await once(...args);
-        noteDecisionResult(again);
-        // Confirmed, and the API still wants a fresh check: the confirmation did not take.
-        return wantsStepUp(again) ? said(again, STEP_UP_REFUSED) as R : again;
-      }
-      // Cancelled (or a write nobody pressed): the caller's button resets and says why.
-      if (!("error" in first) && wantsStepUp(first.value)) return said(first.value, STEP_UP_CANCELLED) as R;
-    } else if (mirror && !("error" in first) && wasForbidden(first.value)) {
-      mirror.refresh().catch(() => undefined);
+  return (...args: A) => settle(() => once(...args), permission);
+}
+
+/**
+ * A CLIENT READ, with callAction's answers to a refusal and nothing else (review of #506).
+ *
+ * callAction runs a SERVER ACTION through the press relay (app/press-relay.ts, "use server"), so
+ * it can only take a server action: a browser function passed to it is refused by React ("Client
+ * Functions cannot be passed directly to Server Functions"), and the relay is itself a POST the
+ * console's write watcher counts as a write. The panels' loads are GETs from the browser
+ * (lib/console-reads.ts); they come here, and get the same step-up sheet, forbidden mirror
+ * refresh and consent question callAction gives an action — never the relay.
+ * tests/a-read-never-goes-through-the-press-relay.test.ts keeps the two apart.
+ */
+export function callRead<A extends unknown[], R>(
+  read: (...args: A) => Promise<R>,
+  /** The permission the read needs, for the step-up sheet's words. */
+  permission?: Permission,
+): (...args: A) => Promise<R> {
+  return (...args: A) => settle(() => read(...args), permission);
+}
+
+/** One call's answer, with a refusal answered: step-up (confirm, then once more), forbidden (the
+ *  mirror refreshes so the control disables), consent (ask, then once more). */
+async function settle<R>(run: () => Promise<R>, permission?: Permission): Promise<R> {
+  let first: { value?: R; error?: unknown };
+  try { first = { value: await run() }; } catch (error) { first = { error }; }
+  // The installed mirror, or the provider still on the page (lib/identity/mirror.ts).
+  const mirror = currentMirror() ?? liveMirror();
+  if (mirror && askedForStepUp(first)) {
+    const reason = permission ? `This needs “${permissionName(permission)}”.` : "This needs a fresh check.";
+    if (await mirror.stepUp(reason)) {
+      const again = await run();
+      noteDecisionResult(again);
+      // Confirmed, and the API still wants a fresh check: the confirmation did not take.
+      return wantsStepUp(again) ? said(again, STEP_UP_REFUSED) as R : again;
     }
-    if ("error" in first) throw first.error;
-    const asked = consentAsked(first.value);
-    if (asked && typeof window !== "undefined") {
-      if (await askConsent(asked)) {
-        const again = await once(...args);
-        noteDecisionResult(again);
-        return worded(markAsked(again)) as R;
-      }
-      // Cancelled: the refusal stands as written ("Needs your consent"), marked as asked.
-      return markAsked(first.value) as R;
+    // Cancelled (or a write nobody pressed): the caller's button resets and says why.
+    if (!("error" in first) && wantsStepUp(first.value)) return said(first.value, STEP_UP_CANCELLED) as R;
+  } else if (mirror && !("error" in first) && wasForbidden(first.value)) {
+    mirror.refresh().catch(() => undefined);
+  }
+  if ("error" in first) throw first.error;
+  const asked = consentAsked(first.value);
+  if (asked && typeof window !== "undefined") {
+    if (await askConsent(asked)) {
+      const again = await run();
+      noteDecisionResult(again);
+      return worded(markAsked(again)) as R;
     }
-    // An accepted answer to a decision shows on every gate at once (lib/decided-gates.ts).
-    noteDecisionResult(first.value);
-    return worded(first.value) as R;
-  };
+    // Cancelled: the refusal stands as written ("Needs your consent"), marked as asked.
+    return markAsked(first.value) as R;
+  }
+  // An accepted answer to a decision shows on every gate at once (lib/decided-gates.ts).
+  noteDecisionResult(first.value);
+  return worded(first.value) as R;
 }

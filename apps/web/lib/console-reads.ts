@@ -20,7 +20,7 @@ import { consentFromBody } from "./identity/consent";
 import { identityRefusal, identitySentence, type IdentityRefusalInfo } from "./identity/guarded-action";
 import { describeMetatronCaptainUnavailable, isCaptainUnavailableStatus } from "./metatron-captain";
 import { pxGet } from "./px-cache";
-import { loadPath } from "./writing-get";
+import { loadPath, WRITING_GET_TWIN_HEADER } from "./writing-get";
 
 /** The console's own project (the server actions' PROJECT_ID). */
 const PROJECT_ID = process.env.NEXT_PUBLIC_BOSS_PROJECT_ID ?? "boss-dogfood";
@@ -145,7 +145,8 @@ export function readMetatronTheater(projectId: string, actor: string): Promise<R
 /** POST a writing GET's twin; `twin` is already `loadPath(...)`. */
 async function twinPost(twin: string): Promise<{ ok: boolean; status: number; body: unknown }> {
   const r = await apiWrite(twin, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", cache: "no-store",
+    method: "POST", headers: { "Content-Type": "application/json", [WRITING_GET_TWIN_HEADER]: "1" },
+    body: "{}", cache: "no-store",
   });
   let body: unknown = null;
   try { body = await r.json(); } catch { /* not JSON */ }

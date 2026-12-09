@@ -8,7 +8,7 @@ import {
 } from "./process-manager-actions";
 import { SubmitButton } from "./submit-button";
 
-import { callAction } from "../lib/call-action";
+import { callAction, callRead } from "../lib/call-action";
 import { readProcessManager } from "../lib/console-reads";
 type ProcessManagerView = {
   apiReachable: boolean;
@@ -80,7 +80,7 @@ export function ProcessManager({
   };
 
   const reload = () =>
-    callAction(readProcessManager, undefined, "autopilot:read")(projectId).then((result) => {
+    callRead(readProcessManager, "autopilot:read")(projectId).then((result) => {
       if (result.ok && result.data) {
         applyResult(result.data);
         return;
@@ -97,7 +97,7 @@ export function ProcessManager({
 
   useEffect(() => {
     let alive = true;
-    callAction(readProcessManager, undefined, "autopilot:read")(projectId).then((result) => {
+    callRead(readProcessManager, "autopilot:read")(projectId).then((result) => {
       if (!alive) return;
       if (result.ok && result.data) {
         applyResult(result.data);

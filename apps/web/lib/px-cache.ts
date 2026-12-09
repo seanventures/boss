@@ -29,7 +29,7 @@
 
 /** A kept answer older than this is not drawn after a page load (it would mislead, not help). */
 import { onChanged } from "../app/changed";
-import { WRITING_GET_TWIN_SUFFIX } from "./writing-get";
+import { WRITING_GET_TWIN_HEADER, WRITING_GET_TWIN_SUFFIX } from "./writing-get";
 
 export const KEEP_MAX_AGE_MS = 30 * 60_000;
 /** One entry larger than this is kept in memory only. */
@@ -79,6 +79,14 @@ const READS = new Set(["GET", "HEAD", "OPTIONS"]);
  *  wrapper installed later is known to be the same transport underneath. */
 type Fetch = typeof fetch & { __bossPxWrites?: true; __bossInner?: unknown };
 
+function hasHeader(input: RequestInfo | URL, init: RequestInit | undefined, name: string): boolean {
+  const headers = init?.headers ?? (typeof Request !== "undefined" && input instanceof Request ? input.headers : undefined);
+  if (!headers) return false;
+  if (typeof Headers !== "undefined" && headers instanceof Headers) return headers.has(name);
+  if (Array.isArray(headers)) return headers.some(([k]) => k.toLowerCase() === name);
+  return Object.keys(headers).some((k) => k.toLowerCase() === name);
+}
+
 /** Does this answered request change what BOSS would say? A same-origin non-read that succeeded. */
 export function endsKeptAnswers(input: RequestInfo | URL, init: RequestInit | undefined,
                                 response: Pick<Response, "ok">): boolean {
@@ -92,8 +100,10 @@ export function endsKeptAnswers(input: RequestInfo | URL, init: RequestInit | un
     const here = typeof window !== "undefined" ? window.location.href : "http://localhost/";
     const url = new URL(raw, here);
     // A WRITING GET'S POST TWIN (lib/writing-get.ts, `<read>/load`) is a read the API answers
-    // through POST because it seeds or opens as it answers: known by the request itself.
-    if (url.pathname.endsWith(WRITING_GET_TWIN_SUFFIX)) return false;
+    // through POST because it seeds or opens as it answers. Known by the request itself — the
+    // header only the console's twin call sends, on a `/load` path — never by the path alone:
+    // `POST /v1/ambient/demo/load` (Load demo) is a real write.
+    if (url.pathname.endsWith(WRITING_GET_TWIN_SUFFIX) && hasHeader(input, init, WRITING_GET_TWIN_HEADER)) return false;
     return url.origin === new URL(here).origin;
   } catch {
     return false;

@@ -23,22 +23,8 @@ const SCAN = ["app", "components", "lib"];
 /** `file action` pairs that are loads (an effect, a poll), not a press. A load is never a server
  *  action — that is a POST, which lib/px-cache.ts counts as a write (it ends every kept answer) —
  *  but a GET through the /v1 proxy (lib/console-reads.ts); "no load is a server action" below. */
-const LOADS = new Set([
-  "app/shepherd-ui.tsx readShepherdOverview",           // the overview's load and refresh after a sweep
-  "app/deploy-ui.tsx readDeployment",                   // polls a running deployment's status
-  "app/deploy-ui.tsx readDeliveryDefaults",             // reads the default owner on mount
-  "app/deploy-ui.tsx readRefs",                        // fills the branch list when a repo is chosen
-  "app/focused-agents-ui.tsx readFocusedAgents",            // the panel's load and refresh
-  "app/process-manager-ui.tsx readProcessManager",          // the panel's load and refresh
-  "app/meeting-room-ui.tsx readMeetingEvidence",       // loads a meeting's evidence on open
-  "app/agent-process-ui.tsx readAgentProcessTemplates", // the panel's load
-  "app/agent-process-ui.tsx readAgentProcessRuns",     // the panel's load
-  "app/agent-process-ui.tsx readAgentProcessRun",      // opens a run's detail (a read)
-  "app/metatron-captain-ui.tsx readMetatronCaptainSession", // the session's load
-  "app/metatron-captain-ui.tsx readMetatronTheater",   // the theater's load
-  "app/factory/legacy-build-parts.tsx readQaBenchmarkReport", // loads a benchmark report
-  "app/factory/legacy-build-parts.tsx readCodeTaskActivity",  // polls a build's activity
-  "app/agents/conversation-sheet.tsx readConversationMessages", // reads the opened conversation on mount
+const LOADS = new Set<string>([
+  // None left: every load reads with a GET through callRead (lib/console-reads.ts), never callAction.
 ]);
 
 /** callAction without a permission literal: generic plumbing whose caller carries the permission. */

@@ -82,6 +82,16 @@ describe("every load reads with a GET, on its action's route", () => {
   });
 });
 
+describe("only the console's own twin call is a read; a real write on a /load path is a write", () => {
+  it("POST /v1/ambient/demo/load (Agent ops' Load demo) ends the kept answers", async () => {
+    engine((path) => (path === "/v1/projects/summary" ? { body: { items: [] } } : { body: { ok: true } }));
+    await cache.pxGet("/v1/projects/summary");
+    expect(keptKeys()).toHaveLength(1);
+    await fetch("/v1/ambient/demo/load", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    expect(keptKeys()).toEqual([]);
+  });
+});
+
 describe("refusals and words are the actions' own", () => {
   it("step-up and forbidden reach callAction as data.identity; consent as data.consent", async () => {
     engine((path) => (path.includes("deployments") ? { status: 401, body: { error: "step_up_required" } }
@@ -104,6 +114,29 @@ describe("refusals and words are the actions' own", () => {
     expect(await reads.readCodeTaskActivity("crun_1")).toEqual([]);
     expect(await reads.readMeetingEvidence("m", "p1")).toEqual({ ok: false, phase_timeline: [], artifact_links: [] });
     expect(await reads.readAgentProcessRun("p1", " ")).toEqual({ ok: false, error: "run id is required." });
+  });
+});
+
+describe("callRead answers a refusal as callAction does, without the press relay", () => {
+  it("step-up: confirms, then reads once more; forbidden: refreshes the mirror", async () => {
+    const { callRead } = await import("../lib/call-action");
+    const { installMirror } = await import("../lib/identity/mirror");
+    const stepUp = vi.fn(async () => true);
+    const refresh = vi.fn(async () => {});
+    installMirror({ check: () => ({ allowed: true, reason: "", needsStepUp: false }) as never, stepUp, refresh });
+    try {
+      let n = 0;
+      engine(() => (n++ === 0 ? { status: 401, body: { error: "step_up_required" } } : { body: { id: "dep_1", status: "succeeded" } }));
+      const d = await callRead(reads.readDeployment, "deployment:read")("dep_1");
+      expect(stepUp).toHaveBeenCalledTimes(1);
+      expect(d).toEqual({ id: "dep_1", status: "succeeded" });
+      engine(() => ({ status: 403, body: { error: "forbidden", permission: "autopilot:read" } }));
+      await callRead(reads.readShepherdOverview, "autopilot:read")("p1");
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(sent.every((c) => c.method === "GET")).toBe(true);    // never a POST, never the relay
+    } finally {
+      installMirror(null);
+    }
   });
 });
 
