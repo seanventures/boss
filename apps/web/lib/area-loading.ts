@@ -41,11 +41,21 @@ export function parseLoadedAreas(raw: string | null | undefined): string[] {
   return out;
 }
 
-/** The cookie value with `area` added. */
+/**
+ * HOW MANY AREAS THE SESSION KEEPS RENDERED, newest last (perf re-test, 2026-12-09). The cookie
+ * only grew: with every area named, the Command Center's document was 6.4 MB and took 7.2 s
+ * (315 KB for a fresh session), and each of those areas re-read everything on a project switch.
+ * The area asked for is always rendered; the session keeps the last KEPT_AREAS it opened besides,
+ * and anything older renders again when it is opened.
+ */
+export const KEPT_AREAS = 3;
+
+/** The cookie value with `area` added as the most recent, and only the last KEPT_AREAS kept. */
 export function cookieWith(raw: string | null | undefined, area: string): string {
-  const areas = parseLoadedAreas(raw);
-  if (AREA_ID.test(area) && !areas.includes(area)) areas.push(area);
-  return areas.slice(0, MAX_AREAS).join(",");
+  // A client-fed area is in every render already: it never takes one of the kept places.
+  const areas = parseLoadedAreas(raw).filter((a) => a !== area && !CLIENT_FED_AREAS.includes(a));
+  if (AREA_ID.test(area) && !CLIENT_FED_AREAS.includes(area)) areas.push(area);
+  return areas.slice(-KEPT_AREAS).join(",");
 }
 
 /**
@@ -72,7 +82,8 @@ export function areasToRender(input: {
 }): Set<string> {
   const requested = AREA_ID.test(input.requested) ? input.requested : "overview";
   if (input.fullDocument) return new Set([requested, ...CLIENT_FED_AREAS]);
-  return new Set([requested, ...parseLoadedAreas(input.cookie), ...CLIENT_FED_AREAS]);
+  // A cookie written before the cap (or by hand) is held to it too: its newest KEPT_AREAS.
+  return new Set([requested, ...parseLoadedAreas(input.cookie).slice(-KEPT_AREAS), ...CLIENT_FED_AREAS]);
 }
 
 /**

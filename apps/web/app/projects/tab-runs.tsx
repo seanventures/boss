@@ -12,6 +12,7 @@
  * neighbouring runs, and the run itself drawn by the Workflows area's own run page (embedded:
  * the step map, who did each step, Retry step), with the full Workflows page one press away.
  */
+import { loadedCount } from "../../lib/loaded-count";
 import React, { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
@@ -158,7 +159,8 @@ export function RunsTab({ ctx }: { ctx: PxCtx }) {
             <button key={b} type="button" className="px-filter" aria-pressed={u.status === b} data-testid={`px-runs-f-${b}`}
                     title={b === "all" ? "Every run of this project" : BUCKET_TIPS[b]}
                     onClick={() => set({ status: b === "all" ? null : b })}>
-              {RUN_BUCKET_WORDS[b]} <span className="px-mono">{runs?.counts[b] ?? 0}</span></button>
+              {RUN_BUCKET_WORDS[b]}{loadedCount(runs?.counts[b] ?? 0, !!runs) === null ? null
+                : <> <span className="px-mono">{loadedCount(runs?.counts[b] ?? 0, !!runs)}</span></>}</button>
           ))}
         </span>
         <span className="px-row px-wrap">

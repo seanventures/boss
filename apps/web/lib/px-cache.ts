@@ -179,6 +179,7 @@ export function setPxCacheScope(next: string | null): void {
   if (scope !== null) {
     memory.clear();
     dropKept();
+    dropChatDrafts();
   } else if (next !== null) {
     dropKept(`${PREFIX}${next}:`);   // another person's, left in this tab: never theirs to see
   }
@@ -189,6 +190,19 @@ export function setPxCacheScope(next: string | null): void {
 export function dropPxKept(): void {
   memory.clear();
   dropKept();
+  dropChatDrafts();
+}
+
+/** The unsent words kept for each conversation (app/agent-ui.tsx): the person's, so they go too. */
+function dropChatDrafts(): void {
+  const store = storage();
+  if (!store) return;
+  try {
+    for (let i = store.length - 1; i >= 0; i -= 1) {
+      const k = store.key(i);
+      if (k && k.startsWith("boss.chat.draft:")) store.removeItem(k);
+    }
+  } catch { /* storage refused */ }
 }
 
 function storage(): Storage | null {

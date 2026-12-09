@@ -1427,9 +1427,17 @@ export function pxHref(href: string, search = isHydrated() ? window.location.sea
   const q = href.slice(href.indexOf("?") + 1);
   if (!href.includes("?") && !href.includes("=")) return href;
   const cur = new URLSearchParams(search);
-  const next = new URLSearchParams();
-  for (const keep of ["org", "project_id", "px_demo"]) { const v = cur.get(keep); if (v) next.set(keep, v); }
-  new URLSearchParams(q).forEach((v, k) => next.set(k, v));
+  const asked = new URLSearchParams(q);
+  // A DRAWER OPENS OVER THE PAGE YOU ARE ON (UI re-walk 4, R4-12): a link that only adds a drawer
+  // to this project's page — a build opened from Repo › Commits — keeps the page behind it
+  // (`tab=repo&rv=commits`), so Esc returns to the commit list, not to the Overview.
+  const sameProject = !asked.get("project_id") || asked.get("project_id") === cur.get("project_id");
+  const sameArea = !asked.get("area") || asked.get("area") === cur.get("area");
+  const drawerOnly = asked.has("drawer") && sameProject && sameArea
+    && [...asked.keys()].every((k) => ["drawer", "project_id", "area", "org", "px_demo"].includes(k));
+  const next = drawerOnly ? new URLSearchParams(cur) : new URLSearchParams();
+  if (!drawerOnly) for (const keep of ["org", "project_id", "px_demo"]) { const v = cur.get(keep); if (v) next.set(keep, v); }
+  asked.forEach((v, k) => next.set(k, v));
   return `/?${next.toString()}`;
 }
 export const isExternal = (href: string): boolean => /^https?:\/\//.test(href);

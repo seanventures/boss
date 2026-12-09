@@ -15,7 +15,7 @@
  * Breaks if a rail click, a project switch in the rail or Back to an area reloads the document,
  * if an area already on screen costs a navigation at all, or if the fallback is lost.
  */
-import React, { act, useState, type ReactNode } from "react";
+import React, { act, useEffect, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -53,7 +53,8 @@ vi.mock("../components/identity/identity-provider", () => {
   };
 });
 
-import ConsoleShell, { SOFT_FALLBACK_MS, softNavigationLanded } from "../app/ConsoleShell";
+import ConsoleShell, { SOFT_SLOW_MS, SOFT_STUCK_MS, softNavigationLanded } from "../app/ConsoleShell";
+import { KEPT_AREAS, cookieWith } from "../lib/area-loading";
 import { isInConsoleLink, isSoftLoadLink } from "../app/console-href";
 import { areasToRender, loadedAreasCookie, loadedAreasCookieValue } from "../lib/area-loading";
 
@@ -63,6 +64,13 @@ let serverDelayMs: number;
 let commitNavigations: boolean;
 let assigned: string[];
 const fixtureStatus = { apiReachable: true, budgetState: "green", deadletters: 0, pendingDecisions: 0 };
+
+/** What each mounted area reads on mount (a stand-in for its panels' first reads). */
+let reads: string[] = [];
+function AreaReads({ area, project }: { area: string; project: string }) {
+  useEffect(() => { reads.push(`${area}@${project}`); }, [area, project]);
+  return null;
+}
 
 /** The page as Next renders it: a soft navigation commits the URL and the server's areas for it. */
 function ServerBoundary() {
@@ -91,7 +99,7 @@ function ServerBoundary() {
   return <ConsoleShell initialArea="overview" loadedAreas={state.loaded}
     scope={{ project: state.project, projectId: state.project, actor: "fixture" }}
     status={fixtureStatus}>
-    {state.loaded.map((area) => <section key={area} data-area={area}><span>{area} of {state.project}</span></section>)}
+    {state.loaded.map((area) => <section key={area} data-area={area}><AreaReads area={area} project={state.project} /><span>{area} of {state.project}</span></section>)}
   </ConsoleShell>;
 }
 
@@ -112,6 +120,7 @@ beforeEach(() => {
   serverDelayMs = 300;
   commitNavigations = true;
   assigned = [];
+  reads = [];
   vi.spyOn(window.location, "assign").mockImplementation((u: string | URL) => { assigned.push(String(u)); });
   vi.spyOn(window.location, "replace").mockImplementation((u: string | URL) => { assigned.push(String(u)); });
   window.localStorage.clear();
@@ -143,10 +152,12 @@ it("opens an area not on the page with a soft navigation, never a document load"
   expect(loading()).toBeNull();
   expect(host.querySelector("[data-area='decisions']")).not.toBeNull();
   expect(window.location.search).toContain("area=decisions");
-  // Long past the fallback: the navigation landed, so nothing reloads the document.
-  await act(async () => vi.advanceTimersByTime(SOFT_FALLBACK_MS * 2));
+  // The navigation landed: nothing reloads the document, and no refresh is asked for it.
+  await act(async () => vi.advanceTimersByTime(16_000));
   expect(assigned).toEqual([]);
   expect(router.refresh).not.toHaveBeenCalled();
+  await act(async () => vi.advanceTimersByTime(SOFT_STUCK_MS * 2));
+  expect(assigned).toEqual([]);
   // The session cookie is not grown on this path: the server renders the asked-for area alone.
   expect(loadedAreasCookieValue(document.cookie)).toBe("");
 });
@@ -172,16 +183,82 @@ it("an area already on the page is a reveal: no navigation, no server", async ()
   expect(assigned).toEqual([]);
 });
 
-it("falls back to the page load only when Next never commits the navigation", async () => {
+it("a move Next never commits is never reloaded: it says it is slow, then stuck, with Try again", async () => {
   commitNavigations = false;
   await act(async () => root.render(<ServerBoundary />));
   await go("decisions");
   expect(router.push).toHaveBeenCalledTimes(1);
-  await act(async () => vi.advanceTimersByTime(SOFT_FALLBACK_MS - 100));
+  await act(async () => vi.advanceTimersByTime(SOFT_SLOW_MS + 100));
+  expect(host.querySelector("[data-testid='area-loading-slow']")).not.toBeNull();
+  await act(async () => vi.advanceTimersByTime(SOFT_STUCK_MS));
+  expect(host.querySelector("[data-testid='area-loading-stuck']")).not.toBeNull();
+  await act(async () => vi.advanceTimersByTime(5 * 60_000));
+  expect(assigned).toEqual([]);                                   // nobody's page reloads by itself
+  // Try again asks once more; Open it as a new page is the person's own choice.
+  commitNavigations = true;
+  await act(async () => { host.querySelector<HTMLElement>("[data-testid='area-loading-retry']")!.click(); });
+  expect(router.push).toHaveBeenCalledTimes(2);
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  expect(loading()).toBeNull();
+  expect(host.querySelector("[data-area='decisions']")).not.toBeNull();
   expect(assigned).toEqual([]);
+});
+
+it.each([
+  // The re-walk's three: a commit opened from another area, the Code tab from a project switch,
+  // Blame reached on a busy host — router moves that took longer than the old 8 s fallback.
+  ["a commit, opened from Approvals", "/?project_id=p1&area=project&tab=repo&rv=compare&sha=b1b5cc8", 10_000],
+  ["the Code tab, in another project", "/?project_id=p2&area=project&tab=repo&rv=code", 15_000],
+  ["Blame, in another project", "/?project_id=p2&area=project&tab=repo&rv=blame&path=web%2Fpackage.json", 20_000],
+])("a slow move (%s) keeps going under the loading bar and lands; nothing reloads", async (_what, href, ms) => {
+  await act(async () => root.render(<ServerBoundary />));
+  await go("decisions");
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  serverDelayMs = ms;
+  const link = document.createElement("a");
+  link.setAttribute("href", href);
+  link.setAttribute("data-console-load", "");
+  host.append(link);
+  await act(async () => { link.click(); });
+  await act(async () => vi.advanceTimersByTime(ms - 100));
+  expect(assigned).toEqual([]);
+  expect(loading()).not.toBeNull();                               // progress while it works
   await act(async () => vi.advanceTimersByTime(200));
-  expect(assigned).toHaveLength(1);
-  expect(assigned[0]).toContain("area=decisions");
+  expect(loading()).toBeNull();
+  expect(window.location.search).toContain(href.split("?")[1].split("&").pop()!);
+  await act(async () => vi.advanceTimersByTime(SOFT_STUCK_MS * 2));
+  expect(assigned).toEqual([]);
+});
+
+it("a project switch renders and reads only the visible area, however many the session kept", async () => {
+  document.cookie = loadedAreasCookie("decisions,activity,setup");
+  await act(async () => root.render(<ServerBoundary />));
+  await go("decisions");                                          // the kept areas mount beside it
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  expect(reads.filter((r) => r !== "knowledge@p1")).toEqual(
+    expect.arrayContaining(["decisions@p1", "activity@p1", "setup@p1"]));
+  reads = [];
+  const link = document.createElement("a");
+  link.setAttribute("href", "/?project_id=p2&area=project");
+  link.setAttribute("data-console-load", "");
+  host.append(link);
+  await act(async () => { link.click(); });
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  // The visible area only (the client-fed Knowledge Graph reads nothing until it is opened).
+  expect(reads.filter((r) => !r.startsWith("knowledge@"))).toEqual(["project@p2"]);
+  expect(loadedAreasCookieValue(document.cookie)).toBe("");
+});
+
+it("the session keeps at most KEPT_AREAS areas besides the one asked for", () => {
+  let cookie = "";
+  for (const a of ["overview", "decisions", "activity", "setup", "skills", "budget", "infra", "observability"]) {
+    cookie = cookieWith(cookie, a);
+    expect(cookie.split(",").length).toBeLessThanOrEqual(KEPT_AREAS);
+  }
+  expect(cookie).toBe("budget,infra,observability");
+  const rendered = areasToRender({ requested: "projects", fullDocument: false,
+    cookie: "overview,decisions,activity,setup,skills,budget,infra,observability" });
+  expect(rendered.size).toBeLessThanOrEqual(1 + KEPT_AREAS + 1);   // asked + kept + client-fed
 });
 
 it("switching project in the rail is a soft navigation, and no area keeps the old project", async () => {
@@ -199,7 +276,7 @@ it("switching project in the rail is a soft navigation, and no area keeps the ol
   await act(async () => vi.advanceTimersByTime(serverDelayMs));
   expect(loading()).toBeNull();
   expect(host.querySelector("[data-area='project']")?.textContent).toBe("project of p2");
-  await act(async () => vi.advanceTimersByTime(SOFT_FALLBACK_MS * 2));
+  await act(async () => vi.advanceTimersByTime(SOFT_STUCK_MS * 2));
   expect(assigned).toEqual([]);
 });
 
@@ -227,7 +304,7 @@ it("a soft move that landed is never reloaded when the area then writes its own 
   await act(async () => {
     window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}&tab=pending&run=wfr_9`);
   });
-  await act(async () => vi.advanceTimersByTime(SOFT_FALLBACK_MS * 2));
+  await act(async () => vi.advanceTimersByTime(SOFT_STUCK_MS * 2));
   expect(assigned).toEqual([]);
   expect(window.location.search).toContain("run=wfr_9");
 });

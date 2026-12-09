@@ -255,6 +255,18 @@ async function read<T>(params: Record<string, string>, ms = 12_000): Promise<T |
 }
 
 
+/** The kept words of a conversation's unsent message, in this tab (sessionStorage). */
+export function readChatDraft(key: string): string {
+  try { return typeof window === "undefined" ? "" : window.sessionStorage.getItem(key) ?? ""; } catch { return ""; }
+}
+export function writeChatDraft(key: string, text: string): void {
+  try {
+    if (typeof window === "undefined") return;
+    if (text.trim()) window.sessionStorage.setItem(key, text.slice(0, 20_000));
+    else window.sessionStorage.removeItem(key);
+  } catch { /* storage refused: the draft lives as long as the chat */ }
+}
+
 export function AgentChat({ projectId, actor, initialTaskId, initialMessage, roleName,
                            fresh, roleKey: roleKeyProp, actId, placeholder, starters, sendOnOpen, expandable }: {
   projectId: string; actor: string; initialTaskId?: string;
@@ -314,7 +326,12 @@ export function AgentChat({ projectId, actor, initialTaskId, initialMessage, rol
   const [threadId, setThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Msg[]>([]);
   const [context, setContext] = useState<{ task?: Record<string, unknown>; code_tasks?: CodeTask[] } | null>(null);
-  const [input, setInput] = useState(initialMessage ?? "");
+  // A DRAFT IS KEPT WITH ITS PROJECT AND SUBJECT (perf re-test 2026-12-09, item 4): switching
+  // project closes the dock and its chat unmounts; the words typed come back when this same
+  // conversation (project, subject, role) opens again in this tab. Never another project's.
+  const draftKey = `boss.chat.draft:${projectId}:${initialTaskId ?? ""}:${roleKeyProp ?? roleName ?? ""}`;
+  const [input, setInput] = useState(() => initialMessage ?? readChatDraft(draftKey));
+  useEffect(() => { writeChatDraft(draftKey, input); }, [draftKey, input]);
   //: Files on the message being written. Cleared when it is sent, so they belong to one turn.
   const [files, setFiles] = useState<Attached[]>([]);
   const fs = useChatFullscreen();

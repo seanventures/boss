@@ -145,6 +145,9 @@ export function arriveAt(el: HTMLElement, { markMs = 4000, settleMs = 400, maxMs
   return finish;
 }
 
+/** How long an arrival stays with its place if the place is drawn again (N-2). */
+export const STAY_MS = 12_000;
+
 export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null>,
                                 { timeoutMs = 15000, ...arrive }: { timeoutMs?: number } & ArriveOptions = {}): void {
   const { markMs, settleMs, maxMs } = arrive;
@@ -167,6 +170,7 @@ export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null
         dropParam(param);
         arriving?.();
         arriving = arriveAt(el, { markMs, settleMs, maxMs });
+        stayWith(key, el);
         return true;
       };
       if (look() || typeof MutationObserver === "undefined") return;
@@ -179,11 +183,41 @@ export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null
       });
       deadline = window.setTimeout(stop, timeoutMs);
     };
+    // THE ARRIVAL STAYS WITH ITS PLACE FOR A WHILE (UI re-walk 4, N-2): the card was landed on,
+    // then about 5 s later its list re-rendered under a late read, the place was drawn again as a
+    // NEW element lower down and the page fell back to the top — the person saw it jump away.
+    // For STAY_MS after arriving, a re-drawn place is arrived at again; a wheel, touch or key
+    // from the person ends that at once (their scroll wins).
+    let staying: MutationObserver | null = null;
+    let stayUntil = 0;
+    const leave = () => {
+      staying?.disconnect(); staying = null; window.clearTimeout(stayUntil);
+      for (const name of ["wheel", "touchstart", "keydown"] as const) window.removeEventListener(name, leave, true);
+    };
+    const stayWith = (key: string, first: HTMLElement) => {
+      leave();
+      const root = box.current;
+      if (!root || typeof MutationObserver === "undefined") return;
+      let current = first;
+      staying = new MutationObserver(() => {
+        if (current.isConnected) return;
+        const again = root.querySelector<HTMLElement>(`[${FOCUS_KEY_ATTR}="${key}"]`);
+        if (!again || again === current || !isShown(again)) return;
+        current = again;
+        arriving?.();
+        arriving = arriveAt(again, { markMs, settleMs, maxMs });
+      });
+      staying.observe(document.body ?? root, { childList: true, subtree: true });
+      stayUntil = window.setTimeout(leave, STAY_MS);
+      for (const name of ["wheel", "touchstart", "keydown"] as const) {
+        window.addEventListener(name, leave, { capture: true, passive: true });
+      }
+    };
     // A followed link reveals its area and tab on the same popstate: look once they are drawn.
     let later = 0;
     const onPop = () => { window.clearTimeout(later); later = window.setTimeout(seek, 60); };
     seek();
     window.addEventListener("popstate", onPop);
-    return () => { stop(); arriving?.(); window.clearTimeout(later); window.removeEventListener("popstate", onPop); };
+    return () => { stop(); leave(); arriving?.(); window.clearTimeout(later); window.removeEventListener("popstate", onPop); };
   }, [param, box, timeoutMs, markMs, settleMs, maxMs]);
 }
