@@ -229,23 +229,42 @@ def seeded_row_headers(
     """THE ONE PLACE BOSS's service token is attached to an outgoing MCP request (R5-2).
 
     Bound to the ROW, not the URL: only a server row BOSS seeded (``is_seeded_row``) at one of
-    mcp-tools' own listeners (``is_bundled_mcp_tools_url``) gets ``BOSS_MCP_TOOLS_TOKEN`` — as the
-    bearer, or in X-Boss-Mcp-Token when the call's Authorization is the tool's own key. A URL a person typed — Test connection, a
-    probe before saving, a registration — has no seeded row and never carries it.
-    mcp_registry.auth_headers, which every saved-server road uses, is the only caller."""
-    out = dict(headers or {})
+    mcp-tools' own listeners (``is_bundled_mcp_tools_url``) gets ``BOSS_MCP_TOOLS_TOKEN``. A URL a
+    person typed — Test connection, a probe before saving, a registration — has no seeded row and
+    never carries it. mcp_registry.auth_headers and call_tool_unattended are the callers.
+
+    ALWAYS IN X-Boss-Mcp-Token, NEVER IN Authorization (#514 re-review). Authorization belongs to
+    the tool's own key: web-intel reads its search provider's key from the bearer, so BOSS's token
+    in Authorization went to Exa as an API key on every install with no search key set."""
+    out = {k: v for k, v in (headers or {}).items() if k.lower() != MCP_TOOLS_TOKEN_HEADER.lower()}
     if not is_seeded_row(server) or not is_bundled_mcp_tools_url(str(server.get("url") or "")):
         return out
     token = (os.environ.get(MCP_TOOLS_TOKEN_ENV) or "").strip()
-    if not token:
-        return out
-    if any(k.lower() == "authorization" for k in out):
-        # The call carries a tool's own key as its bearer (web-intel's search key): BOSS's
-        # sign-in goes beside it, never replacing it.
+    if token:
         out[MCP_TOOLS_TOKEN_HEADER] = token
-    else:
-        out["Authorization"] = f"Bearer {token}"
     return out
+
+
+#: Every internal service-to-service token a process may hold (internal_tokens.INTERNAL_TOKENS and
+#: the name kg-mcp reads its own under). None of them is ever a tool's key.
+_INTERNAL_TOKEN_ENVS = (MCP_TOOLS_TOKEN_ENV, "BOSS_KG_MCP_HTTP_TOKEN", "BOSS_MCP_HTTP_TOKEN")
+
+
+def is_internal_service_token(value: Optional[str]) -> bool:
+    """Is ``value`` one of BOSS's internal service tokens (constant-time)? A tool server that reads
+    a provider key from its request treats such a value as NO key: BOSS's own sign-in is never
+    forwarded to an outside host, whatever header it arrived in."""
+    presented = str(value or "").strip()
+    if not presented:
+        return False
+    if presented.lower().startswith("bearer "):
+        presented = presented[7:].strip()
+    found = False
+    for env in _INTERNAL_TOKEN_ENVS:
+        known = (os.environ.get(env) or "").strip()
+        if known and hmac.compare_digest(presented.encode("utf-8"), known.encode("utf-8")):
+            found = True
+    return found
 
 
 def _bundled_hosts() -> frozenset[str]:

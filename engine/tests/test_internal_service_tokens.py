@@ -302,8 +302,8 @@ def test_with_the_token_bosss_calls_reach_mcp_tools(monkeypatch):
     assert verify_mcp_tools_caller(headers).kind == "service_token"
     # A BOSS run outside compose names its own mcp-tools host.
     monkeypatch.setenv("BOSS_MCP_TOOLS_HOST", "tools.internal")
-    assert "Authorization" in mcp_tools_client_headers("http://tools.internal:8770/mcp")
-    assert "Authorization" not in mcp_tools_client_headers("https://mcp.example.com/mcp")
+    assert "X-Boss-Mcp-Token" in mcp_tools_client_headers("http://tools.internal:8770/mcp")
+    assert "X-Boss-Mcp-Token" not in mcp_tools_client_headers("https://mcp.example.com/mcp")
 
 
 # ---- the token goes only to BOSS's own tool servers ------------------------------------------
@@ -319,10 +319,10 @@ def test_the_token_goes_only_to_mcp_tools_ports(monkeypatch):
         monkeypatch.delenv(env, raising=False)
     for url in ("http://mcp-tools:8765/mcp", "http://mcp-tools:8773/kyc/mcp",
                 "http://127.0.0.1:8771/mcp"):
-        assert "Authorization" in mcp_tools_client_headers(url), url
+        assert "X-Boss-Mcp-Token" in mcp_tools_client_headers(url), url
     for url in ("http://127.0.0.1:9999/mcp", "http://localhost:3000/mcp", "http://mcp-tools/mcp",
                 "http://mcp-tools:9999/mcp"):
-        assert "Authorization" not in mcp_tools_client_headers(url), url
+        assert "X-Boss-Mcp-Token" not in mcp_tools_client_headers(url), url
 
 
 @pytest.mark.parametrize("url", ["http://mcp-tools:9999/mcp", "http://mcp-tools:8770/mcp",

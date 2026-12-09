@@ -36,7 +36,7 @@ from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
 from fastapi import FastAPI, Request, Response
 from starlette.concurrency import run_in_threadpool
 
-from boss_engine.services.mcp_auth import install_mcp_tools_auth
+from boss_engine.services.mcp_auth import install_mcp_tools_auth, is_internal_service_token
 from boss_engine.identity.http import OutboundRefused, public_destination
 
 app = FastAPI(title="boss-web-intel-mcp")
@@ -499,6 +499,11 @@ def _search_identity() -> tuple[str, str]:
                 or "exa").strip().lower()
     auth = headers.get("authorization") or ""
     key = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    # BOSS's OWN SIGN-IN IS NEVER A SEARCH KEY (#514 re-review): an internal service token that
+    # reached this header (an older caller sent BOSS's token as the bearer) is treated as no key,
+    # so search takes Exa's keyless road instead of sending the token to a provider.
+    if is_internal_service_token(key):
+        key = ""
     if not key:
         key = os.environ.get({"exa": "EXA_API_KEY", "tavily": "TAVILY_API_KEY",
                               "brave": "BRAVE_SEARCH_API_KEY"}.get(provider, ""), "")

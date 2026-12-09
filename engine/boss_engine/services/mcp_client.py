@@ -151,7 +151,8 @@ def describe_failure(error: BaseException, url: str = "") -> str:
             from .mcp_auth import MCP_TOOLS_TOKEN_ENV, is_bundled_mcp_tools_url, missing_mcp_tools_token
 
             try:
-                sent_auth = "authorization" in {k.lower() for k in error.request.headers}
+                sent_auth = bool({"authorization", "x-boss-mcp-token"}
+                                 & {k.lower() for k in error.request.headers})
             except Exception:  # noqa: BLE001
                 sent_auth = False
             if (not sent_auth and is_bundled_mcp_tools_url(request_url)

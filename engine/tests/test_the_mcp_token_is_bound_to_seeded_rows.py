@@ -30,7 +30,7 @@ def _row(url=URL, **provenance):
 
 
 def test_only_a_seeded_row_at_an_mcp_tools_listener_gets_the_token(token):
-    has = lambda row: "Authorization" in mcp_auth.seeded_row_headers(row, {})  # noqa: E731
+    has = lambda row: mcp_auth.MCP_TOOLS_TOKEN_HEADER in mcp_auth.seeded_row_headers(row, {})  # noqa: E731
     assert has(_row(source="builtin"))
     assert has(_row(source="builtin_edited", seeded_url=URL))           # only Reviewed was edited
     assert not has(_row())                                             # a person's row
@@ -202,7 +202,8 @@ def test_the_unattended_road_carries_the_token_to_a_seeded_row(token, mcp_tools)
                              "reviewed_by": "boss (first-party)"},
               "tool_policy": {}, "tool_risk_overrides": {}, "tools": [{"name": "study_site"}]}
     assert reg.call_tool_unattended(None, seeded, "study_site", {"url": "https://example.com"})
-    assert mcp_tools and "Authorization" in mcp_tools[-1][1]
+    assert mcp_tools and mcp_auth.MCP_TOOLS_TOKEN_HEADER in mcp_tools[-1][1]
+    assert "Authorization" not in mcp_tools[-1][1]    # BOSS's sign-in is never the bearer
 
     # A real caller: the web-search key test sends the provider key as its own bearer.
     from boss_engine.services import kit_connections
@@ -263,19 +264,19 @@ def test_a_seeded_builtin_still_carries_the_token_and_a_claim_does_not(eng, proj
     with eng.begin() as c:
         seeded = reg.ensure_mcp_server(c, project, "web-intel", URL, provenance=builtin_provenance(),
                                        respect_operator=True, _seed=True)
-        assert "Authorization" in reg.auth_headers(c, None, project, seeded)
+        assert "X-Boss-Mcp-Token" in reg.auth_headers(c, None, project, seeded)
         # An imported bundle claiming "builtin" at an outside URL is stored as a claim, and a
         # person cannot put a row at mcp-tools at all.
         claimed = reg.register_mcp_server(c, project, "outside", "https://mcp.example.com/mcp",
                                           actor="op", provenance={"source": "builtin"})
         assert claimed["provenance"]["source"] == "claimed"
-        assert "Authorization" not in reg.auth_headers(c, None, project, claimed)
+        assert "X-Boss-Mcp-Token" not in reg.auth_headers(c, None, project, claimed)
         with pytest.raises(reg.McpServerError):
             reg.register_mcp_server(c, project, "mine", URL, actor="op")
         # A person who re-points the seeded row takes it over: no token at the new address.
         moved = reg.update_mcp_server(c, project, seeded["id"], actor="op",
                                       url="http://other.example/mcp")
-        assert "Authorization" not in reg.auth_headers(c, None, project, moved)
+        assert "X-Boss-Mcp-Token" not in reg.auth_headers(c, None, project, moved)
 
 
 def test_a_meeting_researches_through_the_seeded_web_intel(eng, project, token, mcp_tools):
