@@ -30,14 +30,15 @@ const ENGINE_CUTS = new Set([80, 120]);
 
 /** A TITLE CUT MID-WORD READS AS A CUT (re-walk 4 R4-16/R4-17: "…gets it going aga: steer",
  *  "(urgent 1h, hi"). The engine stored the first N characters; a person reads whole words and an
- *  ellipsis. An unclosed bracket clause the cut left behind goes too ("(urgent 1h, hi" → "…").
- *  A title that was not cut is returned unchanged. */
+ *  ellipsis, and an unclosed bracket clause THE CUT left behind goes too ("(urgent 1h, hi" → "…").
+ *  Only a title that WAS cut (exactly an engine cut length, ending inside a word) is touched: a
+ *  person's own "Add retry to webhook sender (idempotent" or "Make login faster :(" is theirs. */
 export function healCut(text: string, cuts: ReadonlySet<number> = ENGINE_CUTS): string {
   const t = text.replace(/\s+$/, "");
   const cut = cuts.has(text.length) && /[\p{L}\p{N}]$/u.test(t);
+  if (!cut) return text;
   const open = Math.max(t.lastIndexOf("("), t.lastIndexOf("["));
   const unclosed = open >= 0 && !/[)\]]/.test(t.slice(open));
-  if (!cut && !unclosed) return text;
   let out = unclosed ? t.slice(0, open) : t.replace(/\s*\S+$/, "");
   if (!out.trim()) out = t.replace(/\s*\S+$/, "") || t;
   return `${out.replace(/[\s,;:—–-]+$/, "")}…`;
@@ -50,16 +51,19 @@ const KEY_WORDS: Record<string, string> = {
   stalled: "no progress", refusal: "a refusal", fix_app: "fix the app", steer: "steer the build", retry: "retry",
   abort: "stop the build", escalate: "ask a person",
 };
-const keyWords = (key: string): string => KEY_WORDS[key] ?? key.replace(/_/g, " ");
+const isKey = (key: string): boolean => Object.prototype.hasOwnProperty.call(KEY_WORDS, key);
 
-/** A LEARNED ITEM'S TITLE, IN WORDS (re-walk 4 R4-16). The engine titles a decision
- *  "<question, cut at 120>: <chosen key>" ("…gets it going aga: steer") and names its reasons by
- *  key ("round_cap"). Read: the question whole-worded, "chose <words>", keys as words, run ids as
- *  tidyIds reads them. Display only: the stored title is left as it is (the tooltip keeps it). */
-export function learnedTitle(title: string): string {
+/** A LEARNED ITEM'S TITLE, IN WORDS (re-walk 4 R4-16). The engine titles a DECISION
+ *  "<question, cut at 120>: <chosen key>" ("…gets it going aga: steer") and names the supervisor's
+ *  reasons by key ("round_cap"). For a decision only: the question whole-worded, ": chose <words>"
+ *  when the chosen option is one of the engine's own keys (KEY_WORDS), and only those keys turned
+ *  into words. Any other title — and any other word, snake_case or not — is left as written
+ *  ("Default branch: main" stays). Run ids read as tidyRunIds reads them. Display only. */
+export function learnedTitle(title: string, kind?: string | null): string {
+  if (kind !== "decision") return tidyRunIds(title);
   const t = title.trim();
-  const body = (s: string) => tidyRunIds(s).replace(/(?<![\w/=.-])([a-z]+(?:_[a-z]+)+)(?![\w/=.-])/g, (_x, k: string) => keyWords(k));
+  const body = (s: string) => tidyRunIds(s).replace(/(?<![\w/=.-])([a-z]+(?:_[a-z]+)*)(?![\w/=.-])/g, (x, k: string) => (isKey(k) && k.includes("_") ? KEY_WORDS[k] : x));
   const m = /^([\s\S]+?):\s*([a-z][a-z0-9]*(?:_[a-z0-9]+)*)$/.exec(t);
-  if (m) return `${body(healCut(m[1], new Set([120])))}: chose ${keyWords(m[2])}`;
+  if (m) return `${body(healCut(m[1], new Set([120])))}: ${isKey(m[2]) ? `chose ${KEY_WORDS[m[2]]}` : m[2]}`;
   return body(t);
 }

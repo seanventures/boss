@@ -133,12 +133,12 @@ export function LearnedStrip({ projectId, actor, runId, live, orgId, always = fa
           {items.map((i) => (
             <li key={i.id}>
               <a className="kg-strip-item" href={kgNodeHref(i.id, orgId)} data-testid="kg-learned-item" data-how={i.how}
-                 title={`${kindName(i.kind)}, open it in the Graph${i.how === "learned" && learnedTitle(i.title) !== i.title ? ` · ${i.title}` : ""}`}>
+                 title={`${kindName(i.kind)}, open it in the Graph${i.how === "learned" && learnedTitle(i.title, i.kind) !== i.title ? ` · ${i.title}` : ""}`}>
                 <span className="kg-dot" style={{ background: `var(${kindToken(i.kind)})` }} aria-hidden />
                 <span className="kg-strip-how">{i.how === "learned" ? kindName(i.kind) : i.how === "reused" ? "Reused" : "Consulted"}</span>
                 {/* A LEARNED ITEM IN WORDS (re-walk 4 R4-16): no engine keys, no question cut mid-word;
                     the stored title rides in the tooltip. A rule's own title is shown as written. */}
-                <span className="kg-strip-title" data-user-text data-testid="kg-learned-title">{i.how === "learned" ? learnedTitle(i.title) : i.title}</span>
+                <span className="kg-strip-title" data-user-text data-testid="kg-learned-title">{i.how === "learned" ? learnedTitle(i.title, i.kind) : i.title}</span>
                 <span className="kg-strip-when">{[i.step, clock(i.at)].filter(Boolean).join(", ")}</span>
               </a>
             </li>

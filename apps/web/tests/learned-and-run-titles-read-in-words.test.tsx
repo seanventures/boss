@@ -26,12 +26,24 @@ const Q120 = "The build has failed its gates three times in a row and the agent 
 describe("R4-16: Learned so far reads in words", () => {
   it("a decision's cut question ends on a whole word, the chosen key is words, reasons are words", () => {
     expect(Q120).toHaveLength(120);
-    const t = learnedTitle(`${Q120}: steer`);
+    const t = learnedTitle(`${Q120}: steer`, "decision");
     expect(t).toMatch(/what gets it going…: chose steer the build$/);
     expect(t).not.toMatch(/\baga\b/);
-    expect(learnedTitle("supervisor chose fix_app for run crun_1343da4a350647aa: round_cap"))
+    expect(learnedTitle("supervisor chose fix_app for run crun_1343da4a350647aa: round_cap", "decision"))
       .toBe("supervisor chose fix the app for build 1343da4a: chose the repair-round cap");
-    expect(learnedTitle("Admin routes are never exposed to tenants")).toBe("Admin routes are never exposed to tenants");
+    expect(learnedTitle("Admin routes are never exposed to tenants", "decision")).toBe("Admin routes are never exposed to tenants");
+  });
+
+  it("only a decision's own engine keys are rewritten: ordinary items and prose are left as written", () => {
+    // A decision whose chosen option is not an engine key keeps it.
+    expect(learnedTitle("Default branch: main", "decision")).toBe("Default branch: main");
+    // Any other kind is never rewritten (only its run ids read as words).
+    expect(learnedTitle("Default branch: main", "fact")).toBe("Default branch: main");
+    expect(learnedTitle("Retry gate: fix_app", "fact")).toBe("Retry gate: fix_app");
+    expect(learnedTitle("Set retry_count in config_loader before deploy", "root_cause")).toBe("Set retry_count in config_loader before deploy");
+    expect(learnedTitle("Precedent: run crun_1343da4a350647aa failed on round_cap", "precedent")).toBe("Precedent: build 1343da4a failed on round_cap");
+    // In a decision, snake_case prose that is not an engine key stays too.
+    expect(learnedTitle("Should retry_count rise after round_cap: steer", "decision")).toBe("Should retry_count rise after the repair-round cap: chose steer the build");
   });
 
   it("the strip draws the words and keeps the stored title in the tooltip", async () => {
@@ -55,11 +67,23 @@ describe("R4-17: the no-success card says where once, in whole words", () => {
     expect(stoppedClause(row({ stopped_at: null }))).toBe("did not finish");
   });
   it("a title cut mid-word or inside a bracket ends on whole words with an ellipsis; a whole title is untouched", () => {
-    expect(runName({ title: "Dashboard for tickets (urgent 1h, hi", label: "x" })).toBe("Dashboard for tickets…");
+    const br80 = "Dashboard page for the helpdesk tickets with SLA badge per ticket (urgent 1h, hi";
+    expect(br80).toHaveLength(80);
+    expect(runName({ title: br80, label: "x" })).toBe("Dashboard page for the helpdesk tickets with SLA badge per ticket…");
     const at80 = "Add a small React dashboard page that lists the open tickets by priority and sta";
     expect(at80).toHaveLength(80);
     expect(runName({ title: at80, label: "x" })).toBe("Add a small React dashboard page that lists the open tickets by priority and…");
     expect(runName({ title: "Add SLA timers (P1) to tickets", label: "x" })).toBe("Add SLA timers (P1) to tickets");
     expect(healCut("Fine as it is")).toBe("Fine as it is");
+  });
+  it("a title that was never cut is never cut, unclosed bracket or not", () => {
+    expect(healCut("Add retry to webhook sender (idempotent")).toBe("Add retry to webhook sender (idempotent");
+    expect(healCut("Make login faster :(")).toBe("Make login faster :(");
+    expect(runName({ title: "Add retry to webhook sender (idempotent", label: "x" })).toBe("Add retry to webhook sender (idempotent");
+    expect(runName({ title: "Make login faster :(", label: "x" })).toBe("Make login faster :(");
+    // Exactly 80 long but ending on punctuation: a whole title, not a cut.
+    const whole80 = "Make the login page load faster for people on slow mobile networks, please! (P1)";
+    expect(whole80).toHaveLength(80);
+    expect(healCut(whole80)).toBe(whole80);
   });
 });
