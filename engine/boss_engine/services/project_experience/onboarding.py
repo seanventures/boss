@@ -115,8 +115,8 @@ class Probes:
                      ) -> tuple[bool, str]:
         from .. import setup_view
 
-        basics = setup_view.build_basics(connection, settings, project_id)
-        models = list((basics or {}).get("models") or [])
+        # The model rows alone: the repository row (half of build_basics) is not read here.
+        models = list(setup_view.build_models(connection, settings, project_id) or [])
         working = [m for m in models if setup_view.model_working(m)]
         if working:
             name = str(working[0].get("label") or working[0].get("name") or "A model")
@@ -1783,19 +1783,11 @@ def _live_models(connection: Connection, project_id: str) -> Optional[tuple[bool
         return None
 
 
-def view(connection: Connection, project_id: str) -> dict[str, Any]:
-    row = latest(connection, project_id)
-    if row is None:
-        return {"state": "not_started", "run_id": None, "stages": [
-            {"key": k, "label": label, "state": "todo", "sub": ""} for k, label in STAGES],
-            "discover": {"nodes": []}, "checklist": [], "ready": [], "only_you": [],
-            "first_work": None, "backlog": [], "backlog_total": 0, "accepted": [], "now": "",
-            "now_agent": None, "now_live": False, "log": [], "live": False,
-            "title": "Helm hasn't started",
-            "elapsed_s": 0,
-            "start": {"href": f"/v1/projects/{project_id}/onboarding/start", "method": "POST"},
-            "accept_backlog": {"href": f"/v1/projects/{project_id}/onboarding/backlog/accept",
-                               "method": "POST"}}
+def _checklist_items(connection: Connection, project_id: str, row: Mapping[str, Any]
+                     ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """The run's checklist as it stands NOW: the stored items with the model, the app's secrets
+    and the deploy target read live, and a later step never holding Ready. `view` builds the
+    page on it; `only_you` (the Projects list's Needs you) reads just this, never the page."""
     checklist = as_json(row["checklist"], {}) or {}
     items = []
     for key, label in CHECKLIST:
@@ -1842,6 +1834,35 @@ def view(connection: Connection, project_id: str) -> dict[str, Any]:
     for i in items:
         if i["key"] in LATER_STEPS and i.get("state") == "todo":
             i["state"] = "skipped"
+    return items, by_key
+
+
+def only_you(connection: Connection, project_id: str,
+             row: Optional[Mapping[str, Any]] = None) -> list[dict[str, Any]]:
+    """The checklist items only a person can do — exactly `view(...)["only_you"]`, without the
+    rest of the page (its log, backlog, stages and diagram: ~40 statements a project). The
+    Projects summary reads this for every card on every console load."""
+    row = row if row is not None else latest(connection, project_id)
+    if row is None:
+        return []
+    items, _by_key = _checklist_items(connection, project_id, row)
+    return [i for i in items if waits_on_you(i)]
+
+
+def view(connection: Connection, project_id: str) -> dict[str, Any]:
+    row = latest(connection, project_id)
+    if row is None:
+        return {"state": "not_started", "run_id": None, "stages": [
+            {"key": k, "label": label, "state": "todo", "sub": ""} for k, label in STAGES],
+            "discover": {"nodes": []}, "checklist": [], "ready": [], "only_you": [],
+            "first_work": None, "backlog": [], "backlog_total": 0, "accepted": [], "now": "",
+            "now_agent": None, "now_live": False, "log": [], "live": False,
+            "title": "Helm hasn't started",
+            "elapsed_s": 0,
+            "start": {"href": f"/v1/projects/{project_id}/onboarding/start", "method": "POST"},
+            "accept_backlog": {"href": f"/v1/projects/{project_id}/onboarding/backlog/accept",
+                               "method": "POST"}}
+    items, by_key = _checklist_items(connection, project_id, row)
     if row["state"] == "needs_you":
         row = {**row, "state": _final_state({"checklist": by_key})}
     truth = _tests_truth(connection, project_id, by_key.get("tests") or {})

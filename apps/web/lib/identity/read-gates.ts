@@ -232,8 +232,10 @@ export function installReadGate(): void {
   const w = window as unknown as { __bossReadGate?: true; fetch: typeof fetch };
   if (w.__bossReadGate) return;
   w.__bossReadGate = true;
-  const inner = w.fetch.bind(window);
-  w.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+  const original = w.fetch;
+  const inner = original.bind(window);
+  // `__bossInner`: what this wraps, so lib/px-cache.ts knows the transport underneath is unchanged.
+  w.fetch = Object.assign((input: RequestInfo | URL, init?: RequestInit) => {
     const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
     if (method === "GET") {
       const raw = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -242,5 +244,5 @@ export function installReadGate(): void {
       if (refused) return Promise.resolve(lockedResponse(refused.permission, refused.reason));
     }
     return inner(input as RequestInfo, init);
-  }) as typeof fetch;
+  }, { __bossInner: original }) as typeof fetch;
 }

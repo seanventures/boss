@@ -1296,6 +1296,39 @@ def waiting_on_operator(connection, project_id: str, *, now: Optional[datetime] 
                   key=_sort_key)
 
 
+def waiting_on_operator_by_project(connection, project_ids, *, now: Optional[datetime] = None
+                                   ) -> dict[str, list[dict[str, Any]]]:
+    """`waiting_on_operator` for many projects in ONE read (the Projects list, the rail): the same
+    candidates, the same live re-check and the same classification, grouped by project. The
+    summary used to call the single-project reader once per project — 28 projects, 28 reads and
+    28 live re-checks on every console load (console navigation perf, 2026-12-08)."""
+    from sqlalchemy import bindparam, text
+
+    ids = list(dict.fromkeys(str(p) for p in project_ids if p))
+    out: dict[str, list[dict[str, Any]]] = {pid: [] for pid in ids}
+    if not ids:
+        return out
+    statement = text(
+        "SELECT * FROM decisions WHERE project_id IN :project_ids AND status IN :statuses"
+    ).bindparams(bindparam("project_ids", expanding=True), bindparam("statuses", expanding=True))
+    rows = [dict(r) for r in connection.execute(
+        statement, {"project_ids": ids, "statuses": list(NEEDS_ACTION_CANDIDATE_STATUSES)}
+    ).mappings().all()]
+    from .cleared_causes import stale_now
+
+    stale = stale_now(connection, rows)
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        grouped.setdefault(str(r.get("project_id")), []).append(r)
+    for pid, project_rows in grouped.items():
+        if pid in out:
+            out[pid] = sorted(one_question_per_pull_request(
+                r for r in project_rows
+                if attention(r, now) == "needs_action" and str(r.get("id")) not in stale),
+                key=_sort_key)
+    return out
+
+
 def one_question_per_pull_request(rows) -> list[dict[str, Any]]:
     """ONE MERGE QUESTION PER PULL REQUEST, on every surface: of two open "approve this code
     change" questions about the same pull request, only the newest is waiting on a person.
