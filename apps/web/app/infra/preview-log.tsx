@@ -11,6 +11,7 @@ import { buildHref, type PreviewRow } from "../../lib/infra-view";
 import { goConsole } from "./deploy-actions";
 import { CopyButton, ErrorLine } from "./infra-util";
 import { Drawer, DrawerSection, StateWord } from "./kit";
+import { canStream, openSideStream } from "../../lib/long-lived";
 
 const MAX_CHARS = 64_000;
 
@@ -50,19 +51,23 @@ function useStream(previewId: string, on: boolean) {
   const [text, setText] = useState("");
   const [state, setState] = useState<"connecting" | "streaming" | "ended" | "failed">("connecting");
   useEffect(() => {
-    if (!on || typeof EventSource === "undefined") return undefined;
+    if (!on || !canStream()) return undefined;
     setState("connecting");
-    const source = new EventSource(`/api/preview-logs?preview_id=${encodeURIComponent(previewId)}`);
-    source.addEventListener("open", () => setState("streaming"));
-    source.addEventListener("log", (event) => {
-      setState("streaming");
-      const data = (event as MessageEvent).data as string;
-      let line = data;
-      try { line = String(JSON.parse(data)); } catch { /* raw */ }
-      setText((t) => (t + (t && !t.endsWith("\n") && !line.startsWith("\n") ? "\n" : "") + line).slice(-MAX_CHARS));
+    // A side stream (lib/long-lived.ts): one per tab, none while the tab is hidden.
+    const source = openSideStream(`/api/preview-logs?preview_id=${encodeURIComponent(previewId)}`, {
+      onOpen: () => setState("streaming"),
+      onRestart: () => { setText(""); setState("connecting"); },
+      onError: (closed) => { if (closed) setState("failed"); },
+      events: {
+        log: (data) => {
+          setState("streaming");
+          let line = data;
+          try { line = String(JSON.parse(data)); } catch { /* raw */ }
+          setText((t) => (t + (t && !t.endsWith("\n") && !line.startsWith("\n") ? "\n" : "") + line).slice(-MAX_CHARS));
+        },
+        end: () => { setState("ended"); source.close(); },
+      },
     });
-    source.addEventListener("end", () => { setState("ended"); source.close(); });
-    source.onerror = () => { if (source.readyState === EventSource.CLOSED) setState("failed"); };
     return () => source.close();
   }, [previewId, on]);
   return { text, state };
