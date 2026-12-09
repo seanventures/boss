@@ -9634,6 +9634,13 @@ def register_deployment_target(payload: dict):
             except HostNotUsable as refused:
                 raise HTTPException(status_code=422, detail=refused.to_dict()) from None
             target_ref = target_ref_for(host)
+        # A target holds only this project's deploy secrets (deployment_fleet).
+        from boss_engine.services.deployment_fleet import target_bindings_problem
+
+        bad = target_bindings_problem(connection, payload["project_id"],
+                                      payload.get("secret_refs") or [])
+        if bad:
+            raise HTTPException(status_code=422, detail=bad)
 
         connection.execute(text("""
             INSERT INTO deployment_targets
@@ -9773,13 +9780,18 @@ def update_deployment_target_endpoint(target_id: str, payload: DeploymentTargetU
         require_project_actor(
             connection, target["project_id"], actor, "providerops_manage"
         )
-        # A target's bound secrets stay on the machine they were bound for: a new host in
-        # target_ref needs secret_refs in the same change (deployment_fleet).
-        from .services.deployment_fleet import secrets_follow_target_problem
+        # A target holds only this project's deploy secrets, and they stay on the machine they
+        # were bound for: a move to another host takes nothing but that host's own key
+        # (deployment_fleet — re-sending the same references is not a proof).
+        from .services.deployment_fleet import target_bindings_problem, target_move_problem
 
-        moved = secrets_follow_target_problem(
-            str(target["target_ref"] or ""), payload.get("target_ref"), target["secret_refs"],
-            rebound=payload.get("secret_refs") is not None)
+        if payload.get("secret_refs") is not None:
+            bad = target_bindings_problem(connection, target["project_id"], payload["secret_refs"])
+            if bad:
+                raise HTTPException(status_code=422, detail=bad)
+        moved = target_move_problem(
+            connection, target["project_id"], str(target["target_ref"] or ""),
+            payload.get("target_ref"), target["secret_refs"], payload.get("secret_refs"))
         if moved:
             raise HTTPException(status_code=409, detail=moved)
         if updates_resources:
@@ -28757,8 +28769,8 @@ def prepare_delivery_deploy_target(run_id: str, payload: WorkflowDeployTargetBod
                                 detail="this run has no title, so the app has no name")
 
         host = connection.execute(
-            text("SELECT id, name, address, ssh_user, ssh_port, port_min, port_max, status "
-                 f"FROM deployment_hosts WHERE id=:h AND {_usable_hosts()}"),
+            text("SELECT id, name, address, ssh_user, ssh_port, port_min, port_max, status, "
+                 f"key_secret_ref FROM deployment_hosts WHERE id=:h AND {_usable_hosts()}"),
             {"h": host_id, "p": project_id},
         ).mappings().first()
         if not host:
@@ -28845,12 +28857,13 @@ def prepare_delivery_deploy_target(run_id: str, payload: WorkflowDeployTargetBod
         #
         # `target_ref` and `domains` are re-derived from the host too, so a rebound target
         # cannot keep pointing its address at the machine it used to live on.
-        rebind = {"i": target_id, "h": host_id,
-                  "ref": f"{host['ssh_user'] or 'root'}@{host['address']}:"
-                         f"{host['ssh_port'] or 22}"}
-        connection.execute(text(
-            "UPDATE deployment_targets SET host_id=:h, target_ref=:ref, updated_at=now() "
-            "WHERE id=:i"), rebind)
+        # One write moves a target (deployment_fleet.move_target_to_host): secrets bound for
+        # the machine it used to live on are dropped, never carried to this one.
+        from .services.deployment_fleet import move_target_to_host
+
+        move_target_to_host(connection, target_id, dict(host),
+                            target_ref=f"{host['ssh_user'] or 'root'}@{host['address']}:"
+                                       f"{host['ssh_port'] or 22}")
         # A port on THIS host. Kept if it already names this address, re-issued if the target
         # is moving, so two apps on one host cannot be handed the same port.
         current = connection.execute(

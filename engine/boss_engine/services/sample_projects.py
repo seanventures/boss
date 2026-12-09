@@ -305,9 +305,9 @@ def repoint_target(connection: Any, target_id: str, *, reload_url: Optional[str]
     if directory:
         ref = (f"{host.get('ssh_user') or 'root'}@{host['address']}:{int(host.get('ssh_port') or 22)}:"
                f"{directory}" if host else f"local:{directory}")
-        connection.execute(text("UPDATE deployment_targets SET target_ref = :r, host_id = :h "
-                                "WHERE id = :i"),
-                           {"r": ref, "h": (host or {}).get("id"), "i": target_id})
+        from .deployment_fleet import move_target_to_host
+
+        move_target_to_host(connection, target_id, host, target_ref=ref)
     emit_event(connection, str(row["project_id"]), "deployment_target.repointed", actor,
                "deployment_target", target_id, {"health_url": health_url, "reload_url": reload_url})
 

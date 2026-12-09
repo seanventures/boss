@@ -2071,6 +2071,24 @@ class ResourcePlaneService:
         # Preserve dict bindings ({name, secret_ref_id}). _normalize_string_list used to
         # strip them, so POST /v1/deployments could never store a Phase 1 credential binding.
         normalized_secret_refs = self._normalize_secret_ref_bindings(secret_refs)
+        # A target holds only this project's deploy secrets; and the upsert below that MOVES an
+        # existing target to another host takes nothing but that host's own key
+        # (deployment_fleet, the rule every target write passes).
+        from .deployment_fleet import target_bindings_problem, target_move_problem
+
+        bad = target_bindings_problem(connection, project_id, normalized_secret_refs)
+        if bad:
+            raise ValueError(bad)
+        existing = connection.execute(
+            text("SELECT target_ref, secret_refs FROM deployment_targets WHERE project_id = :p "
+                 "AND app_name = :a AND environment = :e"),
+            {"p": project_id, "a": app_name, "e": normalized_environment}).mappings().first()
+        if existing is not None:
+            moved = target_move_problem(connection, project_id, str(existing["target_ref"] or ""),
+                                        target_ref, existing["secret_refs"],
+                                        normalized_secret_refs)
+            if moved:
+                raise ValueError(moved)
         connection.execute(
             text(
                 """

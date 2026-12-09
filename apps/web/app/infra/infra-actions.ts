@@ -177,6 +177,8 @@ export const extensionWebhooks = (extensionId: string) =>
 export type SecretRow = {
   secret_ref_id: string; name: string; backend: string; secret_kind: string; status: string;
   fingerprint: string | null; last4: string | null; bound_to: string[];
+  /** Usable as a contract-test HTTP auth header; sent only to http_auth_origin (null: needs a server). */
+  http_auth?: boolean; http_auth_origin?: string | null;
 };
 export const listSecrets = (projectId: string) => read<{ secrets?: SecretRow[] }>(`/v1/secrets?project_id=${enc(projectId)}`);
 export const putSecret = (projectId: string, actor: string, f: { name: string; value: string; secret_kind: string; backend: string; http_auth?: boolean; http_auth_origin?: string }) =>

@@ -171,3 +171,115 @@ def test_an_edit_that_sends_the_stored_option_back_keeps_it(world, monkeypatch):
         SecretRefService().update_secret_ref(c, project_id=pid, secret_ref_id=ref,
                                              metadata={"note": "y"}, actor="ceo")
         assert ct.http_auth_problem(c, ref, pid, [GATEWAY]) is None
+
+
+# ---- 5. deployment targets (review of #504) -------------------------------------------------------
+
+def _ref_row(c, pid, *, kind="private_key", provider=None, project=None, metadata=None):
+    ref = f"sref_{uuid.uuid4().hex[:12]}"
+    c.execute(text(
+        "INSERT INTO secret_refs (id, project_id, scope_id, ref_kind, ref_key, provider, "
+        "secret_kind, storage_backend, created_by, metadata) VALUES (:i, :p, :p, 'database', :k, "
+        ":prov, :kind, 'database', 'test', CAST(:m AS JSONB))"),
+        {"i": ref, "p": project or pid, "k": f"tgt/{ref}", "prov": provider, "kind": kind,
+         "m": json.dumps(metadata or {})})
+    return ref
+
+
+def _target_row(c, pid, ref="root@192.0.2.10:22", bindings=()):
+    tid = f"deptgt_{uuid.uuid4().hex[:10]}"
+    c.execute(text(
+        "INSERT INTO deployment_targets (id, project_id, app_name, repo, environment, target_kind, "
+        "target_ref, secret_refs, created_by) VALUES (:i, :p, :a, 'r', 'staging', 'ssh', :ref, "
+        "CAST(:s AS JSONB), 'seed')"),
+        {"i": tid, "p": pid, "a": f"app-{tid[-6:]}", "ref": ref, "s": json.dumps(list(bindings))})
+    return tid
+
+
+def _host_row(c, pid, address, key_ref=None):
+    hid = f"host_{uuid.uuid4().hex[:10]}"
+    c.execute(text(
+        "INSERT INTO deployment_hosts (id, project_id, name, address, ssh_user, status, "
+        "key_secret_ref) VALUES (:i, :p, :n, :a, 'root', 'verified', :k)"),
+        {"i": hid, "p": pid, "n": hid, "a": address, "k": key_ref})
+    return hid
+
+
+def _cleanup_targets(engine, pid):
+    with engine.begin() as c:
+        c.execute(text("DELETE FROM deployment_targets WHERE project_id = :p"), {"p": pid})
+        c.execute(text("DELETE FROM deployment_hosts WHERE project_id = :p"), {"p": pid})
+
+
+def test_only_a_projects_own_deploy_secret_may_be_bound_to_a_target(world):
+    from boss_engine.services.deployment_fleet import target_binding_problem
+
+    engine, pid = world
+    other = make_project(engine)
+    try:
+        with engine.begin() as c:
+            ssh = _ref_row(c, pid)
+            model = _ref_row(c, pid, kind="api_token", provider="openai")
+            gh = _ref_row(c, pid, kind="api_token", provider="github")
+            slot = _ref_row(c, pid, kind="api_token", metadata={"connection_slot": "x"})
+            header = _ref_row(c, pid, kind="api_token", metadata={"http_auth": True})
+            foreign = _ref_row(c, other)
+            assert target_binding_problem(c, pid, {"name": "ssh_key", "secret_ref_id": ssh}) is None
+            assert target_binding_problem(c, pid, "env:BOSS_SSH_PROD_KEY_FILE") is None
+            for bad in (model, gh, slot, header, foreign, "env:OPENAI_API_KEY", "DATABASE_URL",
+                        "env:BOSS_SSH_MASTER_KEY"):
+                assert target_binding_problem(c, pid, {"name": "X", "ref": bad}), bad
+    finally:
+        with engine.begin() as c:
+            c.execute(text("DELETE FROM secret_refs WHERE project_id = :p"), {"p": other})
+        purge(engine, other)
+
+
+def test_a_bound_model_key_is_refused_by_the_bind_route(world):
+    engine, pid = world
+    try:
+        with engine.begin() as c:
+            model = _ref_row(c, pid, kind="api_token", provider="anthropic")
+            tid = _target_row(c, pid)
+        with pytest.raises(ValueError, match="not a deploy secret"):
+            with engine.begin() as c:
+                secrets_service.bind_secret_to_target(c, target_id=tid, name="X",
+                                                      secret_ref_id=model, project_id=pid,
+                                                      actor="ceo")
+    finally:
+        _cleanup_targets(engine, pid)
+
+
+def test_a_move_keeps_only_the_new_machines_own_key(world):
+    from boss_engine.services.deployment_fleet import (attach_target, move_target_to_host,
+                                                       target_move_problem)
+
+    engine, pid = world
+    try:
+        with engine.begin() as c:
+            old_key, new_key, other = _ref_row(c, pid), _ref_row(c, pid), _ref_row(c, pid)
+            hid = _host_row(c, pid, "192.0.2.99", new_key)
+            bound = [{"name": "ssh_key", "secret_ref_id": old_key},
+                     {"name": "kubeconfig", "secret_ref_id": other}]
+            tid = _target_row(c, pid, bindings=bound)
+            # PATCH-style: the same refs re-sent are refused; the new host's own key is allowed
+            assert target_move_problem(c, pid, "root@192.0.2.10:22", "root@192.0.2.99:22",
+                                       bound, bound)
+            assert target_move_problem(c, pid, "root@192.0.2.10:22", "root@192.0.2.99:22", bound,
+                                       [{"name": "ssh_key", "secret_ref_id": new_key}]) is None
+            # attach (and every caller of move_target_to_host) drops what was not the new
+            # machine's
+            out = attach_target(c, target_id=tid, host_id=hid)
+            assert out["dropped_secrets"] == ["kubeconfig", "ssh_key"]
+            row = c.execute(text("SELECT target_ref, secret_refs FROM deployment_targets "
+                                 "WHERE id = :i"), {"i": tid}).mappings().first()
+            assert row["target_ref"].endswith("@192.0.2.99:22") and row["secret_refs"] == []
+            # the same machine again: nothing is dropped
+            c.execute(text("UPDATE deployment_targets SET secret_refs = CAST(:s AS JSONB) "
+                           "WHERE id = :i"),
+                      {"s": json.dumps([{"name": "ssh_key", "secret_ref_id": new_key}]), "i": tid})
+            again = move_target_to_host(c, tid, {"id": hid, "address": "192.0.2.99",
+                                                 "ssh_user": "deploy", "ssh_port": 2222})
+            assert again["dropped_secrets"] == []
+    finally:
+        _cleanup_targets(engine, pid)

@@ -58,7 +58,8 @@ def test_prometheus_alerts(wire):
 
 def test_bearer_env_indirection(wire, monkeypatch):
     # The token goes only to a host the operator lists (env_refs.named_env_problem).
-    monkeypatch.setenv("BOSS_CREDENTIAL_HOSTS", "prometheus=prom")
+    # (by name: a connector's entry covers only its own PROM_*/PROMETHEUS_* variables)
+    monkeypatch.setenv("BOSS_CREDENTIAL_HOSTS", "TEST_PROM_TOKEN=prom;MISSING_VAR=prom")
     monkeypatch.setenv("TEST_PROM_TOKEN", "sekret")
     tc.PrometheusSource("http://prom:9090", bearer_env="TEST_PROM_TOKEN").query_metrics("up", WIN)
     assert wire[-1]["headers"].get("Authorization") == "Bearer sekret"

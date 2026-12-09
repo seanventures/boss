@@ -271,6 +271,11 @@ def list_secrets(connection, project_id: str) -> list[dict[str, Any]]:
             "secret_kind": meta.get("secret_kind_detail") or r["secret_kind"],
             "status": r["status"], "fingerprint": meta.get("fingerprint"),
             "last4": meta.get("last4"), "bound_to": bound,
+            # The HTTP-auth option and the one server it is bound to (None: marked before
+            # servers were recorded, so refused until the value is saved again).
+            "http_auth": meta.get("http_auth") is True,
+            "http_auth_origin": meta.get("http_auth_origin") if meta.get("http_auth") is True
+            else None,
             "rotation_due_at": r["rotation_due_at"].isoformat() if r["rotation_due_at"] else None,
             "last_verified_at": (r["last_verified_at"].isoformat()
                                  if r["last_verified_at"] else None),
@@ -332,6 +337,14 @@ def bind_secret_to_target(connection, *, target_id: str, name: str, secret_ref_i
     ).first()
     if not owned_ref:
         raise ValueError("Secret ref is not in this project.")
+    # Only a deploy secret may be bound (deployment_fleet.target_binding_problem): never a model
+    # key, a GitHub or tracker token, a header secret or a host credential.
+    from .deployment_fleet import target_binding_problem
+
+    problem = target_binding_problem(connection, project_id,
+                                     {"name": name, "secret_ref_id": secret_ref_id})
+    if problem:
+        raise ValueError(problem)
 
     bindings = [b for b in (row["secret_refs"] or [])
                 if isinstance(b, dict) and b.get("name") != name]

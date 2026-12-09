@@ -163,7 +163,14 @@ export function SecretsSheet({ projectId, actor, onClose, canWrite = true }: {
                   {s.fingerprint ? `${s.fingerprint.slice(0, 18)}…` : s.last4 ? `…${s.last4}` : "—"}
                 </td>
                 <td className="inf-muted" data-copy="data">{s.bound_to.length ? s.bound_to.join(", ") : "—"}</td>
-                <td>{verdict[s.secret_ref_id] ?? s.status}</td>
+                <td>
+                  {verdict[s.secret_ref_id] ?? s.status}
+                  {s.http_auth ? (s.http_auth_origin
+                    ? <> <span className="inf-chip" title={`HTTP auth header, sent only to ${s.http_auth_origin}`}
+                               data-testid={`inf-secret-http-auth-${s.secret_ref_id}`}>HTTP auth</span></>
+                    : <> <span className="inf-notice" title="Marked for HTTP auth before servers were recorded: upload the value again with Only sent to"
+                               data-testid={`inf-secret-needs-server-${s.secret_ref_id}`}>Needs server</span></>) : null}
+                </td>
                 <td>
                   <button type="button" className="ag-btn" disabled={busy !== null} data-testid={`inf-secret-verify-${s.secret_ref_id}`}
                           onClick={() => void verify(s)}>Verify</button>

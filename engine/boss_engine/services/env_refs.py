@@ -489,12 +489,60 @@ def named_env_problem(name: str, url: str, *, connector: str) -> Optional[str]:
         return (f"{connector}: {name} belongs to {binding.provider} and is sent only to {where}; "
                 f"refusing to send it to {host}. The operator lists another host in {HOSTS_VAR} "
                 f"({binding.provider}=<host>).")
-    for provider in (connector.strip().lower(), name.lower()):
-        if provider and destination_allowed(Binding(provider, ()), url):
-            return None
-    return (f"{connector}: the host credential {name} is sent only to a host the operator lists "
-            f"in {HOSTS_VAR} on the BOSS host ({connector.strip().lower()}=<host> or "
-            f"{name}=<host>); {host} is not listed.")
+    key = connector.strip().lower()
+    own_hosts = _operator_host_overrides().get(name.lower())
+    # A connector's entry (`grafana=host`) covers only that connector's own variables
+    # (GRAFANA_*), never another credential the process holds: a variable bound by its own
+    # entry, or a known foreign credential (a cloud key, a coding-agent token, BOSS's own,
+    # a GitHub App key, SMTP), goes only where its own name is listed.
+    by_connector = (not own_hosts and not foreign_credential(name)
+                    and name.startswith(CONNECTOR_ENV_PREFIXES.get(key, (key.upper() + "_",))))
+    allowed = destination_allowed(Binding(name.lower(), ()), url) or (
+        by_connector and destination_allowed(Binding(key, ()), url))
+    if not allowed:
+        return (f"{connector}: the host credential {name} is sent only to a host the operator "
+                f"lists in {HOSTS_VAR} on the BOSS host ({name}=<host>"
+                + (f", or {key}=<host> for a {key} variable" if by_connector or not own_hosts
+                   and not foreign_credential(name) else "")
+                + f"); {host} is not listed.")
+    parts = urlsplit(url or "")
+    if (parts.scheme or "").lower() != "https" and not _is_private_or_local_host(host):
+        return (f"{connector}: {name} is sent over https only to a public host; {host} is "
+                "reached over plain http. Use https, or a private address.")
+    return None
+
+
+#: Each connector's own variable names: only these follow a connector-keyed
+#: BOSS_CREDENTIAL_HOSTS entry (`prometheus=prom.corp`).
+CONNECTOR_ENV_PREFIXES: dict[str, tuple[str, ...]] = {
+    "prometheus": ("PROMETHEUS_", "PROM_", "THANOS_", "MIMIR_", "VICTORIAMETRICS_"),
+    "loki": ("LOKI_",), "grafana": ("GRAFANA_",), "splunk": ("SPLUNK_",),
+    "kubernetes": ("KUBERNETES_", "K8S_", "KUBE_"),
+    "datadog": ("DD_", "DATADOG_"), "pagerduty": ("PAGERDUTY_", "PD_"),
+}
+
+#: Credentials BOSS or its host hold for something else entirely. Never sent on a connector's
+#: entry, only where their own name is listed.
+_FOREIGN_NAMES = frozenset({
+    "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "CODEX_API_KEY", "TYPESAFE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_SIGNING_SECRET",
+    "OPSGENIE_API_KEY", "SENTRY_AUTH_TOKEN", "NPM_TOKEN", "PYPI_TOKEN", "DOCKER_PASSWORD",
+})
+_FOREIGN_SHAPED = re.compile(
+    r"^(BOSS_|AWS_|AZURE_|ARM_|GCP_|GOOGLE_|GCLOUD_|GITHUB_|GH_|DIGITALOCEAN_|DO_|CLOUDFLARE_|"
+    r"HCLOUD_|LINODE_|VULTR_|OVH_|SUPABASE_|VAULT_|INFISICAL_|SSH_)|SMTP|MAIL_PASSWORD|"
+    r"OAUTH|PRIVATE_KEY|APP_KEY_FILE|_PEM$")
+
+
+def foreign_credential(name: str) -> bool:
+    """Is ``name`` a credential known to belong to something else (a provider, a cloud, BOSS
+    itself, a GitHub App, mail, a coding agent)?"""
+    name = (name or "").strip()
+    if name in NEVER or NEVER_SHAPED.search(name) or name in _FOREIGN_NAMES:
+        return True
+    if binding_for(name) is not None and binding_for(name).provider != name.lower():
+        return True
+    return bool(_FOREIGN_SHAPED.search(name))
 
 
 def assert_named_env_may_go(name: str, url: str, *, connector: str) -> None:

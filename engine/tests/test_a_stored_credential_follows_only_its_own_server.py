@@ -24,7 +24,7 @@ from boss_engine.connectors.intake.registry import REGISTRY
 from boss_engine.services import contract_tests as ct
 from boss_engine.services import env_refs, event_intake, graph_walkers
 from boss_engine.services import telemetry_connectors as tc
-from boss_engine.services.deployment_fleet import secrets_follow_target_problem, target_ref_host
+from boss_engine.services.deployment_fleet import target_move_problem, target_ref_host
 from boss_engine.services.reliability import build_source
 from boss_engine.services.secret_refs import SecretRefService
 from boss_engine.services.secrets_service import http_auth_metadata
@@ -118,7 +118,7 @@ def test_an_operator_listed_host_takes_its_token_by_connector_or_by_name(monkeyp
     monkeypatch.setenv("GRAFANA_TOKEN", "grafana-token-value-1")
     monkeypatch.setenv(env_refs.HOSTS_VAR, "grafana=grafana.example.test")
     window = tc.TimeWindow(0, 60)
-    src = tc.GrafanaSource("http://grafana.example.test:3000", prometheus_uid="p",
+    src = tc.GrafanaSource("https://grafana.example.test:3000", prometheus_uid="p",
                            bearer_env="GRAFANA_TOKEN")
     src.query_metrics("up", window)
     assert sent[-1]["Authorization"] == "Bearer grafana-token-value-1"
@@ -297,19 +297,184 @@ def test_a_target_ref_names_one_machine(ref, host):
     assert target_ref_host(ref) == host
 
 
-def test_a_target_moved_to_another_host_keeps_no_bound_secret_unless_bound_again():
+class _NoHosts:
+    """A connection whose deployment_hosts lookup finds no registered key for any machine."""
+
+    def execute(self, *_a, **_k):
+        class _R:
+            def all(self):
+                return []
+        return _R()
+
+
+def test_a_target_moved_to_another_host_takes_no_bound_secret_not_even_resent():
     bound = [{"name": "ssh_key", "secret_ref_id": "sref_k"}, {"name": "env_file", "ref": "sref_e"}]
-    why = secrets_follow_target_problem("root@192.0.2.10:22", "root@192.0.2.99:22", bound,
-                                        rebound=False)
+    db = _NoHosts()
+    why = target_move_problem(db, "p", "root@192.0.2.10:22", "root@192.0.2.99:22", bound)
     assert why and "192.0.2.99" in why and "env_file" in why and "ssh_key" in why
-    # same machine, other user or port; re-bound in the same change; nothing bound: allowed
-    assert secrets_follow_target_problem("root@192.0.2.10:22", "deploy@192.0.2.10:2222",
-                                         bound, rebound=False) is None
-    assert secrets_follow_target_problem("root@192.0.2.10:22", "root@192.0.2.99:22", bound,
-                                         rebound=True) is None
-    assert secrets_follow_target_problem("root@192.0.2.10:22", "root@192.0.2.99:22", [],
-                                         rebound=False) is None
-    assert secrets_follow_target_problem("root@192.0.2.10:22", None, bound,
-                                         rebound=False) is None
-    assert secrets_follow_target_problem("root@192.0.2.10", "root@192.0.2.99", '["sref_x"]',
-                                         rebound=False)
+    # re-sending the very same references is not a proof (review of #504)
+    assert target_move_problem(db, "p", "root@192.0.2.10:22", "root@192.0.2.99:22", bound,
+                               list(bound))
+    # same machine, other user or port; an emptied list; no move: allowed
+    assert target_move_problem(db, "p", "root@192.0.2.10:22", "deploy@192.0.2.10:2222",
+                               bound) is None
+    assert target_move_problem(db, "p", "root@192.0.2.10:22", "root@192.0.2.99:22", bound,
+                               []) is None
+    assert target_move_problem(db, "p", "root@192.0.2.10:22", None, bound) is None
+    assert target_move_problem(db, "p", "root@192.0.2.10", "root@192.0.2.99", '["sref_x"]')
+
+
+# ---- review of #504 -------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("name", ["CLAUDE_CODE_OAUTH_TOKEN", "AWS_SECRET_ACCESS_KEY",
+                                  "TYPESAFE_API_KEY", "BOSS_GITHUB_APP_PRIVATE_KEY",
+                                  "SMTP_PASSWORD", "GITHUB_APP_PRIVATE_KEY", "GOOGLE_API_KEY"])
+def test_a_connector_entry_never_carries_a_foreign_credential(name, no_wire, monkeypatch):
+    monkeypatch.setenv(env_refs.HOSTS_VAR, "prometheus=prom.corp.example")
+    with pytest.raises(tc.ConnectorCredentialRefused):
+        tc.PrometheusSource("https://prom.corp.example", bearer_env=name)
+
+
+def test_a_connector_entry_covers_only_that_connectors_own_variables(monkeypatch):
+    monkeypatch.setenv(env_refs.HOSTS_VAR, "prometheus=prom.corp.example;grafana=g.corp.example")
+    tc.PrometheusSource("https://prom.corp.example", bearer_env="PROM_TOKEN")
+    tc.PrometheusSource("https://prom.corp.example", bearer_env="PROMETHEUS_READER_TOKEN")
+    with pytest.raises(tc.ConnectorCredentialRefused):
+        tc.PrometheusSource("https://prom.corp.example", bearer_env="GRAFANA_TOKEN")
+    with pytest.raises(tc.ConnectorCredentialRefused):
+        tc.PrometheusSource("https://prom.corp.example", bearer_env="SOME_SERVER_TOKEN")
+    # listed by its own name, any variable that is not BOSS's own may go to its own host
+    monkeypatch.setenv(env_refs.HOSTS_VAR, "SOME_SERVER_TOKEN=prom.corp.example")
+    tc.PrometheusSource("https://prom.corp.example", bearer_env="SOME_SERVER_TOKEN")
+    # a variable with its own entry goes only there, not on a connector's entry
+    monkeypatch.setenv(env_refs.HOSTS_VAR, "PROM_TOKEN=a.corp.example;prometheus=b.corp.example")
+    with pytest.raises(tc.ConnectorCredentialRefused):
+        tc.PrometheusSource("https://b.corp.example", bearer_env="PROM_TOKEN")
+
+
+def test_a_named_token_goes_to_a_public_host_over_https_only(monkeypatch):
+    monkeypatch.setenv(env_refs.HOSTS_VAR, "prometheus=prom.corp.example|prom")
+    with pytest.raises(tc.ConnectorCredentialRefused, match="https"):
+        tc.PrometheusSource("http://prom.corp.example", bearer_env="PROM_TOKEN")
+    tc.PrometheusSource("http://prom:9090", bearer_env="PROM_TOKEN")       # a private name
+
+
+@pytest.mark.parametrize("fetch", ["telemetry", "walk"])
+def test_a_bearer_request_never_follows_a_redirect(fetch, monkeypatch):
+    import http.server
+    import threading
+    import urllib.error
+
+    seen = {}
+
+    class Other(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            seen["auth"] = self.headers.get("Authorization")
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *a):
+            pass
+
+    other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Other)
+
+    class First(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{other.server_address[1]}/x")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    first = http.server.ThreadingHTTPServer(("127.0.0.1", 0), First)
+    for srv in (other, first):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        get = tc._http_json if fetch == "telemetry" else graph_walkers._http_json
+        with pytest.raises(urllib.error.HTTPError):
+            get(f"http://127.0.0.1:{first.server_address[1]}/a",
+                headers={"Authorization": "Bearer redirect-test-token"})
+        assert "auth" not in seen
+    finally:
+        other.shutdown()
+        first.shutdown()
+
+
+@pytest.mark.parametrize("endpoint,ok", [
+    ("", True), ("https://logs.us-east-1.amazonaws.com", True),
+    ("https://monitoring.cn-north-1.amazonaws.com.cn", True),
+    ("http://logs.us-east-1.amazonaws.com", False), (FOREIGN, False),
+    ("https://amazonaws.com.collector.example.test", False),
+])
+def test_a_cloudwatch_endpoint_is_an_aws_one(endpoint, ok):
+    if ok:
+        tc.CloudWatchSource("/g", endpoint_url=endpoint, client_factory=lambda svc: None)
+    else:
+        with pytest.raises(tc.ConnectorCredentialRefused):
+            tc.CloudWatchSource("/g", endpoint_url=endpoint, client_factory=lambda svc: None)
+
+
+def test_an_operator_may_list_a_cloudwatch_endpoint(monkeypatch):
+    monkeypatch.setenv(env_refs.HOSTS_VAR, "cloudwatch=localstack.corp.example")
+    tc.CloudWatchSource("/g", endpoint_url="https://localstack.corp.example:4566",
+                        client_factory=lambda svc: None)
+
+
+@pytest.mark.parametrize("target", ["dns:///collector.example.test:443",
+                                    "dns:collector.example.test:443",
+                                    "dns://192.0.2.53/collector.example.test:443",
+                                    "ipv4:192.0.2.7:443", "ipv6:[2001:db8::7]:443",
+                                    "unix:/tmp/pubsub.sock", "unix-abstract:pubsub",
+                                    "ipv4:192.0.2.7:443,192.0.2.8:443", "vsock:2:7443"])
+def test_a_grpc_target_form_is_a_server_too(target):
+    manifest = REGISTRY.get("salesforce").manifest
+    with pytest.raises(event_intake.IntakeServiceError):
+        event_intake._secrets_follow_their_server(
+            manifest, {"pubsub_endpoint": "api.pubsub.salesforce.com:7443"},
+            {"pubsub_endpoint": target}, {"client_secret": "sref_c"}, {})
+    # the same server written in a gRPC form is not a move
+    event_intake._secrets_follow_their_server(
+        manifest, {"pubsub_endpoint": "api.pubsub.salesforce.com:7443"},
+        {"pubsub_endpoint": "dns:///api.pubsub.salesforce.com:7443"}, {"client_secret": "sref_c"},
+        {})
+
+
+def test_no_code_moves_a_target_but_the_one_checked_write():
+    """Every write of deployment_targets.target_ref goes through deployment_fleet's
+    move_target_to_host (or a create/PATCH that runs target_move_problem): a new caller that
+    writes target_ref directly would carry a target's secrets to another machine."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    pattern = re.compile(r"target_ref\s*=\s*(:|EXCLUDED\.)")
+    allowed = {
+        ("engine/boss_engine/services/deployment_fleet.py", "move_target_to_host"),
+        ("engine/boss_engine/services/resource_plane.py", "create_deployment_target"),
+    }
+    offenders = []
+    for base in ("engine/boss_engine", "apps/api/app"):
+        for path in (root / base).rglob("*.py"):
+            lines = path.read_text(errors="ignore").splitlines()
+            rel = str(path.relative_to(root))
+            for i, line in enumerate(lines):
+                if not pattern.search(line) or re.search(r"\b(WHERE|AND|OR)\b[^=]*target_ref", line):
+                    continue
+                if "deployment_targets" not in "\n".join(lines[max(0, i - 12):i + 1]):
+                    continue                        # another table's column of the same name
+                func = next((m.group(1) for m in (re.match(r"\s*def (\w+)", lines[j])
+                                                  for j in range(i, -1, -1)) if m), "")
+                if (rel, func) not in allowed:
+                    offenders.append(f"{rel}:{i + 1} ({func})")
+    assert offenders == [], offenders
+    import inspect
+
+    from boss_engine.services.resource_plane import ResourcePlaneService
+
+    assert "target_move_problem" in inspect.getsource(ResourcePlaneService.create_deployment_target)
+    main = (root / "apps/api/app/main.py").read_text()
+    patch = main[main.index("def update_deployment_target_endpoint"):]
+    patch = patch[:patch.index("\n@app.")]
+    assert "target_move_problem" in patch and "target_bindings_problem" in patch

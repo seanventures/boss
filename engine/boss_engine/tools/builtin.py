@@ -9455,20 +9455,21 @@ def _register_deployment_target_tools(reg: ToolRegistry) -> None:
             if not host_id:
                 return {"ok": False, "error": "the target has no host and none was given"}
             host = c.execute(_text(
-                "SELECT id, name, address, ssh_user, ssh_port FROM deployment_hosts "
-                f"WHERE id = :h AND {_usable_hosts_sql()}"),
+                "SELECT id, name, address, ssh_user, ssh_port, key_secret_ref FROM "
+                f"deployment_hosts WHERE id = :h AND {_usable_hosts_sql()}"),
                 {"h": host_id, "p": pid}).mappings().first()
             if host is None:
                 return {"ok": False, "error": f"no host {host_id} in {pid}"}
 
             if args.get("host_id") and args["host_id"] != row["host_id"]:
-                c.execute(_text(
-                    "UPDATE deployment_targets SET host_id = :h, target_ref = :ref, "
-                    "updated_at = now() WHERE id = :i"),
-                    {"h": host_id, "i": target_id,
-                     "ref": f"{host['ssh_user'] or 'root'}@{host['address']}:"
-                            f"{host['ssh_port'] or 22}"})
+                # The one write that moves a target (deployment_fleet): secrets bound for the
+                # old machine are dropped, never carried to the new one.
+                from ..services.deployment_fleet import move_target_to_host
+
+                moved = move_target_to_host(c, target_id, dict(host))
                 changed["host"] = host["name"]
+                if moved["dropped_secrets"]:
+                    changed["unbound_secrets"] = moved["dropped_secrets"]
 
             port = args.get("port")
             if port:

@@ -26,10 +26,16 @@ from .knowledge_graph import KnowledgeGraphService
 
 _TIMEOUT = 20
 
+#: NEVER FOLLOW A REDIRECT: the request carries a bearer token from the environment, and a 3xx
+#: would hand it to wherever the server points (identity.key_providers._NoRedirect).
+from ..identity.key_providers import _NoRedirect  # noqa: E402
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
 
 def _http_json(url: str, *, headers: Optional[dict[str, str]] = None) -> dict[str, Any]:
     req = urllib.request.Request(url, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:  # noqa: S310 — operator-configured URL
+    with _OPENER.open(req, timeout=_TIMEOUT) as r:  # noqa: S310 — operator-configured URL
         return json.loads(r.read().decode())
 
 

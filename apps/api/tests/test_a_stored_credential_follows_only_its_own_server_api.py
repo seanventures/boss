@@ -79,16 +79,22 @@ def test_a_secret_marked_for_http_auth_names_its_server(client):
 @pytest.fixture()
 def target(engine):
     tid = f"deptgt_cd_{uuid4().hex[:10]}"
+    key = f"sref_{uuid4().hex[:12]}"
     with engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO secret_refs (id, project_id, scope_id, ref_kind, ref_key, secret_kind, "
+            "storage_backend, created_by, metadata) VALUES (:i, :p, :p, 'database', :k, "
+            "'private_key', 'database', 'test', '{}'::jsonb)"), {"i": key, "p": PID, "k": f"tgt/{key}"})
         c.execute(text(
             "INSERT INTO deployment_targets (id, project_id, app_name, repo, environment, "
             "target_kind, target_ref, secret_refs, created_by) VALUES (:i, :p, :a, 'r', "
             "'staging', 'ssh', 'root@192.0.2.10:22', CAST(:s AS JSONB), 'seed')"),
             {"i": tid, "p": PID, "a": f"app-{tid[-6:]}",
-             "s": '[{"name": "ssh_key", "secret_ref_id": "sref_bound_for_192_0_2_10"}]'})
+             "s": '[{"name": "ssh_key", "secret_ref_id": "%s"}]' % key})
     yield tid
     with engine.begin() as c:
         c.execute(text("DELETE FROM deployment_targets WHERE id = :i"), {"i": tid})
+        c.execute(text("DELETE FROM secret_refs WHERE id = :i"), {"i": key})
 
 
 def _target(engine, tid):
@@ -102,6 +108,12 @@ def test_a_target_moved_to_another_host_does_not_take_its_bound_secrets(client, 
                          json={"actor": ACTOR, "target_ref": "root@192.0.2.99:22"})
     assert moved.status_code == 409, moved.text
     assert "192.0.2.99" in moved.json()["detail"] and "secret_refs" in moved.json()["detail"]
+    assert _target(engine, target)["target_ref"] == "root@192.0.2.10:22"
+
+    resent = client.patch(f"/v1/deployment-targets/{target}",
+                          json={"actor": ACTOR, "target_ref": "root@192.0.2.99:22",
+                                "secret_refs": _target(engine, target)["secret_refs"]})
+    assert resent.status_code == 409, resent.text      # re-sending the same refs is not a proof
     assert _target(engine, target)["target_ref"] == "root@192.0.2.10:22"
 
     same_host = client.patch(f"/v1/deployment-targets/{target}",
@@ -120,3 +132,20 @@ def test_a_target_edit_that_does_not_move_it_still_works(client, engine, target)
     r = client.patch(f"/v1/deployment-targets/{target}", json={"actor": ACTOR, "app_port": 8080})
     assert r.status_code == 200, r.text
     assert _target(engine, target)["secret_refs"]
+
+
+def test_a_model_key_is_never_bound_to_a_target(client, engine, target):
+    ref = f"sref_{uuid4().hex[:12]}"
+    with engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO secret_refs (id, project_id, scope_id, ref_kind, ref_key, provider, "
+            "secret_kind, storage_backend, created_by, metadata) VALUES (:i, :p, :p, 'database', "
+            ":k, 'openai', 'api_token', 'database', 'test', '{}'::jsonb)"),
+            {"i": ref, "p": PID, "k": f"tgt/{ref}"})
+    try:
+        r = client.patch(f"/v1/deployment-targets/{target}",
+                         json={"actor": ACTOR, "secret_refs": [{"name": "X", "ref": ref}]})
+        assert r.status_code == 422 and "not a deploy secret" in r.text, r.text
+    finally:
+        with engine.begin() as c:
+            c.execute(text("DELETE FROM secret_refs WHERE id = :i"), {"i": ref})

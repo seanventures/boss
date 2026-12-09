@@ -27,11 +27,17 @@ from .telemetry_source import Alert, LogEvent, MetricPoint, MetricSeries, Span, 
 
 _TIMEOUT = 20
 
+#: NEVER FOLLOW A REDIRECT: the request carries a bearer token from the environment, and a 3xx
+#: would hand it to wherever the server points (identity.key_providers._NoRedirect).
+from ..identity.key_providers import _NoRedirect  # noqa: E402
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
 
 def _http_json(url: str, *, headers: Optional[dict[str, str]] = None) -> dict[str, Any]:
     """One tiny wire function (tests monkeypatch this)."""
     req = urllib.request.Request(url, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:  # noqa: S310 — operator-configured URL
+    with _OPENER.open(req, timeout=_TIMEOUT) as r:  # noqa: S310 — operator-configured URL
         return json.loads(r.read().decode())
 
 
@@ -185,7 +191,7 @@ def _http_json_post(url: str, body: dict[str, Any], *,
                     headers: Optional[dict[str, str]] = None) -> dict[str, Any]:
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                  headers={"Content-Type": "application/json", **(headers or {})})
-    with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:  # noqa: S310
+    with _OPENER.open(req, timeout=_TIMEOUT) as r:  # noqa: S310
         return json.loads(r.read().decode())
 
 
@@ -194,7 +200,7 @@ def _http_ndjson_post(url: str, form: dict[str, Any], *,
     data = urllib.parse.urlencode(form).encode()
     req = urllib.request.Request(url, data=data, method="POST", headers=headers or {})
     out: list[dict[str, Any]] = []
-    with urllib.request.urlopen(req, timeout=_TIMEOUT * 3) as r:  # noqa: S310
+    with _OPENER.open(req, timeout=_TIMEOUT * 3) as r:  # noqa: S310
         for line in r.read().decode().splitlines():
             line = line.strip()
             if line:
@@ -399,6 +405,28 @@ def aws_key_env_refused(name: str) -> str:
             "a CloudWatch secret-store key (CW_* or CLOUDWATCH_*)")
 
 
+def cloudwatch_endpoint_refused(endpoint_url: str) -> str:
+    """Why the AWS client may not be pointed at ``endpoint_url`` (it signs with the env keys or
+    the instance role there), or "" when it may: an https AWS endpoint (*.amazonaws.com,
+    *.amazonaws.com.cn), or a host the operator lists in BOSS_CREDENTIAL_HOSTS (aws= or
+    cloudwatch=). Empty: the SDK's own endpoint."""
+    from .env_refs import Binding, destination_allowed
+
+    url = str(endpoint_url or "").strip()
+    if not url:
+        return ""
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower().rstrip(".")
+    if parts.scheme == "https" and (host.endswith(".amazonaws.com")
+                                    or host.endswith(".amazonaws.com.cn")):
+        return ""
+    if any(destination_allowed(Binding(p, ()), url) for p in ("aws", "cloudwatch")):
+        return ""
+    return (f"connector 'cloudwatch': endpoint {host or url!r} is not an AWS endpoint "
+            "(https://*.amazonaws.com); the operator lists another in BOSS_CREDENTIAL_HOSTS "
+            "(cloudwatch=<host>)")
+
+
 class CloudWatchSource:
     """AWS CloudWatch, READ-ONLY, on the same TelemetrySource contract as Prometheus/Loki:
 
@@ -420,6 +448,9 @@ class CloudWatchSource:
         self.log_groups = [g.strip() for g in (log_group or "").split(",") if g.strip()]
         self.region = region
         self.period = max(1, int(period_seconds or 60))
+        why = cloudwatch_endpoint_refused(endpoint_url)
+        if why:
+            raise ConnectorCredentialRefused(why)
         self.endpoint_url = endpoint_url
         for name in (access_key_env, secret_key_env, session_token_env):
             why = aws_key_env_refused(name)
