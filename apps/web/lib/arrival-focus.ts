@@ -109,7 +109,7 @@ export function arriveAt(el: HTMLElement, { markMs = 4000, settleMs = 400, maxMs
   let frame = 0;
   let observer: ResizeObserver | null = null;
   const userMoved = () => finish();
-  const events = ["wheel", "touchstart", "keydown"] as const;
+  const events = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
   function finish() {
     if (done) return;
     done = true;
@@ -192,7 +192,7 @@ export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null
     let stayUntil = 0;
     const leave = () => {
       staying?.disconnect(); staying = null; window.clearTimeout(stayUntil);
-      for (const name of ["wheel", "touchstart", "keydown"] as const) window.removeEventListener(name, leave, true);
+      for (const name of ["wheel", "touchstart", "keydown", "pointerdown"] as const) window.removeEventListener(name, leave, true);
     };
     const stayWith = (key: string, first: HTMLElement) => {
       leave();
@@ -209,7 +209,8 @@ export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null
       });
       staying.observe(document.body ?? root, { childList: true, subtree: true });
       stayUntil = window.setTimeout(leave, STAY_MS);
-      for (const name of ["wheel", "touchstart", "keydown"] as const) {
+      // A scrollbar drag or a click is the person's too (#507 review).
+      for (const name of ["wheel", "touchstart", "keydown", "pointerdown"] as const) {
         window.addEventListener(name, leave, { capture: true, passive: true });
       }
     };

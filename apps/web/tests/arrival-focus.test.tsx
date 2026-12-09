@@ -227,3 +227,20 @@ describe("re-walk 4 N-2: the arrival stays with its place when the place is draw
     expect(scrolled.length).toBe(before);
   });
 });
+
+describe("#507 review: a press or a scrollbar drag is the person's too", () => {
+  it("pointerdown ends the re-landing", async () => {
+    window.history.replaceState(null, "", "/?area=knowledge&kg_tab=documents&kg_focus=dq-rulebook");
+    const scrolled: Element[] = [];
+    (HTMLElement.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = function (this: Element) { scrolled.push(this); };
+    await mount();
+    await act(async () => { showLate(true); });
+    await wait(40);
+    window.dispatchEvent(new Event("pointerdown"));
+    const before = scrolled.length;
+    await act(async () => { showLate(false); });
+    await act(async () => { showLate(true); });
+    await wait(40);
+    expect(scrolled.length).toBe(before);
+  });
+});

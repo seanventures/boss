@@ -887,7 +887,7 @@ function ConsoleShellInner({
   // (lib/area-loading.ts). One that is not in the DOM yet is added to the session cookie and
   // the page refreshes; the areas already on screen keep their tree positions, so they update
   // rather than remount. Every later click on it is the pure reveal below.
-  const deferredUrl = useRef<{ id: string; href: string } | null>(null);
+  const deferredUrl = useRef<{ id: string; href: string; left?: Record<string, string> } | null>(null);
   // ONE SOFT NAVIGATION AT A TIME, AND A WAY OUT IF NEXT NEVER COMMITS IT. `softPending` is the
   // URL asked for until the router has committed it: the area's loading bar shows meanwhile
   // (also for a project switch, whose area is already in the document but not for that project).
@@ -932,11 +932,14 @@ function ConsoleShellInner({
   // A DRAFT ON SCREEN: something typed into the console since this document loaded. Opening an
   // area is a page load unless a draft would be lost by one (ensureLoaded below).
   const typedSinceLoad = useRef(false);
+  const draftAreas = useRef<Set<string>>(new Set());
   useEffect(() => {
     const onInput = (event: Event) => {
       const el = event.target as HTMLElement | null;
       if (el && typeof el.closest === "function" && el.closest("main.bx-content, .bx-dock")) {
         typedSinceLoad.current = true;
+        // Which area holds the draft: it is never the one the kept-areas LRU lets go.
+        if (el.closest("main.bx-content")) draftAreas.current.add(activeRef.current);
       }
     };
     document.addEventListener("input", onInput, true);
@@ -986,6 +989,8 @@ function ConsoleShellInner({
       // The area on screen (where the draft is) is the newest kept one, then the one asked for:
       // the cookie keeps only the last few (lib/area-loading.ts KEPT_AREAS).
       remembered = cookieWith(remembered, activeRef.current);
+      // An area holding a typed draft is kept newest, so the LRU (KEPT_AREAS) never evicts it.
+      for (const area of draftAreas.current) remembered = cookieWith(remembered, area);
       document.cookie = loadedAreasCookie(
         cookieWith(remembered, id));
     } catch {
@@ -1004,6 +1009,7 @@ function ConsoleShellInner({
       // (the dock, outside every area, keeps its own), so the next move is soft again.
       softAsked.current = null;
       typedSinceLoad.current = false;
+      draftAreas.current.clear();
     }
   }, [softPending, queryString, renderToken]);
   const activeLoading = (!!loadedAreas && !loadedAreas.includes(active)) || softPending !== null;
@@ -1113,9 +1119,19 @@ function ConsoleShellInner({
         // area through the session cookie, not the URL, so the URL can follow it.
         const loaded = loadedRef.current;
         if (loaded && !loaded.includes(id)) {
-          deferredUrl.current = { id, href: `${url.pathname}${url.search}` };
+          // What the area left behind had in the URL at the click: only THESE go when the new
+          // area's URL is written, never what the new area writes while it loads.
+          const left: Record<string, string> = {};
+          new URLSearchParams(window.location.search).forEach((v, k) => {
+            if (!url.searchParams.has(k)) left[k] = v;
+          });
+          deferredUrl.current = { id, href: `${url.pathname}${url.search}`, left };
         } else {
           deferredUrl.current = null;
+          // A REVEAL SUPERSEDES A MOVE STILL IN FLIGHT (#507 review): its loading bar, Try again
+          // and Open as a new page must not point at the area left behind.
+          softAsked.current = null;
+          setSoftPending(null);
           window.history.pushState(null, "", `${url.pathname}${url.search}`);
           window.dispatchEvent(new PopStateEvent("popstate"));
         }
@@ -1135,7 +1151,12 @@ function ConsoleShellInner({
       // From the URL as it is NOW, not as it was at the click: a filter or a restore that
       // committed while the area loaded (`&state=pending`) is kept, never overwritten.
       const url = new URL(window.location.href);
-      moveToArea(url.searchParams, due.id);
+      // The area left behind's own params, as they were at the click, go; what the new area
+      // wrote while it loaded (`&state=pending`) stays (#507 review).
+      for (const [k, v] of Object.entries(due.left ?? {})) {
+        if (url.searchParams.get(k) === v) url.searchParams.delete(k);
+      }
+      url.searchParams.set("area", due.id);
       if (url.toString() === window.location.href) return;
       window.history.pushState(null, "", `${url.pathname}${url.search}${url.hash}`);
       window.dispatchEvent(new PopStateEvent("popstate"));

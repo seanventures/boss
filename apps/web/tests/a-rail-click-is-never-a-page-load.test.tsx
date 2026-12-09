@@ -359,3 +359,16 @@ it("a new role in the same document re-renders from the server, so no cached are
   await act(async () => root.render(<ServerBoundary />));
   expect(router.refresh).toHaveBeenCalledTimes(1);
 });
+
+it("a reveal supersedes a slow move: the loading bar and its buttons never point at the area left behind", async () => {
+  commitNavigations = false;
+  await act(async () => root.render(<ServerBoundary />));
+  await go("decisions");                                          // never commits
+  expect(loading()).not.toBeNull();
+  await go("knowledge");                                          // in the document: a reveal
+  expect(activeArea()).toBe("knowledge");
+  expect(loading()).toBeNull();
+  await act(async () => vi.advanceTimersByTime(SOFT_STUCK_MS + 1000));
+  expect(host.querySelector("[data-testid='area-loading-stuck']")).toBeNull();
+  expect(assigned).toEqual([]);
+});

@@ -18,10 +18,14 @@ import { beforeEach, describe, expect, it } from "vitest";
 const { AgentChat, readChatDraft, writeChatDraft } = await import("../app/agent-ui");
 const cache = await import("../lib/px-cache");
 
-const keyA = "boss.chat.draft:proj-a::";
+const keyA = "boss.chat.draft:prn_A:proj-a::";
 const composer = (html: string) => html.match(/<textarea[^>]*>([^<]*)<\/textarea>/)?.[1] ?? null;
 
-beforeEach(() => window.sessionStorage.clear());
+beforeEach(() => {
+  window.sessionStorage.clear();
+  cache.resetPxCache();
+  cache.setPxCacheScope("prn_A");
+});
 
 describe("an unsent message", () => {
   it("comes back in its own project's conversation, never in another project's", () => {
@@ -37,6 +41,21 @@ describe("an unsent message", () => {
       .toBe("Plan next week");
     writeChatDraft(keyA, "   ");
     expect(window.sessionStorage.getItem(keyA)).toBeNull();
+  });
+
+  it("is never offered to the next person in this tab (A's session ended, B signs in on a page load)", () => {
+    writeChatDraft(keyA, "A's half-typed question");
+    // A new document: nothing in memory; B signs in.
+    cache.resetPxCache();
+    cache.setPxCacheScope("prn_B");
+    expect(window.sessionStorage.getItem(keyA)).toBeNull();
+    expect(Object.keys(window.sessionStorage).filter((k) => k.startsWith("boss.chat.draft:prn_A:"))).toEqual([]);
+    expect(composer(renderToStaticMarkup(<AgentChat projectId="proj-a" actor="ceo" />))).toBe("");
+  });
+
+  it("with nobody signed in, nothing is kept", () => {
+    cache.resetPxCache();
+    expect(composer(renderToStaticMarkup(<AgentChat projectId="proj-a" actor="ceo" />))).toBe("");
   });
 
   it("leaves with the person who typed it", () => {

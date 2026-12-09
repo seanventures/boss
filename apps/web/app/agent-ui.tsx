@@ -1,5 +1,6 @@
 "use client";
 
+import { CHAT_DRAFT_PREFIX, pxCacheScope } from "../lib/px-cache";
 import { changeHref, isLocalChangeUrl, linkTarget } from "../lib/repo-links";
 import { HERO_BRIEF_PARAM } from "./url-intent";
 import React, { useCallback, useEffect, useState, useTransition, useRef} from "react";
@@ -257,11 +258,12 @@ async function read<T>(params: Record<string, string>, ms = 12_000): Promise<T |
 
 /** The kept words of a conversation's unsent message, in this tab (sessionStorage). */
 export function readChatDraft(key: string): string {
+  if (!key) return "";
   try { return typeof window === "undefined" ? "" : window.sessionStorage.getItem(key) ?? ""; } catch { return ""; }
 }
 export function writeChatDraft(key: string, text: string): void {
   try {
-    if (typeof window === "undefined") return;
+    if (typeof window === "undefined" || !key) return;
     if (text.trim()) window.sessionStorage.setItem(key, text.slice(0, 20_000));
     else window.sessionStorage.removeItem(key);
   } catch { /* storage refused: the draft lives as long as the chat */ }
@@ -329,7 +331,10 @@ export function AgentChat({ projectId, actor, initialTaskId, initialMessage, rol
   // A DRAFT IS KEPT WITH ITS PROJECT AND SUBJECT (perf re-test 2026-12-09, item 4): switching
   // project closes the dock and its chat unmounts; the words typed come back when this same
   // conversation (project, subject, role) opens again in this tab. Never another project's.
-  const draftKey = `boss.chat.draft:${projectId}:${initialTaskId ?? ""}:${roleKeyProp ?? roleName ?? ""}`;
+  // THE PERSON IS IN THE KEY (#507 review): a draft is never offered to whoever signs in next in
+  // this tab; with nobody known, nothing is kept.
+  const who = pxCacheScope();
+  const draftKey = who ? `${CHAT_DRAFT_PREFIX}${who}:${projectId}:${initialTaskId ?? ""}:${roleKeyProp ?? roleName ?? ""}` : "";
   const [input, setInput] = useState(() => initialMessage ?? readChatDraft(draftKey));
   useEffect(() => { writeChatDraft(draftKey, input); }, [draftKey, input]);
   //: Files on the message being written. Cleared when it is sent, so they belong to one turn.

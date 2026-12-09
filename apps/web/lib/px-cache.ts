@@ -182,6 +182,7 @@ export function setPxCacheScope(next: string | null): void {
     dropChatDrafts();
   } else if (next !== null) {
     dropKept(`${PREFIX}${next}:`);   // another person's, left in this tab: never theirs to see
+    dropChatDrafts(`${CHAT_DRAFT_PREFIX}${next}:`);  // and their unsent words (#507 review)
   }
   scope = next;
 }
@@ -193,14 +194,23 @@ export function dropPxKept(): void {
   dropChatDrafts();
 }
 
-/** The unsent words kept for each conversation (app/agent-ui.tsx): the person's, so they go too. */
-function dropChatDrafts(): void {
+/** Where a conversation's unsent words are kept: `boss.chat.draft:<principal>:<conversation>`. */
+export const CHAT_DRAFT_PREFIX = "boss.chat.draft:";
+
+/** Who is signed in, for keys that must belong to one person (a chat draft); null when unknown. */
+export function pxCacheScope(): string | null {
+  return scope;
+}
+
+/** The unsent words kept for each conversation (app/agent-ui.tsx): the person's, so they go too.
+ *  `keep`: the new person's own prefix, kept. */
+function dropChatDrafts(keep?: string): void {
   const store = storage();
   if (!store) return;
   try {
     for (let i = store.length - 1; i >= 0; i -= 1) {
       const k = store.key(i);
-      if (k && k.startsWith("boss.chat.draft:")) store.removeItem(k);
+      if (k && k.startsWith(CHAT_DRAFT_PREFIX) && !(keep && k.startsWith(keep))) store.removeItem(k);
     }
   } catch { /* storage refused */ }
 }
