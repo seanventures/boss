@@ -22,6 +22,7 @@
  * targets and notification routes. Start goes through THE start door; Add to Next through the
  * plan route. No model, or no time: Start uses the words as written. Esc keeps the draft.
  */
+import { PickSelect } from "../../components/pick-select";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useAreaKeydown } from "../../lib/area-keys";
@@ -427,8 +428,9 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
       value: <span><span className="px-tag" data-tone={b.risk.level === "high" ? "red" : b.risk.level === "low" ? "green" : "amber"}>{b.risk.level[0].toUpperCase() + b.risk.level.slice(1)}</span>
         {b.risk.why ? <> <Marked text={b.risk.why} added={b.added} /></> : null}</span>,
       edit: <span className="px-row" style={{ gap: 6, flexWrap: "nowrap" }}>
-        <select className="px-input" style={{ width: "auto" }} value={b.risk.level} aria-label="Risk" onChange={(e) => setB({ risk: { ...b.risk, level: e.target.value as Brief["risk"]["level"] } })}>
-          <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+        <PickSelect label="Risk" value={b.risk.level} testId="px-nw-risk" tip="How risky this change is"
+                    onChange={(v) => setB({ risk: { ...b.risk, level: v as Brief["risk"]["level"] } })}
+                    choices={[{ value: "low", label: "Low" }, { value: "medium", label: "Medium" }, { value: "high", label: "High" }]} />
         <input className="px-input" value={b.risk.why} onChange={(e) => setB({ risk: { ...b.risk, why: e.target.value } })} aria-label="Why" /></span> },
     ...(b.open_questions.length ? [{ key: "open", label: "Open", question: true,
       value: <ul>{b.open_questions.map((q, i) => <li key={i}>{q}</li>)}</ul> } as BriefRow] : []),
@@ -934,16 +936,18 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
             {view.picker ? (
               // THE APPLICATION PICKER, only where there is a choice (W4a): several apps, an app
               // named by its door, or a new app asked for (so it can be undone).
-              <label className="px-nw-app" data-testid="px-nw-app" data-choose={view.choose ? "" : undefined}>
+              <div className="px-nw-app" data-testid="px-nw-app" data-choose={view.choose ? "" : undefined}>
                 <span className="px-lbl">Application</span>
-                <select className="px-input" aria-label="Application to change" value={appPick} onChange={(event) => setAppPick(event.target.value)} data-testid="px-nw-app-select">
-                  <option value="">{p?.appChoices?.length === 1 ? `Use ${p.appChoices[0].app}` : p?.appChoices?.length ? "Choose an application" : `${ctx.overview.project.name} (this project's branch)`}</option>
-                  {anchorApp && !p?.appChoices?.some((item) => item.runId === anchorApp) ? <option value={anchorApp}>{anchor?.app || anchorApp}</option> : null}
-                  {p?.appChoices?.map((item) => <option key={item.runId} value={item.runId}>{item.app}</option>)}
-                  <option value="__new__">Create a new app</option>
-                </select>
+                <PickSelect label="Application to change" value={appPick} onChange={setAppPick} testId="px-nw-app-select"
+                            tip="Which application this change builds onto"
+                            choices={[
+                              { value: "", label: p?.appChoices?.length === 1 ? `Use ${p.appChoices[0].app}` : p?.appChoices?.length ? "Choose an application" : `${ctx.overview.project.name} (this project's branch)` },
+                              ...(anchorApp && !p?.appChoices?.some((item) => item.runId === anchorApp) ? [{ value: anchorApp, label: anchor?.app || anchorApp }] : []),
+                              ...(p?.appChoices ?? []).map((item) => ({ value: item.runId, label: item.app })),
+                              { value: "__new__", label: "Create a new app" },
+                            ]} />
                 {view.choose ? <span className="px-nw-app-ask" data-testid="px-nw-app-ask">{view.held}</span> : null}
-              </label>
+              </div>
             ) : null}
             {kinds}
             {showWords || wordsOpen ? box_ : folded}

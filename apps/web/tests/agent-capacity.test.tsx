@@ -3,6 +3,9 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { AgentCapacityRow, capacityReadError } from "../app/setup/agent-capacity-row";
+import { pickOptions, pickValue, pickers } from "./_helpers/pick";
+
+const saveButton = (host: HTMLElement) => [...host.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
 
 const write = vi.hoisted(() => vi.fn());
 vi.mock("../lib/setup-client", () => ({ setupWrite: write }));
@@ -23,8 +26,8 @@ it("separates job slots from heavy builds and saves bounded settings", async () 
     await act(async () => root.render(<AgentCapacityRow />));
     expect(host.querySelector('[data-testid="su-capacity-now"]')!.getAttribute("data-tip")).toContain("Waiting: CPU pressure");
     expect(host.textContent).toContain("Now: 1 heavy build, waiting");
-    expect(Array.from(host.querySelectorAll("select")).map(select => select.value)).toEqual(["3", "1"]);
-    await act(async () => host.querySelector("button")!.click());
+    expect(pickers(host).map(pickValue)).toEqual(["3", "1"]);
+    await act(async () => saveButton(host).click());
     expect(write).toHaveBeenCalledWith("local-project", "agent_capacity", { value: 1, worker_slots: 3 },
       { label: "Save agent capacity" });
   } finally {
@@ -89,11 +92,12 @@ it("offers Auto job slots up to sixteen and saves Auto as auto (BOSSAPP-1512)", 
   const root = createRoot(host);
   try {
     await act(async () => root.render(<AgentCapacityRow />));
-    const slots = host.querySelectorAll("select")[0] as HTMLSelectElement;
-    expect(slots.value).toBe("auto");
-    expect(slots.options[0].textContent).toBe("Auto (16)");
-    expect(Array.from(slots.options).map(option => option.value).at(-1)).toBe("16");
-    await act(async () => host.querySelector("button")!.click());
+    const slots = pickers(host)[0];
+    expect(pickValue(slots)).toBe("auto");
+    const options = await pickOptions(slots);
+    expect(options[0].label).toBe("Auto (16)");
+    expect(options.map((o) => o.value).at(-1)).toBe("16");
+    await act(async () => saveButton(host).click());
     expect(write).toHaveBeenCalledWith("local-project", "agent_capacity", { value: "auto", worker_slots: "auto" },
       { label: "Save agent capacity" });
   } finally {

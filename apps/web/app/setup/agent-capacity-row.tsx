@@ -7,6 +7,7 @@
  * measures). Install-wide: projects share the workers and the host. Short labels, the why in
  * tooltips (the board's copy budget).
  */
+import { PickSelect } from "../../components/pick-select";
 import React, { useEffect, useState } from "react";
 import { GatedButton } from "../../components/gated";
 import { couldNot, reasonOf } from "../../lib/action-result";
@@ -88,14 +89,11 @@ export function AgentCapacityRow() {
     <div className="su-row-body su-stack">
       {error ? <Tip tip={error} className="su-faint" testid="su-capacity-error"><span role="alert">Couldn&apos;t read capacity</span></Tip> : null}
       <div className="su-line">
-        <Tip tip={SLOTS_TIP}><label>Job slots <select value={workers} onChange={event => setWorkers(event.target.value)} disabled={busy || !state}>
-          <option value="auto">{state?.worker_slots_auto ? `Auto (${state.worker_slots})` : "Auto"}</option>
-          {Array.from({ length: MAX_JOB_SLOTS }, (_, i) => i + 1).map(value => <option key={value} value={value}>{value}</option>)}
-        </select></label></Tip>
-        <Tip tip={BUILDS_TIP}><label>Heavy builds <select value={builds} onChange={event => setBuilds(event.target.value)} disabled={busy || !state}>
-          <option value="auto">Auto</option>
-          {[1, 2, 3, 4, 5, 6, 7, 8].map(value => <option key={value} value={value}>{value}</option>)}
-        </select></label></Tip>
+        <Tip tip={SLOTS_TIP}><span className="su-line">Job slots <PickSelect value={workers} onChange={setWorkers} disabled={busy || !state} label="Job slots" testId="su-capacity-slots"
+          choices={[{ value: "auto", label: state?.worker_slots_auto ? `Auto (${state.worker_slots})` : "Auto" },
+                    ...Array.from({ length: MAX_JOB_SLOTS }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }))]} /></span></Tip>
+        <Tip tip={BUILDS_TIP}><span className="su-line">Heavy builds <PickSelect value={builds} onChange={setBuilds} disabled={busy || !state} label="Heavy builds" testId="su-capacity-builds"
+          choices={[{ value: "auto", label: "Auto" }, ...[1, 2, 3, 4, 5, 6, 7, 8].map((v) => ({ value: String(v), label: String(v) }))]} /></span></Tip>
         <GatedButton permission="project:update" className="su-btn su-btn-sm" disabled={busy || !state} onClick={() => void save()}>Save</GatedButton>
       </div>
       {bao ? <Tip tip={[bao.warning, waiting ? `Waiting: ${waiting}` : ""].filter(Boolean).join(" ") || "Heavy builds this machine runs at once now."}

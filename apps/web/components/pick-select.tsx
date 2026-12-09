@@ -31,7 +31,8 @@ export type PickChoice = {
   disabled?: boolean;
 };
 
-export function PickSelect({ value, choices, onChange, label, testId, tip, icon, id, wide = false, disabled = false }: {
+export function PickSelect({ value, choices, onChange, label, testId, tip, icon, id, wide = false, disabled = false,
+                             autoFocus = false, busy = false, refused, permission }: {
   value: string;
   choices: PickChoice[];
   onChange: (value: string) => void;
@@ -46,6 +47,13 @@ export function PickSelect({ value, choices, onChange, label, testId, tip, icon,
   /** Fill the field's width (a form field) rather than size to the words (a toolbar filter). */
   wide?: boolean;
   disabled?: boolean;
+  autoFocus?: boolean;
+  /** A save in flight (aria-busy). */
+  busy?: boolean;
+  /** The viewer may not change it (components/gated useGate().reason): shown, says why, never opens. */
+  refused?: string | null;
+  /** The permission a change needs, for the pre-greyed guard (data-permission). */
+  permission?: string;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLSpanElement>(null);
@@ -69,10 +77,11 @@ export function PickSelect({ value, choices, onChange, label, testId, tip, icon,
   return (
     <span className="ps" data-wide={wide ? "" : undefined} ref={box}>
       <button type="button" id={id} className="ps-btn" data-testid={testId} data-value={now?.value ?? ""} disabled={disabled}
+              autoFocus={autoFocus} aria-busy={busy || undefined} aria-disabled={refused ? true : undefined} data-permission={permission}
               aria-haspopup="listbox" aria-expanded={open} aria-label={`${label}: ${now?.label ?? ""}`}
-              title={now?.tip ? `${tip ?? label} · ${now.tip}` : tip ?? label}
-              onClick={() => setOpen((v) => !v)}
-              onKeyDown={(e) => { if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !open) { e.preventDefault(); setOpen(true); } }}>
+              title={refused || (now?.tip ? `${tip ?? label} · ${now.tip}` : tip ?? label)}
+              onClick={() => { if (!refused) setOpen((v) => !v); }}
+              onKeyDown={(e) => { if (!refused && (e.key === "ArrowDown" || e.key === "ArrowUp") && !open) { e.preventDefault(); setOpen(true); } }}>
         {icon}
         <span className="ps-v">{now?.label ?? ""}</span>
         {now?.note ? <span className="ps-note">{now.note}</span> : null}
