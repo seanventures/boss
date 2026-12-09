@@ -185,6 +185,187 @@ def target_ref_for(host: dict) -> str:
     return f"{user}@{host['address']}:{port}"
 
 
+def target_ref_host(target_ref: str) -> str:
+    """The machine a target_ref names: the host of a URL, else of `user@host:port` (any of its
+    shorter forms, an [IPv6] literal unbracketed). Lower-case, no trailing dot."""
+    from urllib.parse import urlsplit
+
+    ref = str(target_ref or "").strip()
+    if "://" in ref:
+        return (urlsplit(ref).hostname or "").lower().rstrip(".")
+    if "@" in ref:
+        ref = ref.split("@", 1)[1]
+    ref = ref.split("/", 1)[0]
+    if ref.startswith("["):
+        return ref[1:].split("]", 1)[0].lower()
+    if ref.count(":") == 1:
+        ref = ref.split(":", 1)[0]
+    return ref.lower().rstrip(".")
+
+
+def _bindings(bound: Any) -> list:
+    if isinstance(bound, str):
+        try:
+            bound = json.loads(bound)
+        except ValueError:
+            bound = [bound]
+    return [b for b in (bound or []) if (isinstance(b, str) and b.strip()) or isinstance(b, dict)]
+
+
+def _binding_ref(binding: Any) -> str:
+    if isinstance(binding, dict):
+        return str(binding.get("secret_ref_id") or binding.get("ref") or "").strip()
+    return str(binding or "").strip()
+
+
+def _binding_name(binding: Any) -> str:
+    return str(binding.get("name") or "secret") if isinstance(binding, dict) else "ssh_key"
+
+
+#: What a deployment target may hold (secret_refs.secret_kind as stored): an SSH key, a
+#: kubeconfig / service account, a cloud access key, a deploy token.
+TARGET_SECRET_KINDS = frozenset({"private_key", "service_account", "access_key", "api_token"})
+#: Providers whose keys are never a target's: a model key or a GitHub token written onto a host
+#: (or used to log in to one) would leave BOSS with the machine's owner.
+_NEVER_TARGET_PROVIDERS = frozenset({
+    "openai", "anthropic", "openrouter", "groq", "deepseek", "google", "gemini", "xai", "mistral",
+    "azure_openai", "github", "github_issues", "github_app", "plane", "jira", "linear", "asana",
+    "azure_devops", "custom"})
+#: A legacy env binding names a key FILE for SSH (BOSS_SSH_*_FILE); nothing else.
+_TARGET_ENV_PREFIX = "BOSS_SSH_"
+
+
+def target_binding_problem(connection, project_id: str, binding: Any) -> Optional[str]:
+    """May this binding be put on one of ``project_id``'s deployment targets? None = yes.
+
+    THE ONE CHECK every write of a target's `secret_refs` passes (PATCH, bind, create): the
+    reference is this project's own, of a deploy kind, and never a model key, a GitHub or
+    tracker token, a GitHub connection slot, an HTTP-auth header secret, or a host env
+    credential other than an SSH key file — what a target holds is used on (or written to) the
+    machine it names."""
+    from .env_refs import NEVER, NEVER_SHAPED
+
+    ref = _binding_ref(binding)
+    name = _binding_name(binding)
+    if not ref:
+        return f"secret {name!r} names no reference"
+    env_name = ref[4:] if ref.startswith("env:") else ref
+    if ref.startswith("env:") or not ref.startswith(("sref_", "secret_")):
+        if env_name.startswith(_TARGET_ENV_PREFIX) and env_name not in NEVER \
+                and not NEVER_SHAPED.search(env_name):
+            return None
+        return (f"secret {name!r}: {env_name!r} is not something a deployment target may hold "
+                f"(a target binds a secret reference of this project, or a {_TARGET_ENV_PREFIX}* "
+                "key file)")
+    row = connection.execute(
+        sql("SELECT project_id, ref_kind, ref_key, provider, secret_kind, metadata "
+            "FROM secret_refs WHERE id = :i"), {"i": ref}).mappings().first()
+    if row is None or str(row["project_id"] or "") != str(project_id):
+        return f"secret {name!r}: reference {ref} is not one of this project's secrets"
+    meta = row["metadata"]
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except ValueError:
+            meta = {}
+    meta = meta if isinstance(meta, dict) else {}
+    provider = str(row["provider"] or "").strip().lower()
+    kind = str(row["secret_kind"] or "").strip().lower()
+    ref_kind = str(row["ref_kind"] or "").strip().lower()
+    ref_key = str(row["ref_key"] or "")
+    if (provider in _NEVER_TARGET_PROVIDERS or "connection_slot" in meta
+            or meta.get("http_auth") is True or "ghconn-" in ref_key.lower()
+            or kind not in TARGET_SECRET_KINDS
+            or (ref_kind == "env" and not ref_key.startswith(_TARGET_ENV_PREFIX))):
+        return (f"secret {name!r}: reference {ref} is not a deploy secret (a model key, a GitHub "
+                "or tracker token, a header secret or a host credential is never put on a "
+                "deployment target)")
+    return None
+
+
+def target_bindings_problem(connection, project_id: str, bound: Any) -> Optional[str]:
+    for binding in _bindings(bound):
+        problem = target_binding_problem(connection, project_id, binding)
+        if problem:
+            return problem
+    return None
+
+
+def _host_key_refs(connection, project_id: str, host: str) -> set[str]:
+    """The key references of the registered hosts at ``host`` this project may use: the only
+    references proven to belong to that machine."""
+    rows = connection.execute(
+        sql("SELECT address, key_secret_ref FROM deployment_hosts WHERE "
+            f"key_secret_ref IS NOT NULL AND {usable_hosts_sql()}"), {"p": project_id}).all()
+    from .env_refs import same_host
+
+    return {str(r[1]) for r in rows if r[1] and same_host(str(r[0] or ""), host)}
+
+
+def target_move_problem(connection, project_id: str, stored_ref: str, new_ref: Optional[str],
+                        stored_bindings: Any, new_bindings: Any = None) -> Optional[str]:
+    """A TARGET'S SECRETS STAY ON THE MACHINE THEY WERE BOUND FOR (#501's rule for deployment
+    targets). Moving `target_ref` to another host is allowed only when what it will hold after
+    the move is nothing, or only the new machine's own registered key: re-sending the same
+    references (or any others) is not a proof — the next deploy would use and write them on the
+    new host. ``new_bindings`` None = the edit keeps ``stored_bindings``. Same machine (another
+    user or port): allowed. None = allowed."""
+    from .env_refs import same_host
+
+    if new_ref is None:
+        return None
+    old_host, new_host = target_ref_host(stored_ref), target_ref_host(new_ref)
+    if not old_host or same_host(old_host, new_host):
+        return None
+    after = _bindings(stored_bindings if new_bindings is None else new_bindings)
+    if not after:
+        return None
+    proven = _host_key_refs(connection, project_id, new_host)
+    foreign = [b for b in after if _binding_ref(b) not in proven]
+    if not foreign:
+        return None
+    names = ", ".join(sorted({_binding_name(b) for b in foreign}))
+    return (f"Moving this target from {old_host} to {new_host or 'another host'} would take its "
+            f"bound secrets ({names}) to a machine they were not bound for. Send secret_refs: [] "
+            "with the move (the new host's own key is used), then bind secrets typed for the new "
+            "host; or keep the target on the same host.")
+
+
+def move_target_to_host(connection, target_id: str, host: Optional[dict], *,
+                        target_ref: Optional[str] = None) -> dict[str, Any]:
+    """THE ONE WRITE that points a target at a registered host (attach, retarget, set up a
+    deploy): host_id and target_ref from the host row, and — when the machine changes — only
+    the bindings proven to belong to the new machine (its own key) are kept; every other bound
+    secret is dropped, never carried along. Returns the new target_ref and the dropped names."""
+    from .env_refs import same_host
+
+    row = connection.execute(
+        sql("SELECT project_id, target_ref, secret_refs FROM deployment_targets WHERE id = :t"),
+        {"t": target_id}).mappings().first()
+    if not row:
+        raise ValueError(f"no such deployment target: {target_id}")
+    host = host or {}
+    ref = target_ref or target_ref_for(host)
+    bindings = _bindings(row["secret_refs"])
+    dropped: list[str] = []
+    old_host = target_ref_host(str(row["target_ref"] or ""))
+    if bindings and old_host and not same_host(old_host, target_ref_host(ref)):
+        proven = {str(host.get("key_secret_ref") or "")} - {""}
+        kept = [b for b in bindings if _binding_ref(b) in proven]
+        dropped = sorted({_binding_name(b) for b in bindings if b not in kept})
+        bindings = kept
+    connection.execute(
+        sql("UPDATE deployment_targets SET host_id = :h, target_ref = :ref, "
+            "secret_refs = CAST(:s AS JSONB), updated_at = CURRENT_TIMESTAMP WHERE id = :t"),
+        {"h": host.get("id"), "ref": ref, "s": json.dumps(bindings), "t": target_id})
+    if dropped:
+        emit_event(connection, str(row["project_id"]), "deployment_target.secrets_unbound",
+                   "boss", "deployment_target", target_id,
+                   {"reason": "moved to another host", "names": dropped,
+                    "host": target_ref_host(ref)})
+    return {"target_ref": ref, "dropped_secrets": dropped}
+
+
 # The shell BOSS asks an operator to run, in the four situations a real onboarding hits.
 # Written once because the alternative is four drifting copies of an authorized_keys line.
 _APPEND = ("mkdir -p ~/.ssh && chmod 700 ~/.ssh && "
@@ -1128,13 +1309,10 @@ def attach_target(connection, *, target_id: str, host_id: str) -> dict[str, Any]
     except HostNotUsable as refused:
         raise ValueError(f"{refused.headline} {refused.action} (attach refused)") from None
 
-    connection.execute(
-        sql("UPDATE deployment_targets SET host_id = :h, target_ref = :ref, "
-            "updated_at = CURRENT_TIMESTAMP WHERE id = :t"),
-        {"h": host_id, "ref": target_ref_for(host), "t": target_id})
+    moved = move_target_to_host(connection, target_id, host)
     return {"target_id": target_id, "host_id": host_id,
-            "target_ref": target_ref_for(host), "host_name": host["name"],
-            "arch": host.get("arch")}
+            "target_ref": moved["target_ref"], "host_name": host["name"],
+            "arch": host.get("arch"), "dropped_secrets": moved["dropped_secrets"]}
 
 
 def backfill_hosts_from_targets(connection, *, project_id: str,

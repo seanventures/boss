@@ -9455,20 +9455,21 @@ def _register_deployment_target_tools(reg: ToolRegistry) -> None:
             if not host_id:
                 return {"ok": False, "error": "the target has no host and none was given"}
             host = c.execute(_text(
-                "SELECT id, name, address, ssh_user, ssh_port FROM deployment_hosts "
-                f"WHERE id = :h AND {_usable_hosts_sql()}"),
+                "SELECT id, name, address, ssh_user, ssh_port, key_secret_ref FROM "
+                f"deployment_hosts WHERE id = :h AND {_usable_hosts_sql()}"),
                 {"h": host_id, "p": pid}).mappings().first()
             if host is None:
                 return {"ok": False, "error": f"no host {host_id} in {pid}"}
 
             if args.get("host_id") and args["host_id"] != row["host_id"]:
-                c.execute(_text(
-                    "UPDATE deployment_targets SET host_id = :h, target_ref = :ref, "
-                    "updated_at = now() WHERE id = :i"),
-                    {"h": host_id, "i": target_id,
-                     "ref": f"{host['ssh_user'] or 'root'}@{host['address']}:"
-                            f"{host['ssh_port'] or 22}"})
+                # The one write that moves a target (deployment_fleet): secrets bound for the
+                # old machine are dropped, never carried to the new one.
+                from ..services.deployment_fleet import move_target_to_host
+
+                moved = move_target_to_host(c, target_id, dict(host))
                 changed["host"] = host["name"]
+                if moved["dropped_secrets"]:
+                    changed["unbound_secrets"] = moved["dropped_secrets"]
 
             port = args.get("port")
             if port:
@@ -10851,7 +10852,7 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
                                                resolve_header_secrets)
         from ..services.secret_backends import resolve_secret_ref
 
-        def _resolve(ref_id: str) -> str:
+        def _resolve(ref_id: str, urls: tuple[str, ...] = ()) -> str:
             # A refused or failed resolution is audited by `resolve_secret_ref` inside the
             # transaction it raises from, which rolls back: so the refusal is written again,
             # in a transaction of its own, before the error leaves.
@@ -10860,7 +10861,9 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
 
             try:
                 with ctx.begin() as db:
-                    problem = http_auth_problem(db, ref_id, project_id)
+                    # Bound to its server: every request this header goes on must go to the
+                    # one server the person saved it for (`http_auth_origin`).
+                    problem = http_auth_problem(db, ref_id, project_id, urls)
                     if problem:
                         raise HeaderSecretRefused(problem)
                     return resolve_secret_ref(db, ref_id, ctx.settings, project_id)
@@ -10876,7 +10879,7 @@ def _register_investigation_tools(reg: ToolRegistry) -> None:
                 raise
 
         cases, shared_headers, bad, secret_headers = resolve_header_secrets(
-            parsed_cases, args.get("headers"), _resolve)
+            parsed_cases, args.get("headers"), _resolve, base_url=base_url)
         if bad:
             return {"ok": False, "error": bad}
         return run_cases(cases, base_url=base_url,

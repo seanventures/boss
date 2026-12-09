@@ -24,7 +24,7 @@ ack:
   retry_signal_headers: []
 dedupe: [delivery_id, id, body_sha256]
 auth_fields:
-  - {name: signing_secret, label: Signing secret, secret: true, required: false, modes: [push], help: "Standard Webhooks secret (whsec_...). Leave empty to mint one."}
+  - {name: signing_secret, label: Signing secret, secret: true, inbound: true, required: false, modes: [push], help: "Standard Webhooks secret (whsec_...). Leave empty to mint one."}
   - {name: instance_url, label: Instance URL, required: false, placeholder: "https://dev12345.service-now.com", help: "ServiceNow instance URL for Table API safety-net polling."}
   - {name: username, label: Table API username, required: false, help: "ServiceNow integration user for basic auth polling."}
   - {name: password, label: Table API password, secret: true, required: false, help: "Password for the Table API integration user."}

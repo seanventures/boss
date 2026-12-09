@@ -130,7 +130,8 @@ def test_telemetry_query_missing_base_url_fails_closed(client):
     assert "base_url" in r.json()["detail"]
 
 
-def test_telemetry_query_named_bearer_env_missing_fails_closed(client):
+def test_telemetry_query_named_bearer_env_missing_fails_closed(client, monkeypatch):
+    monkeypatch.setenv("BOSS_CREDENTIAL_HOSTS", "prometheus=prom")
     r = client.post("/v1/telemetry/query", json={
         "project_id": PID,
         "actor": ACTOR,

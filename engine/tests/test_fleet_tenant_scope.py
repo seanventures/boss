@@ -24,7 +24,9 @@ def conn():
         c.execute(sa.text(
             "CREATE TABLE deployment_targets ("
             "id TEXT PRIMARY KEY, project_id TEXT, host_id TEXT, target_ref TEXT, "
-            "updated_at TEXT)"
+            # attach_target moves a target through deployment_fleet.move_target_to_host, which
+            # reads and rewrites the bound secrets with the address (review of #504).
+            "secret_refs TEXT, updated_at TEXT)"
         ))
         c.execute(sa.text("CREATE TABLE workspaces (id TEXT PRIMARY KEY, org_id TEXT)"))
         c.execute(sa.text("CREATE TABLE projects (id TEXT PRIMARY KEY, workspace_id TEXT)"))

@@ -314,6 +314,8 @@ class SecretRefService:
                 f"status must be one of: {', '.join(sorted(self.ALLOWED_STATUSES))}."
             )
         next_provider = provider if provider is not None else existing["provider"]
+        if metadata is not None:
+            metadata = self._keep_http_auth_binding(metadata, existing.get("metadata"))
         next_metadata = (
             self._validate_metadata(metadata)
             if metadata is not None
@@ -324,6 +326,9 @@ class SecretRefService:
             # BOSS's own binding survives an edit of the rest (it is not editable).
             next_metadata = {**next_metadata,
                              "connection_slot": existing["metadata"]["connection_slot"]}
+        if metadata is not None:
+            next_metadata = {**next_metadata, **self._http_auth_after(metadata,
+                                                                      existing.get("metadata"))}
         next_rotation_due_at = (
             rotation_due_at
             if rotation_due_at is not None
@@ -517,6 +522,18 @@ class SecretRefService:
     def _validate_metadata(cls, metadata: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(metadata, dict):
             raise ValueError("metadata must be an object.")
+        # RESERVED: whether a reference may be sent as an HTTP auth header, and the one server
+        # it may go to, are set only with its value (secrets_service.put_secret,
+        # POST /v1/secrets with http_auth + http_auth_origin). A metadata edit that could turn
+        # it on would let a project admin send a provider key they never typed to a server of
+        # their choosing (a contract test's {secret_ref} header).
+        for raw_key, child in metadata.items():
+            key = str(raw_key).strip().lower()
+            if key in cls._HTTP_AUTH_KEYS and not (key == "http_auth" and child is False):
+                raise ValueError(
+                    f"metadata.{raw_key} is set with the secret's value (POST /v1/secrets with "
+                    "http_auth and http_auth_origin): type the value again to send it as an "
+                    "HTTP auth header.")
         # RESERVED (BOSSAPP-1286): the binding a GitHub connection's own flow records on the
         # slot it wrote. No person or agent may set or forge it on any reference.
         if any(str(k).strip().lower() == "connection_slot" for k in metadata):
@@ -548,6 +565,31 @@ class SecretRefService:
 
         visit(metadata, "")
         return metadata
+
+    _HTTP_AUTH_KEYS = ("http_auth", "http_auth_origin")
+
+    @classmethod
+    def _keep_http_auth_binding(cls, metadata: dict[str, Any], existing: Any) -> dict[str, Any]:
+        """A metadata edit that sends back the HTTP-auth option exactly as stored (a console
+        round-trip) is not a change: those keys are taken out before validation and kept as
+        they were. Anything else in them is refused by `_validate_metadata`."""
+        if not isinstance(metadata, dict):
+            return metadata
+        stored = existing if isinstance(existing, dict) else {}
+        out = dict(metadata)
+        for key in cls._HTTP_AUTH_KEYS:
+            if key in out and out[key] == stored.get(key) and out[key] is not False:
+                out.pop(key)
+        return out
+
+    @classmethod
+    def _http_auth_after(cls, metadata: dict[str, Any], existing: Any) -> dict[str, Any]:
+        """The HTTP-auth keys after an edit: as stored, unless the edit turned the option OFF
+        (`http_auth: false`, which also unbinds its server). Never on."""
+        stored = existing if isinstance(existing, dict) else {}
+        if metadata.get("http_auth") is False:
+            return {"http_auth": False, "http_auth_origin": None}
+        return {k: stored[k] for k in cls._HTTP_AUTH_KEYS if k in stored}
 
     @staticmethod
     def _storage_backend_for_ref_kind(ref_kind: str) -> str:

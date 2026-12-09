@@ -125335,6 +125335,11 @@ components:
           - type: boolean
           - type: 'null'
           title: Http Auth
+        http_auth_origin:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Http Auth Origin
       additionalProperties: true
       type: object
       required:

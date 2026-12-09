@@ -49,6 +49,10 @@ x-boss-enterprise-env: &boss-enterprise-env
   BOSS_EGRESS_CONNECT_ALLOW: ${BOSS_EGRESS_CONNECT_ALLOW:-}
   BOSS_EGRESS_CONNECT_DEFAULTS: ${BOSS_EGRESS_CONNECT_DEFAULTS:-on}
   BOSS_EGRESS_PRIVATE_ALLOW: ${BOSS_EGRESS_PRIVATE_ALLOW:-}
+  # Where a host credential may be sent, beyond its provider's own hosts (IDENTITY_ADMIN.md):
+  # `provider=host|host;NAME=host` — also a telemetry source's or Kubernetes walk's token host.
+  BOSS_CREDENTIAL_HOSTS: ${BOSS_CREDENTIAL_HOSTS:-}
+  BOSS_SECRET_REF_ENV_ALLOW: ${BOSS_SECRET_REF_ENV_ALLOW:-}
 
 # What an image build gets (Dockerfile.community, scripts/install/build-network.sh). The extra
 # CA and registry configs go as BuildKit secrets (bottom of this file), never as arguments.

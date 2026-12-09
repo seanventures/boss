@@ -25,7 +25,7 @@ ack:
 dedupe: [id]
 auth_fields:
   - {name: chat_endpoint_id, label: Slack chat endpoint, help: "The install's Slack app (Settings › Chat). Its signing secret and bot token are used; nothing is typed twice."}
-  - {name: signing_secret, label: Signing secret, secret: true, required: false, help: "Taken from the chat endpoint. Give it only to override."}
+  - {name: signing_secret, label: Signing secret, secret: true, inbound: true, required: false, help: "Taken from the chat endpoint. Give it only to override."}
   - {name: bot_token, label: Bot token (xoxb-…), secret: true, required: false, help: "Taken from the chat endpoint; read by the reply outbox at send time, never by an agent."}
   - {name: app_token, label: App-level token (xapp-…), secret: true, required: false, help: "Socket Mode only (connections:write). One BOSS process holds the socket at a time."}
   - {name: team_id, label: Workspace id (T…), required: false, help: "Events from another workspace are refused; people from another workspace are never auto-linked."}
