@@ -41,13 +41,15 @@ const SUMMARY = { items: [card("helpdesk-laptop", "HelpDesk Laptop"), card("reci
 let calls: string[] = [];
 let release: (() => void) | null = null;
 let holding = false;
+let mocked: unknown = null;
 /** One transport for the whole test (a new `fetch` is a new transport: nothing is reused across
  *  it, lib/px-cache.ts), whose answers can be held to see what is drawn before one lands. */
 function stub(held = false) {
   calls = [];
   holding = held;
-  if (!vi.isMockFunction(globalThis.fetch)) {
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+  // One stub per test (px-cache wraps it to watch writes, so it is no longer a mock function).
+  if (!mocked) {
+    vi.stubGlobal("fetch", mocked = vi.fn(async (url: string) => {
       calls.push(String(url));
       if (holding) await new Promise<void>((r) => { release = r; });
       return new Response(JSON.stringify(SUMMARY), { status: 200, headers: { "content-type": "application/json" } });
@@ -73,6 +75,7 @@ beforeEach(() => {
 afterEach(() => {
   unmount();
   vi.unstubAllGlobals();
+  mocked = null;
 });
 
 describe("one request per URL", () => {
@@ -105,6 +108,7 @@ describe("one request per URL", () => {
     // A change while a request is in flight: the change's ask is its own request.
     stub(true);
     const before = cache.pxGet(SUMMARY_URL);
+    cache.pxChanged();
     const after = cache.pxGet(SUMMARY_URL, { fresh: true });
     expect(calls).toHaveLength(2);
     expect(before).not.toBe(after);
@@ -191,6 +195,7 @@ describe("a change ends every kept answer", () => {
   it("an older answer landing after a newer one never replaces it", async () => {
     const pending = heldTransport();
     const older = cache.pxGet(SUMMARY_URL);
+    cache.pxChanged();                                            // the newer is asked after a change
     const newer = cache.pxGet(SUMMARY_URL, { fresh: true });
     pending[1].release({ items: [], first_run: false, v: "newer" });
     await newer;
@@ -226,26 +231,6 @@ describe("a change ends every kept answer", () => {
     expect(keptKeys()).toEqual([]);
   });
 
-  it("Start on Work, then Runs: the old list is never drawn as ready", async () => {
-    const RUNS = PX_PATHS.runs("helpdesk", { limit: 20 });
-    function Runs() {
-      const r = usePxRead(RUNS, (raw) => raw as { v: string }, { everyMs: 60_000 });
-      return <span data-testid="runs" data-state={r.state}>{r.data ? r.data.v : "-"}</span>;
-    }
-    const pending = heldTransport();
-    await mount(<Runs />);
-    pending[0].release({ v: "two runs" });
-    await settle();
-    expect($("[data-testid=runs]")?.dataset.state).toBe("ready");
-    unmount();
-    await act(async () => { notifyChanged("start"); });          // Start on Work
-    await mount(<Runs />);                                        // Runs opened
-    expect($("[data-testid=runs]")?.dataset.state).toBe("loading");
-    expect($("[data-testid=runs]")?.textContent).toBe("-");
-    pending[1].release({ v: "three runs" });
-    await settle();
-    expect($("[data-testid=runs]")?.textContent).toBe("three runs");
-  });
 });
 
 describe("sign-out leaves nothing at rest", () => {

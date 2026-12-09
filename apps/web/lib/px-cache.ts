@@ -42,7 +42,7 @@ export type PxAnswer = { ok: boolean; status: number; body: unknown; parsed: boo
 type Entry = { body: unknown; at: number; kept?: boolean; seq?: number };
 
 const memory = new Map<string, Entry>();
-const inflight = new Map<string, { at: number; p: Promise<PxAnswer> }>();
+const inflight = new Map<string, { at: number; seq: number; p: Promise<PxAnswer> }>();
 let scope: string | null = null;
 let sent = 0;
 let transport: unknown = null;
@@ -57,7 +57,57 @@ export function pxChanged(): void {
   order += 1;
   changedAt = order;
   memory.clear();
+  // No reader may join a request sent before the change either.
+  inflight.clear();
   dropKept();
+}
+
+// ── EVERY WRITE ENDS THE KEPT ANSWERS, CENTRALLY (review of #505) ─────────────────────────────
+//
+// Waiting for each write to announce `boss:changed` left ~180 writers that never did (Start now,
+// onboarding, answer cards, server actions...), so an answer read before Start could be drawn as
+// the current Runs list. The console's fetch is wrapped instead, like the identity read gate
+// (lib/identity/read-gates.ts): any successful same-origin request that is not a read — a
+// `/v1` or `/api` write, a server action (Next posts those through the same fetch) — ends every
+// kept answer the moment it lands. A writer cannot forget it, because it is not the writer's job.
+// tests/every-write-ends-the-kept-answers.test.ts keeps the other transports (XHR, beacons, a
+// fetch captured before this wraps it) out of the console.
+
+const READS = new Set(["GET", "HEAD", "OPTIONS"]);
+/** `__bossInner`: the fetch a console wrapper wraps (this one, the identity read gate), so a
+ *  wrapper installed later is known to be the same transport underneath. */
+type Fetch = typeof fetch & { __bossPxWrites?: true; __bossInner?: unknown };
+
+/** Does this answered request change what BOSS would say? A same-origin non-read that succeeded. */
+export function endsKeptAnswers(input: RequestInfo | URL, init: RequestInit | undefined,
+                                response: Pick<Response, "ok">): boolean {
+  if (!response.ok) return false;
+  const method = String(init?.method ?? (typeof Request !== "undefined" && input instanceof Request
+    ? input.method : "GET")).toUpperCase();
+  if (READS.has(method)) return false;
+  try {
+    const raw = typeof input === "string" ? input : input instanceof URL ? input.toString()
+      : (input as Request).url;
+    const here = typeof window !== "undefined" ? window.location.href : "http://localhost/";
+    return new URL(raw, here).origin === new URL(here).origin;
+  } catch {
+    return false;
+  }
+}
+
+/** Wrap the current fetch (once per fetch function) so its writes end the kept answers. */
+export function watchWrites(): void {
+  if (typeof window === "undefined" || typeof globalThis.fetch !== "function") return;
+  const current = globalThis.fetch as Fetch;
+  if (current.__bossPxWrites) return;
+  const watched: Fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response = await current.call(globalThis, input, init);
+    try {
+      if (endsKeptAnswers(input, init, response)) pxChanged();
+    } catch { /* never fail a request over the cache */ }
+    return response;
+  }, { __bossPxWrites: true as const, __bossInner: current });
+  globalThis.fetch = watched;
 }
 
 function listen(): void {
@@ -66,29 +116,42 @@ function listen(): void {
   onChanged(() => pxChanged());
 }
 // At load, so this listener runs before any reader's own (each reader re-asks `fresh` on the same
-// event, and that request must be ordered after the change).
+// event, and that request must be ordered after the change), and every write is watched from the
+// first one.
 listen();
+watchWrites();
 
 /** AN ANSWER BELONGS TO THE TRANSPORT THAT FETCHED IT. When `fetch` itself is replaced (a test's
  *  stub, an instrumentation wrapper installed late), nothing fetched before is reused. */
 function sameTransport(): void {
+  watchWrites();
   const now = typeof globalThis !== "undefined" ? globalThis.fetch : undefined;
   if (now === transport) return;
   const first = transport === null;
+  // A console wrapper installed later (the identity read gate) is the same transport underneath:
+  // nothing is dropped. A replaced fetch (a test's stub) is another transport: nothing it did
+  // not fetch is reused, in memory or in this tab's storage.
+  let f = now as Fetch | undefined;
+  let underneath = false;
+  for (let i = 0; f && i < 8; i += 1) {
+    if (f === transport) { underneath = true; break; }
+    f = f.__bossInner as Fetch | undefined;
+  }
   transport = now;
-  if (first) return;
+  if (first || underneath) return;
   memory.clear();
   inflight.clear();
   dropKept();
 }
 
-function dropKept(): void {
+/** Drop this tab's kept reads — all of them, or all but those starting with `keep`. */
+function dropKept(keep?: string): void {
   const store = storage();
   if (!store) return;
   try {
     for (let i = store.length - 1; i >= 0; i -= 1) {
       const k = store.key(i);
-      if (k && k.startsWith(PREFIX)) store.removeItem(k);
+      if (k && k.startsWith(PREFIX) && !(keep && k.startsWith(keep))) store.removeItem(k);
     }
   } catch { /* storage refused */ }
 }
@@ -101,6 +164,8 @@ export function setPxCacheScope(next: string | null): void {
   if (scope !== null) {
     memory.clear();
     dropKept();
+  } else if (next !== null) {
+    dropKept(`${PREFIX}${next}:`);   // another person's, left in this tab: never theirs to see
   }
   scope = next;
 }
@@ -176,10 +241,9 @@ export function pxGet(url: string, opts: { fresh?: boolean } = {}): Promise<PxAn
   sameTransport();
   listen();
   const now = Date.now();
-  if (!opts.fresh) {
-    const flying = inflight.get(url);
-    if (flying) return flying.p;
-  }
+  const flying = inflight.get(url);
+  // A change makes every reader re-ask at once: they share ONE request sent after the change.
+  if (flying && (!opts.fresh || flying.seq > changedAt)) return flying.p;
   sent += 1;
   order += 1;
   const seq = order;
@@ -191,7 +255,7 @@ export function pxGet(url: string, opts: { fresh?: boolean } = {}): Promise<PxAn
     if (r.ok && parsed) remember(url, body, seq);
     return { ok: r.ok, status: r.status, body, parsed };
   })();
-  const mine = { at: now, p };
+  const mine = { at: now, seq, p };
   inflight.set(url, mine);
   const clear = () => { if (inflight.get(url) === mine) inflight.delete(url); };
   p.then(clear, clear);
