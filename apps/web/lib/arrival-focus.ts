@@ -45,6 +45,52 @@ export function wantedPlace(param: string, search?: string): string | null {
   }
 }
 
+// ── THE PLACE SURVIVES A PAGE LOAD (re-walk 5, N-2) ─────────────────────────────────────────
+// The first visit to an area is a document load on some paths (a draft on screen leaves the link
+// to the browser; an org or sign-in hop), and the place parameter did not always come through it:
+// the walk landed on Documents with no `kg_focus` and no arrival at all. A followed link also
+// remembers its place in this tab (sessionStorage), for a short while and for its own area; the
+// page reads the URL first, then this, and both are consumed only once the place is landed on.
+
+const REMEMBER_KEY = "boss.arrival";
+/** How long a remembered place waits for its page. */
+export const REMEMBER_MS = 60_000;
+/** The parameters that name a place to arrive at. */
+export const ARRIVAL_PARAMS = [KG_FOCUS] as const;
+
+type Remembered = { param: string; key: string; area: string | null; at: number };
+
+/** A link that names a place: remember it for the page it opens (AreaLink calls this on click). */
+export function rememberArrival(param: string, key: string, area: string | null, now = Date.now()): void {
+  if (!KEY.test(key)) return;
+  try { window.sessionStorage.setItem(REMEMBER_KEY, JSON.stringify({ param, key, area, at: now } satisfies Remembered)); } catch { /* storage blocked */ }
+}
+
+/** The remembered place for `param` on the page now on screen (same area, still fresh), or null. */
+export function rememberedPlace(param: string, search?: string, now = Date.now()): string | null {
+  try {
+    const raw = window.sessionStorage.getItem(REMEMBER_KEY);
+    if (!raw) return null;
+    const r = JSON.parse(raw) as Partial<Remembered>;
+    if (r.param !== param || typeof r.key !== "string" || !KEY.test(r.key)) return null;
+    if (typeof r.at !== "number" || now - r.at > REMEMBER_MS || now < r.at) { forgetArrival(); return null; }
+    const area = new URLSearchParams(search ?? window.location.search).get("area");
+    if (r.area && area && r.area !== area) return null;
+    return r.key;
+  } catch {
+    return null;
+  }
+}
+
+export function forgetArrival(): void {
+  try { window.sessionStorage.removeItem(REMEMBER_KEY); } catch { /* storage blocked */ }
+}
+
+/** The place this page should arrive at: the URL's, else the one a followed link remembered. */
+export function arrivalWanted(param: string, search?: string): string | null {
+  return wantedPlace(param, search) ?? rememberedPlace(param, search);
+}
+
 function dropParam(param: string): void {
   try {
     const url = new URL(window.location.href);
@@ -145,8 +191,18 @@ export function arriveAt(el: HTMLElement, { markMs = 4000, settleMs = 400, maxMs
   return finish;
 }
 
-/** How long an arrival stays with its place if the place is drawn again (N-2). */
-export const STAY_MS = 12_000;
+/** How long an arrival stays with its place if the place is drawn again or scrolled away by the
+ *  page (N-2). Re-walk 5: the page fell back to the top just after the old 12 s, so it stays
+ *  until the person moves (wheel, touch, key, press) or this bound, whichever is first. */
+export const STAY_MS = 30_000;
+
+/** Whether the place is out of the window (above or below it). */
+function outOfView(el: HTMLElement): boolean {
+  const r = el.getBoundingClientRect();
+  const h = window.innerHeight || document.documentElement.clientHeight || 0;
+  if (!h || (r.top === 0 && r.bottom === 0 && r.height === 0)) return false;   // no layout (tests, hidden)
+  return r.bottom <= 0 || r.top >= h;
+}
 
 export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null>,
                                 { timeoutMs = 15000, ...arrive }: { timeoutMs?: number } & ArriveOptions = {}): void {
@@ -160,7 +216,7 @@ export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null
     const stop = () => { watcher?.disconnect(); watcher = null; window.clearTimeout(deadline); };
     const seek = () => {
       stop();
-      const key = wantedPlace(param);
+      const key = arrivalWanted(param);
       const root = box.current;
       if (!key || !root) return;
       const look = () => {
@@ -168,6 +224,7 @@ export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null
         if (!el || !isShown(el)) return false;
         stop();
         dropParam(param);
+        forgetArrival();
         arriving?.();
         arriving = arriveAt(el, { markMs, settleMs, maxMs });
         stayWith(key, el);
@@ -190,8 +247,10 @@ export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null
     // from the person ends that at once (their scroll wins).
     let staying: MutationObserver | null = null;
     let stayUntil = 0;
+    let onScrollAway: (() => void) | null = null;
     const leave = () => {
       staying?.disconnect(); staying = null; window.clearTimeout(stayUntil);
+      if (onScrollAway) { window.removeEventListener("scroll", onScrollAway, true); onScrollAway = null; }
       for (const name of ["wheel", "touchstart", "keydown", "pointerdown"] as const) window.removeEventListener(name, leave, true);
     };
     const stayWith = (key: string, first: HTMLElement) => {
@@ -199,15 +258,35 @@ export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null
       const root = box.current;
       if (!root || typeof MutationObserver === "undefined") return;
       let current = first;
+      // RE-DRAWN, OR DRAWN HIDDEN AND REVEALED LATER (re-walk 5 N-2): a late render re-mounts the
+      // area hidden and reveals it with an attribute change, so attributes are watched too; a
+      // re-drawn place counts once it is shown.
       staying = new MutationObserver(() => {
-        if (current.isConnected) return;
+        if (current.isConnected && isShown(current)) return;
         const again = root.querySelector<HTMLElement>(`[${FOCUS_KEY_ATTR}="${key}"]`);
-        if (!again || again === current || !isShown(again)) return;
+        if (!again || (again === current && !current.isConnected) || !isShown(again)) return;
+        if (again === current && !outOfView(again)) return;
         current = again;
         arriving?.();
         arriving = arriveAt(again, { markMs, settleMs, maxMs });
       });
-      staying.observe(document.body ?? root, { childList: true, subtree: true });
+      staying.observe(document.body ?? root, {
+        childList: true, subtree: true, attributes: true, attributeFilter: ["data-active", "class", "style", "hidden"],
+      });
+      // SCROLLED AWAY BY THE PAGE, NOT THE PERSON (re-walk 5 N-2: scrollY went back to 0 with the
+      // card still drawn): a scroll that leaves the place out of the window, while no wheel, touch,
+      // key or press of theirs has ended the stay, is the page's — it is brought back.
+      let back = 0;
+      onScrollAway = () => {
+        if (back || !current.isConnected || !isShown(current) || !outOfView(current)) return;
+        back = window.setTimeout(() => {
+          back = 0;
+          if (staying && current.isConnected && isShown(current) && outOfView(current)) {
+            try { current.scrollIntoView?.({ block: "center", behavior: "auto" }); } catch { /* old engines */ }
+          }
+        }, 120);
+      };
+      window.addEventListener("scroll", onScrollAway, { capture: true, passive: true });
       stayUntil = window.setTimeout(leave, STAY_MS);
       // A scrollbar drag or a click is the person's too (#507 review).
       for (const name of ["wheel", "touchstart", "keydown", "pointerdown"] as const) {
