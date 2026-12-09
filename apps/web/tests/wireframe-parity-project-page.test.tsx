@@ -31,7 +31,7 @@ vi.mock("../app/factory/cockpit", () => ({
 }));
 
 import { ProjectPage } from "../app/projects/project-page";
-import { RUNS_URL_KEYS, readRunsUrl } from "../app/projects/tab-runs";
+import { RUNS_URL_KEYS, forgetInstalledWorkflows, readRunsUrl } from "../app/projects/tab-runs";
 import { leaveTabsUrl } from "../app/projects/tab-url";
 import { FX_DEPLOYMENTS, FX_HEALTH, FX_KNOWLEDGE, FX_ONBOARDING, FX_OVERVIEW, FX_ROADMAP, FX_SETTINGS, FX_SUMMARY, FX_WORK } from "../lib/project-experience-fixtures";
 import { $$, choose, mountAs, stubFetch, tid, unmount, type Call } from "./_helpers/multirepo-fixtures";
@@ -177,7 +177,9 @@ describe("P1-4 Runs › Run a workflow", () => {
                               { id: "d2", workflow_key: "incident_response", name: "Incident Response", is_catalogue: true, forked_from_version_id: null, namespace: "boss" }] };
   const installed = (c: Call) => (c.path === "/api/delivery-workflows" && new URLSearchParams(c.search).get("view") === "installed" ? { body: INSTALLED } : undefined);
 
-  it("lists this project's installed workflows and opens the chosen one's Start form", async () => {
+  beforeEach(() => forgetInstalledWorkflows());
+
+  it("lists this project's installed workflows and opens the chosen one in this project's own Start form (R4-8)", async () => {
     const calls = engine({ over: installed });
     await openProject("&tab=runs");
     const went = followLinks();
@@ -185,23 +187,34 @@ describe("P1-4 Runs › Run a workflow", () => {
     expect(run.getAttribute("data-permission")).toBe("workflow_run:start");
     expect(run.querySelector("svg")).not.toBeNull();
     expect(run.title).toContain("Start form");
+    // READ ONCE, AHEAD OF THE PRESS: the list is there when the menu opens.
+    const reads = () => calls.filter((c) => c.method === "GET" && c.path === "/api/delivery-workflows" && c.search.includes("view=installed")).length;
+    expect(reads()).toBe(1);
     await press(run);
-    expect(calls.some((c) => c.method === "GET" && c.path === "/api/delivery-workflows" && c.search.includes("view=installed"))).toBe(true);
     expect(tid("px-runs-run-menu")).not.toBeNull();
+    expect(tid("px-runs-run-menu")!.textContent).not.toContain("Reading the workflows");
+    expect(tid("px-runs-run-menu")!.className).toContain("px-runs-menu");
+    await press(run);
+    await press(run);
+    expect(reads()).toBe(1);
     await press(tid("px-runs-run-incident_response"));
-    const q = new URLSearchParams(went.at(-1)!.split("?")[1]);
-    expect(q.get("area")).toBe("delivery_workflows");
-    expect(q.get("start")).toBe("incident_response");
-    expect(q.get("project_id")).toBe(P);
+    // STAYS IN THE PROJECT: New work opens here, on that workflow; nothing navigates away.
+    expect(went).toEqual([]);
+    expect(params().get("project_id")).toBe(P);
+    expect(params().get("area")).not.toBe("delivery_workflows");
+    expect(tid("px-composer")).not.toBeNull();
+    expect(calls.some((c) => c.method === "GET" && /\/work\/plan$/.test(c.path) && c.search.includes("workflow_key=incident_response"))).toBe(true);
   });
 
-  it("with a workflow picked in the filter it opens that one's form at once", async () => {
+  it("with a workflow picked in the filter it opens that one's form at once, in the project", async () => {
     const calls = engine({ over: installed });
     await openProject("&tab=runs&wf=minor_feature");
     const went = followLinks();
     await press(tid("px-runs-run"));
     expect(tid("px-runs-run-menu")).toBeNull();
-    expect(new URLSearchParams(went.at(-1)!.split("?")[1]).get("start")).toBe("minor_feature");
+    expect(went).toEqual([]);
+    expect(tid("px-composer")).not.toBeNull();
+    expect(calls.some((c) => c.method === "GET" && /\/work\/plan$/.test(c.path) && c.search.includes("workflow_key=minor_feature"))).toBe(true);
     expect(calls.some((c) => c.search.includes("view=installed"))).toBe(false);
   });
 

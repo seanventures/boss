@@ -145,6 +145,15 @@
 }
 .inf-field textarea { font-family: var(--mono); font-size: var(--fs-ui); min-height: 96px; }
 .inf-field[data-invalid="1"] input, .inf-field[data-invalid="1"] textarea { border-color: var(--red); }
+/* Secrets (re-walk 4, R4-10): one stacked card per secret, never wider than the sheet. */
+.inf-secrets { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.inf-secret { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-xl); background: var(--surface); }
+.inf-secret-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-width: 0; }
+.inf-secret-name { min-width: 0; font-size: var(--fs-ui); font-weight: 650; color: var(--ink); overflow-wrap: anywhere; }
+.inf-secret-acts { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.inf-secret-meta { display: flex; flex-wrap: wrap; gap: 2px 12px; min-width: 0; font-size: var(--fs-meta); }
+.inf-secret-meta > span { min-width: 0; overflow-wrap: anywhere; }
+.inf-secret-log { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding-top: 6px; border-top: 1px solid var(--border); }
 .inf-check { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; font-size: var(--fs-body); color: var(--ink); }
 .inf-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .inf-error { color: var(--red); font-size: var(--fs-ui); }
@@ -155,7 +164,9 @@
 .inf-menu button {
   min-height: 36px; padding: 0 12px; border: 0; border-radius: var(--r); background: none; color: var(--ink);
   font: inherit; font-size: var(--fs-body); text-align: left; cursor: pointer;
+  display: flex; align-items: center; gap: 8px;
 }
+.inf-menu button > svg { flex: none; color: var(--muted); }
 .inf-menu button:hover, .inf-menu button:focus-visible { background: var(--surface-2); outline: none; }
 .inf-pop { position: relative; display: inline-flex; }
 

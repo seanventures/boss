@@ -27,7 +27,8 @@ import { Cost, Empty, Face, Flow, Ico, Loading, Failed, Tag } from "./kit";
 import { DeliveryWorkflows, inputForRerun, type Installed } from "../delivery-workflows-ui";
 import { get as dwGet, post as dwPost } from "../workflows/delivery-api";
 import { GatedButton, useGate } from "../../components/gated";
-import { BoxPop } from "../../components/box-pop";
+import { AnchoredPop } from "../../components/anchored-pop";
+import { PickSelect } from "../../components/pick-select";
 import { startFormHref } from "../../lib/workflow-inputs";
 import type { PxCtx } from "./project-page";
 
@@ -162,14 +163,13 @@ export function RunsTab({ ctx }: { ctx: PxCtx }) {
           ))}
         </span>
         <span className="px-row px-wrap">
-          <label className="px-row" title="Only one workflow's runs" style={{ gap: 4 }}>
-            <TreeStructure size={13} aria-hidden />
-            <select className="px-input" style={{ width: "auto" }} value={u.flow} data-testid="px-runs-flow" aria-label="Workflow"
-                    onChange={(e) => set({ wf: e.target.value || null, flow: null })}>
-              <option value="">All workflows</option>
-              {(runs?.workflows ?? []).map((w) => <option key={w.key} value={w.key}>{w.name} · {w.count}</option>)}
-            </select>
-          </label>
+          {/* The console's styled picker, never a native select (re-walk 4, R4-9). */}
+          <PickSelect value={u.flow} label="Workflow" testId="px-runs-flow" tip="Only one workflow's runs"
+                      icon={<TreeStructure size={13} aria-hidden />}
+                      choices={[{ value: "", label: "All workflows", tip: "Every workflow's runs" },
+                                ...(runs?.workflows ?? []).map((w) => ({ value: w.key, label: w.name, note: String(w.count),
+                                                                         tip: `Only ${w.name}'s runs (${w.count})` }))]}
+                      onChange={(v) => set({ wf: v || null, flow: null })} />
           <form className="px-row" style={{ gap: 4 }} role="search" onSubmit={(e) => { e.preventDefault(); set({ rq: typed.trim() || null }, "replace"); }}>
             <MagnifyingGlass size={13} aria-hidden />
             <input className="px-input" style={{ width: 160 }} placeholder="Search runs" value={typed} aria-label="Search runs" data-testid="px-runs-search"
@@ -215,41 +215,73 @@ function say(message: string, type: "success" | "error"): void {
   try { window.dispatchEvent(new CustomEvent("boss:toast", { detail: { type, message } })); } catch { /* non-browser */ }
 }
 
-/** W2a: RUN A WORKFLOW — the Workflows area's own Start form (every start opens the form, with
- *  its readiness), for one of this project's installed workflows. With a workflow picked in the
- *  filter it opens that one's form at once; otherwise a short menu of the installed ones. */
+/** The installed workflows, read ONCE per project for the page's life (re-walk 4, R4-8: every
+ *  press waited 7.3 s on "Reading the workflows…"). The read starts when Runs mounts, so the menu
+ *  is ready by the time it is pressed; a failed read is forgotten so the next press tries again. */
+type RunChoice = { key: string; name: string };
+const INSTALLED = new Map<string, Promise<RunChoice[] | { error: string }>>();
+export function installedWorkflows(projectId: string): Promise<RunChoice[] | { error: string }> {
+  let got = INSTALLED.get(projectId);
+  if (!got) {
+    got = dwGet<{ items: Installed[] }>("installed", projectId).then((r) => {
+      if ("error" in r) { INSTALLED.delete(projectId); return { error: r.error }; }
+      return (r.items ?? []).filter((w) => w.workflow_key).map((w) => ({ key: w.workflow_key, name: w.name || w.workflow_key }));
+    });
+    INSTALLED.set(projectId, got);
+  }
+  return got;
+}
+/** For tests: forget every project's read. */
+export function forgetInstalledWorkflows(): void { INSTALLED.clear(); }
+
+/** W2a: RUN A WORKFLOW — this project's own Start form (the New work card: its brief, its agents,
+ *  its readiness), on one of this project's installed workflows, WITHOUT LEAVING THE PROJECT
+ *  (re-walk 4, R4-8: it went to the Workflows area). With a workflow picked in the filter it
+ *  opens that one's form at once; otherwise a menu of the installed ones, wide enough to read. */
 export function RunWorkflowButton({ ctx, flow }: { ctx: PxCtx; flow: string }) {
   const gate = useGate("workflow_run:start", ctx.projectId);
   const [open, setOpen] = useState(false);
-  const [list, setList] = useState<{ key: string; name: string }[] | null>(null);
+  const [list, setList] = useState<RunChoice[] | null>(null);
   const [error, setError] = useState("");
-  const startForm = (key: string) => navigateTo(pxHref(startFormHref(ctx.projectId, key)));
+  const anchor = React.useRef<HTMLSpanElement>(null);
+  const allowed = gate.allowed;
+  // Read once, ahead of the press (only for someone who may start a run).
+  useEffect(() => {
+    if (!allowed || flow || ctx.demo) return;
+    let alive = true;
+    void installedWorkflows(ctx.projectId).then((got) => { if (alive && !("error" in got)) setList(got); });
+    return () => { alive = false; };
+  }, [ctx.projectId, allowed, flow, ctx.demo]);
+  const startForm = (key: string) => {
+    if (ctx.newWork) { ctx.newWork({ workflow: key }); return; }
+    navigateTo(pxHref(startFormHref(ctx.projectId, key)));
+  };
   const press = async () => {
     if (flow) { startForm(flow); return; }
     setOpen((v) => !v);
     if (list) return;
     setError("");
-    const got = await dwGet<{ items: Installed[] }>("installed", ctx.projectId);
+    const got = await installedWorkflows(ctx.projectId);
     if ("error" in got) { setError(got.error); return; }
-    setList((got.items ?? []).filter((w) => w.workflow_key).map((w) => ({ key: w.workflow_key, name: w.name || w.workflow_key })));
+    setList(got);
   };
   return (
-    <span className="px-rc-more">
+    <span className="px-rc-more" ref={anchor}>
       <GatedButton permission="workflow_run:start" projectId={ctx.projectId} className="px-btn" data-kind="primary" data-size="s" data-testid="px-runs-run"
                    aria-haspopup={flow ? undefined : "menu"} aria-expanded={flow ? undefined : open}
-                   title={flow ? "Run this workflow: its Start form, with what it needs" : "Run one of this project's workflows: its Start form, with what it needs"}
+                   title={flow ? "Run this workflow: this project's Start form, with what it needs" : "Run one of this project's workflows: this project's Start form, with what it needs"}
                    onClick={() => void press()}>
         <Play size={12} weight="fill" aria-hidden /> Run a workflow</GatedButton>
       {open && !flow ? (
-        <BoxPop className="px-menu" role="menu" aria-label="Run a workflow" data-testid="px-runs-run-menu" onEscape={() => setOpen(false)}>
+        <AnchoredPop anchor={anchor} align="end" onClose={() => setOpen(false)} className="px-menu px-runs-menu" role="menu" aria-label="Run a workflow" data-testid="px-runs-run-menu">
           {error ? <span className="px-faint" role="alert" style={{ padding: "6px 9px" }} data-testid="px-runs-run-error">{error}</span>
             : !list ? <span className="px-faint" style={{ padding: "6px 9px" }}><CircleNotch size={12} className="px-spin" aria-hidden /> Reading the workflows…</span>
             : !list.length ? <span className="px-faint" style={{ padding: "6px 9px" }}>No workflows here yet. Add one in Workflows.</span>
             : list.map((w) => (
-              <button key={w.key} type="button" role="menuitem" className="px-menu-i" data-testid={`px-runs-run-${w.key}`}
-                      title={`Open ${w.name}'s Start form`} onClick={() => { setOpen(false); startForm(w.key); }}>
+              <button key={w.key} type="button" role="menuitem" className="px-menu-i" data-pop-item="" data-testid={`px-runs-run-${w.key}`}
+                      title={`Start ${w.name} on this project: its Start form, here`} onClick={() => { setOpen(false); startForm(w.key); }}>
                 <TreeStructure size={12} aria-hidden /> {w.name}</button>))}
-        </BoxPop>
+        </AnchoredPop>
       ) : null}
     </span>
   );

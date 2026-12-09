@@ -65,7 +65,10 @@ export type Prefill = { text?: string; kind?: Kind; fromBar?: boolean;
   fromCard?: number;
   /** The app it builds onto (AR-20): an "+ Add a feature" door's `app` (a build's run id or the
    *  app's key). Start sends it; the engine continues that app's branch and change. */
-  app?: string } | null;
+  app?: string;
+  /** Runs › Run a workflow (re-walk 4, R4-8): the workflow picked there. It opens this project's
+   *  own Start form on it, in the project; one that starts from a file opens its own form. */
+  workflow?: string } | null;
 
 const KINDS: { key: Kind; label: string; icon: typeof Sparkle; ph: string }[] = [
   { key: "feature", label: "Feature", icon: Sparkle, ph: "Describe it — e.g. \"let agents tag tickets by product\"" },
@@ -172,7 +175,10 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   const [priority, setPriority] = useState<{ v: Priority; by: By }>({ v: restored?.priority ?? "normal", by: restored?.priority ? "you" : "default" });
   const [notify, setNotify] = useState<{ v: string; by: By }>({ v: restored?.notify ?? "", by: restored?.notify ? "you" : "default" });
   const [issueChoice, setIssueChoice] = useState<IssueChoice>(restored?.issue ?? { mode: "none" });
-  const [picked, setPicked] = useState<{ v: string; by: By }>({ v: restored?.workflow ?? "", by: restored?.workflow ? "you" : "default" });
+  const [picked, setPicked] = useState<{ v: string; by: By }>(() => {
+    const v = prefill?.workflow?.trim() || restored?.workflow || "";
+    return { v, by: v ? "you" : "default" };
+  });
   const [readFirst, setReadFirst] = useState("");
   const [pop, setPop] = useState<string | null>(null);
   const [full, setFull] = useState(false);
@@ -233,6 +239,14 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
     { everyMs: 120_000, demo: () => parsePlanDetail({ ...FX_WORK_PLAN, kind: planKind, ...DEMO_DETAIL }) });
   const p = plan.data;
   const k = KINDS.find((x) => x.key === kind)!;
+  // A workflow picked in Runs that a brief cannot start (it starts from a file) opens its own
+  // Start form, as picking it from the Workflow chip does.
+  const fromFile = !!prefill?.workflow && !!p?.options.find((o) => o.key === prefill.workflow && o.starts_from_file);
+  useEffect(() => {
+    if (!fromFile || !prefill?.workflow) return;
+    onClose();
+    navigateTo(startFormHref(pid, prefill.workflow));
+  }, [fromFile]); // eslint-disable-line react-hooks/exhaustive-deps
   // ONE WORKFLOW CHOICE (BOSSAPP-1334): the ticket card's pick and the "Picked for you" chip are
   // the same value. A ticket sets it from its type and size (a Medium story is Major feature)
   // unless the person chose one; changing either changes both. Only a workflow this project

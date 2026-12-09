@@ -308,8 +308,22 @@ export async function click(el: HTMLElement | null): Promise<void> {
   await settle();
 }
 
+/** Pick `value` in a native select, or in the console's styled picker (components/pick-select.tsx):
+ *  open it with a press, then press the option — the way a person does. */
+export async function pickIn(button: HTMLElement | null, value: string): Promise<void> {
+  if (!button) throw new Error("no picker");
+  await act(async () => { button.click(); });
+  await settle();
+  const testId = button.getAttribute("data-testid");
+  const opt = [...document.querySelectorAll<HTMLElement>(`[data-testid="${testId}-opt"]`)].find((o) => o.dataset.value === value);
+  if (!opt) throw new Error(`no option ${value} in ${testId}`);
+  await act(async () => { opt.click(); });
+  await settle();
+}
+
 export async function choose(el: HTMLElement | null, value: string): Promise<void> {
   if (!el) throw new Error("no select");
+  if (el.tagName === "BUTTON" && el.getAttribute("aria-haspopup") === "listbox") { await pickIn(el, value); return; }
   const select = el as HTMLSelectElement;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, value);
