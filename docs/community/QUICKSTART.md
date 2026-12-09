@@ -4,7 +4,7 @@ Install the latest release, [v1.4.0](https://github.com/seanventures/boss/releas
 
 This is the short path on a machine you administer. [Your hostname](hostname.md) covers HTTPS. [Sign in](CONSOLE_AUTH.md) covers passkeys, passwords, and an SSH tunnel. The [first change](FIRST_USEFUL_CHANGE.md) is what you do with the pull request after it exists.
 
-This is BOSS Community 1.4.0. The [release notes](RELEASE_NOTES_v1.4.0.md) say what it adds and what was not checked. What was tested on the release commit before the tag was published: <<E2E: plumbing _/20, engines _/21, journeys _/_, onboarding_chain _/30>>.
+This is BOSS Community 1.4.0. The [release notes](RELEASE_NOTES_v1.4.0.md) say what it adds and what was not checked. What the release gate passed on 2026-12-09, on a laptop install upgraded to main `53d88e62` (the code in this release): plumbing 20/20, engines 21/21, journeys 2/2, onboarding_chain 30/30.
 
 You need about 30 minutes, and for the last step a GitHub account (or code kept on the install machine) and one model: a Claude, ChatGPT or Grok subscription, an API key (OpenRouter, OpenAI, Anthropic, Gemini or xAI), or a local model.
 

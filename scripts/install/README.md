@@ -145,7 +145,7 @@ Install v1.4.0 without the website. This uses Git authentication if the reposito
 ```bash
 (
   set -e
-  BOSS_RELEASE_COMMIT=<<V140_COMMIT: full 40-char SHA of the commit the release gate passed>>
+  BOSS_RELEASE_COMMIT=53d88e6298e3eeb2dbee27752a90b5ee278ca2a1
   git clone --branch v1.4.0 https://github.com/seanventures/boss.git boss-release
   cd boss-release
   git checkout --detach "$BOSS_RELEASE_COMMIT"
@@ -502,7 +502,8 @@ Everything BOSS creates on your machine has a retention rule or a guardrail, so 
 To see what the backup rule would remove without removing it:
 
 ```bash
-python3 ~/boss/scripts/install/backup_archive.py retention ~/boss-backups --dry-run
+cd ~/boss
+python3 scripts/install/backup_archive.py retention ~/boss-backups --dry-run
 ```
 
 ### The database image
