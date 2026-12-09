@@ -543,10 +543,12 @@ describe("Work (screens 5, 5b)", () => {
   it("a viewer cannot start work: Start and Start now are greyed", async () => {
     engine();
     await openProject("&tab=work", "viewer");
-    // The bar is greyed and opens nothing; the header's New work too.
-    expect(tid("px-nw-bar-input")!.getAttribute("aria-disabled")).toBe("true");
+    // The bar opens New work READ-ONLY (start card F / G9): who would do each step, Start held.
+    expect(tid("px-nw-bar-input")!.getAttribute("data-mode")).toBe("view");
     await press(tid("px-nw-bar-input"));
-    expect(tid("px-composer")).toBeNull();
+    expect(tid("px-composer")).not.toBeNull();
+    expect(tid("px-compose-start")!.getAttribute("aria-disabled")).toBe("true");
+    await press(tid("px-nw-close"));
     await press(tid("px-work-f-planned"));
     expect(tid("px-work-start-wi_email")!.getAttribute("aria-disabled")).toBe("true");
     expect(tid("px-head-new-work")!.getAttribute("aria-disabled")).toBe("true");
@@ -587,7 +589,8 @@ describe("Work (screens 5, 5b)", () => {
 
   it("an old group drawer link opens its build (no workflow); the board shows the pill", async () => {
     engine();
-    await openProject("&tab=work&drawer=build:crun_aml&wp=full");
+    // The work panel's link is work:<id> (build:<id> is the build's cockpit drawer, W4b).
+    await openProject("&tab=work&drawer=work:crun_aml&wp=full");
     // An rc10.32 panel link opens the panel again, over the whole screen; a build with no
     // workflow draws its stations as the stages, and Build links its own page.
     expect(tid("px-drawer-work")!.getAttribute("data-chat-full")).toBe("1");

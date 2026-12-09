@@ -2,12 +2,13 @@
 
 /**
  * SIDE DRAWERS (screen 5b, contract §10): `&drawer=<kind>:<id>`, deep-linkable, Back closes.
- *   work:<id>     (also run:, build:) the Work panel: one task's stages, what next and its links
+ *   work:<id>     (also run:) the Work panel: one task's stages, what next and its links
  *                 (`&wp=full` lays it over the whole screen)
  *   needs:<id>    what waits on you and why, with its action
  *   stage:<key>   a journey stage (and stage:how — how the journey reads)
  *   env:<key>     an environment's full picture;  deploy:<id>  one deploy
- *   cockpit:<id>  a build's cockpit (factory/cockpit.tsx), inside the project
+ *   build:<id>    a build's cockpit (factory/cockpit.tsx), inside the project (W4b); the older
+ *                 `cockpit:<id>` still opens it
  * Prose lives here, never on the page.
  */
 import { FailedActions } from "./build-failed";
@@ -58,8 +59,9 @@ export function DrawerHost({ ctx, drawer, onClose }: { ctx: PxCtx; drawer: { kin
   // The full dossier, a doc and Add doc (screen 06): Repo & knowledge's own drawers.
   if (drawer.kind === "dossier" || drawer.kind === "doc") return <KnowledgeDrawer ctx={ctx} drawer={drawer} onClose={onClose} />;
   if (drawer.kind === "captain") return <CaptainDrawer ctx={ctx} onClose={onClose} />;
-  // THE BUILD COCKPIT, INSIDE THE PROJECT (BOSSAPP-1575, W4b): `cockpit:<build id>`.
-  if (drawer.kind === "cockpit" && drawer.id) return <CockpitDrawer ctx={ctx} buildId={drawer.id} onClose={onClose} />;
+  // THE BUILD DRAWER IS THE COCKPIT, INSIDE THE PROJECT (BOSSAPP-1575, W4b): `build:<build id>`,
+  // shareable; the first links' `cockpit:<build id>` keeps working.
+  if ((drawer.kind === "build" || drawer.kind === "cockpit") && drawer.id) return <CockpitDrawer ctx={ctx} buildId={drawer.id} onClose={onClose} />;
   if (drawer.kind === "learned") {
     const w = findWork(ctx.work?.items ?? [], drawer.id) ?? ctx.overview.recent_work.find((x) => x.id === drawer.id);
     return (
@@ -72,8 +74,8 @@ export function DrawerHost({ ctx, drawer, onClose }: { ctx: PxCtx; drawer: { kin
       </Drawer>
     );
   }
-  // `run:<id>` and `build:<id>` (the engine's WorkItem hrefs and ⌘K) are the work drawer.
-  if (drawer.kind === "work" || drawer.kind === "run" || drawer.kind === "build") {
+  // `work:<id>` and `run:<id>` (the engine's WorkItem hrefs and ⌘K) are the work drawer.
+  if (drawer.kind === "work" || drawer.kind === "run") {
     // An attempt of a grouped piece of work (a follow-up, a retry) opens as itself.
     const w = findWork(ctx.work?.items ?? [], drawer.id) ?? findWork(ctx.overview.recent_work, drawer.id);
     return w ? <WorkDrawer ctx={ctx} w={w} onClose={onClose} /> : <Missing what="This work item" onClose={onClose} loading={!ctx.work} />;

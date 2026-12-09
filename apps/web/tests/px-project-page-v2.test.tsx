@@ -226,17 +226,17 @@ describe("W1 Overview: the app first", () => {
     await openProject();
     expect(tid("px-head-build")!.getAttribute("data-state")).toBe("needs_you");
     await press(tid("px-ov-build"));
-    expect(params().get("drawer")).toBe("cockpit:crun_43");
+    expect(params().get("drawer")).toBe("build:crun_43");
     expect(tid("px-drawer-cockpit")).not.toBeNull();
     expect(tid("cockpit-stub")!.getAttribute("data-run")).toBe("crun_43");
     expect(tid("px-drawer-cockpit-full")!.getAttribute("href")).toContain("area=code_tasks");
     expect(tid("px-drawer-cockpit-full")!.getAttribute("href")).toContain("build=crun_43");
     await press(tid("cockpit-stub-other"));
-    expect(params().get("drawer")).toBe("cockpit:crun_99");
+    expect(params().get("drawer")).toBe("build:crun_99");
     await press(tid("cockpit-stub-close"));
     expect(params().get("drawer")).toBeNull();
     await press(tid("px-head-build"));
-    expect(params().get("drawer")).toBe("cockpit:crun_43");
+    expect(params().get("drawer")).toBe("build:crun_43");
   });
 
   it("with nothing built, the Build chip says so and opens Change", async () => {
@@ -370,6 +370,7 @@ describe("G2 the tab row", () => {
     await settle();
     await press(tid("px-head-history"));
     expect(params().get("tab")).toBe("repo");
+    expect(params().get("rv")).toBe("commits");
   });
 });
 
@@ -388,7 +389,8 @@ describe("W2 Runs", () => {
     await settle();
     expect($$("[data-testid^='px-runs-row-']").map((r) => r.getAttribute("data-testid"))).toEqual(["px-runs-row-wfr_38"]);
     await choose(tid("px-runs-flow"), "minor_feature");
-    expect(params().get("flow")).toBe("minor_feature");
+    expect(params().get("wf")).toBe("minor_feature");
+    expect(params().get("flow")).toBeNull();
     expect(params().get("status")).toBe("failed");
     await press(tid("px-runs-f-all"));
     expect(params().get("status")).toBeNull();

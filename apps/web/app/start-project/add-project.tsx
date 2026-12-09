@@ -50,7 +50,7 @@ import { IdeasDialog } from "../../components/v2/templates/ideas-dialog";
 import { adapterLanguage, useStackAdapters } from "../../components/v2/templates/stack-warning";
 import { templatesApi } from "../../lib/templates";
 import { ageShort, hostFolders, type FolderFacts, type FolderHost } from "../../lib/host-folder";
-import { accountsOf, allPresets, createFresh, nameFromIdea, projectPageHref, type Preset } from "../../lib/start-project";
+import { KG_PRESETS, accountsOf, allPresets, createFresh, nameFromIdea, presetsBesideGallery, projectPageHref, type Preset } from "../../lib/start-project";
 import {
   addProjectApi, bringChoices, creatingOwners, defaultWhere, detect, doorOf, estimateTip, estimateWords, hostPort, lineCount, nameFromTitle, newAppDots, nextFreeName, repoSlug,
   type Brief, type BriefField, type Bring, type Door, type Kind, type LocalFolder, type OwnerCredential, type Preview, type RepoCheck, type RepoRead, type Understanding,
@@ -764,7 +764,7 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
                     <b>{it.title}</b><small>{it.existing ? "sample · you have it" : `sample · ${it.minutes} min`}</small>
                   </GatedButton>
                 ))}
-                {allPresets().filter((p) => !galleryOn || p.kind !== "knowledge_graph").map((p) => (
+                {presetsBesideGallery(allPresets(), galleryOn ? new Set((samples?.items ?? []).map((i) => i.key)) : null).map((p) => (
                   <GatedButton key={p.key} permission="project:create" className="npx-opt" data-testid={`ap-preset-${p.key}`} disabled={!!busy}
                                title={`${p.title} · ${p.kind === "knowledge_graph" ? "A knowledge-graph project, opened on its sample" : "A project with this brief, ready to Start"}`}
                                onClick={() => void pickPreset(p)}>
@@ -999,6 +999,8 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
   if (gallery && galleryOn) {
     return (
       <SampleGallery list={samples} homeId={homeId} initialKey={gallery.key} go={go}
+                     soon={{ keys: KG_PRESETS.map((x) => x.key),
+                             open: (key) => { const p = KG_PRESETS.find((x) => x.key === key); if (p) { setGallery(null); void pickPreset(p); } } }}
                      onClose={onClose} onBack={() => setGallery(null)}
                      helloWorld={{ run: runSample, busy: busy === "sample", refusal: sample.refusal,
                                    accepted: sample.accepted, accept: sample.accept, error }} />

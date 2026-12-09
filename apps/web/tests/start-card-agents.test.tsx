@@ -9,7 +9,7 @@
  *     with `step_agents` and the row says PICKED, its follower FOLLOWS;
  *   - Back to BOSS's pick and Collapse; Start sends the swaps; a 422 refusal is said;
  *   - a swap the engine refuses is dropped with the reason; a reload keeps the swaps (the draft);
- *   - read-only (no workflow:run:start): View, no swap; Create from template is agent:publish.
+ *   - read-only (no workflow_run:start): View, no swap; Create from template is agent:publish.
  */
 import React, { act, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -272,7 +272,8 @@ describe("on its own", () => {
     await wait(700);
     expect(tid("sca-chip")?.textContent).toContain("View");
     await press(tid("sca-chip"));
-    expect(tid("sca-readonly")?.textContent).toContain("workflow:run:start");
+    expect(tid("sca-readonly")?.textContent).toContain("workflow_run:start");
+    expect(tid("sca-readonly")?.textContent).not.toContain("workflow:run:start");
     expect(tid("sca-ask")?.textContent).toBe("Avery Owner"); // G9: whom to ask
     expect(tid("sca-swap-build")).toBeNull();
     await press(tid("sca-why-build"));
@@ -288,7 +289,9 @@ describe("on its own", () => {
     const make = tid("sca-weak-make-review") as HTMLButtonElement;
     expect(make.getAttribute("aria-disabled")).toBe("true");
     expect(make.getAttribute("data-permission")).toBe("agent:publish");
-    expect(make.getAttribute("title")).toMatch(/Publish agents/);
+    // G8: who may, in the card's words (never the generic "Needs Publish agents").
+    expect(make.getAttribute("title")).toBe("Owners and admins can add agents");
+    expect(make.querySelector("svg")).not.toBeNull();
     await press(make);
     expect(tid("sca-make")).toBeNull();
     expect(calls.some((c) => c.path.startsWith("/v1/agent-templates"))).toBe(false);

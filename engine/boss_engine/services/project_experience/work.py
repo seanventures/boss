@@ -638,7 +638,7 @@ def _attempt_item(project_id: str, r: Mapping[str, Any], costs: Mapping[str, int
         "pr": ({"number": r.get("pull_request_number") or pr_number(pr_url),
                 "external_url": pr_url} if pr_url else None),
         "build": href(project_id, area="code_tasks", view="apps", build=r["id"]),
-        "href": project_href(project_id, tab="work", drawer=f"build:{r['id']}"),
+        "href": project_href(project_id, tab="work", drawer=f"work:{r['id']}"),
     }
 
 
@@ -1268,7 +1268,7 @@ def _build_items(connection: Connection, project_id: str,
             "work_item_id": (str(root.get("work_item_id") or latest.get("work_item_id"))
                              if (root.get("work_item_id") or latest.get("work_item_id")) else None),
             "build_id": str(latest["id"]),
-            "href": project_href(project_id, tab="work", drawer=f"build:{key}"),
+            "href": project_href(project_id, tab="work", drawer=f"work:{key}"),
             "app_id": root.get("app_id") or latest.get("app_id") or None,
             # What was asked (the root's brief, hashed): `_replaced` matches the SAME request.
             "brief": root.get("brief") if root.get("brief") != _NO_BRIEF else None,

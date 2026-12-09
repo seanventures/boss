@@ -10,8 +10,9 @@ GET /v1/projects/{id}/repo/search?q=&ref=&path=&glob=   lines matching a regex a
 GET /v1/projects/{id}/repo/links?sha=&branch=           the change and build each came from
 GET /v1/projects/{id}/repo/about                        clone, and the app's own part (scope)
 GET /v1/projects/{id}/repo/pulls                        the PR list's rows, and per row: checks, agents, opened
+POST /v1/projects/{id}/repo/pulls                       open a PR (a change set, locally) from head into base
 
-Every route: `repository:read` on the project (the agents' source tools hold the same
+Every read: `repository:read` on the project (the agents' source tools hold the same
 permission), and `repo` (a binding id or owner/name; default the primary) must be a repository
 bound to THAT project. `ref` defaults to the repository's default branch. File content, blame
 lines and diffs leave masked (redaction.mask_content). Off with BOSS_REPO_BROWSE_ENABLED=false.
@@ -20,9 +21,9 @@ from __future__ import annotations
 
 from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from boss_engine.config import get_settings
 from boss_engine.db import begin, get_engine
@@ -139,6 +140,9 @@ class RepoBlameCommit(_Open):
     date: Optional[str] = None
     message: str
     boundary: bool
+    #: The commit's parent and the file's path there ("the file before this commit", W3b ↺).
+    previous_sha: Optional[str] = None
+    previous_path: Optional[str] = None
 
 
 class RepoBlameRange(_Open):
@@ -410,3 +414,77 @@ def repo_about(project_id: str, repo: Optional[str] = _REPO) -> Any:
     from boss_engine.services import repo_provenance as rp
 
     return _recorded(project_id, repo, lambda c, b: {"repository": b["full_name"], **rp.about(c, project_id, b)})
+
+
+# ── open a PR from Compare (W3d-1: "Without a PR the button reads Open a PR") ─────────────────
+
+class OpenPullBody(BaseModel):
+    repo: Optional[str] = Field(default=None, max_length=300)
+    base: str = Field(..., min_length=1, max_length=250)
+    head: str = Field(..., min_length=1, max_length=250)
+    title: Optional[str] = Field(default=None, max_length=300)
+    body: Optional[str] = Field(default=None, max_length=20000)
+
+
+class OpenPullResponse(_Open):
+    source: str
+    number: int
+    url: str
+    href: str
+    base: str
+    head: str
+
+
+@router.post(BASE + "/pulls", responses=_doc(OpenPullResponse))
+@permit(P.REPOSITORY_PUSH, scope=Scope.project(path="project_id"))
+def repo_open_pull(project_id: str, payload: OpenPullBody, request: Request) -> Any:
+    """Open a pull request from `head` into `base` on a repository bound to THIS project — the
+    same adapter call a build makes (create_pull_request: one open PR per head, so pressing it
+    twice returns the one already open). A local repository's "PR" is its change set. Needs
+    `repository:push` (push a branch → a change), and the head must be a branch, not the base."""
+    from boss_engine.services import change_review, local_repo, repo_browse
+    from boss_engine.services.change_sync import _local_adapter  # noqa: PLC2701 — the one seam
+    from boss_engine.services.core import emit_event
+    from boss_engine.services.repo_provenance import pr_href
+
+    from .local_projects import _actor
+
+    try:
+        base = repo_browse.check_ref(payload.base)
+        head = repo_browse.check_ref(payload.head)
+    except repo_browse.RepoBrowseError as error:
+        return JSONResponse(error.body(), status_code=error.status)
+    if base == head:
+        return JSONResponse({"error": "same_ref", "message": "Base and compare are the same branch."},
+                            status_code=422)
+    actor = _actor(request)
+    title = (payload.title or "").strip() or f"{head} into {base}"
+    body = (payload.body or "").strip() or f"Opened from the project's Repo › Compare ({base} ← {head})."
+    with begin(_engine) as connection:
+        _require(connection, project_id)
+        try:
+            row = repo_browse.binding_for(connection, project_id, payload.repo)
+        except repo_browse.RepoBrowseError as error:
+            return JSONResponse(error.body(), status_code=error.status)
+        local = local_repo.is_local_owner(row.get("owner")) or str(row.get("host") or "") == "local"
+        try:
+            adapter = (_local_adapter(_settings, project_id, str(row["full_name"]), _engine) if local
+                       else change_review.github_adapter_for(connection, _settings, project_id,
+                                                             str(row["id"])))
+        except Exception as error:  # noqa: BLE001 — no usable connection to that host
+            return JSONResponse({"error": "no_connection", "message": str(error)[:300]
+                                 or "BOSS has no connection that can open a PR there."}, status_code=409)
+    try:
+        made = adapter.create_pull_request(head, title, body, base=base)
+    except Exception as error:  # noqa: BLE001 — the host's refusal, in its words
+        words = str(getattr(error, "message", "") or error)[:300] or "The repository host refused it."
+        return JSONResponse({"error": "pull_refused", "message": words}, status_code=422)
+    number = int(made.number)
+    href = (f"/changes/{project_id}/{number}" if local
+            else pr_href(project_id, {"number": number, "pull_request_url": made.url}))
+    with begin(_engine) as connection:
+        emit_event(connection, project_id, "repository.pull_opened", actor, "repository",
+                   str(row["full_name"]), {"number": number, "base": base, "head": head,
+                                           "url": made.url, "source": "local" if local else "github"})
+    return {"source": "local" if local else "github", "number": number, "url": made.url,
+            "href": href, "base": base, "head": head}

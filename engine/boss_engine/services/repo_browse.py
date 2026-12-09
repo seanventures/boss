@@ -165,6 +165,22 @@ def _iso(epoch: str, tz: str) -> Optional[str]:
         return None
 
 
+def _previous(raw: str) -> dict[str, Optional[str]]:
+    """git blame --porcelain's `previous <sha> <path>`: the commit before this one that touched
+    the file, and the file's path there. {previous_sha, previous_path}, both None without one."""
+    sha, _, path = str(raw or "").partition(" ")
+    if not _SHA.match(sha) or not path:
+        return {"previous_sha": None, "previous_path": None}
+    if path.startswith('"') and path.endswith('"'):
+        # A quoted name (git's C-style quoting for unusual characters): unquoted once.
+        try:
+            path = (path[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
+                    .encode("latin-1").decode("utf-8"))
+        except (UnicodeError, ValueError):
+            return {"previous_sha": sha, "previous_path": None}
+    return {"previous_sha": sha, "previous_path": path}
+
+
 _STAT = re.compile(r"(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?")
 
 
@@ -728,7 +744,11 @@ class GitRepo:
                                  "date": _iso(meta.get("author-time", ""),
                                               meta.get("author-tz", "+0000")),
                                  "message": meta.get("summary", ""),
-                                 "boundary": "boundary" in meta})
+                                 "boundary": "boundary" in meta,
+                                 # THE FILE BEFORE THIS COMMIT (W3b ↺): its parent and the
+                                 # file's name there (a rename keeps its old name). Absent on a
+                                 # boundary or root commit, where there is no "before".
+                                 **_previous(meta.get("previous", ""))})
                 lines.append({"line": len(lines) + 1, "sha": current, "orig_line": orig,
                               "author": info["author"], "date": info["date"],
                               "content": raw_line[1:].decode("utf-8", "replace")})

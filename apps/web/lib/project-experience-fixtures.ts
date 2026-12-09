@@ -54,7 +54,7 @@ const WORK = [
     stages: STAGES6(["skipped", "skipped", "done", "failed", "todo", "skipped"]), agents: [forge], cost_usd: 4.8,
     links: { workflow_run: "", build: `?${new URLSearchParams({ project_id: P, area: "code_tasks", view: "apps", build: "crun_aml_f3" })}`,
              pr: { number: 6, external_url: "https://github.com/paramg/helpdesk-ai-demo/pull/6" }, deploy: "", preview: "" },
-    detail: "Auto review-repair round 1 (gates: tests_pass); the repair never started.", href: href({ tab: "work", drawer: "build:crun_aml" }),
+    detail: "Auto review-repair round 1 (gates: tests_pass); the repair never started.", href: href({ tab: "work", drawer: "work:crun_aml" }),
     attempt_count: 7, followups: 3, retries: 3,
     attempts: [
       ["crun_aml_f3", "Follow-up 3 · checks failing", "followup", "stalled", "2026-11-04T09:00:00Z", 0.3, 0],
@@ -68,7 +68,7 @@ const WORK = [
       id, label, kind, state, created_at: at, cost_usd: cost, stalled_since: state === "stalled" ? "2026-11-04T09:30:00Z" : "",
       pr: pr ? { number: pr, external_url: `https://github.com/paramg/helpdesk-ai-demo/pull/${pr}` } : null,
       build: `?${new URLSearchParams({ project_id: P, area: "code_tasks", view: "apps", build: String(id) })}`,
-      href: href({ tab: "work", drawer: `build:${id}` }),
+      href: href({ tab: "work", drawer: `work:${id}` }),
     })) },
   // PLANNED, in Marshal's rank (plan._planned): Next up first, with who plans it; each carries
   // its own start body and the re-rank route.

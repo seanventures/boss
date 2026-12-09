@@ -25,7 +25,9 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import {
   ArrowClockwise, ArrowsLeftRight, CaretDown, ClockCounterClockwise, Code, Copy, FileCode, FolderOpen, GearSix, GitBranch, Key, GitCommit, Hammer, Info, TestTube,
   GitPullRequest, MagnifyingGlass, PencilSimple, Tag, User, UserList, X, CheckCircle, XCircle, CircleNotch, MinusCircle,
+  AppWindow, GitMerge,
 } from "@phosphor-icons/react";
+import { GatedButton } from "../../../components/gated";
 import type {
   RepoBlameResponse, RepoCommit, RepoCommitsResponse, RepoCompareResponse, RepoFileResponse, RepoRefsResponse, RepoSearchResponse, RepoTreeResponse,
 } from "@boss/api-client";
@@ -52,7 +54,7 @@ import {
   type RepoView, changeLabel, headerComment, mergeCommits, prFromMessage, provenanceApi, relatedTests,
   type RepoAbout, type RepoChange, type RepoLink, type RepoLinks,
   commitSize, factsFor, pullsApi, shownLayout, NARROW_DIFF, type PullChecks, type RepoPulls, type SizedCommit,
-  branchWords, mergePrs, shared, liveCue, livePrPath, withinDeadline, repoWords,
+  branchWords, mergePrs, shared, liveCue, livePrPath, withinDeadline, repoWords, type OpenedPull,
 } from "./repo-state";
 
 const VIEWS: { key: RepoView; label: string; icon: typeof Code; tip: string }[] = [
@@ -612,7 +614,7 @@ function FileOrBlame({ ctx, st, go, refName, path, blame, readme, onFolder, onCo
       {(blame ? bl.loading : file.loading) ? <div className="cs-loading" role="status" aria-label="Reading the file"><i /><i /></div> : null}
       {!blame && f && f.text == null ? <p className="cs-empty" data-testid="rp-file-note">{f.message ?? (f.binary ? "A binary file." : "Too large to show.")}</p> : null}
       {!blame && f && f.text != null ? <FileBody text={f.text} toks={toks} label={`${path} at ${refName ?? ""}`} line={readme ? null : st.line ?? null} /> : null}
-      {blame && bl.data ? <BlameBody b={bl.data} onCommit={onCommit} onBefore={(sha) => go({ repo: st.repo, view: "blame", ref: sha, path })} /> : null}
+      {blame && bl.data ? <BlameBody b={bl.data} onCommit={onCommit} onBefore={(before) => go({ repo: st.repo, view: "blame", ref: before.sha, path: before.path })} /> : null}
     </div>
   );
 }
@@ -640,7 +642,7 @@ function FileBody({ text, toks, label, line = null }: { text: string; toks: Tok[
   );
 }
 
-function BlameBody({ b, onCommit, onBefore }: { b: RepoBlameResponse; onCommit: (sha: string) => void; onBefore: (sha: string) => void }) {
+function BlameBody({ b, onCommit, onBefore }: { b: RepoBlameResponse; onCommit: (sha: string) => void; onBefore: (before: { sha: string; path: string }) => void }) {
   const age = useAge();
   const dates = useMemo(() => Object.values(b.commits).map((c) => c.date), [b.commits]);
   const firstOf = useMemo(() => new Set(b.ranges.map((r) => r.start)), [b.ranges]);
@@ -658,8 +660,13 @@ function BlameBody({ b, onCommit, onBefore }: { b: RepoBlameResponse; onCommit: 
                   <button type="button" className="lr-link cs-ell" onClick={() => onCommit(l.sha)} title={`${c.message} — open this commit's diff`}
                           data-testid="rp-blame-open">{c.message || l.sha.slice(0, 7)}</button>
                   <span className="cs-faint cs-small rp-hide-phone">{age(c.date)}</span>
-                  {!c.boundary ? <button type="button" className="lr-icon" onClick={() => onBefore(`${l.sha}`)} data-testid="rp-blame-at"
-                                         title="Blame at this commit" aria-label="Blame at this commit"><ClockCounterClockwise size={12} aria-hidden /></button> : null}
+                  {/* ↺ THE FILE BEFORE THIS COMMIT (W3b): blame at the commit's PARENT, at the
+                      file's path there (a rename keeps its old name) — never at the commit itself,
+                      which only repeats this blame. The first commit has no "before". */}
+                  {!c.boundary && c.previous_sha ? <button type="button" className="lr-icon" data-testid="rp-blame-at"
+                                         onClick={() => onBefore({ sha: c.previous_sha!, path: c.previous_path || b.path })}
+                                         title={`The file before this commit (blame at ${c.previous_sha.slice(0, 7)})`}
+                                         aria-label="The file before this commit"><ClockCounterClockwise size={12} aria-hidden /></button> : null}
                 </span>) : null}</td>
               <td className="cs-no">{l.line}</td>
               <td className="cs-code">{l.content}</td>
@@ -729,9 +736,11 @@ function CommitsView({ pid, st, go, refName, onCommit, about, repository }: {
         {!st.path && roots.length ? (
           <span className="lr-seg" role="radiogroup" aria-label="Which commits" title={`This app: ${about?.scope.label ?? ""}`}>
             <button type="button" role="radio" aria-checked={appOnly} data-testid="rp-scope-app"
-                    onClick={() => go({ repo: st.repo, ref: st.ref, view: "commits" })}>This app</button>
+                    title={`Only commits that touch this app's own folders${about?.scope.label ? ` (${about.scope.label})` : ""}`}
+                    onClick={() => go({ repo: st.repo, ref: st.ref, view: "commits" })}><AppWindow size={13} aria-hidden />This app</button>
             <button type="button" role="radio" aria-checked={!appOnly} data-testid="rp-scope-repo"
-                    onClick={() => go({ repo: st.repo, ref: st.ref, view: "commits", scope: "repo" })}>Whole repo</button>
+                    title="Every commit in the repository, whichever app it touches"
+                    onClick={() => go({ repo: st.repo, ref: st.ref, view: "commits", scope: "repo" })}><FolderOpen size={13} aria-hidden />Whole repo</button>
           </span>) : null}
         {appOnly ? <span className="cs-faint cs-small cs-mono" data-testid="rp-scope-roots">{about?.scope.label}</span> : null}
       </div>
@@ -764,7 +773,8 @@ function CommitsView({ pid, st, go, refName, onCommit, about, repository }: {
       {!loading && !items.length && !err ? <p className="cs-empty">No commits{st.path ? " touch this file" : ""}.</p> : null}
       <div className="rp-more">
         <span className="cs-faint cs-small" data-testid="rp-commit-count">{shown.length} commit{shown.length === 1 ? "" : "s"}{next != null ? " so far" : ""}</span>
-        {next != null ? <button type="button" className="lr-btn" onClick={() => void load(false)} disabled={loading} data-testid="rp-older">Older</button> : null}
+        {next != null ? <button type="button" className="lr-btn" onClick={() => void load(false)} disabled={loading} data-testid="rp-older"
+                                title="Load the next page of older commits"><CaretDown size={13} aria-hidden />Older</button> : null}
       </div>
     </div>
   );
@@ -915,6 +925,9 @@ function ChecksChip({ checks, testid }: { checks: PullChecks; testid?: string })
       <I size={11} weight={checks.state === "none" ? "regular" : "fill"} aria-hidden />{word}</span>);
 }
 
+const PR_STATE_ICON = { open: GitPullRequest, merged: GitMerge, closed: XCircle } as const;
+const PR_STATE_TIP = { open: "Pull requests still open", merged: "Pull requests merged into their base", closed: "Pull requests closed without a merge" } as const;
+
 function PullsView({ ctx, repo }: { ctx: PxCtx; repo: string | null }) {
   const age = useAge();
   // The rows, their counts and their facts (checks, agents, age: walk R-14) from one fast read;
@@ -929,7 +942,9 @@ function PullsView({ ctx, repo }: { ctx: PxCtx; repo: string | null }) {
       <div className="rp-filters">
         <span className="lr-seg" role="radiogroup" aria-label="Which pull requests">
           {(["open", "merged", "closed"] as const).map((s) => (
-            <button key={s} type="button" role="radio" aria-checked={state === s} onClick={() => setState(s)} data-testid={`rp-pulls-${s}`}>
+            <button key={s} type="button" role="radio" aria-checked={state === s} onClick={() => setState(s)} data-testid={`rp-pulls-${s}`}
+                    title={PR_STATE_TIP[s]}>
+              {React.createElement(PR_STATE_ICON[s], { size: 13, "aria-hidden": true })}
               {s[0].toUpperCase() + s.slice(1)} {known ? n[s] : <span className="cs-faint" aria-label="counting" title="Counting…">…</span>}</button>))}
         </span>
         {known && cue.kind ? (
@@ -974,6 +989,37 @@ function PullsView({ ctx, repo }: { ctx: PxCtx; repo: string | null }) {
 }
 
 // ── Compare: two refs, or one commit (W3d) ───────────────────────────────────────────────────
+
+/** W3d-1: NO PR COVERS THIS COMPARE — "Open a PR" (repository:push), the repository host's own
+ *  create (a change set on a local repository); then its review is one press away. Only a branch
+ *  can be a PR's head: a tag or a commit says so instead. */
+function OpenPull({ ctx, repo, base, head, canOpen }: { ctx: PxCtx; repo: string | null; base: string | null; head: string | null; canOpen: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [opened, setOpened] = useState<OpenedPull | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => { setOpened(null); setError(""); }, [repo, base, head]);
+  if (opened) {
+    return <a className="lr-btn" data-kind="primary" href={pxHref(opened.href)} data-testid="rp-opened-pr" title="Its review: conversation, checks, comments">
+      <GitPullRequest size={13} aria-hidden />Review PR #{opened.number}</a>;
+  }
+  if (!canOpen || !base || !head) {
+    return <span className="cs-faint cs-small" data-testid="rp-no-pr" title="A PR's head is a branch; pick a branch to compare">No open PR for this compare</span>;
+  }
+  const open = async () => {
+    setBusy(true); setError("");
+    try { setOpened(await repoApi.openPull(ctx.projectId, repo, base, head)); }
+    catch (e) { setError(repoRefusal(e).sentence); }
+    finally { setBusy(false); }
+  };
+  return (
+    <>
+      {error ? <span className="cs-error cs-small" role="alert" data-testid="rp-open-pr-error">{error}</span> : null}
+      <GatedButton permission="repository:push" projectId={ctx.projectId} className="lr-btn" data-kind="primary" data-testid="rp-open-pr"
+                   disabled={busy} title={`No open PR for this compare: open one from ${head} into ${base}`} onClick={() => void open()}>
+        {busy ? <CircleNotch size={13} aria-hidden className="rp-spin" /> : <GitPullRequest size={13} aria-hidden />}{busy ? "Opening…" : "Open a PR"}</GatedButton>
+    </>
+  );
+}
 
 function CompareView({ ctx, refs, st, go, onCommit }: {
   ctx: PxCtx; refs: RepoRefsResponse; st: RepoState; go: (s: Partial<RepoState>, mode?: "push" | "replace") => void; onCommit: (sha: string) => void;
@@ -1031,7 +1077,7 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
       <span className="cs-spacer" />
       {!st.sha && d ? (pr ? <a className="lr-btn" data-kind="primary" href={pr.href} data-testid="rp-review-pr" title="Its review: conversation, checks, comments">
         <GitPullRequest size={13} aria-hidden />Review PR #{pr.number}</a>
-        : <span className="cs-faint cs-small" data-testid="rp-no-pr" title="Open a PR from the branch's build or change; the Repo tab never rebuilds review">No open PR for this compare</span>) : null}
+        : <OpenPull ctx={ctx} repo={st.repo} base={b} head={h} canOpen={!!h && !!b && h !== b && refs.branches.some((x) => x.name === h)} />) : null}
       {/* At 768 px and under the diff is unified (walk R-5): no Split to pick there. */}
       {narrow ? null : <LayoutToggle layout={picked} setLayout={setLayout} />}
       <FullScreenButton />

@@ -80,7 +80,7 @@ def test_a_build_its_retries_and_follow_ups_are_one_row(world, client, project):
     assert row["links"]["pr"]["number"] == 6
     assert row["cost_usd"] == 4.8
     assert next(a for a in row["attempts"] if a["id"] == chain["r1"])["pr"]["number"] == 6
-    assert all(a["href"].endswith(f"drawer=build%3A{a['id']}") for a in row["attempts"])
+    assert all(a["href"].endswith(f"drawer=work%3A{a['id']}") for a in row["attempts"])
 
 
 def test_a_run_left_repairing_at_done_is_stalled_not_running(world, client, project):

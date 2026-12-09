@@ -154,6 +154,19 @@ export function sampleHref(key: string): string {
   return `/?new_project=sample&sample=${encodeURIComponent(key)}`;
 }
 
+/** Open a sample's confirm from anywhere in the console (a Library pack card, the palette): the
+ *  same `?new_project=sample&sample=<key>` as sampleHref, pushed onto the page you are on, and
+ *  the Add-a-project host told (it reads the address on popstate). */
+export function openSampleSetup(key: string): void {
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set("new_project", "sample");
+    url.searchParams.set("sample", key);
+    window.history.pushState(null, "", url.toString());
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  } catch { /* non-browser */ }
+}
+
 /** The sample a deep link names (`?sample=`), when the gallery opens. */
 export function sampleFromUrl(): string | null {
   try { return new URL(window.location.href).searchParams.get("sample"); } catch { return null; }

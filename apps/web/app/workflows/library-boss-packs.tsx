@@ -34,6 +34,7 @@ import { useKeptFlag, useKeptState } from "../../lib/kept-view-state";
 import { Popover } from "./editor/inspector/popover";
 import { notifyChanged, onChanged } from "../changed";
 import { useCan } from "../../components/identity/identity-provider";
+import { GatedButton } from "../../components/gated";
 import { couldNot, reasonOf } from "../../lib/action-result";
 import {
   PackAddError, addPack, fetchLibraryShelf, previewPack, undoPackAdd, uninstallPack,
@@ -177,8 +178,9 @@ export type BossPacksProps = {
   onOpen: (key: string) => void;
   /** The Library re-reads its workflows (an Add or Undo changed them). */
   onLibraryChanged: () => void;
-  /** Flow 2 (sample projects): set up the sample project with this pack. Absent: no button. */
-  onSetupSample?: (packId: string) => void;
+  /** Flow 2 (sample projects): set up the sample project this pack has (its `sample_project`
+   *  key). Absent: no button. */
+  onSetupSample?: (sampleKey: string) => void;
   /** The org's BOSS samples switch, once read (the Library opens Standards when it is off). */
   onEnabled?: (enabled: boolean) => void;
 };
@@ -406,7 +408,7 @@ function PackCard({ pack: p, projectId, mini, lockedReason, examples, onStart, o
   pack: MarketPack; projectId: string; mini: boolean; lockedReason: string | null;
   examples: BossPacksProps["examples"];
   onStart: BossPacksProps["onStart"]; onOpen: (key: string) => void;
-  onAdd: () => void; onSetupSample?: (packId: string) => void; onRemoved: () => Promise<void>;
+  onAdd: () => void; onSetupSample?: (sampleKey: string) => void; onRemoved: () => Promise<void>;
 }) {
   const state = cardState(p);
   const Icon = state === "needs" ? LockSimple : (ICONS[p.icon ?? ""] ?? Package);
@@ -545,12 +547,12 @@ function PackCard({ pack: p, projectId, mini, lockedReason, examples, onStart, o
             ) : null}
           </>
         )}
-        {onSetupSample && (p.samples?.length || p.id === "api-gateway-onboarding") && state !== "added" && !mini ? (
-          <button type="button" className="wf-btn wf-btn-ghost wf-btn-sm" data-testid={`wf-boss-sample-${p.id}`}
-                  title="A new project with this pack, its sample data and targets"
-                  onClick={() => onSetupSample(p.id)}>
+        {onSetupSample && p.sample_project && state !== "added" && !mini ? (
+          <GatedButton permission="project:create" className="wf-btn wf-btn-ghost wf-btn-sm" data-testid={`wf-boss-sample-${p.id}`}
+                       title="A new project with this pack, its sample data and targets"
+                       onClick={() => onSetupSample(p.sample_project!)}>
             <Rocket size={13} aria-hidden /> Set up the sample project
-          </button>
+          </GatedButton>
         ) : null}
         {canRemove ? (
           <span className="wf-boss-menu">
@@ -602,7 +604,7 @@ type Choice = "sample" | "connectors";
 function AddPackDialog({ pack, projectId, onClose, onAdded, onSetupSample }: {
   pack: MarketPack; projectId: string; onClose: () => void;
   onAdded: (done: PackAdded, preview: PackPreview | null) => Promise<void>;
-  onSetupSample?: (packId: string) => void;
+  onSetupSample?: (sampleKey: string) => void;
 }) {
   const [preview, setPreview] = useState<PackPreview | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -801,8 +803,8 @@ function AddPackDialog({ pack, projectId, onClose, onAdded, onSetupSample }: {
               <span className="wf-boss-lbl">Set for you</span>
               <div className="wf-boss-chips" data-testid="wf-boss-chips">
                 <span className="wf-tag" data-kind="yours" data-testid="wf-boss-chip-project"
-                      title={`Adds to the project you are in (${projectId}). Open the Library in another project to add it there.`}>
-                  <FolderSimple size={12} aria-hidden /> Project · <span data-user-text>{projectId}</span>
+                      title={`Adds to the project you are in (${preview.project?.name || projectId}). Open the Library in another project to add it there.`}>
+                  <FolderSimple size={12} aria-hidden /> Project · <span data-user-text>{preview.project?.name || projectId}</span>
                 </span>
                 <span className="wf-tag" data-kind="standard" data-testid="wf-boss-chip-updates"
                       title="Takes BOSS's newer versions by itself until you change it; then an update waits for you">
@@ -834,12 +836,12 @@ function AddPackDialog({ pack, projectId, onClose, onAdded, onSetupSample }: {
         ) : null}
 
         <div className="wf-boss-foot">
-          {onSetupSample && samples.length ? (
-            <button type="button" className="wf-btn wf-btn-ghost wf-btn-sm" disabled={busy}
-                    title="A new project with this pack, its sample data and targets"
-                    onClick={() => { onClose(); onSetupSample(pack.id); }}>
+          {onSetupSample && pack.sample_project ? (
+            <GatedButton permission="project:create" className="wf-btn wf-btn-ghost wf-btn-sm" disabled={busy} data-testid="wf-boss-add-sample"
+                         title="A new project with this pack, its sample data and targets"
+                         onClick={() => { onClose(); onSetupSample(pack.sample_project!); }}>
               <Rocket size={13} aria-hidden /> Set up the sample project instead
-            </button>
+            </GatedButton>
           ) : null}
           <span className="wf-lib-spacer" />
           <button type="button" className="wf-btn wf-btn-primary" data-testid="wf-boss-add-go"

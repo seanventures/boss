@@ -156,7 +156,8 @@ describe("Compare (W3d) and links to PR review", () => {
   it("without an open PR it says so, and picking refs rewrites the link", async () => {
     await open("&rv=compare&base=main&head=feat/rate-limit-429", { prOpen: false });
     expect(tid("rp-review-pr")).toBeNull();
-    expect(tid("rp-no-pr")).not.toBeNull();
+    // A branch with no open PR offers one (W3d-1, parity 2026-12-08: wireframe-parity-repo.test).
+    expect(tid("rp-open-pr")).not.toBeNull();
     await click(tid("rp-cmp-head"));
     await click($$("[data-testid='rp-ref-item']").find((e) => e.textContent?.includes("fix/old")) ?? null);
     expect(url().get("head")).toBe("fix/old");
