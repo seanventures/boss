@@ -123,5 +123,10 @@ const CODE_WORDS: Record<string, string> = {
 
 export function codeInWords(message: string): string {
   const said = String(message ?? "").trim();
-  return CODE_WORDS[said] ?? CODE_WORDS[said.replace(/^.*,\s*/, "")] ?? message;
+  if (CODE_WORDS[said]) return CODE_WORDS[said];
+  // The console's own "<outcome>, <code>" toasts ("Test failed, step_up_required") keep their
+  // outcome; any other sentence that happens to end in a code-like word keeps all its detail.
+  const ours = /^(Test failed|Not saved|Not sent|Failed), ([a-z_]+)$/.exec(said);
+  if (ours && CODE_WORDS[ours[2]]) return `${ours[1]}, ${CODE_WORDS[ours[2]]}`;
+  return message;
 }

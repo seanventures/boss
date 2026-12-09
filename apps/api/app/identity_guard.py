@@ -420,7 +420,8 @@ async def _enforce_access(conn: HTTPConnection) -> None:
         # refusing what they sent, wastes the confirmation and hides the reason.
         check = before_step_up_check(endpoint)
         if check is not None:
-            problem = await run_in_threadpool(check, body if isinstance(body, dict) else {})
+            problem = await run_in_threadpool(check, body if isinstance(body, dict) else {},
+                                              path_params, query)
             if problem:
                 from fastapi import HTTPException
 
@@ -490,10 +491,10 @@ def actor_is_a_filter(fn: Any) -> Any:
 BEFORE_STEP_UP_ATTR = "_boss_before_step_up"
 
 
-def checks_before_step_up(check: Callable[[dict], Optional[str]]) -> Callable[[Any], Any]:
-    """Mark a route whose request body can be refused on its own, before step-up is asked for.
-    ``check(body)`` returns the refusal sentence (answered 422), or None. It sees only the
-    request's own body, reads nothing else, and runs only for a caller who is signed in and
+def checks_before_step_up(check: Callable[[dict, dict, dict], Optional[str]]) -> Callable[[Any], Any]:
+    """Mark a route whose request can be refused on its own, before step-up is asked for.
+    ``check(body, path_params, query)`` returns the refusal sentence (answered 422), or None. It
+    reads only what the request names, and runs only for a caller who is signed in and
     holds the permission (the sole missing piece being step-up). The handler still enforces the
     same rule itself; this only moves the answer in front of the confirmation."""
     def deco(fn: Any) -> Any:
@@ -502,7 +503,7 @@ def checks_before_step_up(check: Callable[[dict], Optional[str]]) -> Callable[[A
     return deco
 
 
-def before_step_up_check(endpoint: Any) -> Optional[Callable[[dict], Optional[str]]]:
+def before_step_up_check(endpoint: Any) -> Optional[Callable[[dict, dict, dict], Optional[str]]]:
     return getattr(endpoint, BEFORE_STEP_UP_ATTR, None)
 
 

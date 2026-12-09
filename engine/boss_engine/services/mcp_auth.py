@@ -65,15 +65,24 @@ def engine_session_auth_required() -> bool:
     return raw in _ON_WORDS
 
 
+#: Where BOSS presents its service token when the call's Authorization already carries the
+#: server's OWN sign-in for the tool (web-intel's search key travels as a bearer).
+MCP_TOOLS_TOKEN_HEADER = "X-Boss-Mcp-Token"
+
+
 def _extract_bearer(headers: Mapping[str, str]) -> Optional[str]:
     lowered = {str(k).lower(): str(v) for k, v in headers.items()}
+    # The dedicated header names the CALLER; Authorization may be a tool's own key passed through
+    # (search_web's provider key), so the caller's header is read first when both are present.
+    alt = lowered.get(MCP_TOOLS_TOKEN_HEADER.lower(), "").strip()
+    if alt:
+        return alt
     auth = lowered.get("authorization", "").strip()
     if auth:
         scheme, _, token = auth.partition(" ")
         if scheme.lower() in ("bearer", "dpop") and token.strip():
             return token.strip()
-    alt = lowered.get("x-boss-mcp-token", "").strip()
-    return alt or None
+    return None
 
 
 def _verify_gateway_run_token(token: str) -> Optional[VerifiedMcpCaller]:
@@ -220,17 +229,21 @@ def seeded_row_headers(
     """THE ONE PLACE BOSS's service token is attached to an outgoing MCP request (R5-2).
 
     Bound to the ROW, not the URL: only a server row BOSS seeded (``is_seeded_row``) at one of
-    mcp-tools' own listeners (``is_bundled_mcp_tools_url``) gets ``BOSS_MCP_TOOLS_TOKEN``, and
-    only when the row carries no sign-in of its own. A URL a person typed — Test connection, a
+    mcp-tools' own listeners (``is_bundled_mcp_tools_url``) gets ``BOSS_MCP_TOOLS_TOKEN`` — as the
+    bearer, or in X-Boss-Mcp-Token when the call's Authorization is the tool's own key. A URL a person typed — Test connection, a
     probe before saving, a registration — has no seeded row and never carries it.
     mcp_registry.auth_headers, which every saved-server road uses, is the only caller."""
     out = dict(headers or {})
-    if any(k.lower() == "authorization" for k in out):
-        return out
     if not is_seeded_row(server) or not is_bundled_mcp_tools_url(str(server.get("url") or "")):
         return out
     token = (os.environ.get(MCP_TOOLS_TOKEN_ENV) or "").strip()
-    if token:
+    if not token:
+        return out
+    if any(k.lower() == "authorization" for k in out):
+        # The call carries a tool's own key as its bearer (web-intel's search key): BOSS's
+        # sign-in goes beside it, never replacing it.
+        out[MCP_TOOLS_TOKEN_HEADER] = token
+    else:
         out["Authorization"] = f"Bearer {token}"
     return out
 
@@ -281,7 +294,7 @@ def is_bundled_mcp_tools_url(url: str) -> bool:
 INTERNAL_MCP_HOSTS = frozenset({"mcp-tools", "kg-mcp"})
 
 
-def internal_host_problem_in_body(body: Mapping[str, Any]) -> Optional[str]:
+def internal_host_problem_in_body(body: Mapping[str, Any], *_request: Any) -> Optional[str]:
     """The internal-host refusal for a request body's ``url`` (the API's before-step-up check on
     every route that contacts or saves a person-supplied MCP URL)."""
     url = body.get("url") if isinstance(body, Mapping) else None

@@ -105,3 +105,24 @@ def test_the_routes_that_take_a_person_url_all_check_first():
             if (method, getattr(route, "path", "")) in wanted and before_step_up_check(route.endpoint):
                 found.add((method, route.path))
     assert found == wanted
+
+
+def test_saving_a_builtins_sign_in_at_its_own_url_meets_step_up_not_the_refusal(
+        real, world, owner, placed, engine):
+    """#514 review: the drawer sent a built-in's unchanged mcp-tools URL with its sign-in, and
+    the edit got the internal-host refusal. Only a URL that CHANGES is refused."""
+    from boss_engine.bootstrap import builtin_provenance
+    from boss_engine.services.mcp_registry import ensure_mcp_server
+
+    with engine.begin() as c:
+        row = ensure_mcp_server(c, world.project_a, "web-intel-own-url", INTERNAL,
+                                provenance=builtin_provenance(), respect_operator=True, _seed=True)
+    with world.acting_as(session_ctx(owner, mfa_age=STALE)):
+        same = real.patch(f"/v1/mcp/servers/{row['id']}", headers=HEADERS,
+                          params={"project_id": world.project_a},
+                          json={"url": INTERNAL, "auth": {"type": "none"}})
+        moved = real.patch(f"/v1/mcp/servers/{row['id']}", headers=HEADERS,
+                           params={"project_id": world.project_a},
+                           json={"url": "http://kg-mcp:8790/mcp"})
+    assert same.status_code == 401 and same.json().get("error") == "step_up_required", same.text
+    assert moved.status_code == 422, moved.text

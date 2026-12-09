@@ -56,8 +56,14 @@ describe("the toast layer", () => {
     showToast("error", "Test failed, step_up_required");
     showToast("error", "A sentence stays as it is.");
     expect(seen[0]).toBe("Confirm it's you, then try again.");
-    expect(seen[1]).not.toContain("step_up_required");
+    expect(seen[1]).toBe("Test failed, Confirm it's you, then try again.");
     expect(seen[2]).toBe("A sentence stays as it is.");
     expect(codeInWords("unauthenticated")).toBe("Your session ended. Sign in again.");
+  });
+
+  it("keeps a message's real detail even when it ends in a code-like word", () => {
+    // #514 review: a greedy "<anything>, <code>" match turned this into the generic sentence.
+    expect(codeInWords("GitHub refused the push, forbidden")).toBe("GitHub refused the push, forbidden");
+    expect(codeInWords("The host said no, unauthenticated")).toBe("The host said no, unauthenticated");
   });
 });

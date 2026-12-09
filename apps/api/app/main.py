@@ -7642,8 +7642,25 @@ def export_mcp_bundle(server_id: str, project_id: str, actor: str = "ceo"):
     return Response(content=content, media_type="application/vnd.boss.capability+json")
 
 
+def _repoint_problem(body: dict, path_params: dict, query: dict) -> Optional[str]:
+    """An edit is refused for an internal host only when it CHANGES the URL: saving a built-in's
+    sign-in sends (or once sent) its own unchanged mcp-tools address."""
+    url = body.get("url") if isinstance(body, dict) else None
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        with begin(engine) as connection:
+            current = get_mcp_server(connection, str(query.get("project_id") or ""),
+                                     str(path_params.get("server_id") or ""))
+    except Exception:  # noqa: BLE001 — unknown here; the handler decides after step-up
+        return None
+    if current is not None and str(current.get("url") or "").strip() == url.strip():
+        return None
+    return internal_host_problem_in_body(body)
+
+
 @app.patch("/v1/mcp/servers/{server_id}")
-@identity_guard.checks_before_step_up(internal_host_problem_in_body)
+@identity_guard.checks_before_step_up(_repoint_problem)
 @permit(P.MCP_SERVER_REVIEW, scope=Scope.project(query="project_id"))
 def toggle_mcp(
     server_id: str,

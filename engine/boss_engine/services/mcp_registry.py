@@ -662,7 +662,7 @@ def auth_headers(connection: Connection, settings: Any, project_id: str,
     policy = hp.read(connection, project_id, str(server.get("id") or ""))
     if not policy:
         return headers
-    sign_in = {"authorization"}
+    sign_in = {"authorization", "x-boss-mcp-token"}
     if raw.get("header_name"):
         sign_in.add(str(raw["header_name"]).lower())
     return hp.apply(connection, settings if settings is not None else _settings_now(), policy,
@@ -2580,7 +2580,13 @@ def call_tool_unattended(
         raise McpToolOff(f"Did not call {tool_name}: it is not set to run without asking.")
     client = MCPClient(settings) if timeout is None else MCPClient(
         settings, timeout=timeout, call_timeout=timeout)
-    return client.call_tool(server["url"], tool_name, inputs, headers=headers or {})
+    # BOSS's own sign-in for a row it seeded (R5-2: bound to the row, never the URL). The
+    # meeting crawl, the AML / DQ samples, service-desk incidents and the web-search key test
+    # all call built-ins on this road.
+    from .mcp_auth import seeded_row_headers
+
+    return client.call_tool(server["url"], tool_name, inputs,
+                            headers=seeded_row_headers(server, headers or {}))
 
 
 def _with_stored_tools(connection: Connection, project_id: str,
