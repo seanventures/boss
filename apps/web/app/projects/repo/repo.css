@@ -19,6 +19,9 @@
 .rp-reflist button { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 6px; border-radius: 6px;
   cursor: pointer; font-size: var(--fs-meta); min-width: 0; }
 .rp-reflist button:hover, .rp-reflist button:focus-visible { background: var(--surface-3); }
+/* A row reads its branch name first; a BOSS branch's words follow, quieter (R5-5). */
+.rp-reflist .rp-ref-bn { flex: 0 1 auto; min-width: 0; }
+.rp-reflist .rp-ref-bw { flex: 0 2 auto; min-width: 0; }
 .rp-reflist li[aria-selected="true"] button { background: var(--accent-soft); }
 
 .rp-latest { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px;

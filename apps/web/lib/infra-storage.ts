@@ -28,6 +28,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
 import { clampWords, type NodeType, type StripNode } from "./ambient";
+import { localWith } from "./hydration-state";
 import type { Permission } from "./identity/permissions.gen";
 import { usePolled } from "./factory-floor";
 import { obsWrite, type WriteResult } from "../app/observability/obs-write";
@@ -484,24 +485,28 @@ export function etaWords(seconds: number | null | undefined): string {
 }
 
 /** "18:02" from an ISO time in the viewer's zone; a non-ISO value (an "18:03–18:09" range from a
- *  sample) is kept as it is; "" when absent. */
+ *  sample) is kept as it is; "" when absent. HYDRATION-SAFE (re-walk 5, R4-14): the server paints
+ *  UTC and so does the browser's first render (lib/hydration-state localWith); the viewer's own
+ *  zone only after the page has hydrated. A bare toLocaleTimeString here painted "19:03" on the
+ *  server and "11:03" in the browser on Approvals' storage card: React #418 on every load. */
 export function clock(iso: string | null | undefined): string {
   if (!iso) return "";
   if (/^\d{1,2}:\d{2}/.test(iso)) return iso;
   const t = Date.parse(iso);
   if (!Number.isFinite(t)) return "";
-  return new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  return localWith(t, { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
-/** "18:14 today", "2 Nov 09:10": when something last happened, in the viewer's zone. */
+/** "18:14 today", "2 Nov 09:10": when something last happened, in the viewer's zone once hydrated
+ *  (UTC before, like clock). */
 export function whenWord(iso: string | null | undefined, now = Date.now()): string {
   if (!iso) return "";
   const t = Date.parse(iso);
   if (!Number.isFinite(t)) return "";
-  const d = new Date(t);
-  const hm = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-  if (d.toDateString() === new Date(now).toDateString()) return `${hm} today`;
-  return `${d.toLocaleDateString([], { day: "numeric", month: "short" })} ${hm}`;
+  const hm = localWith(t, { hour: "2-digit", minute: "2-digit", hour12: false });
+  const day = (ms: number) => localWith(ms, { year: "numeric", month: "2-digit", day: "2-digit" });
+  if (day(t) === day(now)) return `${hm} today`;
+  return `${localWith(t, { day: "numeric", month: "short" })} ${hm}`;
 }
 
 /** "full in N days": the server's forecast, or the arithmetic from growth when it gave none. */

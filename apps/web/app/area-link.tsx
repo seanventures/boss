@@ -3,6 +3,7 @@
 import React, { useEffect, useState, type ReactNode } from "react";
 
 import type { AreaId } from "../lib/area-ids";
+import { ARRIVAL_PARAMS, rememberArrival } from "../lib/arrival-focus";
 
 // A link that switches console areas CLIENT-SIDE (instant, all area sections
 // are already in the DOM, shown/hidden by CSS) instead of doing a Next
@@ -57,6 +58,9 @@ export function AreaLink({
       onClick={(e) => {
         // let modified clicks (new tab / window) behave natively
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+        // A PLACE TO ARRIVE AT IS REMEMBERED TOO (re-walk 5, N-2): if this click ends in a page
+        // load that loses the parameter, the page still lands on it (lib/arrival-focus).
+        for (const p of ARRIVAL_PARAMS) if (params?.[p]) rememberArrival(p, params[p], area);
         // A place in the area: ConsoleShell's capture-phase link handler has already revealed
         // it in place (pushState + popstate). Outside the console the browser follows the href.
         if (params) return;

@@ -12,7 +12,8 @@ import { GatedButton } from "../../components/gated";
 import { ReadFailure } from "../../components/locked-panel";
 import { McpAccountSetup } from "./mcp-account-setup";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowClockwise, DotsThree, DownloadSimple, PencilSimple, Plugs, Plus, ShareNetwork, Trash, UploadSimple, Warning, X } from "@phosphor-icons/react";
+import { formatDateTime } from "../../lib/datetime";
+import { ArrowClockwise, CheckCircle, DotsThree, DownloadSimple, PencilSimple, Plugs, Plus, ShareNetwork, Trash, UploadSimple, Warning, X } from "@phosphor-icons/react";
 
 import type { Ability } from "../../lib/kit-types";
 import { mcpApi, type CrewMember, type McpServer } from "../../lib/kit-api";
@@ -45,6 +46,9 @@ export function McpServersSection({ projectId, actor, crew, abilities, query, op
   const [servers, setServers] = useState<McpServer[] | null>(null);
   const [error, setError] = useState<{ text: string; status: number } | null>(null);
   const [testing, setTesting] = useState<Set<string>>(new Set());
+  // WHAT THE LAST TEST SAID, ON THE ROW (re-walk 5, R5-4: Test only re-read the list; a toast can
+  // be missed, so the answer stays beside the button until the next test).
+  const [results, setResults] = useState<Map<string, { ok: boolean; text: string; tip: string }>>(new Map());
   const [confirm, setConfirm] = useState<string | null>(null);
   const [inventory, setInventory] = useState<McpInventoryEntry[]>([]);
   const [inspected, setInspected] = useState<McpInventoryEntry | null>(null);
@@ -75,8 +79,23 @@ export function McpServersSection({ projectId, actor, crew, abilities, query, op
     setTesting(new Set(ids));
     const items = await load("now");
     setTesting(new Set());
-    if (!items) { showToast("error", "Test failed, can't reach BOSS"); return; }
+    const at = formatDateTime(new Date().toISOString());
+    if (!items) {
+      setResults((m) => new Map([...m, ...ids.map((id) => [id, { ok: false, text: "Couldn't reach BOSS", tip: `Tested ${at}` }] as const)]));
+      showToast("error", "Test failed, can't reach BOSS");
+      return;
+    }
     const tested = items.filter((s) => ids.includes(s.id));
+    setResults((m) => {
+      const next = new Map(m);
+      for (const s of tested) {
+        next.set(s.id, s.reachable === false
+          ? { ok: false, text: shortError(s.last_error) || "Not reachable", tip: `${s.last_error ?? "Not reachable"} · tested ${at}` }
+          : { ok: true, text: `Connected · ${plural(s.tools.length, "tool")}`, tip: `Answered ${at}` });
+      }
+      for (const id of ids) if (!tested.some((s) => s.id === id)) next.set(id, { ok: false, text: "Not in the list any more", tip: `Tested ${at}` });
+      return next;
+    });
     const failed = tested.filter((s) => s.reachable === false);
     if (ids.length === 1 && tested[0]) {
       const s = tested[0];
@@ -163,7 +182,12 @@ export function McpServersSection({ projectId, actor, crew, abilities, query, op
                 <span className="kit-faint kit-srv-tools" data-testid={`kit-mcp-tools-${s.name}`}>{plural(s.tools.length, "tool")}</span>
                 <span className="kit-srv-who"><HolderStack holders={holders} max={3} size={20} /></span>
                 <span className="kit-srv-err" data-testid={`kit-mcp-err-${s.name}`}>
-                  {s.reachable === false && s.last_error ? (
+                  {results.get(s.id) && !testing.has(s.id) ? (
+                    <span className={results.get(s.id)!.ok ? "kit-ok" : "kit-err"} role="status" data-tip={results.get(s.id)!.tip}
+                          data-ok={results.get(s.id)!.ok ? "" : undefined} data-testid={`kit-mcp-result-${s.name}`}>
+                      {results.get(s.id)!.ok ? <CheckCircle size={12} weight="fill" aria-hidden="true" /> : <Warning size={12} aria-hidden="true" />} {results.get(s.id)!.text}
+                    </span>
+                  ) : s.reachable === false && s.last_error ? (
                     <span className="kit-err" data-tip={s.last_error}><Warning size={12} aria-hidden="true" /> {shortError(s.last_error)}</span>
                   ) : null}
                 </span>

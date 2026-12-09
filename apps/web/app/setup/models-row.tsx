@@ -11,6 +11,7 @@
  * header, the rows and the drawer never disagree (2026-10-25: "Working" above, "Needs sign-in"
  * below, until a reload).
  */
+import { PickSelect } from "../../components/pick-select";
 import { GatedButton } from "../../components/gated";
 import React, { createContext, forwardRef, useContext, useState } from "react";
 import { Plus } from "@phosphor-icons/react";
@@ -112,15 +113,13 @@ export function DefaultModel({ entry, onDone }: { entry: ModelEntry; onDone: () 
 function MoreSources({ more, onPick }: { more: MoreSource[]; onPick: (id: string) => void }) {
   if (!more.length) return null;
   return (
-    <label className="su-field su-more-sources" data-testid="setup-cap-add">
+    <div className="su-field su-more-sources" data-testid="setup-cap-add">
       <Tip tip="Catalogue sources nobody uses yet: pick one to add its key or sign-in steps."
            className="su-field-label">More sources</Tip>
-      <select value="" aria-label="More sources" data-testid="setup-cap-chooser"
-              onChange={(e) => { if (e.target.value) onPick(e.target.value); }}>
-        <option value="">Choose a source</option>
-        {more.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-      </select>
-    </label>
+      <PickSelect value="" label="More sources" testId="setup-cap-chooser" tip="Pick a source to add its key or sign-in steps"
+                  choices={[{ value: "", label: "Choose a source", disabled: true }, ...more.map((m) => ({ value: m.id, label: m.label }))]}
+                  onChange={(v) => { if (v) onPick(v); }} />
+    </div>
   );
 }
 

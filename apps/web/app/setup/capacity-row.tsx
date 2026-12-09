@@ -14,6 +14,7 @@
  * API (GET /v1/entitlements/sources, /v1/entitlement-connection-sessions) whenever the board's
  * view changes; every write goes through apiWrite, then the board is read again.
  */
+import { PickSelect } from "../../components/pick-select";
 import { GatedButton } from "../../components/gated";
 import { LockedPanel, lockedReason } from "../../components/locked-panel";
 import { isLocked } from "../../lib/identity/read-gates";
@@ -267,12 +268,11 @@ function KeyForm({ src, onSave }: { src: CapSource; onSave: (value: string, back
         <input type="password" autoComplete="new-password" value={value} aria-label="Key" placeholder="Never shown again"
                data-testid="setup-cap-key" onChange={(e) => setValue(e.target.value)} />
       </label>
-      <label className="su-field su-field-inline">
+      <div className="su-field su-field-inline">
         <span className="su-field-label">Store in</span>
-        <select value={backend} aria-label="Store in" data-testid="setup-cap-backend" onChange={(e) => setBackend(e.target.value)}>
-          {BACKENDS.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}
-        </select>
-      </label>
+        <PickSelect value={backend} label="Store in" testId="setup-cap-backend" onChange={setBackend} tip="Where the secret is kept"
+                    choices={BACKENDS.map((b) => ({ value: b.id, label: b.label }))} />
+      </div>
       <Tip tip={src.pooled ? "Jobs get leases, never this value." : "Yours alone. This value is never pooled."} className="su-faint">
         {src.pooled ? "Shared" : "Single owner"}
       </Tip>
@@ -288,12 +288,11 @@ function StartForm({ src, onStart }: { src: CapSource; onStart: (mode: string, s
   return (
     <form className="su-line su-cap-form" data-testid="setup-cap-start-form"
           onSubmit={async (e) => { e.preventDefault(); setBusy(true); await onStart(mode, scopes.split(/[\s,]+/).filter(Boolean)); setBusy(false); }}>
-      <label className="su-field su-field-inline">
+      <div className="su-field su-field-inline">
         <span className="su-field-label">Login</span>
-        <select value={mode} aria-label="Login" onChange={(e) => setMode(e.target.value)}>
-          {src.modes.length ? src.modes.map((m) => <option key={m} value={m}>{words(m)}</option>) : <option value="">Official login</option>}
-        </select>
-      </label>
+        <PickSelect value={mode} label="Login" testId="setup-cap-mode" onChange={setMode} tip="How this source signs in"
+                    choices={src.modes.length ? src.modes.map((m) => ({ value: m, label: words(m), tip: m })) : [{ value: "", label: "Official login" }]} />
+      </div>
       <label className="su-field su-field-inline">
         <span className="su-field-label">Scopes</span>
         <input value={scopes} aria-label="Scopes" placeholder="Comma separated" onChange={(e) => setScopes(e.target.value)} />
@@ -339,12 +338,11 @@ function CompleteForm({ session, onDone }: { session: CapSession; onDone: (body:
         <span className="su-field-label">Scopes</span>
         <input value={scopes} aria-label="Scopes" onChange={(e) => setScopes(e.target.value)} />
       </label>
-      <label className="su-field su-field-inline">
+      <div className="su-field su-field-inline">
         <span className="su-field-label">Capacity</span>
-        <select value={state} aria-label="Capacity" data-testid="setup-cap-state" onChange={(e) => setState(e.target.value)}>
-          {CAPACITY_STATES.map((c) => <option key={c} value={c}>{words(c)}</option>)}
-        </select>
-      </label>
+        <PickSelect value={state} label="Capacity" testId="setup-cap-state" onChange={setState} tip="How much of this source is left"
+                    choices={CAPACITY_STATES.map((c) => ({ value: c, label: words(c), tip: c }))} />
+      </div>
       <label className="su-field su-field-inline">
         <span className="su-field-label">Resets</span>
         <input type="datetime-local" value={resetAt} aria-label="Resets" onChange={(e) => setResetAt(e.target.value)} />

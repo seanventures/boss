@@ -373,6 +373,8 @@
 .kit-srv-name:hover { color: var(--accent-text); text-decoration: underline; }
 .kit-srv-err { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kit-srv-err .kit-err { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-meta); }
+/* A row's Test answer, kept on the row (re-walk 5, R5-4). */
+.kit-srv-err .kit-ok { display: inline-flex; align-items: center; gap: 4px; font: 600 var(--fs-meta) var(--sans); }
 .kit-srv-acts { display: inline-flex; gap: 6px; justify-self: end; }
 
 .kit-add .kit-chips { align-items: center; }

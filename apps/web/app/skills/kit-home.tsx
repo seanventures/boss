@@ -25,7 +25,7 @@ import { AbilityCard, type CardAction, type CardPermissions } from "./ability-ca
 const CARD_PERMISSIONS: CardPermissions = { test: "skill:invoke", turn_on: "skill:manage" };
 import { AbilityDrawer, type DrawerFocus } from "./ability-drawer";
 import { crewKey, dismissKey, EssentialsStrip, readFlag, writeFlag } from "./essentials-strip";
-import { GROUP_LABEL, plural, shortError, TIP } from "./kit-copy";
+import { GROUP_LABEL, kitSummary, plural, shortError, TIP } from "./kit-copy";
 import { KIT_ADD_EVENT, readKitParams, writeKitParams, type KitParams, type KitTab, type SkillsView } from "./kit-url";
 import { askBossAboutSkills, Library, type LibraryRequest } from "./library";
 import { AddMcpSheet } from "./add-mcp-sheet";
@@ -247,7 +247,8 @@ export function KitHome({ projectId, actor }: { projectId: string; actor: string
               <span className="kit-spacer" />
               {view === "outcome" && kit ? (
                 <>
-                  <span className="kit-progress" data-tip={TIP.progress} data-testid="kit-progress">{kit.ready} of {kit.total} ready</span>
+                  {(() => { const sum = kitSummary(kit.abilities); return (
+                    <span className="kit-progress" data-tip={sum.tip} data-tone={sum.tone} data-testid="kit-progress">{sum.text}</span>); })()}
                   <GatedButton permission="skill:invoke" type="button" className="kit-btn kit-btn-sm" data-tip={TIP.testAll} data-testid="kit-test-all"
                                disabled={testing.size > 0} onClick={() => void testAll()}>
                     {testing.size > 0 ? <span className="kit-spin" aria-hidden="true" /> : <ArrowClockwise size={14} aria-hidden="true" />} Test all

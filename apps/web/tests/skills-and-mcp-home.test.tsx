@@ -79,6 +79,30 @@ describe("row actions", () => {
     expect(calls.some((c) => c.url.includes("check=now"))).toBe(true);
   });
 
+  it("R5-4: Test's answer stays on the row — connected with its tools, or the error in words", async () => {
+    let check = false;
+    await home("/?area=skills", (url, _b, method) => {
+      if (method !== "GET" || !url.startsWith("/api/mcp?project_id")) return undefined;
+      if (!url.includes("check=now")) return undefined;
+      check = true;
+      return { items: FAILING };
+    });
+    expect($('[data-testid="kit-mcp-result-web-intel"]')).toBeNull();
+    await click('[data-testid="kit-mcp-test-web-intel"]');
+    expect(check).toBe(true);
+    const ok = $('[data-testid="kit-mcp-result-web-intel"]')!;
+    expect(ok.textContent).toContain("Connected · 4 tools");
+    expect(ok.getAttribute("role")).toBe("status");
+    expect(ok.getAttribute("data-tip")).toMatch(/^Answered /);
+    await click('[data-testid="kit-mcp-test-context7"]');
+    const bad = $('[data-testid="kit-mcp-result-context7"]')!;
+    expect(bad.textContent).toContain("Token rejected");
+    expect(bad.textContent).not.toContain("HTTP");
+    expect(bad.hasAttribute("data-ok")).toBe(false);
+    // The first row's answer is still there.
+    expect($('[data-testid="kit-mcp-result-web-intel"]')!.textContent).toContain("Connected");
+  });
+
   it("Edit opens the server's drawer, with every option it had", async () => {
     await home();
     await click('[data-testid="kit-mcp-edit-context7"]');

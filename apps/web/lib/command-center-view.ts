@@ -15,6 +15,7 @@ import {
   parseLiveBoard,
   type AttentionItem, type BoardAgent, type LiveBoard, type Mission, type Outcome, type TeamSummary,
 } from "./agents-live-board";
+import { localWith } from "./hydration-state";
 import { usePolled, type Polled } from "./factory-floor";
 import type { HostAdvice } from "../app/host-advice";
 import { parseIncident, type StorageIncident } from "./infra-storage";
@@ -347,7 +348,7 @@ export function useCommandCenterView(projectId: string, tz: string, initial: Com
 export function statusOf(view: CommandCenterView | null, reachable: boolean, readAt: number | null,
                          paused: boolean): ViewStatus & { paused: boolean } {
   if (!reachable || !view) {
-    const at = readAt ? new Date(readAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : null;
+    const at = readAt ? localWith(readAt, { hour: "2-digit", minute: "2-digit" }) : null;
     return { key: "unreachable", text: "Can't reach BOSS", tone: "grey",
              tip: at ? `Showing what BOSS last said, at ${at}` : "Showing what BOSS last said", paused };
   }
