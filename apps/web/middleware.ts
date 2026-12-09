@@ -155,7 +155,7 @@ function identityRedirect(request: NextRequest): NextResponse | null {
  * keeps the fragment and the origin; see below for why not a 307). Document loads only: an RSC
  * fetch or a server action is the client's own navigation, which the shell rewrites itself.
  */
-function legacyRedirect(request: NextRequest): NextResponse | null {
+function legacyRedirect(request: NextRequest, stamp: (search: string) => { headers: Headers; policy: string | null }): NextResponse | null {
   if (request.method !== "GET" || request.nextUrl.pathname !== "/") return null;
   // A CLIENT NAVIGATION IS NOT REDIRECTED (re-check item 5). Next strips the `RSC` header before
   // middleware sees it, so that test never fired and router.push to an alias area got a 307
@@ -170,10 +170,21 @@ function legacyRedirect(request: NextRequest): NextResponse | null {
   // the browser typed — a browser on 127.0.0.1 was sent to localhost, another origin, signed out.
   // A rewrite renders the target with a 200 on the browser's own address (fragment kept: no
   // navigation happens), and the shell writes the meant URL into the address bar.
+  //
+  // THE REWRITE CARRIES WHAT EVERY OTHER PAGE REQUEST CARRIES (re-walk 4, R4-4). It returned before
+  // passThrough stamped the page's path header, so a page opened by an alias (`?area=approvals`)
+  // rendered with no x-boss-path: the render's writing-GET twins (/v1/decisions/inbox/load) were
+  // not recognised as a PAGE read, a link opened from elsewhere left with no Origin, and the API
+  // refused the inbox `403 csrf_failed` — "Decision API unavailable" and Needs you 0 beside a rail
+  // that said 12. The rewritten render now gets the same headers and CSP as `?area=decisions`.
   if (!behindProxy(request)) {
     const target = new URL(request.url);
     target.search = `?${meant.params}`;
-    return NextResponse.rewrite(target, { headers: { "Cache-Control": "no-store" } });
+    const { headers, policy } = stamp(target.search);
+    const rewritten = NextResponse.rewrite(target, { request: { headers } });
+    if (policy) rewritten.headers.set("Content-Security-Policy", policy);
+    rewritten.headers.set("Cache-Control", "no-store");
+    return rewritten;
   }
   // AN ABSOLUTE LOCATION, ON THE BROWSER'S OWN ORIGIN. Next's middleware adapter parses a
   // redirect's Location with `new NextURL(location)` and NO base: a relative `/?area=budget`
@@ -250,21 +261,16 @@ export function browserOrigin(request: NextRequest): string {
   return host ? `${proto}://${host.split(",")[0].trim()}` : request.nextUrl.origin;
 }
 
-/** A request that may reach the console: still never a cross-site write. */
-async function passThrough(request: NextRequest) {
-  if (!sameOriginMutation(request)) {
-    return NextResponse.json({ error: "Cross-origin console mutation denied." },
-      { status: 403, headers: { "Cache-Control": "no-store" } });
-  }
-  const moved = identityRedirect(request) ?? legacyRedirect(request);
-  if (moved) return moved;
+/** The headers a page request reaches the render with: its path and query (for the layouts'
+ *  guards and the writing-GET twins' page-read rule) and its CSP. One builder for a plain page and
+ *  an alias rewritten to its area, so the two can never differ (re-walk 4, R4-4). */
+function stampedPage(request: NextRequest, forwarded: Headers, search: string): { headers: Headers; policy: string | null } {
   // THE PAGE BEING OPENED, for the Identity and My-account layouts' guards (lib/identity/pages):
   // a layout is not told its pathname. Set here, never from the client (any client copy is
   // overwritten), and stripped before any call reaches the API (every X-Boss-* is).
-  const forwarded = (await pressIntentHeaders(request)) ?? new Headers(request.headers);
   forwarded.set(PATH_HEADER, request.nextUrl.pathname);
   // The query too (a dead session's sign-in comes back to ?org=). Never the client's copy.
-  forwarded.set(SEARCH_HEADER, request.nextUrl.search);
+  forwarded.set(SEARCH_HEADER, search);
   // THE CSP (IDENTITY.md §14.1 I, A10): pages only — never the /v1 proxy, which also serves the
   // previewed apps, nor the hand-written /api routes. Next reads the nonce from the request's
   // CSP header and stamps it on its own scripts; nothing else may run.
@@ -274,6 +280,19 @@ async function passThrough(request: NextRequest) {
   const policy = page ? contentSecurityPolicy(btoa(crypto.randomUUID()), undefined, formTargets,
     previewFrameSources(request.headers.get("host"), request.nextUrl.protocol === "https:" ? "https" : "http")) : null;
   if (policy) forwarded.set("content-security-policy", policy);
+  return { headers: forwarded, policy };
+}
+
+/** A request that may reach the console: still never a cross-site write. */
+async function passThrough(request: NextRequest) {
+  if (!sameOriginMutation(request)) {
+    return NextResponse.json({ error: "Cross-origin console mutation denied." },
+      { status: 403, headers: { "Cache-Control": "no-store" } });
+  }
+  const moved = identityRedirect(request) ?? legacyRedirect(request, (search) => stampedPage(request, new Headers(request.headers), search));
+  if (moved) return moved;
+  const { headers: forwarded, policy } = stampedPage(request, (await pressIntentHeaders(request)) ?? new Headers(request.headers),
+    request.nextUrl.search);
   const response = NextResponse.next({ request: { headers: forwarded } });
   if (policy) response.headers.set("Content-Security-Policy", policy);
   response.headers.set("Cache-Control", "private, no-store");
