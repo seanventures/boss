@@ -402,6 +402,52 @@ def destination_allowed(binding: Binding, url: str) -> bool:
     return False
 
 
+def _server_of(url: str) -> tuple[str, str, int]:
+    parts = urlsplit((url or "").strip())
+    scheme = (parts.scheme or "").lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    default = {"https": 443, "wss": 443, "http": 80, "ws": 80, "smtp": 25, "smtps": 465}
+    return scheme, (parts.hostname or "").lower().rstrip("."), port or default.get(scheme, 0)
+
+
+def same_destination(stored_url: str, new_url: str) -> bool:
+    """A STORED CREDENTIAL STAYS ON ITS STORED DESTINATION: may a credential kept with
+    ``stored_url`` be sent to ``new_url``? Only on the same server (scheme, host, port; a new
+    path on the same server is fine). To any other server the credential is pasted again in the
+    same request — a caller who can change a URL must never thereby receive a stored key."""
+    old, new = _server_of(stored_url), _server_of(new_url)
+    return bool(old[1]) and old == new
+
+
+def same_host(stored_host: str, new_host: str) -> bool:
+    """`same_destination` for a bare host name (SMTP, a host:port pair): case and trailing dot
+    do not matter, anything else does."""
+    a = str(stored_host or "").strip().lower().rstrip(".")
+    b = str(new_host or "").strip().lower().rstrip(".")
+    return bool(a) and a == b
+
+
+def moved_destinations(stored: dict, new: dict) -> list[str]:
+    """The keys of a configuration whose URL moves to another server between the ``stored``
+    configuration a credential was saved with and a ``new`` one (any key whose value is an
+    http(s) URL on either side; a key the new one drops counts as moved). Empty: the stored
+    credential may be used with ``new``."""
+    def is_url(value) -> bool:
+        return str(value or "").strip().lower().startswith(("http://", "https://"))
+
+    stored, new = dict(stored or {}), dict(new or {})
+    keys = {k for k, v in stored.items() if is_url(v)} | {k for k, v in new.items() if is_url(v)}
+    out = []
+    for key in sorted(keys):
+        old, now = str(stored.get(key) or ""), str(new.get(key) or "")
+        if old != now and not same_destination(old, now):
+            out.append(key)
+    return out
+
+
 def assert_may_send(name: str, url: str) -> None:
     """Refuse to send the host credential in env variable `name` to `url` (by name, before the
     request is built). Names that are not host credentials are not judged here."""

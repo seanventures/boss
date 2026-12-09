@@ -1077,6 +1077,34 @@ def _engine(connection: Connection):
     return engine
 
 
+def hold_model_key(provider: str, url: str, *, api_key: str = "", env_name: str = "") -> None:
+    """THE SEND RULE FOR A MODEL KEY, applied before every request that carries one (a proof's
+    completion, a model list): raises env_refs.CredentialMisdirected when the key may not go to
+    ``url``. A key from the install's env is held by its variable's binding; any other key by its
+    provider's official hosts (a custom server: the host it was connected with, any private
+    http). A local model server (Ollama, vLLM) and a request with no key carry nothing to hold.
+
+    Which URL a STORED key goes to is not the caller's to choose: the callers pass the URL
+    stored with the key (model_catalogue_with_prices refuses a request URL beside a stored
+    key); a URL from the request only ever travels with a key pasted in the same request."""
+    from urllib.parse import urlsplit
+
+    from .env_refs import CredentialMisdirected, assert_may_send, destination_allowed, \
+        provider_binding
+
+    provider = (provider or "").strip().lower()
+    if env_name:
+        assert_may_send(env_name, url)
+        return
+    if not api_key or provider in setup_view.LOCALS:
+        return
+    host = (urlsplit(url or "").hostname or "").lower().rstrip(".")
+    binding = provider_binding(provider, [host] if provider == "custom" and host else (),
+                               allow_private_http=(provider == "custom"))
+    if not destination_allowed(binding, url):
+        raise CredentialMisdirected("Your model key", binding, host, url)
+
+
 def _key_proof(connection: Any, settings: Any, project_id: str, provider: str, *,
                api_key: str, base_url: str, model: str, actor: str,
                http: Optional[Http], intent: str = "", capacity_group: str = "",
@@ -1091,25 +1119,13 @@ def _key_proof(connection: Any, settings: Any, project_id: str, provider: str, *
 
     def prove(bound) -> dict[str, Any]:
         try:
-            if env_name:
-                from .env_refs import assert_may_send
-                assert_may_send(env_name, details["endpoint"])
-            elif not local and api_key:
-                from urllib.parse import urlsplit
-                from .env_refs import CredentialMisdirected, destination_allowed, provider_binding
-
-                host = (urlsplit(details["endpoint"]).hostname or "").lower().rstrip(".")
-                binding = provider_binding(
-                    provider, [host] if provider == "custom" and host else (),
-                    allow_private_http=(provider == "custom"))
-                if not destination_allowed(binding, details["endpoint"]):
-                    raise CredentialMisdirected("Your model key", binding, host,
-                                                details["endpoint"])
+            hold_model_key(provider, details["endpoint"], api_key=api_key, env_name=env_name)
         except Exception as refused:
             # BOSS's own send rule refused the destination: nothing was sent, nothing billed.
             raise setup_checks.RequestNotSent(str(refused), "blocked") from refused
         result = setup_checks.complete_once(api=api, endpoint=details["endpoint"],
-            api_key=str(bound.get("credential") or ""), model=details["model"], http=http)
+            api_key=str(bound.get("credential") or ""), model=details["model"],
+            http=http or setup_checks.model_http_for(provider))
         result["usage"] = {**result.get("usage", {}), "provider": provider}
         return result
 
@@ -1452,16 +1468,12 @@ def _connect_key(connection: Connection, settings: Any, project_id: str, provide
                 "(for example https://api.example.com/v1).") from None
         raise SetupActionError(422, "failed", "Model", "Name the model first.") from None
     if not local and api_key:
-        from urllib.parse import urlsplit
-        from .env_refs import CredentialMisdirected, destination_allowed, provider_binding
+        from .env_refs import CredentialMisdirected
 
-        host = (urlsplit(details["endpoint"]).hostname or "").lower().rstrip(".")
-        binding = provider_binding(
-            provider, [host] if provider == "custom" and host else (),
-            allow_private_http=(provider == "custom"))
-        if not destination_allowed(binding, details["endpoint"]):
-            err = CredentialMisdirected("Your model key", binding, host, details["endpoint"])
-            raise SetupActionError(422, "failed", "Base URL", str(err))
+        try:
+            hold_model_key(provider, details["endpoint"], api_key=api_key)
+        except CredentialMisdirected as err:
+            raise SetupActionError(422, "failed", "Base URL", str(err)) from None
     existing_id = replace_source_id or _same_connection(connection, project_id, provider,
         base_url=details["base_url"], model=details["model"]) or ""
     capacity_group = existing_id
@@ -1750,11 +1762,22 @@ def model_catalogue_with_prices(connection: Optional[Connection], settings: Any,
                                 provider: str, *, api_key: str = "", source_id: str = "",
                                 base_url: str = "",
                                 http: Optional[Http] = None) -> tuple[list[str], dict[str, dict[str, float]]]:
-    """The provider's own model list (and per-1M prices when available), cached ten minutes."""
+    """The provider's own model list (and per-1M prices when available), cached ten minutes.
+
+    A STORED KEY STAYS ON ITS STORED DESTINATION: with `source_id` the key and the URL are both
+    the stored connection's, and a `base_url` beside it is refused before anything is read or
+    sent. A `base_url` from the request travels only with a key pasted in the same request
+    (`api_key`, connecting a new source). Every list goes through `hold_model_key` first, and a
+    custom server's through its pinned transport (setup_checks.model_http_for)."""
     from . import openrouter_catalog
+    from .env_refs import CredentialMisdirected
     from .secret_backends import resolve_secret_ref
     from .setup_service import PROVIDERS
 
+    if source_id and (base_url or "").strip():
+        raise SetupActionError(422, "failed", "Base URL",
+                               "A stored key is only sent to the address it was connected with. "
+                               "To list models at another address, paste the key with it.")
     provider = (provider or "").strip().lower()
     spec = PROVIDERS.get(provider)
     if spec is None:
@@ -1778,12 +1801,18 @@ def model_catalogue_with_prices(connection: Optional[Connection], settings: Any,
             text("SELECT credential_secret_ref_id, connection_metadata FROM entitlement_sources "
                  "WHERE project_id = :p AND source_id = :s"),
             {"p": project_id, "s": source_id}).mappings().first()
+        if row and row["credential_secret_ref_id"] and setup_view._provider_of(
+                source_id, setup_view._by_entitlement(settings)) != provider:
+            # The stored key goes only to its OWN provider: a source of another provider named
+            # under this provider's route would send that key to this provider's host.
+            raise SetupActionError(422, "failed", "Model source",
+                                   "That stored key belongs to another provider.")
         if row and row["credential_secret_ref_id"]:
             try:
                 key = resolve_secret_ref(connection, row["credential_secret_ref_id"], settings)
             except Exception:  # noqa: BLE001
                 key = ""
-        if row and not base_url:
+        if row:
             base_url = str(setup_view._obj(row["connection_metadata"]).get("base_url") or "")
     if not base_url and provider == "ollama":
         from .setup_service import ollama_base_url
@@ -1792,6 +1821,11 @@ def model_catalogue_with_prices(connection: Optional[Connection], settings: Any,
     base = (base_url or spec.get("base_url") or "").strip()
     if not base:
         return [], {}
+    try:
+        hold_model_key(provider, f"{base.rstrip('/')}/models", api_key=key)
+    except CredentialMisdirected as err:
+        raise SetupActionError(422, "failed", "Base URL", str(err)) from None
+    http = http or setup_checks.model_http_for(provider)
     if provider == "openrouter" and setup_checks.list_models is getattr(setup_checks, "_DEFAULT_LIST_MODELS", setup_checks.list_models):
         names, prices = setup_checks.list_models_with_prices(
             api=spec.get("api") or "openai", base_url=base, api_key=key,

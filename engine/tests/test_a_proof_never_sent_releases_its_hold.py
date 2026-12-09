@@ -31,6 +31,23 @@ def _prove(scope, provider, intent):  # noqa: F811
         db_engine=e)
 
 
+@pytest.fixture(autouse=True)
+def _custom_server_resolves(monkeypatch):
+    """The custom server's name resolves (custom_model_http pins it): to a TEST-NET address the
+    operator lists as their own model server. Only the wire is faked."""
+    import socket
+
+    real = socket.getaddrinfo
+
+    def resolve(host, port, *a, **k):
+        if str(host).rstrip(".") == "llm.example.test":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.10", port))]
+        return real(host, port, *a, **k)
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setenv(setup_checks.MODEL_PRIVATE_SERVERS_ENV, "llm.example.test")
+
+
 def _active_holds(e, p):
     with e.connect() as c:
         return c.execute(text("SELECT count(*) FROM budget_reservations WHERE project_id=:p "

@@ -371,6 +371,18 @@ def save(connection: Connection, settings: Any, project_id: str, *, provider: st
     same_provider = before.get("provider") == clean["provider"]
     secret_ref_id = before.get("secret_ref_id") if same_provider else None
     api_key = (api_key or "").strip()
+    if secret_ref_id and not api_key:
+        # THE STORED KEY STAYS ON ITS STORED DESTINATION: kept without retyping only while the
+        # slot's addresses stay on their servers (a project key of an older install would
+        # otherwise be re-stored bound to the request's host by _promote_key).
+        from ..env_refs import moved_destinations
+
+        keys = ("base_url", "url", "endpoint")
+        moved = moved_destinations({k: before.get(k) for k in keys},
+                                   {k: clean.get(k) for k in keys})
+        if moved:
+            raise EmbeddingSlotError("Paste the API key again: a saved key is only sent to the "
+                                     "address it was saved with.")
     if api_key:
         secret_ref_id = _store_key(connection, settings, project_id, org_id, api_key, clean, actor=actor,
                                    accept_database_fallback=accept_database_fallback)

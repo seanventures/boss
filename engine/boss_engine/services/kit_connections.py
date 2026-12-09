@@ -975,10 +975,14 @@ def _connect_email(begin: Begin, settings: Any, project_id: str, provider_key: s
         raise KitFieldError(str(error), error.field) from error
     typed_password = values.get("password") or None
     if not typed_password:
-        # NOT RETYPED: the stored key is kept — for the same login only — and the test uses it.
+        # NOT RETYPED: the stored key is kept — for the same login on the same server only —
+        # and the test uses it.
         with begin() as connection:
             row = email_config._row(connection, project_id) or {}
-            if row.get("mode") == "smtp" and row.get("username") == values["username"]:
+            from .env_refs import same_host
+
+            if row.get("mode") == "smtp" and row.get("username") == values["username"] \
+                    and same_host(str(row.get("host") or ""), str(values.get("host") or "")):
                 values["password"] = email_config._password(connection, settings, row) or ""
     outcome = _smtp_send(settings, values, actor_email or str(values.get("from_address")))
     _fail(outcome)
@@ -1019,7 +1023,16 @@ def _connect_tracker(begin: Begin, settings: Any, project_id: str, provider: dic
                                     and f.get("secret")), None)}
             current = kit_tracker(connection, project_id)
             if current and current["provider_key"] == key and not fields.get("api_token"):
-                # Not retyped: keep the stored token.
+                # Not retyped: keep the stored token — on the server it was saved for only.
+                from .env_refs import moved_destinations
+
+                named = {f["name"] for f in provider.get("fields") or []}
+                moved = moved_destinations(
+                    {k: v for k, v in current["configuration"].items() if k in named},
+                    {k: v for k, v in config.items() if k in named})
+                if moved:
+                    raise KitFieldError("Paste the token again: a saved token is only sent to "
+                                        "the server it was saved for.", moved[0])
                 config["secret_ref_id"] = current["configuration"].get("secret_ref_id")
                 config["last4"] = current["configuration"].get("last4")
         tested = _tracker_config_with_token(connection, settings, project_id, key, config)
@@ -1051,6 +1064,14 @@ def _connect_chat(begin: Begin, settings: Any, project_id: str, provider_key: st
     with begin() as connection:
         stored = chat_settings(connection, settings, project_id, shared_only=True) or {}
         if not values.get(secret_field) and stored.get("provider") == provider_key:
+            # Not retyped: the stored token, on the server it was saved for only (Mattermost
+            # names its own server; Slack's is fixed).
+            from .env_refs import moved_destinations
+
+            if moved_destinations({"base_url": stored.get("base_url") or ""},
+                                  {"base_url": values.get("base_url") or ""}):
+                raise KitFieldError("Paste the token again: a saved token is only sent to the "
+                                    "server it was saved for.", secret_field)
             values[secret_field] = stored.get("token")
     values["token"] = values.get(secret_field)
     outcome = _chat_post(settings, provider_key, values)

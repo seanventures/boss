@@ -780,6 +780,25 @@ def store(db: Connection, app_settings: Any, *, project_id: str, adapter: Any,
     return out
 
 
+def keep_stored_token_for(adapter: Any, stored_config: dict[str, Any],
+                          config: dict[str, Any]) -> bool:
+    """May a reconnect WITHOUT a token reuse the stored one with ``config``? Only on the stored
+    site: the stored token stays on its stored destination (env_refs.same_destination). A
+    reconnect that does not name the site keeps the stored one (filled into ``config``)."""
+    from .env_refs import same_destination
+
+    field = getattr(adapter.manifest, "base_url_field", None)
+    if not field:
+        return True
+    old = str((stored_config or {}).get(field) or "").strip()
+    new = str(config.get(field) or "").strip()
+    if not new:
+        if old:
+            config[field] = old
+        return True
+    return bool(old) and same_destination(old, new)
+
+
 def stored_token(db: Connection, app_settings: Any, row: dict[str, Any]) -> str:
     """The row's token, for ONE test or copy (resolution is logged by the secret store)."""
     ref = row["configuration"].get("secret_ref_id")
