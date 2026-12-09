@@ -145,6 +145,8 @@ export type DockState = {
   roleKey?: string;
   /** `?dock_act=`: the work the conversation is about. */
   actId?: string;
+  /** The project the conversation is in: a soft project switch never keeps it mounted. */
+  projectId?: string;
 };
 
 /**
@@ -165,5 +167,6 @@ export function dockChatKey(d: DockState): string {
   // The work it is about is part of the subject: "Ask about this" on two different pieces of
   // work with the same question must not share one mounted conversation.
   return JSON.stringify([d.agent ?? "", d.role, d.discussing, d.fresh, d.ask,
-    ...(d.roleKey || d.actId ? [d.roleKey ?? "", d.actId ?? ""] : [])]);
+    ...(d.roleKey || d.actId ? [d.roleKey ?? "", d.actId ?? ""] : []),
+    ...(d.projectId ? [d.projectId] : [])]);
 }

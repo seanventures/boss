@@ -66,3 +66,21 @@ export function isInConsoleLink(
   const area = next.get("area");
   return Boolean(area && opts.knownAreas.includes(area));
 }
+
+/**
+ * A same-document console link that `isInConsoleLink` leaves to the browser — another project, or
+ * one marked `data-console-load` — but that the console can still open with a SOFT navigation
+ * (router.push): the server renders it as a page load would, without reloading the document.
+ * Never a new tab, another route, or a link that names no known area.
+ */
+export function isSoftLoadLink(
+  href: string | null,
+  opts: Parameters<typeof isInConsoleLink>[1],
+): boolean {
+  if (!href) return false;
+  if (!href.startsWith("?") && !href.startsWith("/?")) return false;
+  if (opts.target === "_blank") return false;
+  if (opts.pathname !== opts.currentPathname) return false;
+  const area = new URLSearchParams(href.slice(href.indexOf("?") + 1)).get("area");
+  return Boolean(area && opts.knownAreas.includes(area));
+}

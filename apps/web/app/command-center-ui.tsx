@@ -1,5 +1,6 @@
 "use client";
 
+import { isHydrated } from "../lib/hydration-state";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import {
@@ -146,10 +147,22 @@ export type CommandCenterProps = {
   initialApps?: { wire: unknown; etag: string | null } | null;
 };
 
+/** The last view this tab read, per project (memory only, this document): a soft navigation back
+ *  to the Command Center draws it at once while the poll refreshes it. Bounded. */
+const KEPT_VIEWS = new Map<string, CommandCenterView>();
+function keepView(projectId: string, view: CommandCenterView): void {
+  KEPT_VIEWS.delete(projectId);
+  KEPT_VIEWS.set(projectId, view);
+  while (KEPT_VIEWS.size > 8) KEPT_VIEWS.delete(KEPT_VIEWS.keys().next().value as string);
+}
+
 export function CommandCenter({ projectId, orgId, actor, initial: given, initialWire, initialError = null,
                                 tz = "UTC", viewer, composer, help, initialApps, startCard = false }: CommandCenterProps) {
+  // THE LAST VIEW FIRST: a Command Center mounting after hydration (a soft navigation back to it)
+  // draws the view this tab last read and refreshes it; never before hydration (the server's).
   const [initial] = useState<CommandCenterView | null>(
-    () => given ?? (initialWire ? parseCommandCenterView(initialWire) : null));
+    () => given ?? (initialWire ? parseCommandCenterView(initialWire) : null)
+      ?? (isHydrated() && !initialError ? KEPT_VIEWS.get(projectId) ?? null : null));
   // THE VIEWER'S ZONE: the browser knows it; remembered for the next server paint.
   const [zone, setZone] = useState(tz);
   useEffect(() => {
@@ -165,10 +178,14 @@ export function CommandCenter({ projectId, orgId, actor, initial: given, initial
   const [view, setView] = useState<CommandCenterView | null>(initial);
   const [readAt, setReadAt] = useState<number | null>(null);
   useEffect(() => {
-    if (polled.data) { setView(polled.data); setReadAt(Date.now()); }
-  }, [polled.data]);
+    if (polled.data) { setView(polled.data); setReadAt(Date.now()); keepView(projectId, polled.data); }
+  }, [polled.data, projectId]);
   const error = polled.error ?? (view ? null : initialError);
   const reachable = !error && !!view;
+  // STILL READING, NOT UNREACHABLE: no view yet and nothing has failed — the server's first paint
+  // was time-boxed out (VIEW_FIRST_PAINT_MS) and the poll has not answered. Never "Can't reach
+  // BOSS" for a read that is merely on its way.
+  const pending = !view && !error;
   const apps = useCcApps(projectId, initialApps);
   const ambient = useAmbientToday(projectId);
   const [templatesOpen, setTemplatesOpen] = useState(false);
@@ -192,7 +209,9 @@ export function CommandCenter({ projectId, orgId, actor, initial: given, initial
   const blockers = useEnvironmentBlockers(projectId);
   const now = useNow(30_000);
 
-  const status = withInfraStatus(statusOf(view, reachable, readAt, !live), infraIncident);
+  const status = pending
+    ? { key: "loading", text: "Reading what BOSS is doing", tone: "grey" as const, tip: "", paused: !live }
+    : withInfraStatus(statusOf(view, reachable, readAt, !live), infraIncident);
   const statusTip = !reachable && error ? `${status.tip}, ${error}` : status.tip;
 
   const rootRef = useRef<HTMLDivElement>(null);
@@ -254,8 +273,9 @@ export function CommandCenter({ projectId, orgId, actor, initial: given, initial
     box?.focus();
   }, []);
 
-  const action = nextAction(view, attention, apps.error ? null : apps.data, reachable, apps.error);
-  const sys = { tone: reachable ? "green" : "grey", text: reachable ? "BOSS connected" : "Can't reach BOSS" };
+  const action = nextAction(view, attention, apps.error ? null : apps.data, reachable, apps.error, pending);
+  const sys = { tone: reachable ? "green" : "grey",
+                text: reachable ? "BOSS connected" : pending ? "Connecting to BOSS…" : "Can't reach BOSS" };
   const lastWork = view?.pulse?.lastActAt ?? view?.today.lastWorkAt ?? null;
   // WORKING NOW while anything moves (independent test: "last work 22d ago" beside a run
   // that was working): open work on any agent, or a live run that is not stalled.
@@ -270,17 +290,18 @@ export function CommandCenter({ projectId, orgId, actor, initial: given, initial
   const nowCards = (
       <div className="cc-now" data-fresh={fresh ? "true" : undefined}>
         <NeedsCard view={view} lead={lead} olderStopped={olderStopped} needsYou={view ? Math.max(0, view.counts.needsYou - (attention.length - shownAttention.length)) : null}
-                   projectId={projectId} actor={actor} orgId={orgId} now={now} reachable={reachable}
+                   projectId={projectId} actor={actor} orgId={orgId} now={now} reachable={reachable} pending={pending}
                    onGone={(id) => setGone((g) => new Set(g).add(id))} onRefresh={refresh} ambient={ambient} />
         <FlightCard view={view} projectId={projectId} actor={actor} orgId={orgId} now={now}
                     onRefresh={refresh} onStart={startWork} />
-        <HealthCard view={view} reachable={reachable} orgId={orgId} />
+        <HealthCard view={view} reachable={reachable} orgId={orgId} pending={pending} />
       </div>
   );
 
   return (
     <div className="cc" ref={rootRef} data-testid="command-center" data-reachable={reachable ? "true" : "false"}
-         data-stale={reachable ? undefined : "true"} data-motion={motion}>
+         data-loading={pending ? "true" : undefined} aria-busy={pending || undefined}
+         data-stale={reachable || pending ? undefined : "true"} data-motion={motion}>
       {/* The only banner: a critical host, in its own words. */}
       {host.show && host.severity === "critical" ? <HostAdviceBanner advice={host} /> : null}
       <EnvironmentBanners blockers={blockers} />
@@ -296,7 +317,8 @@ export function CommandCenter({ projectId, orgId, actor, initial: given, initial
         <div className="cc-hero-l">
           <div className="cc-area-name" data-tone={sys.tone} data-key={status.key} data-testid="cc-status" title={statusTip}>
             <span className="cc-dot" data-tone={sys.tone} aria-hidden />
-            <span {...(status.key === "unreachable" ? { "data-testid": "cc2-load-error" } : {})}>{sys.text}</span>
+            <span {...(status.key === "unreachable" ? { "data-testid": "cc2-load-error" }
+                       : status.key === "loading" ? { "data-testid": "cc2-loading" } : {})}>{sys.text}</span>
             {status.key !== "unreachable" && status.key !== "quiet" ? (
               <><span aria-hidden>·</span><span data-testid="cc-status-text">{status.text}</span></>
             ) : null}

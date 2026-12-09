@@ -27679,9 +27679,10 @@ def list_delivery_runs(
         steps = connection.execute(
             text(
                 """
-                SELECT s.workflow_run_id, s.step_id, s.step_kind, s.status, s.output,
+                SELECT s.id, s.workflow_run_id, s.step_id, s.step_kind, s.status, s.output,
                        s.evidence, s.last_error, s.decision_id, s.binding_snapshot,
                        s.started_at, s.completed_at, s.attempt,
+                       s.iteration, s.created_at, s.updated_at,
                        -- WHETHER THE GATE HAS BEEN ANSWERED, which the step's own status does
                        -- not say. A step stays `waiting` until a worker picks the answer up —
                        -- 50 seconds on a good run — and the console read only the step, so an
@@ -27721,8 +27722,11 @@ def list_delivery_runs(
         _ids_by_project: dict[str, list[str]] = {}
         for _rid, _pid in run_project_by_id.items():
             _ids_by_project.setdefault(_pid, []).append(_rid)
+        # The runs and steps just read (spec, code_hold, every step with its output) are
+        # handed over, not read a second time (console navigation perf, 2026-12-08).
         for _pid, _pids in _ids_by_project.items():
-            _actions.update(_run_actions.actions_for(connection, _pid, _pids))
+            _actions.update(_run_actions.actions_for(connection, _pid, _pids,
+                                                     prefetched=(runs, steps)))
 
         # A DEPLOY STEP THAT SHIPS TO A STACK TARGET IS THAT DEPLOYMENT'S APPROVAL.
         #
@@ -27731,8 +27735,13 @@ def list_delivery_runs(
         # progress, Open app — instead of the per-app "Where it ships / Set target" flow.
         # Asked of the same function the runner uses, so the page and the run cannot disagree.
         from boss_engine.services.workflow_capability_runner import (
+            run_context_from as _run_context_from,
+        )
+        from boss_engine.services.workflow_capability_runner import (
             stack_deploy_for_step as _stack_deploy_for_step,
         )
+
+        _runs_by_id = {r["id"]: r for r in runs}
 
         _stack: dict[tuple[str, str], dict] = {}
         _specs_by_run = {
@@ -27749,10 +27758,14 @@ def list_delivery_runs(
                 continue
             _run_pid = run_project_by_id.get(_s["workflow_run_id"], project_id)
             try:
+                _rid = _s["workflow_run_id"]
                 _found = _stack_deploy_for_step(
-                    connection, _run_pid, run_id=_s["workflow_run_id"],
+                    connection, _run_pid, run_id=_rid,
                     spec_step=_spec_step, status=str(_s["status"] or ""),
-                    output=_s["output"], default_owner=_owner)
+                    output=_s["output"], default_owner=_owner,
+                    # From the steps read above, not one more read of every output per run.
+                    run_context=lambda _rid=_rid: _run_context_from(
+                        connection, _rid, steps, _runs_by_id[_rid]))
             except Exception:  # noqa: BLE001 — the page renders without it
                 _found = None
             if _found:

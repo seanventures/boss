@@ -29,6 +29,7 @@
 
 /** A kept answer older than this is not drawn after a page load (it would mislead, not help). */
 import { onChanged } from "../app/changed";
+import { WRITING_GET_TWIN_HEADER, WRITING_GET_TWIN_SUFFIX } from "./writing-get";
 
 export const KEEP_MAX_AGE_MS = 30 * 60_000;
 /** One entry larger than this is kept in memory only. */
@@ -78,6 +79,14 @@ const READS = new Set(["GET", "HEAD", "OPTIONS"]);
  *  wrapper installed later is known to be the same transport underneath. */
 type Fetch = typeof fetch & { __bossPxWrites?: true; __bossInner?: unknown };
 
+function hasHeader(input: RequestInfo | URL, init: RequestInit | undefined, name: string): boolean {
+  const headers = init?.headers ?? (typeof Request !== "undefined" && input instanceof Request ? input.headers : undefined);
+  if (!headers) return false;
+  if (typeof Headers !== "undefined" && headers instanceof Headers) return headers.has(name);
+  if (Array.isArray(headers)) return headers.some(([k]) => k.toLowerCase() === name);
+  return Object.keys(headers).some((k) => k.toLowerCase() === name);
+}
+
 /** Does this answered request change what BOSS would say? A same-origin non-read that succeeded. */
 export function endsKeptAnswers(input: RequestInfo | URL, init: RequestInit | undefined,
                                 response: Pick<Response, "ok">): boolean {
@@ -89,7 +98,13 @@ export function endsKeptAnswers(input: RequestInfo | URL, init: RequestInit | un
     const raw = typeof input === "string" ? input : input instanceof URL ? input.toString()
       : (input as Request).url;
     const here = typeof window !== "undefined" ? window.location.href : "http://localhost/";
-    return new URL(raw, here).origin === new URL(here).origin;
+    const url = new URL(raw, here);
+    // A WRITING GET'S POST TWIN (lib/writing-get.ts, `<read>/load`) is a read the API answers
+    // through POST because it seeds or opens as it answers. Known by the request itself — the
+    // header only the console's twin call sends, on a `/load` path — never by the path alone:
+    // `POST /v1/ambient/demo/load` (Load demo) is a real write.
+    if (url.pathname.endsWith(WRITING_GET_TWIN_SUFFIX) && hasHeader(input, init, WRITING_GET_TWIN_HEADER)) return false;
+    return url.origin === new URL(here).origin;
   } catch {
     return false;
   }
@@ -234,16 +249,17 @@ function remember(url: string, body: unknown, seq: number): void {
 }
 
 /**
- * GET `url` once for every reader asking now. `fresh` (a console change, a Retry) never joins a
- * request sent before it.
+ * GET `url` once for every reader asking now. `fresh` (after a console change) joins only a
+ * request sent after the last change; `own` (a person's Retry) always sends its own.
  */
-export function pxGet(url: string, opts: { fresh?: boolean } = {}): Promise<PxAnswer> {
+export function pxGet(url: string, opts: { fresh?: boolean; own?: boolean } = {}): Promise<PxAnswer> {
   sameTransport();
   listen();
   const now = Date.now();
   const flying = inflight.get(url);
   // A change makes every reader re-ask at once: they share ONE request sent after the change.
-  if (flying && (!opts.fresh || flying.seq > changedAt)) return flying.p;
+  // `own` (a person's Retry) never joins anything: it is its own request, sent now.
+  if (flying && !opts.own && (!opts.fresh || flying.seq > changedAt)) return flying.p;
   sent += 1;
   order += 1;
   const seq = order;

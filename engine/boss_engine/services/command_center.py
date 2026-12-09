@@ -549,6 +549,12 @@ def assemble(*, project_id: str, runs: list[Mapping[str, Any]],
     }
 
 
+#: The step columns `assemble` reads (what this read selected before it also fed `load_runs`).
+_ASSEMBLE_STEP_KEYS = ("workflow_run_id", "step_id", "step_kind", "status", "output", "last_error",
+                       "decision_id", "started_at", "completed_at", "updated_at", "approval",
+                       "decision_status")
+
+
 def read(connection, settings, project_id: str,
          now: Optional[datetime] = None, *,
          setup_out: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -569,7 +575,7 @@ def read(connection, settings, project_id: str,
         text(
             """
             SELECT r.id, r.status, r.actor, r.input, r.blocked_reason, r.error,
-                   r.created_at, r.updated_at, r.completed_at,
+                   r.created_at, r.updated_at, r.completed_at, r.code_hold,
                    d.workflow_key, d.name AS workflow_name, v.version, v.spec
             FROM workflow_runs r
             JOIN workflow_definitions d ON d.id = r.workflow_definition_id
@@ -585,14 +591,20 @@ def read(connection, settings, project_id: str,
         {"project_id": project_id, "live": sorted(LIVE_RUN),
          "since": now - STALE_FAILURE},
     ).mappings()]
-    steps: list[dict[str, Any]] = []
+    # THE STEPS ARE READ ONCE (console navigation perf, 2026-12-08). This read and `load_runs`
+    # below each fetched every step of the last 60 runs with its whole `output` (build logs,
+    # review text): on an install with long-lived runs that is megabytes of JSON parsed twice per
+    # Command Center read, polled every 10 s. One query with both readers' columns; `load_runs`
+    # is handed these rows instead of reading them again.
+    step_rows: list[dict[str, Any]] = []
     if runs:
-        steps = [dict(s) for s in connection.execute(
+        step_rows = [dict(s) for s in connection.execute(
             text(
                 """
-                SELECT s.workflow_run_id, s.step_id, s.step_kind, s.status, s.output,
+                SELECT s.id, s.workflow_run_id, s.step_id, s.step_kind, s.status, s.output,
                        s.last_error, s.decision_id, s.started_at, s.completed_at,
-                       s.updated_at, s.binding_snapshot->'approval' AS approval,
+                       s.updated_at, s.created_at, s.iteration, s.binding_snapshot,
+                       s.binding_snapshot->'approval' AS approval,
                        dd.status AS decision_status
                 FROM workflow_step_runs s
                 LEFT JOIN decisions dd ON dd.id = s.decision_id
@@ -602,6 +614,7 @@ def read(connection, settings, project_id: str,
             ),
             {"ids": [r["id"] for r in runs]},
         ).mappings()]
+    steps = [{k: s[k] for k in _ASSEMBLE_STEP_KEYS} for s in step_rows]
     decisions = [dict(d) for d in connection.execute(
         text(
             """
@@ -641,7 +654,8 @@ def read(connection, settings, project_id: str,
 
         logging.getLogger("boss.command_center").warning(
             "could not read the builds that need the operator", exc_info=True)
-    loaded = load_runs(connection, project_id, [r["id"] for r in runs])
+    loaded = load_runs(connection, project_id, [r["id"] for r in runs],
+                       prefetched=(runs, step_rows))
     stopped = {run_id: stopped_for_operator(run, run_steps)
                for run_id, (run, run_steps) in loaded.items()}
     # The note somebody wrote when they said no to a gate: the reason on its failed-step card.
