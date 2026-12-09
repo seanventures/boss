@@ -599,6 +599,13 @@ describe("Work (screens 5, 5b)", () => {
     expect(params().get("wp")).toBeNull();
     expect(tid("px-drawer-work")!.getAttribute("data-chat-full")).toBeNull();
     unmount();
+    // AN OLD LINK STILL LANDS (rc10.32 panels, notifications): `build:<root>` opens that build —
+    // its cockpit drawer, on the same build — never "not found" and never a blank page.
+    engine();
+    await openProject("&tab=work&drawer=build:crun_aml&wp=full");
+    expect(tid("px-drawer-cockpit")).not.toBeNull();
+    expect(tid("px-drawer-cockpit-full")!.getAttribute("href")).toContain("build=crun_aml");
+    unmount();
     engine();
     await openProject("&tab=work");
     await press(tid("px-work-board"));

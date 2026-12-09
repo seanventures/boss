@@ -44,6 +44,8 @@ async function open(search: string, role: "owner" | "operator" | "viewer" = "own
 }
 /** Only the open change's own branch (FEAT) has its head: anything else compared has none. */
 function compareOf(c: Call) {
+  // The PR list answered (Open a PR is offered only then): BOSS records no PR for these heads.
+  if (c.method === "GET" && c.path === `${base}/pulls`) return { body: { repository: "local_p1/gateway", items: [], changes: {}, prs: {} } };
   if (c.path !== `${base}/compare` || new URLSearchParams(c.search).get("head") === FEAT.name) return undefined;
   const got = answer(c) as { body: Record<string, unknown> };
   return { body: { ...got.body, head_sha: OLD.sha } };
@@ -97,6 +99,30 @@ describe("P1-5 Compare with no PR: Open a PR", () => {
     await mountAs(<RepoTab ctx={ctx()} fallback={<p>History</p>} />, "owner");
     await click(tid("rp-open-pr"));
     expect(tid("rp-open-pr-error")!.textContent).toBe("There is no branch fix/old to propose.");
+    expect(tid("rp-opened-pr")).toBeNull();
+  });
+});
+
+describe("P1-5 (#503 review): never offered blind, never a refresh", () => {
+  it("is not offered until the PR list has answered; a failed list offers nothing", async () => {
+    window.history.replaceState(null, "", `/?project_id=${P}&area=project&tab=repo&rv=compare&base=main&head=${encodeURIComponent(OLD.name)}`);
+    calls = stubFetch((c) => (c.path === `${base}/pulls` && c.method === "GET" ? { status: 503, body: { error: "down", message: "down" } }
+      : compareOf(c) ?? answer(c)));
+    await mountAs(<RepoTab ctx={ctx()} fallback={<p>History</p>} />, "owner");
+    expect(tid("rp-open-pr")).toBeNull();
+    expect(tid("rp-pr-checking")).not.toBeNull();
+    expect(pullPosts()).toEqual([]);
+  });
+
+  it("an open PR for this branch into another base is linked, not replaced", async () => {
+    window.history.replaceState(null, "", `/?project_id=${P}&area=project&tab=repo&rv=compare&base=main&head=${encodeURIComponent(OLD.name)}`);
+    calls = stubFetch((c) => (c.method === "POST" && c.path === `${base}/pulls`
+      ? { status: 409, body: { error: "pull_open_elsewhere", number: 4, href: `/changes/${P}/4`, message: "fix/old already has an open PR #4 into develop." } }
+      : compareOf(c) ?? answer(c)));
+    await mountAs(<RepoTab ctx={ctx()} fallback={<p>History</p>} />, "owner");
+    await click(tid("rp-open-pr"));
+    expect(tid("rp-open-pr-error")!.textContent).toContain("open PR #4 into develop");
+    expect(tid("rp-open-pr-elsewhere")!.getAttribute("href")).toBe(`/changes/${P}/4`);
     expect(tid("rp-opened-pr")).toBeNull();
   });
 });

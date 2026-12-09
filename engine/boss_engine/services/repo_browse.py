@@ -907,10 +907,10 @@ def binding_for(c: Any, project_id: str, repo: Optional[str] = None) -> dict[str
 Opener = Callable[[], GitRepo]
 
 
-def _local_provider(c: Any, settings: Any, project_id: str, row: dict[str, Any]) -> Opener:
-    """BOSS's own bare repository — only the CALLING project's. A local owner names the project
-    whose directory it reads (`local_<project>`), so a binding row naming another project's
-    owner must never open that project's repository (BOSSAPP-1576 review, blocker 1)."""
+def require_own_local(project_id: str, row: dict[str, Any]) -> None:
+    """A local owner names the project whose directory it is (`local_<project>`): a binding row
+    naming another project's owner is never this project's repository — for a read or a write
+    (BOSSAPP-1576 review, blocker 1; #503 review, blocker 3)."""
     try:
         owner_project = local_repo.project_of(str(row.get("owner") or ""))
     except local_repo.LocalRepoError:
@@ -918,6 +918,11 @@ def _local_provider(c: Any, settings: Any, project_id: str, row: dict[str, Any])
     if owner_project != project_id:
         raise RepoBrowseError("That repository is not bound to this project.", 404,
                               "repository_not_bound")
+
+
+def _local_provider(c: Any, settings: Any, project_id: str, row: dict[str, Any]) -> Opener:
+    """BOSS's own bare repository — only the CALLING project's (require_own_local)."""
+    require_own_local(project_id, row)
     git_dir = local_repo.bare_path(row["owner"], row["name"], settings)
 
     def opener() -> GitRepo:
@@ -1250,6 +1255,26 @@ def locate(c: Any, settings: Any, project_id: str, repo: Optional[str] = None) -
         found.binding = binding
         return found
     return opened
+
+
+def pull_host(c: Any, settings: Any, project_id: str, repo: Optional[str] = None, *,
+              engine: Any = None) -> tuple[Any, dict[str, Any], bool]:
+    """THE WRITE SIDE OF locate: the repository host adapter that opens a PR on the binding
+    `repo` names (default the primary) — (adapter, binding row, is_local). The same binding rule
+    and the same local-owner guard as a read: a row naming another project's local repository
+    is refused before any write."""
+    row = binding_for(c, project_id, repo)
+    local = local_repo.is_local_owner(row.get("owner")) or str(row.get("host") or "") == "local"
+    if local:
+        require_own_local(project_id, row)
+        from .local_repo_host import LocalGitAdapter
+
+        owner, _, name = str(row["full_name"]).partition("/")
+        return (LocalGitAdapter(settings, owner=owner, repo=name, project_id=project_id,
+                                engine=engine), row, True)
+    from . import change_review
+
+    return change_review.github_adapter_for(c, settings, project_id, str(row["id"])), row, False
 
 
 def open_repo(c: Any, settings: Any, project_id: str, repo: Optional[str] = None) -> GitRepo:

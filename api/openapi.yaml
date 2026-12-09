@@ -38807,6 +38807,71 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - projects
+      summary: Repo Open Pull
+      description: 'Open a pull request from `head` into `base` on a repository bound to THIS project,
+        through
+
+        the binding''s own host adapter (repo_browse.pull_host: the same binding rule and local-owner
+
+        guard as every read). A local repository''s "PR" is its change set. Needs `repository:push`.
+
+
+        NEVER A REFRESH (#503 review): an open PR or change set for that head is returned UNCHANGED
+
+        when it has the same base (`existing: true`), and refused (409 `pull_open_elsewhere`) when its
+
+        base differs — a build''s PR keeps its own title and body. Only a head with no open PR is
+
+        created.'
+      operationId: post_v1_projects_project_id_repo_pulls_4a93df04
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenPullBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Repo Open Pull V1 Projects  Project Id  Repo Pulls Post
+                $ref: '#/components/schemas/OpenPullResponse'
+        '404':
+          description: No such repository, ref or path
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+        '403':
+          description: The project's connection cannot read it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+        '422':
+          description: A refused ref or path, or a binary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
+        '503':
+          description: Unreachable, with no recent verified copy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepoRefusal'
   /v1/projects/{project_id}/repo/about:
     get:
       tags:
@@ -114040,6 +114105,75 @@ components:
       - project_id
       title: OpenProjectBody
       description: Document project fields without changing handlers' input coercion.
+    OpenPullBody:
+      properties:
+        repo:
+          anyOf:
+          - type: string
+            maxLength: 300
+          - type: 'null'
+          title: Repo
+        base:
+          type: string
+          maxLength: 250
+          minLength: 1
+          title: Base
+        head:
+          type: string
+          maxLength: 250
+          minLength: 1
+          title: Head
+        title:
+          anyOf:
+          - type: string
+            maxLength: 300
+          - type: 'null'
+          title: Title
+        body:
+          anyOf:
+          - type: string
+            maxLength: 20000
+          - type: 'null'
+          title: Body
+      type: object
+      required:
+      - base
+      - head
+      title: OpenPullBody
+    OpenPullResponse:
+      properties:
+        source:
+          type: string
+          title: Source
+        number:
+          type: integer
+          title: Number
+        url:
+          type: string
+          title: Url
+        href:
+          type: string
+          title: Href
+        base:
+          type: string
+          title: Base
+        head:
+          type: string
+          title: Head
+        existing:
+          type: boolean
+          title: Existing
+          default: false
+      additionalProperties: true
+      type: object
+      required:
+      - source
+      - number
+      - url
+      - href
+      - base
+      - head
+      title: OpenPullResponse
     OpsDigestRequest:
       properties:
         project_id:
@@ -120746,6 +120880,16 @@ components:
         boundary:
           type: boolean
           title: Boundary
+        previous_sha:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Previous Sha
+        previous_path:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Previous Path
       additionalProperties: true
       type: object
       required:

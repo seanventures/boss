@@ -172,7 +172,9 @@ export const repoApi = {
 };
 
 /** What POST …/repo/pulls answers: the PR (or change set) now open for that head. */
-export type OpenedPull = { source: "local" | "github"; number: number; url: string; href: string; base: string; head: string };
+export type OpenedPull = { source: "local" | "github"; number: number; url: string; href: string; base: string; head: string;
+  /** It was already open for this head and base: returned unchanged, never refreshed. */
+  existing?: boolean };
 
 /** Search hits grouped by file, in the order the API found them. */
 export function byFile<T extends { file: string }>(hits: T[]): { file: string; items: T[] }[] {

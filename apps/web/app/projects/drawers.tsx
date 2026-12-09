@@ -179,8 +179,9 @@ function useWholePage(): [boolean, (on: boolean) => void] {
   return [full, (v: boolean) => { writePxUrl({ wp: v ? "full" : null }, "replace"); setFull(v); }];
 }
 
-/** THE WORK PANEL (v2, work-panel.tsx) in the drawer: a Work row's click, `drawer=work:<id>`,
- *  `run:` and `build:` links, and ⤢ (`wp=full`) for the whole screen. */
+/** THE WORK PANEL (v2, work-panel.tsx) in the drawer: a Work row's click, `drawer=work:<id>`
+ *  and `run:` links, and ⤢ (`wp=full`) for the whole screen. (`build:<id>` is the build's
+ *  cockpit drawer, W4b; the engine's work rows link `work:<id>`.) */
 function WorkDrawer({ ctx, w, onClose }: { ctx: PxCtx; w: WorkItem; onClose: () => void }) {
   const [full, setFull] = useWholePage();
   const task = useMemo(() => taskOf(groupTasks((ctx.work?.items ?? []).filter((x) => x.origin !== "ticket_import")), w.id), [ctx.work, w.id]);

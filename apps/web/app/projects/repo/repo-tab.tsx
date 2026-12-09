@@ -33,7 +33,7 @@ import type {
 } from "@boss/api-client";
 
 import { useAreaKeydown } from "../../../lib/area-keys";
-import { idGet } from "../../../lib/identity/api";
+import { IdentityError, idGet } from "../../../lib/identity/api";
 import { formatDateTime } from "../../../lib/datetime";
 import { colourise, type Tok } from "../../../lib/local-review";
 import { changedFiles, totals } from "../../../lib/change-review";
@@ -996,8 +996,10 @@ function PullsView({ ctx, repo }: { ctx: PxCtx; repo: string | null }) {
 function OpenPull({ ctx, repo, base, head, canOpen }: { ctx: PxCtx; repo: string | null; base: string | null; head: string | null; canOpen: boolean }) {
   const [busy, setBusy] = useState(false);
   const [opened, setOpened] = useState<OpenedPull | null>(null);
+  // An open PR for this head into ANOTHER base (409 pull_open_elsewhere): its link, never a refresh.
+  const [elsewhere, setElsewhere] = useState<{ href: string; number: number } | null>(null);
   const [error, setError] = useState("");
-  useEffect(() => { setOpened(null); setError(""); }, [repo, base, head]);
+  useEffect(() => { setOpened(null); setError(""); setElsewhere(null); }, [repo, base, head]);
   if (opened) {
     return <a className="lr-btn" data-kind="primary" href={pxHref(opened.href)} data-testid="rp-opened-pr" title="Its review: conversation, checks, comments">
       <GitPullRequest size={13} aria-hidden />Review PR #{opened.number}</a>;
@@ -1008,12 +1010,18 @@ function OpenPull({ ctx, repo, base, head, canOpen }: { ctx: PxCtx; repo: string
   const open = async () => {
     setBusy(true); setError("");
     try { setOpened(await repoApi.openPull(ctx.projectId, repo, base, head)); }
-    catch (e) { setError(repoRefusal(e).sentence); }
+    catch (e) {
+      setError(repoRefusal(e).sentence);
+      const b = e instanceof IdentityError ? (e.body ?? {}) as Record<string, unknown> : {};
+      if (b.error === "pull_open_elsewhere" && typeof b.href === "string") setElsewhere({ href: b.href, number: Number(b.number) });
+    }
     finally { setBusy(false); }
   };
   return (
     <>
       {error ? <span className="cs-error cs-small" role="alert" data-testid="rp-open-pr-error">{error}</span> : null}
+      {elsewhere ? <a className="lr-btn" href={pxHref(elsewhere.href)} data-testid="rp-open-pr-elsewhere" title="The PR already open for this branch">
+        <GitPullRequest size={13} aria-hidden />Review PR #{elsewhere.number}</a> : null}
       <GatedButton permission="repository:push" projectId={ctx.projectId} className="lr-btn" data-kind="primary" data-testid="rp-open-pr"
                    disabled={busy} title={`No open PR for this compare: open one from ${head} into ${base}`} onClick={() => void open()}>
         {busy ? <CircleNotch size={13} aria-hidden className="rp-spin" /> : <GitPullRequest size={13} aria-hidden />}{busy ? "Opening…" : "Open a PR"}</GatedButton>
@@ -1035,7 +1043,7 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
   const b = st.sha ? (root ? EMPTY_TREE : parent.data ?? null) : st.base ?? dflt?.base ?? refs.default_branch ?? null;
   const h = st.sha ? st.sha : st.head ?? dflt?.head ?? null;
   const cmp = useRead<RepoCompareResponse>(b && h ? `cmp:${pid}:${st.repo ?? ""}:${b}:${h}` : null, () => repoApi.compare(pid, st.repo, b!, h!));
-  const { prs } = usePrs(ctx, st.repo);
+  const { prs, facts: prFacts } = usePrs(ctx, st.repo);
   const [picked, setLayout] = useLayoutPref();
   const narrow = useNarrow();
   const layout = shownLayout(picked, narrow);
@@ -1077,6 +1085,9 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
       <span className="cs-spacer" />
       {!st.sha && d ? (pr ? <a className="lr-btn" data-kind="primary" href={pr.href} data-testid="rp-review-pr" title="Its review: conversation, checks, comments">
         <GitPullRequest size={13} aria-hidden />Review PR #{pr.number}</a>
+        // OPEN A PR ONLY ONCE THE PR LIST HAS ANSWERED (#503 review): while it loads, or when it
+        // failed, "no PR found" is not known, so nothing is offered.
+        : !prFacts ? <span className="cs-faint cs-small" data-testid="rp-pr-checking" title="Reading this repository's pull requests">Checking for an open PR…</span>
         : <OpenPull ctx={ctx} repo={st.repo} base={b} head={h} canOpen={!!h && !!b && h !== b && refs.branches.some((x) => x.name === h)} />) : null}
       {/* At 768 px and under the diff is unified (walk R-5): no Split to pick there. */}
       {narrow ? null : <LayoutToggle layout={picked} setLayout={setLayout} />}
