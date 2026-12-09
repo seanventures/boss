@@ -75,82 +75,146 @@ def _is_http_url(url: str) -> bool:
 # is held to the identity outbound client's address rules (identity/http.public_destination): no
 # loopback, private, link-local / cloud metadata (169.254.169.254), CGNAT, ULA, mapped forms, and
 # no single-label compose names (api, kg-mcp, model-gateway, egress) or host.docker.internal.
+#
+# THE BROWSER NEVER CONNECTS ANYWHERE ITSELF. Playwright does not route redirect hops, Chromium
+# resolves names on its own (DNS rebinding), and WebSockets bypass context.route — so every request
+# the page makes is served from Python (_route_handler: the pinned, hop-checked _safe_request, then
+# route.fulfill), WebSockets are closed, and Chromium runs behind a proxy that points nowhere so a
+# request that escaped the route would fail rather than reach the network.
 MAX_REDIRECTS = 5
+MAX_BODY_BYTES = 15 * 1024 * 1024
+#: Names only the company proxy can resolve may reach the intranet behind it; refused unless the
+#: operator opts in (docs/community/ENTERPRISE_NETWORK.md).
+ALLOW_PROXY_ONLY_ENV = "BOSS_WEB_INTEL_ALLOW_PROXY_ONLY_NAMES"
 #: Tests inject an httpx.MockTransport here; None is the real network.
 _HTTP_TRANSPORT = None
+#: Chromium's own connections go here and fail: nothing listens on the discard port.
+DEAD_PROXY = "http://127.0.0.1:9"
+BROWSER_ARGS = (
+    f"--proxy-server={DEAD_PROXY}",
+    "--proxy-bypass-list=<-loopback>",         # loopback too goes to the dead proxy
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+)
+_DROP_REQUEST_HEADERS = frozenset({"host", "content-length", "connection", "accept-encoding",
+                                   "transfer-encoding", "proxy-authorization", "upgrade"})
+_DROP_RESPONSE_HEADERS = frozenset({"content-encoding", "content-length", "transfer-encoding",
+                                    "connection"})
 
 
-def _get_pinned(url: str, addrs: list[str]):
-    """One GET, no redirects, connected to an address public_destination checked (so DNS
-    rebinding cannot swap it): the URL names the IP, Host and TLS SNI/verification the name."""
+def _allow_proxy_only() -> bool:
+    return (os.environ.get(ALLOW_PROXY_ONLY_ENV) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _destination(url: str) -> list[str]:
+    return public_destination(url, allow_proxy_only=_allow_proxy_only())
+
+
+def _send_pinned(method: str, url: str, addrs: list[str], headers: dict, body):
+    """One request, no redirects, connected to an address public_destination checked (so DNS
+    rebinding cannot swap it): the URL names the IP, Host and TLS SNI/verification the name. The
+    body is read up to MAX_BODY_BYTES."""
     import httpx
 
     parts = urlsplit(url)
+    targets: list[tuple[str, dict, dict]] = []
+    if not addrs:            # a public address literal, or (opted in) a proxy-only name
+        targets.append((url, dict(headers), {}))
+    for ip in addrs:
+        netloc = f"[{ip}]" if ":" in ip else ip
+        if parts.port:
+            netloc += f":{parts.port}"
+        pinned = urlunsplit((parts.scheme, netloc, parts.path or "/", parts.query, ""))
+        extensions = {"sni_hostname": parts.hostname} if parts.scheme == "https" else {}
+        targets.append((pinned, {**headers, "Host": parts.netloc}, extensions))
+    failure: Exception | None = None
     with httpx.Client(timeout=20.0, follow_redirects=False, transport=_HTTP_TRANSPORT) as client:
-        if not addrs:            # a public address literal, or a name only the proxy resolves
-            return client.get(url)
-        failure: Exception | None = None
-        for ip in addrs:
-            netloc = f"[{ip}]" if ":" in ip else ip
-            if parts.port:
-                netloc += f":{parts.port}"
-            pinned = urlunsplit((parts.scheme, netloc, parts.path or "/", parts.query, ""))
-            extensions = {"sni_hostname": parts.hostname} if parts.scheme == "https" else {}
+        for target, sent, extensions in targets:
             try:
-                return client.get(pinned, headers={"Host": parts.netloc}, extensions=extensions)
+                with client.stream(method, target, headers=sent, content=body,
+                                   extensions=extensions) as response:
+                    chunks, size = [], 0
+                    for chunk in response.iter_bytes():
+                        size += len(chunk)
+                        if size > MAX_BODY_BYTES:
+                            raise OutboundRefused("response larger than 15 MiB")
+                        chunks.append(chunk)
+                    kept = [(k, v) for k, v in response.headers.multi_items()
+                            if k.lower() not in _DROP_RESPONSE_HEADERS]
+                    return httpx.Response(response.status_code, headers=kept,
+                                          content=b"".join(chunks))
             except httpx.ConnectError as exc:
                 failure = exc
-        raise failure or OutboundRefused("connection failed")
+    raise failure or OutboundRefused("connection failed")
 
 
-def _safe_get(url: str):
-    """GET with every redirect hop checked and pinned. Returns (final_url, response)."""
-    current = url
+def _safe_request(method: str, url: str, headers: dict | None = None, body=None):
+    """A request with every redirect hop checked and pinned. Returns (final_url, response)."""
+    current, method, headers = url, method.upper(), dict(headers or {})
     for _hop in range(MAX_REDIRECTS + 1):
-        response = _get_pinned(current, public_destination(current))
+        response = _send_pinned(method, current, _destination(current), headers, body)
         location = response.headers.get("location")
         if response.status_code in (301, 302, 303, 307, 308) and location:
-            current = urljoin(current, location)
+            following = urljoin(current, location)
+            if urlsplit(following).netloc.lower() != urlsplit(current).netloc.lower():
+                headers = {k: v for k, v in headers.items()
+                           if k.lower() not in ("cookie", "authorization")}
+            if response.status_code == 303 or (response.status_code in (301, 302)
+                                               and method == "POST"):
+                method, body = "GET", None
+            current = following
             continue
         return current, response
     raise OutboundRefused("too many redirects")
 
 
-def _route_guard():
-    """A Playwright route handler: every request the page makes (navigation, redirect target,
-    subresource, fetch/XHR, websocket upgrade) to a refused address is aborted. Hosts are judged
-    once per browser session."""
-    judged: dict[tuple[str, str], bool] = {}
+def _safe_get(url: str):
+    return _safe_request("GET", url)
 
-    def handle(route) -> None:
-        url = route.request.url
-        parts = urlsplit(url)
-        scheme = (parts.scheme or "").lower()
-        if scheme in ("data", "blob", "about"):
-            route.continue_()
-            return
-        checked = {"ws": "http", "wss": "https"}.get(scheme, scheme)
-        if checked not in ("http", "https"):
-            route.abort("blockedbyclient")
-            return
-        key = (checked, parts.netloc.lower())
-        if key not in judged:
-            try:
-                public_destination(urlunsplit((checked, parts.netloc, "/", "", "")))
-                judged[key] = True
-            except OutboundRefused:
-                judged[key] = False
-        if judged[key]:
-            route.continue_()
-        else:
-            route.abort("blockedbyclient")
 
-    return handle
+def _route_handler(route) -> None:
+    """Serve one browser request from Python (see the block comment above)."""
+    request = route.request
+    url = request.url
+    scheme = (urlsplit(url).scheme or "").lower()
+    if scheme not in ("http", "https"):
+        route.abort("blockedbyclient")
+        return
+    headers = {k: v for k, v in (request.headers or {}).items()
+               if k.lower() not in _DROP_REQUEST_HEADERS}
+    try:
+        _final, response = _safe_request(request.method, url, headers, request.post_data_buffer)
+    except OutboundRefused:
+        route.abort("blockedbyclient")
+        return
+    except Exception:  # noqa: BLE001 — a failed fetch is a failed load, never a direct retry
+        route.abort("failed")
+        return
+    route.fulfill(status=response.status_code,
+                  headers={k: v for k, v in response.headers.items()},
+                  body=response.content)
+
+
+def _close_web_socket(ws) -> None:
+    """Close every page WebSocket before it connects anywhere. Playwright's sync API calls this
+    handler on its event loop, outside the greenlet a sync call needs, so the sync ``ws.close()``
+    deadlocks there (seen with 1.60); the close is scheduled on that loop instead. Should it not
+    run, the dead proxy (BROWSER_ARGS) still fails the connection."""
+    import asyncio
+
+    impl = getattr(ws, "_impl_obj", None)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if impl is not None and loop is not None:
+        loop.create_task(impl.close())
+    else:
+        ws.close()
 
 
 def _refused(url: str) -> dict | None:
     try:
-        public_destination(url)
+        _destination(url)
     except OutboundRefused as exc:
         return {"error": f"refused: {exc}", "url": url}
     return None
@@ -196,11 +260,12 @@ def _with_browser(fn):
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = p.chromium.launch(headless=True, args=list(BROWSER_ARGS))
         try:
             # Service workers would fetch outside the route hook; every request goes through it.
             context = browser.new_context(service_workers="block")
-            context.route("**", _route_guard())
+            context.route("**", _route_handler)
+            context.route_web_socket("**", _close_web_socket)
             page = context.new_page()
             return fn(page)
         finally:

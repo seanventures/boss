@@ -640,7 +640,7 @@ def resolve_mcp(connection: Connection, project_id: str,
                     risk_tier=builtin["risk_tier"], data_boundary=builtin["data_boundary"],
                     description=builtin["description"],
                     publisher={"id": "boss", "name": "BOSS", "kind": "system"},
-                    provenance=builtin_provenance(), respect_operator=True,
+                    provenance=builtin_provenance(), respect_operator=True, _seed=True,
                 )
                 servers = _mcp_servers(connection, project_id)
                 match = _match(name)

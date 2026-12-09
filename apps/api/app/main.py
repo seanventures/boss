@@ -7533,9 +7533,23 @@ def list_mcp(project_id: str, check: Literal["none", "stale", "now"] = "none",
     return {"project_id": project_id, "items": items}
 
 
+#: Actors only BOSS's own code paths act as; never accepted from a client's request body.
+RESERVED_MCP_ACTORS = frozenset({"bootstrap"})
+
+
 @app.post("/v1/mcp/servers", status_code=201)
 @permit(P.MCP_SERVER_REVIEW, scope=Scope.project(body="project_id"))
 def register_mcp(payload: McpServerRegisterRequest):
+    # RESERVED FOR BOSS'S OWN SEED. A client may not claim a built-in's provenance or the seed's
+    # actor: either once exempted a server at mcp-tools from the internal-host refusal, and BOSS
+    # then presented its service token there. The registry's only exemption is now a code path
+    # (the seed flag ensure_mcp_server passes); this refuses the forgery loudly.
+    if str((payload.provenance or {}).get("source") or "").strip().lower() in (
+            "builtin", "builtin_edited"):
+        raise HTTPException(status_code=422, detail=(
+            "provenance source 'builtin' is reserved for the servers BOSS ships"))
+    if str(payload.actor or "").strip().lower() in RESERVED_MCP_ACTORS:
+        raise HTTPException(status_code=422, detail=f"actor '{payload.actor}' is reserved")
     with begin(engine) as connection:
         try:
             require_project_actor(

@@ -113,11 +113,12 @@ def internal_looking(host: str) -> bool:
     return "." not in host or host.endswith(INTERNAL_SUFFIXES)
 
 
-def public_destination(url: str) -> list[str]:
+def public_destination(url: str, *, allow_proxy_only: bool = False) -> list[str]:
     """The SAME address rules as `fetch`, for a caller that opens its own connection (web-intel's
     page fetches and its browser). Returns the host's addresses, every one of them public, for the
-    caller to PIN; [] for an address literal that is public (nothing to rebind) or a name only the
-    configured proxy can resolve. Raises OutboundRefused for a non-http(s) URL, a single-label or
+    caller to PIN; [] for an address literal that is public (nothing to rebind), or — only with
+    ``allow_proxy_only`` — a name only the configured proxy can resolve (the company proxy may
+    reach the intranet, so that is the operator's explicit choice). Raises OutboundRefused for a non-http(s) URL, a single-label or
     internal-suffix name (compose services such as api, kg-mcp, host.docker.internal), or a name or
     literal that is — or resolves to ANY — loopback, private, link-local (cloud metadata), CGNAT,
     ULA, IPv4-mapped/6to4/NAT64 forms of those, multicast or unspecified. No private allow-list:
@@ -146,7 +147,7 @@ def public_destination(url: str) -> list[str]:
     try:
         addrs = _resolve(host, port)
     except OSError as exc:
-        if _proxy_for(url) is not None:
+        if allow_proxy_only and _proxy_for(url) is not None:
             return []                         # the proxy resolves it (outside names only, above)
         raise OutboundRefused(f"cannot resolve {host} ({type(exc).__name__})") from exc
     if not addrs:

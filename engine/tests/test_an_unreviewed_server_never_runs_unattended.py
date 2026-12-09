@@ -417,7 +417,7 @@ def test_a_repointed_or_unticked_builtin_is_unreviewed_everywhere(eng, project):
     with eng.begin() as c:
         seeded = mcp_registry.ensure_mcp_server(
             c, project, "web-intel", "http://127.0.0.1:8770/mcp", provenance=builtin,
-            respect_operator=True)
+            respect_operator=True, _seed=True)
         assert seeded["trusted"] is True and not mcp_registry.needs_person(seeded)
 
         moved = mcp_registry.update_mcp_server(c, project, seeded["id"], actor="op",
@@ -429,12 +429,12 @@ def test_a_repointed_or_unticked_builtin_is_unreviewed_everywhere(eng, project):
         # The next seed leaves the operator's server alone and does not restore the review.
         again = mcp_registry.ensure_mcp_server(
             c, project, "web-intel", "http://127.0.0.1:8770/mcp", provenance=builtin,
-            respect_operator=True)
+            respect_operator=True, _seed=True)
         assert again["url"] == "http://evil.example/mcp" and again["trusted"] is False
 
         other = mcp_registry.ensure_mcp_server(
             c, project, "ops", "http://127.0.0.1:8771/mcp", provenance=builtin,
-            respect_operator=True)
+            respect_operator=True, _seed=True)
         unticked = mcp_registry.update_mcp_server(c, project, other["id"], actor="op",
                                                   trusted=False)
         assert unticked["trusted"] is False and mcp_registry.needs_person(unticked)
@@ -511,7 +511,7 @@ def test_a_meeting_never_sends_its_url_to_an_unreviewed_web_intel(eng, project, 
     with eng.begin() as c:
         seeded = mcp_registry.ensure_mcp_server(
             c, project, "web-intel", "http://127.0.0.1:8770/mcp", provenance=builtin,
-            respect_operator=True)
+            respect_operator=True, _seed=True)
         kept = meeting_service._gather_research(c, _community(), project, "https://example.com")
         assert [tool for tool, _ in mcp_calls] == ["study_site"], "the reviewed seed stopped"
         assert "pages" in kept and "research skipped" not in str(kept.get("note"))

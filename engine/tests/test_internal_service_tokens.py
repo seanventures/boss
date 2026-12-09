@@ -336,3 +336,34 @@ def test_the_check_lets_other_addresses_and_the_seed_through():
     assert internal_mcp_host_problem("https://mcp.example.com/mcp") is None
     assert internal_mcp_host_problem("http://host.docker.internal:7000/mcp") is None
     assert builtin_provenance()["source"] == "builtin"    # the seed is exempt by provenance
+
+
+def test_only_the_seeds_code_path_is_exempt_never_a_callers_values():
+    """#509 re-review: provenance source "builtin" and actor "bootstrap" came from the request
+    body. Neither exempts a registration now; only register_mcp_server(_seed=True), which
+    ensure_mcp_server passes for BOSS's own seed."""
+    import inspect
+
+    from boss_engine.bootstrap import builtin_provenance
+    from boss_engine.services import mcp_registry
+    from boss_engine.services.mcp_registry import McpServerError, register_mcp_server
+
+    for extra in ({"provenance": builtin_provenance()}, {"actor": "bootstrap"},
+                  {"provenance": builtin_provenance(), "actor": "bootstrap"}):
+        with pytest.raises(McpServerError, match="BOSS's own built-in tool servers"):
+            register_mcp_server(None, "p", "forged", "http://mcp-tools:8770/mcp",
+                                **{"actor": "ceo", **extra})
+    # The seed's callers pass _seed=True; no API route does.
+    root = ROOT / "engine" / "boss_engine"
+    seeders = sorted(str(p.relative_to(ROOT)) for p in root.rglob("*.py")
+                     if "_seed=True" in p.read_text(encoding="utf-8"))
+    assert seeders == sorted([
+        "engine/boss_engine/bootstrap.py",
+        "engine/boss_engine/services/knowledge/aml_sample.py",
+        "engine/boss_engine/services/knowledge/dq_platform.py",
+        "engine/boss_engine/services/shipped_cast.py",
+        "engine/boss_engine/services/step_agents.py",
+    ]), seeders
+    api = (ROOT / "apps" / "api" / "app").rglob("*.py")
+    assert not [p for p in api if "_seed=True" in p.read_text(encoding="utf-8")]
+    assert "_seed" in inspect.signature(mcp_registry.ensure_mcp_server).parameters

@@ -332,16 +332,16 @@ def test_a_reseed_respects_what_the_operator_did(eng, project):
     had removed."""
     with eng.begin() as c:
         seeded = reg.ensure_mcp_server(c, project, "web-intel", "http://127.0.0.1:8770/mcp",
-                                       respect_operator=True)
+                                       respect_operator=True, _seed=True)
         reg.update_mcp_server(c, project, seeded["id"], actor="operator",
                               url="http://web-intel:8770/mcp")
         again = reg.ensure_mcp_server(c, project, "web-intel", "http://127.0.0.1:8770/mcp",
-                                      respect_operator=True)
+                                      respect_operator=True, _seed=True)
         doc = reg.ensure_mcp_server(c, project, "doc-render", "http://127.0.0.1:8771/mcp",
-                                    respect_operator=True)
+                                    respect_operator=True, _seed=True)
         reg.delete_mcp_server(c, project, doc["id"], actor="operator")
         gone = reg.ensure_mcp_server(c, project, "doc-render", "http://127.0.0.1:8771/mcp",
-                                     respect_operator=True)
+                                     respect_operator=True, _seed=True)
     assert again["url"] == "http://web-intel:8770/mcp"
     assert gone is None
     # Remembered in seed_exclusions — the record every seed path asks — and lifted when a person

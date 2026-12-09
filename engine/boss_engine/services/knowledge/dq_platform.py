@@ -191,7 +191,7 @@ def load_platform(connection: Connection, *, project_id: str, actor: str) -> dic
             risk_tier=server["risk_tier"], data_boundary="internal",
             description=server["description"],
             publisher={"id": "boss", "name": "BOSS", "kind": "system"},
-            provenance={**builtin_provenance(), "sample": "dq"}, respect_operator=True)
+            provenance={**builtin_provenance(), "sample": "dq"}, respect_operator=True, _seed=True)
         registered.append({"name": server["name"], "registered": row is not None})
 
     ids: dict[tuple[str, str], str] = {}

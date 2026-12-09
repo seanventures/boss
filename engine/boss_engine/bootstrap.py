@@ -315,7 +315,7 @@ def _seed_project_defaults(
             provenance=builtin_provenance(),
             # A re-seed must not undo the operator: a server they edited keeps their URL and
             # tier, and one they removed stays removed. See ensure_mcp_server.
-            respect_operator=True,
+            respect_operator=True, _seed=True,
         )
     # THE CONNECTOR CATALOG (BOSSAPP-849): a project made after boot gets the definitions now,
     # not at the next restart. Idempotent; its own savepoints.

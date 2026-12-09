@@ -1279,6 +1279,9 @@ services:
       # The secret the api and worker present (BOSSAPP-1532 refuses callers without one). Unset,
       # BOSS's own checks and runs are refused and Skills & MCP names this variable.
       BOSS_MCP_TOOLS_TOKEN: ${BOSS_MCP_TOOLS_TOKEN:-}
+      # web-intel refuses names only the company proxy resolves unless this is 1
+      # (docs/community/ENTERPRISE_NETWORK.md).
+      BOSS_WEB_INTEL_ALLOW_PROXY_ONLY_NAMES: ${BOSS_WEB_INTEL_ALLOW_PROXY_ONLY_NAMES:-}
     volumes:
       # The company CA (installer's copy of BOSS_EXTRA_CA_FILE; empty when none). Never created
       # by Docker: a missing file fails `up` loudly instead of becoming a directory that breaks
