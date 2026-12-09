@@ -257,6 +257,12 @@ describe("needs you", () => {
     expect(tid("cc2-load-error")).toBeNull();
     expect($('[data-testid="command-center"]')?.getAttribute("data-loading")).toBe("true");
     expect($('[data-testid="command-center"]')?.hasAttribute("data-stale")).toBe(false);
+    // NO OUTAGE WORDING ANYWHERE: not the headline, not a card, not a dot's tooltip or label.
+    const root = $('[data-testid="command-center"]')!;
+    const words = [root.textContent ?? "", ...[...root.querySelectorAll("[title],[aria-label]")]
+      .flatMap((e) => [e.getAttribute("title") ?? "", e.getAttribute("aria-label") ?? ""])].join(" | ");
+    expect(words).not.toMatch(/can.t reach|unavailable|unreachable|outage/i);
+    expect(tid("cc-next-action")?.getAttribute("data-kind")).toBe("loading");
     unmount();
     // A read that failed is still said.
     await mount(page(null, { projectId: "p-first-load", initialError: "Postgres is not reachable." }));

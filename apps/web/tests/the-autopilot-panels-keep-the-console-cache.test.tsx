@@ -20,7 +20,7 @@ vi.mock("next/navigation", () => ({
 const cache = await import("../lib/px-cache");
 const { FocusedAgents } = await import("../app/focused-agents-ui");
 const { ProcessManager } = await import("../app/process-manager-ui");
-const { readProcessManager } = await import("../lib/autopilot-reads");
+const { readProcessManager } = await import("../lib/console-reads");
 
 const keptKeys = () => Object.keys(window.sessionStorage).filter((k) => k.startsWith("boss.px1:"));
 let calls: Call[];
@@ -62,7 +62,7 @@ it("their loads are GETs, never server actions (a server action is a POST the wa
   const { codeOnly } = await import("./_helpers/source");
   for (const [file, read] of [["app/focused-agents-ui.tsx", "readFocusedAgents("], ["app/process-manager-ui.tsx", "readProcessManager("]]) {
     const code = codeOnly(file);
-    expect(code, file).toContain(read);
+    expect(code, file).toContain(`callAction(${read.replace("(", "")}, undefined, "autopilot:read")`);
     expect(code, file).not.toMatch(/callAction\(load[A-Za-z]*Action/);
   }
 });

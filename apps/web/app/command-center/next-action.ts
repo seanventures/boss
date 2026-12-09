@@ -6,7 +6,7 @@ import type { CommandCenterView } from "../../lib/command-center-view";
 import { decisionPatch, runPatch } from "../agents/live-util";
 
 export type NextAction = {
-  kind: "unknown" | "blocked" | "decision" | "setup" | "stopped" | "active" | "result" | "empty";
+  kind: "loading" | "unknown" | "blocked" | "decision" | "setup" | "stopped" | "active" | "result" | "empty";
   title: string;
   detail: string;
   label?: string;
@@ -30,7 +30,11 @@ function attentionAction(item: AttentionItem, kind: NextAction["kind"]): NextAct
 /** The hero's one action, said in words: a record's id is never its headline (tester round 2:
  *  "Reconcile expired model invocation minv_5733948397584a8182c7"). */
 export function nextAction(view: CommandCenterView | null, attention: AttentionItem[],
-                           apps: CcApp[] | null, reachable: boolean, appsError?: string | null): NextAction {
+                           apps: CcApp[] | null, reachable: boolean, appsError?: string | null,
+                           pending = false): NextAction {
+  // STILL READING (the first paint was time-boxed out): a loading line, never an outage.
+  if (pending && !view) return { kind: "loading", title: "Reading what BOSS is doing",
+    detail: "Decisions, work and results appear here in a moment." };
   const action = pickNextAction(view, attention, apps, reachable, appsError);
   return { ...action, title: withoutIds(action.title), detail: withoutIds(action.detail) };
 }

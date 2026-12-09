@@ -273,7 +273,7 @@ export function CommandCenter({ projectId, orgId, actor, initial: given, initial
     box?.focus();
   }, []);
 
-  const action = nextAction(view, attention, apps.error ? null : apps.data, reachable, apps.error);
+  const action = nextAction(view, attention, apps.error ? null : apps.data, reachable, apps.error, pending);
   const sys = { tone: reachable ? "green" : "grey",
                 text: reachable ? "BOSS connected" : pending ? "Connecting to BOSS…" : "Can't reach BOSS" };
   const lastWork = view?.pulse?.lastActAt ?? view?.today.lastWorkAt ?? null;
@@ -290,11 +290,11 @@ export function CommandCenter({ projectId, orgId, actor, initial: given, initial
   const nowCards = (
       <div className="cc-now" data-fresh={fresh ? "true" : undefined}>
         <NeedsCard view={view} lead={lead} olderStopped={olderStopped} needsYou={view ? Math.max(0, view.counts.needsYou - (attention.length - shownAttention.length)) : null}
-                   projectId={projectId} actor={actor} orgId={orgId} now={now} reachable={reachable}
+                   projectId={projectId} actor={actor} orgId={orgId} now={now} reachable={reachable} pending={pending}
                    onGone={(id) => setGone((g) => new Set(g).add(id))} onRefresh={refresh} ambient={ambient} />
         <FlightCard view={view} projectId={projectId} actor={actor} orgId={orgId} now={now}
                     onRefresh={refresh} onStart={startWork} />
-        <HealthCard view={view} reachable={reachable} orgId={orgId} />
+        <HealthCard view={view} reachable={reachable} orgId={orgId} pending={pending} />
       </div>
   );
 

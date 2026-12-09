@@ -134,10 +134,12 @@ function NeedLine({ row, projectId, actor, orgId, open, onToggle, onDone, onRefr
 }
 
 export function NeedsCard({ view, lead, olderStopped, needsYou, projectId, actor, orgId, now, reachable,
-                            onGone, onRefresh, ambient = null }: {
+                            onGone, onRefresh, ambient = null, pending = false }: {
   view: CommandCenterView | null; lead: AttentionItem[]; olderStopped: AttentionItem[];
   needsYou: number | null; projectId: string; actor: string; orgId?: string | null; now: number | null;
   reachable: boolean; onGone: (id: string) => void; onRefresh: () => void;
+  /** The view is still being read (not unreachable): nothing to press yet, and it says so. */
+  pending?: boolean;
   /** Agents at work's items (autonomous agents): one waiting on a person is a row here too. */
   ambient?: ListView | null;
 }) {
@@ -178,7 +180,8 @@ export function NeedsCard({ view, lead, olderStopped, needsYou, projectId, actor
             orgId={orgId} testId="cc-approvals-link">Approvals ↗</Go>
       </header>
       {/* Can't reach BOSS: the rows stay (the last thing BOSS said) but nothing can be pressed. */}
-      <fieldset className="cc-card-body" disabled={!reachable} title={reachable ? undefined : "Can't reach BOSS"}>
+      <fieldset className="cc-card-body" disabled={!reachable} aria-busy={pending || undefined}
+                title={reachable ? undefined : pending ? "Reading what needs you" : "Can't reach BOSS"}>
         {!view ? null : all.length === 0 && hasAmbient ? (
           <div className="cc-needs-list">{ambientRows}</div>
         ) : all.length === 0 ? (
@@ -431,8 +434,10 @@ export function todaySpend(view: CommandCenterView | null): string {
     : `Today: ${usd(t.moneyMicros)}`;
 }
 
-export function HealthCard({ view, reachable, orgId }: {
+export function HealthCard({ view, reachable, orgId, pending = false }: {
   view: CommandCenterView | null; reachable: boolean; orgId?: string | null;
+  /** Still reading the view: "Checking", never the unreachable words. */
+  pending?: boolean;
 }) {
   const b = view?.budget;
   const cap = b?.capUsdMicros ?? 0;
@@ -466,8 +471,8 @@ export function HealthCard({ view, reachable, orgId }: {
       <ul className="cc-systems" data-testid="cc-systems" aria-label="Systems">
         {systems.map((s) => {
           const t = reachable ? s.tone : "grey";
-          const state = reachable ? s.state : "Unknown";
-          const tip = reachable ? s.tip : "Can't reach BOSS";
+          const state = reachable ? s.state : pending ? "Checking" : "Unknown";
+          const tip = reachable ? s.tip : pending ? "Reading what BOSS is doing" : "Can't reach BOSS";
           return (
             <li key={s.key} className="cc-sys" data-tone={t}>
               <a href={consoleHref(s.href, orgId)} title={`${state}, ${tip}`} data-testid={`cc-dot-${s.key}`}

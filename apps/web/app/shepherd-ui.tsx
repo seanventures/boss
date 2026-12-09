@@ -1,5 +1,6 @@
 "use client";
 
+import { readShepherdOverview } from "../lib/console-reads";
 import { useEffect, useState } from "react";
 
 /**
@@ -19,7 +20,7 @@ import { useEffect, useState } from "react";
  */
 
 import {
-  getShepherdOverviewAction, shepherdAnswerAction, shepherdSweepAction,
+  shepherdAnswerAction, shepherdSweepAction,
 } from "./actions";
 
 import { callAction } from "../lib/call-action";
@@ -95,7 +96,7 @@ export function ShepherdConsole({ initial }: { initial?: Overview | null }) {
   const load = async () => {
     // Same reader as the server payload, so a refresh cannot admit a shape the first render
     // rejected. The old `d as Overview` cast was the other half of this bug.
-    const next = readOverview(await callAction(getShepherdOverviewAction, undefined, "autopilot:read")());
+    const next = readOverview(await callAction(readShepherdOverview, undefined, "autopilot:read")());
     if (next.error) setErr(next.error);
     else if (next.data) { setData(next.data); setErr(null); }
   };

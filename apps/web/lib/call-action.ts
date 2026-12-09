@@ -1,6 +1,5 @@
 "use client";
 
-import { asServerActionCall } from "./px-cache";
 import { runPressedAction } from "../app/press-relay";
 import { INTENT_FIELD, type Press, runPress } from "./api-write";
 import { noteDecisionResult } from "./decided-gates";
@@ -144,29 +143,21 @@ export function callAction<A extends unknown[], R>(
    *  permission in the step-up sheet; a `forbidden` refreshes the console's mirror so the
    *  control disables. The API decides. */
   permission?: Permission,
-  /** `read: true` — an action that only reads but declares no `x:read` permission (a chat's
-   *  messages, under `assistant:chat`): its POST never ends the console's kept answers.
-   *  tests/a-read-action-never-ends-the-kept-answers.test.ts makes every load/get/list/read
-   *  action say one or the other. */
-  opts?: { read?: true },
 ): (...args: A) => Promise<R> {
   const once = (...args: A) => runPress<R>({
     press: typeof press === "function" ? press(...args) : press,
     fingerprint: fingerprintOf(action, args),
   }, (key) => runPressedAction({ [INTENT_FIELD]: key } as { __boss_intent: string },
                                action, ...argsForPress(args, key)));
-  // ITS DECLARED PERMISSION SAYS WHETHER IT ONLY READS (lib/px-cache.ts): a read action's POST
-  // never ends the console's kept answers; any other action's does.
-  const call = (...args: A) => asServerActionCall(opts?.read ? "read:read" : permission, () => once(...args));
   return async (...args: A) => {
     let first: { value?: R; error?: unknown };
-    try { first = { value: await call(...args) }; } catch (error) { first = { error }; }
+    try { first = { value: await once(...args) }; } catch (error) { first = { error }; }
     // The installed mirror, or the provider still on the page (lib/identity/mirror.ts).
     const mirror = currentMirror() ?? liveMirror();
     if (mirror && askedForStepUp(first)) {
       const reason = permission ? `This needs “${permissionName(permission)}”.` : "This needs a fresh check.";
       if (await mirror.stepUp(reason)) {
-        const again = await call(...args);
+        const again = await once(...args);
         noteDecisionResult(again);
         // Confirmed, and the API still wants a fresh check: the confirmation did not take.
         return wantsStepUp(again) ? said(again, STEP_UP_REFUSED) as R : again;
@@ -180,7 +171,7 @@ export function callAction<A extends unknown[], R>(
     const asked = consentAsked(first.value);
     if (asked && typeof window !== "undefined") {
       if (await askConsent(asked)) {
-        const again = await call(...args);
+        const again = await once(...args);
         noteDecisionResult(again);
         return worded(markAsked(again)) as R;
       }

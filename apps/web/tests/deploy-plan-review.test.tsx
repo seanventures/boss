@@ -10,16 +10,18 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("../app/actions", () => ({
   deployTargetAction: vi.fn(),
-  getDeliveryDefaultsAction: vi.fn(async () => ({ owner: "example" })),
-  getDeploymentAction: vi.fn(),
-  listRefsAction: vi.fn(async () => ({ branches: [], default_branch: "main" })),
   redeployAction: vi.fn(),
   setAutoDeployAction: vi.fn(),
 }));
+// The wizard's and the live panel's loads are GETs now (lib/console-reads.ts), not server actions.
+vi.mock("../lib/console-reads", () => ({
+  readDeliveryDefaults: vi.fn(async () => ({ owner: "example" })),
+  readDeployment: vi.fn(),
+  readRefs: vi.fn(async () => ({ branches: [], default_branch: "main" })),
+}));
 
-import {
-  deployTargetAction, getDeploymentAction, redeployAction,
-} from "../app/actions";
+import { deployTargetAction, redeployAction } from "../app/actions";
+import { readDeployment as getDeploymentAction } from "../lib/console-reads";
 import { DeployWizard, LiveDeployment, RecentDeployments } from "../app/deploy-ui";
 
 let host: HTMLDivElement;

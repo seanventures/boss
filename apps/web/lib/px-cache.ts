@@ -29,6 +29,7 @@
 
 /** A kept answer older than this is not drawn after a page load (it would mislead, not help). */
 import { onChanged } from "../app/changed";
+import { WRITING_GET_TWIN_SUFFIX } from "./writing-get";
 
 export const KEEP_MAX_AGE_MS = 30 * 60_000;
 /** One entry larger than this is kept in memory only. */
@@ -89,59 +90,14 @@ export function endsKeptAnswers(input: RequestInfo | URL, init: RequestInit | un
     const raw = typeof input === "string" ? input : input instanceof URL ? input.toString()
       : (input as Request).url;
     const here = typeof window !== "undefined" ? window.location.href : "http://localhost/";
-    return new URL(raw, here).origin === new URL(here).origin;
+    const url = new URL(raw, here);
+    // A WRITING GET'S POST TWIN (lib/writing-get.ts, `<read>/load`) is a read the API answers
+    // through POST because it seeds or opens as it answers: known by the request itself.
+    if (url.pathname.endsWith(WRITING_GET_TWIN_SUFFIX)) return false;
+    return url.origin === new URL(here).origin;
   } catch {
     return false;
   }
-}
-
-// ── READ SERVER ACTIONS (review of #506) ─────────────────────────────────────────────────────
-//
-// A server action is a POST whatever it does, so the watcher above must count it as a write —
-// and the console still loads several panels through read actions (the Task Shepherd's 20 s
-// overview, a deployment's 4 s status, a build's activity), each of which emptied every kept
-// answer. Which actions only read is declared in ONE place: the permission each declares
-// (lib/identity/action-permissions.ts, `x:read`), which `callAction` passes. A read action's
-// call opens a claim; the next server-action POST to START takes it and ends nothing. A write
-// action called meanwhile holds every claim off (its POST must end the kept answers), so the
-// worst a race can do is end them once more than needed — never keep one past a write.
-
-let readClaims = 0;
-let writesCalling = 0;
-
-/** Is this permission a read (`deployment:read`, `autopilot:read`)? The one classification. */
-export function isReadPermission(permission: string | undefined | null): boolean {
-  return typeof permission === "string" && /:read$/.test(permission);
-}
-
-/** Run `call` (one server action invocation) as a read or a write, by its declared permission. */
-export async function asServerActionCall<R>(permission: string | undefined | null,
-                                            call: () => Promise<R>): Promise<R> {
-  const read = isReadPermission(permission);
-  if (read) readClaims += 1; else writesCalling += 1;
-  try {
-    return await call();
-  } finally {
-    if (read) readClaims = Math.max(0, readClaims - 1);
-    else writesCalling = Math.max(0, writesCalling - 1);
-  }
-}
-
-function claimRead(): boolean {
-  if (readClaims <= 0 || writesCalling > 0) return false;
-  readClaims -= 1;
-  return true;
-}
-
-function isServerAction(input: RequestInfo | URL, init: RequestInit | undefined): boolean {
-  const method = String(init?.method ?? (typeof Request !== "undefined" && input instanceof Request
-    ? input.method : "GET")).toUpperCase();
-  if (method !== "POST") return false;
-  const headers = init?.headers ?? (typeof Request !== "undefined" && input instanceof Request ? input.headers : undefined);
-  if (!headers) return false;
-  if (typeof Headers !== "undefined" && headers instanceof Headers) return headers.has("next-action");
-  if (Array.isArray(headers)) return headers.some(([k]) => k.toLowerCase() === "next-action");
-  return Object.keys(headers).some((k) => k.toLowerCase() === "next-action");
 }
 
 /** Wrap the current fetch (once per fetch function) so its writes end the kept answers. */
@@ -150,11 +106,9 @@ export function watchWrites(): void {
   const current = globalThis.fetch as Fetch;
   if (current.__bossPxWrites) return;
   const watched: Fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
-    // A READ SERVER ACTION is a POST too: claimed at its start (see `asReadAction`), it ends nothing.
-    const read = isServerAction(input, init) && claimRead();
     const response = await current.call(globalThis, input, init);
     try {
-      if (!read && endsKeptAnswers(input, init, response)) pxChanged();
+      if (endsKeptAnswers(input, init, response)) pxChanged();
     } catch { /* never fail a request over the cache */ }
     return response;
   }, { __bossPxWrites: true as const, __bossInner: current });
@@ -322,8 +276,6 @@ export function resetPxCache(): void {
   sent = 0;
   scope = null;
   transport = null;
-  readClaims = 0;
-  writesCalling = 0;
   order = 0;
   changedAt = 0;
 }

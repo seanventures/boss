@@ -1,5 +1,6 @@
 "use client";
 
+import { readAgentProcessRun, readAgentProcessRuns, readAgentProcessTemplates } from "../lib/console-reads";
 import React, { useEffect, useMemo, useState, useTransition } from "react";
 
 import {
@@ -21,14 +22,7 @@ import {
   type ProcessStep,
   type ProcessTemplate,
 } from "../lib/agent-process";
-import {
-  compileAgentProcessAction,
-  loadAgentProcessRunAction,
-  loadAgentProcessRunsAction,
-  loadAgentProcessTemplatesAction,
-  saveAgentProcessTemplateAction,
-  startAgentProcessAction,
-} from "./agent-process-actions";
+import { compileAgentProcessAction, saveAgentProcessTemplateAction, startAgentProcessAction } from "./agent-process-actions";
 import { SubmitButton } from "./submit-button";
 
 import { callAction } from "../lib/call-action";
@@ -60,8 +54,8 @@ export function AgentProcesses({
 
   const reload = () =>
     Promise.all([
-      callAction(loadAgentProcessTemplatesAction, undefined, "autopilot:read")(projectId),
-      callAction(loadAgentProcessRunsAction, undefined, "autopilot:read")(projectId),
+      callAction(readAgentProcessTemplates, undefined, "autopilot:read")(projectId),
+      callAction(readAgentProcessRuns, undefined, "autopilot:read")(projectId),
     ]).then(([templateResult, runResult]) => {
       const nextErrors: string[] = [];
       if (templateResult.ok && templateResult.data) {
@@ -81,8 +75,8 @@ export function AgentProcesses({
     let alive = true;
     setLoading(true);
     Promise.all([
-      callAction(loadAgentProcessTemplatesAction, undefined, "autopilot:read")(projectId),
-      callAction(loadAgentProcessRunsAction, undefined, "autopilot:read")(projectId),
+      callAction(readAgentProcessTemplates, undefined, "autopilot:read")(projectId),
+      callAction(readAgentProcessRuns, undefined, "autopilot:read")(projectId),
     ]).then(([templateResult, runResult]) => {
       if (!alive) return;
       const nextErrors: string[] = [];
@@ -131,7 +125,7 @@ export function AgentProcesses({
     setDetailLoading(true);
     setError(null);
     startTransition(async () => {
-      const result = await callAction(loadAgentProcessRunAction, undefined, "autopilot:read")(projectId, runId);
+      const result = await callAction(readAgentProcessRun, undefined, "autopilot:read")(projectId, runId);
       if (result.ok && result.data) {
         setSteps(mapProcessSteps(result.data));
         setDetailLoading(false);

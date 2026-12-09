@@ -1,5 +1,6 @@
 "use client";
 
+import { readMetatronCaptainSession, readMetatronTheater } from "../lib/console-reads";
 import React, { useEffect, useState, useTransition } from "react";
 
 import { formatDateTime } from "../lib/datetime";
@@ -12,16 +13,7 @@ import {
   unavailableMetatronCaptain,
   type MetatronCaptainState,
 } from "../lib/metatron-captain";
-import {
-  createMetatronCaptainGoalAction,
-  loadMetatronCaptainSessionAction,
-  loadMetatronTheaterAction,
-  proposeMetatronCaptainDriveAction,
-  refreshMetatronCaptainWatchAction,
-  runMetatronCaptainOverwatchAction,
-  runMetatronTheaterAction,
-  sendMetatronCaptainMessageAction,
-} from "./metatron-captain-actions";
+import { createMetatronCaptainGoalAction, proposeMetatronCaptainDriveAction, refreshMetatronCaptainWatchAction, runMetatronCaptainOverwatchAction, runMetatronTheaterAction, sendMetatronCaptainMessageAction } from "./metatron-captain-actions";
 import { SubmitButton } from "./submit-button";
 
 import { callAction } from "../lib/call-action";
@@ -42,11 +34,11 @@ export function MetatronCaptain({
   useEffect(() => {
     let alive = true;
     setLoading(true);
-    callAction(loadMetatronCaptainSessionAction, undefined, "assistant:chat", { read: true })(projectId, actor).then(async (result) => {
+    callAction(readMetatronCaptainSession, undefined, "assistant:chat")(projectId, actor).then(async (result) => {
       if (!alive) return;
       if (result.ok && result.data) {
         const next = mapMetatronCaptainSession(result.data);
-        const theater = await callAction(loadMetatronTheaterAction, undefined, "autopilot:read")(projectId, actor);
+        const theater = await callAction(readMetatronTheater, undefined, "autopilot:read")(projectId, actor);
         if (!alive) return;
         setState({
           ...next,
@@ -108,7 +100,7 @@ export function MetatronCaptain({
         startTransition(async () => {
           const result = await callAction(createMetatronCaptainGoalAction, undefined, "autopilot:configure")(formData);
           if (result.ok) {
-            const session = await callAction(loadMetatronCaptainSessionAction, undefined, "assistant:chat", { read: true })(
+            const session = await callAction(readMetatronCaptainSession, undefined, "assistant:chat")(
               projectId,
               actor,
             );
