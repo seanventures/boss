@@ -54,7 +54,7 @@ def test_get_model_gateway_rate_limits_empty_process_local(client):
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["project_id"] == PROJECT_ID
-    assert body["scope"] == "process_local"
+    assert body["scope"] == "install"   # BOSSAPP-1642: the lanes are shared
     assert body["available"] is True
     assert body["mode"] in {"paced", "burst"}
     assert isinstance(body["lanes"], list)
@@ -69,7 +69,7 @@ def test_get_model_gateway_rate_limits_without_project_id(client):
     assert response.status_code == 200, response.text
     body = response.json()
     assert body.get("project_id") in (None, "")
-    assert body["scope"] == "process_local"
+    assert body["scope"] == "install"   # BOSSAPP-1642: the lanes are shared
     reset_rate_limiter_for_tests()
 
 
@@ -89,7 +89,7 @@ def test_report_rate_limit_updates_process_local_lane(client):
     assert payload["accepted"] is True
     assert payload["provider"] == "anthropic"
     assert payload["outcome"] == "rate_limited"
-    assert payload["scope"] == "process_local"
+    assert payload["scope"] == "install"
     assert payload["lane"] is not None
     assert payload["lane"]["provider"] == "anthropic"
     assert payload["lane"]["backoff_remaining_seconds"] > 0

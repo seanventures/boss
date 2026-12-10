@@ -37,7 +37,7 @@ def test_concurrency_status_aggregates(client):
     assert body["queue"]["queue_depth"] >= 3
     assert "lease_contention" in body
     assert "rate_limit_windows" in body
-    assert body["rate_limit_windows"]["scope"] == "process_local"
+    assert body["rate_limit_windows"]["scope"] == "install"   # BOSSAPP-1642: the lanes are shared
     assert "backpressure" in body
     assert body["backpressure"]["level"] in {"none", "low", "medium", "high"}
     assert body["vm_pool_density"]["policy_ceiling"] >= 1

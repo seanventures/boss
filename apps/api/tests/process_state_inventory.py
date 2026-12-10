@@ -450,8 +450,8 @@ SINGLETONS: dict[str, tuple[str, str, str, str]] = {
         'element_select_receipts / dead_letters tables keyed by dedupe_key'),
     'apps/api/app/routers/itsm_connectors.py:_RECEIPT_STORE': ('truth', 'M', 'ITSM idempotent receipts (org, dedupe_key) and audit list in memory; replay check fails across workers',
         'receipts table via ReceiptService (already mirrored when a connection is passed); make it the only store'),
-    'engine/boss_engine/services/model_rate_limiter.py:_singleton': ('truth', 'M', 'ModelRateLimiter: per-provider concurrency, pacing and AIMD backoff lanes in memory; shared Postgres slots only cover concurrency',
-        'move pacing/backoff into model_call_slots (SharedModelSlots already has AIMD cap + backoff); local lane only as process floor'),
+    'engine/boss_engine/services/model_rate_limiter.py:_singleton': ('process', '', "the limiter handle; with the install-wide lanes its own lane is only a conservative floor used when the database cannot be reached (concurrency, AIMD cap, backoff and pacing are model_call_lanes / model_call_slots)",
+        ''),
     'engine/boss_engine/services/provider_terms.py:_TERMS': ('truth', 'M', 'ProviderTerms: recorded provider facts, disclosures, dedupe and the one run each allows, held in process',
         'provider_terms_facts / disclosures tables with dedupe unique key and consumed_at'),
 }

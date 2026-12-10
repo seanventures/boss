@@ -38,6 +38,13 @@ light agents speaks at once on a provider with the room); 0 turns the shared cou
 is measured (SlotHandle.waited_seconds) like the local lane's. A database that cannot be
 reached never blocks a call: the shared count is skipped for UNAVAILABLE_COOLDOWN_SECONDS and
 tried again (the local lane still applies).
+
+PACING IS SHARED TOO (BOSSAPP-1642). A lane may carry a minimum interval between call STARTS
+(`pace_seconds`, BOSS_MODEL_MIN_INTERVAL_MS for the long-session lanes): model_call_lanes.
+next_start_at, checked and moved in the same locked transaction that grants the slot, so N worker
+processes start calls no faster than one did. A slot that could not be counted (the database was
+unreachable) says so (SlotHandle.counted = False): the caller (model_rate_limiter) then applies its
+CONSERVATIVE local floor, so a database error never removes the pacing and floods a provider.
 """
 from __future__ import annotations
 
@@ -122,6 +129,7 @@ class SharedModelSlots:
     """Per-lane FIFO counting semaphores in Postgres, with a shared AIMD cap and backoff."""
 
     def __init__(self, engine: Any, *, limit: int, session_limit: int = DEFAULT_SESSIONS,
+                 pace_seconds: float = 0.0,
                  acquire_timeout_s: float = 600.0, lease_seconds: int = LEASE_SECONDS,
                  holder: Optional[str] = None, own_pool: bool = True,
                  sleep: Callable[[float], None] = time.sleep,
@@ -129,6 +137,8 @@ class SharedModelSlots:
         self.engine = _own_pool(engine) if own_pool else engine
         self.limit = max(1, int(limit))
         self.session_limit = max(1, int(session_limit))
+        #: The minimum interval between call starts on a long-session lane, install-wide.
+        self.pace_seconds = max(0.0, float(pace_seconds))
         self.acquire_timeout_s = max(1.0, float(acquire_timeout_s))
         self.lease_seconds = max(5, int(lease_seconds))
         self.holder = holder or f"{socket.gethostname()}:{os.getpid()}"
@@ -140,6 +150,9 @@ class SharedModelSlots:
 
     def cap_of(self, lane: str) -> int:
         return self.session_limit if lane.endswith(SESSIONS) else self.limit
+
+    def pace_of(self, lane: str) -> float:
+        return self.pace_seconds if lane.endswith(SESSIONS) else 0.0
 
     # ── the lane ──────────────────────────────────────────────────────────────────────────
     def _try(self, lane: str, slot_id: str, first: bool) -> tuple[bool, float, int]:
@@ -161,10 +174,14 @@ class SharedModelSlots:
                                "make_interval(secs => :ttl) WHERE id = :i"),
                           {"i": slot_id, "ttl": WAIT_SECONDS})
             lane_row = c.execute(text(
-                "SELECT cap, GREATEST(0, EXTRACT(EPOCH FROM (backoff_until - now()))) AS backoff "
+                "SELECT cap, GREATEST(0, EXTRACT(EPOCH FROM (backoff_until - now()))) AS backoff, "
+                "GREATEST(0, EXTRACT(EPOCH FROM (next_start_at - now()))) AS pace "
                 "FROM model_call_lanes WHERE provider = :p"), {"p": lane}).mappings().first()
             cap = min(limit, int(lane_row["cap"])) if lane_row else limit
             backoff = float(lane_row["backoff"] or 0.0) if lane_row else 0.0
+            # The pacing wait counts as a (short) backoff for this attempt: nobody starts before
+            # next_start_at, in any process.
+            backoff = max(backoff, float(lane_row["pace"] or 0.0) if lane_row else 0.0)
             counts = c.execute(text(
                 "SELECT count(*) FILTER (WHERE state = 'held') AS held, "
                 "count(*) FILTER (WHERE state = 'waiting' AND (waiting_since, id) < "
@@ -178,6 +195,13 @@ class SharedModelSlots:
                 "UPDATE model_call_slots SET state = 'held', "
                 "expires_at = now() + make_interval(secs => :ttl) WHERE id = :i"),
                 {"i": slot_id, "ttl": self.lease_seconds})
+            pace = self.pace_of(lane)
+            if pace > 0:
+                c.execute(text(
+                    "INSERT INTO model_call_lanes (provider, cap, next_start_at) VALUES "
+                    "(:p, :limit, now() + make_interval(secs => :s)) ON CONFLICT (provider) DO "
+                    "UPDATE SET next_start_at = now() + make_interval(secs => :s), updated_at = now()"),
+                    {"p": lane, "limit": limit, "s": pace})
         return True, 0.0, 0
 
     def acquire(self, lane: str) -> str:
@@ -239,7 +263,8 @@ class SharedModelSlots:
                 log.warning("model-call slots: the shared count is unavailable; calls are "
                             "limited per process only for %ss", int(UNAVAILABLE_COOLDOWN_SECONDS),
                             exc_info=True)
-        handle = SlotHandle(waited_seconds=max(0.0, self._clock() - started))
+        handle = SlotHandle(waited_seconds=max(0.0, self._clock() - started),
+                            counted=slot_id is not None)
         try:
             yield handle
         finally:
@@ -363,11 +388,14 @@ def shared_for(settings: Any, engine: Any = None) -> Optional[SharedModelSlots]:
     except Exception:  # noqa: BLE001
         return None
     sessions = sessions_limit(settings)
-    key = (engine.url.render_as_string(hide_password=True), limit, sessions)
+    pace_ms = max(0, int(getattr(settings, "model_min_interval_ms", 0) or 0))
+    key = (engine.url.render_as_string(hide_password=True), limit, sessions, pace_ms)
     with _SHARED_LOCK:
         lanes = _SHARED.get(key)
         if lanes is None:
-            lanes = _SHARED[key] = SharedModelSlots(engine, limit=limit, session_limit=sessions)
+            lanes = _SHARED[key] = SharedModelSlots(
+                engine, limit=limit, session_limit=sessions,
+                pace_seconds=max(0, int(getattr(settings, "model_min_interval_ms", 0) or 0)) / 1000.0)
         return lanes
 
 

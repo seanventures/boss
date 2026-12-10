@@ -14,9 +14,17 @@ Three levers, all per-provider (anthropic / openai / openrouter / azure / …):
      LEARNS the ceiling and self-throttles instead of hammering.
 
 Default is PACED. Set BOSS_MODEL_BURST_MODE=true to remove the throttle entirely (customers who
-don't care about usage limits). The limiter is process-global; ACROSS processes the calls are
-counted by model_call_slots (BOSSAPP-1512): a slot taken here also holds one on the provider's
-install-wide lane, and a rate limit reported here backs every process off.
+don't care about usage limits).
+
+THE LIMITS ARE IN THE DATABASE (BOSSAPP-1512, BOSSAPP-1642). With the install-wide lanes
+(model_call_slots, Postgres) each call's concurrency, AIMD cap, backoff AND pacing are decided by
+the provider's `:sessions` lane, for every API and worker process at once: N worker processes
+start no more calls, and no faster, than one did. The process-local lane below is then a FLOOR
+only: it is consulted when the shared count could not be reached (SlotHandle.counted is False),
+and then it is CONSERVATIVE (one call at a time per provider, at least FAILSAFE_INTERVAL_S between
+starts, and every backoff this process heard of): a database error never removes the pacing.
+Without the shared lanes (no Postgres, BOSS_MODEL_SHARED_CONCURRENCY=0) the local lane is the
+whole limiter, as it always was.
 """
 from __future__ import annotations
 
@@ -37,9 +45,16 @@ _RATE_LIMIT_SIGNS = (
 
 @dataclass(frozen=True)
 class SlotHandle:
-    """What acquiring the slot cost. Zero when the lane was free."""
+    """What acquiring the slot cost. Zero when the lane was free. `counted`: the shared
+    (install-wide) lane counted it; False when the database could not be reached."""
 
     waited_seconds: float
+    counted: bool = True
+
+
+#: The conservative floor when the shared lanes cannot be reached: this long at least between
+#: call starts per provider in this process, one call at a time.
+FAILSAFE_INTERVAL_S = 2.0
 
 
 def is_rate_limit_error(err: object) -> bool:
@@ -120,7 +135,9 @@ class ModelRateLimiter:
             self._lanes[provider] = lane
         return lane
 
-    def _acquire(self, provider: str) -> None:
+    def _acquire(self, provider: str, *, failsafe: bool = False) -> None:
+        """The local lane. `failsafe` (the shared count could not be reached): one call at a
+        time, at least FAILSAFE_INTERVAL_S apart, whatever the configured cap and interval."""
         deadline = self._time() + self.acquire_timeout_s
         with self._cond:
             lane = self._lane(provider)
@@ -144,11 +161,12 @@ class ModelRateLimiter:
                 if now < lane.next_earliest:
                     self._cond.wait(timeout=min(slice_s, max(0.001, lane.next_earliest - now)))
                     continue
-                if lane.in_flight >= lane.limit:
+                if lane.in_flight >= (self.floor if failsafe else lane.limit):
                     self._cond.wait(timeout=slice_s)   # wait for a release; re-check on wake
                     continue
                 lane.in_flight += 1
-                lane.next_earliest = now + self.min_interval_s
+                lane.next_earliest = now + (max(self.min_interval_s, FAILSAFE_INTERVAL_S)
+                                            if failsafe else self.min_interval_s)
                 return
 
     def _release(self, provider: str) -> None:
@@ -168,15 +186,29 @@ class ModelRateLimiter:
         and those have opposite fixes.
         """
         started = self._time()
-        self._acquire(provider)
-        try:
-            shared = self.shared
-            # A LONG SESSION (a CLI stage) holds its slot on the provider's `:sessions` lane:
-            # never one a short kernel turn or meeting seat is waiting for (model_call_slots).
-            with (shared.slot(provider, session=True) if shared is not None else nullcontext()):
+        shared = self.shared
+        if shared is None:
+            # No install-wide lanes: the local lane is the whole limiter, as it always was.
+            self._acquire(provider)
+            try:
                 yield SlotHandle(waited_seconds=max(0.0, self._time() - started))
-        finally:
-            self._release(provider)
+            finally:
+                self._release(provider)
+            return
+        # THE SHARED LANE DECIDES (concurrency, AIMD cap, backoff, pacing, for every process).
+        # A LONG SESSION (a CLI stage) holds its slot on the provider's `:sessions` lane: never
+        # one a short kernel turn or meeting seat is waiting for (model_call_slots).
+        with shared.slot(provider, session=True) as counted:
+            local = not getattr(counted, "counted", True)
+            if local:
+                # The database could not count it: the CONSERVATIVE local floor, never no limit.
+                self._acquire(provider, failsafe=True)
+            try:
+                yield SlotHandle(waited_seconds=max(0.0, self._time() - started),
+                                 counted=not local)
+            finally:
+                if local:
+                    self._release(provider)
 
     def report_rate_limited(self, provider: str, retry_after_s: Optional[float] = None) -> None:
         """A call hit a provider rate/usage limit: multiplicatively DECREASE the cap and back
@@ -252,13 +284,9 @@ class ModelRateLimiter:
                 )
             return {
                 "mode": "paced",
-                "scope": "process_local",
+                "scope": "install" if self.shared is not None else "process_local",
                 "available": True,
-                "note": (
-                    "Limiter state is process-local to this process; API and worker "
-                    "processes do not share lane counters. Multi-worker coordination "
-                    "is not yet implemented."
-                ),
+                "note": (_SHARED_NOTE if self.shared is not None else _SCOPE_NOTE),
                 "config": {
                     "max_concurrency": self.max_concurrency,
                     "floor_concurrency": self.floor,
@@ -317,8 +345,12 @@ _singleton: Optional[object] = None
 _singleton_key: Optional[tuple] = None
 
 _SCOPE_NOTE = (
-    "Limiter state is process-local to this process; API and worker processes do not "
-    "share lane counters. Multi-worker coordination is not yet implemented."
+    "No install-wide lanes (no Postgres, or BOSS_MODEL_SHARED_CONCURRENCY=0): the limiter "
+    "is this process's own lane."
+)
+_SHARED_NOTE = (
+    "Concurrency, AIMD cap, backoff and pacing are install-wide (model_call_slots); the lanes "
+    "below are this process's conservative floor, used only when the database cannot be reached."
 )
 
 
@@ -403,8 +435,8 @@ def report_rate_limiter_outcome(
         "project_id": project_id,
         "provider": provider_key,
         "outcome": outcome_key,
-        "scope": "process_local",
-        "note": _SCOPE_NOTE,
+        "scope": "install" if getattr(limiter, "shared", None) is not None else "process_local",
+        "note": _SHARED_NOTE if getattr(limiter, "shared", None) is not None else _SCOPE_NOTE,
         "lane": lane,
         "mode": snap.get("mode"),
     }
