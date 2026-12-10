@@ -651,6 +651,10 @@ def ensure_service_schema(connection, schema_sql: str) -> bool:
     return True
 
 
+#: The session advisory lock one schema apply holds (any fixed 64-bit number; "BOSSSCHM").
+SCHEMA_APPLY_LOCK_KEY = 0x424F53535343484D
+
+
 def ensure_schema(engine: Engine, settings: Optional[Settings] = None) -> Optional[bool]:
     """Converge the database to schema.sql. Every deploy runs this; nothing else migrates.
 
@@ -681,7 +685,17 @@ def ensure_schema(engine: Engine, settings: Optional[Settings] = None) -> Option
         return False
     sql = resolved.schema_path.read_text(encoding="utf-8")
     raw_connection = engine.raw_connection()
+    locked = False
     try:
+        # ONE APPLY AT A TIME (BOSSAPP-1643): several API worker processes boot together, and two
+        # applies racing each other's DDL and index repairs fail with catalog conflicts and repair
+        # what the other is building. A session advisory lock on this connection: the second
+        # waits, then finds everything in place and skips it.
+        if getattr(getattr(engine, "dialect", None), "name", "") == "postgresql":
+            with raw_connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_lock(%s)", (SCHEMA_APPLY_LOCK_KEY,))
+            raw_connection.commit()
+            locked = True
         # Column reconcile MUST run before the full schema script.
         # CREATE TABLE IF NOT EXISTS will not add new columns to an existing
         # table; a later CREATE INDEX on those columns (e.g. kg_nodes.valid_from)
@@ -750,6 +764,14 @@ def ensure_schema(engine: Engine, settings: Optional[Settings] = None) -> Option
             # previous version could not tell you which statement broke because it never knew.
             print(f"[ensure_schema] FAILED: {failure}")
     finally:
+        if locked:
+            try:
+                raw_connection.rollback()
+                with raw_connection.cursor() as cursor:
+                    cursor.execute("SELECT pg_advisory_unlock(%s)", (SCHEMA_APPLY_LOCK_KEY,))
+                raw_connection.commit()
+            except Exception:  # noqa: BLE001 — closing the session below releases it too
+                pass
         raw_connection.close()
     # The context kinds the ontology packs declare, stored in the context layer (kg_kind_layers)
     # and the existing nodes backfilled — committed with the deploy, idempotent.

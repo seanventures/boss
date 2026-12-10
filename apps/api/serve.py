@@ -155,15 +155,9 @@ def resolve_workers(value: str | None, *, cores: int | None = None,
 
 
 def preview_listen_env(argv: list[str]) -> dict[str, str]:
-    """Ask the API process to serve the preview origin too (apps/api/app/preview_origin.py), on
-    the API's own host and BOSS_PREVIEW_PORT. Not with several workers: each would race for the
-    one port, and one listener in one process is the whole design."""
-    try:
-        workers = int(_option(argv, "--workers") or "1")
-    except ValueError:
-        workers = 1
-    if workers > 1:
-        return {}
+    """Ask the API to serve the preview origin too (apps/api/app/preview_origin.py), on the API's
+    own host and BOSS_PREVIEW_PORT. Every worker process keeps it; the port decides which one
+    serves at a time, and another takes over when that one stops (BOSSAPP-1643)."""
     return {"BOSS_PREVIEW_LISTEN": "1", "BOSS_PREVIEW_HOST": _option(argv, "--host") or "127.0.0.1"}
 
 

@@ -101,7 +101,10 @@ def start() -> None:
                 if child is not None and child.poll() is not None:
                     print(f"[supervisor] worker exited ({child.returncode}) — restarting")
                     child = None
-                if child is None and not worker_running():
+                # ONE SUPERVISOR (BOSSAPP-1643): every API worker process runs this loop, and N
+                # of them seeing "no worker" at once each started one. Only the holder of the
+                # lease starts it; another takes over within the ttl if the holder dies.
+                if child is None and _leads() and not worker_running():
                     child = _spawn()
                     if child is not None:
                         print(f"[supervisor] started worker pid={child.pid}")
@@ -114,6 +117,17 @@ def start() -> None:
             time.sleep(_CHECK_SECONDS)
 
     threading.Thread(target=_loop, name="boss-local-supervisor", daemon=True).start()
+
+
+#: The supervisor's lease (boss_engine.services.api_processes.holds).
+LEADER_FAMILY = "api.local_supervisor"
+
+
+def _leads() -> bool:
+    from boss_engine.db import get_engine
+    from boss_engine.services.api_processes import holds
+
+    return holds(get_engine(), LEADER_FAMILY, ttl_seconds=max(30.0, 3 * _CHECK_SECONDS))
 
 
 def _requeue_stalled() -> None:
