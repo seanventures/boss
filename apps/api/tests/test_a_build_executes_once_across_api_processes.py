@@ -289,7 +289,7 @@ def test_a_lost_claim_stops_the_agent_and_writes_nothing_more(engine, monkeypatc
 
     from boss_engine.services import owned_process
 
-    monkeypatch.setattr(run_liveness, "EXECUTOR_BEAT_SECONDS", 0.2)
+    monkeypatch.setattr(run_liveness, "EXECUTOR_BEAT_SECONDS", 30.0)   # the FENCE sees it first
     run_id = _run(engine)
     started, out = threading.Event(), {}
 
@@ -317,7 +317,9 @@ def test_a_lost_claim_stops_the_agent_and_writes_nothing_more(engine, monkeypatc
     t.start()
     assert started.wait(10)
     time.sleep(0.3)
-    with engine.begin() as c:             # node A claimed it (it judged B dead) and runs it
+    with engine.begin() as c:             # node A claimed it (it judged B dead), as _claim does
+        c.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
+                  {"k": run_liveness._claim_lock_key(run_id)})
         c.execute(text("UPDATE code_task_runs SET executor_process = 'nodeA:1:a', "
                        "phase = 'a-owns-it' WHERE id = :i"), {"i": run_id})
     t.join(15)
@@ -334,7 +336,7 @@ def test_a_lost_claim_stops_the_agent_and_writes_nothing_more(engine, monkeypatc
                          {"i": run_id}).scalar() == "a-owns-it"
         assert c.execute(text("SELECT count(*) FROM events WHERE entity_id = :i AND "
                               "event_type = 'code_task.executor_claim_lost'"),
-                         {"i": run_id}).scalar() == 1
+                         {"i": run_id}).scalar() == 1, "said once, on the run"
     assert not run_liveness.claim_lost(run_id), "nothing of it is kept once it unwound"
 
 

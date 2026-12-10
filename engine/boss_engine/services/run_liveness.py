@@ -84,12 +84,14 @@ RELEASE_RETRY_FOR = 900.0
 
 
 class _Execution:
-    __slots__ = ("done", "result", "error")
+    __slots__ = ("done", "result", "error", "stopped")
 
     def __init__(self) -> None:
         self.done = threading.Event()
         self.result: Any = None
         self.error: Optional[BaseException] = None
+        #: Set once a lost claim's stop has ended the run's processes here.
+        self.stopped = threading.Event()
 
 
 class JoinedExecutionFailed(RuntimeError):
@@ -116,10 +118,12 @@ class ClaimLost(RuntimeError):
 # run is claimed is code_task_runs.executor_process).
 
 _LOST_HERE: set[str] = set()
-_EXECUTING_RUN: "contextvars.ContextVar[Optional[str]]"
+#: The lost claims whose stop is under way in this process (one stop per run).
+_STOPPING: set[str] = set()
+_RUN_IN_CONTEXT: "contextvars.ContextVar[Optional[str]]"
 import contextvars as _contextvars
 
-_EXECUTING_RUN = _contextvars.ContextVar("boss_executing_run", default=None)
+_RUN_IN_CONTEXT = _contextvars.ContextVar("boss_executing_run", default=None)
 _GUARD_INSTALLED = False
 _WRITES = ("insert", "update", "delete", "merge", "copy", "create", "alter", "drop", "truncate",
            "grant", "revoke", "select pg_notify")
@@ -130,12 +134,48 @@ def claim_lost(run_id: str) -> bool:
         return str(run_id) in _LOST_HERE
 
 
+def _claim_lock_key(run_id: str) -> str:
+    return f"boss.run_claim:{run_id}"
+
+
+def _fence(cursor, run_id: str) -> None:
+    """Before the first statement of each transaction of the execution: take the run's claim
+    lock SHARED for the transaction and check the claim is still this process's. A claim
+    (`_claim`) takes the lock EXCLUSIVE, so a takeover waits for the old executor's transactions
+    in flight, and every transaction after it finds the claim gone (and is refused its writes).
+    Advisory, not a row lock: the pipeline's own nested transactions that lock the run's row
+    never wait on it."""
+    from .api_processes import current_id
+
+    cur = cursor.connection.cursor()
+    try:
+        cur.execute("SELECT pg_advisory_xact_lock_shared(hashtext(%s))", (_claim_lock_key(run_id),))
+        cur.execute("SELECT executor_process FROM code_task_runs WHERE id = %s", (run_id,))
+        row = cur.fetchone()
+    finally:
+        cur.close()
+    if row is not None and row[0] != current_id():
+        threading.Thread(target=_stop_lost, args=(run_id,), name=f"boss-claim-lost-{run_id}",
+                         daemon=True).start()
+        with _LOCK:
+            _LOST_HERE.add(run_id)
+
+
 def _refuse_writes_of_a_lost_claim(conn, cursor, statement, parameters, context, executemany):
-    run_id = _EXECUTING_RUN.get()
+    run_id = _RUN_IN_CONTEXT.get()
     if not run_id:
         return
     with _LOCK:
         lost = run_id in _LOST_HERE
+    if not lost:
+        txn = conn.get_transaction()
+        fenced = conn.info.get("boss_claim_fenced")
+        if not (fenced and fenced[0] == run_id and fenced[1] is txn):
+            # (holding the transaction object itself: an id() could be reused by the next one)
+            conn.info["boss_claim_fenced"] = (run_id, txn)
+            _fence(cursor, run_id)
+            with _LOCK:
+                lost = run_id in _LOST_HERE
     if lost and str(statement).lstrip().lower().startswith(_WRITES):
         raise ClaimLost(f"run {run_id}: this process lost its claim; the write is refused")
 
@@ -151,12 +191,34 @@ def _install_write_guard() -> None:
     _GUARD_INSTALLED = True
 
 
-def _stop_lost(run_id: str) -> None:
-    """The claim is gone: no more writes from the execution, and its processes end now."""
+def _stop_lost(run_id: str, stopped: Optional[threading.Event] = None) -> None:
+    """The claim is gone: no more writes from the execution, and its processes end now.
+    `stopped` (and the execution's own) is set once they have: run_once waits for it."""
     import logging
 
     with _LOCK:
+        if run_id in _STOPPING:
+            return
+        _STOPPING.add(run_id)
         _LOST_HERE.add(run_id)
+        live = _HERE.get(run_id)
+    stopped = stopped or (live.stopped if live is not None else None)
+    try:
+        # SAID ON THE RUN, from outside the execution's context (its own writes are refused).
+        from ..db import get_engine
+        from .api_processes import current_id
+        from .core import emit_event
+
+        with get_engine().begin() as c:
+            holder = c.execute(sql("SELECT project_id, executor_process FROM code_task_runs "
+                                   "WHERE id = :r"), {"r": run_id}).first()
+            if holder is not None:
+                emit_event(c, holder[0], "code_task.executor_claim_lost", "boss",
+                           "code_task_run", run_id,
+                           {"process": current_id(), "now_held_by": holder[1]})
+    except Exception:  # noqa: BLE001 — the log above says it
+        logging.getLogger("boss.run_liveness").warning("claim-lost event not recorded",
+                                                       exc_info=True)
     try:
         from . import owned_process
 
@@ -166,6 +228,11 @@ def _stop_lost(run_id: str) -> None:
             "ended); its writes are refused", run_id, ended.get("ended"))
     except Exception:  # noqa: BLE001 — the write guard still holds
         logging.getLogger("boss.run_liveness").exception("could not end the run's processes")
+    finally:
+        if stopped is not None:
+            stopped.set()
+        if live is not None:
+            live.stopped.set()
 
 
 _LOCK = threading.Lock()
@@ -228,6 +295,9 @@ def _claim(engine, run_id: str) -> tuple[str, Optional[str]]:
     me = current_id()
     with engine.begin() as c:
         c.execute(sql("SET LOCAL lock_timeout = '30s'"))
+        # EXCLUSIVE against the executor's transactions (_fence): a takeover waits for the old
+        # executor's writes in flight, and the old executor sees the takeover before its next.
+        c.execute(sql("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": _claim_lock_key(run_id)})
         row = c.execute(sql("SELECT executor_process FROM code_task_runs WHERE id = :r FOR UPDATE"),
                         {"r": run_id}).first()
         if row is None:
@@ -282,7 +352,8 @@ def _release(engine, run_id: str, result: Any, error: Optional[BaseException]) -
     threading.Thread(target=_retry, name=f"boss-release-{run_id}", daemon=True).start()
 
 
-def _beat(engine, run_id: str, stop: threading.Event) -> None:
+def _beat(engine, run_id: str, stop: threading.Event,
+          stopped: Optional[threading.Event] = None) -> None:
     """Renew the claim while the execution runs (a missed beat is caught up by the next). A
     renewal that finds the claim is no longer ours is said LOUDLY (log + run event) and the beat
     stops: two executors of one run must never go unnoticed."""
@@ -303,13 +374,7 @@ def _beat(engine, run_id: str, stop: threading.Event) -> None:
                     logging.getLogger("boss.run_liveness").error(
                         "executor_claim_lost run_id=%s now_held_by=%s — this process no longer "
                         "holds the run's claim", run_id, holder[1] if holder else None)
-                    if holder is not None:
-                        from .core import emit_event
-
-                        emit_event(c, holder[0], "code_task.executor_claim_lost", "boss",
-                                   "code_task_run", run_id,
-                                   {"process": current_id(), "now_held_by": holder[1]})
-                    _stop_lost(run_id)
+                    _stop_lost(run_id, stopped)
                     return
         except Exception:  # noqa: BLE001 — the next beat tries again
             continue
@@ -380,11 +445,11 @@ def run_once(engine, run_id: str, execute, *, on_join=None) -> Any:
     _install_write_guard()
     with _LOCK:
         _LOST_HERE.discard(run_id)
-    stop = threading.Event()
-    beat = threading.Thread(target=_beat, args=(engine, run_id, stop),
+    stop, stopped = threading.Event(), threading.Event()
+    beat = threading.Thread(target=_beat, args=(engine, run_id, stop, stopped),
                             name=f"boss-executor-beat-{run_id}", daemon=True)
     beat.start()
-    token = _EXECUTING_RUN.set(run_id)
+    token = _RUN_IN_CONTEXT.set(run_id)
     try:
         live.result = execute()
         if claim_lost(run_id):
@@ -396,14 +461,18 @@ def run_once(engine, run_id: str, execute, *, on_join=None) -> Any:
             raise ClaimLost(f"run {run_id}: this process lost its claim ({error})") from error
         raise
     finally:
-        _EXECUTING_RUN.reset(token)
+        _RUN_IN_CONTEXT.reset(token)
         stop.set()
-        if not claim_lost(run_id):
+        if claim_lost(run_id):
+            # its processes are ended before it answers (by the beat's stop or the fence's)
+            live.stopped.wait(60)
+        else:
             _release(engine, run_id, live.result, live.error)
         with _LOCK:
             if _HERE.get(run_id) is live:
                 _HERE.pop(run_id, None)
             _LOST_HERE.discard(run_id)
+            _STOPPING.discard(run_id)
         live.done.set()
 
 
