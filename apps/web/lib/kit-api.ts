@@ -7,7 +7,9 @@ import { stepUpCode } from "./api-error";
 import { apiWrite, stepUpRetrySentence } from "./api-write";
 import type { Ability, CrewTest, GrantResult, Kit, McpCatalogueEntry, McpTestResult, TestResult } from "./kit-types";
 
-export type Result<T> = { ok: true; data: T } | { ok: false; error: string; field?: string | null; status?: number };
+export type Result<T> = { ok: true; data: T } | { ok: false; error: string; field?: string | null; status?: number;
+  /** The API asked for a fresh second factor and it was not given (R5-3): the caller names its own action. */
+  stepUp?: boolean };
 
 export type CrewMember = { role_key: string; display_name: string | null };
 export type KitWithCrew = Kit & { crew?: CrewMember[] };
@@ -36,7 +38,7 @@ async function write<T>(url: string, body: Record<string, unknown>, label: strin
       // A STEP-UP THAT WAS NOT COMPLETED (R5-3) is said in words with the retry, never as the
       // API's code "step_up_required" under a field or in a toast.
       if (stepUpCode(data).code) {
-        return { ok: false, error: stepUpRetrySentence(label, purpose), field: null, status: r.status };
+        return { ok: false, error: stepUpRetrySentence(label, purpose), field: null, status: r.status, stepUp: true };
       }
       return { ok: false, error: String(data?.error ?? `HTTP ${r.status}`), field: data?.field ?? null, status: r.status };
     }
@@ -92,7 +94,7 @@ export const mcpApi = {
     read<{ items: McpServer[] }>(`/api/mcp?project_id=${enc(projectId)}&check=${check}${serverId ? "&server_id=" + enc(serverId) : ""}`),
   catalogue: (projectId: string) => read<{ items: McpCatalogueEntry[] }>(`/api/mcp?view=catalogue&project_id=${enc(projectId)}`),
   test: (projectId: string, actor: string, url: string, auth: McpAuthInput | null) =>
-    write<McpTestResult>("/api/mcp", { action: "test", project_id: projectId, actor, url, auth }, "Save & test"),
+    write<McpTestResult>("/api/mcp", { action: "test", project_id: projectId, actor, url, auth }, "Test connection", "test the connection"),
   register: (projectId: string, actor: string, server: Record<string, unknown>) =>
     write<McpServer>("/api/mcp", { action: "register", project_id: projectId, actor, server }, "Add server", "add a server"),
   update: (projectId: string, actor: string, serverId: string, changes: Record<string, unknown>) =>
@@ -133,7 +135,7 @@ export const mcpApi = {
   revokeGrant: (projectId: string, actor: string, grantId: string) =>
     write<AccessGrant>("/api/mcp", { action: "grant_revoke", project_id: projectId, actor, grant_id: grantId }, "Revoke"),
   addFromCatalogue: (projectId: string, actor: string, key: string, token: string | null) =>
-    write<{ server: McpServer; test: McpTestResult }>("/api/mcp", { action: "catalogue_add", project_id: projectId, actor, key, token }, "Add"),
+    write<{ server: McpServer; test: McpTestResult }>("/api/mcp", { action: "catalogue_add", project_id: projectId, actor, key, token }, "Add server", "add a server"),
   // BOSSAPP-849..851 — the connector catalog, stdio templates and gateways.
   connectors: (projectId: string, query: string, category: string) =>
     read<ConnectorCatalog>(`/api/mcp?view=connectors&project_id=${enc(projectId)}&q=${enc(query)}&category=${enc(category)}`),

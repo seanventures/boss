@@ -124,3 +124,22 @@ describe("R4-17: the no-success card says where once, in whole words", () => {
     expect(healCut(whole80)).toBe(whole80);
   });
 });
+
+describe("R4-16 (re-walk 6): a stored question cut at a length nobody recorded", () => {
+  const CUT = "Run crun_1343da4a350647aa0b1c2d3e has stopped making progress (round_cap). Choose the ONE next action that gets it going aga";
+  const FULL = "Run crun_1343da4a350647aa0b1c2d3e has stopped making progress (round_cap). Choose the ONE next action that gets it going again, or stops it cleanly, from the evidence in the context.";
+  it("heals from the statement's quoted question when detail.question holds only the chosen key", () => {
+    const t = learnedTitle(`${CUT}: steer`, "decision", "steer", `Decided steer for “${FULL}”: the gates repeat`);
+    expect(t).toBe("build 1343da4a has stopped making progress (the repair-round cap). Choose the ONE next action that gets it going…: chose steer the build");
+  });
+  it("with no source at all, a long question ending inside a word ends on its last whole word", () => {
+    const t = learnedTitle(`${CUT}: steer`, "decision", null, null);
+    expect(t).toMatch(/gets it going…: chose steer the build$/);
+    expect(t).not.toMatch(/\baga\b/);
+  });
+  it("short or punctuated decision questions, and whole ones, stay as written", () => {
+    expect(learnedTitle("Default branch: main", "decision")).toBe("Default branch: main");
+    expect(learnedTitle(`${FULL.slice(0, -1)}?: steer`, "decision")).toContain("from the evidence in the context?: chose steer the build");
+    expect(learnedTitle(`${FULL}: steer`, "decision", FULL)).toContain("from the evidence in the context.: chose steer the build");
+  });
+});

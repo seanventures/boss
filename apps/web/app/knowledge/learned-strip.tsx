@@ -20,13 +20,15 @@ import "./kg.css";
 
 type Item = { id: string; kind: string; title: string; step: string | null; at: string; how: "learned" | "consulted" | "reused";
   /** A decision's full question (detail.question): tells a cut title from a whole one. */
-  question?: string | null };
+  question?: string | null;
+  /** Its statement ("Decided <key> for “<question>”: …"): the full question when detail lacks it. */
+  statement?: string | null };
 
 function merge(prev: Item[], learnings: KgLearningItem[], rules: KgRule[], edges: KgLiveEdge[], runIds: Set<string>): Item[] {
   const by = new Map(prev.map((i) => [i.id, i]));
   for (const l of learnings) {
     const q = typeof l.detail?.question === "string" ? l.detail.question : null;
-    by.set(l.node.id, { id: l.node.id, kind: l.learning_kind, title: l.title, step: l.provenance.step ?? null, at: l.at, how: "learned", question: q });
+    by.set(l.node.id, { id: l.node.id, kind: l.learning_kind, title: l.title, step: l.provenance.step ?? null, at: l.at, how: "learned", question: q, statement: l.statement ?? null });
   }
   const titles = new Map<string, { kind: string; title: string }>();
   for (const r of rules) titles.set(r.node.id, { kind: "rule", title: r.title });
@@ -136,12 +138,12 @@ export function LearnedStrip({ projectId, actor, runId, live, orgId, always = fa
           {items.map((i) => (
             <li key={i.id}>
               <a className="kg-strip-item" href={kgNodeHref(i.id, orgId)} data-testid="kg-learned-item" data-how={i.how}
-                 title={`${kindName(i.kind)}, open it in the Graph${i.how === "learned" && learnedTitle(i.title, i.kind, i.question) !== i.title ? ` · ${i.title}` : ""}`}>
+                 title={`${kindName(i.kind)}, open it in the Graph${i.how === "learned" && learnedTitle(i.title, i.kind, i.question, i.statement) !== i.title ? ` · ${i.title}` : ""}`}>
                 <span className="kg-dot" style={{ background: `var(${kindToken(i.kind)})` }} aria-hidden />
                 <span className="kg-strip-how">{i.how === "learned" ? kindName(i.kind) : i.how === "reused" ? "Reused" : "Consulted"}</span>
                 {/* A LEARNED ITEM IN WORDS (re-walk 4 R4-16): no engine keys, no question cut mid-word;
                     the stored title rides in the tooltip. A rule's own title is shown as written. */}
-                <span className="kg-strip-title" data-user-text data-testid="kg-learned-title">{i.how === "learned" ? learnedTitle(i.title, i.kind, i.question) : i.title}</span>
+                <span className="kg-strip-title" data-user-text data-testid="kg-learned-title">{i.how === "learned" ? learnedTitle(i.title, i.kind, i.question, i.statement) : i.title}</span>
                 <span className="kg-strip-when">{[i.step, clock(i.at)].filter(Boolean).join(", ")}</span>
               </a>
             </li>

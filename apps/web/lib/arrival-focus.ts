@@ -205,7 +205,7 @@ function outOfView(el: HTMLElement): boolean {
 }
 
 export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null>,
-                                { timeoutMs = 15000, ...arrive }: { timeoutMs?: number } & ArriveOptions = {}): void {
+                                { timeoutMs = REMEMBER_MS, ...arrive }: { timeoutMs?: number } & ArriveOptions = {}): void {
   const { markMs, settleMs, maxMs } = arrive;
   useEffect(() => {
     // NOT A POLL: the page is watched for the place to appear (a MutationObserver), for a few
@@ -213,7 +213,16 @@ export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null
     let watcher: MutationObserver | null = null;
     let deadline = 0;
     let arriving: (() => void) | null = null;
-    const stop = () => { watcher?.disconnect(); watcher = null; window.clearTimeout(deadline); };
+    // THE FIRST VISIT IS A COLD LOAD (re-walk 6, N-2): every read starts from nothing, and on a
+    // busy host the place was drawn after the 15 s watch had ended, so a first visit never
+    // arrived. The watch now lasts as long as a remembered place does (REMEMBER_MS), and the
+    // person's own wheel, touch, key or press ends it: a late arrival never yanks them away.
+    // Given up by them: the place is let go too, so no later page jumps to it.
+    const personMoved = () => { stop(); dropParam(param); forgetArrival(); };
+    const stop = () => {
+      watcher?.disconnect(); watcher = null; window.clearTimeout(deadline);
+      for (const name of ["wheel", "touchstart", "keydown", "pointerdown"] as const) window.removeEventListener(name, personMoved, true);
+    };
     const seek = () => {
       stop();
       const key = arrivalWanted(param);
@@ -239,6 +248,9 @@ export function useArrivalFocus(param: string, box: RefObject<HTMLElement | null
         attributeFilter: ["data-active", "class", "style", "hidden"],
       });
       deadline = window.setTimeout(stop, timeoutMs);
+      for (const name of ["wheel", "touchstart", "keydown", "pointerdown"] as const) {
+        window.addEventListener(name, personMoved, { capture: true, passive: true });
+      }
     };
     // THE ARRIVAL STAYS WITH ITS PLACE FOR A WHILE (UI re-walk 4, N-2): the card was landed on,
     // then about 5 s later its list re-rendered under a late read, the place was drawn again as a

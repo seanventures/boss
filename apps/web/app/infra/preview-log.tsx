@@ -79,8 +79,17 @@ function useStream(previewId: string, on: boolean, panel: { current: Element | n
   return { text, state, resume: () => handle.current?.resume() };
 }
 
+/** Why a finished preview stopped, and why no log is left (GET …/logs?stream=false, R6-3). */
+export type EndedFacts = { why: string; failure: string; missing: string };
+export function endedFacts(body: unknown): EndedFacts {
+  const b = (body && typeof body === "object" ? body : {}) as { error?: unknown; failure_kind?: unknown; log_missing?: unknown };
+  const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+  return { why: str(b.error), failure: str(b.failure_kind).replace(/_/g, " "), missing: str(b.log_missing) };
+}
+
 function useOnce(previewId: string, on: boolean) {
   const [text, setText] = useState<string | null>(null);
+  const [facts, setFacts] = useState<EndedFacts | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!on) return;
@@ -95,13 +104,14 @@ function useOnce(previewId: string, on: boolean) {
         let body: unknown = raw;
         try { body = JSON.parse(raw); } catch { /* text */ }
         setText(logText(body).slice(-MAX_CHARS));
+        setFacts(endedFacts(body));
       } catch (e) {
         if (!gone) setError(e instanceof Error ? e.message : "The API did not answer.");
       }
     })();
     return () => { gone = true; };
   }, [previewId, on]);
-  return { text, error };
+  return { text, error, facts };
 }
 
 export function PreviewLogDrawer({ previewId, row, onClose }: { previewId: string; row: PreviewRow | null; onClose: () => void }) {
@@ -134,7 +144,13 @@ export function PreviewLogDrawer({ previewId, row, onClose }: { previewId: strin
           {live && stream.state === "connecting" && !text ? <span className="inf-muted">Connecting…</span> : null}
           {live && stream.state === "failed" && !text ? <span className="inf-muted">Stream closed</span> : null}
           {!live ? <ErrorLine error={once.error} /> : null}
+          {/* WHY IT STOPPED (re-walk 6, R6-3): a crashed preview says so, with or without a log. */}
+          {!live && once.facts?.why ? (
+            <div className="inf-muted" data-testid="inf-preview-log-why">
+              <strong>Why it stopped{once.facts.failure ? ` (${once.facts.failure})` : ""}:</strong> {once.facts.why}</div>) : null}
           {text ? <pre className="inf-dlog" data-copy="data" tabIndex={0} data-testid="inf-preview-log-text">{text}</pre>
+            : !live && once.text !== null && once.facts?.missing
+              ? <span className="inf-muted" data-testid="inf-preview-log-missing">No log was kept. {once.facts.missing}</span>
             : (!live && once.text !== null) || (live && stream.state === "ended") ? <span className="inf-muted">No log yet</span> : null}
         </div>
       </DrawerSection>

@@ -330,3 +330,49 @@ describe("re-walk 5 N-2: the place survives a first-visit page load, and the pag
     expect(scrolled).toContain(redrawn);
   });
 });
+
+describe("re-walk 6 N-2: a cold first visit still arrives, however late the place is drawn", () => {
+  let showCold: (v: boolean) => void = () => {};
+  function ColdPage() {
+    const box = useRef<HTMLElement | null>(null);
+    const [late, setLate] = useState(false);
+    showCold = setLate;
+    useArrivalFocus(KG_FOCUS, box);   // the page's own defaults, as Documents uses them
+    return (
+      <section ref={box}>
+        {late ? <div data-focus-key="dq-rulebook" data-testid="place"><button type="button">Load the rulebook</button></div> : null}
+      </section>
+    );
+  }
+  async function mountCold() {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => { root!.render(<ColdPage />); });
+  }
+  afterEach(() => { try { window.sessionStorage.clear(); } catch { /* none */ } });
+
+  it("the place drawn 20 s after a load that lost kg_focus is still landed on", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    rememberArrival(KG_FOCUS, "dq-rulebook", "knowledge");
+    window.history.replaceState(null, "", "/?area=knowledge&kg_tab=documents");
+    await mountCold();
+    await act(async () => { vi.advanceTimersByTime(20_000); });
+    await act(async () => { showCold(true); });
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    expect(place()!.getAttribute(ARRIVED_ATTR)).toBe("true");
+    expect(rememberedPlace(KG_FOCUS)).toBeNull();
+  });
+
+  it("the person's own scroll while it waits lets the place go: no late jump", async () => {
+    window.history.replaceState(null, "", "/?area=knowledge&kg_tab=documents&kg_focus=dq-rulebook");
+    rememberArrival(KG_FOCUS, "dq-rulebook", "knowledge");
+    await mountCold();
+    await act(async () => { window.dispatchEvent(new WheelEvent("wheel")); });
+    await act(async () => { showCold(true); });
+    await wait(50);
+    expect(place()!.getAttribute(ARRIVED_ATTR)).toBeNull();
+    expect(new URLSearchParams(window.location.search).get("kg_focus")).toBeNull();
+    expect(rememberedPlace(KG_FOCUS)).toBeNull();
+  });
+});

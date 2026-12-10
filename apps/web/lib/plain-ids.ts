@@ -59,13 +59,13 @@ const isKey = (key: string): boolean => Object.prototype.hasOwnProperty.call(KEY
  *  when the chosen option is one of the engine's own keys (KEY_WORDS), and only those keys turned
  *  into words. Any other title — and any other word, snake_case or not — is left as written
  *  ("Default branch: main" stays). Run ids read as tidyRunIds reads them. Display only. */
-export function learnedTitle(title: string, kind?: string | null, question?: string | null): string {
+export function learnedTitle(title: string, kind?: string | null, question?: string | null, statement?: string | null): string {
   if (kind !== "decision") return tidyRunIds(title);
   const t = title.trim();
   const body = (s: string) => tidyRunIds(s).replace(/(?<![\w/=.-])([a-z]+(?:_[a-z]+)*)(?![\w/=.-])/g, (x, k: string) => (isKey(k) && k.includes("_") ? KEY_WORDS[k] : x));
   const m = /^([\s\S]+?):\s*([a-z][a-z0-9]*(?:_[a-z0-9]+)*)$/.exec(t);
   if (m) {
-    const asked = cutQuestion(m[1], question);
+    const asked = cutQuestion(m[1], question, statement);
     return `${body(asked)}: ${isKey(m[2]) ? `chose ${KEY_WORDS[m[2]]}` : m[2]}`;
   }
   return body(t);
@@ -78,14 +78,30 @@ export function learnedTitle(title: string, kind?: string | null, question?: str
  *  cut, and loses its partial word and any trailing comma; one that equals it is left whole.
  *  Without the question, only the exact-120 rule applies, and a comma or semicolon left before
  *  the colon goes (no question ends on one). */
-export function cutQuestion(part: string, question?: string | null): string {
+export function cutQuestion(part: string, question?: string | null, statement?: string | null): string {
   const p = part.replace(/\s+$/, "");
-  const full = String(question ?? "").replace(/\s+/g, " ").trim();
-  if (full && p.length < full.length && full.startsWith(p)) {
-    const midWord = /[\p{L}\p{N}]$/u.test(p) && /^[\p{L}\p{N}]/u.test(full.slice(p.length));
-    let head = midWord ? p.replace(/\s*\S+$/, "") : p;
-    if (!head.trim()) head = p;
-    return `${head.replace(/[\s,;:—–-]+$/, "")}…`;
+  // EVERY SOURCE OF THE FULL QUESTION (re-walk 6, R4-16): detail.question, and the statement the
+  // engine writes as "Decided <key> for “<question>”: <reason>" — a supervisor's decision stored
+  // only its chosen key as detail.question, so the statement is the one that still holds the words.
+  const quoted = /“([^”]+)”/.exec(String(statement ?? ""))?.[1] ?? null;
+  for (const source of [question, quoted]) {
+    const full = String(source ?? "").replace(/\s+/g, " ").trim();
+    if (full && p.length < full.length && full.startsWith(p)) {
+      const midWord = /[\p{L}\p{N}]$/u.test(p) && /^[\p{L}\p{N}]/u.test(full.slice(p.length));
+      let head = midWord ? p.replace(/\s*\S+$/, "") : p;
+      if (!head.trim()) head = p;
+      return `${head.replace(/[\s,;:—–-]+$/, "")}…`;
+    }
+    if (full && full === p) return p;
   }
-  return healCut(p, new Set([120])).replace(/[,;]+$/, "");
+  const healed = healCut(p, new Set([120]));
+  if (healed !== p) return healed;
+  // NO SOURCE HOLDS IT: an engine question is a sentence (it ends on . ? ! or a bracket). A long
+  // one that ends inside a word was cut at a length nobody recorded: it ends on its last whole
+  // word and an ellipsis. Short or punctuated titles are whole and stay as written.
+  if (p.length >= 100 && /[\p{L}\p{N}]$/u.test(p)) {
+    const head = p.replace(/\s*\S+$/, "");
+    if (head.trim()) return `${head.replace(/[\s,;:—–-]+$/, "")}…`;
+  }
+  return p.replace(/[,;]+$/, "");
 }
