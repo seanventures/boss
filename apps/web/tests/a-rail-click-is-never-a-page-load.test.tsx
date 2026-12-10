@@ -65,7 +65,7 @@ import { readComposeIntent } from "../app/url-intent";
 import { addFeaturePatch } from "../lib/compose-links";
 import { heldWrites } from "../lib/soft-move";
 import { resetWarmForTests, warmStats } from "../lib/area-warm";
-import { watchWrites } from "../lib/px-cache";
+import { resetApiSlowForTests, watchWrites } from "../lib/px-cache";
 import { accessForArea } from "../lib/identity/area-access";
 import { areasToRender, loadedAreasCookie, loadedAreasCookieValue } from "../lib/area-loading";
 
@@ -184,6 +184,7 @@ beforeEach(() => {
   // No test here reaches a network: every read (and every warmed one) answers locally.
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
   watchWrites();
+  resetApiSlowForTests();
   who.me = null; who.org = null; who.deny = [];
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();

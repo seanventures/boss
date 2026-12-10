@@ -148,6 +148,8 @@ let slowUntil = 0;
 /** Whether the API looks slow now: a request has waited over a second, or one recently took over
  *  API_SLOW_MS (an identity probe, a read). Nothing is warmed then: warmed reads would queue
  *  behind the stall with the render the person waits on (#519: a warmed read took 7.9 s). */
+/** Tests: forget a slow answer seen earlier (module state outlives a test's fake clock). */
+export function resetApiSlowForTests(): void { slowUntil = 0; flights.clear(); rscFlights.clear(); }
 export function apiLooksSlow(now = Date.now()): boolean {
   return now < slowUntil || oldestInFlightMs(now) > 1_000;
 }
