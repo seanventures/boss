@@ -173,6 +173,7 @@ export function setWarmScope(next: string | null): void {
   learned = null;
   durations = null;
   tally = null;
+  lastVisit = null;
   recording = null;
   dropWarm();
 }
@@ -184,10 +185,10 @@ export function dropLearned(keep?: string): void {
   try {
     for (let i = st.length - 1; i >= 0; i -= 1) {
       const k = st.key(i);
-      if (k && k.startsWith(STORE_PREFIX) && k !== keep && k !== `${keep}~ms` && k !== `${keep}~tally`) st.removeItem(k);
+      if (k && k.startsWith(STORE_PREFIX) && k !== keep && k !== `${keep}~ms` && k !== `${keep}~tally` && k !== `${keep}~last`) st.removeItem(k);
     }
   } catch { /* storage refused */ }
-  if (!keep) { learned = null; durations = null; tally = null; }
+  if (!keep) { learned = null; durations = null; tally = null; lastVisit = null; }
 }
 
 /** A same-origin GET path+query, or null when this request is not one to learn or serve. */
@@ -225,10 +226,42 @@ export function urlFrom(template: string, project: string | null): string | null
   return project ? template.split(PROJECT).join(encodeURIComponent(project)) : null;
 }
 
-/** The area landed: learn what it reads in the next LEARN_WINDOW_MS. */
+/** WHAT EACH AREA READ ON ITS LAST VISIT, plainly (#519: 10 warmed, 0 taken on Workflows; 8 and 0
+ *  on Govern — reads learned once, never asked that way again, warmed on every press). Only these
+ *  are warmed at the next press: a read the area made (or took warmed) when it last opened. */
+let lastVisit: Record<string, string[]> | null = null;
+function loadLast(): Record<string, string[]> {
+  if (lastVisit) return lastVisit;
+  lastVisit = {};
+  if (!scope) return lastVisit;
+  try {
+    const parsed = JSON.parse(store()?.getItem(`${STORE_PREFIX}${scope}~last`) ?? "null");
+    if (parsed && typeof parsed === "object") {
+      for (const [k, v] of Object.entries(parsed)) if (Array.isArray(v)) lastVisit[k] = v.filter((x): x is string => typeof x === "string");
+    }
+  } catch { /* unreadable */ }
+  return lastVisit;
+}
+function saveLast(): void {
+  if (!scope || !lastVisit) return;
+  try { store()?.setItem(`${STORE_PREFIX}${scope}~last`, JSON.stringify(lastVisit)); } catch { /* full */ }
+}
+function sawOnVisit(area: string, template: string): void {
+  const all = loadLast();
+  const list = all[area] ?? (all[area] = []);
+  if (!list.includes(template)) { list.push(template); saveLast(); }
+}
+/** The reads the area made, plainly, on its last visit (tests, diagnostics). */
+export function lastVisitReads(area: string): string[] { return [...(loadLast()[area] ?? [])]; }
+
+/** The area landed: learn what it reads in the next LEARN_WINDOW_MS. This visit's reads replace the
+ *  last visit's. */
 export function learnArea(area: string, project: string | null): void {
   finishLearning();
   recording = { area, project, until: now() + LEARN_WINDOW_MS, urls: [] };
+  const all = loadLast();
+  all[area] = [];
+  saveLast();
 }
 
 /** Close the window. */
@@ -248,6 +281,7 @@ export function noteRead(input: RequestInfo | URL, init?: RequestInit): void {
   r.urls.push(key);
   const all = load();
   const t = templateOf(key, r.project);
+  sawOnVisit(r.area, t);
   const seen = (all[r.area] ?? []).filter((u) => u !== t);
   seen.push(t);
   all[r.area] = seen.slice(-MAX_PER_AREA);
@@ -275,6 +309,9 @@ export function warmArea(area: string, project: string | null, fetcher: Fetch,
     if (have && now() - have.at < WARM_TTL_MS) { if (how === "press") have.pressed = true; continue; }
     // A read the area rarely takes is not asked for: on one worker it competes with the render.
     if (!worthWarming(t)) continue;
+    // Only what the area read on its last visit (a read learned long ago, asked differently now —
+    // conditionally, with other params — would only compete with the render).
+    if (!(loadLast()[area] ?? []).includes(t)) continue;
     if (have) discard(have);
     let settle: (b: Buffered | null) => void = () => {};
     const p = new Promise<Buffered | null>((r) => { settle = r; });
@@ -387,6 +424,8 @@ export function takeWarm(input: RequestInfo | URL, init?: RequestInit): Promise<
   warm.delete(key);
   servedCount += 1;
   hit.taken = true;
+  // Taken: the area still reads it this way. It counts for the next press like a read it made.
+  if (recording && recording.area === hit.area && now() <= recording.until) sawOnVisit(hit.area, hit.template);
   if (hit.pressed) record(hit.template, true);
   if (hit.bytes) { bytesHeld = Math.max(0, bytesHeld - hit.bytes); hit.bytes = 0; }
   return hit.p.then((b) => {
@@ -418,6 +457,7 @@ export function resetWarmForTests(clock?: () => number): void {
   learned = null;
   durations = null;
   tally = null;
+  lastVisit = null;
   recording = null;
   dropWarm();
   flyingNow = 0;

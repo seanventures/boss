@@ -132,6 +132,26 @@ const flights = new Map<number, number>();
 let flightSeq = 0;
 /** How long the oldest request still waiting has waited (ms); 0 when none. The API looks busy
  *  when a request has waited long (the rail's dwell warms nothing then: ConsoleShell). */
+/** The router's page requests on their way (not prefetches): what the soft-move watchdog asks —
+ *  a move whose request is out is being answered, however slowly (lib/soft-move.ts). */
+const rscFlights = new Map<number, string>();
+export function rscPending(): string[] { return [...rscFlights.values()]; }
+function urlOf(input: RequestInfo | URL): string {
+  try { return typeof input === "string" ? input : input instanceof URL ? input.href : (input as Request).url; }
+  catch { return ""; }
+}
+
+/** A request that took this long says the API is stalling; it looks slow for API_SLOW_FOR_MS. */
+export const API_SLOW_MS = 2_000;
+export const API_SLOW_FOR_MS = 10_000;
+let slowUntil = 0;
+/** Whether the API looks slow now: a request has waited over a second, or one recently took over
+ *  API_SLOW_MS (an identity probe, a read). Nothing is warmed then: warmed reads would queue
+ *  behind the stall with the render the person waits on (#519: a warmed read took 7.9 s). */
+export function apiLooksSlow(now = Date.now()): boolean {
+  return now < slowUntil || oldestInFlightMs(now) > 1_000;
+}
+
 export function oldestInFlightMs(now = Date.now()): number {
   let oldest = 0;
   for (const at of flights.values()) oldest = Math.max(oldest, now - at);
@@ -167,13 +187,16 @@ export function watchWrites(): void {
       // The router's own request for a page (not its prefetch) is asked once more over a
       // transient failure, and a failure that would load the page is recorded (lib/rsc-guard.ts).
       const rsc = !warming && hasHeader(input, init, "rsc") && !hasHeader(input, init, PREFETCH_HEADER);
+      if (rsc) rscFlights.set(mine || (flightSeq += 1), urlOf(input));
       response = rsc
         ? await fetchRsc((i, n) => current.call(globalThis, i, n), input, init)
         : await current.call(globalThis, input, init);
     } finally {
+      rscFlights.delete(mine);
       if (counted) { flying = Math.max(0, flying - 1); flights.delete(mine); }
     }
     if (!warming) { try { noteReadTook(input, init, Date.now() - started); } catch { /* diagnostics */ } }
+    if (Date.now() - started > API_SLOW_MS) slowUntil = Date.now() + API_SLOW_FOR_MS;
     try {
       if (endsKeptAnswers(input, init, response)) pxChanged();
     } catch { /* never fail a request over the cache */ }

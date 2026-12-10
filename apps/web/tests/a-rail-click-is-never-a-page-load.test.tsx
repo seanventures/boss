@@ -58,7 +58,7 @@ vi.mock("../components/identity/identity-provider", () => {
 });
 
 import ConsoleShell, { RAIL_PREFETCH_DWELL_MS, SOFT_SLOW_MS, SOFT_STUCK_MS, softNavigationLanded } from "../app/ConsoleShell";
-import { SOFT_RELOAD_MS } from "../lib/soft-move";
+import { SOFT_RELOAD_MS, SOFT_REPUSH_MS } from "../lib/soft-move";
 import { KEPT_ALWAYS, KEPT_HEAVY, SERVER_FED_AREAS, cookieWith, parseLoadedAreas } from "../lib/area-loading";
 import { isInConsoleLink, isSoftLoadLink } from "../app/console-href";
 import { readComposeIntent } from "../app/url-intent";
@@ -661,4 +661,39 @@ it("each move's timeline is kept for the measurement harness: pressed, answered,
   expect(moves[0].href).toContain("area=decisions");
   expect(moves[0].answered).toBe(700);
   expect(moves[0].landed).toBe(700);
+});
+
+it("while the server is answering (a stall), a move is never re-pushed or loaded as a page: it says so", async () => {
+  // #519 measured: both page loads fired at 20 s mid-stall, the new page waiting on the same API.
+  commitNavigations = false;
+  let release: (r: Response) => void = () => {};
+  vi.stubGlobal("fetch", vi.fn((u: RequestInfo | URL, init?: RequestInit) => {
+    const h = new Headers(init?.headers);
+    if (h.get("rsc")) return new Promise<Response>((r) => { release = r; });   // the stalled answer
+    return Promise.resolve(new Response("{}"));
+  }));
+  watchWrites();
+  await act(async () => root.render(<ServerBoundary />));
+  // (After the render: the page double sets its own push on every render.)
+  router.push.mockImplementation((href: string) => { void fetch(`${href}&_rsc=1`, { headers: { rsc: "1" } }); });
+  await go("decisions");
+  await act(async () => vi.advanceTimersByTime(SOFT_SLOW_MS + 100));
+  expect(host.querySelector("[data-testid='area-loading-slow']")).not.toBeNull();   // "Still working…", Try again
+  await act(async () => vi.advanceTimersByTime(3 * SOFT_RELOAD_MS));
+  expect(router.push).toHaveBeenCalledTimes(1);                                    // never re-pushed
+  expect(assigned).toEqual([]);                                                    // never a page load
+  release(new Response("", { status: 200 }));
+});
+
+it("a move whose request is gone is re-pushed first, and loaded as a page only after that fails too", async () => {
+  commitNavigations = false;                                                       // nothing ever answers
+  await act(async () => root.render(<ServerBoundary />));
+  await go("decisions");
+  const href = String(router.push.mock.calls[0][0]);
+  await act(async () => vi.advanceTimersByTime(SOFT_REPUSH_MS + 100));
+  expect(router.push).toHaveBeenCalledTimes(2);                                    // re-pushed
+  expect(String(router.push.mock.calls[1][0])).toBe(href);
+  expect(assigned).toEqual([]);
+  await act(async () => vi.advanceTimersByTime(SOFT_RELOAD_MS));
+  expect(assigned).toEqual([href]);                                                // then, once
 });
