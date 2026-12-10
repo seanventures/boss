@@ -47,7 +47,7 @@ Upgrade note: BOSS acts on its own approval cards in development and asks you in
 
 The copy at [boss.sean.network/install.sh](https://boss.sean.network/install.sh) is published separately. This page does not treat it as the release above. The manual in this repository is the source. The [hosted docs](https://boss.sean.network/docs/) are published separately too.
 
-The installer targets Ubuntu 22.04/24.04 and Debian 12/13, and it can set up Docker. The [BOSS Community 1.4.0 release notes](docs/community/RELEASE_NOTES_v1.4.0.md) say what it adds. What the release gate passed on 2026-12-09, on a laptop install upgraded to main `53d88e62` (the code in this release): plumbing 20/20, engines 21/21, journeys 2/2, onboarding_chain 30/30. Read the notes, and what they say was not checked, before you rely on a path.
+The installer targets Ubuntu 22.04/24.04 and Debian 12/13, and it can set up Docker. The [BOSS Community 1.4.0 release notes](docs/community/RELEASE_NOTES_v1.4.0.md) say what it adds. What the release gate passed on 2026-12-09, on a laptop install upgraded to main `2e98d08d9` (the code in this release): plumbing 20/20, engines 21/21, journeys 2/2, onboarding_chain 30/30. Read the notes, and what they say was not checked, before you rely on a path.
 
 Disk: a first install needs about 21 GB free, and the installer checks this before it starts. A running install uses about 20–30 GB and cleans up after itself; `boss doctor` shows where the space goes. See [the disk budget](docs/operations/DISK_BUDGET.md).
 

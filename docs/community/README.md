@@ -43,7 +43,7 @@ The [quickstart](QUICKSTART.md) is that path. [Your hostname](hostname.md) is wh
 
 ## Limits
 
-A release is not a promise that every path is qualified. The [BOSS Community 1.4.0 notes](RELEASE_NOTES_v1.4.0.md) say what it adds and what was not checked. What the release gate passed on 2026-12-09, on a laptop install upgraded to main `53d88e62` (the code in this release): plumbing 20/20, engines 21/21, journeys 2/2, onboarding_chain 30/30. The [RC9 validation record](RC9_VALIDATION.md) holds the older, longer record.
+A release is not a promise that every path is qualified. The [BOSS Community 1.4.0 notes](RELEASE_NOTES_v1.4.0.md) say what it adds and what was not checked. What the release gate passed on 2026-12-09, on a laptop install upgraded to main `2e98d08d9` (the code in this release): plumbing 20/20, engines 21/21, journeys 2/2, onboarding_chain 30/30. The [RC9 validation record](RC9_VALIDATION.md) holds the older, longer record.
 
 Credentials stay on the install. A hosted model receives the authentication and the task data for the calls you authorize. No telemetry collector is set, so nothing is sent until you set one. "Improve BOSS" is off unless you turn it on. `BOSS_TELEMETRY=off` or `DO_NOT_TRACK=1` sends nothing. [What a payload can contain](https://github.com/seanventures/boss/blob/main/docs/product/RUN_SCORECARDS.md).
 

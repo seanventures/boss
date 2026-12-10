@@ -6,7 +6,7 @@ Tag: `v1.4.0`. This is a release, not a release candidate.
 
 ## What was tested
 
-The release gate ran on 2026-12-09 on a laptop install upgraded to main `53d88e62` (`53d88e6298e3eeb2dbee27752a90b5ee278ca2a1`), the code in this release:
+The release gate ran on 2026-12-09 on a laptop install upgraded to main `2e98d08d9` (`2e98d08d958797c3b22705f032a35d49a1219102`), the code in this release:
 
 - plumbing 20/20
 - engines 21/21
@@ -97,6 +97,14 @@ The journeys include the new `onboarding_chain` journey (`scripts/e2e-gate.sh on
 - **The console moves between screens without full page reloads.** It keeps showing data you have already loaded while it refreshes, and it clears that data on any change and when you sign out. (#505, #506)
 - **Old `build:` links in notifications now open the build cockpit.** Work rows use `work:` links. (#503)
 - **The Community API contract (`api/openapi.yaml`) is now generated from the running API**, so it lists every route the Community API mounts. (#502)
+- **Faster navigation.** (#507, #511, #513, #516)
+  - Each browser keeps one live connection, so having many tabs open no longer freezes the console.
+  - Switching projects usually takes under a second.
+  - A move that stalls recovers by itself.
+- **The API no longer stalls on GitHub calls.** A slow GitHub answer no longer holds up the rest of the API. (#517)
+- **Built-in MCP tools now work.** Install and upgrade create the internal token they need. BOSS's token is never sent to search providers, and you can't register BOSS's own tool addresses as your own MCP server. (#509, #514)
+- **New setting `BOSS_WEB_INTEL_ALLOW_PROXY_ONLY_NAMES`**, off by default. (#509)
+- **New setting `BOSS_API_WORKERS`**, held at 1 for now. Multiple API workers come once the stateless-API work (BOSSAPP-1640) is done. (#510)
 
 ## Upgrade notes
 
@@ -107,6 +115,12 @@ The journeys include the new `onboarding_chain` journey (`scripts/e2e-gate.sh on
 - **Backup retention changes on upgrade.** The steward keeps only the newest 5 pre-upgrade backups plus one a day for 7 days, within 10 GB, so older ones can be pruned after the upgrade. Copy any you want to keep before you upgrade.
 - Dynamic workflow design can spend model credit in the background, capped by `BOSS_WORKFLOW_DESIGN_COST_CAP_CENTS`. Turn it off with `BOSS_DYNAMIC_WORKFLOW_DESIGN=0`.
 - The version stamps now say 1.4.0 everywhere: the console, the API's `X-Boss-Version`, the packages and the Helm chart (`version` and `appVersion`).
+
+## Known limits
+
+- A typical move between screens takes about 1.5 s on a busy laptop. Occasional pauses of about 7 s remain while the API runs one worker. Work continues in BOSSAPP-1640 and follow-ups.
+- The console was not walked in a browser at 1280, 768 or 400 px wide in this release.
+- Preview logs are shown without redaction (BOSSAPP-1652).
 
 ## Known issues
 
@@ -193,3 +207,14 @@ Every pull request merged to main between v1.3.1 and this release, one line each
 - #504 Stored credentials follow only their own server for telemetry, intake, contract tests and deploy targets.
 - #505 Faster console: one summary read per page, last answer shown first, no setup wait before feeds.
 - #506 Rail clicks are soft navigations; Command Center and Workflows read steps once.
+- #507 A slow screen move never reloads the page; a project switch reads only what is shown; counts wait for their list.
+- #508 Fourth UI walk fixes, including the Repo Compare picker.
+- #509 Install and upgrade create BOSS's internal MCP tools token; a missing one is named.
+- #510 Console reads ask for org facts once; limits live in the database; the API worker count is wired but held at 1.
+- #511 One event stream per browser, so console tabs never starve the connection pool.
+- #512 Fifth UI walk fixes, including the Skills summary.
+- #513 A newer log panel pauses the older one and says so, instead of freezing it.
+- #514 BOSS's MCP tools token is used only for its own seeded tools; internal hosts are refused before step-up.
+- #515 Sixth UI walk fixes.
+- #516 Every soft move lands; recently used areas are kept; the rail prefetches.
+- #517 GitHub calls never hold the API up (the API-wide stalls of about 15 s).
