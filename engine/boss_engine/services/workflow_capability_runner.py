@@ -10817,7 +10817,7 @@ def _advance_one_run(connection: Connection, ctx: Any, run: Any, *, project_id: 
         # turn ready between the scan and the claim, so the scan sees every step the claim
         # can. Same order as before (run row, then step rows, SKIP LOCKED at the claim): the
         # claim already held this row to the end of the transaction, it is only held sooner.
-        workflows._run_row(connection, run_id, lock=True)
+        workflows._lock_run(connection, run_id)
         # A hold this run reported last pass is decided afresh by the scan below; a step still
         # held is said again by its claim, in this same transaction.
         connection.execute(
