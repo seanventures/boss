@@ -69,6 +69,8 @@ STATE: dict[str, tuple[str, str, str, str]] = {
         ''),
     'engine/boss_engine/identity/github_setup.py:_CP_BOUND': ('process', '', 'ContextVar tokens binding control-plane minting to a run in this process',
         ''),
+    'engine/boss_engine/identity/github_setup.py:_REUSABLE': ('cache', '', "this process's unscoped control-plane tokens per (repo, permissions), reused for 300s of their 600s; a miss mints",
+        ''),
     'engine/boss_engine/identity/github_setup.py:_UNSCOPED': ('process', '', 'control-plane GitHub tokens this process minted, revoked after 600s; GitHub 1h expiry backstops',
         ''),
     'engine/boss_engine/identity/github_urls.py:UNTAGGED_SENDS': ('process', '', "counter of untagged credential sends for this process's telemetry",

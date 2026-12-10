@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import json
 import sys
+import time
 
 import pytest
 from sqlalchemy import text
@@ -610,6 +611,10 @@ def test_outside_a_build_they_are_revoked_once_due(env, monkeypatch):
     monkeypatch.setattr(github_setup, "CONTROL_PLANE_TTL_SECONDS", 0)
     with env.db() as c:
         github_setup.control_plane_token(c, "acme", "web")                  # the next mint sweeps
+    # ...on a thread of its own, never in the caller's (it holds the caller's transaction).
+    deadline = time.monotonic() + 10
+    while first not in env.hub.deleted and time.monotonic() < deadline:
+        time.sleep(0.05)
     assert first in env.hub.deleted
     assert github_setup.sweep_control_plane_tokens(everything=True) >= 0
 
