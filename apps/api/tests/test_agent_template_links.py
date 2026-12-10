@@ -131,7 +131,9 @@ def test_match_again_runs_the_model_in_the_background_once_then_cools_down(clien
                 "confidence": 0.95, "reason": "closest mission", "cost_usd_micros": 5}
 
     monkeypatch.setattr(agent_templates, "ask_model", fake)
-    monkeypatch.setattr(agent_templates, "_PASSES", {})
+    from boss_engine import shared_state
+
+    shared_state.forget(agent_templates._pass_key(PROJECT))      # no earlier pass's cooldown
 
     r = client.post("/v1/agent-templates/map",
                     json={"project_id": PROJECT, "actor": "ceo", "use_model": True})
