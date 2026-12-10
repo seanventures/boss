@@ -4221,6 +4221,15 @@ def _run_row(connection: Connection, run_id: str, *, lock: bool = False) -> Any:
     return row
 
 
+def _lock_run(connection: Connection, run_id: str) -> None:
+    """The run's row lock alone. `_run_row(lock=True)` also fetches the whole row — `context` is
+    every finished step's output merged — and the advancer's pass threw it away, three times
+    a minute per waiting run (API-wide stalls, 2026-12-10)."""
+    if connection.execute(text("SELECT 1 FROM workflow_runs WHERE id=:id FOR UPDATE"),
+                          {"id": run_id}).first() is None:
+        raise WorkflowNotFoundError("Workflow run not found.")
+
+
 def _run_spec(connection: Connection, run_id: str) -> dict[str, Any]:
     row = connection.execute(
         text(
