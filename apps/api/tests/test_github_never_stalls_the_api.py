@@ -206,8 +206,9 @@ def test_a_control_plane_token_is_reused_for_the_same_repository(slow_github):
 
 
 def test_a_reused_token_always_has_half_its_life_left(slow_github, monkeypatch):
+    """Measured on the monotonic clock: a wall-clock jump never stretches or shrinks it."""
     clock = [1_000_000.0]
-    monkeypatch.setattr(github_setup.time, "time", lambda: clock[0])
+    monkeypatch.setattr(github_setup, "_monotonic", lambda: clock[0])
     first = github_setup.control_plane_token(None, "acme", "shop")
     clock[0] += github_setup.reuse_seconds() - 1
     assert github_setup.control_plane_token(None, "acme", "shop") == first
@@ -242,3 +243,57 @@ def test_a_mint_never_revokes_in_its_callers_thread(slow_github, monkeypatch):
     assert len(slow_github.revocations) == 20
     assert set(slow_github.revocations) == {"github-token-revoke"}
     assert [t for _at, t in github_setup._UNSCOPED if t.startswith("ghs_due_")] == []
+
+
+def test_a_revoker_that_cannot_start_never_stops_the_next_one(slow_github, monkeypatch):
+    class _NoThread:
+        def __init__(self, *a, **k):  # noqa: ANN002, ANN003
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(github_setup, "_revoker_running", False)
+    monkeypatch.setattr(github_setup.threading, "Thread", _NoThread)
+    github_setup._revoke_due_in_background()
+    assert github_setup._revoker_running is False
+
+
+def test_a_github_that_hangs_costs_a_console_read_its_bound_not_more(engine, slow_github,
+                                                                     monkeypatch):
+    """The walk's budget bounds how many asks a read starts; each ask is bounded too, and runs
+    off the read's own database connection, so a hung GitHub never holds the read (or the
+    pool) for the HTTP clients' 10 s and more."""
+    release = threading.Event()
+
+    class _HungReader:
+        def pull_request(self, number):  # noqa: ANN001
+            release.wait(60)
+            return {}
+
+    monkeypatch.setattr(ci_gate, "reader_for_project",
+                        lambda connection, settings, project_id, repository=None: _HungReader())
+    world = IdentityWorld.create(engine)
+    owner = world.person("hung-owner")
+    world.bind(owner, "owner")
+    ctx = world.ctx(owner)
+    client = TestClient(main.app, raise_server_exceptions=False)
+    try:
+        with world.acting_as(ctx):
+            slug = f"hung-{uuid.uuid4().hex[:6]}"
+            made = client.post("/v1/projects", json={"name": "Hung", "slug": slug})
+            assert made.status_code == 201, made.text
+            _open_merge_questions(engine, slug, 3)
+            console_burst._act_as(ctx, "enforce")
+            started = time.perf_counter()
+            r = client.get(f"/v1/projects/{slug}/work")
+            took = time.perf_counter() - started
+            me_started = time.perf_counter()
+            assert client.get("/v1/identity/me").status_code == 200
+            me_took = time.perf_counter() - me_started
+    finally:
+        release.set()
+    assert r.status_code == 200, r.text
+    bound = pr_merge._ASK_TIMEOUT_SECONDS + 1.5
+    assert took < bound, (took, bound)
+    assert me_took < 1.0, me_took

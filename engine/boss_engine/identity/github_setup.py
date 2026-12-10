@@ -709,6 +709,8 @@ def unbind_control_plane_run(run_id: str) -> None:
 #: already lives (this process's memory; never the vault, never the database).
 _REUSABLE: dict[tuple, tuple[float, str]] = {}
 _revoker_running = False
+#: The reuse window's clock: monotonic, so a wall-clock jump never stretches or shrinks it.
+_monotonic = time.monotonic
 
 
 def reuse_seconds() -> float:
@@ -736,7 +738,7 @@ def forget_reusable_tokens() -> None:
 def _reuse(key: tuple) -> Optional[str]:
     if _CP_RUN.get():
         return None                  # a run's tokens are its own: revoked with the run at its end
-    now = time.time()
+    now = _monotonic()
     with _cp_lock:
         held = _REUSABLE.get(key)
         if held is None:
@@ -753,7 +755,7 @@ def _keep_for_reuse(key: tuple, token: str) -> None:
         return
     with _cp_lock:
         if any(t == token for _a, t in _UNSCOPED):     # accounted for: revoked by the sweep
-            _REUSABLE[key] = (next(a for a, t in _UNSCOPED if t == token), token)
+            _REUSABLE[key] = (_monotonic(), token)
 
 
 def _account_for(tok: "github_app.InstallationToken") -> None:
@@ -795,7 +797,16 @@ def _revoke_due_in_background() -> None:
             with _cp_lock:
                 _revoker_running = False
 
-    threading.Thread(target=_run, name="github-token-revoke", daemon=True).start()
+    try:
+        threading.Thread(target=_run, name="github-token-revoke", daemon=True).start()
+    except Exception:  # noqa: BLE001 — never fail the mint that asked for it
+        # No thread (the interpreter is short of them, or shutting down): the flag must not
+        # stay set, or this process would never revoke in the background again. The
+        # maintenance sweep still runs.
+        with _cp_lock:
+            _revoker_running = False
+        logging.getLogger(__name__).warning("control-plane token revoker not started; the "
+                                            "maintenance sweep revokes the due tokens")
 
 
 def sweep_control_plane_tokens(*, everything: bool = False) -> int:
