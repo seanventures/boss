@@ -17,9 +17,13 @@ place that meters the stage reads the paused time back:
   * `paused_between(run_id, t0)` — parked seconds since `t0` (a session's own timeout);
   * `is_parked(run_id)` — a session that is silent because it is parked is not stalled.
 
-Process-local and in memory, like the model proxy's grants: the gateway runs in the process that
-started the session, which is the process that meters it. Several parked calls of one run (two
-parallel asks) are one pause, not two: the intervals are merged before they are summed.
+A PARK IS A ROW (run_parks, BOSSAPP-1642). The gateway that parks a call may run in another API
+worker process than the one whose session meters the stage, so a park kept in one process's
+memory was invisible to the deadline check in the other, and a parked run was killed as stalled.
+Each `parked` block is one row (run_id, the process that holds it, started_at, ended_at); every
+reader asks the table. A park left open by a process that died is no park (its call died with
+it). Several parked calls of one run (two parallel asks) are one pause, not two: the intervals
+are merged before they are summed.
 
 THE CLOCK ALSO STOPS WHILE A CALL WAITS FOR A MODEL SLOT (BOSSAPP-1450). On a small host the
 provider's lane holds one call at a time, and a session can wait minutes for it
@@ -34,13 +38,20 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import logging
+import random
 import threading
 import time
-from typing import Iterator, Optional
+from typing import Any, Iterator, Optional
 
+from sqlalchemy import text
+
+_log = logging.getLogger("boss.stage_clock")
+#: Parks of runs never forgotten (their process died) are swept this long after they began, by
+#: one park in SWEEP_PROBABILITY.
+KEEP_DAYS = 7
+SWEEP_PROBABILITY = 0.01
 _LOCK = threading.Lock()
-#: run_id -> [[start, end_or_None], ...] (wall-clock seconds).
-_PARKS: dict[str, list[list[Optional[float]]]] = {}
 #: (run_id, deadline) -> when this deadline was first read: the start of its stage's window when
 #: the caller cannot say (`extended(since=None)`).
 _FIRST_SEEN: dict[tuple[str, float], float] = {}
@@ -69,10 +80,75 @@ def _recorded(book: dict, run_id: Optional[str]) -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def _db() -> Iterator[Any]:
+    """A short transaction on shared_state's own small pool (never the requests' pool)."""
+    from ..shared_state import _connection
+
+    with _connection(None) as c:
+        yield c
+
+
+def _open_park(run_id: str) -> Optional[int]:
+    from .api_processes import current_id
+
+    try:
+        with _db() as c:
+            if random.random() < SWEEP_PROBABILITY:
+                c.execute(text("DELETE FROM run_parks WHERE started_at < now() - make_interval("
+                               "days => :d)"), {"d": KEEP_DAYS})
+            return int(c.execute(text(
+                "INSERT INTO run_parks (run_id, owner_process, started_at) "
+                "VALUES (:r, :p, to_timestamp(:t)) RETURNING id"),
+                {"r": run_id, "p": current_id(), "t": time.time()}).scalar())
+    except Exception:  # noqa: BLE001 — a park not recorded never stops the call that waits
+        _log.warning("park not recorded run_id=%s", run_id, exc_info=True)
+        return None
+
+
+def _close_park(park_id: Optional[int]) -> None:
+    if park_id is None:
+        return
+    try:
+        with _db() as c:
+            c.execute(text("UPDATE run_parks SET ended_at = to_timestamp(:t) WHERE id = :i"),
+                      {"t": time.time(), "i": park_id})
+    except Exception:  # noqa: BLE001 — an open park whose process ends is no park
+        _log.warning("park not closed id=%s", park_id, exc_info=True)
+
+
+@contextlib.contextmanager
 def parked(run_id: Optional[str]) -> Iterator[None]:
-    """The run is waiting on a person for the duration of the block."""
-    with _recorded(_PARKS, run_id):
+    """The run is waiting on a person for the duration of the block (a run_parks row)."""
+    if not run_id:
         yield
+        return
+    park_id = _open_park(str(run_id))
+    try:
+        yield
+    finally:
+        _close_park(park_id)
+
+
+def _parks(run_id: str) -> list[tuple[float, Optional[float]]]:
+    """The run's parks as (start, end or None while open), wall-clock seconds; an open park
+    whose process is gone is dropped (its call died with it)."""
+    from .api_processes import is_alive, live_ids
+
+    try:
+        with _db() as c:
+            rows = c.execute(text(
+                "SELECT EXTRACT(EPOCH FROM started_at), EXTRACT(EPOCH FROM ended_at), owner_process "
+                "FROM run_parks WHERE run_id = :r"), {"r": run_id}).all()
+            live = live_ids(c) if any(r[1] is None for r in rows) else None
+    except Exception:  # noqa: BLE001 — no answer is no pause: the clock runs as before parks
+        _log.warning("parks not read run_id=%s", run_id, exc_info=True)
+        return []
+    out = []
+    for start, end, owner in rows:
+        if end is None and not is_alive(owner, live):
+            continue
+        out.append((float(start), float(end) if end is not None else None))
+    return out
 
 
 class WaitMeter:
@@ -135,34 +211,36 @@ def waiting_for_a_slot(run_id: Optional[str]) -> Iterator[None]:
 def is_parked(run_id: Optional[str]) -> bool:
     if not run_id:
         return False
-    with _LOCK:
-        return any(end is None for _start, end in _PARKS.get(str(run_id), ()))
+    return any(end is None for _start, end in _parks(str(run_id)))
 
 
 def paused_between(run_id: Optional[str], t0: float, t1: Optional[float] = None) -> float:
     """Seconds the run was parked inside [t0, t1] (t1: now), overlapping parks counted once."""
-    return _merged(run_id, (_PARKS,), t0, t1)
+    return _merged(run_id, True, False, t0, t1)
 
 
 def queued_between(run_id: Optional[str], t0: float, t1: Optional[float] = None) -> float:
     """Seconds a call of the run waited for a model slot inside [t0, t1], merged."""
-    return _merged(run_id, (_QUEUED,), t0, t1)
+    return _merged(run_id, False, True, t0, t1)
 
 
 def stopped_between(run_id: Optional[str], t0: float, t1: Optional[float] = None) -> float:
     """Seconds the run's stage clock was stopped inside [t0, t1]: parked on a person or waiting
     for a model slot, an instant in both counted once."""
-    return _merged(run_id, (_PARKS, _QUEUED), t0, t1)
+    return _merged(run_id, True, True, t0, t1)
 
 
-def _merged(run_id: Optional[str], books: tuple, t0: float, t1: Optional[float]) -> float:
+def _merged(run_id: Optional[str], parks: bool, queued: bool, t0: float,
+            t1: Optional[float]) -> float:
     if not run_id:
         return 0.0
     now = time.time()
     end_at = now if t1 is None else float(t1)
-    with _LOCK:
-        spans = [(float(s), float(e if e is not None else now))
-                 for book in books for s, e in book.get(str(run_id), ())]
+    found: list = list(_parks(str(run_id))) if parks else []
+    if queued:
+        with _LOCK:
+            found += [tuple(span) for span in _QUEUED.get(str(run_id), ())]
+    spans = [(float(s), float(e if e is not None else now)) for s, e in found]
     clipped = sorted((max(s, t0), min(e, end_at)) for s, e in spans
                      if min(e, end_at) > max(s, t0))
     total, cur_s, cur_e = 0.0, None, None
@@ -192,9 +270,6 @@ def extended(run_id: Optional[str], deadline: Optional[float], *,
             if key not in _FIRST_SEEN and len(_FIRST_SEEN) >= _MAX_ANCHORS:
                 _FIRST_SEEN.clear()
             since = _FIRST_SEEN.setdefault(key, time.time())
-    with _LOCK:
-        if str(run_id) not in _PARKS and str(run_id) not in _QUEUED:
-            return deadline
     return float(deadline) + stopped_between(run_id, float(since))
 
 
@@ -203,10 +278,14 @@ def forget(run_id: Optional[str]) -> None:
     if not run_id:
         return
     with _LOCK:
-        _PARKS.pop(str(run_id), None)
         _QUEUED.pop(str(run_id), None)
         for key in [k for k in _FIRST_SEEN if k[0] == str(run_id)]:
             del _FIRST_SEEN[key]
+    try:
+        with _db() as c:
+            c.execute(text("DELETE FROM run_parks WHERE run_id = :r"), {"r": str(run_id)})
+    except Exception:  # noqa: BLE001 — the KEEP_DAYS sweep takes them later
+        _log.debug("parks not forgotten run_id=%s", run_id, exc_info=True)
 
 
 __all__ = ["WaitMeter", "extended", "forget", "is_parked", "metering", "parked",

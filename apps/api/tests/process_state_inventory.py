@@ -383,8 +383,6 @@ STATE: dict[str, tuple[str, str, str, str]] = {
         ''),
     'engine/boss_engine/services/stage_clock.py:_FIRST_SEEN': ('process', '', "first read time of a stage deadline in the run's own process",
         ''),
-    'engine/boss_engine/services/stage_clock.py:_PARKS': ('truth', 'M', "approval-wait intervals per run recorded by mcp_gateway; the agent's deadline check in another process misses them and kills a parked run",
-        'run_parks table (run_id, started_at, ended_at) read by is_parked/paused_between'),
     'engine/boss_engine/services/stage_clock.py:_QUEUED': ('process', '', "model-slot wait intervals of the run's own calls in this process",
         ''),
     'engine/boss_engine/services/standin_gateway.py:_RUNNING': ('truth', 'M', 'stand-in gateway child processes per (project, env); status/stop from another worker misses them',
