@@ -24,6 +24,8 @@ def worker(commands: Any, answers: Any) -> None:
       ("own_tree", handle)                 -> open an owned process_group row as this process
       ("own_dir", path)                    -> claim a directory as this process
       ("stamp_deploy", deployment_run_id)  -> record this process as the deploy's executor
+      ("call", "module:function", *args)   -> import and call it here with (engine, *args):
+                                              a test's own step in a real sibling process
       ("stop",)                            -> forget this process and exit
     """
     from boss_engine.services import api_processes, owned_process
@@ -53,6 +55,11 @@ def worker(commands: Any, answers: Any) -> None:
                     c.execute(text("UPDATE deployment_runs SET executor_process = :p WHERE id = :i"),
                               {"p": api_processes.current_id(), "i": cmd[1]})
                 answers.put(True)
+            elif cmd[0] == "call":
+                import importlib
+
+                module, _, name = str(cmd[1]).partition(":")
+                answers.put(getattr(importlib.import_module(module), name)(engine, *cmd[2:]))
             elif cmd[0] == "stop":
                 api_processes.forget(engine)
                 answers.put(True)
