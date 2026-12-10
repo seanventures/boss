@@ -22,7 +22,10 @@ reading.
 """
 from __future__ import annotations
 
+import json
 import re
+import threading
+from collections import OrderedDict
 
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Optional
@@ -549,6 +552,141 @@ def assemble(*, project_id: str, runs: list[Mapping[str, Any]],
     }
 
 
+# ── THE POLLED READ FETCHES WHAT CHANGED (API-wide stalls, 2026-12-10) ──────────────────────
+#
+# `read` is behind every page's pill (/v1/agents/live, every 4 s), Agents › Live (8 s), the
+# Command Center (10 s) and the factory floor (8 s). It fetched every step of the last 60 runs
+# with its whole `output` (build logs, reviews, reports) and every run's whole `spec`, and parsed
+# all of it on the API's one process on every poll: the laptop's DB sent the API 9.7 GB in 18
+# minutes, and identity/me waited up to 15.9 s behind it. A finished step never changes and a
+# version's spec never changes, so a poll now asks for each step's ROW VERSION (xmin, which
+# Postgres moves on every update of the row) and fetches output and binding only for a step it
+# has not seen at that version, and a spec only for a version it has not read.
+#
+# What is kept of an output is what these readers use: every value up to _KEPT_VALUE_BYTES
+# (flags, ids, `await`, `ran_as`, a short error), never a log or a report — marked `_clipped`.
+# A cache, never a record: a miss reads the row, every hit is checked against the row's version
+# on this very poll (BOSSAPP-1640's inventory: `cache`).
+_KEPT_OUTPUT_BYTES = 16_384
+_KEPT_VALUE_BYTES = 8_192
+_STEP_CACHE_MAX = 20_000
+_SPEC_CACHE_MAX = 2_000
+_STEP_CACHE: "OrderedDict[str, tuple[str, str, str]]" = OrderedDict()
+_SPEC_CACHE: "OrderedDict[str, str]" = OrderedDict()
+_READ_CACHE_LOCK = threading.Lock()
+#: What the last read fetched (tests, and a look at a live process): rows read whole.
+READ_STATS: dict[str, int] = {"outputs_fetched_last": 0, "specs_fetched_last": 0}
+
+
+def forget_read_cache() -> None:
+    with _READ_CACHE_LOCK:
+        _STEP_CACHE.clear()
+        _SPEC_CACHE.clear()
+
+
+def _parsed(value: Any) -> Any:
+    if isinstance(value, (str, bytes, bytearray)):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+def _kept_output(output: Any) -> Any:
+    """The output as these readers use it: whole when small, else its small values."""
+    output = _parsed(output)
+    if not isinstance(output, dict):
+        return output
+    sizes = {k: len(json.dumps(v, default=str)) for k, v in output.items()}
+    if sum(sizes.values()) <= _KEPT_OUTPUT_BYTES:
+        return output
+    kept = {k: v for k, v in output.items() if sizes[k] <= _KEPT_VALUE_BYTES}
+    kept["_clipped"] = True
+    return kept
+
+
+def _versioned(connection: Any) -> bool:
+    try:
+        return connection.dialect.name == "postgresql"
+    except AttributeError:
+        return False
+
+
+def _step_rows(connection: Any, run_ids: list[str]) -> list[dict[str, Any]]:
+    """Every step of these runs, with `output` and `binding_snapshot` from the cache where the
+    row has not changed since it was read."""
+    heads = [dict(s) for s in connection.execute(
+        text(
+            """
+            SELECT s.id, s.xmin::text AS row_version, s.workflow_run_id, s.step_id,
+                   s.step_kind, s.status, s.last_error, s.decision_id, s.started_at,
+                   s.completed_at, s.updated_at, s.created_at, s.iteration,
+                   dd.status AS decision_status
+            FROM workflow_step_runs s
+            LEFT JOIN decisions dd ON dd.id = s.decision_id
+            WHERE s.workflow_run_id = ANY(:ids)
+            ORDER BY s.created_at, s.iteration
+            """
+        ),
+        {"ids": run_ids},
+    ).mappings()]
+    with _READ_CACHE_LOCK:
+        held = {h["id"]: _STEP_CACHE.get(h["id"]) for h in heads}
+    need = [h["id"] for h in heads
+            if held[h["id"]] is None or held[h["id"]][0] != h["row_version"]]
+    fetched: dict[str, tuple[str, str, str]] = {}
+    if need:
+        for row in connection.execute(
+                text("SELECT id, xmin::text AS row_version, output, binding_snapshot "
+                     "FROM workflow_step_runs WHERE id = ANY(:ids)"),
+                {"ids": need}).mappings():
+            # Held as JSON text: every read gets its own objects, so nothing a reader changes
+            # in place reaches the next poll.
+            fetched[row["id"]] = (row["row_version"],
+                                  json.dumps(_kept_output(row["output"]), default=str),
+                                  json.dumps(_parsed(row["binding_snapshot"]), default=str))
+        with _READ_CACHE_LOCK:
+            for step_id, entry in fetched.items():
+                _STEP_CACHE[step_id] = entry
+                _STEP_CACHE.move_to_end(step_id)
+            while len(_STEP_CACHE) > _STEP_CACHE_MAX:
+                _STEP_CACHE.popitem(last=False)
+    READ_STATS["outputs_fetched_last"] = len(need)
+    rows: list[dict[str, Any]] = []
+    for h in heads:
+        entry = fetched.get(h["id"]) or held[h["id"]]
+        if entry is None:
+            continue                                     # deleted between the two reads
+        h.pop("row_version", None)
+        binding = json.loads(entry[2])
+        approval = binding.get("approval") if isinstance(binding, dict) else None
+        rows.append({**h, "output": json.loads(entry[1]), "binding_snapshot": binding,
+                     "approval": approval})
+    return rows
+
+
+def _specs(connection: Any, version_ids: Iterable[str]) -> dict[str, str]:
+    """Each version's spec as JSON text, read once per process: a version never changes."""
+    wanted = sorted({str(v) for v in version_ids if v})
+    with _READ_CACHE_LOCK:
+        held = {v: _SPEC_CACHE[v] for v in wanted if v in _SPEC_CACHE}
+    need = [v for v in wanted if v not in held]
+    if need:
+        found = {str(r["id"]): json.dumps(_parsed(r["spec"]), default=str) for r in connection.execute(
+            text("SELECT id, spec FROM workflow_versions WHERE id = ANY(:ids)"),
+            {"ids": need}).mappings()}
+        with _READ_CACHE_LOCK:
+            for v, spec in found.items():
+                _SPEC_CACHE[v] = spec
+                _SPEC_CACHE.move_to_end(v)
+            while len(_SPEC_CACHE) > _SPEC_CACHE_MAX:
+                _SPEC_CACHE.popitem(last=False)
+        held.update(found)
+    READ_STATS["specs_fetched_last"] = len(need)
+    return held
+
+
 #: The step columns `assemble` reads (what this read selected before it also fed `load_runs`).
 _ASSEMBLE_STEP_KEYS = ("workflow_run_id", "step_id", "step_kind", "status", "output", "last_error",
                        "decision_id", "started_at", "completed_at", "updated_at", "approval",
@@ -571,12 +709,14 @@ def read(connection, settings, project_id: str,
     from .decisions import DecisionService
 
     DecisionService(settings).expire_overdue(connection, project_id)
+    versioned = _versioned(connection)
     runs = [dict(r) for r in connection.execute(
         text(
             """
             SELECT r.id, r.status, r.actor, r.input, r.blocked_reason, r.error,
                    r.created_at, r.updated_at, r.completed_at, r.code_hold,
-                   d.workflow_key, d.name AS workflow_name, v.version, v.spec
+                   d.workflow_key, d.name AS workflow_name, v.version, v.id AS version_id"""
+            + ("" if versioned else ", v.spec") + """
             FROM workflow_runs r
             JOIN workflow_definitions d ON d.id = r.workflow_definition_id
             JOIN workflow_versions v ON v.id = r.workflow_version_id
@@ -596,8 +736,15 @@ def read(connection, settings, project_id: str,
     # review text): on an install with long-lived runs that is megabytes of JSON parsed twice per
     # Command Center read, polled every 10 s. One query with both readers' columns; `load_runs`
     # is handed these rows instead of reading them again.
+    if versioned and runs:
+        specs = _specs(connection, [r["version_id"] for r in runs])
+        for r in runs:
+            held = specs.get(str(r["version_id"]))
+            r["spec"] = json.loads(held) if held is not None else None
     step_rows: list[dict[str, Any]] = []
-    if runs:
+    if runs and versioned:
+        step_rows = _step_rows(connection, [r["id"] for r in runs])
+    elif runs:
         step_rows = [dict(s) for s in connection.execute(
             text(
                 """

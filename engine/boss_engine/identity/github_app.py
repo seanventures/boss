@@ -170,7 +170,24 @@ class InstallationToken:
         register_host_credential(self.token, provider_binding("github"), f"A GitHub {self.kind} token")
 
 
+@dataclass(frozen=True)
+class PreparedMint:
+    """Everything a mint reads from the database, so the request to GitHub can be sent after
+    the connection that read it is given back (no network call while holding one)."""
+    installation_id: str
+    jwt: str = field(repr=False)
+    body: Mapping[str, Any] = field(default_factory=dict)
+    repos: tuple[str, ...] = ()
+    permissions: Mapping[str, str] = field(default_factory=dict)
+
+
 def mint_installation_token(repos: list[str], permissions: Mapping[str, str], *, db: Any) -> InstallationToken:
+    return mint_prepared(prepare_installation_token(repos, permissions, db=db))
+
+
+def prepare_installation_token(repos: list[str], permissions: Mapping[str, str], *,
+                               db: Any) -> PreparedMint:
+    """The database half of a mint: the installation, the App's JWT and the request body."""
     from .github_setup import app_config, installation_for_owner
 
     cfg = app_config(db)
@@ -187,7 +204,15 @@ def mint_installation_token(repos: list[str], permissions: Mapping[str, str], *,
     if cfg.get("source") == "setup":
         inst = installation_for_owner(db, next(iter(owners))) or inst
     body = {"repositories": [r.split("/", 1)[1] for r in repos], "permissions": dict(permissions)}
-    resp = _call("POST", f"/app/installations/{inst}/access_tokens", token=app_jwt(db), body=body)
+    return PreparedMint(installation_id=str(inst), jwt=app_jwt(db), body=body,
+                        repos=tuple(repos), permissions=dict(permissions))
+
+
+def mint_prepared(prepared: PreparedMint) -> InstallationToken:
+    """The network half of a mint: one POST to GitHub, no database."""
+    repos, permissions = list(prepared.repos), prepared.permissions
+    resp = _call("POST", f"/app/installations/{prepared.installation_id}/access_tokens",
+                 token=prepared.jwt, body=dict(prepared.body))
     if resp.status != 201 and resp.status != 200:
         # 422 "permissions requested are not granted": refuse. Never widen to the installation's set.
         raise GitHubRefused(f"mint_failed_{resp.status}", 502 if resp.status >= 500 else 403)

@@ -132,6 +132,15 @@ def tick(engine: Any, *, now: Optional[datetime] = None, force: bool = False) ->
         except Exception as exc:  # noqa: BLE001 — logged; the next pass retries
             log.warning("identity maintenance step control_plane_tokens failed: %s", type(exc).__name__)
             out["control_plane_tokens"] = f"failed:{type(exc).__name__}"
+        # Also per process: renew the reused tokens callers keep asking for, here where no
+        # transaction is held, so no caller mints inside its own (github_setup._ASKED).
+        try:
+            from .github_setup import refresh_reusable_tokens
+
+            out["control_plane_tokens_renewed"] = refresh_reusable_tokens(engine)
+        except Exception as exc:  # noqa: BLE001 — logged; callers mint as before
+            log.warning("identity maintenance step control_plane_tokens_renewed failed: %s",
+                        type(exc).__name__)
         with engine.begin() as db:
             got = db.execute(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": _LOCK_KEY}).scalar()
             if not got:
