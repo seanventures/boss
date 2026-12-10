@@ -20,7 +20,13 @@ moved here so the console's sample sets it up and the journey proves that path.
 Each stand-in is recorded in BOSS's registry, OUTSIDE every deployable folder
 (`<artifacts>/sample-gateway-registry/<project>/<environment>.json`: port and host), so the API
 starts it again at boot (`resume_all`) and the worker, re-checking a deploy, knows it as the API
-does. The exceptions it opens are narrow (config_deploy._sample_dir): a SAMPLE project's own
+does.
+
+ONE PROCESS SERVES EACH, AND EVERY PROCESS KNOWS WHICH (BOSSAPP-1642). A stand-in is a socket one
+API worker process binds. Which process serves it is the `standin_gateways` row (owner_process);
+a status or a stop that lands on another process asks the owner (owner_requests), and a start
+finds the stand-in the owner already serves instead of binding the port a second time. An owner
+that died leaves the port free: the next start (or a worker's boot, resume_all) takes it over. The exceptions it opens are narrow (config_deploy._sample_dir): a SAMPLE project's own
 folder `<root>/<project>/<environment>/tenants`, on this machine only, and a reload URL equal to
 that project's own recorded stand-in on a private address.
 """
@@ -227,6 +233,70 @@ _RUNNING: dict[tuple[str, str], _Running] = {}
 _GUARD = threading.Lock()
 
 
+# ── which process serves it: a row (BOSSAPP-1642) ─────────────────────────────────────────────
+
+def _owner(project_id: str, environment: str) -> Optional[dict[str, Any]]:
+    """The row of the stand-in, when a LIVE process other than this one serves it."""
+    from sqlalchemy import text
+
+    from . import owner_requests
+    from .api_processes import current_id
+
+    try:
+        with owner_requests._db() as c:
+            row = c.execute(text(
+                "SELECT owner_process, host, port FROM standin_gateways "
+                "WHERE project_id = :p AND environment = :e"),
+                {"p": project_id, "e": environment}).mappings().first()
+    except Exception:  # noqa: BLE001 — no answer: this process decides alone, as before
+        log.debug("stand-in owner not read", exc_info=True)
+        return None
+    if row is None or not row["owner_process"] or row["owner_process"] == current_id():
+        return None
+    return dict(row) if owner_requests.alive(row["owner_process"]) else None
+
+
+def _record_owner(gw: "_Running", owner: Optional[str]) -> None:
+    from sqlalchemy import text
+
+    from . import owner_requests
+
+    try:
+        with owner_requests._db() as c:
+            c.execute(text(
+                "INSERT INTO standin_gateways (project_id, environment, host, port, owner_process) "
+                "VALUES (:p, :e, :h, :port, :o) ON CONFLICT (project_id, environment) DO UPDATE "
+                "SET host = EXCLUDED.host, port = EXCLUDED.port, "
+                "owner_process = EXCLUDED.owner_process, updated_at = now()"),
+                {"p": gw.project_id, "e": gw.environment, "h": gw.host, "port": gw.port, "o": owner})
+    except Exception:  # noqa: BLE001
+        log.warning("stand-in owner not recorded", exc_info=True)
+
+
+def _release_owner(project_id: str, environment: str) -> None:
+    from sqlalchemy import text
+
+    from . import owner_requests
+    from .api_processes import current_id
+
+    me = current_id()
+
+    def release() -> None:
+        with owner_requests._db() as c:
+            c.execute(text("UPDATE standin_gateways SET owner_process = NULL, updated_at = now() "
+                           "WHERE project_id = :p AND environment = :e AND owner_process = :o"),
+                      {"p": project_id, "e": environment, "o": me})
+
+    owner_requests.release_until_done(release, f"stand-in {project_id}/{environment}")
+
+
+def _ask(owner: dict[str, Any], kind: str, project_id: str, environment: str) -> Any:
+    from . import owner_requests
+
+    return owner_requests.ask(owner["owner_process"], kind,
+                              {"project_id": project_id, "environment": environment})
+
+
 def _ports_in_use() -> set[int]:
     return {r.port for r in _RUNNING.values()}
 
@@ -326,8 +396,37 @@ def describe(gw: _Running) -> dict[str, Any]:
             "running": gw.server is not None, "reloads": gw.reloads, "tenants": gw.tenants()}
 
 
+class _BindLost(Exception):
+    """The port was taken while this process tried to bind it."""
+
+    def __init__(self, port: int):
+        super().__init__(port)
+        self.port = port
+
+
 def start(settings: Any, project_id: str, environment: str, *, port: Optional[int] = None,
           host: Optional[str] = None) -> dict[str, Any]:
+    """Start (or find) the stand-in for this project's environment (see _start). A bind lost to a
+    sibling that serves it answers that sibling's description; asked outside _GUARD."""
+    try:
+        return _start(settings, project_id, environment, port=port, host=host)
+    except _BindLost as lost:
+        from . import owner_requests
+
+        env = environment if environment in ENVIRONMENTS else "staging"
+        raced = _owner(project_id, env)
+        if raced is not None and int(raced["port"]) == lost.port:
+            try:
+                got = _ask(raced, "standin.describe", project_id, env)
+                if got:
+                    return got
+            except (owner_requests.OwnerGone, owner_requests.OwnerRequestFailed, TimeoutError):
+                pass
+        raise PortBusy(lost.port, suggest_port(avoid=(lost.port,))) from None
+
+
+def _start(settings: Any, project_id: str, environment: str, *, port: Optional[int] = None,
+           host: Optional[str] = None) -> dict[str, Any]:
     """Start (or find) the stand-in for this project's environment. Without `port`: the one it
     was recorded on, else the environment's default. Raises PortBusy with a free port BOSS
     found when the port is taken by another process."""
@@ -337,6 +436,24 @@ def start(settings: Any, project_id: str, environment: str, *, port: Optional[in
     if symlink_below_root(settings, directory) is not None:
         raise RuntimeError("The sample's gateway folder is a symlink; BOSS serves only its own folder.")
     recorded = _read_registry(settings, project_id, env) or {}
+    elsewhere = _owner(project_id, env) if key not in _RUNNING else None
+    if elsewhere is not None:
+        from . import owner_requests
+
+        if not port or int(port) == int(elsewhere["port"]):
+            try:
+                got = _ask(elsewhere, "standin.describe", project_id, env)
+                if got:
+                    return got
+                # The row names it, but it serves nothing (a release still on its way): this
+                # process starts it.
+            except (owner_requests.OwnerGone, owner_requests.OwnerRequestFailed, TimeoutError):
+                pass
+        else:
+            try:
+                _ask(elsewhere, "standin.stop", project_id, env)
+            except owner_requests.OwnerGone:
+                pass
     with _GUARD:
         running = _RUNNING.get(key)
         wanted = int(port or recorded.get("port") or DEFAULT_PORTS[env])
@@ -355,17 +472,24 @@ def start(settings: Any, project_id: str, environment: str, *, port: Optional[in
             server = _CappedServer((gw.host, wanted), _handler(gw))
         except OSError as error:
             if error.errno in (errno.EADDRINUSE, errno.EACCES) or "in use" in str(error).lower():
-                raise PortBusy(wanted, suggest_port(avoid=(wanted,))) from None
+                # A sibling may have bound it a moment ago: asked below, never under _GUARD.
+                raise _BindLost(wanted) from None
             raise
         gw.server = server
         threading.Thread(target=server.serve_forever, name=f"standin-{env}-{wanted}",
                          daemon=True).start()
         _RUNNING[key] = gw
         _write_registry(settings, gw)
+        from . import owner_requests
+        from .api_processes import current_id
+
+        _record_owner(gw, current_id())
+        owner_requests.serving()
         return describe(gw)
 
 
 def stop(project_id: str, environment: str, *, _locked: bool = False) -> bool:
+    """Stop the stand-in, wherever it is served (a sibling is asked to)."""
     def _stop() -> bool:
         gw = _RUNNING.pop((project_id, environment), None)
         if gw is None or gw.server is None:
@@ -373,8 +497,18 @@ def stop(project_id: str, environment: str, *, _locked: bool = False) -> bool:
         with contextlib.suppress(Exception):
             gw.server.shutdown()
             gw.server.server_close()
+        _release_owner(project_id, environment)
         return True
 
+    if (project_id, environment) not in _RUNNING:
+        elsewhere = _owner(project_id, environment)
+        if elsewhere is not None:
+            from . import owner_requests
+
+            try:
+                return bool(_ask(elsewhere, "standin.stop", project_id, environment))
+            except owner_requests.OwnerGone:
+                return False
     if _locked:
         return _stop()
     with _GUARD:
@@ -388,12 +522,40 @@ def stop_all() -> int:
     return sum(1 for p, e in keys if stop(p, e))
 
 
+def _registered() -> None:
+    from . import owner_requests
+
+    @owner_requests.handles("standin.describe")
+    def _describe(args: dict) -> Optional[dict[str, Any]]:
+        gw = _RUNNING.get((args["project_id"], args["environment"]))
+        return describe(gw) if gw is not None else None
+
+    @owner_requests.handles("standin.stop")
+    def _stop(args: dict) -> bool:
+        if (args["project_id"], args["environment"]) not in _RUNNING:
+            return False
+        return stop(args["project_id"], args["environment"])
+
+
+_registered()
+
+
 def status(settings: Any, project_id: str, environment: str) -> Optional[dict[str, Any]]:
     """The stand-in for this environment: running in this process, or only recorded (not
     running: the API restarted and could not start it again). None when there is none."""
     gw = _RUNNING.get((project_id, environment))
     if gw is not None:
         return describe(gw)
+    elsewhere = _owner(project_id, environment)
+    if elsewhere is not None:
+        from . import owner_requests
+
+        try:
+            got = _ask(elsewhere, "standin.describe", project_id, environment)
+            if got:
+                return got
+        except (owner_requests.OwnerGone, owner_requests.OwnerRequestFailed, TimeoutError):
+            pass
     directory = tenants_dir(settings, project_id, environment)
     recorded = _read_registry(settings, project_id, environment)
     if not recorded:

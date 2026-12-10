@@ -31,6 +31,11 @@ restart, provision and teardown is written to the supervisor's operation log and
 
 A repository that declares no `runtime:` gets no supervisor, no tool and no events: the build is
 unchanged.
+
+WHICH PROCESS SUPERVISES A RUN IS A ROW (runtime_supervisors, BOSSAPP-1642). The services are the
+build's own child processes, so they live in the API worker process that runs the build. Any other
+process asked about the run (`for_run`) gets a stand-in that asks the owner (owner_requests): the
+same tool answers, from the process that has the services.
 """
 from __future__ import annotations
 
@@ -448,11 +453,103 @@ _SUPERVISORS: dict[str, RuntimeSupervisor] = {}
 _REG_LOCK = threading.Lock()
 
 
-def for_run(run_id: Optional[str]) -> Optional[RuntimeSupervisor]:
+class OwnedElsewhere:
+    """A run's supervisor in another live API process: its tool asks that process."""
+
+    def __init__(self, run_id: str, owner: str) -> None:
+        self.run_id, self.owner = run_id, owner
+
+    def act(self, action: str, name: str = "", lines: int = 80) -> dict[str, Any]:
+        from . import owner_requests
+
+        try:
+            return owner_requests.ask(self.owner, "runtime_service.act",
+                                      {"run_id": self.run_id, "action": action, "name": name,
+                                       "lines": int(lines)})
+        except owner_requests.OwnerGone:
+            raise RuntimeServicesError("the process running this build's services has ended") from None
+        except (owner_requests.OwnerRequestFailed, TimeoutError) as error:
+            raise RuntimeServicesError(str(error)) from None
+
+
+def _owner_of(run_id: str) -> Optional[str]:
+    from sqlalchemy import text
+
+    from . import owner_requests
+
+    try:
+        with owner_requests._db() as c:
+            owner = c.execute(text("SELECT owner_process FROM runtime_supervisors WHERE run_id = :r"),
+                              {"r": run_id}).scalar()
+    except Exception:  # noqa: BLE001 — no answer: none known here
+        _log.debug("runtime supervisor owner not read", exc_info=True)
+        return None
+    return owner if owner and owner_requests.alive(owner) else None
+
+
+def for_run(run_id: Optional[str]) -> Optional[Any]:
+    """The run's supervisor: this process's own, or one that asks the process that has it."""
     if not run_id:
         return None
     with _REG_LOCK:
-        return _SUPERVISORS.get(run_id)
+        sup = _SUPERVISORS.get(run_id)
+    if sup is not None:
+        return sup
+    from .api_processes import current_id
+
+    owner = _owner_of(run_id)
+    return OwnedElsewhere(run_id, owner) if owner and owner != current_id() else None
+
+
+def _record(run_id: str, project_id: Optional[str]) -> None:
+    from sqlalchemy import text
+
+    from . import owner_requests
+    from .api_processes import current_id
+
+    try:
+        with owner_requests._db() as c:
+            c.execute(text(
+                "INSERT INTO runtime_supervisors (run_id, project_id, owner_process) "
+                "VALUES (:r, :p, :o) ON CONFLICT (run_id) DO UPDATE SET "
+                "owner_process = EXCLUDED.owner_process, started_at = now()"),
+                {"r": run_id, "p": project_id, "o": current_id()})
+        owner_requests.serving()
+    except Exception:  # noqa: BLE001 — the build's own gateway still has it here
+        _log.warning("runtime supervisor not recorded run_id=%s", run_id, exc_info=True)
+
+
+def _forget(run_id: str) -> None:
+    """This process no longer supervises the run: its row goes (retried until it does)."""
+    from sqlalchemy import text
+
+    from . import owner_requests
+    from .api_processes import current_id
+
+    me = current_id()
+
+    def release() -> None:
+        with owner_requests._db() as c:
+            c.execute(text("DELETE FROM runtime_supervisors WHERE run_id = :r AND owner_process = :o"),
+                      {"r": run_id, "o": me})
+
+    owner_requests.release_until_done(release, f"runtime supervisor of {run_id}")
+
+
+def _registered() -> None:
+    from . import owner_requests
+
+    @owner_requests.handles("runtime_service.act")
+    def _act(args: dict) -> dict[str, Any]:
+        with _REG_LOCK:
+            sup = _SUPERVISORS.get(str(args["run_id"]))
+        if sup is None:
+            raise RuntimeServicesError("this build's runtime services have stopped")
+        return sup.act(str(args.get("action") or "status"), str(args.get("name") or ""),
+                       int(args.get("lines") or 80))
+
+
+_registered()
 
 
 def start_for_run(engine: Any, run_id: str, project_id: str, manifest: Any, root: Any, *,
@@ -479,6 +576,7 @@ def start_for_run(engine: Any, run_id: str, project_id: str, manifest: Any, root
                             owner=owned_process.current_owner(), emit=emit)
     with _REG_LOCK:
         _SUPERVISORS[run_id] = sup
+    _record(run_id, project_id)
     try:
         sup.provision()
         sup.start_all()
@@ -492,4 +590,5 @@ def teardown_run(run_id: str) -> None:
     with _REG_LOCK:
         sup = _SUPERVISORS.pop(run_id, None)
     if sup is not None:
+        _forget(run_id)
         sup.teardown()

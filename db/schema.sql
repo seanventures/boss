@@ -4158,6 +4158,45 @@ CREATE INDEX IF NOT EXISTS idx_sample_project_jobs_latest
   ON sample_project_jobs (org_id, sample_key, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_sample_project_jobs_running
   ON sample_project_jobs (org_id, sample_key) WHERE state = 'running';
+-- ASK THE PROCESS THAT OWNS IT (BOSSAPP-1642, services/owner_requests.py): a request for the one
+-- API process that holds something only it can act on (a build's runtime services, a stand-in
+-- gateway's socket), and its answer. The owner's thread takes its own rows (SKIP LOCKED).
+CREATE TABLE IF NOT EXISTS owner_requests (
+  id BIGSERIAL PRIMARY KEY,
+  target_process TEXT NOT NULL,     -- api_processes id of the owner
+  kind TEXT NOT NULL,
+  args JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  taken_at TIMESTAMPTZ,
+  done_at TIMESTAMPTZ,
+  ok BOOLEAN,
+  result JSONB
+);
+CREATE INDEX IF NOT EXISTS idx_owner_requests_waiting ON owner_requests (target_process, id)
+  WHERE taken_at IS NULL AND done_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_owner_requests_done ON owner_requests (done_at);
+
+-- WHICH PROCESS SUPERVISES A BUILD'S RUNTIME SERVICES (BOSSAPP-1642, services/runtime_services):
+-- the services are that process's children; others ask it (owner_requests).
+CREATE TABLE IF NOT EXISTS runtime_supervisors (
+  run_id TEXT PRIMARY KEY,
+  project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+  owner_process TEXT NOT NULL,
+  started_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- WHICH PROCESS SERVES A SAMPLE'S STAND-IN GATEWAY (BOSSAPP-1642, services/standin_gateway): one
+-- process binds its port; status and stop elsewhere ask it (owner_requests). NULL owner: stopped.
+CREATE TABLE IF NOT EXISTS standin_gateways (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  environment TEXT NOT NULL,
+  host TEXT NOT NULL,
+  port INTEGER NOT NULL,
+  owner_process TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, environment)
+);
+
 -- A MODEL SOURCE THAT IS FAILING, FOR EVERY PROCESS (BOSSAPP-1642, model_router/breaker.py): open
 -- until `open_until`, and the last half-open trial (one per TRIAL_GAP_S, claimed by a conditional
 -- UPDATE so one process gets it).
