@@ -132,6 +132,8 @@ KEPT_TABLES: dict[str, str] = {
     "api_processes": "install API processes' heartbeats, not project data",
     "owner_requests": "requests between the install's API processes (no project column), "
                       "swept a day after they are answered",
+    "run_parks": "stage-clock pauses keyed by run id (no project column), deleted when the "
+                 "run's gateway grant ends and swept after 7 days",
     "director_leases": "org director leases", "director_nodes": "org director nodes",
     "extension_installs": "install extensions", "extension_job_leases": "install extension leases",
     "factory_launch_attachments": "org launch attachments", "fleet_ca": "install fleet CA",
