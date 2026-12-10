@@ -745,33 +745,68 @@ def decide_all(engine: Engine, settings: Any, *, actor: str = "boss",
 
 
 # A person's Match again: the model pass runs OFF the request, one at a time per project.
-_PASSES: dict[str, dict[str, Any]] = {}
-_PASSES_LOCK = threading.Lock()
+# THE PASS'S STATE IS IN THE DATABASE (BOSSAPP-1642): a shared_state key per project
+# ({state, started_at, finished_at, result, by}). The status a later request polls, the
+# single-flight and the cooldown hold whichever API worker process answers; a pass whose process
+# died is not "running" any more.
+PASS_KEEP_SECONDS = 24 * 3600
+
+
+def _pass_key(project_id: str) -> str:
+    return f"agent_template_pass:{project_id}"
+
+
+def _pass_alive(by: Any) -> bool:
+    from ..shared_state import _connection
+    from .api_processes import is_alive, live_ids
+
+    if not by:
+        return False
+    with _connection(None) as c:
+        return is_alive(str(by), live_ids(c))
 
 
 def model_pass_status(project_id: str) -> dict[str, Any]:
-    """{state: idle|running|done|failed, started_at, finished_at, result} for this process."""
-    with _PASSES_LOCK:
-        return dict(_PASSES.get(project_id) or {"state": "idle"})
+    """{state: idle|running|done|failed, started_at, finished_at, result}, for every process."""
+    from .. import shared_state
+
+    got = shared_state.get(_pass_key(project_id))
+    if not isinstance(got, dict):
+        return {"state": "idle"}
+    if got.get("state") == "running" and not _pass_alive(got.get("by")):
+        return {**got, "state": "failed", "result": {"error": "the pass's process ended"}}
+    return {k: v for k, v in got.items() if k != "by"}
 
 
 def start_model_pass(engine: Engine, settings: Any, project_id: str, *, actor: str,
                      retry: bool = False, force: bool = False,
                      decide: Optional[Decider] = None) -> dict[str, Any]:
     """Start the model pass in the background. SINGLE-FLIGHT per project (a pass already
-    running is reported, not doubled) and a COOLDOWN between passes unless forced.
-    Returns the status (state started|running|cooldown)."""
+    running, in any process, is reported, not doubled) and a COOLDOWN between passes unless
+    forced. Returns the status (state started|running|cooldown)."""
+    from .. import shared_state
+    from .api_processes import current_id
+
     now = time.time()
-    with _PASSES_LOCK:
-        current = _PASSES.get(project_id) or {}
-        if current.get("state") == "running":
-            return {**current, "state": "running"}
+    me = current_id()
+    answer: dict[str, Any] = {}
+
+    def claim(current: Any) -> Any:
+        current = current if isinstance(current, dict) else {}
+        if current.get("state") == "running" and _pass_alive(current.get("by")):
+            answer.update({k: v for k, v in current.items() if k != "by"}, state="running")
+            return current
         last = float(current.get("finished_at") or 0.0)
         if not force and last and now - last < COOLDOWN_SECONDS:
-            return {**current, "state": "cooldown",
-                    "retry_after_s": int(COOLDOWN_SECONDS - (now - last))}
-        _PASSES[project_id] = {"state": "running", "started_at": now, "finished_at": None,
-                               "result": None}
+            answer.update({k: v for k, v in current.items() if k != "by"}, state="cooldown",
+                          retry_after_s=int(COOLDOWN_SECONDS - (now - last)))
+            return current
+        return {"state": "running", "started_at": now, "finished_at": None, "result": None,
+                "by": me}
+
+    shared_state.mutate(_pass_key(project_id), claim, ttl=PASS_KEEP_SECONDS)
+    if answer:
+        return answer
 
     def run() -> None:
         try:
@@ -781,9 +816,9 @@ def start_model_pass(engine: Engine, settings: Any, project_id: str, *, actor: s
         except Exception as error:  # noqa: BLE001
             _log.warning("agent template model pass failed for %s", project_id, exc_info=True)
             result, state = {"error": f"{type(error).__name__}"}, "failed"
-        with _PASSES_LOCK:
-            _PASSES[project_id] = {"state": state, "started_at": now,
-                                   "finished_at": time.time(), "result": result}
+        shared_state.put(_pass_key(project_id),
+                         {"state": state, "started_at": now, "finished_at": time.time(),
+                          "result": result, "by": me}, ttl=PASS_KEEP_SECONDS)
 
     threading.Thread(target=run, name=f"agent-templates-{project_id}", daemon=True).start()
     return {"state": "started", "started_at": now}
