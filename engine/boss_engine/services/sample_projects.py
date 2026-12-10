@@ -368,6 +368,9 @@ class Job:
     started_at: str = ""
     finished_at: Optional[str] = None
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    #: This process no longer owns the setup's row (another process took it): it stops at the
+    #: next row and writes nothing more.
+    lost: bool = False
 
     def view(self) -> dict[str, Any]:
         done = sum(1 for r in self.rows if r.state in ("done", "skipped", "owner"))
@@ -387,13 +390,15 @@ class Job:
 #: The setups THIS process runs (their rows change in place as they run) and its recently
 #: finished ones. WHICH SETUP IS AN ORG'S LATEST, AND WHETHER IT RUNS, IS sample_project_jobs
 #: (BOSSAPP-1642): every process reads the saved view, a running setup is claimed by one process
-#: (a partial unique index), and a setup whose process stopped saving is not running.
+#: (a partial unique index), and a setup whose owner process is gone is not running.
 _JOBS: dict[str, Job] = {}
 _JOBS_GUARD = threading.Lock()
 
-#: The running setup saves its view this often; one not saved for JOB_STALE_SECONDS (its process
-#: died, or its final save never landed) is not running any more.
+#: The running setup saves its view this often (when it changed). A setup is interrupted only
+#: when its owner process is gone; JOB_STALE_SECONDS of silence is shown, never acted on.
 SAVE_SECONDS = 0.5
+#: An unchanged view is still written this often (its heartbeat, shown as the save gap).
+HEARTBEAT_SAVE_SECONDS = 10.0
 JOB_STALE_SECONDS = 120.0
 #: A final save that failed is retried this often, for at most FINAL_SAVE_RETRY_FOR.
 FINAL_SAVE_RETRY_SECONDS = 2.0
@@ -414,8 +419,15 @@ def _db():
     return _connection(None)
 
 
+class SetupTaken(Exception):
+    """Another process owns this setup's row now: this one stops and writes nothing more."""
+
+
 def _save(job: "Job", *, claim: bool = False) -> None:
-    """Write the job's view (and, `claim`, take the org's one running slot for the sample)."""
+    """Write the job's view (and, `claim`, take the org's one running slot for the sample).
+    Only while the row is this process's, or no process runs it (a finished or interrupted
+    setup is taken over by a retry): a row another live process runs is never overwritten, and
+    SetupTaken says so."""
     import json
 
     from sqlalchemy import text as _t
@@ -430,36 +442,68 @@ def _save(job: "Job", *, claim: bool = False) -> None:
     with _db() as c:
         if claim:
             _expire_stale(c, job.org_id, job.key)
-        c.execute(_t(
+        written = c.execute(_t(
             "INSERT INTO sample_project_jobs (id, org_id, sample_key, owner_process, state, view, "
             "options, actor, principal_id, project_id) VALUES (:i, :o, :k, :p, :s, CAST(:v AS jsonb), "
             "CAST(:opt AS jsonb), :a, :pr, :proj) ON CONFLICT (id) DO UPDATE SET owner_process = :p, "
             "state = :s, view = CAST(:v AS jsonb), options = CAST(:opt AS jsonb), actor = :a, "
-            "project_id = :proj, heartbeat_at = now()"), params)
+            "project_id = :proj, heartbeat_at = now() "
+            "WHERE sample_project_jobs.owner_process = :p "
+            "   OR sample_project_jobs.owner_process IS NULL "
+            "   OR sample_project_jobs.state <> 'running' RETURNING id"), params).first()
+    if written is None:
+        raise SetupTaken(job.id)
 
 
 def _expire_stale(c: Any, org_id: str, key: str) -> None:
-    """A 'running' setup whose process is gone or stopped saving is not running any more."""
+    """A 'running' setup whose process is gone is not running any more."""
     from sqlalchemy import text as _t
 
     from .api_processes import is_alive, live_ids
 
-    rows = c.execute(_t("SELECT id, owner_process, heartbeat_at < now() - make_interval(secs => :s) "
-                        "FROM sample_project_jobs WHERE org_id = :o AND sample_key = :k "
-                        "AND state = 'running'"),
-                     {"o": org_id, "k": key, "s": JOB_STALE_SECONDS}).all()
+    rows = c.execute(_t("SELECT id, owner_process FROM sample_project_jobs WHERE org_id = :o "
+                        "AND sample_key = :k AND state = 'running'"),
+                     {"o": org_id, "k": key}).all()
     live = live_ids(c) if rows else None
-    for job_id, owner, stale in rows:
-        if stale or not is_alive(owner, live):
+    for job_id, owner in rows:
+        # ONLY A DEAD OWNER (api_processes.is_alive: its pid and start on this node, its beat
+        # elsewhere, never before this process has settled). A live owner that cannot save for
+        # a while (a pool or database problem) is still running its setup; the save gap is
+        # shown, never acted on.
+        if not is_alive(owner, live):
             c.execute(_t("UPDATE sample_project_jobs SET state = 'interrupted' WHERE id = :i "
                          "AND state = 'running'"), {"i": job_id})
 
 
+def _final_state_only(job: "Job") -> None:
+    """The smallest final write: the terminal state and when it finished, on our row."""
+    import json
+
+    from sqlalchemy import text as _t
+
+    from .api_processes import current_id
+
+    with job.lock:
+        state, finished = job.state, job.finished_at
+    with _db() as c:
+        c.execute(_t("UPDATE sample_project_jobs SET state = :s, view = view || CAST(:v AS jsonb), "
+                     "heartbeat_at = now() WHERE id = :i AND owner_process = :p"),
+                  {"s": state, "i": job.id, "p": current_id(),
+                   "v": json.dumps({"state": state, "finished_at": finished,
+                                    "result_unsaved": True})})
+
+
 def _final_save(job: "Job") -> None:
-    """The job's last view. NEVER FIRE-AND-FORGET: retried in the background when it fails (and
-    the stale horizon ends the 'running' row in any case)."""
+    """The job's last view. NEVER FIRE-AND-FORGET: retried in the background when it fails;
+    when the full view still cannot be written, the smallest write (its terminal state) is
+    tried, so a finished setup never reads as a crash."""
+    if job.lost:
+        return                        # another process owns the row: nothing more from here
     try:
         _save(job)
+        return
+    except SetupTaken:
+        log.error("sample setup %s: its row was taken by another process; nothing saved", job.id)
         return
     except Exception:  # noqa: BLE001
         log.warning("sample setup %s: final save failed; retrying", job.id, exc_info=True)
@@ -471,8 +515,13 @@ def _final_save(job: "Job") -> None:
             try:
                 _save(job)
                 return
+            except SetupTaken:
+                return
             except Exception:  # noqa: BLE001
-                continue
+                try:
+                    _final_state_only(job)
+                except Exception:  # noqa: BLE001
+                    continue
 
     threading.Thread(target=_retry, name=f"sample-final-{job.id}", daemon=True).start()
 
@@ -492,7 +541,12 @@ def _from_row(row: Any) -> "Job":
               project_id=view.get("project_id"), project_name=view.get("project_name"),
               state=view.get("state") or row["state"], started_at=view.get("started_at") or "",
               finished_at=view.get("finished_at"))
-    if row["state"] == "interrupted" or (row["state"] == "running" and row["stale"]):
+    if view.get("result_unsaved"):
+        # It FINISHED; only its full result could not be written (the smallest write could).
+        for r in job.rows:
+            if r.state == "running":
+                r.state, r.line = "done", "Finished; its result could not be saved"
+    elif row["state"] == "interrupted":
         # Its process ended mid-setup: what was running did not finish.
         job.state = "failed" if job.project_id is None else "partial"
         for r in job.rows:
@@ -1194,9 +1248,24 @@ def _run(ctx: Context, job: Job, keys: Optional[list[str]] = None) -> None:
     stop = threading.Event()
 
     def _saver() -> None:
+        import json
+        import sqlalchemy.exc
+
+        last, last_at = None, 0.0
         while not stop.wait(SAVE_SECONDS):
+            with job.lock:
+                now_view = json.dumps(job.view(), default=str, sort_keys=True)
+            if now_view == last and time.monotonic() - last_at < HEARTBEAT_SAVE_SECONDS:
+                continue                  # unchanged: nothing to write yet
             try:
                 _save(job)
+                last, last_at = now_view, time.monotonic()
+            except (SetupTaken, sqlalchemy.exc.IntegrityError):
+                # ANOTHER PROCESS OWNS THIS SETUP NOW: stop here, loudly, and write nothing more.
+                job.lost = True
+                log.error("sample setup %s (%s): another process took its row; this one stops "
+                          "at the next row and writes nothing more", job.id, job.key)
+                return
             except Exception:  # noqa: BLE001 — the next save tries again
                 log.debug("sample setup %s view not saved", job.id, exc_info=True)
 
@@ -1211,10 +1280,13 @@ def _run(ctx: Context, job: Job, keys: Optional[list[str]] = None) -> None:
                 continue
             if keys is None and row.state in ("done", "skipped", "owner"):
                 continue
+            if job.lost:
+                break                     # another process owns the setup now
             _run_row(ctx, job, row)
     finally:
         stop.set()
-        _finish(ctx, job)
+        if not job.lost:
+            _finish(ctx, job)
         _final_save(job)
 
 
@@ -1320,7 +1392,7 @@ def _claim(job: "Job") -> None:
         job.state = "running"
     try:
         _save(job, claim=True)
-    except sqlalchemy.exc.IntegrityError:
+    except (sqlalchemy.exc.IntegrityError, SetupTaken):
         other = latest_job(job.org_id, job.key)
         raise SetupRunning(other.view() if other is not None else job.view()) from None
     with _JOBS_GUARD:

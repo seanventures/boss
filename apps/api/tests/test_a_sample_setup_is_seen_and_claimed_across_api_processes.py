@@ -98,3 +98,68 @@ def test_a_final_save_that_fails_is_retried(engine, monkeypatch):
     with sp._JOBS_GUARD:
         sp._JOBS.pop(job.id, None)              # another process reads the row, not this Job
     assert sp.latest_job(org, KEY).state == "done"
+
+
+# ── review of #534 ──────────────────────────────────────────────────────────────────────────────
+
+def test_a_live_owner_slow_to_save_is_never_interrupted_or_set_up_twice(engine):
+    """A sibling that cannot save for longer than JOB_STALE_SECONDS (a pool or database problem)
+    is still running its setup: polls here never interrupt it, and Set up here never starts a
+    second one beside it."""
+    from sqlalchemy import text
+
+    org = f"org_{uuid.uuid4().hex[:6]}"
+    with api_workers(1) as (sibling,):
+        job_id = ask(sibling, "call", f"{__name__}:run_setup_in_sibling", org)
+        with engine.begin() as c:                   # its last save was ten minutes ago
+            c.execute(text("UPDATE sample_project_jobs SET heartbeat_at = now() - interval "
+                           "'10 minutes' WHERE id = :i"), {"i": job_id})
+        seen = sp.latest_job(org, KEY)
+        assert seen.id == job_id and seen.state == "running", "a live owner is still running it"
+        with pytest.raises(sp.SetupRunning):
+            sp._claim(_job(org))                    # never a second setup of the sample
+        with engine.connect() as c:
+            assert c.execute(text("SELECT count(*) FROM sample_project_jobs WHERE org_id = :o"),
+                             {"o": org}).scalar() == 1
+
+
+def test_a_process_whose_row_was_taken_writes_nothing_more(engine):
+    """If the row ever belongs to another process (it took over a setup this one still ran),
+    this one's saves are refused and it stops."""
+    from sqlalchemy import text
+
+    org = f"org_{uuid.uuid4().hex[:6]}"
+    job = _job(org)
+    sp._claim(job)
+    with engine.begin() as c:
+        c.execute(text("UPDATE sample_project_jobs SET owner_process = 'nodeB:1:x' WHERE id = :i"),
+                  {"i": job.id})
+    with pytest.raises(sp.SetupTaken):
+        sp._save(job)
+    job.lost = True
+    sp._final_save(job)                             # writes nothing either
+    with engine.connect() as c:
+        assert c.execute(text("SELECT owner_process FROM sample_project_jobs WHERE id = :i"),
+                         {"i": job.id}).scalar() == "nodeB:1:x"
+
+
+def test_a_finished_setup_whose_result_was_not_saved_does_not_read_as_a_crash(engine):
+    from sqlalchemy import text
+
+    org = f"org_{uuid.uuid4().hex[:6]}"
+    job = _job(org)
+    sp._claim(job)
+    with job.lock:
+        job.rows[0].state = "running"
+    sp._save(job)                                   # the last full view: a row still running
+    with job.lock:
+        job.state, job.finished_at = "done", sp._now()
+    sp._final_state_only(job)                       # only the smallest write landed
+    with sp._JOBS_GUARD:
+        sp._JOBS.pop(job.id, None)
+    with engine.begin() as c:                       # and later its process is gone
+        c.execute(text("UPDATE sample_project_jobs SET owner_process = 'gone:1:x' WHERE id = :i"),
+                  {"i": job.id})
+    seen = sp.latest_job(org, KEY)
+    assert seen.state == "done"
+    assert all(r["error"] != "BOSS restarted while this ran" for r in seen.view()["rows"])

@@ -4139,7 +4139,7 @@ ALTER TABLE deployment_runs ADD COLUMN IF NOT EXISTS executor_process TEXT;
 -- A SAMPLE PROJECT'S SETUP (BOSSAPP-1642, services/sample_projects): the job's view (its rows, as
 -- the console shows them), saved by the process that runs it every SAVE_SECONDS and at its end.
 -- One running setup per org and sample (the partial unique index is the claim); a running row whose
--- process died or stopped saving (heartbeat_at past JOB_STALE_SECONDS) is 'interrupted'.
+-- owner process is gone is 'interrupted' (a live owner slow to save is never taken over).
 CREATE TABLE IF NOT EXISTS sample_project_jobs (
   id TEXT PRIMARY KEY,
   org_id TEXT NOT NULL,
