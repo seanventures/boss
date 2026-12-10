@@ -107,6 +107,32 @@ export function shortError(message: string | null | undefined): string {
   return "Test failed";
 }
 
+/** A REFUSAL THAT IS ALREADY A SENTENCE IS SHOWN WHOLE (re-walk 6, R6-1: the internal-address
+ *  refusal — "mcp-tools:8770 is one of BOSS's own built-in tool servers; it cannot be added…" —
+ *  read only "Test failed", its words in a tooltip). The API's own words for a person are kept;
+ *  a code, a stack, an HTTP status or JSON still become shortError's few words. */
+export function readableError(message: string | null | undefined): string {
+  const said = String(message ?? "").trim();
+  const sentence = /^[A-Za-z0-9][\s\S]{20,400}[.!?…]$/.test(said)
+    && !/[{}<>"]|traceback|exception|errno|\bhttp\/|\bHTTP \d|^\d{3}\b|\b\d{3} [A-Z][a-z]+( [A-Z][a-z]+)?:|step_up_/i.test(said);
+  return sentence ? said : shortError(said);
+}
+
+/** EACH OUTCOME NAMES ITS OWN ACTION (re-walk 6, R5-3: cancelling the step-up on Add server read
+ *  "Test failed, Confirm it's you" — the test had passed; the ADD was what was not done). */
+export type KitAction = "test" | "add";
+const OUTCOME: Record<KitAction, { not: string; failed: string; doing: string; button: string }> = {
+  test: { not: "Not tested", failed: "Test failed", doing: "test the connection", button: "Test connection" },
+  add: { not: "Not added", failed: "Not added", doing: "add a server", button: "Add server" },
+};
+export function failedWords(action: KitAction, error: string | null | undefined, stepUp = false): string {
+  const o = OUTCOME[action];
+  if (stepUp || /confirm it.s you|\bstep_up_(required|not_confirmed)\b/i.test(String(error ?? ""))) {
+    return `${o.not} · Confirm it's you to ${o.doing}, then press ${o.button} again.`;
+  }
+  return `${o.failed} · ${readableError(error)}`;
+}
+
 /** What the console calls an agent: its callsign (Juno), else its role's name. */
 export function agentName(roleKey: string): string {
   const id = agentIdentity(roleKey);

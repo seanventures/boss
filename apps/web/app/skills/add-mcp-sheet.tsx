@@ -24,7 +24,7 @@ import { useIdentityVersion } from "../../lib/use-agent-identities";
 import { AgentAvatar } from "../agent-avatar";
 import { showToast } from "../client-forms";
 import { ConnectorsTab } from "./connectors-tab";
-import { agentName, plural, shortError } from "./kit-copy";
+import { agentName, failedWords, plural, readableError, shortError } from "./kit-copy";
 import { ModalShell } from "./overlay";
 
 const RISKS = [{ tier: 0, label: "Reads" }, { tier: 2, label: "Writes" }, { tier: 3, label: "Public" }];
@@ -53,7 +53,7 @@ export function nameFromUrl(text: string): string {
   } catch { return ""; }
 }
 
-type TestState = { ok: boolean; tools: { name: string; description?: string }[]; error: string | null } | null;
+type TestState = { ok: boolean; tools: { name: string; description?: string }[]; error: string | null; refused?: boolean } | null;
 
 export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents = NONE, grants = true, crew: givenCrew }: {
   projectId: string; actor: string; onClose: () => void;
@@ -130,8 +130,9 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
     const t = await mcpApi.test(projectId, actor, form.target.trim(), auth());
     setTesting(false);
     if (!t.ok || !t.data.ok) {
-      const message = t.ok ? String(t.data.error ?? "Can't reach server") : t.error;
-      setTest({ ok: false, tools: [], error: message });
+      const message = t.ok ? String(t.data.error ?? "Can't reach server") : t.stepUp ? failedWords("test", t.error, true) : t.error;
+      // A 422 is the API refusing THIS ADDRESS (an internal server): it can't be added at all.
+      setTest({ ok: false, tools: [], error: message, refused: !t.ok && t.status === 422 });
       setError({ field: form.secret ? "secret" : "url", message });
       return;
     }
@@ -171,7 +172,10 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
       const r = await mcpApi.register(projectId, actor, { name, url: form.target.trim(), risk_tier: personal ? Math.max(1, form.risk) : form.risk, credential_policy: personal ? "per_user" : "shared", auth: oauth,
                                                           ...connectorFields([]),
                                                           provenance: connector ? connector.prefill.provenance : { source: "custom" } });
-      if (!r.ok) { consent?.close(); setBusy(false); setError({ field: r.field ?? "name", message: r.error }); showToast("error", shortError(r.error)); return; }
+      if (!r.ok) {
+        const words = failedWords("add", r.error, r.stepUp);
+        consent?.close(); setBusy(false); setError({ field: r.stepUp ? "add" : r.field ?? "name", message: words }); showToast("error", words); return;
+      }
       await grantAll(r.data.id, name);
       if (!signsInNow) {
         setBusy(false);
@@ -194,7 +198,10 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
     if (entry) {
       // The curated catalogue's own add: it tests and stores in one call, as its entry says.
       const r = await mcpApi.addFromCatalogue(projectId, actor, entry.key, entry.auth === "none" ? null : form.secret);
-      if (!r.ok) { setBusy(false); setError({ field: r.field ?? "secret", message: r.error }); showToast("error", `Test failed, ${shortError(r.error)}`); return; }
+      if (!r.ok) {
+        const words = failedWords("add", r.error, r.stepUp);
+        setBusy(false); setError({ field: r.stepUp ? "add" : r.field ?? "secret", message: words }); showToast("error", words); return;
+      }
       await grantAll(r.data.server.id, entry.name);
       setBusy(false);
       showToast("success", `Added ${entry.label}, ${plural(r.data.test?.tools?.length ?? r.data.server?.tools?.length ?? 0, "tool")}`);
@@ -207,7 +214,10 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
       name, url: form.target.trim(), risk_tier: form.risk, transport: kind === "stdio" ? "stdio" : "http", auth: auth(),
       ...connectorFields(found),
       provenance: connector ? connector.prefill.provenance : { source: "custom" } });
-    if (!r.ok) { setBusy(false); setError({ field: r.field ?? "name", message: r.error }); showToast("error", shortError(r.error)); return; }
+    if (!r.ok) {
+      const words = failedWords("add", r.error, r.stepUp);
+      setBusy(false); setError({ field: r.stepUp ? "add" : r.field ?? "name", message: words }); showToast("error", words); return;
+    }
     // The connector's default policies, best effort: a tool the floor holds at Ask stays Ask.
     for (const [tool, policy] of Object.entries(hints.policies)) {
       await mcpApi.policy(projectId, actor, r.data.id, tool, String(policy));
@@ -228,6 +238,12 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
     && (form.auth === "none" || Boolean(form.secret)) && (form.auth !== "header" || Boolean(form.header.trim()));
   const canAdd = !busy && Boolean(form.name.trim()) && (kind === "http" || kind === "stdio")
     && (form.auth === "oauth" || test?.ok === true);
+  // WHY ADD WAITS, IN WORDS (R6-2): a refused address can't be added at all; a failed test is fixed
+  // and tested again; an untested one is tested first.
+  const addTip = form.auth === "oauth" ? "Name and URL first"
+    : test?.refused ? `This address can't be added: ${readableError(test.error)}`
+    : test && !test.ok ? "The test failed: fix what it says, then test again"
+    : !form.name.trim() ? "Name it first" : "Test the connection first";
 
   return (
     <ModalShell label="Add MCP server" testId="kit-add-mcp" onClose={onClose} wide over="dialog">
@@ -295,7 +311,7 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
             <input type="text" value={form.name} spellCheck={false} data-testid="kit-custom-name"
                    aria-invalid={error?.field === "name" || undefined}
                    onChange={(e) => { setNamed(true); set({ name: e.target.value }); }} />
-            {error?.field === "name" ? <span className="kit-field-err" role="alert" data-tip={error.message}>{shortError(error.message)}</span> : null}
+            {error?.field === "name" ? <span className="kit-field-err" role="alert" data-tip={error.message}>{error.message}</span> : null}
           </label>
           {!entry ? (
             <div className="kit-field">
@@ -376,7 +392,7 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
                 </span>
               ) : test && !test.ok ? (
                 <span className="kit-field-err" role="alert" data-tip={test.error ?? undefined} data-testid="kit-add-error">
-                  {shortError(test.error)}
+                  {readableError(test.error)}
                 </span>
               ) : null}
             </div>
@@ -418,12 +434,13 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
           <div className="kit-modal-foot">
             <button type="button" className="kit-btn" onClick={onClose}><X size={14} aria-hidden="true" /> Cancel</button>
             <GatedButton permission="mcp_server:review" type="button" className="kit-btn kit-btn-primary" data-testid="kit-add-save"
-                         disabled={!canAdd} data-tip={canAdd ? undefined : form.auth === "oauth" ? "Name and URL first" : "Test the connection first"}
+                         disabled={!canAdd} data-tip={canAdd ? undefined : addTip}
                          onClick={() => void add()}>
               {busy ? <span className="kit-spin" aria-hidden="true" /> : <Check size={14} aria-hidden="true" />}
               {busy ? "Adding…" : form.auth === "oauth" ? "Add & sign in" : "Add server"}
             </GatedButton>
           </div>
+          {error?.field === "add" ? <p className="kit-field-err" role="alert" data-testid="kit-add-not-added">{error.message}</p> : null}
         </div>
       )}
     </ModalShell>
