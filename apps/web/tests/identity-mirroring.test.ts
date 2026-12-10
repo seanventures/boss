@@ -173,7 +173,7 @@ describe("(c) every area has an access, and the shell mirrors it", () => {
     // and the server neither fetches nor renders a denied area (page.tsx `openable`)
     const page = read("app/page.tsx");
     expect(page).toMatch(/const shows = \(area: string\) => loadedAreas\.has\(area\) && openable\(area\)/);
-    expect(page).toMatch(/const needs = \(\.\.\.areas: string\[\]\) => areas\.some\(\(area\) => loadedAreas\.has\(area\) && openable\(area\)\)/);
+    expect(page).toMatch(/const needs = \(\.\.\.areas: string\[\]\) => areas\.some\(\(area\) => shows\(area\)\)/);
   });
 });
 

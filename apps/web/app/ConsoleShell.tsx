@@ -10,6 +10,8 @@ import { onChanged } from "./changed";
 import { createRefreshCoordinator, registerConsoleRefresh, type RefreshCoordinator } from "../lib/console-refresh";
 import { useConsoleEvents } from "./use-console-events";
 import {
+  FULL_AREA_COOKIE,
+  SERVER_FED_AREAS,
   cookieWith,
   loadedAreasCookie,
   loadedAreasCookieValue,
@@ -129,8 +131,10 @@ import { avatarTone } from "../lib/identity/avatar";
 import { shellHeading, shownArea } from "../lib/shell-heading";
 import { looksStarved, releaseStreamsHere, resumeStreamsHere } from "../lib/long-lived";
 import { learnArea, warmArea, warmStats } from "../lib/area-warm";
+import { takeNavFailure } from "../lib/rsc-guard";
+import { forgetKeptExcept, keptAge, keptHolds, KEPT_FRESH_MS } from "./kept-area";
 import { asShell, moveLanded, setSoftMove, SOFT_RELOAD_MS, SOFT_REPUSH_MS, softMoveStep } from "../lib/soft-move";
-import { requestsInFlight } from "../lib/px-cache";
+import { oldestInFlightMs, requestsInFlight } from "../lib/px-cache";
 
 export type { AreaId };
 
@@ -414,6 +418,10 @@ export type ConsoleShellProps = {
    *  in the DOM yet: opening it shows a loading state and asks the server for it. Absent means
    *  every area was rendered, which is how this shell behaved before areas went lazy. */
   loadedAreas?: string[];
+  /** Of `loadedAreas`, the ones this render drew in full (page.tsx); the rest are kept areas the
+   *  server sent as placeholders, on the page only if this document holds them (app/kept-area.tsx).
+   *  Absent: every loaded area was rendered in full. */
+  renderedAreas?: string[];
   /** A value the server makes fresh on EVERY render (page.tsx). Its change is how the shell
    *  knows a refresh has landed: React's transition flag is not (see refreshLanded below). */
   renderToken?: string;
@@ -499,6 +507,10 @@ export const SOFT_SLOW_MS = 15_000;
 export const RAIL_PREFETCH_DWELL_MS = 200;
 /** A rail item's area is prefetched at most this often (next.config staleTimes keeps it). */
 export const RAIL_PREFETCH_EVERY_MS = 50_000;
+/** sessionStorage: the soft move that was on its way when the page left (diagnostics). */
+const LEFT_MID_MOVE = "boss.leftMidMove";
+/** A rest on a rail item warms its reads only while no request has waited longer than this. */
+export const DWELL_WARM_BUSY_MS = 1_000;
 export const SOFT_STUCK_MS = 60_000;
 
 type SoftAsked = { key: string; at: number; href: string; first: number; renders: number;
@@ -534,13 +546,27 @@ function ConsoleShellInner({
   editionId,
   initialArea,
   signOutAvailable = false,
-  loadedAreas,
+  loadedAreas: serverAreas,
+  renderedAreas,
   renderToken,
   routeMode = false,
   title,
   children,
 }: ConsoleShellProps) {
   const { check, me, org: orgPermissions } = useIdentity();
+  // WHAT IS ON THE PAGE: what the server drew in full, and the kept areas this document holds
+  // (a kept area it never held — another document's, another project's — is not, and opening it
+  // asks the server for it in full). page.tsx and app/kept-area.tsx key both by project.
+  const keptScope = scope.projectId ?? "";
+  const loadedAreas = useMemo(() => {
+    if (!serverAreas || !renderedAreas) return serverAreas;
+    return serverAreas.filter((a) => renderedAreas.includes(a) || keptHolds(keptScope, a));
+  }, [serverAreas, renderedAreas, keptScope]);
+  useEffect(() => { forgetKeptExcept(keptScope); }, [keptScope]);
+  const keptScopeRef = useRef(keptScope);
+  keptScopeRef.current = keptScope;
+  const renderedRef = useRef(renderedAreas);
+  renderedRef.current = renderedAreas;
   /** Can the viewer open this area? S2's declaration, else the draft (lib/identity/area-access). */
   const areaCan = useCallback((id: AreaId) => {
     const access = accessForArea(id);
@@ -781,6 +807,8 @@ function ConsoleShellInner({
     // only slow (the unstick is for one Next never completes).
     serverMs: documentServerMs(),
   }), [router, tokenDriven]);
+  const refreshCoordinatorRef = useRef<RefreshCoordinator | null>(null);
+  refreshCoordinatorRef.current = refreshCoordinator;
   // A URL RESTORE DISCARDS THE REFRESH IN FLIGHT (rc9). Next prioritizes a URL restore over a
   // pending refresh and discards its response. That response cannot acknowledge our
   // coordinator, even if the server finishes it. Release its logical bookkeeping only after the
@@ -1111,6 +1139,9 @@ function ConsoleShellInner({
     } catch {
       /* cookies blocked: the requested area still renders, from the URL */
     }
+    // The URL still names the area being left (the draft is there): the server is told by name
+    // to draw this one in full (page.tsx FULL_AREA_COOKIE), not as a kept placeholder.
+    try { document.cookie = `${FULL_AREA_COOKIE}=${encodeURIComponent(id)}; path=/; SameSite=Lax`; } catch { /* cookies blocked */ }
     setAreaLoadAsked({ id, at: Date.now() });
     // Through the coordinator: if a refresh is in flight (fetched before the cookie named this
     // area), this one is owed and starts the moment it lands, never alongside it.
@@ -1129,6 +1160,30 @@ function ConsoleShellInner({
     learnedFor.current = key;
     learnArea(area, q.get("project_id") ?? warmProjectRef.current);
   }, [queryString, routeMode, loadedAreas]);
+  // THE LAST PAGE LOAD, IF A MOVE BECAME ONE (lib/rsc-guard.ts, 1.4.1-pre #6/#25): what answer
+  // made it, and which move was on its way when the page left, for the measurement harness.
+  useEffect(() => {
+    try {
+      const failure = takeNavFailure();
+      const leftRaw = window.sessionStorage.getItem(LEFT_MID_MOVE);
+      window.sessionStorage.removeItem(LEFT_MID_MOVE);
+      if (failure || leftRaw) {
+        (window as unknown as { __bossHardNav?: unknown }).__bossHardNav = {
+          failure, leftMidMove: leftRaw ? JSON.parse(leftRaw) : null };
+      }
+    } catch { /* diagnostics only */ }
+    const onLeave = () => {
+      const asked = softAskedRef.current;
+      if (!asked) return;
+      try {
+        window.sessionStorage.setItem(LEFT_MID_MOVE, JSON.stringify({
+          href: asked.href, sinceMs: Date.now() - asked.first, answered: asked.renderAt !== undefined,
+          repushes: asked.repushes, reloadedByWatchdog: asked.reloaded }));
+      } catch { /* storage refused */ }
+    };
+    window.addEventListener("pagehide", onLeave);
+    return () => window.removeEventListener("pagehide", onLeave);
+  }, []);
   // The area this document opened on is kept from the first soft render on (keptAreas).
   useEffect(() => {
     if (routeMode || !loadedRef.current?.includes(activeRef.current)) return;
@@ -1246,7 +1301,11 @@ function ConsoleShellInner({
       prefetchedAt.current.set(href, Date.now());
       router.prefetch(href, { kind: "full" } as unknown as Parameters<typeof router.prefetch>[1]);
       // Its data too, not only its page: the reads it makes as it opens (lib/area-warm.ts).
-      warmArea(id, url.searchParams.get("project_id") ?? warmProjectRef.current, globalThis.fetch, "dwell");
+      // Not while the API looks busy (a request waiting over a second): warming would compete
+      // with what the person is already waiting on.
+      if (oldestInFlightMs() <= DWELL_WARM_BUSY_MS) {
+        warmArea(id, url.searchParams.get("project_id") ?? warmProjectRef.current, globalThis.fetch, "dwell");
+      }
     } catch { /* no router prefetch (a test, an old router): the press still works */ }
   }, [router, routeMode, areaCan]);
   const railIntent = useCallback((target: EventTarget | null, how: "hover" | "leave" | "focus",
@@ -1336,6 +1395,14 @@ function ConsoleShellInner({
           setSoftPending(null);
           setSoftMove(null);
           asShell(() => window.history.pushState(null, "", `${url.pathname}${url.search}`));
+          // A KEPT AREA IS SHOWN AS IT WAS LAST DRAWN (app/kept-area.tsx); one whose server render
+          // reads, drawn longer than KEPT_FRESH_MS ago, is drawn again behind it (a background
+          // refresh of the URL just written: the server renders that area in full).
+          const drawn = renderedRef.current;
+          if (drawn && !drawn.includes(id) && SERVER_FED_AREAS.includes(id)
+              && keptAge(keptScopeRef.current, id) > KEPT_FRESH_MS) {
+            refreshCoordinatorRef.current?.request("now");
+          }
           window.dispatchEvent(new PopStateEvent("popstate"));
         }
       }
@@ -1344,6 +1411,15 @@ function ConsoleShellInner({
     }
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, [routeMode, openRoute]);
+  // The area asked for by name (FULL_AREA_COOKIE) is on the page: the next render needs no word.
+  useEffect(() => {
+    try {
+      const want = new RegExp(`(?:^|; )${FULL_AREA_COOKIE}=([^;]*)`).exec(document.cookie)?.[1];
+      if (want && loadedAreas?.includes(decodeURIComponent(want))) {
+        document.cookie = `${FULL_AREA_COOKIE}=; path=/; Max-Age=0; SameSite=Lax`;
+      }
+    } catch { /* cookies blocked */ }
+  }, [loadedAreas]);
   // The deferred URL, once the area it names is on screen (and is still the one being shown).
   useEffect(() => {
     const due = deferredUrl.current;

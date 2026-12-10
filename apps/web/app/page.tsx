@@ -15,9 +15,13 @@ import { CheckinCard } from "./improve/checkin-card";
 import { cookies, headers } from "next/headers";
 import {
   areasToRender,
+  CLIENT_FED_AREAS,
+  FULL_AREA_COOKIE,
   isFullDocumentRequest,
   LOADED_AREAS_COOKIE,
+  parseLoadedAreas,
 } from "../lib/area-loading";
+import { KeptArea } from "./kept-area";
 import {
   createReplayBundleAction,
   createBreakGlassGrantAction,
@@ -627,8 +631,19 @@ export default async function HomePage({ searchParams }: HomePageProps) {
     const access = accessForArea(area);
     return !("permission" in access) || checkWith(orgSnap, projectSnap, activeProjectId, access.permission).allowed;
   };
-  const shows = (area: string) => loadedAreas.has(area) && openable(area);
-  const needs = (...areas: string[]) => areas.some((area) => loadedAreas.has(area) && openable(area));
+  // A SOFT MOVE RENDERS AND READS ONLY THE AREA ASKED FOR (1.4.1-pre: 11 of 13 moves over 2 s
+  // waited on this render, which fetched every feed of the asked area AND of every kept
+  // server-fed area, then shipped them all). The areas the session keeps are already in the
+  // browser: each is a <KeptArea> placeholder here (no feed read, nothing rendered) and the client
+  // shows what it already holds for it (app/kept-area.tsx). Rendered in full: the asked area, the
+  // client-fed ones (they read nothing here), and one the shell asks for by name
+  // (FULL_AREA_COOKIE: the draft-keeping refresh, whose URL still names the area left behind).
+  const fullAreas = new Set<string>([landing ?? shownArea, ...CLIENT_FED_AREAS,
+    ...parseLoadedAreas(requestCookies.get(FULL_AREA_COOKIE)?.value)]);
+  const shows = (area: string) => loadedAreas.has(area) && openable(area) && fullAreas.has(area);
+  const needs = (...areas: string[]) => areas.some((area) => shows(area));
+  const keptOnly = (area: string) => loadedAreas.has(area) && openable(area) && !fullAreas.has(area);
+  const keptScope = activeProjectId ?? "";
   // LOAD ONLY WHAT THIS AREA NEEDS.
   //
   // Every area paid for every other: one render fetched ~70 feeds and shipped 8.38 MB in
@@ -989,6 +1004,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
       signOutAvailable={!networkTrustedConsole()}
       identity={{ me: identity.me, org: identity.org, project: identity.project, stub: identityStubEnabled(), unavailable: identityUnavailable }}
       loadedAreas={[...loadedAreas]}
+      renderedAreas={[...loadedAreas].filter((a) => fullAreas.has(a))}
       // Fresh on every render: the shell's signal that a refresh landed (ConsoleShell).
       renderToken={`${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`}
     >
@@ -1011,7 +1027,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             gone (its `metatron_sessions` table does not exist in this database, so it was a
             shell); and the Shepherd's taxonomy survives as the diagnosis on each row, offered
             as a button rather than run unattended. */}
-        {shows("agent") ? (
+        <KeptArea area="agent" part={1} kept={keptOnly("agent")} scope={keptScope}>{shows("agent") ? (
         <section className="panel-stack" data-area="agent" aria-label="BOSS agent">
           <BossAgentHome projectId={activeProjectId} actor={activeActorId}
                          initialTaskId={requestedWorkTask || undefined}
@@ -1020,8 +1036,8 @@ export default async function HomePage({ searchParams }: HomePageProps) {
               that uses them (skills-mcp spec D-1; it used to sit inside Skills and MCP). */}
           <MemoryHome projectId={activeProjectId} actor={activeActorId} />
         </section>
-        ) : null}
-        {shows("dashboard") ? (
+        ) : null}</KeptArea>
+        <KeptArea area="dashboard" part={2} kept={keptOnly("dashboard")} scope={keptScope}>{shows("dashboard") ? (
         <section className="panel-stack" data-area="dashboard" aria-label="Live dashboard">
           <div className="section-head">
             <div>
@@ -1030,15 +1046,15 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           </div>
           <DashboardPanel feed={dashboardSnapshot} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("assurance") ? (
+        <KeptArea area="assurance" part={3} kept={keptOnly("assurance")} scope={keptScope}>{shows("assurance") ? (
         <section className="panel-stack" data-area="assurance" aria-label="Assurance Center">
           <AssuranceCenter feed={assuranceFeed} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("assurance") ? (
+        <KeptArea area="assurance" part={4} kept={keptOnly("assurance")} scope={keptScope}>{shows("assurance") ? (
         <section className="panel-stack" data-area="assurance" aria-label="Security scanning">
           <div className="section-head">
             <div>
@@ -1055,23 +1071,23 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             scanners={securityScanners}
           />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
         {/* THESE RENDER THEIR OWN `<section data-area>`, so the gate has to go on the mount.
             Missed on the first pass and caught by measuring: a Discovery render still carried a
             GitHub panel and a Govern panel, because the marker the CSS keys on lives inside the
             component rather than in this file. */}
-        {shows("github") ? <RepoActivityPanel repos={repoActivity} /> : null}
+        <KeptArea area="github" part={5} kept={keptOnly("github")} scope={keptScope}>{shows("github") ? <RepoActivityPanel repos={repoActivity} /> : null}</KeptArea>
 
-        {shows("github") ? (
+        <KeptArea area="github" part={6} kept={keptOnly("github")} scope={keptScope}>{shows("github") ? (
           <GitHubOperations
             feed={githubOperations}
             actor={activeActorId}
             canManage={canManageGitHub}
           />
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("org") ? (
+        <KeptArea area="org" part={7} kept={keptOnly("org")} scope={keptScope}>{shows("org") ? (
         <section className="panel-stack mission-roster-section" data-area="org" aria-label="Agent roster">
           <div className="section-head">
             <div>
@@ -1086,18 +1102,18 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           </div>
           <MissionAgentRoster roles={roles.items} tasks={tasks.items} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("portfolio") ? (
+        <KeptArea area="portfolio" part={8} kept={keptOnly("portfolio")} scope={keptScope}>{shows("portfolio") ? (
         <section className="panel-stack" data-area="portfolio" aria-label="Work allocation">
           <WorkOrchestration
             feed={workOrchestrationFeed}
             actor={activeActorId}
           />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("portfolio") ? (
+        <KeptArea area="portfolio" part={9} kept={keptOnly("portfolio")} scope={keptScope}>{shows("portfolio") ? (
         <section className="panel-stack" data-area="portfolio" aria-label="Release planning">
           <div className="section-head">
             <div>
@@ -1110,7 +1126,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             plans={releasePlans}
           />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
         {/* THE BRIDGE (command-center spec §4): one section, one read. Ask BOSS is still FIRST
             and still the agent that can act, the old entry point was a Metatron "Status Query"
@@ -1118,7 +1134,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             The delivery strip is THIS WEEK now, counting workflow runs (it counted code tasks
             beside tiles that counted runs), and the help card is a `?` on the status line,
             inline before the first run. See command-center-ui.tsx. */}
-        {shows("overview") ? (
+        <KeptArea area="overview" part={10} kept={keptOnly("overview")} scope={keptScope}>{shows("overview") ? (
         <section className="ov-cc" data-area="overview" aria-label="Command center">
           {/* First once setup is ready and no area was asked for. Projects and Repo and models
               still own a first run — landingArea does not point those here. */}
@@ -1146,7 +1162,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             }
             help={<OnboardingHelpCard />} startCard={showsStartCard} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
         {/* THE DIAGNOSTIC GRID IS GONE, DELIBERATELY.
             Eleven tiles: Project, Database "Connected", Auth Session "Ceo", Budget State,
@@ -1164,7 +1180,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             whether it matters now. A count with no context is an anxiety generator, not a
             signal; failures belong next to the work they came from, which is Monitoring. */}
 
-        {shows("org") ? (
+        <KeptArea area="org" part={11} kept={keptOnly("org")} scope={keptScope}>{shows("org") ? (
         <section className="panel-stack">
           <div className="section-head">
             <div>
@@ -1275,9 +1291,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             </article>
           </div>
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("org") ? (
+        <KeptArea area="org" part={12} kept={keptOnly("org")} scope={keptScope}>{shows("org") ? (
         <section className="panel-stack">
           <div className="section-head">
             <div>
@@ -1415,74 +1431,74 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             </article>
           </div>
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("skills") ? (
+        <KeptArea area="skills" part={13} kept={keptOnly("skills")} scope={keptScope}>{shows("skills") ? (
         <section className="panel-stack" data-area="skills" aria-label="Skills & MCP">
           {/* WHAT YOUR CREW CAN DO (skills-mcp spec §5): the Kit of abilities, Who can, and the
               Library of every skill and MCP server. Email, tickets, team chat, web search and
               YouTube are connected here; the GitHub repo stays in Setup and the Kit links to it. */}
           <KitHome projectId={activeProjectId} actor={activeActorId} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
         {/* REPO AND MODELS: where BOSS writes code and what it thinks with, one board over
             one server view (app/setup/setup-board.tsx). Outgoing email lives in Skills and MCP. */}
-        {shows("setup") ? (
+        <KeptArea area="setup" part={14} kept={keptOnly("setup")} scope={keptScope}>{shows("setup") ? (
         <section className="panel-stack" data-area="setup" aria-label="Setup">
           {/* Setup › Events (P9a-7): `&events=<tab>` shows what wakes the agents instead of the board. */}
           <SetupArea projectId={activeProjectId} actor={activeActorId} initialEvents={resolvedSearchParams.events || ""} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
         {/* GET STARTED (BOSSAPP-808): the 3-step Welcome, its own area; steps link into Setup. */}
-        {shows("welcome") ? (
+        <KeptArea area="welcome" part={15} kept={keptOnly("welcome")} scope={keptScope}>{shows("welcome") ? (
         <section className="panel-stack" data-area="welcome" aria-label="Get started">
           <SetupBoard projectId={activeProjectId} actor={activeActorId} layout="welcome" />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
         {/* PROJECTS (BOSSAPP-914): the list and the first run, and one project's page. Each reads
             its own data client-side (contract §1-§12); nothing for them is fetched here. */}
-        {shows("projects") ? (
+        <KeptArea area="projects" part={16} kept={keptOnly("projects")} scope={keptScope}>{shows("projects") ? (
         <section data-area="projects" aria-label="Projects">
           <ProjectsHome projectId={activeProjectId} actor={activeActorId} orgId={activeOrgId}
                         projects={projects.items.filter((p) => p.orgId === activeOrgId).map((p) => ({ id: p.id, name: p.name }))}
                         homeId={selectedOrg.project_id}
                         setupUnfinished={Boolean(setupSummary?.get_started && setupSummary.ready === false)} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("project") ? (
+        <KeptArea area="project" part={17} kept={keptOnly("project")} scope={keptScope}>{shows("project") ? (
         <section data-area="project" aria-label="Project">
           <ProjectPage projectId={activeProjectId} actor={activeActorId} orgId={activeOrgId} homeId={selectedOrg.project_id} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("agent_ops") ? (
+        <KeptArea area="agent_ops" part={18} kept={keptOnly("agent_ops")} scope={keptScope}>{shows("agent_ops") ? (
         <section className="panel-stack" data-area="agent_ops" aria-label="Agents at work">
           {/* AUTONOMOUS AGENTS (AUTONOMOUS_AGENTS_SPEC.md §7.1): reads its own data, client-side. */}
           <AgentOpsHome projectId={activeProjectId} actor={activeActorId} orgId={activeOrgId} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("self_fixes") ? (
+        <KeptArea area="self_fixes" part={19} kept={keptOnly("self_fixes")} scope={keptScope}>{shows("self_fixes") ? (
         <section className="panel-stack" data-area="self_fixes" aria-label="Self-fixes">
           {/* BOSS FIXES ITSELF (docs/product/BOSS_FIXES_ITSELF.md §10.3): reads its own data. */}
           <SelfFixesHome projectId={activeProjectId} actor={activeActorId} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("budget") ? (
+        <KeptArea area="budget" part={20} kept={keptOnly("budget")} scope={keptScope}>{shows("budget") ? (
         <section className="panel-stack" data-area="budget" aria-label="Govern">
           {/* GOVERN, AS ONE PAGE (activity-govern spec §4.4): the meter, then Limits, Spend ·
               Envelopes. It reads its own data client-side, one GET /v1/govern and one per tab , 
               so a rail switch never finds it "not loaded". */}
           <GovernHome projectId={activeProjectId} actor={activeActorId} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("ops") ? (
+        <KeptArea area="ops" part={21} kept={keptOnly("ops")} scope={keptScope}>{shows("ops") ? (
         <section className="panel-stack" data-area="ops" aria-label="Workflow health">
           <div className="section-head">
             <div>
@@ -1503,9 +1519,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             pendingDecisions={status.pendingDecisions}
           />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("ops") ? (
+        <KeptArea area="ops" part={22} kept={keptOnly("ops")} scope={keptScope}>{shows("ops") ? (
         <section className="panel-stack" data-area="ops" aria-label="Reusable workflow registry">
           <div className="section-head">
             <div>
@@ -1521,9 +1537,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             selectedRun={workflowFeed.selectedRun}
           />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("ops") ? (
+        <KeptArea area="ops" part={23} kept={keptOnly("ops")} scope={keptScope}>{shows("ops") ? (
         <section className="panel-stack">
           <div className="section-head">
             <div>
@@ -1667,9 +1683,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             </article>
           </div>
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("ops") ? (
+        <KeptArea area="ops" part={24} kept={keptOnly("ops")} scope={keptScope}>{shows("ops") ? (
         <section className="panel-stack" data-area="ops" aria-label="Safety & policy">
           <div className="section-head">
             <div>
@@ -1682,9 +1698,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             <RunTraceViewer trace={runTrace} initialRunId={traceRunId} />
           </div>
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("ops") ? (
+        <KeptArea area="ops" part={25} kept={keptOnly("ops")} scope={keptScope}>{shows("ops") ? (
         <section className="panel-stack" data-area="ops" aria-label="Autonomy, router & skills">
           <div className="section-head">
             <div>
@@ -1701,9 +1717,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             <SkillInvokeCard projectId={activeProjectId} invocations={skillInvocations} />
           </div>
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("ops") ? (
+        <KeptArea area="ops" part={26} kept={keptOnly("ops")} scope={keptScope}>{shows("ops") ? (
         <section className="panel-stack" data-area="ops" aria-label="Resilience">
           <div className="section-head">
             <div>
@@ -1714,9 +1730,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             <ChaosCard projectId={activeProjectId} runs={chaosRuns} />
           </div>
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("ops") ? (
+        <KeptArea area="ops" part={27} kept={keptOnly("ops")} scope={keptScope}>{shows("ops") ? (
         <section className="panel-stack">
           <div className="section-head">
             <div>
@@ -1867,9 +1883,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             </article>
           </div>
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("ops") ? (
+        <KeptArea area="ops" part={28} kept={keptOnly("ops")} scope={keptScope}>{shows("ops") ? (
         <section className="panel-stack" data-area="ops" aria-label="Improvement programs" data-testid="improvement-programs-panel">
           <ImprovementProgramsPanel
             programs={selfImprovement.improvementPrograms}
@@ -1879,9 +1895,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             actor={activeActorId}
           />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("comms") ? (
+        <KeptArea area="comms" part={29} kept={keptOnly("comms")} scope={keptScope}>{shows("comms") ? (
         <section className="panel-stack">
           <div className="section-head">
             <div>
@@ -2131,9 +2147,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             </article>
           </div>
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("org") ? (
+        <KeptArea area="org" part={30} kept={keptOnly("org")} scope={keptScope}>{shows("org") ? (
         <section className="panel-stack">
           <div className="section-head">
             <div>
@@ -2250,9 +2266,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             </article>
           </div>
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("enterprise") ? (
+        <KeptArea area="enterprise" part={31} kept={keptOnly("enterprise")} scope={keptScope}>{shows("enterprise") ? (
         <section
           className="panel-stack"
           data-area="enterprise"
@@ -2275,9 +2291,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             projectId={activeProjectId}
           />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("enterprise") ? (
+        <KeptArea area="enterprise" part={32} kept={keptOnly("enterprise")} scope={keptScope}>{shows("enterprise") ? (
         <section className="panel-stack" data-area="enterprise" aria-label="Self-hosted SSO management">
           <div className="stack-grid">
             <article
@@ -2654,9 +2670,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             </article>
           </div>
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("org") ? (
+        <KeptArea area="org" part={33} kept={keptOnly("org")} scope={keptScope}>{shows("org") ? (
         <section className="panel-stack" data-area="org" aria-label="Agent marketplace">
           <div className="section-head">
             <div>
@@ -2805,9 +2821,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             )}
           </article>
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("reports") ? (
+        <KeptArea area="reports" part={34} kept={keptOnly("reports")} scope={keptScope}>{shows("reports") ? (
         <section className="panel-stack" data-area="reports" aria-label="Reports">
           <div className="section-head">
             <div>
@@ -2973,9 +2989,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           <QaScorecardIsland feed={qaScorecard} />
           <ReportsView report={report} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("capabilities") ? (
+        <KeptArea area="capabilities" part={35} kept={keptOnly("capabilities")} scope={keptScope}>{shows("capabilities") ? (
         <section className="panel-stack" data-area="capabilities" aria-label="Capabilities">
           <div className="section-head">
             <div>
@@ -2993,9 +3009,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             engineModel={capabilities.engineModel}
           />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("meetings") ? (
+        <KeptArea area="meetings" part={36} kept={keptOnly("meetings")} scope={keptScope}>{shows("meetings") ? (
         <section className="panel-stack" data-area="meetings" aria-label="Panels">
           {/* PANELS. Off the nav: a workflow's panel step opens its room inline and links here
               for the full view; the vote and maintenance live in each room's drawer. */}
@@ -3010,49 +3026,49 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             apiReachable={meetingRooms.apiReachable}
           />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("workforce") ? (
+        <KeptArea area="workforce" part={37} kept={keptOnly("workforce")} scope={keptScope}>{shows("workforce") ? (
         <section className="panel-stack" data-area="workforce" aria-label="Agent Studio">
           <WorkforceArea workforce={workforceData} chart={orgChartData} studio={agentStudioFeed}
                          actor={activeActorId} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
         {/* THE GRAPH (KNOWLEDGE_GRAPH_PRODUCT_SPEC.md §5). Fetches its own views client-side,
             scoped to the active project; nothing for it is fetched here. */}
-        {shows("knowledge") ? (
+        <KeptArea area="knowledge" part={38} kept={keptOnly("knowledge")} scope={keptScope}>{shows("knowledge") ? (
         <section className="panel-stack" data-area="knowledge" aria-label="Knowledge Graph">
           {/* Keyed on the project: another project's Graph starts fresh, never with this one's repos. */}
           <GraphArea key={activeProjectId} projectId={activeProjectId} actor={activeActorId} orgId={activeOrgId}
                      projectType={activeProject?.projectType} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("processes") ? (
+        <KeptArea area="processes" part={39} kept={keptOnly("processes")} scope={keptScope}>{shows("processes") ? (
         <section className="panel-stack" data-area="processes" aria-label="Agent processes">
           <AgentProcesses projectId={activeProjectId} actor={activeActorId} />
           <ProcessManager projectId={activeProjectId} actor={activeActorId} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
         {/* INFRA AND OBSERVABILITY (infra-observability spec §4). Two screens, two questions:
             where it runs and how it got there, and whether it is alive. Each fetches its own
             ETag'd views client-side, scoped to the active project, and never refreshes the
             console; nothing for them is fetched here. */}
-        {shows("infra") ? (
+        <KeptArea area="infra" part={40} kept={keptOnly("infra")} scope={keptScope}>{shows("infra") ? (
         <section className="panel-stack" data-area="infra" aria-label="Infra">
           <InfraHome projectId={activeProjectId} actor={activeActorId} orgId={activeOrgId} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("observability") ? (
+        <KeptArea area="observability" part={41} kept={keptOnly("observability")} scope={keptScope}>{shows("observability") ? (
         <section className="panel-stack" data-area="observability" aria-label="Observability">
           <ObsHome projectId={activeProjectId} actor={activeActorId} orgId={activeOrgId} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("shepherd") ? (
+        <KeptArea area="shepherd" part={42} kept={keptOnly("shepherd")} scope={keptScope}>{shows("shepherd") ? (
         <section className="panel-stack" data-area="shepherd" aria-label="Task Shepherd">
           <div className="section-head">
             <div>
@@ -3061,14 +3077,14 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           </div>
           <ShepherdConsole initial={shepherdOverview} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
         {/* Apps, the object the console never had.
             A run is a job; an app is the thing a person has in mind. Its spec is under
             Meetings, its runs under Code Tasks, its preview under CI/CD and its health under
             Monitoring, so "where is my ApproveIt?" had no answer and was reconstructed by
             hand. This groups the runs into apps and puts each one's life on a single row. */}
-        {shows("code_tasks") ? (
+        <KeptArea area="code_tasks" part={43} kept={keptOnly("code_tasks")} scope={keptScope}>{shows("code_tasks") ? (
         <section className="panel-stack" data-area="code_tasks" aria-label="Code Tasks">
           <CodeTasksHome
             projectId={activeProjectId}
@@ -3089,21 +3105,21 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             githubFullName={wipStatus?.githubFullName}
           />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("foundations") ? (
+        <KeptArea area="foundations" part={44} kept={keptOnly("foundations")} scope={keptScope}>{shows("foundations") ? (
         <section data-area="foundations" aria-label="Design foundations">
           <FoundationsScreen />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("components") ? (
+        <KeptArea area="components" part={45} kept={keptOnly("components")} scope={keptScope}>{shows("components") ? (
         <section data-area="components" aria-label="Component library">
           <ComponentsScreen />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("reliability") ? (
+        <KeptArea area="reliability" part={46} kept={keptOnly("reliability")} scope={keptScope}>{shows("reliability") ? (
         <section className="panel-stack" data-area="reliability" aria-label="On-call SRE">
           <div className="section-head">
             <div>
@@ -3115,9 +3131,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           </div>
           <OncallSreHome status={oncallSreStatus} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("reliability") ? (
+        <KeptArea area="reliability" part={47} kept={keptOnly("reliability")} scope={keptScope}>{shows("reliability") ? (
         <section className="panel-stack" data-area="reliability" aria-label="Reliability">
           <div className="section-head">
             <div>
@@ -3126,9 +3142,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           </div>
           <ReliabilityHome feed={reliabilityFeed} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("ai-sre") ? (
+        <KeptArea area="ai-sre" part={48} kept={keptOnly("ai-sre")} scope={keptScope}>{shows("ai-sre") ? (
         <section className="panel-stack" data-area="ai-sre" aria-label="AI SRE">
           <div className="section-head">
             <div>
@@ -3140,9 +3156,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           </div>
           <AiSreHome feed={aiSreFeed} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("reliability") ? (
+        <KeptArea area="reliability" part={49} kept={keptOnly("reliability")} scope={keptScope}>{shows("reliability") ? (
         <section className="panel-stack" data-area="reliability" aria-label="Knowledge graph">
           <div className="section-head">
             <div>
@@ -3153,9 +3169,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           {/* Search, why, blast radius and the knowledge settings moved to Graph (KG spec §5.1). */}
           <KnowledgeMovedCard to="explorer" orgId={activeOrgId} projectId={otherProject ? activeProjectId : null} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("discovery") ? (
+        <KeptArea area="discovery" part={50} kept={keptOnly("discovery")} scope={keptScope}>{shows("discovery") ? (
         <section className="panel-stack" data-area="discovery" aria-label="Research">
           {/* RESEARCH. Off the nav: a workflow's research step opens its dossier inline and
               links here for the full view. */}
@@ -3169,13 +3185,13 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             initialDiscoveryId={requestedDiscovery}
           />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
         {/* The Coding Pipeline page folded into Setup › Model routing (its profiles are the
             floor presets); `?area=pipeline` redirects there (legacy-areas.ts). Its Factory scale
             card lives under Operations. */}
 
-        {shows("sandboxes") ? (
+        <KeptArea area="sandboxes" part={51} kept={keptOnly("sandboxes")} scope={keptScope}>{shows("sandboxes") ? (
         <section className="panel-stack" data-area="sandboxes" aria-label="Sandboxes">
           <div className="section-head">
             <div>
@@ -3189,15 +3205,15 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             host={sandboxFeed.host}
           />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("delivery_workflows") ? (
+        <KeptArea area="delivery_workflows" part={52} kept={keptOnly("delivery_workflows")} scope={keptScope}>{shows("delivery_workflows") ? (
         <section className="panel-stack" data-area="delivery_workflows" aria-label="Workflows">
           <DeliveryWorkflows projectId={activeProjectId} actor={activeActorId} homeProjectId={selectedOrg.project_id} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("activity") ? (
+        <KeptArea area="activity" part={53} kept={keptOnly("activity")} scope={keptScope}>{shows("activity") ? (
         <section className="panel-stack" data-area="activity" aria-label="Activity log">
           {/* NO WORK BOARD HERE. The Factory flow board ("where official work is, and why it
               stalled") used to sit above this log. It is a status board, not a log: it answers
@@ -3212,9 +3228,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           <ActivityTabs projectId={activeProjectId}
                         log={<LogExplorer projectId={activeProjectId} actor={activeActorId} />} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("work") ? (
+        <KeptArea area="work" part={54} kept={keptOnly("work")} scope={keptScope}>{shows("work") ? (
         <section className="panel-stack" data-area="work" aria-label="Task runs">
           <div className="section-head">
             <div>
@@ -3239,9 +3255,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             initialTaskId={requestedWorkTask}
           />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("work") ? (
+        <KeptArea area="work" part={55} kept={keptOnly("work")} scope={keptScope}>{shows("work") ? (
         <section className="panel-stack">
           <div className="section-head">
             <div>
@@ -3425,9 +3441,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             </article>
           </div>
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("work") ? (
+        <KeptArea area="work" part={56} kept={keptOnly("work")} scope={keptScope}>{shows("work") ? (
         <section className="panel-stack">
           <div className="section-head">
             <div>
@@ -3636,9 +3652,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
             </article>
           </div>
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("decisions") ? (
+        <KeptArea area="decisions" part={57} kept={keptOnly("decisions")} scope={keptScope}>{shows("decisions") ? (
         <section data-area="decisions" aria-label="Decision inbox">
           <DecisionInbox
             feed={decisions}
@@ -3652,9 +3668,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           {/* Fact promotion moved to Graph › Rules review › Facts (KG spec §5.1). */}
           <KnowledgeMovedCard to="facts" orgId={activeOrgId} projectId={otherProject ? activeProjectId : null} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
 
-        {shows("decisions") ? (
+        <KeptArea area="decisions" part={58} kept={keptOnly("decisions")} scope={keptScope}>{shows("decisions") ? (
         <section className="panel-stack approval-rules-section" aria-label="Approval rules">
           <div className="section-head">
             <div>
@@ -3663,7 +3679,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
           </div>
           <ApprovalRulesView rules={approvalRules.rules} apiReachable={approvalRules.apiReachable} />
         </section>
-        ) : null}
+        ) : null}</KeptArea>
       </AreaFrame>
     </ConsoleShell>
   );

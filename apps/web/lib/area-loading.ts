@@ -19,6 +19,9 @@
  */
 
 export const LOADED_AREAS_COOKIE = "boss_areas";
+/** One area the shell asks the next render to draw in full although the URL names another (the
+ *  draft-keeping refresh: ConsoleShell ensureLoaded). Cleared once that area is on the page. */
+export const FULL_AREA_COOKIE = "boss_area_full";
 
 /** Area ids are short snake/kebab words. Anything else in the cookie is ignored. */
 const AREA_ID = /^[a-z][a-z0-9_-]{0,39}$/;

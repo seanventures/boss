@@ -297,3 +297,32 @@ describe("one stream across project switches (release re-measure: 36 reconnects 
     expect(t1.connected()).toBe(true);
   });
 });
+
+describe("one long-lived connection through area moves (1.4.1-pre: 29 in ~6 min, most 1-3 s)", () => {
+  it("30 area moves that each change what is asked open the stream only as it grows", async () => {
+    const b = new FakeBrowser();
+    const t1 = b.tab("t1");
+    t1.setProject("p");
+    t1.subscribe({ sources: ["event"] });                         // the shell, always
+    await b.run(LIVE_LEAD_SETTLE_MS + 50);
+    b.last().emit("ready");
+    // What each area asks for while it is on screen (Command Center: steps; a build: its run's
+    // transcript; the meeting room: meetings; most areas: nothing beyond the shell's events).
+    const areas: Array<{ sources: ("step" | "turn" | "meeting")[]; runIds?: string[] }> = [
+      { sources: [] }, { sources: ["step"] }, { sources: ["turn"], runIds: ["r1"] }, { sources: [] },
+      { sources: ["meeting"] }, { sources: ["step"] }, { sources: [] },
+    ];
+    let off: (() => void) | null = null;
+    for (let move = 0; move < 30; move += 1) {
+      off?.();
+      const a = areas[move % areas.length];
+      off = a.sources.length ? t1.subscribe({ sources: a.sources, runIds: a.runIds }) : null;
+      await b.run(2_000);                                         // a move every two seconds
+      b.openNow()[0]?.emit("ready");
+    }
+    expect(b.openNow()).toHaveLength(1);
+    // The shell's, then +steps, +the run's transcript, +meetings: four, never one per move.
+    expect(b.opened.length).toBeLessThanOrEqual(4);
+    expect(t1.connected()).toBe(true);
+  });
+});

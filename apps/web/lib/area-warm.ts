@@ -98,6 +98,37 @@ function save(): void {
 /** How long each learned read took last time (ms), so the slowest is asked first: with at most
  *  MAX_WARM_IN_FLIGHT at once, the one the area waits on longest must not wait in the queue. */
 let durations: Record<string, number> | null = null;
+/** Per learned read: how often it was warmed for a press, and how often the area then took it
+ *  (1.4.1-pre: 0 of 10 taken on Workflows, 0 of 6 on Activity — reads competing with the render
+ *  they were meant to speed up, on a one-worker API). */
+let tally: Record<string, { w: number; t: number }> | null = null;
+function loadTally(): Record<string, { w: number; t: number }> {
+  if (tally) return tally;
+  tally = {};
+  if (!scope) return tally;
+  try {
+    const parsed = JSON.parse(store()?.getItem(`${STORE_PREFIX}${scope}~tally`) ?? "null");
+    if (parsed && typeof parsed === "object") {
+      for (const [k, v] of Object.entries(parsed as Record<string, { w?: unknown; t?: unknown }>)) {
+        if (v && typeof v.w === "number" && typeof v.t === "number") tally[k] = { w: v.w, t: v.t };
+      }
+    }
+  } catch { /* unreadable */ }
+  return tally;
+}
+function saveTally(): void {
+  if (!scope || !tally) return;
+  try { store()?.setItem(`${STORE_PREFIX}${scope}~tally`, JSON.stringify(tally)); } catch { /* full */ }
+}
+/** Warmed at least this many times before its record decides. */
+export const WARM_TRIAL = 3;
+/** Taken at least this share of the times it was warmed, or it is no longer warmed. */
+export const WARM_MIN_TAKEN = 0.5;
+/** Whether a learned read is worth warming: on trial, or taken often enough. */
+export function worthWarming(template: string): boolean {
+  const r = loadTally()[template];
+  return !r || r.w < WARM_TRIAL || r.t / r.w >= WARM_MIN_TAKEN;
+}
 function loadMs(): Record<string, number> {
   if (durations) return durations;
   durations = {};
@@ -141,6 +172,7 @@ export function setWarmScope(next: string | null): void {
   scope = next;
   learned = null;
   durations = null;
+  tally = null;
   recording = null;
   dropWarm();
 }
@@ -152,10 +184,10 @@ export function dropLearned(keep?: string): void {
   try {
     for (let i = st.length - 1; i >= 0; i -= 1) {
       const k = st.key(i);
-      if (k && k.startsWith(STORE_PREFIX) && k !== keep && k !== `${keep}~ms`) st.removeItem(k);
+      if (k && k.startsWith(STORE_PREFIX) && k !== keep && k !== `${keep}~ms` && k !== `${keep}~tally`) st.removeItem(k);
     }
   } catch { /* storage refused */ }
-  if (!keep) { learned = null; durations = null; }
+  if (!keep) { learned = null; durations = null; tally = null; }
 }
 
 /** A same-origin GET path+query, or null when this request is not one to learn or serve. */
@@ -241,6 +273,8 @@ export function warmArea(area: string, project: string | null, fetcher: Fetch,
     if (!url) continue;
     const have = warm.get(url);
     if (have && now() - have.at < WARM_TTL_MS) { if (how === "press") have.pressed = true; continue; }
+    // A read the area rarely takes is not asked for: on one worker it competes with the render.
+    if (!worthWarming(t)) continue;
     if (have) discard(have);
     let settle: (b: Buffered | null) => void = () => {};
     const p = new Promise<Buffered | null>((r) => { settle = r; });
@@ -324,14 +358,20 @@ function sweep(): void {
     if (now() - w.at <= WARM_TTL_MS) continue;
     discard(w);
     // Only when the area WAS opened: a rest on its rail item that led nowhere says nothing.
-    if (!w.pressed) continue;
-    const all = load();
-    const list = all[w.area];
-    if (list?.includes(w.template)) {
-      all[w.area] = list.filter((t) => t !== w.template);
-      save();
-    }
+    if (w.pressed) record(w.template, false);
   }
+}
+
+/** One trial of a learned read: warmed for a press, and taken by the area or not. */
+function record(template: string, taken: boolean): void {
+  const all = loadTally();
+  const r = all[template] ?? { w: 0, t: 0 };
+  r.w += 1;
+  if (taken) r.t += 1;
+  // Recent behaviour counts most: halve old records so a read the area starts using again recovers.
+  if (r.w > 20) { r.w = Math.ceil(r.w / 2); r.t = Math.floor(r.t / 2); }
+  all[template] = r;
+  saveTally();
 }
 
 /** The fetch wrapper's question: is there a warmed answer for this request? Used once. */
@@ -347,6 +387,7 @@ export function takeWarm(input: RequestInfo | URL, init?: RequestInit): Promise<
   warm.delete(key);
   servedCount += 1;
   hit.taken = true;
+  if (hit.pressed) record(hit.template, true);
   if (hit.bytes) { bytesHeld = Math.max(0, bytesHeld - hit.bytes); hit.bytes = 0; }
   return hit.p.then((b) => {
     if (!b) throw new Error("warm read dropped");
@@ -376,6 +417,7 @@ export function resetWarmForTests(clock?: () => number): void {
   scope = null;
   learned = null;
   durations = null;
+  tally = null;
   recording = null;
   dropWarm();
   flyingNow = 0;
