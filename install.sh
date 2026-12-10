@@ -326,6 +326,7 @@ Environment overrides:
   An exported provider key is saved to the private .env (never printed).
 
 Examples:
+  ./install.sh --dir "\$PWD" --ref v1.4.0        (BOSS Community 1.4.0, the latest release)
   ./install.sh --dir "\$PWD" --yes --skip-model-key
   ./install.sh --dir "\$PWD" --ref REVIEWED_COMMIT --backup-dir "\$HOME/boss-backups"
 EOF

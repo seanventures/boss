@@ -79,6 +79,7 @@ Commands:
   upgrade [--to REF]  Back up, then move to the newest release (or REF). Never jumps to
                       main unless you installed from main or pass --to main. If the new
                       release cannot start, the previous one is put back (--no-rollback: don't).
+                      Example: boss upgrade --to v1.4.0 (BOSS Community 1.4.0).
                       Also: --dry-run, --backup-dir PATH, --web, --no-web,
                       --channel stable|rc (follow final releases only, or release
                       candidates too; remembered in .boss-release)

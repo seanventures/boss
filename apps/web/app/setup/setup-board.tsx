@@ -18,6 +18,7 @@
  * model on that provider, `&source=<id>` opens that model's menu, legacy `step=github|model` maps
  * to focus. Rows whose last check is over a day old are re-checked in the background on open.
  */
+import { BOSS_RELEASE_URL, bossProductLabel } from "../../lib/release";
 import { GatedButton, useGate } from "../../components/gated";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowClockwise, BookOpen, CaretDown, Cpu, GitBranch, Lightning, Package, ShieldCheck, SlidersHorizontal, Ticket } from "@phosphor-icons/react";
@@ -339,7 +340,7 @@ export function SetupBoard({ projectId, actor, initialView = null, layout = "cla
   if (!view || !ctx) {
     return (
       <div className="su-board" data-testid="su-board">
-        <header className="su-head"><h1>Setup</h1></header>
+        <header className="su-head"><h1>Setup</h1><ReleaseTag /></header>
         {error ? (
           <div className="su-line" role="alert" data-testid="su-load-error">
             <span className="su-pill su-tone-red" title={error} data-tip={error}>
@@ -412,7 +413,7 @@ export function SetupBoard({ projectId, actor, initialView = null, layout = "cla
   const classicBody = (nested: boolean) => (
     <>
         <header className="su-head">
-          {!nested ? <h1>Setup</h1> : null}
+          {!nested ? <><h1>Setup</h1><ReleaseTag /></> : null}
           <span className={`su-pill su-verdict su-tone-${view.verdict.tone}`} data-testid="su-verdict"
                 title={view.verdict.tip} data-tip={view.verdict.tip}>
             <Dot tone={view.verdict.tone} />{view.verdict.label}
@@ -538,6 +539,7 @@ export function SetupBoard({ projectId, actor, initialView = null, layout = "cla
         <div className="su-board" data-testid="su-board" data-layout="setup">
           <header className="su-head">
             <h1>Setup</h1>
+            <ReleaseTag />
             <span className={`su-pill su-verdict su-tone-${view.verdict.tone}`} data-testid="su-setup-verdict"
                   title={view.verdict.tip} data-tip={view.verdict.tip}>
               <Dot tone={view.verdict.tone} />{view.verdict.label}
@@ -698,3 +700,15 @@ export function modelSummary(view: SetupView): string {
   return `${models[0].label}${models.length > 1 ? ` · ${models.length - 1} more` : ""}`;
 }
 export const modelTone = (view: SetupView) => worst(view.models.map((m) => m.pill.tone));
+
+
+/** WHICH BOSS THIS IS (operator, 1.4.0: "the setup is still stale, does not show yet the
+ *  community version"): the release, read from the build (lib/release.ts), linked to its notes. */
+function ReleaseTag() {
+  return (
+    <a className="su-version" data-testid="su-version" href={BOSS_RELEASE_URL} target="_blank"
+       rel="noopener noreferrer" title="This install's release. Opens its release notes.">
+      {bossProductLabel()}
+    </a>
+  );
+}

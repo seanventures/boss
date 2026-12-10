@@ -17,9 +17,10 @@ import { fetchLibraryShelf } from "../../lib/workflow-api";
 import { SectionLabel } from "../section-label";
 import { toast } from "./parts";
 
-const SHORT_TIP = "BOSS workflows and sample projects, banking included. Off hides them.";
-const TIP = "The workflows BOSS ships (banking included) in the Workflow library, and sample "
-  + "projects in one click. Off hides them; the Shared library and Hello world stay.";
+const SHORT_TIP = "BOSS workflows, packs and sample projects, banking included. Off hides them.";
+const TIP = "The workflows and packs BOSS ships (banking included) in Workflows › Library, and the "
+  + "sample projects in Get started's gallery, one click each. Off hides them; the Shared library "
+  + "and Hello World stay.";
 
 export function FeaturesRow({ projectId, onSummary }: { projectId: string; onSummary?: (words: string) => void }) {
   const [on, setOn] = useState<boolean | null>(null);
@@ -68,7 +69,7 @@ export function FeaturesRow({ projectId, onSummary }: { projectId: string; onSum
           })}
         </div>
         <span className="su-qb-line" data-testid="su-boss-samples-line" title={TIP} data-tip={SHORT_TIP}>
-          {on === null ? "Reading…" : on ? "Shown in the Workflow library" : "Hidden; Shared library stays"}
+          {on === null ? "Reading…" : on ? "Shown in Workflows › Library" : "Hidden; Shared library stays"}
         </span>
       </div>
     </section>

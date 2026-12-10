@@ -18,6 +18,8 @@ Five roles come with BOSS. They cannot be edited.
 
 Owners, Admins and Auditors must have a second factor (a passkey or an authenticator app). An Owner can change which roles need one in **Identity › Sign-in & SSO**.
 
+A tier-3 (production) approval needs two different people. For a pilot with few people, **Identity › Seats › One person approves every tier** lets one approver decide it; the change is logged, and it is automatic (on) while only one person is active. See [one-person approvals](IDENTITY_ADMIN.md#one-person-approvals-for-pilots).
+
 ### Custom roles
 
 In **Access roles**, open a built-in role and clone it, then add or remove permissions. Before you save, **Impact preview** shows who gains or loses what. Saving needs step-up (a fresh second factor). Every save is a new version, and you can go back to an older one.

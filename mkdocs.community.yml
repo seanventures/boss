@@ -110,6 +110,9 @@ nav:
       - Custom steps, attempts and idempotency: WORKFLOW_CUSTOM_STEPS.md
       - Workflow test runs and running again from a step: WORKFLOW_TEST_RUNS.md
       - Workflow for each: WORKFLOW_FOR_EACH.md
+      - Release notes for BOSS Community 1.4.0: RELEASE_NOTES_v1.4.0.md
+      - Release notes for v1.0.2: RELEASE_NOTES_v1.0.2.md
+      - Release notes for v1.0.1: RELEASE_NOTES_v1.0.1.md
       - Release notes for v1.0-rc10.32: RELEASE_NOTES_v1.0-rc10.32.md
       - Release notes for v1.0-rc10.31: RELEASE_NOTES_v1.0-rc10.31.md
       - Release notes for v1.0-rc10.30: RELEASE_NOTES_v1.0-rc10.30.md

@@ -7287,6 +7287,8 @@ a.sp-node:hover .sp-label { color: var(--ink); }
 }
 .bx-system-panel > div:last-child { border-bottom: 0; }
 .bx-system-panel > div > strong { color: var(--ink); font-weight: 600; }
+.bx-system-panel > div > .bx-system-version { color: var(--ink); font-weight: 600; text-decoration: none; }
+.bx-system-panel > div > .bx-system-version:hover { text-decoration: underline; }
 /* THE PROJECT MENU (project-menu.tsx): which project is open, the others, New project. */
 .bx-project-menu { position: relative; font-size: .8rem; color: var(--ink-soft); }
 .bx-project-menu summary {

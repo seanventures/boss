@@ -16,7 +16,7 @@ You can also use the server's private IPv4 address, such as `https://192.168.1.5
 
 ## 2. Install with the console origin
 
-From a checkout on the install machine:
+From a checkout of the release on the install machine (`git clone --branch v1.4.0 …`, as in the [quickstart](QUICKSTART.md#install)):
 
 ```bash
 ./install.sh --dir "$PWD" --console-origin https://console.example

@@ -75,8 +75,8 @@ class TestHelmChart1524:
         chart = yaml.safe_load(_read_chart("Chart.yaml"))
         assert chart["apiVersion"] == "v2"
         assert chart["name"] == "boss"
-        assert str(chart["version"]) == "1.3.1"
-        assert str(chart["appVersion"]) == "1.3.1"
+        assert str(chart["version"]) == "1.4.0"
+        assert str(chart["appVersion"]) == "1.4.0"
         assert chart["type"] == "application"
         assert chart["annotations"]["boss.ai/ticket"] == "BOSSAPP-1524"
         assert chart["annotations"]["boss.ai/code-version-pinning"] == "BOSSAPP-1518"
@@ -109,7 +109,7 @@ class TestHelmChart1524:
         assert ha["deploymentProfile"] == "ha"
         assert ha["api"]["replicaCount"] == 3
         assert ha["worker"]["replicaCount"] == 4
-        assert ha["worker"]["codeVersion"] == "1.3.1"
+        assert ha["worker"]["codeVersion"] == "1.4.0"
         assert ha["worker"]["terminationGracePeriodSeconds"] == 120
         assert ha["api"]["strategy"]["rollingUpdate"]["maxUnavailable"] == 0
         assert ha["api"]["affinity"]["podAntiAffinity"] == "hard"
@@ -127,8 +127,8 @@ class TestHelmChart1524:
         assert ha["autoscaling"]["budgetGovernor"]["overrideAutoscaler"] is True
         assert ha["autoscaling"]["budgetGovernor"]["redStateMaxReplicas"] == 0
         assert len(ha["workerVersionPools"]) >= 1
-        assert ha["workerVersionPools"][0]["version"] == "1.3.1"
-        assert ha["workerVersionPools"][0]["imageTag"] == "1.3.1"
+        assert ha["workerVersionPools"][0]["version"] == "1.4.0"
+        assert ha["workerVersionPools"][0]["imageTag"] == "1.4.0"
 
     def test_all_templates_have_balanced_go_template_delimiters_and_blocks(self) -> None:
         opener_re = re.compile(r"\{\{-?\s*(?:if|range|with|define)\b")
@@ -242,7 +242,7 @@ class TestHelmChart1524:
 
     def test_readme_covers_install_external_deps_sizing_upgrade_and_failover(self) -> None:
         readme = _read_chart("README.md")
-        assert "1.3.1" in readme
+        assert "1.4.0" in readme
         assert "2.0.0" not in readme
         assert "helm upgrade --install" in readme
         assert "values-ha.yaml" in readme

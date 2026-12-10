@@ -177,7 +177,7 @@ export function Welcome({ onSetup }: { onSetup: () => void }) {
               <span className="su-faint" data-testid="su-wl-model-done">
                 {state.model.label} {state.model.kind === "subscription" ? "signed in" : "connected"}. Builds and reviews use it.
               </span>
-            ) : <span className="su-faint">A subscription, an API key or a local model.</span>}
+            ) : <span className="su-faint">A subscription, an API key (OpenRouter included) or a local model.</span>}
           </div>
           <span className="su-spacer" />
           {state.model.done ? (
@@ -192,7 +192,7 @@ export function Welcome({ onSetup }: { onSetup: () => void }) {
           <Circle n={3} done={state.sample.done} current={current === 3} />
           <div className="su-stack su-tight">
             <span className="su-strong">Try a sample project</span>
-            <span className="su-faint">BOSS builds a small Hello World web app so you can watch every step once.</span>
+            <span className="su-faint">Hello World is picked: BOSS builds a small web app so you can watch every step once. The gallery has more samples.</span>
             <ol className="su-wl-flow" aria-label="What happens">
               {FLOW.map((f, i) => (
                 <React.Fragment key={f}>
