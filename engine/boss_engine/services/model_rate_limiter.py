@@ -367,6 +367,9 @@ def get_rate_limiter(settings) -> object:
         # one asked for when they are on.
         str(getattr(settings, "model_shared_concurrency", 16)),
         str(getattr(settings, "model_shared_sessions", 6)),
+        # ...and its database: settings with none (a bare namespace) build a limiter without the
+        # shared lanes, never the one an install's settings ask for.
+        str(getattr(settings, "database_url", None) or ""),
     )
     with _singleton_lock:
         if _singleton is not None and _singleton_key == key:
