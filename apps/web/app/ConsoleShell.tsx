@@ -132,7 +132,7 @@ import { shellHeading, shownArea } from "../lib/shell-heading";
 import { looksStarved, releaseStreamsHere, resumeStreamsHere } from "../lib/long-lived";
 import { learnArea, warmArea, warmStats } from "../lib/area-warm";
 import { takeNavFailure } from "../lib/rsc-guard";
-import { forgetKeptExcept, keptAge, keptHolds, KEPT_FRESH_MS } from "./kept-area";
+import { forgetKeptExcept, keptAge, keptHolds, keptVersion, KEPT_FRESH_MS, subscribeKept } from "./kept-area";
 import { asShell, moveLanded, setSoftMove, SOFT_RELOAD_MS, SOFT_REPUSH_MS, softMoveStep } from "../lib/soft-move";
 import { oldestInFlightMs, requestsInFlight } from "../lib/px-cache";
 
@@ -422,6 +422,8 @@ export type ConsoleShellProps = {
    *  server sent as placeholders, on the page only if this document holds them (app/kept-area.tsx).
    *  Absent: every loaded area was rendered in full. */
   renderedAreas?: string[];
+  /** Whose held blocks the page may show (lib/area-loading.ts keptScopeOf): project, person, epoch. */
+  keptScope?: string;
   /** A value the server makes fresh on EVERY render (page.tsx). Its change is how the shell
    *  knows a refresh has landed: React's transition flag is not (see refreshLanded below). */
   renderToken?: string;
@@ -548,6 +550,7 @@ function ConsoleShellInner({
   signOutAvailable = false,
   loadedAreas: serverAreas,
   renderedAreas,
+  keptScope: keptScopeProp,
   renderToken,
   routeMode = false,
   title,
@@ -557,11 +560,14 @@ function ConsoleShellInner({
   // WHAT IS ON THE PAGE: what the server drew in full, and the kept areas this document holds
   // (a kept area it never held — another document's, another project's — is not, and opening it
   // asks the server for it in full). page.tsx and app/kept-area.tsx key both by project.
-  const keptScope = scope.projectId ?? "";
+  const keptScope = keptScopeProp ?? (scope.projectId ?? "");
+  // A held block dropped (a change, a sign-out: app/kept-area.tsx) is off the page at once.
+  const keptVer = useSyncExternalStore(subscribeKept, keptVersion, keptVersion);
   const loadedAreas = useMemo(() => {
     if (!serverAreas || !renderedAreas) return serverAreas;
     return serverAreas.filter((a) => renderedAreas.includes(a) || keptHolds(keptScope, a));
-  }, [serverAreas, renderedAreas, keptScope]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverAreas, renderedAreas, keptScope, keptVer]);
   useEffect(() => { forgetKeptExcept(keptScope); }, [keptScope]);
   const keptScopeRef = useRef(keptScope);
   keptScopeRef.current = keptScope;

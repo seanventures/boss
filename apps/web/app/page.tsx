@@ -22,6 +22,7 @@ import {
   parseLoadedAreas,
 } from "../lib/area-loading";
 import { KeptArea } from "./kept-area";
+import { keptScopeOf } from "../lib/area-loading";
 import {
   createReplayBundleAction,
   createBreakGlassGrantAction,
@@ -643,7 +644,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   const shows = (area: string) => loadedAreas.has(area) && openable(area) && fullAreas.has(area);
   const needs = (...areas: string[]) => areas.some((area) => shows(area));
   const keptOnly = (area: string) => loadedAreas.has(area) && openable(area) && !fullAreas.has(area);
-  const keptScope = activeProjectId ?? "";
+  // Held blocks are only ever shown to whom they were drawn for, as they were (app/kept-area.tsx):
+  // the project, the person, and their org permission epoch (a role change bumps it).
+  const keptScope = keptScopeOf(activeProjectId, identity.me?.principal_id, identity.org?.epoch);
   // LOAD ONLY WHAT THIS AREA NEEDS.
   //
   // Every area paid for every other: one render fetched ~70 feeds and shipped 8.38 MB in
@@ -1005,6 +1008,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
       identity={{ me: identity.me, org: identity.org, project: identity.project, stub: identityStubEnabled(), unavailable: identityUnavailable }}
       loadedAreas={[...loadedAreas]}
       renderedAreas={[...loadedAreas].filter((a) => fullAreas.has(a))}
+      keptScope={keptScope}
       // Fresh on every render: the shell's signal that a refresh landed (ConsoleShell).
       renderToken={`${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`}
     >

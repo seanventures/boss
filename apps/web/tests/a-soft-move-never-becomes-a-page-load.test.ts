@@ -51,6 +51,13 @@ describe("the router's request for a page", () => {
                                              contentType: "text/html", retried: false });
   });
 
+  it("passes anything but a GET on as it is (a server action is never asked twice)", async () => {
+    const send = vi.fn(async () => new Response("", { status: 503 }));
+    const r = await fetchRsc(send, "/?area=x", { method: "POST", headers: { rsc: "1", "next-action": "a" } });
+    expect(r.status).toBe(503);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("records a failure that stays after the retry, for the page that loads next", async () => {
     const send = vi.fn(async () => flight(502));
     const p = fetchRsc(send, "/?area=knowledge&_rsc=z", RSC_INIT);

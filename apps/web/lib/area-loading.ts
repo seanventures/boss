@@ -199,3 +199,10 @@ export function loadedAreasCookieValue(cookieString: string): string {
 export function loadedAreasCookie(value: string): string {
   return `${LOADED_AREAS_COOKIE}=${encodeURIComponent(value)}; path=/; SameSite=Lax`;
 }
+
+/** The key a kept area's held blocks belong to (app/kept-area.tsx): the project, the signed-in
+ *  person and their org permission epoch. page.tsx makes it; the shell receives it. */
+export function keptScopeOf(projectId: string | null | undefined, principal: string | null | undefined,
+                            epoch: number | null | undefined): string {
+  return `${projectId ?? ""}~${principal ?? "-"}~${epoch ?? 0}`;
+}

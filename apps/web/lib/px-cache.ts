@@ -239,6 +239,7 @@ export function onPxScope(fn: (next: string | null) => void): () => void {
 
 export function setPxCacheScope(next: string | null): void {
   if (next === scope) return;
+  dropped();
   setWarmScope(next);
   for (const fn of [...scopeListeners]) {
     try { fn(next); } catch { /* a listener never stops the change */ }
@@ -256,7 +257,18 @@ export function setPxCacheScope(next: string | null): void {
 }
 
 /** Sign-out: empty this tab's kept reads before leaving (components/identity/account-menu). */
+const droppers = new Set<() => void>();
+/** Hear a sign-out or a change of person (app/kept-area.tsx: the areas the page keeps drawn). */
+export function onPxDropped(fn: () => void): () => void {
+  droppers.add(fn);
+  return () => { droppers.delete(fn); };
+}
+function dropped(): void {
+  for (const fn of [...droppers]) { try { fn(); } catch { /* the rest still drop */ } }
+}
+
 export function dropPxKept(): void {
+  dropped();
   // What each area was learned to read (area-warm: project and run ids, a search's text) too.
   dropLearned();
   dropWarm();

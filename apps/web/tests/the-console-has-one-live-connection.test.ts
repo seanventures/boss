@@ -82,9 +82,12 @@ describe("the console's live connection", () => {
     expect(w.opened).toHaveLength(3);
     expect(w.last().url).toBe("/api/events/stream?project_id=p&last_event_id=evt_9");
     // Asking for MORE than it streams reopens it for both, so moving back is not another reopen.
+    w.last().send({ id: "evt_12", event_type: "code_task.started", project_id: "p", data: {} }, "evt_12");
     const offSteps = w.hub.subscribe({ sources: ["step"] });
     w.settle();
     expect(w.last().url).toContain("sources=event%2Cstep");
+    // A grow-reopen resumes where the last connection was: its cursor rides the URL.
+    expect(w.last().url).toContain("last_event_id=evt_12");
     offSteps();
     w.settle();
     expect(w.opened).toHaveLength(4);

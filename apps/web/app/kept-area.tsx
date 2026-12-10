@@ -4,17 +4,29 @@
  * AN AREA THE SESSION KEEPS IS NOT RENDERED AGAIN BY EVERY MOVE (1.4.1-pre).
  *
  * page.tsx wraps each area's block in <KeptArea>. When the area is the one asked for (or a
- * client-fed one) the server renders it and the children arrive: they are shown and kept here, per
- * project. When the area is only KEPT, the server reads nothing for it and sends no children: this
- * shows what it holds for that block — the same element at the same place, so React keeps every
- * panel's state and nothing mounts again. A kept area it holds nothing for (another document, the
- * other project) shows nothing, and the shell treats it as not on the page (`keptHolds`), so
- * opening it asks the server for it in full.
+ * client-fed one) the server renders it and the children arrive: they are shown and, once
+ * committed, held here. When the area is only KEPT, the server reads nothing for it and sends no
+ * children: this shows what it holds for that block — the same element at the same place, so
+ * React keeps every panel's state and nothing mounts again. A kept area it holds nothing for shows
+ * nothing, and the shell treats it as not on the page (`keptHolds`), so opening it asks the server
+ * for it in full, under the area's loading state.
  *
- * What it shows was rendered when the area was last asked for; the shell asks the server again
- * when a kept server-fed area is revealed after KEPT_FRESH_MS (ConsoleShell).
+ * WHAT IS HELD IS ONLY EVER SHOWN TO WHOM IT WAS DRAWN FOR, AS IT WAS (#519 review):
+ *   * the key is the page's `scope`: the project, the signed-in person and their org permission
+ *     epoch (page.tsx keptScope). Another person, another role, another project draws nothing held,
+ *     and everything held for another scope is dropped (ConsoleShell, forgetKeptExcept);
+ *   * a sign-out or a change of person (lib/px-cache.ts onPxDropped) drops everything;
+ *   * a change (a write that succeeded, `boss:changed`: lib/px-cache.ts onPxChanged) drops every
+ *     held block of an area whose server render reads (SERVER_FED_AREAS): its next reveal is a
+ *     full render, never the pre-change block shown as current (#505's rule).
+ *
+ * What is held was rendered when the area was last asked for; the shell asks the server again when
+ * a kept server-fed area is revealed after KEPT_FRESH_MS (ConsoleShell).
  */
-import type { ReactNode } from "react";
+import { useLayoutEffect, useSyncExternalStore, type ReactNode } from "react";
+
+import { SERVER_FED_AREAS } from "../lib/area-loading";
+import { onPxChanged, onPxDropped } from "../lib/px-cache";
 
 /** A kept server-fed area revealed after this long is rendered again, in the background. */
 export const KEPT_FRESH_MS = 30_000;
@@ -22,21 +34,47 @@ export const KEPT_FRESH_MS = 30_000;
 type Held = { node: ReactNode; at: number };
 const held = new Map<string, Held>();
 const key = (scope: string, area: string, part: number) => `${scope}|${area}|${part}`;
+const areaOf = (k: string) => k.split("|")[1];
+
+// What is held changed in a way the page must redraw (blocks dropped): the shell and every
+// placeholder read this version, so a dropped block disappears at once, never shown as current.
+let version = 0;
+const watchers = new Set<() => void>();
+function bump(): void { version += 1; for (const w of [...watchers]) w(); }
+export function subscribeKept(fn: () => void): () => void { watchers.add(fn); return () => { watchers.delete(fn); }; }
+export function keptVersion(): number { return version; }
+
+let listening = false;
+function listen(): void {
+  if (listening || typeof window === "undefined") return;
+  listening = true;
+  onPxDropped(() => { if (held.size) { held.clear(); bump(); } });
+  onPxChanged(() => {
+    let n = 0;
+    for (const k of [...held.keys()]) if (SERVER_FED_AREAS.includes(areaOf(k))) { held.delete(k); n += 1; }
+    if (n) bump();
+  });
+}
+listen();
 
 export function KeptArea({ area, part, kept, scope, children }: {
   area: string; part: number; kept: boolean; scope: string; children?: ReactNode;
 }) {
+  useSyncExternalStore(subscribeKept, keptVersion, keptVersion);
   const k = key(scope, area, part);
-  if (children !== null && children !== undefined && children !== false) {
-    held.set(k, { node: children, at: Date.now() });
-    return <>{children}</>;
-  }
-  if (!kept) { held.delete(k); return null; }
+  const drawn = children !== null && children !== undefined && children !== false;
+  // Held once COMMITTED, never during a render React may throw away.
+  useLayoutEffect(() => {
+    if (drawn) held.set(k, { node: children, at: Date.now() });
+    else if (!kept) held.delete(k);
+  }, [k, drawn, kept, children]);
+  if (drawn) return <>{children}</>;
+  if (!kept) return null;
   const h = held.get(k);
   return h ? <>{h.node}</> : null;
 }
 
-/** Whether this document holds anything for a kept area in `scope` (the project). */
+/** Whether this document holds anything for a kept area in `scope`. */
 export function keptHolds(scope: string, area: string): boolean {
   const prefix = `${scope}|${area}|`;
   for (const k of held.keys()) if (k.startsWith(prefix)) return true;
@@ -51,10 +89,12 @@ export function keptAge(scope: string, area: string, now = Date.now()): number {
   return newest === -Infinity ? Infinity : now - newest;
 }
 
-/** Another project: nothing held for the last one stays (its panels must never show here). */
+/** Another scope (project, person, role): nothing held for the last one stays. */
 export function forgetKeptExcept(scope: string): void {
-  for (const k of [...held.keys()]) if (!k.startsWith(`${scope}|`)) held.delete(k);
+  let n = 0;
+  for (const k of [...held.keys()]) if (!k.startsWith(`${scope}|`)) { held.delete(k); n += 1; }
+  if (n) bump();
 }
 
 /** Tests. */
-export function resetKeptForTests(): void { held.clear(); }
+export function resetKeptForTests(): void { held.clear(); version = 0; }

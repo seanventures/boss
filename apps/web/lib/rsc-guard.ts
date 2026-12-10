@@ -69,6 +69,9 @@ const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** An RSC request, asked once more over a transient failure. */
 export async function fetchRsc(send: Fetch, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  // Only the router's page reads: a GET is safe to ask twice; anything else is passed on as is.
+  const method = String(init?.method ?? (typeof Request !== "undefined" && input instanceof Request ? input.method : "GET")).toUpperCase();
+  if (method !== "GET") return send(input, init);
   const once = async (): Promise<{ r: Response | null; e: unknown }> => {
     try { return { r: await send(input, init), e: null }; } catch (e) { return { r: null, e }; }
   };

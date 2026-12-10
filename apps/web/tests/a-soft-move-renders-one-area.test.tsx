@@ -69,6 +69,9 @@ let feedsRead: string[] = [];
 let mounts: string[] = [];
 let mode: "kept" | "all" = "kept";
 let token = 0;
+/** Whose page it is (page.tsx keptScopeOf): project, person, permission epoch. */
+let whoScope = "p1~prn_ann~1";
+let setPageState: ((f: (s: ReturnType<typeof serverRender>) => ReturnType<typeof serverRender>) => void) | null = null;
 const status = { apiReachable: true, budgetState: "green", deadletters: 0, pendingDecisions: 0 };
 
 /** A panel with state: a counter that survives only if it is never mounted again. */
@@ -91,6 +94,7 @@ function serverRender(requested: string, fullDocument: boolean) {
 
 function Page() {
   const [state, setState] = useState(() => serverRender("overview", true));
+  setPageState = setState;
   const navigate = (href: string) => {
     window.setTimeout(() => {
       window.history.pushState({ __NA: true }, "", href);
@@ -101,10 +105,10 @@ function Page() {
   router.push.mockImplementation(navigate);
   router.replace.mockImplementation(navigate);
   router.refresh.mockImplementation(() => navigate(`${window.location.pathname}${window.location.search}`));
-  return <ConsoleShell initialArea="overview" loadedAreas={state.loaded} renderToken={state.token} renderedAreas={mode === "all" ? undefined : state.rendered}
+  return <ConsoleShell initialArea="overview" loadedAreas={state.loaded} renderToken={state.token} keptScope={whoScope} renderedAreas={mode === "all" ? undefined : state.rendered}
     scope={{ project: "p1", projectId: "p1", actor: "fixture" }} status={status}>
     {AREAS.map((area, i) => (
-      <KeptArea key={area} area={area} part={i} scope="p1"
+      <KeptArea key={area} area={area} part={i} scope={whoScope}
                 kept={state.loaded.includes(area) && !state.full.has(area)}>
         {state.loaded.includes(area) && state.full.has(area)
           ? <section data-area={area}><Panel area={area} /></section> : null}
@@ -126,7 +130,7 @@ beforeEach(() => {
   router.query = null;
   vi.spyOn(performance, "getEntriesByType").mockImplementation(
     ((type: string) => (type === "navigation" ? [{ requestStart: 0, responseEnd: 300 }] : [])) as unknown as typeof performance.getEntriesByType);
-  feedsRead = []; mounts = []; mode = "kept";
+  feedsRead = []; mounts = []; mode = "kept"; whoScope = "p1~prn_ann~1";
   window.localStorage.clear();
   window.history.replaceState(null, "", "/?org=o1&project_id=p1&area=overview");
   document.cookie = loadedAreasCookie("");
@@ -214,4 +218,52 @@ it("the bench: what a move costs the server, before (every kept area in full) an
     before: { reads: before.reads, kb: before.kb, heavy: before.heavy },
     after: { reads: 4, kb: 767, heavy: 2 },
   });
+});
+
+// ── WHAT IS HELD IS ONLY EVER SHOWN TO WHOM IT WAS DRAWN FOR, AS IT WAS (#519 review) ──────────
+
+async function keptDecisions() {
+  await act(async () => root.render(<Page />));
+  await walk(["decisions", "activity"]);
+  expect(host.querySelector("[data-area='decisions']")).not.toBeNull();     // kept and held
+  router.push.mockClear(); feedsRead = [];
+}
+
+it.each([
+  ["a role change (the org permission epoch)", "p1~prn_ann~2"],
+  ["another person in the same document", "p1~prn_bob~1"],
+])("after %s, a kept area is never the old block: its next reveal is a full render", async (_what, next) => {
+  await keptDecisions();
+  // The identity refresh re-renders the page for the new scope (the asked area only).
+  whoScope = next;
+  await act(async () => { setPageState!((st) => ({ ...st, token: `${st.token}x` })); });
+  expect(host.querySelector("[data-area='decisions']")).toBeNull();          // nothing of A's / the old role's
+  await walk(["decisions"]);
+  expect(router.push).toHaveBeenCalledTimes(1);
+  expect(feedsRead.filter((a) => a !== "knowledge")).toEqual(["decisions"]);
+  expect(host.querySelector("[data-area='decisions']")).not.toBeNull();
+});
+
+it("a sign-out or a change of person drops everything held", async () => {
+  await keptDecisions();
+  const px = await import("../lib/px-cache");
+  await act(async () => { px.dropPxKept(); });
+  expect(host.querySelector("[data-area='decisions']")).toBeNull();
+});
+
+it("after a write, a kept server-fed area is never shown as it was before it: a full render, with its loading state", async () => {
+  await keptDecisions();
+  const { notifyChanged } = await import("../app/changed");
+  // Approved from the dock: something changed.
+  await act(async () => { notifyChanged("dock", {}); });
+  expect(host.querySelector("[data-area='decisions']")).toBeNull();          // the pre-write block is gone
+  await go("decisions");
+  expect(host.querySelector("[data-testid='area-loading']")).not.toBeNull(); // the area's loading state
+  expect(router.push).toHaveBeenCalledTimes(1);
+  await act(async () => vi.advanceTimersByTime(400));
+  // The change's own refresh redraws the area on screen (activity); the move draws decisions.
+  expect(feedsRead.filter((a) => a !== "knowledge" && a !== "activity")).toEqual(["decisions"]);
+  expect(host.querySelector("[data-area='decisions']")).not.toBeNull();
+  // A light kept area (it reads for itself) is kept through a change.
+  expect(host.querySelector("[data-area='activity']")).not.toBeNull();
 });
