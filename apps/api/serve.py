@@ -105,12 +105,12 @@ def _option(argv: list[str], name: str) -> str | None:
     return None
 
 
-#: May the API run more than one worker process? Not until every piece of state it keeps in
-#: memory as a source of truth has moved to the database (BOSSAPP-1640; the inventory and its
-#: guard: apps/api/tests/test_the_api_keeps_no_truth_in_memory.py, which fails if this turns True
-#: while any `truth` entry is left). Until then BOSS_API_WORKERS is read, resolved and reported,
-#: and the API serves with one.
-MULTI_WORKER_READY = False
+#: May the API run more than one worker process? Yes, now that every piece of state it kept in
+#: memory as a source of truth is in the database (BOSSAPP-1640/1642; the inventory and its
+#: guard: apps/api/tests/test_the_api_keeps_no_truth_in_memory.py, which fails if this is True
+#: while any `truth` entry is left). BOSS_API_WORKERS (default `auto`: the available cores) is
+#: served, held to what the database connection budget fits (db_sizing, BOSSAPP-1644).
+MULTI_WORKER_READY = True
 WORKERS_TICKET = "BOSSAPP-1640"
 
 

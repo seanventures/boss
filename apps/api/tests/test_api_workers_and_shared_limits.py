@@ -40,14 +40,16 @@ def test_one_worker_serves_until_the_api_keeps_no_truth_in_memory():
     assert serve.resolve_workers("1", cores=12, ready=False)[1] == 1
 
 
-def test_the_shipped_api_is_held_to_one_worker():
-    """Flipping this is the decision the inventory guards (test_the_api_keeps_no_truth_in_memory)."""
-    assert serve.MULTI_WORKER_READY is False
-    assert serve.resolve_workers("16", cores=16)[1] == 1
+def test_the_shipped_api_serves_the_workers_asked_for():
+    """The inventory has no truth left (test_the_api_keeps_no_truth_in_memory), so the API serves
+    BOSS_API_WORKERS (BOSSAPP-1642)."""
+    assert serve.MULTI_WORKER_READY is True
+    assert serve.resolve_workers("16", cores=16)[1] == 16
 
 
 def test_the_command_line_says_what_runs(capsys, monkeypatch):
     monkeypatch.setattr(serve, "available_cores", lambda: 6)
+    monkeypatch.setattr(serve, "MULTI_WORKER_READY", False)
     held = serve.with_workers(["--host", "0.0.0.0", "--workers", "4", "--port", "8000"], "auto")
     assert held == ["--host", "0.0.0.0", "--port", "8000", "--workers", "1"], \
         "held to one, and said on the command line"
