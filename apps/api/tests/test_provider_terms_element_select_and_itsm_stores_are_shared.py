@@ -129,3 +129,53 @@ def test_an_itsm_receipt_and_link_made_in_a_sibling_hold_here(engine):
     link = adapter.get_link(org, changeset)
     assert link is not None and link.sys_id == f"sys_{changeset}", "the link a sibling made"
     assert adapter._find_link(org, sys_id=f"sys_{changeset}").changeset_id == changeset
+
+
+# ── review round 7 ──────────────────────────────────────────────────────────────────────────────
+
+def test_another_project_of_the_org_never_finds_or_takes_a_link(engine):
+    import pytest as _pytest
+
+    from boss_engine.connectors.itsm_enterprise import (
+        ChangeRequestLink,
+        CredentialConfig,
+        DbServiceNowChangeAdapter,
+        ServiceNowConfig,
+        TenantScopeError,
+    )
+
+    org = f"org_{uuid.uuid4().hex[:6]}"
+
+    def adapter(project):
+        return DbServiceNowChangeAdapter(ServiceNowConfig(
+            org_id=org, project_id=project, instance_url="https://acme.service-now.com",
+            credential=CredentialConfig(token="t")))
+
+    a, b = adapter("proj_a"), adapter("proj_b")
+    link = ChangeRequestLink(changeset_id="cs_1", org_id=org, project_id="proj_a", sys_id="sys_1",
+                             cr_number="CHG0000001", cr_state="New", boss_state="proposed",
+                             decision_state="pending", target_environment="production",
+                             risk_level="low", rollback_plan="revert")
+    a.register_link(link)
+    assert a.get_link(org, "cs_1") is not None
+    assert b.get_link(org, "cs_1") is None, "project B never finds project A's change"
+    assert b._find_link(org, sys_id="sys_1") is None, "nor by its CR's sys_id (approval webhook)"
+    with _pytest.raises(TenantScopeError):
+        b.register_link(link)                     # nor writes it
+
+
+def test_the_ledger_keeps_the_newest_receipts(engine, monkeypatch):
+    from boss_engine.services import element_select
+
+    monkeypatch.setattr(element_select, "_KEEP_RECEIPTS", 3)
+    scope = f"test-{uuid.uuid4().hex[:6]}"
+    changes = [f"Change number {i}" for i in range(6)]
+    for change in changes:
+        apply_in_sibling(engine, scope, change)       # in this process: the same ledger code
+    from boss_engine import shared_state
+
+    state = shared_state.get(f"element_select:{scope}")
+    kept = sorted(state["receipts"], key=lambda k: state["order"][k])
+    assert len(kept) == 3
+    assert [state["receipts"][k]["change"] for k in kept] == changes[-3:], "the newest three"
+    element_select.SharedElementSelectService(scope).reset()

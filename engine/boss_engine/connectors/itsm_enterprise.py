@@ -1870,29 +1870,38 @@ class DbReceiptStore(ReceiptStore):
 
 class DbServiceNowChangeAdapter(ServiceNowChangeAdapter):
     """ServiceNowChangeAdapter whose ChangeSet <-> CR links are itsm_change_links rows: a link made
-    on one API process is the one another approves or closes."""
+    on one API process is the one another approves or closes. Scoped to THIS adapter's org AND
+    project: another project of the org never finds, approves or closes it."""
 
     def _find_link(self, org_id: str, *, changeset_id: str = "",
                    sys_id: str = "") -> Optional[ChangeRequestLink]:
         from sqlalchemy import text
 
+        scope = {"o": org_id, "p": self.config.project_id}
         with _db_tx() as c:
             raw = None
             if changeset_id:
                 raw = c.execute(text("SELECT link FROM itsm_change_links WHERE org_id = :o AND "
-                                     "changeset_id = :c"), {"o": org_id, "c": changeset_id}).scalar()
+                                     "project_id = :p AND changeset_id = :c"),
+                                {**scope, "c": changeset_id}).scalar()
             if raw is None and sys_id:
                 raw = c.execute(text("SELECT link FROM itsm_change_links WHERE org_id = :o AND "
-                                     "sys_id = :s"), {"o": org_id, "s": sys_id}).scalar()
+                                     "project_id = :p AND sys_id = :s"),
+                                {**scope, "s": sys_id}).scalar()
         return ChangeRequestLink(**_loaded(raw)) if raw else None
 
     def _save_link(self, link: ChangeRequestLink) -> None:
         from sqlalchemy import text
 
+        if link.project_id != self.config.project_id:
+            raise TenantScopeError(
+                f"servicenow: a link of project {link.project_id!r} is not this adapter's "
+                f"({self.config.project_id!r})")
         with _db_tx() as c:
             c.execute(text(
-                "INSERT INTO itsm_change_links (org_id, changeset_id, sys_id, project_id, link) "
-                "VALUES (:o, :c, :s, :p, CAST(:l AS jsonb)) ON CONFLICT (org_id, changeset_id) "
+                "INSERT INTO itsm_change_links (org_id, project_id, changeset_id, sys_id, link) "
+                "VALUES (:o, :p, :c, :s, CAST(:l AS jsonb)) "
+                "ON CONFLICT (org_id, project_id, changeset_id) "
                 "DO UPDATE SET sys_id = EXCLUDED.sys_id, link = EXCLUDED.link, updated_at = now()"),
                 {"o": link.org_id, "c": link.changeset_id, "s": link.sys_id,
                  "p": link.project_id, "l": json.dumps(link.to_dict(), default=str)})

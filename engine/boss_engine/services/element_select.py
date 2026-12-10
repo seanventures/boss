@@ -323,6 +323,9 @@ _KEEP_RECEIPTS = 2_000
 
 def _loaded(service: ElementSelectService, state: Optional[dict]) -> ElementSelectService:
     state = state if isinstance(state, dict) else {}
+    # The order receipts were written in: a sequence per key (jsonb keeps no key order).
+    service._order = {str(k): int(v) for k, v in (state.get("order") or {}).items()}
+    service._seq = int(state.get("seq") or 0)
     service._reserved = int(state.get("reserved") or 0)
     service._pieces = [dict(piece) for piece in (state.get("pieces") or _PIECES)]
     service._by_id = {piece["id"]: piece for piece in service._pieces}
@@ -333,8 +336,16 @@ def _loaded(service: ElementSelectService, state: Optional[dict]) -> ElementSele
 
 
 def _dumped(service: ElementSelectService) -> dict:
-    receipts = dict(list(service._receipts.items())[-_KEEP_RECEIPTS:])
+    order = dict(getattr(service, "_order", {}))
+    seq = int(getattr(service, "_seq", 0))
+    for key in service._receipts:            # a receipt new in this call gets the next number
+        if key not in order:
+            seq += 1
+            order[key] = seq
+    keep = sorted(service._receipts, key=lambda k: order[k])[-_KEEP_RECEIPTS:]   # the NEWEST
+    receipts = {k: service._receipts[k] for k in keep}
     return {"reserved": service._reserved, "pieces": service._pieces, "receipts": receipts,
+            "order": {k: order[k] for k in keep}, "seq": seq,
             "effects": len(service._effects), "dead": service._dead[-_KEEP_DEAD:]}
 
 
