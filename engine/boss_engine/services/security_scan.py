@@ -27,9 +27,7 @@ import json
 import os
 import shutil
 import subprocess
-import threading
 import time
-from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -668,46 +666,48 @@ def run_scanner(
 
 
 # ---------------------------------------------------------------------------
-# In-memory run store + orchestration
+# Run store (security_scan_runs) + orchestration
 # ---------------------------------------------------------------------------
+#
+# A SCAN RUN IS A ROW (BOSSAPP-1642): a run made on one API worker process is listed, read and
+# gated on every other. Per-project history is capped at _MAX_RUNS_PER_PROJECT.
 
-_lock = threading.RLock()
 _MAX_RUNS_PER_PROJECT = 200
-_MAX_TOTAL_RUNS = 1_000
-_RUNS: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
-_RUNS_BY_PROJECT: dict[str, list[str]] = {}
+
+
+def _db():
+    from ..shared_state import _connection
+
+    return _connection(None)
+
+
+def _rec(value: Any) -> dict[str, Any]:
+    if isinstance(value, str):
+        value = json.loads(value)
+    return dict(value or {})
 
 
 def reset_store() -> None:
-    """Test helper: clear in-memory runs."""
-    with _lock:
-        _RUNS.clear()
-        _RUNS_BY_PROJECT.clear()
+    """Test helper: clear every stored run."""
+    from sqlalchemy import text as _t
+
+    with _db() as c:
+        c.execute(_t("DELETE FROM security_scan_runs"))
 
 
 def _store_run(project_id: str, run_id: str, record: dict[str, Any]) -> None:
-    """Persist a scan run in the bounded in-process store (BOSSAPP-1506)."""
-    with _lock:
-        _RUNS[run_id] = record
-        _RUNS.move_to_end(run_id)
-        bucket = _RUNS_BY_PROJECT.setdefault(project_id, [])
-        bucket.insert(0, run_id)
-        if len(bucket) > _MAX_RUNS_PER_PROJECT:
-            dropped = bucket[_MAX_RUNS_PER_PROJECT:]
-            del bucket[_MAX_RUNS_PER_PROJECT:]
-            for old_id in dropped:
-                _RUNS.pop(old_id, None)
-        while len(_RUNS) > _MAX_TOTAL_RUNS:
-            evicted_id, evicted_rec = _RUNS.popitem(last=False)
-            evicted_pid = str(evicted_rec.get("project_id") or "")
-            proj_bucket = _RUNS_BY_PROJECT.get(evicted_pid)
-            if proj_bucket is not None:
-                try:
-                    proj_bucket.remove(evicted_id)
-                except ValueError:
-                    pass
-                if not proj_bucket:
-                    _RUNS_BY_PROJECT.pop(evicted_pid, None)
+    """Keep a scan run (bounded per project, BOSSAPP-1506)."""
+    from sqlalchemy import text as _t
+
+    with _db() as c:
+        c.execute(_t(
+            "INSERT INTO security_scan_runs (id, project_id, record) VALUES (:i, :p, CAST(:r AS jsonb)) "
+            "ON CONFLICT (id) DO UPDATE SET record = EXCLUDED.record"),
+            {"i": run_id, "p": project_id, "r": json.dumps(record, default=str)})
+        c.execute(_t(
+            "DELETE FROM security_scan_runs WHERE project_id = :p AND id IN (SELECT id FROM "
+            "security_scan_runs WHERE project_id = :p ORDER BY created_at DESC, id DESC OFFSET :n)"),
+            {"p": project_id, "n": _MAX_RUNS_PER_PROJECT})
 
 
 def list_scanners(*, include_planned: bool = True) -> list[dict[str, Any]]:
@@ -980,15 +980,22 @@ def run_scan(
 def list_runs(project_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
     project_id = (project_id or "").strip()
     limit = max(1, min(int(limit), 500))
-    with _lock:
-        ids = list(_RUNS_BY_PROJECT.get(project_id, []))[:limit]
-        return [_public_run(_RUNS[i]) for i in ids if i in _RUNS]
+    from sqlalchemy import text as _t
+
+    with _db() as c:
+        rows = c.execute(_t("SELECT record FROM security_scan_runs WHERE project_id = :p "
+                            "ORDER BY created_at DESC, id DESC LIMIT :n"),
+                         {"p": project_id, "n": limit}).scalars().all()
+    return [_public_run(_rec(r)) for r in rows]
 
 
 def get_run(run_id: str) -> Optional[dict[str, Any]]:
-    with _lock:
-        rec = _RUNS.get(run_id)
-        return _public_run(rec) if rec else None
+    from sqlalchemy import text as _t
+
+    with _db() as c:
+        rec = c.execute(_t("SELECT record FROM security_scan_runs WHERE id = :i"),
+                        {"i": run_id}).scalar()
+    return _public_run(_rec(rec)) if rec else None
 
 
 def evaluate_gate(
@@ -998,8 +1005,12 @@ def evaluate_gate(
     expected_project_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Re-evaluate go/no-go for a stored run (default: critical blocks)."""
-    with _lock:
-        rec = _RUNS.get(run_id)
+    from sqlalchemy import text as _t
+
+    with _db() as c:
+        rec = c.execute(_t("SELECT record FROM security_scan_runs WHERE id = :i FOR UPDATE"),
+                        {"i": run_id}).scalar()
+        rec = _rec(rec) if rec else None
         if not rec:
             raise KeyError(f"scan run not found: {run_id}")
         if expected_project_id is not None and rec["project_id"] != expected_project_id:
@@ -1017,7 +1028,8 @@ def evaluate_gate(
         elif gate["go"] and rec.get("status") == "failed" and not summary.get("has_critical"):
             # Only flip back if original failure was gate-driven without criticals under new policy.
             pass
-        _RUNS[run_id] = rec
+        c.execute(_t("UPDATE security_scan_runs SET record = CAST(:r AS jsonb) WHERE id = :i"),
+                  {"i": run_id, "r": json.dumps(rec, default=str)})
         return {
             "run_id": run_id,
             "project_id": rec["project_id"],
@@ -1059,7 +1071,7 @@ def latest_run(project_id: str) -> dict[str, Any]:
             "run": None,
             "summary": None,
             "note": (
-                "No scan has been recorded in this process. "
+                "No scan has been recorded for this project. "
                 "API scan execution is unavailable until the project workspace "
                 "and preflight receipt boundaries are implemented."
             ),
