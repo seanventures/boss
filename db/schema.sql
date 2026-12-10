@@ -4136,6 +4136,65 @@ CREATE INDEX IF NOT EXISTS idx_api_processes_heartbeat ON api_processes (heartbe
 ALTER TABLE owned_resources ADD COLUMN IF NOT EXISTS owner_process TEXT;
 ALTER TABLE deployment_runs ADD COLUMN IF NOT EXISTS executor_process TEXT;
 
+-- PROVIDER TERMS (BOSSAPP-1642, services/provider_terms): the facts a provider recorded, each
+-- disclosure that showed them, and the one run it allowed (run), for every API process. A repeat
+-- disclosure is deduped by `dedupe`; a repeat run finds `run`.
+CREATE TABLE IF NOT EXISTS provider_terms_facts (
+  project_id TEXT NOT NULL,
+  provider_key TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  region TEXT,
+  log_retention TEXT,
+  may_train TEXT,
+  PRIMARY KEY (project_id, provider_key)
+);
+CREATE TABLE IF NOT EXISTS provider_terms_disclosures (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  provider_key TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  region TEXT NOT NULL,
+  log_retention TEXT NOT NULL,
+  may_train TEXT NOT NULL,
+  shown BOOLEAN NOT NULL DEFAULT false,
+  dedupe TEXT NOT NULL UNIQUE,
+  run JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_provider_terms_disclosures_project ON provider_terms_disclosures (project_id);
+
+-- ITSM TURNKEY STORES (BOSSAPP-1642, connectors/itsm_enterprise Db*): idempotent receipts by
+-- (org, dedupe key), the audit trail, and ServiceNow ChangeSet <-> Change Request links.
+CREATE TABLE IF NOT EXISTS itsm_receipts (
+  org_id TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL,
+  project_id TEXT,
+  receipt JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, dedupe_key)
+);
+CREATE INDEX IF NOT EXISTS idx_itsm_receipts_project ON itsm_receipts (project_id);
+CREATE TABLE IF NOT EXISTS itsm_audit_events (
+  event_id TEXT PRIMARY KEY,
+  org_id TEXT NOT NULL,
+  project_id TEXT,
+  event JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_itsm_audit_events_org ON itsm_audit_events (org_id, created_at);
+CREATE TABLE IF NOT EXISTS itsm_change_links (
+  org_id TEXT NOT NULL,
+  changeset_id TEXT NOT NULL,
+  sys_id TEXT NOT NULL,
+  project_id TEXT,
+  link JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, changeset_id)
+);
+CREATE INDEX IF NOT EXISTS idx_itsm_change_links_sys ON itsm_change_links (org_id, sys_id);
+CREATE INDEX IF NOT EXISTS idx_itsm_change_links_project ON itsm_change_links (project_id);
+
 -- What a kind of work costs the machine (stability spec §4b.2): the memory it must find free to
 -- start (request) and the most it may take (limit), seeded from measured footprints and moved by
 -- the observed peaks of real runs (EWMA of memory.peak). Admission at lease reads this.
