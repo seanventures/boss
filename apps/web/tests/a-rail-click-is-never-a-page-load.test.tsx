@@ -64,6 +64,8 @@ import { isInConsoleLink, isSoftLoadLink } from "../app/console-href";
 import { readComposeIntent } from "../app/url-intent";
 import { addFeaturePatch } from "../lib/compose-links";
 import { heldWrites } from "../lib/soft-move";
+import { resetWarmForTests, warmStats } from "../lib/area-warm";
+import { watchWrites } from "../lib/px-cache";
 import { accessForArea } from "../lib/identity/area-access";
 import { areasToRender, loadedAreasCookie, loadedAreasCookieValue } from "../lib/area-loading";
 
@@ -101,6 +103,15 @@ function ComposeReader() {
       window.dispatchEvent(new PopStateEvent("popstate"));
     }
   }, []);
+  return null;
+}
+/** Activity's first read, made as it mounts (its histogram). */
+let activityGot: string[] = [];
+function ActivityRead({ project }: { project: string }) {
+  useEffect(() => {
+    void fetch(`/api/activity/histogram?project_id=${project}`, { cache: "no-store" })
+      .then((r) => r.text()).then((t) => { activityGot.push(t); });
+  }, [project]);
   return null;
 }
 /** An area that writes its own param onto the URL as it mounts (a tab synced, a filter). */
@@ -154,6 +165,7 @@ function ServerBoundary() {
     status={fixtureStatus}>
     {state.loaded.map((area) => <section key={area} data-area={area}><AreaReads area={area} project={state.project} />
       {area === "delivery_workflows" ? <ComposeReader /> : null}
+      {area === "activity" ? <ActivityRead project={state.project} /> : null}
       {area === "decisions" ? <MountWrite param="state=pending" /> : null}
       <span>{area} of {state.project}</span></section>)}
   </ConsoleShell>;
@@ -167,6 +179,8 @@ const go = (area: string) => act(async () => {
 
 beforeEach(() => {
   resetSoftMoveForTests();
+  resetWarmForTests();
+  activityGot = [];
   who.me = null; who.org = null; who.deny = [];
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
@@ -599,4 +613,48 @@ it("never prefetches an area this person cannot open", async () => {
   item.setAttribute("data-area-nav", "activity");
   await act(async () => { item.blur(); item.focus(); });
   expect(router.prefetch).toHaveBeenCalledTimes(1);
+});
+
+it("an area's reads start with the press: the area, mounting, gets them without asking again", async () => {
+  const sent: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => {
+    sent.push(String(url));
+    return new Response(`histogram of ${new URL(String(url), "http://x").searchParams.get("project_id")}`);
+  }));
+  watchWrites();
+  try {
+    await act(async () => root.render(<ServerBoundary />));
+    await go("activity");                                         // first visit: its read is learned
+    await act(async () => vi.advanceTimersByTime(serverDelayMs));
+    const histograms = () => sent.filter((u) => u.startsWith("/api/activity/histogram"));
+    expect(histograms()).toEqual(["/api/activity/histogram?project_id=p1"]);
+    // Another project's Activity: its read is asked AT THE PRESS, before the render arrives.
+    const link = document.createElement("a");
+    link.setAttribute("href", "/?project_id=p2&area=activity");
+    link.setAttribute("data-console-load", "");
+    host.append(link);
+    await act(async () => { link.click(); });
+    expect(histograms()).toEqual(["/api/activity/histogram?project_id=p1", "/api/activity/histogram?project_id=p2"]);
+    await act(async () => vi.advanceTimersByTime(serverDelayMs));
+    await act(async () => { await Promise.resolve(); });
+    // The area mounted and read: answered by the press's request, none sent again.
+    expect(histograms().filter((u) => u.endsWith("p2"))).toHaveLength(1);
+    expect(activityGot).toContain("histogram of p2");
+    expect(warmStats().served).toBeGreaterThanOrEqual(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("each move's timeline is kept for the measurement harness: pressed, answered, landed", async () => {
+  (window as unknown as { __bossMoves?: unknown[] }).__bossMoves = [];
+  serverDelayMs = 700;
+  await act(async () => root.render(<ServerBoundary />));
+  await go("decisions");
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  const moves = (window as unknown as { __bossMoves: { href: string; answered: number | null; landed: number }[] }).__bossMoves;
+  expect(moves).toHaveLength(1);
+  expect(moves[0].href).toContain("area=decisions");
+  expect(moves[0].answered).toBe(700);
+  expect(moves[0].landed).toBe(700);
 });

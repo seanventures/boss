@@ -249,3 +249,51 @@ describe("connections held per number of tabs (measured)", () => {
     expect(table).toEqual(["1 tabs: 1", "2 tabs: 1", "3 tabs: 1", "4 tabs: 1", "6 tabs: 1"]);
   });
 });
+
+describe("one stream across project switches (release re-measure: 36 reconnects in 7 min)", () => {
+  it("after the first switch the connection is the org's, and later switches keep it", async () => {
+    const b = new FakeBrowser();
+    const t1 = b.tab("t1");
+    t1.setProject("p");
+    const seen: string[] = [];
+    t1.subscribe({ sources: ["event"], onRow: (r) => seen.push(r.id) });
+    await b.run(LIVE_LEAD_SETTLE_MS + 50);
+    expect(b.last().url).toBe("/api/events/stream?project_id=p");   // one project: its stream
+    b.last().emit("ready");
+    t1.setProject("q");
+    await b.run(100);
+    expect(b.openNow()).toHaveLength(1);
+    expect(b.last().url).toBe("/api/events/stream");                  // the org's, once
+    b.last().emit("ready");
+    const opened = b.opened.length;
+    for (const next of ["p", "r", "q", "p"]) {
+      t1.setProject(next);
+      await b.run(100);
+    }
+    expect(b.opened.length).toBe(opened);                             // no reconnect per switch
+    expect(t1.connected()).toBe(true);
+    b.last().send(evt("in_p", "p"));
+    b.last().send(evt("in_q", "q"));
+    await b.run();
+    expect(seen).toEqual(["in_p"]);                                   // filtered to the project shown
+  });
+
+  it("if the API will not stream the org to this person, it narrows at once and keeps working", async () => {
+    const b = new FakeBrowser();
+    const t1 = b.tab("t1");
+    t1.setProject("p");
+    t1.subscribe({ sources: ["event"] });
+    await b.run(LIVE_LEAD_SETTLE_MS + 50);
+    b.last().emit("ready");
+    t1.setProject("q");
+    await b.run(100);
+    expect(b.last().url).toBe("/api/events/stream");
+    b.last().onerror?.({});                                           // refused before `ready`
+    await b.run(100);
+    expect(b.openNow()).toHaveLength(1);
+    expect(b.last().url).toBe("/api/events/stream?project_id=q");
+    b.last().emit("ready");
+    await b.run();
+    expect(t1.connected()).toBe(true);
+  });
+});

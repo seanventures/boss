@@ -1,0 +1,196 @@
+// @vitest-environment happy-dom
+/**
+ * AN AREA'S READS START WITH THE PRESS, NOT AFTER THE RENDER (lib/area-warm.ts; release
+ * re-measure, 2026-12-09).
+ *
+ * A rail move to an area not on the page was two round trips in a row: the server render
+ * (~0.75 s, API idle), then the area's own reads. Now the browser learns what each area reads as
+ * it opens and asks it again at the press (and on a rest on its rail item), beside the render;
+ * the area's fetch, when it mounts, is answered from that request.
+ *
+ *   * learned per area and person, the project as a placeholder (a whole token only);
+ *   * a warmed answer is used once, within WARM_TTL_MS, by a plain GET of that URL — never by a
+ *     conditional (If-None-Match), the router's (RSC, prefetch), a stream or another method;
+ *   * a write drops every warmed answer;
+ *   * through the real fetch wrapper (lib/px-cache.ts): the mounted area's read makes no request;
+ *   * the bench: the measured waterfalls of Activity, Observability, Self-fixes and Workflows
+ *     replayed through the wrapper, first useful before and after.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  LEARN_WINDOW_MS, WARM_TTL_MS, dropWarm, finishLearning, learnArea, learnedReads, noteRead,
+  resetWarmForTests, setWarmScope, takeWarm, templateOf, urlFrom, warmArea, warmStats,
+} from "../lib/area-warm";
+
+let clock = 0;
+beforeEach(() => { clock = 0; resetWarmForTests(() => clock); window.localStorage.clear(); });
+
+describe("what an area reads is learned, and asked again at the press", () => {
+  it("templates the project as a whole token only", () => {
+    expect(templateOf("/v1/activity?project_id=helpdesk&limit=50", "helpdesk"))
+      .toBe("/v1/activity?project_id={p}&limit=50");
+    expect(templateOf("/v1/projects/helpdesk/runs", "helpdesk")).toBe("/v1/projects/{p}/runs");
+    expect(templateOf("/v1/activity?project_id=helpdesk-laptop", "helpdesk"))
+      .toBe("/v1/activity?project_id=helpdesk-laptop");
+    expect(urlFrom("/v1/projects/{p}/runs", "boss-dogfood")).toBe("/v1/projects/boss-dogfood/runs");
+    expect(urlFrom("/v1/projects/{p}/runs", null)).toBeNull();
+  });
+
+  it("learns the same-origin GETs in the window after a landing, per person, newest kept", () => {
+    setWarmScope("prn_ann");
+    learnArea("activity", "p1");
+    noteRead("/api/activity/histogram?project_id=p1");
+    noteRead("/api/activity/facets?project_id=p1", { headers: { Accept: "application/json" } });
+    noteRead("/api/activity?project_id=p1", { method: "POST", body: "{}" });         // a write: no
+    noteRead("/api/events/stream?project_id=p1");                                    // a stream: no
+    noteRead("https://elsewhere.example/v1/x");                                      // another origin: no
+    noteRead("/v1/runs?project_id=p1", { headers: { "If-None-Match": "\"e\"" } });    // conditional: no
+    clock += LEARN_WINDOW_MS + 1;
+    noteRead("/api/late?project_id=p1");                                             // after the window: no
+    finishLearning();
+    expect(learnedReads("activity")).toEqual([
+      "/api/activity/histogram?project_id={p}", "/api/activity/facets?project_id={p}"]);
+    // Another person sees nothing of it.
+    setWarmScope("prn_bob");
+    expect(learnedReads("activity")).toEqual([]);
+    setWarmScope("prn_ann");
+    expect(learnedReads("activity")).toHaveLength(2);
+  });
+
+  it("asks them for the project moved to; the area's own fetch takes each answer once", async () => {
+    learnArea("activity", "p1");
+    noteRead("/api/activity/histogram?project_id=p1");
+    finishLearning();
+    const fetcher = vi.fn(async (url: RequestInfo | URL) => new Response(JSON.stringify({ url: String(url) })));
+    expect(warmArea("activity", "p2", fetcher)).toBe(1);
+    expect(String(fetcher.mock.calls[0][0])).toBe("/api/activity/histogram?project_id=p2");
+    expect(warmArea("activity", "p2", fetcher)).toBe(0);                 // already on its way
+    expect(takeWarm("/api/activity/histogram?project_id=p2", { headers: { "If-None-Match": "x" } })).toBeNull();
+    expect(takeWarm("/api/activity/histogram?project_id=p2", { headers: { RSC: "1" } })).toBeNull();
+    const got = takeWarm("/api/activity/histogram?project_id=p2", { cache: "no-store", headers: {} });
+    expect(got).not.toBeNull();
+    expect(await (await got!).json()).toEqual({ url: "/api/activity/histogram?project_id=p2" });
+    expect(takeWarm("/api/activity/histogram?project_id=p2")).toBeNull();  // once
+  });
+
+  it("forgets a learned read that was warmed and never taken (it is not one the area opens with)", () => {
+    learnArea("activity", "p1");
+    noteRead("/api/activity/histogram?project_id=p1");
+    noteRead("/v1/projects/summary");                     // a shell-wide read in the window
+    finishLearning();
+    const fetcher = vi.fn(async () => new Response("{}"));
+    warmArea("activity", "p1", fetcher);
+    expect(takeWarm("/api/activity/histogram?project_id=p1")).not.toBeNull();
+    clock += WARM_TTL_MS + 1;
+    warmArea("activity", "p1", fetcher);
+    expect(learnedReads("activity")).toEqual(["/api/activity/histogram?project_id={p}"]);
+    expect(takeWarm("/api/activity/histogram?project_id=p1")).not.toBeNull();   // that press's, taken
+    // A rest on the rail item that led nowhere forgets nothing.
+    warmArea("activity", "p1", fetcher, "dwell");
+    clock += 2 * WARM_TTL_MS + 2;
+    warmArea("activity", "p1", fetcher, "dwell");
+    expect(learnedReads("activity")).toEqual(["/api/activity/histogram?project_id={p}"]);
+  });
+
+  it("never serves an answer older than WARM_TTL_MS, or one a write has made stale", () => {
+    learnArea("activity", "p1");
+    noteRead("/api/a?project_id=p1");
+    noteRead("/api/b?project_id=p1");
+    finishLearning();
+    const fetcher = vi.fn(async () => new Response("{}"));
+    warmArea("activity", "p1", fetcher);
+    clock += WARM_TTL_MS + 1;
+    expect(takeWarm("/api/a?project_id=p1")).toBeNull();
+    clock = 0;
+    warmArea("activity", "p1", fetcher);
+    dropWarm();
+    expect(takeWarm("/api/b?project_id=p1")).toBeNull();
+  });
+});
+
+describe("through the console's fetch wrapper", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("the mounted area's read makes no request: it is answered by the one the press started", async () => {
+    vi.resetModules();
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL) => { calls.push(String(url)); return new Response("{\"n\":1}"); }));
+    const warmMod = await import("../lib/area-warm");
+    warmMod.resetWarmForTests(() => clock);
+    const px = await import("../lib/px-cache");
+    px.watchWrites();
+    // First visit: the area opens and reads; that is learned.
+    warmMod.learnArea("self_fixes", "p1");
+    await fetch("/api/self-fix?view=list&project_id=p1", { cache: "no-store" });
+    warmMod.finishLearning();
+    expect(calls).toHaveLength(1);
+    // The next press: warmed beside the render (not counted as a request someone waits on).
+    warmMod.warmArea("self_fixes", "p1", globalThis.fetch);
+    expect(px.requestsInFlight()).toBe(0);
+    expect(calls).toHaveLength(2);
+    // The area mounts and asks: no new request.
+    const r = await fetch("/api/self-fix?view=list&project_id=p1", { cache: "no-store" });
+    expect(await r.json()).toEqual({ n: 1 });
+    expect(calls).toHaveLength(2);
+    expect(warmMod.warmStats().served).toBe(1);
+  });
+});
+
+describe("the bench: measured waterfalls, first useful before and after", () => {
+  // From PERF-RELEASE-2 (main 2e98d08d9): the router's render, then each read's duration as the
+  // area asked it after the render committed. First useful = every read landed after the commit.
+  const AREAS: Record<string, { render: number; reads: number[] }> = {
+    activity:           { render: 798, reads: [494, 610, 723] },
+    observability:      { render: 796, reads: [44, 190, 271] },
+    self_fixes:         { render: 765, reads: [279, 362] },
+    delivery_workflows: { render: 813, reads: [329, 400, 450, 500, 600, 666, 2028] },
+  };
+  const COMMIT = 25;
+
+  async function firstUseful(area: string, warmed: boolean): Promise<number> {
+    vi.useFakeTimers();
+    try {
+      resetWarmForTests(() => Date.now());
+      const t0 = Date.now();
+      const { render, reads } = AREAS[area];
+      const urls = reads.map((_, i) => `/api/${area}/r${i}?project_id=p1`);
+      const delay = new Map(urls.map((u, i) => [u, reads[i]]));
+      const net = (url: RequestInfo | URL) =>
+        new Promise<Response>((res) => setTimeout(() => res(new Response("{}")), delay.get(String(url)) ?? 0));
+      // What the area read last time is learned.
+      learnArea(area, "p1");
+      for (const u of urls) noteRead(u);
+      finishLearning();
+      // The press: the router's render, and (after) the area's reads beside it.
+      const rendered = new Promise((r) => setTimeout(r, render + COMMIT));
+      if (warmed) warmArea(area, "p1", net);
+      const done = rendered.then(() => Promise.all(urls.map((u) => takeWarm(u) ?? net(u))));
+      await vi.runAllTimersAsync();
+      await done;
+      return Date.now() - t0;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it("is the render or the slowest read, whichever is longer, not both in a row", async () => {
+    const rows: string[] = [];
+    for (const area of Object.keys(AREAS)) {
+      const before = await firstUseful(area, false);
+      const after = await firstUseful(area, true);
+      rows.push(`${area}: ${before} -> ${after} ms`);
+      const { render, reads } = AREAS[area];
+      expect(before).toBe(render + COMMIT + Math.max(...reads));
+      expect(after).toBe(Math.max(render + COMMIT, Math.max(...reads)));
+      expect(after).toBeLessThan(before);
+    }
+    expect(rows).toEqual([
+      "activity: 1546 -> 823 ms",
+      "observability: 1092 -> 821 ms",
+      "self_fixes: 1152 -> 790 ms",
+      "delivery_workflows: 2866 -> 2028 ms",
+    ]);
+    expect(warmStats().warmed).toBeGreaterThan(0);
+  });
+});
