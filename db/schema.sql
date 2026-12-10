@@ -4136,6 +4136,20 @@ CREATE INDEX IF NOT EXISTS idx_api_processes_heartbeat ON api_processes (heartbe
 ALTER TABLE owned_resources ADD COLUMN IF NOT EXISTS owner_process TEXT;
 ALTER TABLE deployment_runs ADD COLUMN IF NOT EXISTS executor_process TEXT;
 
+-- A BUILD PARKED ON A PERSON (BOSSAPP-1642, services/stage_clock.parked): one row per call the MCP
+-- gateway holds while a decision is answered. The stage clock of the run stops for it, read by
+-- the session's deadline and idle checks in whichever API process runs the session. An open park
+-- whose owner_process is gone is no park; rows are deleted when the run's grant ends and swept
+-- KEEP_DAYS after they began.
+CREATE TABLE IF NOT EXISTS run_parks (
+  id BIGSERIAL PRIMARY KEY,
+  run_id TEXT NOT NULL,            -- the run (or the gateway grant when no run was bound)
+  owner_process TEXT,              -- api_processes id of the process holding the call
+  started_at TIMESTAMPTZ NOT NULL,
+  ended_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_run_parks_run ON run_parks (run_id);
+CREATE INDEX IF NOT EXISTS idx_run_parks_started ON run_parks (started_at);
 -- CI/CD PIPELINE RUN PROVENANCE (BOSSAPP-1642, services/cicd_pipelines.record_run): the ledger every
 -- API process lists; idempotent on (project, dedupe key). Capped per project by the service.
 CREATE TABLE IF NOT EXISTS cicd_pipeline_runs (
