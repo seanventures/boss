@@ -4136,6 +4136,29 @@ CREATE INDEX IF NOT EXISTS idx_api_processes_heartbeat ON api_processes (heartbe
 ALTER TABLE owned_resources ADD COLUMN IF NOT EXISTS owner_process TEXT;
 ALTER TABLE deployment_runs ADD COLUMN IF NOT EXISTS executor_process TEXT;
 
+-- A SAMPLE PROJECT'S SETUP (BOSSAPP-1642, services/sample_projects): the job's view (its rows, as
+-- the console shows them), saved by the process that runs it every SAVE_SECONDS and at its end.
+-- One running setup per org and sample (the partial unique index is the claim); a running row whose
+-- process died or stopped saving (heartbeat_at past JOB_STALE_SECONDS) is 'interrupted'.
+CREATE TABLE IF NOT EXISTS sample_project_jobs (
+  id TEXT PRIMARY KEY,
+  org_id TEXT NOT NULL,
+  sample_key TEXT NOT NULL,
+  owner_process TEXT,
+  state TEXT NOT NULL,
+  view JSONB NOT NULL,
+  options JSONB NOT NULL DEFAULT '{}'::jsonb,
+  actor TEXT,
+  principal_id TEXT,
+  project_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  heartbeat_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_sample_project_jobs_latest
+  ON sample_project_jobs (org_id, sample_key, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sample_project_jobs_running
+  ON sample_project_jobs (org_id, sample_key) WHERE state = 'running';
+
 -- What a kind of work costs the machine (stability spec §4b.2): the memory it must find free to
 -- start (request) and the most it may take (limit), seeded from measured footprints and moved by
 -- the observed peaks of real runs (EWMA of memory.peak). Admission at lease reads this.

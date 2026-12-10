@@ -384,9 +384,132 @@ class Job:
         raise SampleError(404, "unknown_row", f"The setup has no row {key!r}.")
 
 
+#: The setups THIS process runs (their rows change in place as they run) and its recently
+#: finished ones. WHICH SETUP IS AN ORG'S LATEST, AND WHETHER IT RUNS, IS sample_project_jobs
+#: (BOSSAPP-1642): every process reads the saved view, a running setup is claimed by one process
+#: (a partial unique index), and a setup whose process stopped saving is not running.
 _JOBS: dict[str, Job] = {}
-_LATEST: dict[tuple[str, str], str] = {}
 _JOBS_GUARD = threading.Lock()
+
+#: The running setup saves its view this often; one not saved for JOB_STALE_SECONDS (its process
+#: died, or its final save never landed) is not running any more.
+SAVE_SECONDS = 0.5
+JOB_STALE_SECONDS = 120.0
+#: A final save that failed is retried this often, for at most FINAL_SAVE_RETRY_FOR.
+FINAL_SAVE_RETRY_SECONDS = 2.0
+FINAL_SAVE_RETRY_FOR = 900.0
+
+
+class SetupRunning(Exception):
+    """Another process runs this org's setup of the sample now (its view is `view`)."""
+
+    def __init__(self, view: dict[str, Any]):
+        super().__init__("setup running elsewhere")
+        self.view = view
+
+
+def _db():
+    from ..shared_state import _connection
+
+    return _connection(None)
+
+
+def _save(job: "Job", *, claim: bool = False) -> None:
+    """Write the job's view (and, `claim`, take the org's one running slot for the sample)."""
+    import json
+
+    from sqlalchemy import text as _t
+
+    from .api_processes import current_id
+
+    with job.lock:
+        view, state, options = job.view(), job.state, dict(job.options)
+    params = {"i": job.id, "o": job.org_id, "k": job.key, "p": current_id(), "s": state,
+              "v": json.dumps(view, default=str), "opt": json.dumps(options, default=str),
+              "a": job.actor, "pr": job.principal_id, "proj": job.project_id}
+    with _db() as c:
+        if claim:
+            _expire_stale(c, job.org_id, job.key)
+        c.execute(_t(
+            "INSERT INTO sample_project_jobs (id, org_id, sample_key, owner_process, state, view, "
+            "options, actor, principal_id, project_id) VALUES (:i, :o, :k, :p, :s, CAST(:v AS jsonb), "
+            "CAST(:opt AS jsonb), :a, :pr, :proj) ON CONFLICT (id) DO UPDATE SET owner_process = :p, "
+            "state = :s, view = CAST(:v AS jsonb), options = CAST(:opt AS jsonb), actor = :a, "
+            "project_id = :proj, heartbeat_at = now()"), params)
+
+
+def _expire_stale(c: Any, org_id: str, key: str) -> None:
+    """A 'running' setup whose process is gone or stopped saving is not running any more."""
+    from sqlalchemy import text as _t
+
+    from .api_processes import is_alive, live_ids
+
+    rows = c.execute(_t("SELECT id, owner_process, heartbeat_at < now() - make_interval(secs => :s) "
+                        "FROM sample_project_jobs WHERE org_id = :o AND sample_key = :k "
+                        "AND state = 'running'"),
+                     {"o": org_id, "k": key, "s": JOB_STALE_SECONDS}).all()
+    live = live_ids(c) if rows else None
+    for job_id, owner, stale in rows:
+        if stale or not is_alive(owner, live):
+            c.execute(_t("UPDATE sample_project_jobs SET state = 'interrupted' WHERE id = :i "
+                         "AND state = 'running'"), {"i": job_id})
+
+
+def _final_save(job: "Job") -> None:
+    """The job's last view. NEVER FIRE-AND-FORGET: retried in the background when it fails (and
+    the stale horizon ends the 'running' row in any case)."""
+    try:
+        _save(job)
+        return
+    except Exception:  # noqa: BLE001
+        log.warning("sample setup %s: final save failed; retrying", job.id, exc_info=True)
+
+    def _retry() -> None:
+        until = time.monotonic() + FINAL_SAVE_RETRY_FOR
+        while time.monotonic() < until:
+            time.sleep(FINAL_SAVE_RETRY_SECONDS)
+            try:
+                _save(job)
+                return
+            except Exception:  # noqa: BLE001
+                continue
+
+    threading.Thread(target=_retry, name=f"sample-final-{job.id}", daemon=True).start()
+
+
+def _from_row(row: Any) -> "Job":
+    """A Job rebuilt from its saved view (another process ran it, or this one before a restart)."""
+    import json
+
+    view = row["view"] if isinstance(row["view"], dict) else json.loads(row["view"])
+    options = row["options"] if isinstance(row["options"], dict) else json.loads(row["options"] or "{}")
+    rows = [Row(key=r["key"], label=r["label"], detail=r["detail"], state=r["state"],
+                line=r.get("line") or "", error=r.get("error") or "",
+                fixes=list(r.get("fixes") or []), needs=list(r.get("needs") or []))
+            for r in view.get("rows") or []]
+    job = Job(id=row["id"], key=row["sample_key"], org_id=row["org_id"], actor=row["actor"] or "",
+              principal_id=row["principal_id"], rows=rows, options=options,
+              project_id=view.get("project_id"), project_name=view.get("project_name"),
+              state=view.get("state") or row["state"], started_at=view.get("started_at") or "",
+              finished_at=view.get("finished_at"))
+    if row["state"] == "interrupted" or (row["state"] == "running" and row["stale"]):
+        # Its process ended mid-setup: what was running did not finish.
+        job.state = "failed" if job.project_id is None else "partial"
+        for r in job.rows:
+            if r.state == "running":
+                r.state, r.error = "failed", "BOSS restarted while this ran"
+                r.fixes = [{"choice": "retry", "label": "Retry"}]
+    return job
+
+
+def forget_jobs_for_tests() -> None:
+    """No setup record at all (a fresh install): tests only."""
+    from sqlalchemy import text as _t
+
+    with _JOBS_GUARD:
+        _JOBS.clear()
+    with _db() as c:
+        c.execute(_t("DELETE FROM sample_project_jobs"))
 
 
 def _now() -> str:
@@ -1068,6 +1191,16 @@ def _finish(ctx: Context, job: Job) -> None:
 
 
 def _run(ctx: Context, job: Job, keys: Optional[list[str]] = None) -> None:
+    stop = threading.Event()
+
+    def _saver() -> None:
+        while not stop.wait(SAVE_SECONDS):
+            try:
+                _save(job)
+            except Exception:  # noqa: BLE001 — the next save tries again
+                log.debug("sample setup %s view not saved", job.id, exc_info=True)
+
+    threading.Thread(target=_saver, name=f"sample-save-{job.id}", daemon=True).start()
     try:
         for row in job.rows:
             if keys is not None and row.key not in keys:
@@ -1080,7 +1213,9 @@ def _run(ctx: Context, job: Job, keys: Optional[list[str]] = None) -> None:
                 continue
             _run_row(ctx, job, row)
     finally:
+        stop.set()
         _finish(ctx, job)
+        _final_save(job)
 
 
 def _spawn(ctx: Context, job: Job, keys: Optional[list[str]], wait: bool) -> None:
@@ -1151,22 +1286,46 @@ def start_setup(ctx: Context, key: str, *, job_id: Optional[str] = None,
         enabled = samples_enabled(c, ctx.org_id, ctx.project_id)
     if not enabled:
         raise SampleError(403, "samples_off", "BOSS samples are switched off for this organization.")
-    with _JOBS_GUARD:
-        live_id = _LATEST.get((ctx.org_id, key))
-        live = _JOBS.get(live_id) if live_id else None
-        if live is not None and live.state == "running":
-            return live.view()
-        if job_id and job_id in _JOBS:
-            if _JOBS[job_id].org_id != ctx.org_id:
-                job_id = None        # another org's key: never theirs, never said to exist
-            else:
-                raise SampleError(409, "job_exists", "That setup id is in use.")
-        job = _new_job(ctx, key, job_id, opts)
-        _JOBS[job.id] = job
-        _LATEST[(ctx.org_id, key)] = job.id
-        _evict()
+    live = latest_job(ctx.org_id, key)
+    if live is not None and live.state == "running":
+        return live.view()
+    if job_id and _job_org(job_id) is not None:
+        if _job_org(job_id) != ctx.org_id:
+            job_id = None        # another org's key: never theirs, never said to exist
+        else:
+            raise SampleError(409, "job_exists", "That setup id is in use.")
+    job = _new_job(ctx, key, job_id, opts)
+    try:
+        _claim(job)
+    except SetupRunning as running:
+        return running.view          # another process started it a moment ago: that one runs
     _spawn(ctx, job, None, wait)
     return job.view()
+
+
+def _job_org(job_id: str) -> Optional[str]:
+    from sqlalchemy import text as _t
+
+    with _db() as c:
+        return c.execute(_t("SELECT org_id FROM sample_project_jobs WHERE id = :i"),
+                         {"i": job_id}).scalar()
+
+
+def _claim(job: "Job") -> None:
+    """Take the org's one running slot for the sample (sample_project_jobs' partial unique
+    index); SetupRunning when another process holds it."""
+    import sqlalchemy.exc
+
+    with job.lock:
+        job.state = "running"
+    try:
+        _save(job, claim=True)
+    except sqlalchemy.exc.IntegrityError:
+        other = latest_job(job.org_id, job.key)
+        raise SetupRunning(other.view() if other is not None else job.view()) from None
+    with _JOBS_GUARD:
+        _JOBS[job.id] = job
+        _evict()
 
 
 def retry_row(ctx: Context, key: str, row_key: str, *, choice: str = "retry",
@@ -1202,7 +1361,11 @@ def retry_row(ctx: Context, key: str, row_key: str, *, choice: str = "retry",
     if row_key == "gateway":
         keys = list(dict.fromkeys(["gateway", "targets", *keys]))
     with job.lock:
-        job.state, job.finished_at, job.actor = "running", None, ctx.actor
+        job.finished_at, job.actor = None, ctx.actor
+    try:
+        _claim(job)           # this process runs it now, whoever ran it before
+    except SetupRunning:
+        raise SampleError(409, "setup_running", "The setup is still running.") from None
     _spawn(ctx, job, keys, wait)
     return job.view()
 
@@ -1222,29 +1385,40 @@ def _job_from_what_exists(ctx: Context, key: str) -> Job:
     for row in job.rows:
         got = by_key.get(row.key) or {}
         row.state, row.line, row.fixes = got.get("state", "waiting"), got.get("line", ""), got.get("fixes") or []
-    with _JOBS_GUARD:
-        _JOBS[job.id] = job
-        _LATEST[(ctx.org_id, key)] = job.id
+    _save(job)
     return job
 
 
-#: Setups kept in memory: every org's latest per sample, and finished ones only up to this.
+#: Setups kept in this process's memory: the ones it runs, and finished ones only up to this
+#: (every one is also its saved row).
 MAX_JOBS = 200
 
 
 def _evict() -> None:
-    """Under _JOBS_GUARD: drop finished setups no org reads any more (not the latest of its
-    sample), oldest first, past MAX_JOBS."""
-    latest = set(_LATEST.values())
-    spare = [j for j in _JOBS.values() if j.id not in latest and j.state != "running"]
+    """Under _JOBS_GUARD: drop finished setups, oldest first, past MAX_JOBS."""
+    spare = [j for j in _JOBS.values() if j.state != "running"]
     spare.sort(key=lambda j: j.finished_at or j.started_at or "")
     while len(_JOBS) > MAX_JOBS and spare:
         _JOBS.pop(spare.pop(0).id, None)
 
 
 def latest_job(org_id: str, key: str) -> Optional[Job]:
-    jid = _LATEST.get((org_id, key))
-    return _JOBS.get(jid) if jid else None
+    """The org's latest setup of the sample, wherever it ran: this process's own Job while it
+    runs it, else the one rebuilt from its saved view."""
+    from sqlalchemy import text as _t
+
+    with _db() as c:
+        _expire_stale(c, org_id, key)
+        row = c.execute(_t(
+            "SELECT id, org_id, sample_key, state, view, options, actor, principal_id, "
+            "heartbeat_at < now() - make_interval(secs => :s) AS stale FROM sample_project_jobs "
+            "WHERE org_id = :o AND sample_key = :k ORDER BY created_at DESC, id DESC LIMIT 1"),
+            {"o": org_id, "k": key, "s": JOB_STALE_SECONDS}).mappings().first()
+    if row is None:
+        return None
+    with _JOBS_GUARD:
+        mine = _JOBS.get(row["id"])
+    return mine if mine is not None else _from_row(row)
 
 
 def wait_for(org_id: str, key: str, timeout: float = 120.0) -> Optional[dict[str, Any]]:
