@@ -258,3 +258,90 @@ def test_the_database_claim_never_runs_under_the_process_lock():
     claim_at = body.index("_claim(engine, run_id)")
     # the only _LOCK blocks before the claim are closed before it is made
     assert body.rfind("with _run_lock(run_id):", 0, claim_at) != -1
+
+
+# ── review round 5: a lost claim stops the execution (a takeover from another node) ─────────────
+
+def test_another_node_takes_a_run_whose_executor_it_judged_dead(engine, monkeypatch):
+    """The settled leader on node A sees node B's process silent past the window (its beat is
+    stale): B is dead to it, and A claims the run."""
+    run_id = _run(engine)
+    b = "nodeB:4242:deadbeef"                             # another node: no pid to look at
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO api_processes (process_id, node, pid, heartbeat_at) VALUES "
+                       "(:p, 'nodeB', 4242, now() - interval '10 minutes') "
+                       "ON CONFLICT (process_id) DO NOTHING"), {"p": b})
+        c.execute(text("UPDATE code_task_runs SET executor_process = :p, executor_since = now() "
+                       "WHERE id = :i"), {"p": b, "i": run_id})
+    monkeypatch.setattr(api_processes, "settled", lambda: False)
+    assert run_liveness._claim(engine, run_id)[0] == "other", "not settled: nobody is declared dead"
+    monkeypatch.setattr(api_processes, "settled", lambda: True)
+    assert run_liveness._claim(engine, run_id) == ("mine", None), "settled: B's stale beat is dead"
+
+
+def test_a_lost_claim_stops_the_agent_and_writes_nothing_more(engine, monkeypatch, tmp_path):
+    """The other half: B, the cut-off executor, finds its claim gone when its beat comes back.
+    It ends its agent, refuses every write of the execution, and never touches A's claim or
+    answer; only A's result lands."""
+    import subprocess
+    import sys
+    import threading
+
+    from boss_engine.services import owned_process
+
+    monkeypatch.setattr(run_liveness, "EXECUTOR_BEAT_SECONDS", 0.2)
+    run_id = _run(engine)
+    started, out = threading.Event(), {}
+
+    def execute():
+        agent = owned_process.popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                    owner=owned_process.Owner(kind="code_run", id=run_id),
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        out["agent"] = agent
+        started.set()
+        n = 0
+        while True:                       # the pipeline keeps writing its progress
+            n += 1
+            with engine.begin() as c:
+                c.execute(text("UPDATE code_task_runs SET phase = :p WHERE id = :i"),
+                          {"p": f"b-step-{n}", "i": run_id})
+            time.sleep(0.05)
+
+    def deliver():
+        try:
+            out["answer"] = run_liveness.run_once(engine, run_id, execute)
+        except BaseException as error:  # noqa: BLE001 — the test reads it
+            out["error"] = error
+
+    t = threading.Thread(target=deliver)
+    t.start()
+    assert started.wait(10)
+    time.sleep(0.3)
+    with engine.begin() as c:             # node A claimed it (it judged B dead) and runs it
+        c.execute(text("UPDATE code_task_runs SET executor_process = 'nodeA:1:a', "
+                       "phase = 'a-owns-it' WHERE id = :i"), {"i": run_id})
+    t.join(15)
+    assert not t.is_alive(), "the execution stopped"
+    assert isinstance(out.get("error"), run_liveness.ClaimLost), out
+    assert out["agent"].poll() is not None, "its agent was stopped"
+    with engine.connect() as c:
+        row = c.execute(text("SELECT phase, executor_process FROM code_task_runs WHERE id = :i"),
+                        {"i": run_id}).one()
+    assert tuple(row) == ("a-owns-it", "nodeA:1:a"), "nothing of B's landed after the takeover"
+    time.sleep(0.5)
+    with engine.connect() as c:
+        assert c.execute(text("SELECT phase FROM code_task_runs WHERE id = :i"),
+                         {"i": run_id}).scalar() == "a-owns-it"
+        assert c.execute(text("SELECT count(*) FROM events WHERE entity_id = :i AND "
+                              "event_type = 'code_task.executor_claim_lost'"),
+                         {"i": run_id}).scalar() == 1
+    assert not run_liveness.claim_lost(run_id), "nothing of it is kept once it unwound"
+
+
+def test_run_code_task_answers_claim_lost_and_records_no_crash():
+    import inspect
+
+    from boss_engine.services import code_task_service
+
+    body = inspect.getsource(code_task_service.run_code_task)
+    assert "except run_liveness.ClaimLost" in body and '"claim_lost"' in body

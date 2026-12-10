@@ -3780,7 +3780,13 @@ def run_code_task(engine, settings: Settings, jobs, run_id: str,
             return {"status": "cancelled", "done": True, "reason": "job_replaced"}
         return _run_code_task_once(engine, settings, jobs, run_id, fencing_token=fencing_token)
 
-    result = run_liveness.run_once(engine, run_id, execute, on_join=_joined)
+    try:
+        result = run_liveness.run_once(engine, run_id, execute, on_join=_joined)
+    except run_liveness.ClaimLost as lost:
+        # ANOTHER PROCESS EXECUTES THIS RUN NOW (BOSSAPP-1642): this one stopped and wrote
+        # nothing more; its answer is not the run's, and no crash is recorded on the run.
+        logger.error("code_task_step_claim_lost run_id=%s — %s", run_id, lost)
+        return {"status": "claim_lost", "done": True, "reason": "executing_elsewhere"}
     if joined and _resumed_after_park(engine, run_id, result):
         # A JOINED PARK OR STAND-DOWN IS NOT THIS JOB'S ANSWER (review of #387): the attempt this
         # redelivery joined parked on a person (the plan gate) and the person approved while it

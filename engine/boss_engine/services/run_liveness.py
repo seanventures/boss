@@ -96,6 +96,78 @@ class JoinedExecutionFailed(RuntimeError):
     """The execution a delivery joined in another API process ended with an error."""
 
 
+class ClaimLost(RuntimeError):
+    """This process no longer holds the run's claim (another process executes it now): the
+    execution here is stopped and writes nothing more for the run."""
+
+
+# ── A LOST CLAIM STOPS THE EXECUTION HERE (BOSSAPP-1642) ────────────────────────────────────
+#
+# A process cut off from the database long enough is judged dead by a settled sibling on another
+# node, which claims the run and starts its own pipeline. When the cut-off process's heartbeat
+# comes back and finds the claim gone (_beat), it must not carry on beside the new executor:
+#   * every process this process runs for the run is ended, and no new one may start
+#     (owned_process.terminate_owner(run_id, reason="cancel"));
+#   * every database WRITE made under the execution (statements issued in its context: the
+#     pipeline's thread and what copies its context) is refused with ClaimLost from then on, so
+#     no result, status, event or PR change of the old execution lands; reads still work so it
+#     can unwind.
+# _LOST_HERE holds this process's own executions that lost their claim (process state: whether a
+# run is claimed is code_task_runs.executor_process).
+
+_LOST_HERE: set[str] = set()
+_EXECUTING_RUN: "contextvars.ContextVar[Optional[str]]"
+import contextvars as _contextvars
+
+_EXECUTING_RUN = _contextvars.ContextVar("boss_executing_run", default=None)
+_GUARD_INSTALLED = False
+_WRITES = ("insert", "update", "delete", "merge", "copy", "create", "alter", "drop", "truncate",
+           "grant", "revoke", "select pg_notify")
+
+
+def claim_lost(run_id: str) -> bool:
+    with _LOCK:
+        return str(run_id) in _LOST_HERE
+
+
+def _refuse_writes_of_a_lost_claim(conn, cursor, statement, parameters, context, executemany):
+    run_id = _EXECUTING_RUN.get()
+    if not run_id:
+        return
+    with _LOCK:
+        lost = run_id in _LOST_HERE
+    if lost and str(statement).lstrip().lower().startswith(_WRITES):
+        raise ClaimLost(f"run {run_id}: this process lost its claim; the write is refused")
+
+
+def _install_write_guard() -> None:
+    global _GUARD_INSTALLED
+    if _GUARD_INSTALLED:
+        return
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    event.listen(Engine, "before_cursor_execute", _refuse_writes_of_a_lost_claim)
+    _GUARD_INSTALLED = True
+
+
+def _stop_lost(run_id: str) -> None:
+    """The claim is gone: no more writes from the execution, and its processes end now."""
+    import logging
+
+    with _LOCK:
+        _LOST_HERE.add(run_id)
+    try:
+        from . import owned_process
+
+        ended = owned_process.terminate_owner(run_id, reason="cancel")
+        logging.getLogger("boss.run_liveness").error(
+            "executor_claim_lost run_id=%s — stopped this process's execution (%s process(es) "
+            "ended); its writes are refused", run_id, ended.get("ended"))
+    except Exception:  # noqa: BLE001 — the write guard still holds
+        logging.getLogger("boss.run_liveness").exception("could not end the run's processes")
+
+
 _LOCK = threading.Lock()
 _HERE: dict[str, _Execution] = {}
 #: One lock per run being claimed in this process, so the database claim never runs under the
@@ -237,6 +309,7 @@ def _beat(engine, run_id: str, stop: threading.Event) -> None:
                         emit_event(c, holder[0], "code_task.executor_claim_lost", "boss",
                                    "code_task_run", run_id,
                                    {"process": current_id(), "now_held_by": holder[1]})
+                    _stop_lost(run_id)
                     return
         except Exception:  # noqa: BLE001 — the next beat tries again
             continue
@@ -304,22 +377,33 @@ def run_once(engine, run_id: str, execute, *, on_join=None) -> Any:
                 raise JoinedExecutionFailed(str(answer["error"]))
             return answer.get("result") if isinstance(answer, dict) else answer
         # its owner died, or its claim went stale: claim it (once more round the loop)
+    _install_write_guard()
+    with _LOCK:
+        _LOST_HERE.discard(run_id)
     stop = threading.Event()
     beat = threading.Thread(target=_beat, args=(engine, run_id, stop),
                             name=f"boss-executor-beat-{run_id}", daemon=True)
     beat.start()
+    token = _EXECUTING_RUN.set(run_id)
     try:
         live.result = execute()
+        if claim_lost(run_id):
+            raise ClaimLost(f"run {run_id}: this process lost its claim while it executed")
         return live.result
     except BaseException as error:
         live.error = error
+        if claim_lost(run_id) and not isinstance(error, ClaimLost):
+            raise ClaimLost(f"run {run_id}: this process lost its claim ({error})") from error
         raise
     finally:
+        _EXECUTING_RUN.reset(token)
         stop.set()
-        _release(engine, run_id, live.result, live.error)
+        if not claim_lost(run_id):
+            _release(engine, run_id, live.result, live.error)
         with _LOCK:
             if _HERE.get(run_id) is live:
                 _HERE.pop(run_id, None)
+            _LOST_HERE.discard(run_id)
         live.done.set()
 
 
