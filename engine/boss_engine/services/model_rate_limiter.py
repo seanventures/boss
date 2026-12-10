@@ -363,6 +363,10 @@ def get_rate_limiter(settings) -> object:
         int(getattr(settings, "model_max_concurrency", 3) or 3),
         int(getattr(settings, "model_min_interval_ms", 0) or 0),
         int(getattr(settings, "model_rate_backoff_seconds", 30) or 30),
+        # The shared lanes' settings too: a limiter built without them (a count of 0) is not the
+        # one asked for when they are on.
+        str(getattr(settings, "model_shared_concurrency", 16)),
+        str(getattr(settings, "model_shared_sessions", 6)),
     )
     with _singleton_lock:
         if _singleton is not None and _singleton_key == key:
