@@ -335,6 +335,8 @@ STATE: dict[str, tuple[str, str, str, str]] = {
         ''),
     'engine/boss_engine/services/run_bulk.py:ACTIONS': ('registry', '', 'bulk action table built from code on first use',
         ''),
+    'engine/boss_engine/services/run_liveness.py:_RUN_LOCKS': ('process', '', "per-run locks of this process's own claim attempts (the claim itself is code_task_runs.executor_process)",
+        ''),
     'engine/boss_engine/services/run_liveness.py:_HERE': ('process', '', "waiters on this process's own executions; who executes a run is code_task_runs.executor_process",
         ''),
     'engine/boss_engine/services/run_plane.py:_JOBS': ('process', '', 'JobLeaseService handles per settings',

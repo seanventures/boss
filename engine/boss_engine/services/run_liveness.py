@@ -69,6 +69,17 @@ def stall_horizon_seconds(settings: Any) -> int:
 
 #: How often a delivery waiting on another process's execution looks again.
 JOIN_POLL_SECONDS = 2.0
+#: The claim's heartbeat: the executing process renews executor_since this often, and a claim
+#: not renewed for EXECUTOR_STALE_SECONDS is free whatever its owner (a release that never landed,
+#: an execution thread that died without its cleanup). Never shorter than one heartbeat x 5.
+EXECUTOR_BEAT_SECONDS = 60.0
+EXECUTOR_STALE_SECONDS = 600.0
+#: A run in one of these has nothing executing, whatever its claim says.
+ENDED = ("completed", "failed", "cancelled", "superseded")
+#: A release that failed is tried again this often, for at most RELEASE_RETRY_FOR seconds (the
+#: stale horizon frees it after that anyway).
+RELEASE_RETRY_SECONDS = 2.0
+RELEASE_RETRY_FOR = 900.0
 
 
 class _Execution:
@@ -86,6 +97,22 @@ class JoinedExecutionFailed(RuntimeError):
 
 _LOCK = threading.Lock()
 _HERE: dict[str, _Execution] = {}
+#: One lock per run being claimed in this process, so the database claim never runs under the
+#: process-wide _LOCK (it would block every run_once, and /redelivered holds the row then takes
+#: _LOCK). Pruned of unused locks past _MAX_RUN_LOCKS.
+_RUN_LOCKS: dict[str, threading.Lock] = {}
+_MAX_RUN_LOCKS = 1024
+
+
+def _run_lock(run_id: str) -> threading.Lock:
+    with _LOCK:
+        lock = _RUN_LOCKS.get(run_id)
+        if lock is None:
+            if len(_RUN_LOCKS) >= _MAX_RUN_LOCKS:
+                for key in [k for k, v in _RUN_LOCKS.items() if not v.locked() and k not in _HERE]:
+                    del _RUN_LOCKS[key]
+            lock = _RUN_LOCKS[run_id] = threading.Lock()
+        return lock
 
 
 def executing_ids() -> list:
@@ -94,17 +121,29 @@ def executing_ids() -> list:
         return list(_HERE)
 
 
-def executor_of(connection, run_id: str) -> Optional[str]:
-    """The live API process executing `run_id`, or None (no claim, or its owner is gone)."""
-    from .api_processes import is_alive, live_ids
+#: SQL: the claim on a code_task_runs row (alias-free) is held: an owner, a heartbeat within the
+#: horizon, and a run that has not ended.
+_CLAIM_HELD_SQL = ("executor_process IS NOT NULL AND status NOT IN ('completed', 'failed', "
+                   "'cancelled', 'superseded') AND executor_since > now() - make_interval(secs => "
+                   ":stale)")
 
-    row = connection.execute(sql("SELECT executor_process FROM code_task_runs WHERE id = :r"),
-                             {"r": str(run_id)}).first()
-    owner = row[0] if row is not None else None
+
+def _held_owner(connection, run_id: str) -> Optional[str]:
+    """The owner of a HELD claim (_CLAIM_HELD_SQL), alive or not; None when the claim is free."""
+    row = connection.execute(sql(
+        f"SELECT executor_process FROM code_task_runs WHERE id = :r AND {_CLAIM_HELD_SQL}"),
+        {"r": str(run_id), "stale": EXECUTOR_STALE_SECONDS}).first()
+    return row[0] if row is not None else None
+
+
+def executor_of(connection, run_id: str) -> Optional[str]:
+    """The live API process executing `run_id`, or None (no claim, a claim past its horizon or
+    of an ended run, or its owner is gone)."""
+    from .api_processes import current_id, is_alive, live_ids
+
+    owner = _held_owner(connection, run_id)
     if not owner:
         return None
-    from .api_processes import current_id
-
     if owner == current_id():
         with _LOCK:
             return owner if str(run_id) in _HERE else None
@@ -117,20 +156,18 @@ def executing(connection, run_id: str) -> bool:
 
 
 def _claim(engine, run_id: str) -> tuple[str, Optional[str]]:
-    """Under the run row's lock: ("mine", None) this call executes it; ("here", None) this process
-    already does; ("other", owner) a live sibling does."""
+    """Under the run row's lock: ("mine", None) this call executes it; ("other", owner) a live
+    sibling does. Called under the run's own lock in this process, never _LOCK."""
     from .api_processes import current_id, is_alive, live_ids
 
     me = current_id()
     with engine.begin() as c:
         c.execute(sql("SET LOCAL lock_timeout = '30s'"))
-        row = c.execute(sql("SELECT executor_process FROM code_task_runs WHERE id = :r FOR UPDATE"),
+        row = c.execute(sql("SELECT 1 FROM code_task_runs WHERE id = :r FOR UPDATE"),
                         {"r": run_id}).first()
         if row is None:
             return "mine", None          # no row to claim: nothing a sibling could duplicate
-        owner = row[0]
-        if owner == me and run_id in _HERE:
-            return "here", None
+        owner = _held_owner(c, run_id)
         if owner and owner != me and is_alive(owner, live_ids(c)):
             return "other", owner
         c.execute(sql("UPDATE code_task_runs SET executor_process = :p, executor_since = now(), "
@@ -138,26 +175,63 @@ def _claim(engine, run_id: str) -> tuple[str, Optional[str]]:
         return "mine", None
 
 
-def _release(engine, run_id: str, result: Any, error: Optional[BaseException]) -> None:
-    import json
-
+def _release_once(engine, run_id: str, answer: str) -> None:
     from .api_processes import current_id
 
-    answer = ({"error": f"{type(error).__name__}: {error}"[:2000]} if error is not None
-              else {"result": result})
+    with engine.begin() as c:
+        c.execute(sql(
+            "UPDATE code_task_runs SET executor_process = NULL, executor_since = NULL, "
+            "executor_result = CAST(:a AS jsonb) WHERE id = :r AND executor_process = :p"),
+            {"a": answer, "r": run_id, "p": current_id()})
+
+
+def _release(engine, run_id: str, result: Any, error: Optional[BaseException]) -> None:
+    """Give the claim up with the execution's answer. NEVER FIRE-AND-FORGET: a release that
+    fails is retried in the background (and the stale horizon frees it in the end), so one
+    database blip never leaves the run "executing" across the fleet."""
+    import json
+    import logging
+    import time
+
+    answer = json.dumps({"error": f"{type(error).__name__}: {error}"[:2000]} if error is not None
+                        else {"result": result}, default=str)
     try:
-        with engine.begin() as c:
-            c.execute(sql(
-                "UPDATE code_task_runs SET executor_process = NULL, executor_since = NULL, "
-                "executor_result = CAST(:a AS jsonb) WHERE id = :r AND executor_process = :p"),
-                {"a": json.dumps(answer, default=str), "r": run_id, "p": current_id()})
-    except Exception:  # noqa: BLE001 — a claim left behind is freed when this process is gone
-        pass
+        _release_once(engine, run_id, answer)
+        return
+    except Exception:  # noqa: BLE001
+        logging.getLogger("boss.run_liveness").warning(
+            "release of run %s failed; retrying", run_id, exc_info=True)
+
+    def _retry() -> None:
+        until = time.monotonic() + RELEASE_RETRY_FOR
+        while time.monotonic() < until:
+            time.sleep(RELEASE_RETRY_SECONDS)
+            try:
+                _release_once(engine, run_id, answer)
+                return
+            except Exception:  # noqa: BLE001
+                continue
+
+    threading.Thread(target=_retry, name=f"boss-release-{run_id}", daemon=True).start()
+
+
+def _beat(engine, run_id: str, stop: threading.Event) -> None:
+    """Renew the claim while the execution runs (a missed beat is caught up by the next)."""
+    from .api_processes import current_id
+
+    while not stop.wait(EXECUTOR_BEAT_SECONDS):
+        try:
+            with engine.begin() as c:
+                c.execute(sql("UPDATE code_task_runs SET executor_since = now() WHERE id = :r "
+                              "AND executor_process = :p"), {"r": run_id, "p": current_id()})
+        except Exception:  # noqa: BLE001 — the next beat tries again
+            continue
 
 
 def _wait_for_other(engine, run_id: str) -> tuple[bool, Any]:
-    """Wait while a live sibling executes `run_id`. (True, answer) when it released the run with
-    its answer; (False, None) when its owner died first (the caller claims it)."""
+    """Wait while a live sibling holds `run_id`'s claim. (True, answer) when it released the run
+    with its answer; (False, None) when the claim is free without one (its owner died, its
+    heartbeat stopped, the run ended): the caller claims it."""
     import time
 
     from .api_processes import is_alive, live_ids
@@ -169,10 +243,10 @@ def _wait_for_other(engine, run_id: str) -> tuple[bool, Any]:
                                 "WHERE id = :r"), {"r": run_id}).first()
             if row is None:
                 return True, {}
-            owner, answer = row[0], row[1]
-            if not owner:
-                return True, answer or {}
-            if not is_alive(owner, live_ids(c)):
+            if not row[0]:
+                return True, row[1] or {}
+            owner = _held_owner(c, run_id)
+            if not owner or not is_alive(owner, live_ids(c)):
                 return False, None
 
 
@@ -182,18 +256,25 @@ def run_once(engine, run_id: str, execute, *, on_join=None) -> Any:
     A redelivered job for a run that is still executing — in this process or in a sibling —
     JOINS the live execution: it waits for it and returns its answer. It never starts a second
     pipeline, and so never reaches the second pipeline's cleanup, which ends every process the
-    run owns. An execution whose process died is taken over by the next delivery."""
+    run owns. An execution whose process died (or whose claim went stale) is taken over by the
+    next delivery."""
     run_id = str(run_id)
     while True:
         with _LOCK:
             local = _HERE.get(run_id)
-            if local is None:
-                where, owner = _claim(engine, run_id)
-                if where == "mine":
-                    live = _HERE[run_id] = _Execution()
-                    break
-            else:
-                where = "here"
+        where = "here" if local is not None else None
+        if where is None:
+            with _run_lock(run_id):
+                with _LOCK:
+                    local = _HERE.get(run_id)
+                if local is not None:
+                    where = "here"
+                else:
+                    where, owner = _claim(engine, run_id)
+                    if where == "mine":
+                        with _LOCK:
+                            live = _HERE[run_id] = _Execution()
+                        break
         _joined(on_join)
         if where == "here":
             local.done.wait()
@@ -205,7 +286,11 @@ def run_once(engine, run_id: str, execute, *, on_join=None) -> Any:
             if isinstance(answer, dict) and "error" in answer:
                 raise JoinedExecutionFailed(str(answer["error"]))
             return answer.get("result") if isinstance(answer, dict) else answer
-        # its owner died mid-execution: claim it (once more round the loop)
+        # its owner died, or its claim went stale: claim it (once more round the loop)
+    stop = threading.Event()
+    beat = threading.Thread(target=_beat, args=(engine, run_id, stop),
+                            name=f"boss-executor-beat-{run_id}", daemon=True)
+    beat.start()
     try:
         live.result = execute()
         return live.result
@@ -213,6 +298,7 @@ def run_once(engine, run_id: str, execute, *, on_join=None) -> Any:
         live.error = error
         raise
     finally:
+        stop.set()
         _release(engine, run_id, live.result, live.error)
         with _LOCK:
             if _HERE.get(run_id) is live:

@@ -156,3 +156,61 @@ def test_the_claim_is_the_only_answer_to_is_it_executing():
     assert "_EXECUTING" not in src
     assert "executor_process" in inspect.getsource(run_liveness._claim)
     assert "executing(connection, run_id)" in inspect.getsource(run_liveness.executing_now)
+
+
+
+# ── review round 3: a release that failed, a claim that went stale ──────────────────────────────
+
+def test_a_failed_release_is_retried_and_never_wedges_the_run(engine, monkeypatch):
+    run_id = _run(engine)
+    real = run_liveness._release_once
+    calls = {"n": 0}
+
+    def blip(*args):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("database blip")
+        return real(*args)
+
+    monkeypatch.setattr(run_liveness, "_release_once", blip)
+    monkeypatch.setattr(run_liveness, "RELEASE_RETRY_SECONDS", 0.05)
+    assert run_liveness.run_once(engine, run_id, lambda: {"ok": True}) == {"ok": True}
+    _wait(lambda: _executor(engine, run_id) is None, 15)
+    assert calls["n"] >= 2
+    with engine.connect() as c:
+        assert not run_liveness.executing(c, run_id)
+    ran = []
+    assert run_liveness.run_once(engine, run_id, lambda: ran.append(1) or {"again": 1}) == {"again": 1}
+    assert ran == [1], "a new delivery executes, nobody waits for ever"
+
+
+def test_a_stale_or_ended_claim_of_a_live_process_is_free(engine):
+    run_id = _run(engine)
+    with api_workers(1) as (sibling,):
+        sid = ask(sibling, "id")
+        with engine.begin() as c:            # its heartbeat stopped an hour ago
+            c.execute(text("UPDATE code_task_runs SET executor_process = :p, "
+                           "executor_since = now() - interval '1 hour' WHERE id = :i"),
+                      {"p": sid, "i": run_id})
+        with engine.connect() as c:
+            assert not run_liveness.executing(c, run_id), "a claim past its horizon is free"
+        with engine.begin() as c:            # fresh claim, but the run has ended
+            c.execute(text("UPDATE code_task_runs SET executor_since = now(), status = 'completed' "
+                           "WHERE id = :i"), {"i": run_id})
+        with engine.connect() as c:
+            assert not run_liveness.executing(c, run_id), "an ended run executes nothing"
+        with engine.begin() as c:            # fresh claim, run in flight: the sibling executes it
+            c.execute(text("UPDATE code_task_runs SET status = 'running' WHERE id = :i"),
+                      {"i": run_id})
+        with engine.connect() as c:
+            assert run_liveness.executor_of(c, run_id) == sid
+
+
+def test_the_database_claim_never_runs_under_the_process_lock():
+    import inspect
+
+    body = inspect.getsource(run_liveness.run_once)
+    assert "_run_lock(run_id)" in body
+    claim_at = body.index("_claim(engine, run_id)")
+    # the only _LOCK blocks before the claim are closed before it is made
+    assert body.rfind("with _run_lock(run_id):", 0, claim_at) != -1
