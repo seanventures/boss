@@ -370,15 +370,43 @@ _ASKED: "OrderedDict[tuple[str, str], float]" = OrderedDict()
 _ASKED_LOCK = threading.Lock()
 
 
+#: A page read asks GitHub for this long at most, then draws from the record; the runs it did not
+#: reach are asked by the next read. The list read walked up to 25 pull requests one after another
+#: (a token and a read each), seconds per page, holding the request's database connection.
+_ASK_BUDGET_SECONDS = 2.0
+
+
+def _claim_ask(key: tuple[str, str], now: float) -> bool:
+    """Claim this run's ask BEFORE asking: concurrent reads of the same page (four console tabs,
+    the server render and the client) each walked every pull request, because the throttle was
+    written only after the ask came back. False when someone asked (or is asking) within
+    _ASK_SECONDS."""
+    with _ASKED_LOCK:
+        asked = _ASKED.get(key)
+        if asked is not None and now - asked < _ASK_SECONDS:
+            return False
+        _remember_asked_locked(key, now)
+        return True
+
+
+def _forget_ask(key: tuple[str, str]) -> None:
+    with _ASKED_LOCK:
+        _ASKED.pop(key, None)
+
+
 def _remember_asked(key: tuple[str, str], now: float) -> None:
     with _ASKED_LOCK:
-        if len(_ASKED) >= _ASKED_MAX:
-            for k in [k for k, ts in _ASKED.items() if now - ts >= _ASK_SECONDS]:
-                _ASKED.pop(k, None)
-            while len(_ASKED) >= _ASKED_MAX:
-                _ASKED.popitem(last=False)
-        _ASKED[key] = now
-        _ASKED.move_to_end(key)
+        _remember_asked_locked(key, now)
+
+
+def _remember_asked_locked(key: tuple[str, str], now: float) -> None:
+    if len(_ASKED) >= _ASKED_MAX:
+        for k in [k for k, ts in _ASKED.items() if now - ts >= _ASK_SECONDS]:
+            _ASKED.pop(k, None)
+        while len(_ASKED) >= _ASKED_MAX:
+            _ASKED.popitem(last=False)
+    _ASKED[key] = now
+    _ASKED.move_to_end(key)
 
 
 def notice_github_merges(connection: Any, project_id: str, *, run_id: Optional[str] = None,
@@ -409,10 +437,10 @@ def notice_github_merges(connection: Any, project_id: str, *, run_id: Optional[s
         return
     settings = None
     for rid in ids:
+        if time.monotonic() - now >= _ASK_BUDGET_SECONDS:
+            break                       # the rest are asked by the next read
         key = (str(project_id), rid)
-        with _ASKED_LOCK:
-            asked = _ASKED.get(key)
-        if asked is not None and now - asked < _ASK_SECONDS:
+        if not _claim_ask(key, now):
             continue
         if settings is None:
             try:
@@ -424,15 +452,14 @@ def notice_github_merges(connection: Any, project_id: str, *, run_id: Optional[s
                 return
         try:
             out = observe(connection, settings, project_id, rid)
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001 — claimed: asked again in _ASK_SECONDS
             log.debug("pr_merge_notice_failed", exc_info=True)
-            _remember_asked(key, now)
             continue
-        # A sha written here lives in this transaction. Cache only the asks that found
-        # nothing, so a rolled-back merge is asked again and an open pull request is not
+        # A sha written here lives in this transaction. Keep the claim only for the asks that
+        # found nothing, so a rolled-back merge is asked again and an open pull request is not
         # asked on every poll.
-        if not out.get("sha"):
-            _remember_asked(key, now)
+        if out.get("sha"):
+            _forget_ask(key)
 
 
 def sentence(observed: Mapping[str, Any]) -> str:
