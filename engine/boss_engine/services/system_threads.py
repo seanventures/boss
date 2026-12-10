@@ -3,6 +3,8 @@
 They run in the API because that is where builds run: the worker's loop blocks for the whole of
 a job and is blind while one runs, which is exactly when the host needs watching.
 
+* the heartbeat: this API process in api_processes, so siblings know it is alive and the jobs
+  below run on ONE process each by lease (api_processes, BOSSAPP-1643);
 * the ownership ledger (owned_process → owned_resources rows);
 * the stop watch: Stop ends the build's processes within seconds (stop_watch);
 * the reaper: expired, idle and orphaned previews, orphaned process trees, unclaimed temp
@@ -32,6 +34,16 @@ _log = logging.getLogger("boss.system_threads")
 
 def start_all(engine: Any, settings: Any) -> dict[str, bool]:
     started: dict[str, bool] = {}
+    try:
+        # FIRST: this process says it is alive (api_processes), so the jobs below that ask "is
+        # the owner of this still running?" and "do I hold this job's lease?" have an answer.
+        from . import api_processes
+
+        api_processes.start(engine)
+        started["heartbeat"] = True
+    except Exception:  # noqa: BLE001
+        _log.warning("API process heartbeat not started", exc_info=True)
+        started["heartbeat"] = False
     try:
         from . import owned_process
         from .resource_ledger import DbLedger

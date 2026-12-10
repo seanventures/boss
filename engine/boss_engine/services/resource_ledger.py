@@ -55,13 +55,19 @@ class DbLedger:
         o = _owner_fields(owner)
         try:
             with self.engine.begin() as c:
+                # owner_process: WHICH API process holds it (api_processes), so the reaper ends
+                # it only once that process is gone, never while a sibling worker runs it.
+                from .api_processes import current_id
+
                 c.execute(text(
                     "INSERT INTO owned_resources (id, project_id, owner_kind, owner_id, "
-                    "owner_chain, resource_kind, handle, pgid, node, meta, expires_at) VALUES "
-                    "(:id, :p, :ok, :oid, :chain, :rk, :h, :pg, :n, CAST(:m AS JSONB), :exp)"),
+                    "owner_chain, resource_kind, handle, pgid, node, meta, expires_at, "
+                    "owner_process) VALUES "
+                    "(:id, :p, :ok, :oid, :chain, :rk, :h, :pg, :n, CAST(:m AS JSONB), :exp, :op)"),
                     {"id": row_id, "p": o["project"], "ok": o["kind"], "oid": o["id"],
                      "chain": o["chain"], "rk": resource_kind, "h": handle[:500], "pg": pgid,
-                     "n": self.node, "m": json.dumps(meta or {}), "exp": expires_at})
+                     "n": self.node, "m": json.dumps(meta or {}), "exp": expires_at,
+                     "op": current_id()})
         except Exception:  # noqa: BLE001 — see module docstring
             _log.debug("owned_resources open failed", exc_info=True)
             return None
@@ -234,6 +240,19 @@ def release_dir(path: Any, reason: str = "removed") -> None:
         release("dir", key, reason)
 
 
-def claimed_dirs() -> set[str]:
+def claimed_dirs(engine: Any = None) -> set[str]:
+    """Directories in use: this process's claims, and (given the engine) every open `dir` row of
+    an API process that is still alive — a sibling worker's sandbox is in use too (BOSSAPP-1643)."""
     with _DIRS_LOCK:
-        return set(_DIRS)
+        out = set(_DIRS)
+    if engine is None:
+        return out
+    from .api_processes import is_alive, live_ids
+
+    with engine.connect() as c:
+        live = live_ids(c)
+        rows = c.execute(text(
+            "SELECT handle, owner_process FROM owned_resources WHERE resource_kind = 'dir' "
+            "AND released_at IS NULL AND owner_process IS NOT NULL")).all()
+    out.update(str(h) for h, owner in rows if is_alive(owner, live))
+    return out

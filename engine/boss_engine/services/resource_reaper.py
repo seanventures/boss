@@ -52,25 +52,41 @@ LEGACY_PREVIEW_PREFIX = "boss-prev-"
 # processes
 # ------------------------------------------------------------------------------------------ #
 
-def reap_processes(engine: Any = None) -> dict[str, Any]:
-    """Collect exited leaders, end orphaned trees, release rows for trees that are gone."""
+def reap_processes(engine: Any = None, *, ledger: bool = True) -> dict[str, Any]:
+    """Collect exited leaders, end orphaned trees, release rows for trees that are gone.
+
+    The first two are THIS process's own (its children; trees whose creator pid is gone) and run
+    in every API process. The ledger pass (`ledger`, the reaper's leader only) ends a tree only
+    when the API process that owns it is gone (owned_resources.owner_process, api_processes): a
+    sibling worker's build is never touched (BOSSAPP-1643: with one process, "not live in my
+    memory" meant "owner gone"; with N it meant "every sibling's work", every minute)."""
     collected = owned_process.poll_all()
     orphans = owned_process.sweep_orphans()
     released = 0
-    if engine is not None:
+    sibling = 0
+    if engine is not None and ledger:
+        from .api_processes import current_id, is_alive, live_ids
+
         live_tokens = {f"token:{p.token}" for p in owned_process.live()}
         node = node_id()
+        me = current_id()
         try:
             with engine.begin() as c:
+                live = live_ids(c)
                 rows = c.execute(text(
-                    "SELECT id, handle, node FROM owned_resources "
+                    "SELECT id, handle, node, owner_process FROM owned_resources "
                     "WHERE resource_kind = 'process_group' AND released_at IS NULL "
                     "AND created_at < now() - interval '1 minute'")).mappings().all()
             for row in rows:
                 if row["handle"] in live_tokens:
                     continue
+                owner = row["owner_process"]
+                if owner and owner != me and is_alive(owner, live):
+                    sibling += 1          # a live sibling's: its own pass collects it
+                    continue
                 if row["node"] == node and str(row["handle"]).startswith("token:"):
-                    # Ours, not live in this process: end anything still carrying its token.
+                    # Its owner is gone (or it is ours and not live): end anything still
+                    # carrying its token on this node.
                     owned_process.terminate_tree(None, str(row["handle"])[6:], grace=2.0)
                 # A row from another node is from a container that has since been replaced
                 # (a deploy): its processes went with it, so the row only needs closing.
@@ -82,7 +98,8 @@ def reap_processes(engine: Any = None) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             _log.debug("process ledger pass failed", exc_info=True)
     return {"collected": collected, "orphan_trees": orphans["trees"],
-            "orphan_processes": orphans["processes"], "released_rows": released}
+            "orphan_processes": orphans["processes"], "released_rows": released,
+            "siblings_kept": sibling}
 
 
 # ------------------------------------------------------------------------------------------ #
@@ -106,11 +123,12 @@ def _dir_candidates(tmp: Path) -> list[Path]:
 
 
 def reap_dirs(*, tmp: Optional[Path] = None, min_age: float = DIR_MIN_AGE_SECONDS,
-              now: Optional[float] = None) -> dict[str, Any]:
-    """Remove BOSS temp directories nothing claims and nothing touched for `min_age`."""
+              now: Optional[float] = None, engine: Any = None) -> dict[str, Any]:
+    """Remove BOSS temp directories nothing claims and nothing touched for `min_age`. Given the
+    engine, a directory a live sibling API process claims is claimed too (BOSSAPP-1643)."""
     tmp = tmp or Path(tempfile.gettempdir())
     now = now if now is not None else time.time()
-    claimed = claimed_dirs()
+    claimed = claimed_dirs(engine)
     removed, kept, freed = [], 0, 0
     for path in _dir_candidates(tmp):
         key = str(path)
@@ -658,14 +676,37 @@ def reap_jobs(engine: Any, settings: Any = None) -> dict[str, int]:
         return JobLeaseService(settings or get_settings()).reap_lost_leases(c, actor="reaper")
 
 
-def tick(engine: Any, settings: Any = None) -> dict[str, Any]:
-    """One reaper pass. Every part is independent: one failing never stops the others."""
+#: The reaper's lease (api_processes.holds): one API process runs the shared passes. A holder
+#: that dies is replaced within the ttl.
+LEADER_FAMILY = "api.reaper"
+LEASE_TTL_SECONDS = 2.5 * INTERVAL_SECONDS
+
+
+def tick(engine: Any, settings: Any = None, *, lead: Optional[bool] = None) -> dict[str, Any]:
+    """One reaper pass. Every part is independent: one failing never stops the others.
+
+    Every API process collects its own children, its own orphaned trees and its own stdio MCP
+    servers. Everything else — the ledger, previews, jobs, leases, directories, containers, disk,
+    tables — is shared, and only the holder of LEADER_FAMILY runs it (BOSSAPP-1643)."""
     global _last_tables
     from ..db import background
 
-    report: dict[str, Any] = {"at": time.time()}
+    if lead is None:
+        from .api_processes import holds
+
+        lead = engine is None or holds(engine, LEADER_FAMILY, ttl_seconds=LEASE_TTL_SECONDS)
+    report: dict[str, Any] = {"at": time.time(), "leader": lead}
     with background():
-        report["processes"] = _safe(lambda: reap_processes(engine))
+        report["processes"] = _safe(lambda: reap_processes(engine, ledger=lead))
+        # Stdio MCP servers idle past their template's TTL, dead ones, and containers whose
+        # creating process is gone (BOSSAPP-850): each process's own.
+        from . import mcp_stdio_supervisor
+
+        report["mcp_stdio"] = _safe(mcp_stdio_supervisor.reap_tick)
+        if not lead:
+            _LAST.clear()
+            _LAST.update(report)
+            return report
         if engine is not None:
             from . import preview_service
 
@@ -682,6 +723,12 @@ def tick(engine: Any, settings: Any = None) -> dict[str, Any]:
                 lambda: preview_service.sweep_preview_workdirs(engine))
         if engine is not None:
             report["jobs"] = _safe(lambda: reap_jobs(engine, settings))
+            # A deployment whose executing API process is gone (crashed, OOM-killed): failed now,
+            # not only at the next boot (BOSSAPP-1643; a live sibling's is never touched).
+            from .delivery_pipeline import fail_orphaned_deployments
+
+            report["orphaned_deployments"] = _safe(
+                lambda: fail_orphaned_deployments(engine, at_boot=False))
 
             def _reconcile_unknown() -> Any:
                 # A job parked in unknown_outcome (an irreversible effect whose call ended without
@@ -705,12 +752,7 @@ def tick(engine: Any, settings: Any = None) -> dict[str, Any]:
 
             report["workspace_snapshots"] = _safe(
                 lambda: workspace_snapshots.reap_expired(engine, settings))
-        # Stdio MCP servers idle past their template's TTL, dead ones, and containers whose
-        # creating process is gone (BOSSAPP-850).
-        from . import mcp_stdio_supervisor
-
-        report["mcp_stdio"] = _safe(mcp_stdio_supervisor.reap_tick)
-        report["dirs"] = _safe(lambda: reap_dirs())
+        report["dirs"] = _safe(lambda: reap_dirs(engine=engine))
         # A run that died never dropped its build-services database (build_services).
         from . import build_services
 

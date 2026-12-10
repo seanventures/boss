@@ -4119,6 +4119,23 @@ CREATE INDEX IF NOT EXISTS idx_owned_resources_open ON owned_resources (resource
   WHERE released_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_owned_resources_owner ON owned_resources (owner_id);
 
+-- EVERY API PROCESS, BY A HEARTBEAT (BOSSAPP-1643, services/api_processes.py). With several worker
+-- processes "alive" is a row, not one process's memory: what a process owns carries its id
+-- (owned_resources.owner_process, deployment_runs.executor_process) and only work whose owner is
+-- gone is ended.
+CREATE TABLE IF NOT EXISTS api_processes (
+  process_id TEXT PRIMARY KEY,   -- <node>:<pid>:<nonce>
+  node TEXT NOT NULL,
+  pid INTEGER NOT NULL,
+  pid_start TEXT,                -- when the OS started that pid: a reused pid is another process
+  started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  heartbeat_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE api_processes ADD COLUMN IF NOT EXISTS pid_start TEXT;
+CREATE INDEX IF NOT EXISTS idx_api_processes_heartbeat ON api_processes (heartbeat_at);
+ALTER TABLE owned_resources ADD COLUMN IF NOT EXISTS owner_process TEXT;
+ALTER TABLE deployment_runs ADD COLUMN IF NOT EXISTS executor_process TEXT;
+
 -- What a kind of work costs the machine (stability spec §4b.2): the memory it must find free to
 -- start (request) and the most it may take (limit), seeded from measured footprints and moved by
 -- the observed peaks of real runs (EWMA of memory.peak). Admission at lease reads this.

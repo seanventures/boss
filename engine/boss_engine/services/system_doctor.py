@@ -173,21 +173,65 @@ def _rss_mb(pid: int) -> float:
         return 0.0
 
 
-def running_builds_here() -> list[dict[str, Any]]:
-    """Each build with live processes in THIS API, and the memory its trees hold."""
+def _build_of(kind: str, owner_id: str, chain: Any) -> Optional[str]:
+    if kind == "code_run":
+        return owner_id
+    if kind == "review_seat":
+        return next(iter(chain or []), None)
+    return None
+
+
+def running_builds_here(engine: Any = None) -> list[dict[str, Any]]:
+    """Each build with live processes on this node, and the memory its trees hold. Given the
+    engine, the builds of EVERY API process here (the ledger's open trees on this node), not only
+    this one's: with several workers the doctor's holder must see its siblings' builds too
+    (BOSSAPP-1643). Without it, or when the ledger cannot be read, this process's own."""
     by_run: dict[str, float] = {}
-    for proc in owned_process.live():
-        o = proc.owner
-        if o is None:
-            continue
-        run_id = o.id if o.kind == "code_run" else next(
-            (i for i in o.chain), None) if o.kind == "review_seat" else None
+    trees: list[tuple[Optional[str], Optional[int], Optional[str]]] = []
+    if engine is not None:
+        try:
+            from .resource_ledger import node_id
+
+            with engine.connect() as c:
+                rows = c.execute(text(
+                    "SELECT handle, pgid, owner_kind, owner_id, owner_chain FROM owned_resources "
+                    "WHERE resource_kind = 'process_group' AND released_at IS NULL "
+                    "AND node = :n AND owner_kind IN ('code_run', 'review_seat')"),
+                    {"n": node_id()}).mappings().all()
+            for r in rows:
+                handle = str(r["handle"] or "")
+                token = handle[6:] if handle.startswith("token:") else None
+                trees.append((_build_of(r["owner_kind"], r["owner_id"], r["owner_chain"]),
+                              r["pgid"], token))
+        except Exception:  # noqa: BLE001 — this process's own, as before
+            trees = []
+            engine = None
+    if engine is None:
+        for proc in owned_process.live():
+            o = proc.owner
+            if o is not None:
+                trees.append((_build_of(o.kind, o.id, o.chain), proc.pgid, proc.token))
+    census = owned_process.processes() if owned_process._proc_available() else None
+    for run_id, pgid, token in trees:
         if not run_id:
             continue
-        pids = owned_process.members(proc.pgid, proc.token)["alive"]
+        pids = owned_process.members(pgid, token, census=census)["alive"]
         by_run[run_id] = by_run.get(run_id, 0.0) + sum(_rss_mb(p) for p in pids)
     return [{"run_id": r, "mem_mb": round(mb, 1)} for r, mb in
             sorted(by_run.items(), key=lambda kv: -kv[1])]
+
+
+def _api_rss_mb(engine: Any) -> float:
+    """The memory of every live API process on this node (this one included)."""
+    pids = [os.getpid()]
+    try:
+        from .api_processes import live_pids_here
+
+        with engine.connect() as c:
+            pids = live_pids_here(c)
+    except Exception:  # noqa: BLE001
+        pass
+    return sum(_rss_mb(p) for p in pids)
 
 
 def _state(connection: Any, key: str) -> dict[str, Any]:
@@ -199,8 +243,8 @@ def collect(engine: Any) -> Signals:
     ooms, swap_rate = _vmstat_deltas()
     census = owned_process.processes() if owned_process._proc_available() else []
     zombies = owned_process.zombie_count(census) if census else 0
-    builds = running_builds_here()
-    boss_mb = sum(b["mem_mb"] for b in builds) + _rss_mb(os.getpid())
+    builds = running_builds_here(engine)
+    boss_mb = sum(b["mem_mb"] for b in builds) + _api_rss_mb(engine)
     sig = Signals(cap=cap, oom_kills_new=ooms, swap_out_mb_s=swap_rate, zombies=zombies,
                   pid1_is_init=_pid1_is_init(), builds=builds, boss_mb=round(boss_mb, 1),
                   used_mb=max(0.0, cap.total_mb - cap.available_mb))
@@ -983,7 +1027,7 @@ def _auto(engine: Any, settings: Any, action: str, sig: Signals, target: str = "
             inst = install_id(c)
         return json.dumps(resource_reaper.reap_docker(engine, install_id=inst))
     if action == "sweep_temp_dirs":
-        return json.dumps(resource_reaper.reap_dirs())
+        return json.dumps(resource_reaper.reap_dirs(engine=engine))
     if action == "prune_boss_disk":
         if not sig.docker:
             return "docker not reachable from the API; the host prune runs after each update"
@@ -1611,15 +1655,25 @@ def last_report() -> dict[str, Any]:
     return dict(_LAST)
 
 
+#: The doctor's lease (api_processes.holds): one API process diagnoses and acts.
+LEADER_FAMILY = "api.system_doctor"
+
+
 def start(engine: Any, settings: Any, *, interval: float = INTERVAL_SECONDS) -> threading.Thread:
     global _THREAD
     if _THREAD is not None and _THREAD.is_alive():
         return _THREAD
 
     def _loop() -> None:
+        from .api_processes import holds
+
         while True:
             time.sleep(interval)
             try:
+                # ONE doctor per install (BOSSAPP-1643): N doctors each set the degradation level
+                # from their own view and ran every automatic fix N times.
+                if not holds(engine, LEADER_FAMILY, ttl_seconds=2.5 * interval):
+                    continue
                 report = tick(engine, settings)
                 if report.get("acted"):
                     _log.info("system doctor acted: %s", report["acted"])

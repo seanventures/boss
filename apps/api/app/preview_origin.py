@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import socket
 import re
 from typing import Any, Awaitable, Callable, Optional
 
@@ -349,34 +350,75 @@ def listen_settings() -> Optional[tuple[str, int]]:
     return (os.environ.get("BOSS_PREVIEW_HOST") or "0.0.0.0").strip() or "0.0.0.0", port
 
 
-async def serve_preview_origin(host: str, port: int) -> Optional[asyncio.Task]:
-    """Start the preview listener on this event loop. Never the process's signal handlers: those
-    belong to the API's own server. A port that cannot be bound is reported, not fatal."""
+def port_free(host: str, port: int) -> bool:
+    """Can this process bind the preview port now? (The way uvicorn binds: SO_REUSEADDR, never
+    SO_REUSEPORT, so exactly one process at a time can hold it.)"""
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    probe = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind((host, port))
+        return True
+    except OSError:
+        return False
+    finally:
+        probe.close()
+
+
+#: How often a process that does not serve the preview origin looks whether it is free.
+RETRY_SECONDS = 15.0
+
+
+async def serve_preview_origin(host: str, port: int, *,
+                               retry_seconds: float = RETRY_SECONDS) -> Optional[asyncio.Task]:
+    """Keep the preview listener served on this event loop. Never the process's signal handlers:
+    those belong to the API's own server.
+
+    EXACTLY ONE API PROCESS SERVES IT (BOSSAPP-1643). Every worker process runs this keeper; the
+    port itself decides: the process that binds it serves, the others look again every
+    `retry_seconds`, so when the serving process ends (a crash, a recycle) another takes the port
+    within that time. A port it cannot bind is reported once, never fatal."""
     import uvicorn
 
-    config = uvicorn.Config(preview_app(), host=host, port=port, lifespan="off",
-                            proxy_headers=False, server_header=False, log_level="warning")
-    server = uvicorn.Server(config)
+    holder: dict[str, Any] = {"server": None, "stop": False}
 
     async def run() -> None:
-        try:
-            await server._serve()   # serve() would capture SIGINT/SIGTERM from the API
-        except SystemExit:
-            print(f"[preview-origin] could not listen on {host}:{port}; previews are unavailable")
-        except asyncio.CancelledError:
-            server.should_exit = True
-            raise
+        said = False
+        while not holder["stop"]:
+            if port_free(host, port):
+                config = uvicorn.Config(preview_app(), host=host, port=port, lifespan="off",
+                                        proxy_headers=False, server_header=False,
+                                        log_level="warning")
+                server = uvicorn.Server(config)
+                holder["server"] = server
+                try:
+                    print(f"[preview-origin] previews served on {host}:{port} (pid {os.getpid()})")
+                    await server._serve()   # serve() would capture SIGINT/SIGTERM from the API
+                except SystemExit:
+                    pass                     # another process bound it first: look again later
+                except asyncio.CancelledError:
+                    server.should_exit = True
+                    raise
+                if server.should_exit and holder["stop"]:
+                    return
+                said = False
+            elif not said:
+                print(f"[preview-origin] {host}:{port} is served by another API process; this "
+                      f"one takes over if it stops")
+                said = True
+            await asyncio.sleep(retry_seconds)
 
     task = asyncio.create_task(run(), name="boss-preview-origin")
-    task.boss_server = server  # type: ignore[attr-defined]
-    print(f"[preview-origin] previews served on {host}:{port}")
+    task.boss_holder = holder  # type: ignore[attr-defined]
     return task
 
 
 async def stop_preview_origin(task: Optional[asyncio.Task]) -> None:
     if task is None:
         return
-    server = getattr(task, "boss_server", None)
+    holder = getattr(task, "boss_holder", None) or {}
+    holder["stop"] = True
+    server = holder.get("server")
     if server is not None:
         server.should_exit = True
     try:

@@ -858,34 +858,52 @@ def fail_hung_deployments(engine, *, max_seconds: int = DEPLOYMENT_MAX_RUNTIME_S
     return {"failed": [r["id"] for r in rows], "never_started": [r["id"] for r in waited]}
 
 
-def fail_orphaned_deployments(engine) -> dict[str, Any]:
+#: Not executing for this long, with no executing process recorded: abandoned (a row inserted
+#: `created` whose execution never began, or a row from before executors were recorded).
+UNOWNED_GRACE_SECONDS = 120
+_IN_FLIGHT = ("created", "running", "planning", "in_progress")
+_ABANDONED = ("the API restarted while this deployment was running, so it was abandoned "
+              "mid-flight. The host may hold a partial release — redeploy to be sure.")
+
+
+def fail_orphaned_deployments(engine, *, at_boot: bool = True) -> dict[str, Any]:
     """Close out deployments whose executing process no longer exists.
 
-    Called at API startup. A deployment executes in a background thread, so a restart abandons
-    it — and the row keeps saying `running`, which the console polls forever and an operator
-    reads as "still going". The work really did stop; saying so is the only accurate option.
+    A deployment executes in a background thread of the API process that started it
+    (deployment_runs.executor_process, stamped by execute_deployment), so that process ending
+    abandons it — and the row keeps saying `running`, which the console polls forever and an
+    operator reads as "still going". The work really did stop; saying so is the only accurate
+    option.
 
-    Deliberately narrow: only rows already marked started, and only at startup, when nothing of
-    this process can be mid-deployment. A periodic sweep with a timeout would eventually kill a
-    slow but healthy deploy, which is a worse failure than a stale row.
+    ONLY WORK WHOSE EXECUTOR IS GONE (BOSSAPP-1643). With one API process "at startup nothing is
+    mid-deployment" was true, and every in-flight row was failed; with several, one worker
+    (re)starting failed every sibling's deploy in flight. Now a row is failed when its executor is
+    not alive (api_processes.is_alive: no fresh heartbeat, or its pid gone on this node). At boot
+    (`at_boot`) a row with NO executor recorded that has not moved for UNOWNED_GRACE_SECONDS is
+    abandoned too (inserted `created` and never started, or from before executors were recorded);
+    the reaper's leader runs the same sweep every minute without that case. A periodic sweep with
+    a timeout would eventually kill a slow but healthy deploy, which is a worse failure than a
+    stale row; this one never touches a deploy whose process is alive.
     """
     from ..db import begin
+    from .api_processes import is_alive, live_ids
 
     with begin(engine) as c:
-        rows = c.execute(
-            sql("UPDATE deployment_runs SET status='failed', finished_at=now(), "
-                "failure_reason = COALESCE(failure_reason, "
-                "  'the API restarted while this deployment was running, so it was abandoned "
-                "mid-flight. The host may hold a partial release — redeploy to be sure.'), "
-                "updated_at=now() "
-                # `created` too. A deployment is inserted as 'created' and only becomes
-                # 'running' once execution starts writing steps — so a worker that died in
-                # between left a row this sweep did not match, and it stayed 'created' with a
-                # step spinning forever. At startup NOTHING of this process is mid-deployment,
-                # so every non-terminal row is abandoned by definition.
-                "WHERE status IN ('created','running','planning','in_progress') "
-                "RETURNING id")).mappings().all()
-    return {"abandoned": len(rows), "ids": [r["id"] for r in rows][:10]}
+        live = live_ids(c)
+        rows = c.execute(sql(
+            "SELECT id, executor_process, "
+            "  COALESCE(updated_at, created_at) < now() - make_interval(secs => :g) AS still "
+            "FROM deployment_runs WHERE status = ANY(:s)"),
+            {"s": list(_IN_FLIGHT), "g": UNOWNED_GRACE_SECONDS}).mappings().all()
+        gone = [r["id"] for r in rows
+                if (r["executor_process"] and not is_alive(r["executor_process"], live))
+                or (at_boot and not r["executor_process"] and r["still"])]
+        failed = c.execute(sql(
+            "UPDATE deployment_runs SET status='failed', finished_at=now(), "
+            "failure_reason = COALESCE(failure_reason, :why), updated_at=now() "
+            "WHERE id = ANY(:ids) AND status = ANY(:s) RETURNING id"),
+            {"ids": gone, "s": list(_IN_FLIGHT), "why": _ABANDONED}).mappings().all() if gone else []
+    return {"abandoned": len(failed), "ids": [r["id"] for r in failed][:10]}
 
 
 def _target_view(row) -> dict[str, Any]:
@@ -1144,6 +1162,13 @@ def execute_deployment(engine, settings: Settings, deployment_run_id: str, *,
             # touch a host after a policy denial.
             return {"status": "blocked", "deployment_run_id": deployment_run_id,
                     "reason": row.get("failure_reason") or "Deployment policy blocked this run"}
+        # WHO EXECUTES IT (BOSSAPP-1643): the API process running this thread, so a sibling's
+        # boot never fails it while it runs, and the reaper fails it once this process is gone.
+        from .api_processes import current_id, registered
+
+        if registered():
+            c.execute(sql("UPDATE deployment_runs SET executor_process = :p WHERE id = :i"),
+                      {"p": current_id(), "i": deployment_run_id})
         trow = c.execute(sql("SELECT * FROM deployment_targets WHERE id = :t"),
                          {"t": row["deployment_target_id"]}).mappings().first()
         if not trow:

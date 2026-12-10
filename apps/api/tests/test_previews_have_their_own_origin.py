@@ -141,7 +141,9 @@ def test_only_a_single_server_process_binds_the_preview_port(monkeypatch):
     assert listen_settings() is None    # tests and plain imports never bind
     assert preview_listen_env(["--host", "0.0.0.0", "--port", "8000"]) == {
         "BOSS_PREVIEW_LISTEN": "1", "BOSS_PREVIEW_HOST": "0.0.0.0"}
-    assert preview_listen_env(["--workers", "4"]) == {}
+    # Several workers each keep the listener; the port lets exactly one serve at a time
+    # (BOSSAPP-1643: test_one_api_process_serves_the_preview_origin).
+    assert preview_listen_env(["--workers", "4"])["BOSS_PREVIEW_LISTEN"] == "1"
     monkeypatch.setenv("BOSS_PREVIEW_LISTEN", "1")
     monkeypatch.setenv("BOSS_PREVIEW_PORT", "3001")
     monkeypatch.setenv("BOSS_PREVIEW_HOST", "0.0.0.0")
