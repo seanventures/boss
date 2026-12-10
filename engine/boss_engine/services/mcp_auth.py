@@ -65,15 +65,24 @@ def engine_session_auth_required() -> bool:
     return raw in _ON_WORDS
 
 
+#: Where BOSS presents its service token when the call's Authorization already carries the
+#: server's OWN sign-in for the tool (web-intel's search key travels as a bearer).
+MCP_TOOLS_TOKEN_HEADER = "X-Boss-Mcp-Token"
+
+
 def _extract_bearer(headers: Mapping[str, str]) -> Optional[str]:
     lowered = {str(k).lower(): str(v) for k, v in headers.items()}
+    # The dedicated header names the CALLER; Authorization may be a tool's own key passed through
+    # (search_web's provider key), so the caller's header is read first when both are present.
+    alt = lowered.get(MCP_TOOLS_TOKEN_HEADER.lower(), "").strip()
+    if alt:
+        return alt
     auth = lowered.get("authorization", "").strip()
     if auth:
         scheme, _, token = auth.partition(" ")
         if scheme.lower() in ("bearer", "dpop") and token.strip():
             return token.strip()
-    alt = lowered.get("x-boss-mcp-token", "").strip()
-    return alt or None
+    return None
 
 
 def _verify_gateway_run_token(token: str) -> Optional[VerifiedMcpCaller]:
@@ -186,22 +195,76 @@ def verify_mcp_tools_caller(
     )
 
 
-def mcp_tools_client_headers(
-    url: str,
-    *,
-    existing_headers: Optional[Mapping[str, str]] = None,
+#: The provenance sources only BOSS's own seed writes (mcp_registry: register/ensure with
+#: ``_seed``; any other caller's claim of them is rewritten on the way in).
+SEEDED_SOURCES = frozenset({"builtin", "builtin_edited"})
+
+
+def _provenance(server: Mapping[str, Any]) -> dict[str, Any]:
+    raw = server.get("provenance") if isinstance(server, Mapping) else None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "{}")
+        except ValueError:
+            raw = {}
+    return dict(raw) if isinstance(raw, Mapping) else {}
+
+
+def is_seeded_row(server: Mapping[str, Any]) -> bool:
+    """Is this MCP server ROW one BOSS itself seeded, still at the address it seeded? A built-in
+    a person re-pointed ("builtin_edited" at another URL) is theirs now; one whose only edit was
+    the Reviewed tick keeps its seeded address and stays first-party."""
+    prov = _provenance(server)
+    source = str(prov.get("source") or "")
+    url = str((server or {}).get("url") or "").strip()
+    if source == "builtin":
+        return True
+    return source == "builtin_edited" and url == str(prov.get("seeded_url") or "").strip()
+
+
+def seeded_row_headers(
+    server: Mapping[str, Any],
+    headers: Optional[Mapping[str, str]] = None,
 ) -> dict[str, str]:
-    """Attach the first-party ``BOSS_MCP_TOOLS_TOKEN`` bearer when calling a bundled mcp-tools
-    host and no Authorization header is already set."""
-    headers = dict(existing_headers or {})
-    if any(k.lower() == "authorization" for k in headers):
-        return headers
+    """THE ONE PLACE BOSS's service token is attached to an outgoing MCP request (R5-2).
+
+    Bound to the ROW, not the URL: only a server row BOSS seeded (``is_seeded_row``) at one of
+    mcp-tools' own listeners (``is_bundled_mcp_tools_url``) gets ``BOSS_MCP_TOOLS_TOKEN``. A URL a
+    person typed — Test connection, a probe before saving, a registration — has no seeded row and
+    never carries it. mcp_registry.auth_headers and call_tool_unattended are the callers.
+
+    ALWAYS IN X-Boss-Mcp-Token, NEVER IN Authorization (#514 re-review). Authorization belongs to
+    the tool's own key: web-intel reads its search provider's key from the bearer, so BOSS's token
+    in Authorization went to Exa as an API key on every install with no search key set."""
+    out = {k: v for k, v in (headers or {}).items() if k.lower() != MCP_TOOLS_TOKEN_HEADER.lower()}
+    if not is_seeded_row(server) or not is_bundled_mcp_tools_url(str(server.get("url") or "")):
+        return out
     token = (os.environ.get(MCP_TOOLS_TOKEN_ENV) or "").strip()
-    if not token:
-        return headers
-    if is_bundled_mcp_tools_url(url):
-        headers["Authorization"] = f"Bearer {token}"
-    return headers
+    if token:
+        out[MCP_TOOLS_TOKEN_HEADER] = token
+    return out
+
+
+#: Every internal service-to-service token a process may hold (internal_tokens.INTERNAL_TOKENS and
+#: the name kg-mcp reads its own under). None of them is ever a tool's key.
+_INTERNAL_TOKEN_ENVS = (MCP_TOOLS_TOKEN_ENV, "BOSS_KG_MCP_HTTP_TOKEN", "BOSS_MCP_HTTP_TOKEN")
+
+
+def is_internal_service_token(value: Optional[str]) -> bool:
+    """Is ``value`` one of BOSS's internal service tokens (constant-time)? A tool server that reads
+    a provider key from its request treats such a value as NO key: BOSS's own sign-in is never
+    forwarded to an outside host, whatever header it arrived in."""
+    presented = str(value or "").strip()
+    if not presented:
+        return False
+    if presented.lower().startswith("bearer "):
+        presented = presented[7:].strip()
+    found = False
+    for env in _INTERNAL_TOKEN_ENVS:
+        known = (os.environ.get(env) or "").strip()
+        if known and hmac.compare_digest(presented.encode("utf-8"), known.encode("utf-8")):
+            found = True
+    return found
 
 
 def _bundled_hosts() -> frozenset[str]:
@@ -248,6 +311,13 @@ def is_bundled_mcp_tools_url(url: str) -> bool:
 
 #: Compose services that are BOSS's own internals, never a person's MCP server.
 INTERNAL_MCP_HOSTS = frozenset({"mcp-tools", "kg-mcp"})
+
+
+def internal_host_problem_in_body(body: Mapping[str, Any], *_request: Any) -> Optional[str]:
+    """The internal-host refusal for a request body's ``url`` (the API's before-step-up check on
+    every route that contacts or saves a person-supplied MCP URL)."""
+    url = body.get("url") if isinstance(body, Mapping) else None
+    return internal_mcp_host_problem(str(url)) if isinstance(url, str) and url.strip() else None
 
 
 def internal_mcp_host_problem(url: str) -> Optional[str]:

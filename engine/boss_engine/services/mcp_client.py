@@ -151,7 +151,8 @@ def describe_failure(error: BaseException, url: str = "") -> str:
             from .mcp_auth import MCP_TOOLS_TOKEN_ENV, is_bundled_mcp_tools_url, missing_mcp_tools_token
 
             try:
-                sent_auth = "authorization" in {k.lower() for k in error.request.headers}
+                sent_auth = bool({"authorization", "x-boss-mcp-token"}
+                                 & {k.lower() for k in error.request.headers})
             except Exception:  # noqa: BLE001
                 sent_auth = False
             if (not sent_auth and is_bundled_mcp_tools_url(request_url)
@@ -433,10 +434,10 @@ class MCPClient:
         # No token passthrough (IDENTITY.md §7.14): an upstream server gets only its OWN stored auth,
         # never a BOSS session, key, run token, DPoP proof or egress credential.
         from boss_engine.identity.tokens import refuse_passthrough
-        from .mcp_auth import mcp_tools_client_headers
 
+        # BOSS's service token is never added here by URL (R5-2): it travels only in the headers
+        # mcp_registry.auth_headers built for a seeded server row (mcp_auth.seeded_row_headers).
         upstream = refuse_passthrough(headers or {})
-        upstream = mcp_tools_client_headers(url, existing_headers=upstream)
         if url.startswith("stdio://"):
             # A STDIO SERVER (BOSSAPP-850): the supervisor runs it in a sandboxed container and
             # bridges it to a loopback streamable-HTTP listener. Its own auth becomes the env
@@ -665,10 +666,8 @@ class MCPClient:
     def _upstream(self, url: str, headers: Optional[dict], extra: Optional[dict] = None
                   ) -> dict:
         from boss_engine.identity.tokens import refuse_passthrough
-        from .mcp_auth import mcp_tools_client_headers
 
         upstream = refuse_passthrough(headers or {})
-        upstream = mcp_tools_client_headers(url, existing_headers=upstream)
         if extra:
             upstream = {**upstream, **refuse_passthrough(extra)}
         return upstream

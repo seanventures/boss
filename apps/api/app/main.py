@@ -7533,11 +7533,14 @@ def list_mcp(project_id: str, check: Literal["none", "stale", "now"] = "none",
     return {"project_id": project_id, "items": items}
 
 
+from boss_engine.services.mcp_auth import internal_host_problem_in_body  # noqa: E402
+
 #: Actors only BOSS's own code paths act as; never accepted from a client's request body.
 RESERVED_MCP_ACTORS = frozenset({"bootstrap"})
 
 
 @app.post("/v1/mcp/servers", status_code=201)
+@identity_guard.checks_before_step_up(internal_host_problem_in_body)
 @permit(P.MCP_SERVER_REVIEW, scope=Scope.project(body="project_id"))
 def register_mcp(payload: McpServerRegisterRequest):
     # RESERVED FOR BOSS'S OWN SEED. A client may not claim a built-in's provenance or the seed's
@@ -7639,7 +7642,25 @@ def export_mcp_bundle(server_id: str, project_id: str, actor: str = "ceo"):
     return Response(content=content, media_type="application/vnd.boss.capability+json")
 
 
+def _repoint_problem(body: dict, path_params: dict, query: dict) -> Optional[str]:
+    """An edit is refused for an internal host only when it CHANGES the URL: saving a built-in's
+    sign-in sends (or once sent) its own unchanged mcp-tools address."""
+    url = body.get("url") if isinstance(body, dict) else None
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        with begin(engine) as connection:
+            current = get_mcp_server(connection, str(query.get("project_id") or ""),
+                                     str(path_params.get("server_id") or ""))
+    except Exception:  # noqa: BLE001 — unknown here; the handler decides after step-up
+        return None
+    if current is not None and str(current.get("url") or "").strip() == url.strip():
+        return None
+    return internal_host_problem_in_body(body)
+
+
 @app.patch("/v1/mcp/servers/{server_id}")
+@identity_guard.checks_before_step_up(_repoint_problem)
 @permit(P.MCP_SERVER_REVIEW, scope=Scope.project(query="project_id"))
 def toggle_mcp(
     server_id: str,

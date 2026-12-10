@@ -109,3 +109,24 @@ export function stepUpCode(data: unknown): { code?: "step_up_required" } {
         && ["error", "code", "detail"].some((k) => said((v as Record<string, unknown>)[k], depth + 1)));
   return said(data) ? { code: "step_up_required" } : {};
 }
+
+/** Identity refusal codes as words, for display layers (the toast) that must never show a code.
+ *  Only an exact code is replaced; any other text is returned as it is. */
+const CODE_WORDS: Record<string, string> = {
+  step_up_required: "Confirm it's you, then try again.",
+  step_up_not_confirmed: "Confirm it's you, then try again.",
+  step_up_cancelled: "Not sent: you cancelled the check. Try again to confirm it's you.",
+  unauthenticated: "Your session ended. Sign in again.",
+  csrf_failed: "This page is out of date. Reload it and try again.",
+  forbidden: "You do not have permission to do this.",
+};
+
+export function codeInWords(message: string): string {
+  const said = String(message ?? "").trim();
+  if (CODE_WORDS[said]) return CODE_WORDS[said];
+  // The console's own "<outcome>, <code>" toasts ("Test failed, step_up_required") keep their
+  // outcome; any other sentence that happens to end in a code-like word keeps all its detail.
+  const ours = /^(Test failed|Not saved|Not sent|Failed), ([a-z_]+)$/.exec(said);
+  if (ours && CODE_WORDS[ours[2]]) return `${ours[1]}, ${CODE_WORDS[ours[2]]}`;
+  return message;
+}

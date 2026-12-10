@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState, useTransition, ReactNode } from 'react';
+import { codeInWords } from '../lib/api-error';
 import { useConsoleRefresh } from "./use-console-refresh";
 import { useFormStatus } from 'react-dom';
 
@@ -38,7 +39,9 @@ export function showToast(type: ToastType, message: string): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(
       new CustomEvent('boss:toast', {
-        detail: { type, message },
+        // THE TOAST LAYER NEVER SHOWS AN API CODE (R5-3): a bare "step_up_required" (or another
+        // identity code) a caller passed through is said in words here, once, for every toast.
+        detail: { type, message: codeInWords(message) },
       }),
     );
   }

@@ -229,6 +229,13 @@ export function stepUpNotConfirmedSentence(label?: string): string {
     + `was not completed. Press ${label || "it"} again to confirm.`;
 }
 
+/** The same refusal for a form that keeps its own error line: what to confirm, and the retry.
+ *  "Confirm it's you to add a server. Nothing was sent — press Add server again to retry." */
+export function stepUpRetrySentence(label?: string, purpose?: string): string {
+  return `Confirm it's you to ${purpose || "continue"}. Nothing was sent — press `
+    + `${label || "it"} again to retry.`;
+}
+
 function stepUpNotConfirmed(label?: string): Response {
   return new Response(
     JSON.stringify({ error: "step_up_required", code: "step_up_not_confirmed",
