@@ -34,14 +34,36 @@ PREFIX = "shared:"
 SWEEP_PROBABILITY = 0.01
 
 
+#: A call with no connection of its own (`db=None`) runs on this small pool, never the
+#: requests': a page read that claims a throttle while it holds its own connection must not wait
+#: for another from the pool every other request draws on (a console burst starved sign-in).
+OWN_POOL_SIZE = 1
+OWN_POOL_OVERFLOW = 4
+OWN_POOL_TIMEOUT_S = 5.0
+_OWN: dict[str, Any] = {}
+
+
+def _own_engine() -> Any:
+    from .db import get_engine
+
+    shared = get_engine()
+    key = str(shared.url)
+    own = _OWN.get(key)
+    if own is None:
+        from sqlalchemy import create_engine
+
+        own = create_engine(shared.url, future=True, pool_pre_ping=True, pool_size=OWN_POOL_SIZE,
+                            max_overflow=OWN_POOL_OVERFLOW, pool_timeout=OWN_POOL_TIMEOUT_S)
+        _OWN[key] = own
+    return own
+
+
 @contextmanager
 def _connection(db: Any) -> Iterator[Any]:
     if db is not None and hasattr(db, "execute"):
         yield db
         return
-    from .db import begin
-
-    with begin(db) as c:
+    with (db if db is not None else _own_engine()).begin() as c:
         yield c
 
 

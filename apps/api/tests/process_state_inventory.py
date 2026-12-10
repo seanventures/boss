@@ -19,6 +19,8 @@ KINDS = ("cache", "registry", "process", "truth")
 SIZES = ("S", "M", "L")
 
 STATE: dict[str, tuple[str, str, str, str]] = {
+    'engine/boss_engine/shared_state.py:_OWN': ('process', '', "this process's own small connection pool for shared_state calls (never the requests' pool)",
+        ''),
     'apps/api/app/identity_guard.py:_TWINS': ('process', '', 'warn-once set for writing-GET twins seen by this process',
         ''),
     'apps/api/app/main.py:_db_health_cache': ('cache', '', 'DB reachability for /health, refreshed every 15s; per-process liveness by design',
