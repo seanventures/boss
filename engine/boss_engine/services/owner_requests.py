@@ -110,12 +110,14 @@ def ask(owner: str, kind: str, args: dict, *, timeout: float = DEFAULT_TIMEOUT_S
 
     if owner == current_id():
         return _HANDLERS[kind](dict(args))
-    with _db() as c:
-        if random.random() < SWEEP_PROBABILITY:
+    if random.random() < SWEEP_PROBABILITY:
+        # Its own transaction: an OwnerGone below must not roll the sweep back.
+        with _db() as c:
             # Answered rows a day on, and rows NEVER answered (an owner that died, or whose thread
             # stopped, before taking them) a day after they were asked.
             c.execute(text("DELETE FROM owner_requests WHERE done_at < now() - interval '1 day' "
                            "OR created_at < now() - interval '1 day'"))
+    with _db() as c:
         if not is_alive(owner, live_ids(c)):
             raise OwnerGone(owner)
         req = int(c.execute(text(
