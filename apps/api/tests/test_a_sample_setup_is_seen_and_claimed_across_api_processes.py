@@ -83,10 +83,18 @@ def test_a_final_save_that_fails_is_retried(engine, monkeypatch):
     monkeypatch.setattr(sp, "_save", blip)
     monkeypatch.setattr(sp, "FINAL_SAVE_RETRY_SECONDS", 0.05)
     sp._final_save(job)
+    from sqlalchemy import text
+
+    def row_state():
+        with engine.connect() as c:
+            return c.execute(text("SELECT state FROM sample_project_jobs WHERE id = :i"),
+                             {"i": job.id}).scalar()
+
     end = time.monotonic() + 10
-    while sp.latest_job(org, KEY).state != "done":
+    while row_state() != "done":               # the ROW, as every other process reads it
         assert time.monotonic() < end, "the final save was never retried"
         time.sleep(0.05)
+    assert calls["n"] >= 2
     with sp._JOBS_GUARD:
         sp._JOBS.pop(job.id, None)              # another process reads the row, not this Job
     assert sp.latest_job(org, KEY).state == "done"
