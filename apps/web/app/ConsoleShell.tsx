@@ -47,6 +47,7 @@ import { addCommandsFor, addHref, KIT_ADD_EVENT, writeKitParams } from "./skills
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -127,6 +128,7 @@ import { Face } from "../components/identity/kit";
 import { avatarTone } from "../lib/identity/avatar";
 import { shellHeading, shownArea } from "../lib/shell-heading";
 import { looksStarved, releaseStreamsHere, resumeStreamsHere } from "../lib/long-lived";
+import { learnArea, warmArea, warmStats } from "../lib/area-warm";
 import { asShell, moveLanded, setSoftMove, SOFT_RELOAD_MS, SOFT_REPUSH_MS, softMoveStep } from "../lib/soft-move";
 import { requestsInFlight } from "../lib/px-cache";
 
@@ -499,6 +501,25 @@ export const RAIL_PREFETCH_DWELL_MS = 200;
 export const RAIL_PREFETCH_EVERY_MS = 50_000;
 export const SOFT_STUCK_MS = 60_000;
 
+type SoftAsked = { key: string; at: number; href: string; first: number; renders: number;
+                   repushes: number; reloaded: boolean; renderAt?: number; warmedAt?: number; servedAt?: number };
+
+/** The last moves' timelines (window.__bossMoves), newest last. */
+export type MoveTimeline = { href: string; pressed: number; answered: number | null; landed: number;
+                             warmed: number; served: number };
+function recordMove(asked: SoftAsked | null, stats: { warmed: number; served: number }): void {
+  if (!asked || typeof window === "undefined") return;
+  try {
+    const w = window as unknown as { __bossMoves?: MoveTimeline[] };
+    const list = w.__bossMoves ?? (w.__bossMoves = []);
+    const t0 = asked.first;
+    list.push({ href: asked.href, pressed: 0, answered: asked.renderAt !== undefined ? asked.renderAt - t0 : null,
+                landed: Date.now() - t0, warmed: stats.warmed - (asked.warmedAt ?? stats.warmed),
+                served: stats.served - (asked.servedAt ?? stats.served) });
+    if (list.length > 60) list.shift();
+  } catch { /* diagnostics only */ }
+}
+
 /** Has the router committed the soft navigation to `pending`? Its pathname, area and project are
  *  on the URL now (the shell may still tidy the rest, e.g. put `org=` back). */
 export function softNavigationLanded(pending: string, pathname: string, query: string): boolean {
@@ -677,9 +698,21 @@ function ConsoleShellInner({
   // The router's committed query, for callbacks that outlive a render (the soft-move watchdog).
   const queryRef = useRef(queryString);
   queryRef.current = queryString;
+  // The project on screen, for an area's warmed reads when the URL does not name one.
+  const warmProjectRef = useRef<string | null>(scope.projectId ?? null);
+  warmProjectRef.current = scope.projectId ?? null;
   // Server renders that have landed in this document (a new renderToken, or new areas).
   const rendersLanded = useRef(0);
-  useEffect(() => { rendersLanded.current += 1; }, [renderToken, loadedAreas]);
+  // The soft move in flight (softLoad, below). `first`: when it was first asked; `renders`: the
+  // render count when it was last pushed; `repushes`/`reloaded`: what the watchdog did for it;
+  // `renderAt`: when a server answer first arrived after the push.
+  const softAskedRef = useRef<SoftAsked | null>(null);
+  useEffect(() => {
+    rendersLanded.current += 1;
+    // When the move's server answer arrived (the move's timeline, below).
+    const asked = softAskedRef.current;
+    if (asked && asked.renderAt === undefined) asked.renderAt = Date.now();
+  }, [renderToken, loadedAreas]);
   const loadedRef = useRef<string[] | undefined>(loadedAreas);
   loadedRef.current = loadedAreas;
   const activeRef = useRef<string>(active);
@@ -906,8 +939,7 @@ function ConsoleShellInner({
   // `first`: when this move was first asked; `query`: the router's committed query when it was
   // last pushed (the watchdog compares it, lib/soft-move.ts); `repushes`/`reloaded`: what the
   // watchdog has done for it already.
-  const softAsked = useRef<{ key: string; at: number; href: string; first: number; renders: number;
-                             repushes: number; reloaded: boolean } | null>(null);
+  const softAsked = softAskedRef;
   const softLoad = useCallback((href: string, key: string, again = false) => {
     const prev = softAsked.current;
     if (!again && prev && prev.key === key) return;  // already on its way: never two pushes for one move
@@ -915,6 +947,9 @@ function ConsoleShellInner({
     softAsked.current = { key, at: Date.now(), href, first: same ? prev!.first : Date.now(),
                           renders: rendersLanded.current, repushes: same ? prev!.repushes : 0,
                           reloaded: same ? prev!.reloaded : false };
+    const before = warmStats();
+    softAsked.current.warmedAt = before.warmed;
+    softAsked.current.servedAt = before.served;
     // Held back while it is in flight: a page's own URL write would make the router discard it.
     setSoftMove(href);
     const here = `${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -931,6 +966,10 @@ function ConsoleShellInner({
     setSoftSlow(null);
     if (href === here) router.replace(href, { scroll: false });
     else router.push(href, { scroll: false });
+    // THE AREA'S OWN READS START NOW, beside the render, not after it (lib/area-warm.ts). After
+    // the push, so the router's request is the first in the browser's queue.
+    const targetArea = new URLSearchParams(href.split("?")[1] ?? "").get("area");
+    if (targetArea) warmArea(targetArea, want ?? now ?? warmProjectRef.current, globalThis.fetch);
   }, [router]);
   // How long the move in flight has taken: "slow" says so with Try again; "stuck" says it could not.
   const [softSlow, setSoftSlow] = useState<"slow" | "stuck" | null>(null);
@@ -1077,6 +1116,19 @@ function ConsoleShellInner({
     // area), this one is owed and starts the moment it lands, never alongside it.
     refreshCoordinator.request("now");
   }, [refreshCoordinator, softLoad]);
+  // WHAT AN AREA READS AS IT OPENS IS LEARNED, for its next press (lib/area-warm.ts). In a LAYOUT
+  // effect: the area's panels start their reads in their own (passive) effects of the same commit,
+  // and every layout effect runs before any of those — a passive effect here would miss them.
+  const learnedFor = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (routeMode) return;
+    const q = new URLSearchParams(queryString);
+    const area = q.get("area") ?? activeRef.current;
+    const key = `${area}:${q.get("project_id") ?? ""}`;
+    if (learnedFor.current === key || !loadedRef.current?.includes(area)) return;
+    learnedFor.current = key;
+    learnArea(area, q.get("project_id") ?? warmProjectRef.current);
+  }, [queryString, routeMode, loadedAreas]);
   // The area this document opened on is kept from the first soft render on (keptAreas).
   useEffect(() => {
     if (routeMode || !loadedRef.current?.includes(activeRef.current)) return;
@@ -1088,6 +1140,11 @@ function ConsoleShellInner({
   // The soft navigation has landed once Next's search params say so (they change on commit).
   useEffect(() => {
     if (softPending && softNavigationLanded(softPending, window.location.pathname, queryString)) {
+      // EACH MOVE'S TIMELINE, for the measurement harness (release re-measure, 2026-12-09: one
+      // move held its loading bar 13.6 s while its requests were done by 1.1 s, and nothing said
+      // which wait it was). `window.__bossMoves`: pressed, server answer arrived (the first render
+      // after the push), landed; and how many reads the press warmed and the area then took.
+      recordMove(softAsked.current, warmStats());
       setSoftPending(null);
       setSoftMove(null);
       // THE AREA ON SCREEN IS KEPT (lib/area-loading.ts keptAreas): the next soft render has it
@@ -1188,6 +1245,8 @@ function ConsoleShellInner({
       if (Date.now() - last < RAIL_PREFETCH_EVERY_MS) return;
       prefetchedAt.current.set(href, Date.now());
       router.prefetch(href, { kind: "full" } as unknown as Parameters<typeof router.prefetch>[1]);
+      // Its data too, not only its page: the reads it makes as it opens (lib/area-warm.ts).
+      warmArea(id, url.searchParams.get("project_id") ?? warmProjectRef.current, globalThis.fetch, "dwell");
     } catch { /* no router prefetch (a test, an old router): the press still works */ }
   }, [router, routeMode, areaCan]);
   const railIntent = useCallback((target: EventTarget | null, how: "hover" | "leave" | "focus",

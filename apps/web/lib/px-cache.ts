@@ -28,6 +28,7 @@
  */
 
 /** A kept answer older than this is not drawn after a page load (it would mislead, not help). */
+import { dropLearned, dropWarm, isWarming, noteRead, noteReadTook, setWarmScope, takeWarm } from "./area-warm";
 import { onChanged } from "../app/changed";
 import { WRITING_GET_TWIN_HEADER, WRITING_GET_TWIN_SUFFIX } from "./writing-get";
 
@@ -63,6 +64,7 @@ export function onPxChanged(fn: () => void): () => void {
 /** A console change (app/changed.ts `boss:changed`, fired by every write that succeeded): nothing
  *  read before it may be drawn as the current answer again. */
 export function pxChanged(): void {
+  dropWarm();
   for (const fn of [...forgetters]) { try { fn(); } catch { /* never fail a change over a reader */ } }
   order += 1;
   changedAt = order;
@@ -135,8 +137,19 @@ export function watchWrites(): void {
   const watched: Fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
     // A prefetch (the rail's, ConsoleShell prefetchArea) is asked ahead of need: it is never a
     // request the person is waiting on, so it never makes the pool look starved.
+    // AN AREA'S READS START WITH THE PRESS (lib/area-warm.ts): a read the area asked for ahead of
+    // its render is answered from that request; a warming request itself, like a prefetch, is
+    // never one the person waits on.
+    const warming = isWarming(init);
+    const warmed = warming ? null : takeWarm(input, init);
+    if (warmed) {
+      const answer = await warmed.catch(() => null);
+      if (answer) return answer;
+    }
+    if (!warming) noteRead(input, init);
+    const started = Date.now();
     let counted = false;
-    try { counted = !hasHeader(input, init, PREFETCH_HEADER); } catch { counted = true; }
+    try { counted = !warming && !hasHeader(input, init, PREFETCH_HEADER); } catch { counted = true; }
     if (counted) flying += 1;
     let response: Response;
     try {
@@ -144,6 +157,7 @@ export function watchWrites(): void {
     } finally {
       if (counted) flying = Math.max(0, flying - 1);
     }
+    if (!warming) { try { noteReadTook(input, init, Date.now() - started); } catch { /* diagnostics */ } }
     try {
       if (endsKeptAnswers(input, init, response)) pxChanged();
     } catch { /* never fail a request over the cache */ }
@@ -209,6 +223,7 @@ export function onPxScope(fn: (next: string | null) => void): () => void {
 
 export function setPxCacheScope(next: string | null): void {
   if (next === scope) return;
+  setWarmScope(next);
   for (const fn of [...scopeListeners]) {
     try { fn(next); } catch { /* a listener never stops the change */ }
   }
@@ -226,6 +241,9 @@ export function setPxCacheScope(next: string | null): void {
 
 /** Sign-out: empty this tab's kept reads before leaving (components/identity/account-menu). */
 export function dropPxKept(): void {
+  // What each area was learned to read (area-warm: project and run ids, a search's text) too.
+  dropLearned();
+  dropWarm();
   memory.clear();
   dropKept();
   dropChatDrafts();

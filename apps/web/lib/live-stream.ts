@@ -221,7 +221,7 @@ function covers(cover: Cover | null, want: Want | null): boolean {
 
 /** The one URL for everything the visible tabs asked. Tabs on different projects share the org
  *  stream (rows are filtered per tab); if the API refuses the org, the most-asked project wins. */
-function unionOf(all: Want[], narrow: boolean, preferred: string | null): Cover | null {
+function unionOf(all: Want[], narrow: boolean, preferred: string | null, org = false): Cover | null {
   if (!all.length) return null;
   const sources = new Set<LiveSource>();
   const runs: string[] = [];
@@ -234,7 +234,7 @@ function unionOf(all: Want[], narrow: boolean, preferred: string | null): Cover 
   if (!runs.length) for (const k of RUN_SCOPED) sources.delete(k);
   if (!sources.size) return null;
   let project: string | null = null;
-  if (projects.size === 1) project = [...projects.keys()][0];
+  if (projects.size === 1 && !(org && !narrow)) project = [...projects.keys()][0];
   else if (narrow) {
     let best = -1;
     for (const [p, n] of projects) {
@@ -345,6 +345,12 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
   let openUrl: string | null = null;
   let pending: Timer | null = null;
   let narrow = false;
+  // ONE STREAM ACROSS PROJECT SWITCHES (release re-measure, 2026-12-09: 36 reconnects in 7 min,
+  // one per project change). Once the person has moved between projects, the connection is the
+  // org's, filtered per tab (receive), and a later switch changes the filter, not the
+  // connection. If the API will not stream the org to this person (no `ready`, or an error
+  // before it), it narrows to the project as before.
+  let orgWide = false;
   let orgTimer: Timer | null = null;
   let releaseLock: (() => void) | null = null;
   let abortLock: AbortController | null = null;
@@ -365,8 +371,12 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
     for (const [id, o] of others) if (now() - o.at > 3 * LIVE_HEARTBEAT_MS) others.delete(id);
     const all = [mine(), ...[...others.values()].map((o) => o.want)].filter((w): w is Want => !!w);
     const projects = new Set(all.map((w) => w.project));
-    if (projects.size <= 1) narrow = false;
-    const want = unionOf(all, narrow, project);
+    // The union moved from one project to another (this tab's switch, or another tab's): org-wide
+    // from now on, so the next switch keeps the connection.
+    const only = projects.size === 1 ? [...projects][0] : undefined;
+    if (cover?.project && only && only !== cover.project) orgWide = true;
+    if (projects.size <= 1 && !orgWide) narrow = false;
+    const want = unionOf(all, narrow, project, orgWide);
     const url = want ? liveUrl(want.project, new Set(want.sources), want.runs) : null;
     if (url === openUrl && !force) { announce(); refreshUp(); return; }
     // A REOPEN CLOSES FIRST: two connections at once is what starved the pool.
@@ -411,13 +421,16 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
     es.addEventListener("bye", () => { if (source === es) reconcile(true); });
     // EventSource reconnects by itself (with Last-Event-ID); until it says `ready` again the
     // subscribers poll slowly.
+    const askedOrg = want.project === null && (orgWide || projects.size > 1);
     es.onerror = () => {
+      // The org refused before it ever came up: narrow at once, not after LIVE_ORG_READY_MS.
+      if (source === es && !coverUp && askedOrg && !narrow) { narrow = true; schedule(); return; }
       if (source !== es || !coverUp) return;
       coverUp = false;
       announce(); refreshUp();
     };
     // The org stream across projects: if it never comes up, the API refused it here; narrow.
-    if (want.project === null && projects.size > 1) {
+    if (askedOrg) {
       orgTimer = setTimer(() => {
         orgTimer = null;
         if (source === es && !coverUp) { narrow = true; reconcile(true); }
@@ -586,6 +599,7 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
       // ANOTHER PERSON: nothing of the last one's stream stays — not the channel, not the cursor.
       leave();
       scope = next;
+      orgWide = false; narrow = false;
       lastId = null; lastIdProject = null;
       delivered.clear(); order.length = 0;
       if (upSeen && visible) { upSeen = false; for (const s of [...subs]) s.onState?.(false); }
