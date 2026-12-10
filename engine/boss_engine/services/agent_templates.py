@@ -801,24 +801,24 @@ def start_model_pass(engine: Engine, settings: Any, project_id: str, *, actor: s
 
     now = time.time()
     me = current_id()
-    answer: dict[str, Any] = {}
-
-    def claim(current: Any) -> Any:
-        current = current if isinstance(current, dict) else {}
+    # Read, decide (liveness on its own connection, never inside a write), then one
+    # compare-and-set: two processes pressing at once start one pass; a read never writes.
+    for _ in range(3):
+        current = shared_state.get(_pass_key(project_id))
+        shown = {k: v for k, v in current.items() if k != "by"} if isinstance(current, dict) else {}
         if _pass_running(current):
-            answer.update({k: v for k, v in current.items() if k != "by"}, state="running")
-            return current
-        last = float(current.get("finished_at") or 0.0)
+            return {**shown, "state": "running"}
+        last = float(shown.get("finished_at") or 0.0)
         if not force and last and now - last < COOLDOWN_SECONDS:
-            answer.update({k: v for k, v in current.items() if k != "by"}, state="cooldown",
-                          retry_after_s=int(COOLDOWN_SECONDS - (now - last)))
-            return current
-        return {"state": "running", "started_at": now, "finished_at": None, "result": None,
-                "by": me}
-
-    shared_state.mutate(_pass_key(project_id), claim, ttl=PASS_KEEP_SECONDS)
-    if answer:
-        return answer
+            return {**shown, "state": "cooldown",
+                    "retry_after_s": int(COOLDOWN_SECONDS - (now - last))}
+        claimed = {"state": "running", "started_at": now, "finished_at": None, "result": None,
+                   "by": me}
+        if shared_state.swap(_pass_key(project_id), current, claimed, ttl=PASS_KEEP_SECONDS):
+            break
+    else:
+        got = model_pass_status(project_id)
+        return {**got, "state": "running"} if got.get("state") == "running" else got
 
     def run() -> None:
         try:

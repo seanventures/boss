@@ -186,6 +186,33 @@ def mutate(key: str, change: Callable[[Any], Any], *, ttl: Optional[float] = Non
     return new
 
 
+def swap(key: str, expected: Any, new: Any, *, ttl: Optional[float] = None,
+         db: Any = None) -> bool:
+    """Compare-and-set in ONE statement: put `new` under `key` only when what is kept there is
+    still `expected` (None: nothing kept, or kept past its ttl). True when it was put. A caller
+    decides on a value it read (liveness and all, on no connection of ours), then swaps: two
+    processes deciding at once get one winner, and a read never writes (never re-stamps a ttl)."""
+    params = {"k": _key(key), "n": json.dumps(new, default=str), "e": json.dumps(expected, default=str),
+              "t": None if ttl is None else float(ttl)}
+    with _connection(db) as c:
+        if expected is None:
+            row = c.execute(text(
+                "INSERT INTO system_state (key, value, updated_at) VALUES (:k, "
+                "  jsonb_build_object('v', CAST(:n AS JSONB)) || " + _UNTIL_SQL + ", now()) "
+                "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now() "
+                "WHERE (system_state.value ? 'until' "
+                "       AND (system_state.value->>'until')::timestamptz <= now()) "
+                "   OR system_state.value->'v' = 'null'::jsonb RETURNING 1"), params).first()
+        else:
+            row = c.execute(text(
+                "UPDATE system_state SET value = jsonb_build_object('v', CAST(:n AS JSONB)) || "
+                + _UNTIL_SQL + ", updated_at = now() WHERE key = :k "
+                "AND value->'v' = CAST(:e AS JSONB) "
+                "AND (NOT value ? 'until' OR (value->>'until')::timestamptz > now()) RETURNING 1"),
+                params).first()
+    return row is not None
+
+
 def take(key: str, default: Any = None, *, db: Any = None) -> Any:
     """The value under `key`, removed in the same statement (once, whoever asks first)."""
     with _connection(db) as c:

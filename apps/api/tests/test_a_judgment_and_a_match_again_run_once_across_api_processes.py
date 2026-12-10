@@ -143,3 +143,39 @@ def test_a_pass_running_past_its_bound_is_not_running(engine, monkeypatch):
         assert time.monotonic() < end
         time.sleep(0.1)
     shared_state.forget(agent_templates._pass_key(project))
+
+
+# ── review round 4: a read never keeps a claim alive ────────────────────────────────────────────
+
+def _until(engine, key: str):
+    from sqlalchemy import text
+
+    with engine.connect() as c:
+        return c.execute(text("SELECT value->>'until' FROM system_state WHERE key = :k"),
+                         {"k": "shared:" + key}).scalar()
+
+
+def test_watchers_never_restamp_a_claims_ttl(engine):
+    key = (PROJECT, f"wf-{uuid.uuid4().hex[:6]}", "", "hash")
+    with api_workers(1) as (sibling,):
+        sid = ask(sibling, "id")
+        assert ask(sibling, "call", f"{__name__}:claim_in_sibling", list(key)) is None
+        before = _until(engine, step_staffing._claim_key(key))
+        time.sleep(1.1)
+        for _ in range(3):                   # watchers here: claims, judging(), the elsewhere read
+            assert step_staffing._claim(key) == sid
+            assert step_staffing._judged_elsewhere(key) == sid
+        assert _until(engine, step_staffing._claim_key(key)) == before, "no read re-stamped it"
+    step_staffing._unclaim(key)
+
+
+def test_swap_gives_one_winner_and_a_read_never_writes(engine):
+    from boss_engine import shared_state
+
+    key = f"swaptest:{uuid.uuid4().hex[:6]}"
+    assert shared_state.swap(key, None, {"by": "a"}, ttl=60) is True
+    assert shared_state.swap(key, None, {"by": "b"}, ttl=60) is False, "already kept"
+    assert shared_state.swap(key, {"by": "x"}, {"by": "b"}, ttl=60) is False, "not what was read"
+    assert shared_state.swap(key, {"by": "a"}, {"by": "b"}, ttl=60) is True
+    assert shared_state.get(key) == {"by": "b"}
+    shared_state.forget(key)

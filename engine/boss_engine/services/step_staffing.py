@@ -1784,22 +1784,25 @@ def _alive(process_id: str) -> bool:
 
 def _claim(key: tuple[str, str, str, str]) -> Optional[str]:
     """Take the judgment for `key` for this process. None when taken here; else the id of the
-    live process judging it now."""
+    live process judging it now. Liveness is read BEFORE any write (never on a connection opened
+    inside another), and the claim is one compare-and-set (shared_state.swap): a read never
+    re-stamps a claim's ttl, so only its holder keeps it alive."""
     from .. import shared_state
     from .api_processes import current_id
 
     me = current_id()
-    seen: dict[str, Any] = {}
-
-    def change(current: Any) -> Any:
+    for _ in range(3):
+        current = shared_state.get(_claim_key(key))
         by = current.get("by") if isinstance(current, dict) else None
         if by and by != me and _alive(by):
-            seen["by"] = by
-            return current
-        return {"by": me}
-
-    shared_state.mutate(_claim_key(key), change, ttl=CLAIM_TTL_SECONDS)
-    return seen.get("by")
+            return by
+        if by == me:
+            return None
+        if shared_state.swap(_claim_key(key), current, {"by": me}, ttl=CLAIM_TTL_SECONDS):
+            return None
+    holder = shared_state.get(_claim_key(key))
+    by = holder.get("by") if isinstance(holder, dict) else None
+    return by if by and by != me else None
 
 
 #: A release of the claim that failed is retried this often, for at most CLAIM_TTL_SECONDS (the
