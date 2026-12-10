@@ -3,7 +3,12 @@
 A spend is reserved before the effect. The receipt's dedupe key is the change, so a
 repeat returns that receipt and does not reserve again or write a second effect.
 Regenerate uses a fixed local alternate. Nothing here calls a model vendor.
-The ledger is in-process: dedupe holds for this service instance.
+
+An ElementSelectService keeps its ledger on the instance (a test's own). The API's is
+SharedElementSelectService (BOSSAPP-1642): the whole ledger (marks, reserved budget,
+receipts by dedupe key, the effect count, dead letters) is ONE shared_state row, changed under
+its row lock, so a change applied on one API worker is a reused receipt on every other and the
+budget is one budget.
 """
 from __future__ import annotations
 
@@ -308,3 +313,101 @@ def _text(value: str, message: str) -> str:
             raise ElementSelectError(message, code="invalid")
         raise ElementSelectError(message, code="invalid")
     return text
+
+
+
+#: What the shared ledger keeps of its history (the counts stay exact).
+_KEEP_DEAD = 200
+_KEEP_RECEIPTS = 2_000
+
+
+def _loaded(service: ElementSelectService, state: Optional[dict]) -> ElementSelectService:
+    state = state if isinstance(state, dict) else {}
+    # The order receipts were written in: a sequence per key (jsonb keeps no key order).
+    service._order = {str(k): int(v) for k, v in (state.get("order") or {}).items()}
+    service._seq = int(state.get("seq") or 0)
+    service._reserved = int(state.get("reserved") or 0)
+    service._pieces = [dict(piece) for piece in (state.get("pieces") or _PIECES)]
+    service._by_id = {piece["id"]: piece for piece in service._pieces}
+    service._receipts = dict(state.get("receipts") or {})
+    service._effects = [{}] * int(state.get("effects") or 0)
+    service._dead = list(state.get("dead") or [])
+    return service
+
+
+def _dumped(service: ElementSelectService) -> dict:
+    order = dict(getattr(service, "_order", {}))
+    seq = int(getattr(service, "_seq", 0))
+    for key in service._receipts:            # a receipt new in this call gets the next number
+        if key not in order:
+            seq += 1
+            order[key] = seq
+    keep = sorted(service._receipts, key=lambda k: order[k])[-_KEEP_RECEIPTS:]   # the NEWEST
+    receipts = {k: service._receipts[k] for k in keep}
+    return {"reserved": service._reserved, "pieces": service._pieces, "receipts": receipts,
+            "order": {k: order[k] for k in keep}, "seq": seq,
+            "effects": len(service._effects), "dead": service._dead[-_KEEP_DEAD:]}
+
+
+class SharedElementSelectService:
+    """The ledger of `scope` in the database (shared_state), for every API process. A handle:
+    each call works on a fresh ElementSelectService loaded from the row, so nothing of the ledger
+    is kept here and threads never share one."""
+
+    def __init__(self, scope: str = "default", *, budget_cap_usd_micros: int = 5_000_000,
+                 renderer: Optional[Renderer] = None) -> None:
+        self._key = f"element_select:{scope}"
+        self._cap = budget_cap_usd_micros
+        self._renderer = renderer
+
+    def _fresh(self, state: Optional[dict]) -> ElementSelectService:
+        return _loaded(ElementSelectService(budget_cap_usd_micros=self._cap,
+                                            renderer=self._renderer), state)
+
+    def _now(self) -> ElementSelectService:
+        from .. import shared_state
+
+        return self._fresh(shared_state.get(self._key))
+
+    def sheet(self, preview_id: str) -> dict:
+        return self._now().sheet(preview_id)
+
+    def apply(self, request: ChangeRequest, *, renderer: Optional[Renderer] = None) -> dict:
+        """One read-change-write under the ledger's row lock: two processes applying at once are
+        serialised, a dead letter is kept, and the answer is the one the ledger holds."""
+        from .. import shared_state
+
+        out: dict = {}
+
+        def change(current):
+            work = self._fresh(current)
+            try:
+                out["result"] = work.apply(request, renderer=renderer)
+            except ElementSelectError as error:
+                out["error"] = error
+            return _dumped(work)
+
+        shared_state.mutate(self._key, change)
+        if "error" in out:
+            raise out["error"]
+        return out["result"]
+
+    def dead_letter(self, letter_id: Optional[str]) -> dict:
+        return self._now().dead_letter(letter_id)
+
+    @property
+    def effect_count(self) -> int:
+        return self._now().effect_count
+
+    @property
+    def receipt_count(self) -> int:
+        return self._now().receipt_count
+
+    @property
+    def reserved_usd_micros(self) -> int:
+        return self._now().reserved_usd_micros
+
+    def reset(self) -> None:
+        from .. import shared_state
+
+        shared_state.forget(self._key)

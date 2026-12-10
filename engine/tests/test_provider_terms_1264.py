@@ -20,7 +20,9 @@ from boss_engine.services.provider_terms import (
 
 @pytest.fixture()
 def terms() -> ProviderTerms:
-    return ProviderTerms()
+    t = ProviderTerms()
+    t.reset()            # the tables every ProviderTerms shares (BOSSAPP-1642)
+    return t
 
 
 def test_an_unrecorded_provider_is_unknown_on_every_fact(terms: ProviderTerms) -> None:
