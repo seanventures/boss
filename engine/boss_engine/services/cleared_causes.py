@@ -594,7 +594,10 @@ def on_deploy_healthy(connection: Any, project_id: str, *, actor: str = "boss") 
 #: the sweep rides the monitor tick, and GitHub is never asked about the same PR every minute.
 RECHECK_EVERY_SECONDS = 15 * 60
 RECHECK_PER_SWEEP = 10
-_last_read: dict[str, float] = {}
+#: When each question's pull request was last read, for the whole install (shared_state,
+#: BOSSAPP-1641): the sweep rides every API process's monitor tick, and GitHub is still asked
+#: about one PR at most once per RECHECK_EVERY_SECONDS. Wall-clock seconds (`now` in tests).
+_READ_KEY = "cleared_causes.read:"
 #: A change set in one of these is merged, shipped or closed: its approval asks nothing.
 _CHANGE_SET_SETTLED = {"merged": "was merged", "deploying": "was merged", "live": "was merged",
                        "rolled_back": "was rolled back", "failed": "failed",
@@ -655,7 +658,9 @@ def reconsider_merge_questions(connection: Any, settings: Any,
     from . import pr_merge
 
     out = _settled_change_sets(connection, project_id, actor)
-    clock = time.monotonic() if now is None else now
+    from .. import shared_state
+
+    clock = time.time() if now is None else now
     read = 0
     for decision in _candidates(connection, project_id):
         if read >= RECHECK_PER_SWEEP:
@@ -664,15 +669,17 @@ def reconsider_merge_questions(connection: Any, settings: Any,
         if str(rec.get("action") or "") not in PULL_REQUEST_QUESTIONS:
             continue
         did = str(decision["id"])
-        last = _last_read.get(did)
-        if last is not None and clock - last < RECHECK_EVERY_SECONDS:
+        if shared_state.taken_within(_READ_KEY + did, RECHECK_EVERY_SECONDS, clock,
+                                     db=connection):
             continue
         try:
             with connection.begin_nested():
                 build = _build_of(connection, decision)
                 if not build:
                     continue
-                _last_read[did] = clock
+                if not shared_state.turn_at(_READ_KEY + did, RECHECK_EVERY_SECONDS, clock,
+                                            db=connection):
+                    continue          # another API process is reading it right now
                 read += 1
                 seen = pr_merge.observe(connection, settings, str(decision["project_id"]),
                                         str(build))
@@ -759,7 +766,9 @@ def reconsider_follow_ups(connection: Any, settings: Any, project_id: Optional[s
 
     from . import pr_follow_up
 
-    clock = time.monotonic() if now is None else now
+    from .. import shared_state
+
+    clock = time.time() if now is None else now
     scope = "AND project_id = :p" if project_id else ""
     rows = connection.execute(text(
         "SELECT id, project_id, status, recommendation, created_at FROM decisions WHERE "
@@ -772,10 +781,9 @@ def reconsider_follow_ups(connection: Any, settings: Any, project_id: Optional[s
     read = 0
     for decision in (dict(r) for r in rows):
         did = str(decision["id"])
-        key = f"follow_up:{did}"
-        last = _last_read.get(key)
-        if read >= RECHECK_PER_SWEEP or (last is not None
-                                         and clock - last < RECHECK_EVERY_SECONDS):
+        key = f"{_READ_KEY}follow_up:{did}"
+        if read >= RECHECK_PER_SWEEP or shared_state.taken_within(
+                key, RECHECK_EVERY_SECONDS, clock, db=connection):
             continue
         rec = _json(decision.get("recommendation"))
         try:
@@ -787,7 +795,8 @@ def reconsider_follow_ups(connection: Any, settings: Any, project_id: Optional[s
                 earlier = pr_follow_up.merged_before(connection, decision)
                 if not earlier or not earlier.get("number"):
                     continue
-                _last_read[key] = clock
+                if not shared_state.turn_at(key, RECHECK_EVERY_SECONDS, clock, db=connection):
+                    continue
                 read += 1
                 paths = _changed_after(connection, settings, decision, earlier, reader)
                 if paths is None:

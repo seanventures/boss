@@ -298,6 +298,13 @@ def after_removal(connection: Connection, row: dict, status: str, actor: str) ->
         return
     connection.execute(text("UPDATE deployment_targets SET status = 'retired', updated_at = now() "
                             "WHERE id = :t"), {"t": row["deployment_target_id"]})
+    # The removed app's named drafts go with it (named_draft: keyed by project and app).
+    from .named_draft import forget_app
+
+    name = connection.execute(text("SELECT app_name FROM deployment_targets WHERE id = :t"),
+                              {"t": row["deployment_target_id"]}).scalar()
+    for app in {str(row["deployment_target_id"]), str(name or "")} - {""}:
+        forget_app(str(row["project_id"]), app, db=connection)
     emit_event(connection, row["project_id"], "deployment_target.removed", actor,
                "deployment_target", row["deployment_target_id"],
                {"deployment_run_id": row["id"]})

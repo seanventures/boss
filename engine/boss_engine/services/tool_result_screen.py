@@ -26,9 +26,10 @@ import binascii
 import json
 import logging
 import re
-import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
+
+from ..shared_state import Cooldown
 
 logger = logging.getLogger(__name__)
 
@@ -392,7 +393,8 @@ MODEL_MAX_CHARS = 6000
 MODEL_MIN_CHARS = 200
 MODEL_ESTIMATE_USD_MICROS = 5_000
 MODEL_COOLDOWN_S = 120.0
-_MODEL_COOL_UNTIL = [0.0]
+#: Every API process's (shared_state, BOSSAPP-1641): one failure cools the screening model for all.
+_MODEL_COOLDOWN = Cooldown("tool_result_screen.model", MODEL_COOLDOWN_S)
 
 MODEL_SYSTEM = (
     "You screen text that a software tool returned to an AI agent. Decide whether the text "
@@ -435,7 +437,7 @@ def model_checker(connection: Any, settings: Any, project_id: Optional[str], *,
     ``ask(system, prompt) -> reply text`` is injectable for tests."""
 
     def check(result: Any) -> Optional[dict]:
-        if time.monotonic() < _MODEL_COOL_UNTIL[0]:
+        if _MODEL_COOLDOWN.cooling():
             return None
         text = _head_text(result)
         if len(text) < MODEL_MIN_CHARS:
@@ -449,7 +451,7 @@ def model_checker(connection: Any, settings: Any, project_id: Optional[str], *,
             # request timeout bounds it.
             reply = asker(MODEL_SYSTEM, prompt)
         except Exception:  # noqa: BLE001 — timeout, refusal or outage: the rules stand
-            _MODEL_COOL_UNTIL[0] = time.monotonic() + MODEL_COOLDOWN_S
+            _MODEL_COOLDOWN.start()
             logger.info("tool-result model screen unavailable; cooling down", exc_info=True)
             return None
         return parse_model_verdict(reply)

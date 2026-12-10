@@ -1006,7 +1006,9 @@ def _auto(engine: Any, settings: Any, action: str, sig: Signals, target: str = "
 # the tick
 # ------------------------------------------------------------------------------------------ #
 
-_LEVEL_STATE: dict[str, Any] = {}
+#: The sticky rung's own memory (critical_since), the install's (shared_state, BOSSAPP-1641):
+#: whichever API process ticks, L2 held for 60 s is L3.
+_LEVEL_KEY = "system_doctor.level"
 _LAST: dict[str, Any] = {}
 
 
@@ -1029,8 +1031,11 @@ def tick(engine: Any, settings: Any = None, *, sig: Optional[Signals] = None) ->
                 _log.warning("capacity steward failed", exc_info=True)
         found = diagnose(sig)
         now = datetime.now(timezone.utc)
-        level = target_level(sig, _LEVEL_STATE, time.time())
-        _LEVEL_STATE.update(level)
+        from .. import shared_state
+
+        previous = shared_state.get(_LEVEL_KEY, {}, db=engine) or {}
+        level = target_level(sig, previous if isinstance(previous, dict) else {}, time.time())
+        shared_state.put(_LEVEL_KEY, level, db=engine)
         acted: list[dict[str, Any]] = []
         with engine.begin() as c:
             ids = _upsert_findings(c, found, now)

@@ -83,9 +83,21 @@ SHARED_CONTEXT_END = "=== END TASK CONTEXT ===\n\n"
 #: Over this the block stays in the prompt (argv bound, as for the prompt itself).
 SHARED_CONTEXT_MAX_BYTES = 96_000
 #: A resumed session must send the SAME system prompt or its whole conversation is re-written to
-#: the cache: the block each session started with, by session id (bounded).
-_SESSION_SHARED: dict[str, str] = {}
-_SESSION_SHARED_MAX = 256
+#: the cache: the block each session started with, by session id. In the database (shared_state,
+#: BOSSAPP-1641), so a stage resumed by another API worker process sends the same bytes; kept as
+#: long as a resume is plausible.
+_SESSION_SHARED_KEY = "code_agent.session_shared:"
+_SESSION_SHARED_TTL_S = 12 * 3600.0
+
+
+def _session_shared(session_id: str) -> str:
+    from .. import shared_state
+
+    try:
+        value = shared_state.get(_SESSION_SHARED_KEY + session_id)
+    except Exception:  # noqa: BLE001 — unknown is "none": the resume rewrites its cache, nothing worse
+        return ""
+    return value if isinstance(value, str) else ""
 
 
 def split_shared_context(prompt: str) -> tuple[str, str]:
@@ -105,7 +117,7 @@ def _shared_for(prompt: str, resume_session_id: Optional[str]) -> tuple[str, str
     """What goes in the system prompt for this call, and what stays in the prompt."""
     shared, own = split_shared_context(prompt)
     if not shared and resume_session_id:
-        return _SESSION_SHARED.get(resume_session_id, ""), prompt
+        return _session_shared(resume_session_id), prompt
     if len(shared.encode("utf-8", "ignore")) > SHARED_CONTEXT_MAX_BYTES:
         return "", prompt
     return shared, own
@@ -114,9 +126,12 @@ def _shared_for(prompt: str, resume_session_id: Optional[str]) -> tuple[str, str
 def _remember_shared(session_id: Optional[str], shared: str) -> None:
     if not session_id or not shared:
         return
-    if len(_SESSION_SHARED) >= _SESSION_SHARED_MAX:
-        _SESSION_SHARED.pop(next(iter(_SESSION_SHARED)), None)
-    _SESSION_SHARED[session_id] = shared
+    from .. import shared_state
+
+    try:
+        shared_state.put(_SESSION_SHARED_KEY + session_id, shared, ttl=_SESSION_SHARED_TTL_S)
+    except Exception:  # noqa: BLE001 — see _session_shared
+        _log.debug("session %s: shared context not kept", session_id, exc_info=True)
 
 
 #: How long a code agent may say NOTHING before it is treated as stalled.

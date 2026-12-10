@@ -142,15 +142,7 @@ def test_rate_limits_and_throttles_are_never_in_memory():
 
 #: Limits still counted in memory, each a BOSSAPP-1640 follow-up. Shrink only.
 LIMITS_STILL_IN_MEMORY: set[str] = {
-    'engine/boss_engine/multirepo/registry.py:_FILL_TRIED',
-    'engine/boss_engine/services/cleared_causes.py:_last_read',
-    'engine/boss_engine/services/engine_policy.py:_RECHECKED',
-    'engine/boss_engine/services/environment_blockers.py:_LAST_TURN',
-    'engine/boss_engine/services/improve_collector.py:INSTALL_LIMIT',
-    'engine/boss_engine/services/improve_collector.py:IP_LIMIT',
-    'engine/boss_engine/services/improve_collector.py:NEW_INSTALL_LIMIT',
     'engine/boss_engine/services/model_rate_limiter.py:_singleton',
-    'engine/boss_engine/services/pr_merge.py:_ASKED',
 }
 
 

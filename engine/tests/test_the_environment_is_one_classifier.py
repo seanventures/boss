@@ -221,8 +221,10 @@ def test_a_login_test_turn_runs_at_most_once_per_blocker_per_ten_minutes(monkeyp
     monkeypatch.setattr(cli_harness, "detect", lambda spec, settings: {"installed": True, **ready})
     monkeypatch.setattr(setup_service, "prove_coding_agent",
                         lambda settings, cli, timeout=0: turns.append(cli) or {"ok": False})
-    monkeypatch.setattr(eb, "_LAST_TURN", {})
+    from boss_engine import shared_state
+
     entry = {"key": "not_logged_in:source:claude_code", "engine": "claude_code"}
+    shared_state.forget(eb._LAST_TURN_KEY + entry["key"])  # noqa: SLF001
     ready["ready"] = False
     assert eb._probe_auth(entry) is False and turns == [], "no turn while the CLI is not ready"
     ready["ready"] = True

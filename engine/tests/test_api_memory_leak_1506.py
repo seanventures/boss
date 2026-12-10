@@ -240,15 +240,7 @@ def test_service_caches_stay_bounded_under_soak(monkeypatch: pytest.MonkeyPatch)
         command_center_view._DELIVERY_MEMO.clear()
         command_center_view._PULSE_MEMO.clear()
 
-    # 5. pr_merge._ASKED
-    pr_merge._ASKED.clear()
-    try:
-        now = time.monotonic()
-        for i in range(pr_merge._ASKED_MAX + 400):
-            pr_merge._remember_asked((f"proj_{i}", f"run_{i}"), now)
-        assert len(pr_merge._ASKED) <= pr_merge._ASKED_MAX
-    finally:
-        pr_merge._ASKED.clear()
+    # 5. pr_merge's ask claims are in the database now (shared_state, BOSSAPP-1641).
 
     # 6. preview_service._SEEN_WRITTEN
     preview_service._SEEN_WRITTEN.clear()

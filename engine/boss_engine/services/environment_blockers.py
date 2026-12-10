@@ -379,13 +379,13 @@ def _probe_auth(entry: Mapping[str, Any]) -> bool:
         found = detect(spec, settings)
         if not found.get("installed") or found.get("ready") is not True:
             return False                      # the CLI says not ready: no test turn
-        # AT MOST ONE TEST TURN PER BLOCKER PER AUTH_TURN_EVERY_SECONDS (the watcher runs in
-        # one process, so this clock is the only one).
+        # AT MOST ONE TEST TURN PER BLOCKER PER AUTH_TURN_EVERY_SECONDS, for the whole install
+        # (shared_state, BOSSAPP-1641): the watcher's lock can move between API processes.
+        from .. import shared_state
+
         key = str(entry.get("key") or name)
-        last = _LAST_TURN.get(key)
-        if last is not None and time.monotonic() - last < AUTH_TURN_EVERY_SECONDS:
+        if not shared_state.turn(_LAST_TURN_KEY + key, AUTH_TURN_EVERY_SECONDS):
             return False
-        _LAST_TURN[key] = time.monotonic()
         from .setup_service import prove_coding_agent
 
         return bool(prove_coding_agent(settings, cli, timeout=45).get("ok"))
@@ -437,7 +437,7 @@ _TICK_ENGINE: dict[str, Any] = {}
 
 #: A login's test turn, at most once per blocker in this long.
 AUTH_TURN_EVERY_SECONDS = 600
-_LAST_TURN: dict[str, float] = {}
+_LAST_TURN_KEY = "environment_blockers.auth_turn:"
 
 PROBES: dict[str, Probe] = {
     NETWORK_DOWN: _probe_network, DNS: _probe_dns_entry, DISK_FULL: _probe_disk,

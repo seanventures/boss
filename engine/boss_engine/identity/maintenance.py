@@ -147,14 +147,14 @@ def tick(engine: Any, *, now: Optional[datetime] = None, force: bool = False) ->
                 ("dpop_purged", lambda c: c.execute(text("DELETE FROM identity_dpop_replay WHERE expires_at < now()")).rowcount),
                 ("retired_permissions", lambda c: _per_org(c, hygiene.retire_removed_permissions)),
                 ("key_hygiene", lambda c: _per_org(c, hygiene.key_hygiene, now=now)
-                 if hygiene.due("key_hygiene", force=force) else "not due"),
+                 if hygiene.due("key_hygiene", force=force, db=c) else "not due"),
                 ("audit_retention", lambda c: _per_org(c, hygiene.audit_retention, now=now)
-                 if hygiene.due("audit_retention", force=force) else "not due"),
+                 if hygiene.due("audit_retention", force=force, db=c) else "not due"),
                 ("egress_partitions", lambda c: hygiene.egress_partitions(c, now=now)
-                 if hygiene.due("egress_partitions", force=force) else "not due"),
+                 if hygiene.due("egress_partitions", force=force, db=c) else "not due"),
                 # One agent identity per role (BOSSAPP-1538): the merge plan an Owner confirms, kept fresh.
                 ("agent_identities", lambda c: _per_org(c, _agent_identities)
-                 if hygiene.due("agent_identities", force=force) else "not due"),
+                 if hygiene.due("agent_identities", force=force, db=c) else "not due"),
             ]
             for name, step in steps:
                 try:

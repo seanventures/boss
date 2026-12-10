@@ -24,7 +24,6 @@ import json
 import logging
 import math
 import os
-import time
 from datetime import datetime
 from typing import Any, Optional
 
@@ -36,19 +35,19 @@ log = logging.getLogger(__name__)
 ALERTS_EVERY_S = 30
 #: How often dashboards and the bundled endpoints' recorded checks are refreshed.
 DASHBOARDS_EVERY_S = 300
-_LAST: dict[str, float] = {}
+#: The cadence is the install's, not one process's (shared_state, BOSSAPP-1641): with several API
+#: worker processes each ticking, the pushes still happen once per window.
+_DUE_KEY = "bundled_monitoring.due:"
 
 
 def prometheus_url(settings: Any) -> str:
     return str(getattr(settings, "monitoring_prometheus_url", "") or "").rstrip("/")
 
 
-def _due(key: str, every: float) -> bool:
-    now = time.monotonic()
-    if now - _LAST.get(key, 0.0) < every:
-        return False
-    _LAST[key] = now
-    return True
+def _due(key: str, every: float, engine: Any = None) -> bool:
+    from .. import shared_state
+
+    return shared_state.turn(_DUE_KEY + key, every, db=engine)
 
 
 def stamp(target: dict) -> dict[str, str]:
@@ -134,7 +133,7 @@ def alert_series(rows: list[dict], at: datetime
 
 
 def forward_alerts(engine, settings: Any, at: datetime) -> int:
-    if not prometheus_url(settings) or not _due("alerts", ALERTS_EVERY_S):
+    if not prometheus_url(settings) or not _due("alerts", ALERTS_EVERY_S, engine):
         return 0
     from ..db import begin
 
@@ -288,7 +287,7 @@ def tick(engine, settings: Any, now: datetime) -> dict[str, Any]:
     if not prometheus_url(settings) and not getattr(settings, "monitoring_grafana_url", ""):
         return out
     out["alerts"] = forward_alerts(engine, settings, now)
-    if _due("dashboards", DASHBOARDS_EVERY_S):
+    if _due("dashboards", DASHBOARDS_EVERY_S, engine):
         with begin(engine) as c:
             out["dashboards"] = write_dashboards(c, settings)
             pids = c.execute(sql("SELECT DISTINCT project_id FROM deployment_targets "
@@ -296,7 +295,10 @@ def tick(engine, settings: Any, now: datetime) -> dict[str, Any]:
         if out["dashboards"]:
             # Grafana re-reads its files every 30 s: ask it about them on a later tick, so the
             # recorded check (what every link is built from) sees the new dashboards.
-            _LAST["dashboards"] = time.monotonic() - DASHBOARDS_EVERY_S + 45
+            from .. import shared_state
+
+            shared_state.next_turn_in(_DUE_KEY + "dashboards", 45, every=DASHBOARDS_EVERY_S,
+                                      db=engine)
             pids = []
         for pid in pids:
             for kind in ("grafana", "prometheus"):

@@ -1724,12 +1724,12 @@ def _said(error: BaseException, url: str = "") -> str:
     return describe_failure(error, url)
 
 
-#: Save & test and the register that follows it are two requests. The probe stays in this
-#: process only, long enough to be written onto the new row, and is never a tool list the
-#: client sent. A miss (another worker, a register with no test) leaves the row unchecked.
-_REMEMBERED: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+#: Save & test and the register that follows it are two requests, which may land on two API
+#: worker processes: the probe is held in the database (shared_state, BOSSAPP-1641), long enough
+#: to be written onto the new row, and is never a tool list the client sent. A miss (a register
+#: with no test, or past the window) leaves the row unchecked.
 _REMEMBER_FOR = 120.0
-_REMEMBER_LOCK = threading.Lock()
+_REMEMBER_KEY = "mcp_registry.probe:"
 
 
 def _probe_key(project_id: str, url: str, auth: dict[str, Any]) -> tuple[str, str, str]:
@@ -1747,13 +1747,10 @@ def _probe_key(project_id: str, url: str, auth: dict[str, Any]) -> tuple[str, st
 def remember_probe(project_id: str, url: str, auth: Optional[dict[str, Any]],
                    found: dict[str, Any]) -> None:
     """Hold one probe for the register of this project, URL and sign-in."""
+    from .. import shared_state
+
     checked = _validated_auth(auth)
-    now = time.monotonic()
-    key = _probe_key(project_id, url, checked)
-    with _REMEMBER_LOCK:
-        for stale in [k for k, (at, _) in _REMEMBERED.items() if now - at > _REMEMBER_FOR]:
-            _REMEMBERED.pop(stale, None)
-        _REMEMBERED[key] = (now, found)
+    shared_state.put(_remember_key(project_id, url, checked), found, ttl=_REMEMBER_FOR)
 
 
 def take_remembered_probe(project_id: str, url: str,
@@ -1763,12 +1760,16 @@ def take_remembered_probe(project_id: str, url: str,
         checked = _validated_auth(auth)
     except McpServerError:
         return None
-    now = time.monotonic()
-    with _REMEMBER_LOCK:
-        item = _REMEMBERED.pop(_probe_key(project_id, url, checked), None)
-    if item is None or now - item[0] > _REMEMBER_FOR:
-        return None
-    return item[1]
+    from .. import shared_state
+
+    found = shared_state.take(_remember_key(project_id, url, checked))
+    return found if isinstance(found, dict) else None
+
+
+def _remember_key(project_id: str, url: str, auth: dict[str, Any]) -> str:
+    """The probe's key: project, URL and a digest of the sign-in (never the secret itself)."""
+    return _REMEMBER_KEY + hashlib.sha256(
+        "\n".join(_probe_key(project_id, url, auth)).encode()).hexdigest()
 
 
 def test_entered(settings: Any, connection: Optional[Connection], project_id: str, url: str,
