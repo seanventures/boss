@@ -44,12 +44,15 @@ vi.mock("../components/identity/consent-sheet", () => ({ ConsentHost: () => null
 vi.mock("../components/identity/account-menu", () => ({
   AccountMenu: () => null, IdentityBanners: () => null, signOut: vi.fn(),
 }));
-const who = vi.hoisted(() => ({ me: null as null | { principal_id: string }, org: null as null | { epoch: number } }));
+const who = vi.hoisted(() => ({ me: null as null | { principal_id: string }, org: null as null | { epoch: number },
+                                deny: [] as string[] }));
 vi.mock("../components/identity/identity-provider", () => {
   const allowed = { allowed: true, reason: "", needsStepUp: false };
   return {
     IdentityProvider: ({ children }: { children: ReactNode }) => children,
-    useIdentity: () => ({ me: who.me, org: who.org, check: () => allowed }),
+    useIdentity: () => ({ me: who.me, org: who.org,
+      check: (permission: string) => (who.deny.includes(permission)
+        ? { allowed: false, reason: "not yours", needsStepUp: false } : allowed) }),
     useCan: () => allowed,
   };
 });
@@ -58,6 +61,10 @@ import ConsoleShell, { RAIL_PREFETCH_DWELL_MS, SOFT_SLOW_MS, SOFT_STUCK_MS, soft
 import { SOFT_RELOAD_MS } from "../lib/soft-move";
 import { KEPT_ALWAYS, KEPT_HEAVY, SERVER_FED_AREAS, cookieWith, parseLoadedAreas } from "../lib/area-loading";
 import { isInConsoleLink, isSoftLoadLink } from "../app/console-href";
+import { readComposeIntent } from "../app/url-intent";
+import { addFeaturePatch } from "../lib/compose-links";
+import { heldWrites } from "../lib/soft-move";
+import { accessForArea } from "../lib/identity/area-access";
 import { areasToRender, loadedAreasCookie, loadedAreasCookieValue } from "../lib/area-loading";
 
 let host: HTMLDivElement;
@@ -73,6 +80,34 @@ const fixtureStatus = { apiReachable: true, budgetState: "green", deadletters: 0
 let reads: string[] = [];
 function AreaReads({ area, project }: { area: string; project: string }) {
   useEffect(() => { reads.push(`${area}@${project}`); }, [area, project]);
+  return null;
+}
+
+/** The Workflows area's one-shot reader, as delivery-workflows-ui runs it on mount: the real
+ *  helpers (readComposeIntent, addFeaturePatch), the same two writes. */
+function ComposeReader() {
+  useEffect(() => {
+    const intent = readComposeIntent(window.location.search);
+    if (!intent.open) return;
+    const next = new URLSearchParams(intent.nextSearch);
+    next.delete("wfr");
+    window.history.replaceState(null, "", `${window.location.pathname}${next.toString() ? `?${next}` : ""}`);
+    if (intent.mode === "add") {
+      const url = new URL(window.location.href);
+      for (const [k, v] of Object.entries(addFeaturePatch({ projectId: "p1", app: intent.app }))) {
+        if (v === null) url.searchParams.delete(k); else url.searchParams.set(k, v);
+      }
+      window.history.replaceState(null, "", `${url.pathname}${url.search}`);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }
+  }, []);
+  return null;
+}
+/** An area that writes its own param onto the URL as it mounts (a tab synced, a filter). */
+function MountWrite({ param }: { param: string }) {
+  useEffect(() => {
+    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}&${param}`);
+  }, [param]);
   return null;
 }
 
@@ -117,7 +152,10 @@ function ServerBoundary() {
   return <ConsoleShell initialArea="overview" loadedAreas={state.loaded}
     scope={{ project: state.project, projectId: state.project, actor: "fixture" }}
     status={fixtureStatus}>
-    {state.loaded.map((area) => <section key={area} data-area={area}><AreaReads area={area} project={state.project} /><span>{area} of {state.project}</span></section>)}
+    {state.loaded.map((area) => <section key={area} data-area={area}><AreaReads area={area} project={state.project} />
+      {area === "delivery_workflows" ? <ComposeReader /> : null}
+      {area === "decisions" ? <MountWrite param="state=pending" /> : null}
+      <span>{area} of {state.project}</span></section>)}
   </ConsoleShell>;
 }
 
@@ -129,7 +167,7 @@ const go = (area: string) => act(async () => {
 
 beforeEach(() => {
   resetSoftMoveForTests();
-  who.me = null; who.org = null;
+  who.me = null; who.org = null; who.deny = [];
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   router.refresh.mockReset(); router.replace.mockReset(); router.push.mockReset(); router.prefetch.mockReset();
@@ -515,4 +553,50 @@ it("a rail item pointed at for a moment, or focused, is prefetched; a sweep or a
   // The press after a prefetch is the same soft navigation (Next answers it from its cache).
   await go("decisions");
   expect(String(router.push.mock.calls[0][0])).toBe(String(router.prefetch.mock.calls[0][0]));
+});
+
+it("the arriving area's own URL writes, made as it mounts in the landing commit, are applied", async () => {
+  await act(async () => root.render(<ServerBoundary />));
+  await go("decisions");
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  expect(loading()).toBeNull();
+  const q = new URLSearchParams(window.location.search);
+  expect(q.get("area")).toBe("decisions");
+  expect(q.get("state")).toBe("pending");                       // its mount write went through
+  expect(heldWrites()).toBe(0);
+});
+
+it("a soft arrival with compose=add switches to Project › New work and consumes compose", async () => {
+  await act(async () => root.render(<ServerBoundary />));
+  const link = document.createElement("a");
+  link.setAttribute("href", "/?project_id=p1&area=delivery_workflows&compose=add&app=web");
+  link.setAttribute("data-console-load", "");
+  host.append(link);
+  await act(async () => { link.click(); });
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  const q = new URLSearchParams(window.location.search);
+  expect(q.get("area")).toBe("project");
+  expect(q.get("tab")).toBe("work");
+  expect(q.get("compose")).toBe("1");                           // New work's own, not the command
+  expect(q.get("app")).toBe("web");
+  expect(heldWrites()).toBe(0);
+  // A later popstate (every reveal dispatches one) cannot re-open the composer.
+  expect(readComposeIntent(window.location.search).open).toBe(false);
+});
+
+it("never prefetches an area this person cannot open", async () => {
+  const access = accessForArea("decisions");
+  expect("permission" in access).toBe(true);
+  who.deny = ["permission" in access ? access.permission : ""];
+  await act(async () => root.render(<ServerBoundary />));
+  const nav = host.querySelector("nav")!;
+  const item = document.createElement("button");
+  item.setAttribute("data-area-nav", "decisions");
+  nav.append(item);
+  await act(async () => { item.focus(); });
+  expect(router.prefetch).not.toHaveBeenCalled();
+  item.setAttribute("data-area-nav", "activity");
+  await act(async () => { item.blur(); item.focus(); });
+  expect(router.prefetch).toHaveBeenCalledTimes(1);
 });

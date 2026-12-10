@@ -14,9 +14,12 @@
  *
  * Two layers, both here and in app/ConsoleShell.tsx:
  *
- *   1. While a soft move is in flight, a write to the address bar from the page (anything but
- *      the router's own, or the shell's, `asShell`) is held back: it belongs to the area being
- *      left, and reaching the router it would discard the move. `heldWrites()` counts them.
+ *   1. While a soft move is in flight and the router has not yet committed the asked URL, a
+ *      write to the address bar from the page (anything but the router's own, or the shell's,
+ *      `asShell`) is dropped: it belongs to the area being left, and reaching the router it would
+ *      discard the move. `heldWrites()` counts them. From the moment the router commits the
+ *      asked URL the guard stands down, in that same commit, so the arriving area's mount-time
+ *      writes (a one-shot `compose=add` consumed, its tab set) go through.
  *   2. The shell's watchdog (`softMoveStep`): a server answer for ANOTHER URL landing while the
  *      move is pending (it was discarded) pushes the asked-for URL again, at most
  *      SOFT_MAX_REPUSH times; checked as each render lands and again at SOFT_REPUSH_MS. No
@@ -46,12 +49,42 @@ function routersOwn(data: unknown): boolean {
   return d.__NA === true || d._N === true || "__PRIVATE_NEXTJS_INTERNALS_TREE" in d;
 }
 
+/** Has the router committed the move to `pending`? Its pathname, area and project are on the URL
+ *  (the area may still tidy the rest). The one test the shell (softNavigationLanded) and the
+ *  guard use. */
+export function moveLanded(pending: string, pathname: string, query: string): boolean {
+  const [path, rest = ""] = pending.split("#")[0].split("?");
+  if ((path || "/") !== pathname) return false;
+  const want = new URLSearchParams(rest);
+  const now = new URLSearchParams(query);
+  return ["area", "project_id"].every((k) => (want.get(k) ?? "") === (now.get(k) ?? ""));
+}
+
+/** Whether a page's write is held back now. Once the router has put the asked URL on the address
+ *  bar, the move has landed: the guard stands down at once, in the same commit, so the new
+ *  area's first writes (its mount effects run before the shell's landing effect) go through. */
+function holding(): boolean {
+  if (asked === null || shellDepth > 0) return false;
+  try {
+    if (moveLanded(asked, window.location.pathname, window.location.search)) {
+      asked = null;
+      return false;
+    }
+  } catch { /* no location: hold */ }
+  return true;
+}
+
 function guard(method: "pushState" | "replaceState"): void {
   const h = window.history;
   const current = h[method] as Marked;
   if (current.__bossSoftMove) return;
   const wrapped: Marked = Object.assign(function (this: History, data: unknown, unused: string, url?: string | URL | null) {
-    if (asked !== null && shellDepth === 0 && !routersOwn(data)) {
+    if (!routersOwn(data) && holding()) {
+      // DROPPED, NOT QUEUED (a deliberate choice). Before the router has the asked URL, the only
+      // areas mounted are the ones being LEFT: their writes (a tab synced, a filter, a one-shot
+      // consumed) describe a page the person is leaving, and replayed after the landing they
+      // would put the old area's params onto the new one's URL. The new area's own writes come
+      // after the router commits its URL, and pass (holding() is false from that moment).
       held += 1;
       return undefined;
     }

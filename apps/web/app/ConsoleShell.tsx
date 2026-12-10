@@ -125,7 +125,7 @@ import { Face } from "../components/identity/kit";
 import { avatarTone } from "../lib/identity/avatar";
 import { shellHeading, shownArea } from "../lib/shell-heading";
 import { looksStarved, releaseStreamsHere, resumeStreamsHere } from "../lib/long-lived";
-import { asShell, setSoftMove, SOFT_RELOAD_MS, SOFT_REPUSH_MS, softMoveStep } from "../lib/soft-move";
+import { asShell, moveLanded, setSoftMove, SOFT_RELOAD_MS, SOFT_REPUSH_MS, softMoveStep } from "../lib/soft-move";
 import { requestsInFlight } from "../lib/px-cache";
 
 export type { AreaId };
@@ -500,11 +500,7 @@ export const SOFT_STUCK_MS = 60_000;
 /** Has the router committed the soft navigation to `pending`? Its pathname, area and project are
  *  on the URL now (the shell may still tidy the rest, e.g. put `org=` back). */
 export function softNavigationLanded(pending: string, pathname: string, query: string): boolean {
-  const [path, rest = ""] = pending.split("#")[0].split("?");
-  if ((path || "/") !== pathname) return false;
-  const want = new URLSearchParams(rest);
-  const now = new URLSearchParams(query);
-  return ["area", "project_id"].every((k) => (want.get(k) ?? "") === (now.get(k) ?? ""));
+  return moveLanded(pending, pathname, query);
 }
 
 function ConsoleShellInner({
@@ -859,7 +855,7 @@ function ConsoleShellInner({
     const restored = withOrgRestored(window.location.search, orgId);
     if (restored) {
       try {
-        window.history.replaceState(null, "", `${window.location.pathname}${restored}${window.location.hash}`);
+        asShell(() => window.history.replaceState(null, "", `${window.location.pathname}${restored}${window.location.hash}`));
       } catch { /* non-browser */ }
     }
   }, [orgId, routeMode, queryString]);
@@ -875,7 +871,7 @@ function ConsoleShellInner({
     const legacy = meant.changed ? meant.params : null;
     if (legacy) {
       try {
-        window.history.replaceState(null, "", `${window.location.pathname}?${legacy}${window.location.hash}`);
+        asShell(() => window.history.replaceState(null, "", `${window.location.pathname}?${legacy}${window.location.hash}`));
         window.dispatchEvent(new PopStateEvent("popstate"));
       } catch { /* non-browser */ }
     }
@@ -1179,6 +1175,8 @@ function ConsoleShellInner({
   const dwell = useRef<{ id: string; t: number } | null>(null);
   const prefetchArea = useCallback((id: string) => {
     if (routeMode || ROUTE_AREAS[id as AreaId] || softAsked.current) return;
+    // Never an area this person cannot open (its render would only say so, at server cost).
+    if (!areaCan(id as AreaId).allowed) return;
     if (!loadedRef.current || loadedRef.current.includes(id) || id === activeRef.current) return;
     try {
       const url = new URL(window.location.href);
@@ -1189,7 +1187,7 @@ function ConsoleShellInner({
       prefetchedAt.current.set(href, Date.now());
       router.prefetch(href, { kind: "full" } as unknown as Parameters<typeof router.prefetch>[1]);
     } catch { /* no router prefetch (a test, an old router): the press still works */ }
-  }, [router, routeMode]);
+  }, [router, routeMode, areaCan]);
   const railIntent = useCallback((target: EventTarget | null, how: "hover" | "leave" | "focus",
                                   to: EventTarget | null = null) => {
     const el = (target as HTMLElement | null)?.closest?.("[data-area-nav]");
@@ -1276,7 +1274,7 @@ function ConsoleShellInner({
           softAsked.current = null;
           setSoftPending(null);
           setSoftMove(null);
-          window.history.pushState(null, "", `${url.pathname}${url.search}`);
+          asShell(() => window.history.pushState(null, "", `${url.pathname}${url.search}`));
           window.dispatchEvent(new PopStateEvent("popstate"));
         }
       }
@@ -1419,7 +1417,7 @@ function ConsoleShellInner({
       // re-render all forty areas to show one the browser already had.
       setActive(area as AreaId);
       setNavTarget(area as AreaId);
-      window.history.pushState(null, "", `${url.pathname}${url.search}`);
+      asShell(() => window.history.pushState(null, "", `${url.pathname}${url.search}`));
       window.dispatchEvent(new PopStateEvent("popstate"));
     };
     // CAPTURE phase, deliberately. The spine nodes and card pills call stopPropagation() so a
@@ -1496,7 +1494,7 @@ function ConsoleShellInner({
         try {
           const url = new URL(window.location.href);
           url.searchParams.delete("dock_fresh");
-          window.history.replaceState(null, "", url.toString());
+          asShell(() => window.history.replaceState(null, "", url.toString()));
         } catch { /* non-browser */ }
       }
       const asked = params.get("dock_ask");
@@ -1505,7 +1503,7 @@ function ConsoleShellInner({
         try {
           const url = new URL(window.location.href);
           url.searchParams.delete("dock_ask");
-          window.history.replaceState(null, "", url.toString());
+          asShell(() => window.history.replaceState(null, "", url.toString()));
         } catch { /* non-browser */ }
       }
     };
@@ -1558,7 +1556,7 @@ function ConsoleShellInner({
     // reason, a run, a role, a question about a deploy, arrive as an idea discussion that
     // refuses to start anything.
     url.searchParams.delete("dock_mode");
-    window.history.pushState({}, "", url.toString());
+    asShell(() => window.history.pushState({}, "", url.toString()));
     window.dispatchEvent(new PopStateEvent("popstate"));
   }, []);
 
@@ -1591,7 +1589,7 @@ function ConsoleShellInner({
       for (const k of ["agent", "dock_mode", "dock_role", "dock_role_key", "dock_act", "dock_ask", "dock_fresh"]) {
         if (url.searchParams.has(k)) { url.searchParams.delete(k); changed = true; }
       }
-      if (changed) window.history.replaceState(null, "", url.toString());
+      if (changed) asShell(() => window.history.replaceState(null, "", url.toString()));
     } catch { /* non-browser */ }
   }, [scope.projectId, scope.project]);
 

@@ -16,7 +16,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AREA_WEIGHT_KB, SERVER_FED_AREAS, keptAreas } from "../lib/area-loading";
 import {
@@ -118,5 +118,44 @@ describe("the kept-areas rule stays true to the page", () => {
       expect(AREA_WEIGHT_KB[a]).toBeGreaterThan(80);
     }
     expect(keptAreas(["decisions", "overview"], "overview")).toEqual(["decisions"]);
+  });
+});
+
+describe("what the shell relies on in Next is still there", () => {
+  // A Next upgrade that renames these would silently turn every move into a 20 s page load (the
+  // guard would hold the router's own commits, or never see a restore): it fails here instead.
+  const next = (rel: string) => readFileSync(join(__dirname, "../node_modules/next/dist/client/components", rel), "utf8");
+
+  it("marks the router's own history entries with __NA and its tree", () => {
+    const router = next("app-router.js");
+    expect(router).toContain("__NA: true");
+    expect(router).toContain("__PRIVATE_NEXTJS_INTERNALS_TREE");
+    // An outside write is synced into the router (the restore that discards a pending move).
+    expect(router).toMatch(/window\.history\.replaceState = function replaceState/);
+    expect(router).toContain("if (data?.__NA || data?._N)");
+  });
+
+  it("discards a pending navigation on a restore, and marks prefetches with its header", () => {
+    expect(next("app-router-instance.js")).toContain("actionQueue.pending.discarded = true");
+    expect(next("app-router-headers.js")).toContain("NEXT_ROUTER_PREFETCH_HEADER = 'next-router-prefetch'");
+  });
+});
+
+describe("the starved-pool count", () => {
+  it("never counts a prefetch as a request someone waits on", async () => {
+    let answer: (r: Response) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((r) => { answer = r; })));
+    const px = await import("../lib/px-cache");
+    px.watchWrites();
+    const pre = fetch("/?area=decisions", { headers: { [px.PREFETCH_HEADER]: "1", RSC: "1" } });
+    expect(px.requestsInFlight()).toBe(0);
+    answer(new Response(""));
+    await pre;
+    const real = fetch("/?area=decisions", { headers: { RSC: "1" } });
+    expect(px.requestsInFlight()).toBe(1);
+    answer(new Response(""));
+    await real;
+    expect(px.requestsInFlight()).toBe(0);
+    vi.unstubAllGlobals();
   });
 });
