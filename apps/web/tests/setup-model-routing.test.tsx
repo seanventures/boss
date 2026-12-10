@@ -4,6 +4,7 @@
  * the classifier and Pin a job — each control writes one partial policy with the version it
  * read, and the board renders the server's answer. Held to the board's copy budget.
  */
+import { pickSet, pickValue } from "./_helpers/pick";
 import { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -15,12 +16,7 @@ let mounted: Mounted | null = null;
 afterEach(() => { mounted?.unmount(); mounted = null; });
 
 async function choose(el: Element | null, value: string) {
-  if (!el) throw new Error("nothing to choose");
-  await act(async () => {
-    const select = el as HTMLSelectElement;
-    select.value = value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await pickSet(el, value);
   await flush();
 }
 
@@ -34,7 +30,7 @@ describe("Model routing", () => {
     const body = document.body;
     expect(q(body, "mr-mode-smart")?.getAttribute("aria-pressed")).toBe("true");
     for (const tier of ["fast", "balanced", "frontier"]) expect(q(body, `mr-tier-${tier}`)).not.toBeNull();
-    expect((q(body, "mr-tier-select-balanced") as HTMLSelectElement).value).toBe("claude_code::sonnet");
+    expect(pickValue(q(body, "mr-tier-select-balanced"))).toBe("claude_code::sonnet");
     expect(body.querySelectorAll('[data-testid="mr-floor"]').length).toBe(3);
     const meter = body.querySelector('[role="meter"]')!;
     expect(meter.getAttribute("aria-valuenow")).toBe("8");
@@ -163,9 +159,9 @@ describe("Model routing", () => {
     fakeApi(view);
     mounted = await mountBoard(view);
     await click(q(document.body, "su-more-jobs"));
-    const select = q(document.body, "su-job-select-build") as HTMLSelectElement;
-    expect(select.value).toBe("claude_code::opus");
-    expect(select.selectedOptions[0]?.textContent).toBe("Claude Code · opus");
+    const select = q(document.body, "su-job-select-build")!;
+    expect(pickValue(select)).toBe("claude_code::opus");
+    expect(select.querySelector(".ps-v")?.textContent).toBe("Claude Code · opus");
   });
 
   it("focus=routing lands on the row with the jobs open", async () => {

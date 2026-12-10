@@ -698,7 +698,74 @@ def unbind_control_plane_run(run_id: str) -> None:
         _CP_RUN.set(None)
 
 
+#: AN UNSCOPED TOKEN IS REUSED, NOT MINTED PER CALL (API-wide stalls, 2026-12-09). Every
+#: control_plane_token call minted a fresh installation token (a POST to GitHub), so the laptop's
+#: API minted 8-16 a minute — the worker tick's change sets, the advancer's CI and merge looks and
+#: the console's work reads all asked for the same few repositories — and each one came due for
+#: revocation ten minutes later, in a burst. A token minted for the same repository and the same
+#: permissions is handed out again while at least half of its time before the sweep is left, so
+#: whoever holds it still has CONTROL_PLANE_TTL_SECONDS / 2 to use it. A miss mints, as before.
+#: Not a record of anything: it is the token GitHub gave this process, held where the token
+#: already lives (this process's memory; never the vault, never the database).
+_REUSABLE: dict[tuple, tuple[float, str]] = {}
+_revoker_running = False
+#: The reuse window's clock: monotonic, so a wall-clock jump never stretches or shrinks it.
+_monotonic = time.monotonic
+
+
+def reuse_seconds() -> float:
+    """How long after its mint an unscoped token is handed out again: half its time before the
+    sweep revokes it."""
+    return CONTROL_PLANE_TTL_SECONDS / 2
+
+
+def _reusable_key(db: Any, cfg: Mapping[str, Any], full: str, perms: Mapping[str, str]) -> tuple:
+    # The installation the mint would use (the owner's, Add a GitHub account), so a token is
+    # never handed out for a repository another installation now covers.
+    owner = full.split("/", 1)[0]
+    inst = installation_for_owner(db, owner) if cfg.get("source") == "setup" else None
+    return (github_app.api_base(), str(cfg.get("app_id") or ""),
+            str(inst or cfg.get("installation_id") or ""), full,
+            tuple(sorted((str(k), str(v)) for k, v in perms.items())))
+
+
+def forget_reusable_tokens() -> None:
+    """Hand out no token minted so far (tests that swap GitHub out; a disconnected App)."""
+    with _cp_lock:
+        _REUSABLE.clear()
+
+
+def _reuse(key: tuple) -> Optional[str]:
+    if _CP_RUN.get():
+        return None                  # a run's tokens are its own: revoked with the run at its end
+    now = _monotonic()
+    with _cp_lock:
+        held = _REUSABLE.get(key)
+        if held is None:
+            return None
+        at, token = held
+        if now - at >= reuse_seconds() or not any(t == token for _a, t in _UNSCOPED):
+            _REUSABLE.pop(key, None)
+            return None
+        return token
+
+
+def _keep_for_reuse(key: tuple, token: str) -> None:
+    if _CP_RUN.get():
+        return
+    with _cp_lock:
+        if any(t == token for _a, t in _UNSCOPED):     # accounted for: revoked by the sweep
+            _REUSABLE[key] = (_monotonic(), token)
+
+
 def _account_for(tok: "github_app.InstallationToken") -> None:
+    """Register a minted control-plane token for revocation. NEVER revokes in the caller: this
+    runs in the caller's thread, usually inside its database transaction (a change set's row
+    lock, a workflow step's, a console read's connection), and the due tokens were revoked there
+    one DELETE after another — up to 33 in a row, eleven seconds, on the laptop (00:43:26-37,
+    2026-12-10). The sweep revokes them (identity maintenance every 30 s, the worker's loop); a
+    mint that finds some due starts that sweep on a thread of its own, which holds nothing of
+    the caller's."""
     run_id = _CP_RUN.get()
     if run_id:
         with github_app._lock:  # noqa: SLF001 — the run's token list, revoked at run end
@@ -707,18 +774,51 @@ def _account_for(tok: "github_app.InstallationToken") -> None:
     now = time.time()
     with _cp_lock:
         _UNSCOPED.append((now, tok.token))
-        due = [t for at, t in _UNSCOPED if now - at >= CONTROL_PLANE_TTL_SECONDS]
-        _UNSCOPED[:] = [(at, t) for at, t in _UNSCOPED if now - at < CONTROL_PLANE_TTL_SECONDS]
-    for old in due:
-        github_app.revoke_installation_token(old)
+        due = any(now - at >= CONTROL_PLANE_TTL_SECONDS for at, _t in _UNSCOPED)
+    if due:
+        _revoke_due_in_background()
+
+
+def _revoke_due_in_background() -> None:
+    """One revoker thread at a time, started in a fresh context: no transaction of anyone's."""
+    global _revoker_running
+    with _cp_lock:
+        if _revoker_running:
+            return
+        _revoker_running = True
+
+    def _run() -> None:
+        global _revoker_running
+        try:
+            sweep_control_plane_tokens()
+        except Exception:  # noqa: BLE001 — the maintenance sweep tries again
+            logging.getLogger(__name__).warning("control-plane token sweep failed", exc_info=True)
+        finally:
+            with _cp_lock:
+                _revoker_running = False
+
+    try:
+        threading.Thread(target=_run, name="github-token-revoke", daemon=True).start()
+    except Exception:  # noqa: BLE001 — never fail the mint that asked for it
+        # No thread (the interpreter is short of them, or shutting down): the flag must not
+        # stay set, or this process would never revoke in the background again. The
+        # maintenance sweep still runs.
+        with _cp_lock:
+            _revoker_running = False
+        logging.getLogger(__name__).warning("control-plane token revoker not started; the "
+                                            "maintenance sweep revokes the due tokens")
 
 
 def sweep_control_plane_tokens(*, everything: bool = False) -> int:
-    """Revoke unscoped control-plane tokens that are due (all of them with everything=True)."""
+    """Revoke unscoped control-plane tokens that are due (all of them with everything=True).
+    Outside any database transaction: each revocation is a request to GitHub."""
     now = time.time()
     with _cp_lock:
         due = [t for at, t in _UNSCOPED if everything or now - at >= CONTROL_PLANE_TTL_SECONDS]
         _UNSCOPED[:] = [] if everything else [(at, t) for at, t in _UNSCOPED if now - at < CONTROL_PLANE_TTL_SECONDS]
+        gone = set(due)
+        for key in [k for k, (_at, t) in _REUSABLE.items() if t in gone]:
+            _REUSABLE.pop(key, None)
     for old in due:
         github_app.revoke_installation_token(old)
     return len(due)
@@ -750,9 +850,14 @@ def control_plane_token(db: Any, owner: str, repo: str) -> Optional[str]:
     cfg = app_config(db)
     if cfg["source"] == "setup" and app_ready(db):
         try:
-            tok = github_app.mint_installation_token([full], control_plane_permissions(db, full),
-                                                     db=db)
+            perms = control_plane_permissions(db, full)
+            key = _reusable_key(db, cfg, full, perms)
+            held = _reuse(key)
+            if held:
+                return github_urls.tag(held, "")           # the install's App: its host
+            tok = github_app.mint_installation_token([full], perms, db=db)
             _account_for(replace(tok, kind=github_app.CONTROL_PLANE_KIND))
+            _keep_for_reuse(key, tok.token)
             return github_urls.tag(tok.token, "")          # the install's App: its host
         except github_app.GitHubRefused:
             pass

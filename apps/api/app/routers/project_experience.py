@@ -247,6 +247,15 @@ class UnderstandBody(BaseModel):
     workflow_key: Optional[str] = None
 
 
+#: Helm's reads (re-walk 5, Q-2): a small pool of their own, so a read past its bound finishes in
+#: the background without holding the request, and a burst of them cannot take the API's threads.
+from concurrent.futures import ThreadPoolExecutor as _Pool
+
+_HELM_READS = _Pool(max_workers=6, thread_name_prefix="helm-read")
+#: How long past the bound the request waits for a read that is finishing (its commit, its JSON).
+_HELM_GRACE_S = 0.5
+
+
 @router.post("/v1/projects/{project_id}/work/understand")
 @permit(P.ASSISTANT_CHAT, scope=Scope.project(path="project_id"))
 def project_work_understand(project_id: str, payload: UnderstandBody,
@@ -269,17 +278,44 @@ def project_work_understand(project_id: str, payload: UnderstandBody,
     # NEVER A TRANSACTION ACROSS THE MODEL'S 15-40 s (re-walk 2, N-4): what the turn wrote before
     # the model is asked (an agent's acting events hold the org's audit lock) is committed first,
     # so a start card's read, a sign-in or any audited write in the org never waits on Helm.
-    with _engine.connect() as connection:
-        _require_project(connection, project_id)
-        workflows = new_work.options(connection, project_id, kind)
-        with chat_turns.committing_before_model_calls(connection):
-            out = understanding.understand(
-                connection, _settings, project_id, actor=_actor(request), kind=kind,
-                words=payload.text or "",
-                chat=[m for m in payload.chat if isinstance(m, dict)][-24:],
-                brief=payload.brief, hint=payload.hint or "", draft=draft, workflows=workflows)
-        connection.commit()
-        return out
+    from apps.api.app.request_metrics import left_of, request_age_s
+
+    actor = _actor(request)
+    chat = [m for m in payload.chat if isinstance(m, dict)][-24:]
+
+    def read() -> dict[str, Any]:
+        # A read that waited in the queue past its bound has already been answered `no_model`;
+        # it never takes a DB connection for work nobody will read (review of #512).
+        if left_of(understanding.READ_SECONDS) <= 0:
+            return understanding.out_of_time(chat, seconds=request_age_s())
+        with _engine.connect() as connection:
+            _require_project(connection, project_id)
+            workflows = new_work.options(connection, project_id, kind)
+            # THE 15 S BOUND RUNS FROM THE REQUEST'S ARRIVAL (re-walk 4, Q-2): the queue for a
+            # worker, the identity check and the reads above spend it too.
+            with chat_turns.committing_before_model_calls(connection):
+                out = understanding.understand(
+                    connection, _settings, project_id, actor=actor, kind=kind,
+                    words=payload.text or "", chat=chat,
+                    brief=payload.brief, hint=payload.hint or "", draft=draft,
+                    workflows=workflows, seconds=left_of(understanding.READ_SECONDS))
+            connection.commit()
+            return out
+
+    # A HARD BOUND, WHATEVER INSIDE IGNORES IT (re-walk 5, Q-2: `no_model` after 23.4 s against
+    # 15). The model call is cut by call_deadline, but the turn's own DB work is not: a write that
+    # queues behind another turn's lock on the org's audit row or the draft's thread, a slow
+    # commit, an adapter that overruns its timeout. The read runs on its own connection in a
+    # worker; the person gets the answer when it is ready, or `no_model` at the bound — and the
+    # worker finishes (and commits) on its own.
+    import contextvars
+    from concurrent.futures import TimeoutError as _Late
+
+    job = _HELM_READS.submit(contextvars.copy_context().run, read)
+    try:
+        return job.result(timeout=left_of(understanding.READ_SECONDS) + _HELM_GRACE_S)
+    except _Late:
+        return understanding.out_of_time(chat, seconds=request_age_s())
 
 
 #: THE BRIEF'S LIMIT (AR-21) is the directive's (add_project.MAX_DIRECTIVE): longer words are
@@ -491,21 +527,32 @@ class StaffingBody(NewWorkBody):
 
 #: A person's card may ask the model at most once per this many seconds per project; a call
 #: inside the window shows what is already judged, or the rule's pick (it never waits).
-JUDGE_EVERY_S = 6.0
-_JUDGED_AT: dict[tuple[str, str], float] = {}
+#: Counted in Postgres (identity_rate_limits), so every API process shares the window
+#: (BOSSAPP-1640: no limit is kept in one process's memory).
+JUDGE_EVERY_S = 6
+JUDGE_BUCKET = "staffing.judge"
 
 
 def _may_judge_now(actor: str, project_id: str) -> bool:
-    import time
+    from boss_engine.identity import ratelimit
 
-    now = time.monotonic()
-    for key in [k for k, at in _JUDGED_AT.items() if now - at > 600]:
-        _JUDGED_AT.pop(key, None)
-    last = _JUDGED_AT.get((actor, project_id))
-    if last is not None and now - last < JUDGE_EVERY_S:
+    try:
+        with begin(_engine) as connection:
+            # Only a judgment that runs counts: someone who keeps typing gets one every window.
+            return ratelimit.hit(JUDGE_BUCKET, f"{actor}|{project_id}", limit=1,
+                                 window_seconds=JUDGE_EVERY_S, db=connection,
+                                 count_denied=False).allowed
+    except Exception:  # noqa: BLE001 — an unreadable window: the rule's pick shows, no model call
         return False
-    _JUDGED_AT[(actor, project_id)] = now
-    return True
+
+
+def forget_judged() -> None:
+    """Every person's window ends now (tests: 'past the per-person window')."""
+    from sqlalchemy import text
+
+    with begin(_engine) as connection:
+        connection.execute(text("DELETE FROM identity_rate_limits WHERE bucket = :b"),
+                           {"b": JUDGE_BUCKET})
 
 
 @router.post("/v1/projects/{project_id}/work/staffing")
@@ -566,10 +613,15 @@ def _staffing_card(project_id: str, payload: StaffingBody, request: Request, *,
     may_start = True if judge else _may_show(request, P.WORKFLOW_RUN_START, project_id)
     judged = judge and bool(said) and payload.judge \
         and _may_judge_now(_actor(request), project_id)
+    # THE CARD'S WAIT FOR THE JUDGMENT IS COUNTED FROM THE REQUEST'S ARRIVAL (re-walk 4, N-4):
+    # what the queue and the reads above already spent comes off READ_WAIT_SECONDS.
+    from apps.api.app.request_metrics import left_of
+
     out = start_card_staffing.card(
         _engine, _settings, project_id, run_input=run_input,
         picks={str(k): str(v) for k, v in (payload.step_agents or {}).items()},
-        may_judge=judged, **_start_keys(chosen))
+        may_judge=judged, wait_s=left_of(start_card_staffing.READ_WAIT_SECONDS),
+        **_start_keys(chosen))
     if judge and said and payload.judge and not judged \
             and (out.get("model") or {}).get("status") != "decided":
         # Asked again inside the window: the console reads it again shortly (it never waits).

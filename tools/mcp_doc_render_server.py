@@ -40,20 +40,32 @@ def _slug(value: str) -> str:
     return (s or "document")[:60]
 
 
+def output_path(filename: object) -> Path:
+    """Where a render is written: ALWAYS a slug of the name's stem plus ".pdf", directly under
+    OUT_DIR. A name that already ended in ".pdf" used to be taken as given, so "../x.pdf" or
+    "/abs/x.pdf" wrote outside OUT_DIR onto the shared artifacts volume."""
+    name = str(filename or "document").replace("\\", "/")
+    out = (OUT_DIR / f"{_slug(Path(name).stem)}.pdf").resolve()
+    if not out.is_relative_to(OUT_DIR.resolve()) or out.parent != OUT_DIR.resolve():
+        raise ValueError("filename must name a file inside the render directory")
+    return out
+
+
 def _render_markdown_pdf(args: dict) -> dict:
     markdown = str(args.get("markdown") or "").strip()
     if not markdown:
         return {"error": "markdown is required"}
     title = args.get("title")
     subtitle = args.get("subtitle")
-    filename = args.get("filename") or (_slug(title) if title else "document")
-    if not str(filename).endswith(".pdf"):
-        filename = f"{_slug(str(filename))}.pdf"
+    try:
+        out_path = output_path(args.get("filename") or (_slug(title) if title else "document"))
+    except ValueError as exc:
+        return {"error": str(exc)}
+    filename = out_path.name
     try:
         pdf = render_markdown_pdf(markdown, title=title, subtitle=subtitle)
     except Exception as exc:
         return {"error": f"render failed: {type(exc).__name__}: {exc}"}
-    out_path = OUT_DIR / filename
     out_path.write_bytes(pdf)
     return {
         "status": "rendered",

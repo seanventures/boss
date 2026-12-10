@@ -69,13 +69,24 @@ export async function fetchAvailableRepos(projectId: string): Promise<AvailableR
   return read<AvailableRepos>(r);
 }
 
-export async function fetchModelList(projectId: string, provider: string,
-                                     sourceId?: string): Promise<string[]> {
+/** A provider's model list and per-1M prices, as a READ (GET, setup:read): the key this project
+ *  stored for the provider, or none (OpenRouter's catalogue is public). Opening the Add model
+ *  sheet reads this; only a key pasted in the sheet goes by POST, so the key stays out of a URL
+ *  (re-walk 4 R4-15: the sheet sent a step-up-gated write on open and showed 0 of 475 models). */
+export type ModelCatalogue = { models: string[]; prices: Record<string, { prompt_usd_per_mtok: number; completion_usd_per_mtok: number }> };
+export async function fetchModelCatalogue(projectId: string, provider: string,
+                                          sourceId?: string): Promise<ModelCatalogue> {
   const r = await fetch(`/api/setup?project_id=${encodeURIComponent(projectId)}`
                         + `&catalogue=${encodeURIComponent(provider)}`
                         + (sourceId ? `&source_id=${encodeURIComponent(sourceId)}` : ""),
                         { cache: "no-store" });
-  return (await read<{ models: string[] }>(r)).models ?? [];
+  const data = await read<Partial<ModelCatalogue>>(r);
+  return { models: data.models ?? [], prices: data.prices ?? {} };
+}
+
+export async function fetchModelList(projectId: string, provider: string,
+                                     sourceId?: string): Promise<string[]> {
+  return (await fetchModelCatalogue(projectId, provider, sourceId)).models;
 }
 
 /** "Builds may change CI workflows" for one bound repository (services/ci_gate.py). */

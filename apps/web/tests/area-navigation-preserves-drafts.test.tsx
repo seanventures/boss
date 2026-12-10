@@ -3,6 +3,7 @@
 import React, { act, useEffect, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resetSoftMoveForTests } from "../lib/soft-move";
 
 const router = vi.hoisted(() => ({ refresh: vi.fn(), replace: vi.fn(), query: null as string | null }));
 vi.mock("next/navigation", () => ({
@@ -92,6 +93,7 @@ function ServerBoundary() {
 }
 
 beforeEach(() => {
+  resetSoftMoveForTests();
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean })
     .IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
@@ -322,4 +324,35 @@ it("does not acknowledge a replacement read with server props committed alongsid
   await act(async () => requestConsoleRefresh(router, "now"));
   expect(router.refresh).toHaveBeenCalledTimes(2); // Current replacement should still be busy.
   expect(window.location.search).toBe("?area=decisions&state=pending");
+});
+
+// #507 review: the deferred URL drops only what the area left behind had at the click; what
+// the new area wrote while it loaded stays.
+it("keeps a param the new area wrote while it loaded, and drops the old area's own", async () => {
+  serverDelayMs = 1500;
+  discardRestoredResponse = false;   // the URL write here is the new area's own, not a restore
+  window.history.replaceState(null, "", "/?area=overview&aat=running");
+  await act(async () => root.render(<ServerBoundary />));
+  await typeDraft();
+  await act(async () => window.dispatchEvent(new CustomEvent("boss:navigate", { detail: "decisions" })));
+  // The new area, mounting, writes its filter onto the URL before the URL names it.
+  await act(async () => { window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}&state=pending`); });
+  await act(async () => vi.advanceTimersByTime(1500));
+  const q = new URLSearchParams(window.location.search);
+  expect(q.get("area")).toBe("decisions");
+  expect(q.get("state")).toBe("pending");
+  expect(q.get("aat")).toBeNull();
+});
+
+// #507 review: an area holding a typed draft is never the one the kept-areas LRU lets go.
+it("never evicts the area holding a typed draft, however many areas are opened after it", async () => {
+  await act(async () => root.render(<ServerBoundary />));
+  const draft = await typeDraft();
+  for (const area of ["decisions", "setup", "skills", "activity", "budget"]) {
+    await act(async () => window.dispatchEvent(new CustomEvent("boss:navigate", { detail: area })));
+    await act(async () => vi.advanceTimersByTime(10));
+  }
+  expect(parseLoadedAreas(loadedAreasCookieValue(document.cookie))).toContain("overview");
+  expect(host.querySelector("textarea[aria-label='Unsaved plan']")).toBe(draft);
+  expect(draftUnmounts).toBe(0);
 });

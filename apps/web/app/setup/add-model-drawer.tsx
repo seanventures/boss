@@ -12,7 +12,7 @@ import { GatedButton } from "../../components/gated";
 import React, { useEffect, useRef, useState } from "react";
 import type { SignInSession } from "@boss/api-client";
 
-import { SetupFailure, fetchSetup, setupWrite } from "../../lib/setup-client";
+import { SetupFailure, fetchModelCatalogue, fetchSetup, setupWrite } from "../../lib/setup-client";
 import type {
   CatalogueEntry, Detected, HeldProof, ModelEntry, SetupRefusal, SetupView,
 } from "../../lib/setup-types";
@@ -201,13 +201,20 @@ export function AddModelPanel({ initialTile, initialProvider, onDone, replaceSou
 
   const list = async (key: string, url: string, isCancelled?: () => boolean) => {
     const seq = ++listSeq.current;
+    // NOTHING PASTED: A READ (re-walk 4 R4-15). Opening the sheet lists the provider's models
+    // by GET with the project's scope (the key it stored, or none: OpenRouter's catalogue is
+    // public). Only a key or URL typed here goes by POST, so the key never rides in a URL; a
+    // refused POST (step-up, a bad key) falls back to the read, never to an empty list.
+    const read = () => fetchModelCatalogue(projectId, provider);
     try {
-      const answer = await setupWrite<{
-        models?: string[];
-        prices?: Record<string, ModelPrice>;
-      }>(projectId, "model_catalogue", {
-        provider, kind: tile, api_key: key || undefined, base_url: url || undefined,
-      }, { label: "Model", background: true });
+      const answer = key || url
+        ? await setupWrite<{ models?: string[]; prices?: Record<string, ModelPrice> }>(projectId, "model_catalogue", {
+            provider, kind: tile, api_key: key || undefined, base_url: url || undefined,
+          }, { label: "Model", background: true }).catch((error) => {
+            if (url) throw error;
+            return read();
+          })
+        : await read();
       if (isCancelled?.() || listSeq.current !== seq) return;
       setModels(answer.models ?? []);
       setPrices(answer.prices ?? {});

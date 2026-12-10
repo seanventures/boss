@@ -6,6 +6,7 @@
  * whether the job spends money.
  */
 import { GatedButton, useGate } from "../../components/gated";
+import { PickSelect } from "../../components/pick-select";
 import React, { forwardRef, useEffect, useState } from "react";
 import { CaretRight } from "@phosphor-icons/react";
 
@@ -125,22 +126,16 @@ export function JobLine({ job }: { job: Job }) {
       {none ? (
         <span className="su-faint">Connect a model first</span>
       ) : (
-        <select value={value} disabled={(busy) || !jobGate.allowed} aria-label={job.label} title={AUTO_TIP} {...jobGate.props}
-                data-testid={`su-job-select-${job.job}`} onChange={(e) => void save(e.target.value)}>
-          <option value="auto">{autoLabel}</option>
-          {job.choice && !menu.some((m) => encode(m.engine, m.bare) === value) ? (
-            // THE STORED CHOICE IS ALWAYS SHOWN: a model no longer among the options (renamed,
-            // its source re-listed) still reads as what is saved, never as "Auto".
-            <option value={value}>{storedLabel(job)}</option>
-          ) : null}
-          {menu.map((m) => (
-            m.needs_key ? (
-              <option key="add-key" value="add-key">{m.label}, Add key</option>
-            ) : (
-              <option key={encode(m.engine, m.bare)} value={encode(m.engine, m.bare)}>{m.label}</option>
-            )
-          ))}
-        </select>
+        <PickSelect value={value} disabled={busy} refused={jobGate.reason || null} permission="setup:manage" label={job.label}
+                    tip={AUTO_TIP} testId={`su-job-select-${job.job}`} onChange={(v) => void save(v)}
+                    choices={[
+                      { value: "auto", label: autoLabel },
+                      // THE STORED CHOICE IS ALWAYS SHOWN: a model no longer among the options (renamed,
+                      // its source re-listed) still reads as what is saved, never as "Auto".
+                      ...(job.choice && !menu.some((m) => encode(m.engine, m.bare) === value) ? [{ value, label: storedLabel(job) }] : []),
+                      ...menu.map((m) => (m.needs_key ? { value: "add-key", label: `${m.label}, Add key` }
+                                                         : { value: encode(m.engine, m.bare), label: m.label })),
+                    ]} />
       )}
       {shown && shown.picks.length > 1 ? (
         <span className="su-pick" role="group" aria-label={`${job.label} pays with`}

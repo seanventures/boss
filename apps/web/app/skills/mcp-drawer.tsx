@@ -27,6 +27,9 @@ import { TrySection } from "./try-section";
 import { AccessGrantsList, SignInSection } from "./mcp-signin";
 import { HeadersSection } from "./mcp-headers";
 
+/** Provenance only BOSS's own seed writes (engine mcp_auth.SEEDED_SOURCES). */
+const SEEDED_SOURCES = new Set(["builtin", "builtin_edited"]);
+
 /** The Kit abilities a server backs (Library docs for context7; Web research and Web search for
  *  web-intel). Their recommendations star the drawer's agents and their Try it runs here too. */
 export function abilitiesOfServer(abilities: Ability[], name: string): Ability[] {
@@ -115,7 +118,11 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
     if (secret || url !== server.url || authType === "none") {
       // TEST WHAT WAS TYPED FIRST. With no new token typed, the stored one is used by the API
       // only after save, so a URL-only change is tested by saving and probing.
-      if (secret || authType === "none") {
+      // A SERVER BOSS SHIPPED, AT ITS OWN ADDRESS, is checked through its saved row after the save
+      // (the probe below): a typed test of mcp-tools is refused, and only the row carries BOSS's
+      // sign-in there (R5-2). Any other server, or a new address, is tested as typed first.
+      const seededHere = SEEDED_SOURCES.has(String(server.provenance?.source ?? "")) && url === server.url;
+      if ((secret || authType === "none") && !seededHere) {
         const t = await mcpApi.test(projectId, actor, url, auth);
         if (!t.ok || !t.data.ok) {
           setBusy(false);
@@ -126,7 +133,9 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
         }
       }
     }
-    const r = await mcpApi.update(projectId, actor, server.id, { url, auth });
+    // An unchanged URL is not sent: an edit of the sign-in alone never reads as a re-point (the
+    // API's internal-host check applies only to a URL that changes).
+    const r = await mcpApi.update(projectId, actor, server.id, { ...(url !== server.url ? { url } : {}), auth });
     if (!r.ok) { setBusy(false); setError({ field: r.field ?? null, message: r.error }); showToast("error", shortError(r.error)); return; }
     const probe = await mcpApi.list(projectId, "now");
     setBusy(false);

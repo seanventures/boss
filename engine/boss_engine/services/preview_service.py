@@ -4835,6 +4835,13 @@ def reap_previews(engine, settings: Settings, *, idle_minutes: Optional[int] = N
 
 
 def preview_log_snapshot(engine, preview_id: str, *, tail_chars: int = 12000) -> dict:
+    """A preview's log tail, read-only, and — when none is left — WHY (re-walk 6, R6-3: both
+    "Crashed on boot" previews read "No log yet", so nobody could see why they crashed).
+
+    Tried in order: the row's `log_path`; the archive a reclaimed workdir's log is kept in; the
+    default path under PREVIEW_ROOT; then the container's own output. With nothing readable,
+    `log_missing` says why in words (the file is gone, or the preview never wrote one), and the
+    exit code when the recorded error names one."""
     with begin(engine) as c:
         row = c.execute(text(
             "SELECT status,mode,log_path,container_id,failure_kind,error FROM app_previews WHERE id=:id"
@@ -4842,19 +4849,43 @@ def preview_log_snapshot(engine, preview_id: str, *, tail_chars: int = 12000) ->
     if row is None:
         raise ValueError("preview not found")
     content = ""
-    if row["log_path"]:
+    tried: list[str] = []
+    for candidate in (row["log_path"], str(_preview_log_archive(preview_id)), preview_log_path(preview_id)):
+        if not candidate or candidate in tried:
+            continue
+        tried.append(candidate)
         try:
-            content = Path(row["log_path"]).read_text(errors="ignore")[-tail_chars:]
+            content = Path(candidate).read_text(errors="ignore")[-tail_chars:]
         except OSError:
-            content = ""
-    elif row["mode"] == "docker" and row["container_id"] and shutil.which("docker"):
-        result = owned_process.run(
-            ["docker", "logs", "--tail", "200", row["container_id"]],
-            capture_output=True, text=True, timeout=10, sandboxed=False,
-        )
-        content = (result.stdout + result.stderr)[-tail_chars:]
+            continue
+        if content.strip():
+            break
+    if not content.strip() and row["mode"] == "docker" and row["container_id"] and shutil.which("docker"):
+        with contextlib.suppress(Exception):
+            result = owned_process.run(
+                ["docker", "logs", "--tail", "200", row["container_id"]],
+                capture_output=True, text=True, timeout=10, sandboxed=False,
+            )
+            content = (result.stdout + result.stderr)[-tail_chars:]
     return {"preview_id": preview_id, "status": row["status"], "mode": row["mode"],
-            "failure_kind": row["failure_kind"], "error": row["error"], "log": content}
+            "failure_kind": row["failure_kind"], "error": row["error"], "log": content,
+            "log_missing": None if content.strip() else _why_no_log(row)}
+
+
+def _why_no_log(row: Any) -> str:
+    """Words for a preview whose log cannot be read (R6-3): never a bare "No log yet"."""
+    error = str(row.get("error") or "")
+    code = re.search(r"\(code (-?\d+)\)|exit(?:ed)?(?: with)? code[: ]+(-?\d+)", error)
+    exit_words = f"; exit code {code.group(1) or code.group(2)}" if code else ""
+    status = str(row.get("status") or "")
+    if status in {"starting", "queued", "pending"}:
+        return "The preview has not written any output yet."
+    if row.get("log_path"):
+        return ("The preview's log is no longer on this host: BOSS keeps it in its preview folder, "
+                f"which is cleared when the API restarts or the preview is cleaned up{exit_words}.")
+    if row.get("mode") == "docker" and row.get("container_id"):
+        return f"The preview's container is gone, and its output went with it{exit_words}."
+    return f"The preview exited before writing a log{exit_words}."
 
 
 def stream_preview_logs(engine, preview_id: str):

@@ -506,6 +506,10 @@ services:
       # KG P6b: the external_agent step refuses to run without this — the Knowledge-Graph MCP
       # endpoint handed to a bank's connected agent, served by this install's own kg-mcp service.
       BOSS_KG_MCP_URL: http://kg-mcp:8790/mcp
+      # BOSS's sign-in to its built-in MCP servers (mcp-tools refuses callers without one,
+      # BOSSAPP-1532). install.sh / boss upgrade / remote.sh update mint it in .env when missing
+      # (reconcile_api_credentials.py); the same value goes to mcp-tools below.
+      BOSS_MCP_TOOLS_TOKEN: ${BOSS_MCP_TOOLS_TOKEN:-}
       # ALWAYS-ON AGENTS (docs/product/AUTONOMOUS_AGENTS_SPEC.md §0; config.py "AUTONOMOUS AGENTS'
       # TICK"). Off unless .env says otherwise; every default equals config.py's, so an install
       # that sets nothing behaves like a stock one. Console › Govern › Always-on agents sets the
@@ -601,6 +605,12 @@ services:
       # One database pool per process (stability spec §4a.10), sized per service.
       BOSS_DB_POOL_SIZE: ${BOSS_API_DB_POOL_SIZE:-10}
       BOSS_DB_MAX_OVERFLOW: ${BOSS_API_DB_MAX_OVERFLOW:-10}
+      # API WORKER PROCESSES (apps/api/serve.py): `auto` is this container's cores, or a number.
+      # Served with ONE until every piece of state the API keeps in memory has moved to the
+      # database (BOSSAPP-1640); serve.py says so at start. Each process holds its own pool above
+      # (~45 connections at peak with the advancer's), and its memory is inside the container's
+      # BOSS_API_MEM_LIMIT envelope.
+      BOSS_API_WORKERS: ${BOSS_API_WORKERS:-auto}
       BOSS_PREVIEW_IDLE_MINUTES: ${BOSS_PREVIEW_IDLE_MINUTES:-20}
       # PREVIEWS ON THEIR OWN ORIGIN (apps/api/app/preview_origin.py): a preview-only listener on
       # this port, never the console's origin. BOSS_PREVIEW_ORIGIN is the address a browser opens
@@ -966,6 +976,10 @@ services:
       # KG P6b: same reasoning as the api service above — the external_agent step refuses to
       # run without a configured Knowledge-Graph MCP endpoint.
       BOSS_KG_MCP_URL: http://kg-mcp:8790/mcp
+      # BOSS's sign-in to its built-in MCP servers (mcp-tools refuses callers without one,
+      # BOSSAPP-1532). install.sh / boss upgrade / remote.sh update mint it in .env when missing
+      # (reconcile_api_credentials.py); the same value goes to mcp-tools below.
+      BOSS_MCP_TOOLS_TOKEN: ${BOSS_MCP_TOOLS_TOKEN:-}
       # ALWAYS-ON AGENTS (docs/product/AUTONOMOUS_AGENTS_SPEC.md §0; config.py "AUTONOMOUS AGENTS'
       # TICK"). Off unless .env says otherwise; every default equals config.py's, so an install
       # that sets nothing behaves like a stock one. Console › Govern › Always-on agents sets the
@@ -1268,6 +1282,12 @@ services:
       BOSS_EDITION: community
       BOSS_DOC_RENDER_DIR: /var/lib/boss/artifacts/rendered
       BOSS_ARTIFACTS_DIR: /var/lib/boss/artifacts
+      # The secret the api and worker present (BOSSAPP-1532 refuses callers without one). Unset,
+      # BOSS's own checks and runs are refused and Skills & MCP names this variable.
+      BOSS_MCP_TOOLS_TOKEN: ${BOSS_MCP_TOOLS_TOKEN:-}
+      # web-intel refuses names only the company proxy resolves unless this is 1
+      # (docs/community/ENTERPRISE_NETWORK.md).
+      BOSS_WEB_INTEL_ALLOW_PROXY_ONLY_NAMES: ${BOSS_WEB_INTEL_ALLOW_PROXY_ONLY_NAMES:-}
     volumes:
       # The company CA (installer's copy of BOSS_EXTRA_CA_FILE; empty when none). Never created
       # by Docker: a missing file fails `up` loudly instead of becoming a directory that breaks

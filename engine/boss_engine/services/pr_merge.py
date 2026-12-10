@@ -264,8 +264,42 @@ def merged_on_record(connection: Any, project_id: str, run_id: str) -> str:
     return sha
 
 
+class AskTimedOut(Exception):
+    """GitHub did not answer a page read's ask within its bound."""
+
+
+def _ask_bounded(engine: Any, settings: Any, project_id: str, repo: Any, number: int,
+                 seconds: float) -> dict[str, Any]:
+    """One pull request read for a PAGE READ, off the request's connection and within `seconds`.
+
+    The token lookup and the read run on a thread of their own with a connection of their own,
+    so a GitHub that hangs holds neither the request's database connection nor its thread past
+    the bound (the HTTP clients' own timeouts are 10 s and more). On time-out the thread is left
+    to finish on its own connection; its answer is dropped and the record stands."""
+    box: dict[str, Any] = {}
+
+    def _run() -> None:
+        try:
+            from . import ci_gate
+
+            with engine.begin() as own:
+                reader = ci_gate.reader_for_project(own, settings, project_id, repo)
+            box["pr"] = reader.pull_request(number) or {}
+        except BaseException as error:  # noqa: BLE001 — handed to the caller
+            box["error"] = error
+
+    worker = threading.Thread(target=_run, name="pr-merge-ask", daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        raise AskTimedOut(f"GitHub did not answer within {seconds:g} s")
+    if "error" in box:
+        raise box["error"]
+    return box["pr"]
+
+
 def observe(connection: Any, settings: Any, project_id: str, run_id: str, *,
-            reader: Any = None) -> dict[str, Any]:
+            reader: Any = None, ask_timeout: Optional[float] = None) -> dict[str, Any]:
     """This build's pull request as GitHub has it now, recorded on the run when it merged.
 
     Returns {"state", "number", "sha"?, "manual"?, "unread"?}: `state` is merged, closed,
@@ -308,8 +342,14 @@ def observe(connection: Any, settings: Any, project_id: str, run_id: str, *,
 
                 repo = (ci_gate.parse_pr_url(str(run.get("pull_request_url") or "")) or
                         (None, None))[0] or run.get("repo")
-                reader = ci_gate.reader_for_project(connection, settings, project_id, repo)
-            pr = reader.pull_request(number) or {}
+                if ask_timeout is not None:
+                    pr = _ask_bounded(connection.engine, settings, project_id, repo, number,
+                                      ask_timeout)
+                else:
+                    reader = ci_gate.reader_for_project(connection, settings, project_id, repo)
+                    pr = reader.pull_request(number) or {}
+            else:
+                pr = reader.pull_request(number) or {}
             merged_github = bool(pr.get("merged") or pr.get("merged_at"))
             if merged_github and not covers(run, {
                     "merged_sha": pr.get("merge_commit_sha"),
@@ -370,15 +410,46 @@ _ASKED: "OrderedDict[tuple[str, str], float]" = OrderedDict()
 _ASKED_LOCK = threading.Lock()
 
 
+#: A page read asks GitHub for this long at most, then draws from the record; the runs it did not
+#: reach are asked by the next read. The list read walked up to 25 pull requests one after another
+#: (a token and a read each), seconds per page, holding the request's database connection.
+_ASK_BUDGET_SECONDS = 2.0
+#: And one ask never holds the read longer than this (observe's ask_timeout): a GitHub that
+#: hangs costs the page this much, never the HTTP clients' 10 s and more.
+_ASK_TIMEOUT_SECONDS = 3.0
+
+
+def _claim_ask(key: tuple[str, str], now: float) -> bool:
+    """Claim this run's ask BEFORE asking: concurrent reads of the same page (four console tabs,
+    the server render and the client) each walked every pull request, because the throttle was
+    written only after the ask came back. False when someone asked (or is asking) within
+    _ASK_SECONDS."""
+    with _ASKED_LOCK:
+        asked = _ASKED.get(key)
+        if asked is not None and now - asked < _ASK_SECONDS:
+            return False
+        _remember_asked_locked(key, now)
+        return True
+
+
+def _forget_ask(key: tuple[str, str]) -> None:
+    with _ASKED_LOCK:
+        _ASKED.pop(key, None)
+
+
 def _remember_asked(key: tuple[str, str], now: float) -> None:
     with _ASKED_LOCK:
-        if len(_ASKED) >= _ASKED_MAX:
-            for k in [k for k, ts in _ASKED.items() if now - ts >= _ASK_SECONDS]:
-                _ASKED.pop(k, None)
-            while len(_ASKED) >= _ASKED_MAX:
-                _ASKED.popitem(last=False)
-        _ASKED[key] = now
-        _ASKED.move_to_end(key)
+        _remember_asked_locked(key, now)
+
+
+def _remember_asked_locked(key: tuple[str, str], now: float) -> None:
+    if len(_ASKED) >= _ASKED_MAX:
+        for k in [k for k, ts in _ASKED.items() if now - ts >= _ASK_SECONDS]:
+            _ASKED.pop(k, None)
+        while len(_ASKED) >= _ASKED_MAX:
+            _ASKED.popitem(last=False)
+    _ASKED[key] = now
+    _ASKED.move_to_end(key)
 
 
 def notice_github_merges(connection: Any, project_id: str, *, run_id: Optional[str] = None,
@@ -409,10 +480,10 @@ def notice_github_merges(connection: Any, project_id: str, *, run_id: Optional[s
         return
     settings = None
     for rid in ids:
+        if time.monotonic() - now >= _ASK_BUDGET_SECONDS:
+            break                       # the rest are asked by the next read
         key = (str(project_id), rid)
-        with _ASKED_LOCK:
-            asked = _ASKED.get(key)
-        if asked is not None and now - asked < _ASK_SECONDS:
+        if not _claim_ask(key, now):
             continue
         if settings is None:
             try:
@@ -423,16 +494,16 @@ def notice_github_merges(connection: Any, project_id: str, *, run_id: Optional[s
                 log.debug("pr_merge_notice_no_settings", exc_info=True)
                 return
         try:
-            out = observe(connection, settings, project_id, rid)
-        except Exception:  # noqa: BLE001
+            out = observe(connection, settings, project_id, rid,
+                          ask_timeout=_ASK_TIMEOUT_SECONDS)
+        except Exception:  # noqa: BLE001 — claimed: asked again in _ASK_SECONDS
             log.debug("pr_merge_notice_failed", exc_info=True)
-            _remember_asked(key, now)
             continue
-        # A sha written here lives in this transaction. Cache only the asks that found
-        # nothing, so a rolled-back merge is asked again and an open pull request is not
+        # A sha written here lives in this transaction. Keep the claim only for the asks that
+        # found nothing, so a rolled-back merge is asked again and an open pull request is not
         # asked on every poll.
-        if not out.get("sha"):
-            _remember_asked(key, now)
+        if out.get("sha"):
+            _forget_ask(key)
 
 
 def sentence(observed: Mapping[str, Any]) -> str:

@@ -41,11 +41,97 @@ export function parseLoadedAreas(raw: string | null | undefined): string[] {
   return out;
 }
 
-/** The cookie value with `area` added. */
+/**
+ * WHICH AREAS THE SESSION KEEPS RENDERED, BY WHAT THEY COST (release measurement, 2026-12-10).
+ *
+ * The cookie used to only grow: with every area named, the Command Center's document was 6.4 MB
+ * and took 7.2 s, and each of those areas re-read everything on a project switch. #507 capped it
+ * at the last 3 areas, and soft moves did not add to it at all, so nearly every rail move paid a
+ * server render (Agent Studio 3.8 s, Projects 6.2 s; p50 1.7 s over 30 moves).
+ *
+ * An area does not cost what another does. Measured HTML above the shell (~80 KB) per area on
+ * the laptop install (AREA_WEIGHT_KB): five areas are 120-410 KB and read on the server; most are
+ * 1-20 KB and read nothing there (their panels read in the browser, once on screen). So the
+ * session keeps, newest first:
+ *
+ *   * the newest KEPT_ALWAYS whatever they cost (the area being left, which may hold a draft),
+ *   * then at most KEPT_HEAVY areas whose server render reads (SERVER_FED_AREAS), within
+ *     KEPT_BUDGET_KB of their HTML (the asked-for area comes on top),
+ *   * and areas that read nothing on the server (1-20 KB each) freely, up to KEPT_MAX in all.
+ *
+ * Measured worst case: the largest asked-for area (410 KB) + two heavy kept (747 KB) + every
+ * light area (~70 KB) + the shell (~80 KB) is ~1.3 MB; a typical page stays under 1 MB.
+ *
+ * `keptAreas` is the one rule: the shell writes the cookie with it (cookieWith) and the server
+ * renders with it (areasToRender), so the areas the client believes are on the page are the
+ * ones the server renders (tests/a-soft-move-always-lands.test.tsx).
+ */
+
+/** HTML each area adds to the document, KB (laptop install, 2026-12-10, project helpdesk). */
+export const AREA_WEIGHT_KB: Readonly<Record<string, number>> = {
+  decisions: 410, overview: 337, org: 209, ops: 203, workforce: 138, meetings: 120, code_tasks: 87,
+  activity: 19, skills: 12, agent: 6, discovery: 5, observability: 5, infra: 4, budget: 4,
+  projects: 3, agent_ops: 3, project: 1, delivery_workflows: 1, self_fixes: 1, setup: 1,
+  knowledge: 0,
+};
+/** An area nobody measured counts as a heavy one. */
+export const UNMEASURED_KB = 150;
+/** HTML the kept server-fed areas may add (beyond the newest KEPT_ALWAYS). */
+export const KEPT_BUDGET_KB = 600;
+/** Kept areas whose server render reads (each costs its reads again on every render). */
+export const KEPT_HEAVY = 2;
+/** Kept areas in all. */
+export const KEPT_MAX = 16;
+/** The newest this many are kept whatever they cost (a draft's area is pinned newest). */
+export const KEPT_ALWAYS = 2;
+/** @deprecated the cap is by cost now (keptAreas); kept for callers that only need "a few". */
+export const KEPT_AREAS = KEPT_HEAVY;
+
+/**
+ * AREAS WHOSE SERVER RENDER READS: page.tsx fetches for them before it renders
+ * (`needs(...)` / `shows(...)` ahead of the JSX). tests/a-soft-move-always-lands.test.tsx reads
+ * page.tsx and fails when an area starts reading there without being named here.
+ */
+export const SERVER_FED_AREAS: readonly string[] = [
+  "agent", "capabilities", "code_tasks", "comms", "dashboard", "decisions", "discovery",
+  "enterprise", "github", "meetings", "ops", "org", "overview", "portfolio", "reliability",
+  "reports", "sandboxes", "shepherd", "skills", "work", "workforce",
+];
+
+export function areaWeightKb(area: string): number {
+  return AREA_WEIGHT_KB[area] ?? UNMEASURED_KB;
+}
+
+/** The areas kept from `areas` (oldest first, newest last), in the same order: newest first
+ *  until a bound is reached. Client-fed areas are in every render and take no place. */
+export function keptAreas(areas: readonly string[], besides?: string): string[] {
+  const out: string[] = [];
+  let heavy = 0;
+  let kb = 0;
+  for (let i = areas.length - 1; i >= 0; i -= 1) {
+    const a = areas[i];
+    if (a === besides || CLIENT_FED_AREAS.includes(a) || out.includes(a)) continue;
+    if (out.length >= KEPT_MAX) break;
+    const isHeavy = SERVER_FED_AREAS.includes(a);
+    const w = areaWeightKb(a);
+    // The newest KEPT_ALWAYS are kept whatever they weigh: the area being left (it may hold a
+    // draft: ConsoleShell pins draft areas newest) and the one before it.
+    const always = out.length < KEPT_ALWAYS;
+    // An area that reads nothing on the server (1-20 KB) is kept freely; one that reads is
+    // bounded by count and by HTML.
+    if (isHeavy && !always && (heavy >= KEPT_HEAVY || kb + w > KEPT_BUDGET_KB)) continue;
+    if (isHeavy) { heavy += 1; kb += w; }
+    out.unshift(a);
+  }
+  return out;
+}
+
+/** The cookie value with `area` added as the most recent, pruned by keptAreas. */
 export function cookieWith(raw: string | null | undefined, area: string): string {
-  const areas = parseLoadedAreas(raw);
-  if (AREA_ID.test(area) && !areas.includes(area)) areas.push(area);
-  return areas.slice(0, MAX_AREAS).join(",");
+  // A client-fed area is in every render already: it never takes one of the kept places.
+  const areas = parseLoadedAreas(raw).filter((a) => a !== area && !CLIENT_FED_AREAS.includes(a));
+  if (AREA_ID.test(area) && !CLIENT_FED_AREAS.includes(area)) areas.push(area);
+  return keptAreas(areas).join(",");
 }
 
 /**
@@ -72,7 +158,9 @@ export function areasToRender(input: {
 }): Set<string> {
   const requested = AREA_ID.test(input.requested) ? input.requested : "overview";
   if (input.fullDocument) return new Set([requested, ...CLIENT_FED_AREAS]);
-  return new Set([requested, ...parseLoadedAreas(input.cookie), ...CLIENT_FED_AREAS]);
+  // The same rule the shell writes the cookie with (a cookie written before it, or by hand, is
+  // held to it too), so what the client believes is kept is what this render has.
+  return new Set([requested, ...keptAreas(parseLoadedAreas(input.cookie), requested), ...CLIENT_FED_AREAS]);
 }
 
 /**

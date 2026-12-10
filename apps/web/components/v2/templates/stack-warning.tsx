@@ -8,6 +8,9 @@
  * the build refuses it again before anything is spent.
  */
 import React, { useEffect, useState } from "react";
+import { Stack } from "@phosphor-icons/react";
+
+import { PickSelect } from "../../pick-select";
 
 import {
   checkStack, levelWord, stackLabel, stackSupport, type StackAdapter, type StackCheck,
@@ -80,16 +83,18 @@ export function StackSelect({ adapters, value, onChange, id, testId = "np-stack"
   adapters: StackAdapter[]; value: string; onChange: (id: string) => void; id: string; testId?: string;
 }) {
   const shown = adapters.filter((a) => a.level !== "unsupported");
+  // The console's styled picker, never a native select (re-walk 4, R4-9).
   return (
-    <select id={id} className="input np-line np-stack" value={value} data-testid={testId}
-            title={stackDetails(shown) || "The stack BOSS builds the app in"}
-            onChange={(e) => onChange(e.target.value)}>
-      <option value="">BOSS picks from the brief</option>
-      {shown.map((a) => (
-        <option key={a.id} value={a.id} disabled={!a.ready}>
-          {adapterWord(a)}{a.level === "best_effort" ? ", best effort" : ""}{a.ready ? "" : ", off here"}
-        </option>
-      ))}
-    </select>
+    <PickSelect id={id} value={value} label="Stack" testId={testId} wide icon={<Stack size={13} aria-hidden />}
+                tip={stackDetails(shown) || "The stack BOSS builds the app in"}
+                choices={[{ value: "", label: "BOSS picks from the brief", tip: "BOSS reads the brief and picks the stack" },
+                          ...shown.map((a) => ({
+                            value: a.id,
+                            label: adapterWord(a),
+                            note: a.ready ? (a.level === "best_effort" ? "best effort" : undefined) : "off here",
+                            tip: `${adapterWord(a)}: ${levelWord(a.level)}${a.ready ? "" : ", off on this install"}`,
+                            disabled: !a.ready,
+                          }))]}
+                onChange={onChange} />
   );
 }

@@ -1,5 +1,6 @@
 /**
- * ONE LIVE CONNECTION FOR THE CONSOLE, WITH PAYLOADS (BOSSAPP-1510).
+ * ONE LIVE CONNECTION FOR THE WHOLE BROWSER, WITH PAYLOADS (BOSSAPP-1510; connection starvation,
+ * 2026-12-09).
  *
  * The console used the event stream (BOSSAPP-835) only as a "something changed, re-poll" signal,
  * and the build view, the workflow runs and the meeting room polled every 4-15 s on top of it.
@@ -8,20 +9,35 @@
  * polling read is (engine/boss_engine/services/event_stream.py, LIVE SOURCES). This is the one
  * place the browser holds that stream:
  *
- *   * ONE EventSource for the whole console. Every subscriber (the shell's invalidation, a build's
- *     cockpit, the runs list, the meeting room) says which sources and runs it wants; the hub
- *     opens one connection for the union and reopens it, resuming with the last id it saw, when
- *     the union changes. A browser allows six connections per origin; a stream per panel would
- *     starve the page's own requests.
+ *   * ONE EventSource for the whole BROWSER, not per tab. The console is served over HTTP/1.1 and
+ *     a browser gives a host six connections; a stream per tab (two, while a reopen overlapped
+ *     the old connection) let three tabs hold all six, and every other request in every tab
+ *     waited forever (measured with lsof, PERF-FINAL-2026-12-09). Now the visible tabs of one
+ *     signed-in person elect a LEADER with a Web Lock (`boss.live:<principal>`); the leader opens
+ *     the one connection for the union of what every tab asked and fans each row out over a
+ *     BroadcastChannel of the same name. When the leader closes or is hidden, the lock passes to
+ *     the next waiting tab at once, and it resumes from the last id every tab has seen.
+ *   * A HIDDEN TAB HOLDS NO STREAM and asks for nothing; when it is shown again its subscribers
+ *     read their snapshot (`resync`) once the stream covers them.
+ *   * A REOPEN CLOSES FIRST. A changed union closes the connection, then opens the next one,
+ *     resuming with the last id (the event log replays; step and meeting state are re-read on
+ *     `ready`). Two connections at once is what starved the pool.
+ *   * Every subscriber (the shell's invalidation, a build's cockpit, the runs list, the meeting
+ *     room) says which sources and runs it wants; a row reaches only the subscribers who asked.
  *   * `ready` (the server: subscribed and caught up) is when a subscriber reads its snapshot:
  *     nothing written after it is missed, and what came before is in the snapshot.
- *   * `connected()` is what the slow fallback poll asks: a subscriber polls ONLY while the stream
- *     is down (no EventSource, the API refused, the connection dropped and has not come back).
+ *   * `connected()` is what the slow fallback poll asks: true only while the browser's stream is
+ *     up AND covers what this tab asked (its project, sources and runs). Otherwise it polls.
  *
- * Pure: `open` and the timers are injected, so it is tested for real with a fake EventSource.
+ * Without Web Locks or BroadcastChannel each tab is its own leader (one connection per visible
+ * tab). Pure: `open`, the channel, the locks and the timers are injected, so it is tested for
+ * real with fakes (tests/one-event-stream-per-browser.test.ts).
  */
 
 import type { EventSourceLike } from "./console-refresh";
+import { openEventStream, registerStreamHolder } from "./long-lived";
+import { onPxScope, pxCacheScope } from "./px-cache";
+
 
 export type LiveSource = "event" | "turn" | "step" | "meeting" | "output";
 
@@ -53,13 +69,22 @@ export type LiveSubscriber = LiveInterest & {
   onState?: (connected: boolean) => void;
 };
 
+
 export type LiveHub = {
   subscribe(sub: LiveSubscriber): () => void;
   /** The shell's project: rows of this project only (the API authorizes each one anyway). */
   setProject(projectId: string | null): void;
+  /** Whether this tab is shown (a hidden tab holds no stream and asks for nothing). */
+  setVisible(visible: boolean): void;
+  /** Who is signed in: tabs share the stream only with tabs of the same person. */
+  setScope(scope: string | null): void;
+  /** The starved-navigation safety net: let go of the stream for a while (lib/long-lived.ts). */
+  setSuspended(suspended: boolean): void;
   connected(): boolean;
-  /** The URL the hub has open (tests, diagnostics). */
+  /** The URL this tab's connection has open; null when another tab leads, or none is open. */
   url(): string | null;
+  /** Whether this tab leads (holds the browser's one connection). */
+  leading(): boolean;
   /** An EventSourceLike of the EVENTS only, for the shell's invalidation
    *  (createEventSubscription): it never sees a transcript row. */
   eventsSource(): EventSourceLike;
@@ -68,21 +93,55 @@ export type LiveHub = {
 
 type Timer = unknown;
 
+/** What BroadcastChannel is to the hub (the browser's, or a test's fake bus). */
+export type ChannelLike = {
+  postMessage(message: unknown): void;
+  onmessage: ((event: { data: unknown }) => void) | null;
+  close(): void;
+};
+
+/** What navigator.locks is to the hub: `request` holds the lock while `grant`'s promise is open. */
+export type LocksLike = {
+  request(name: string, options: { signal?: AbortSignal }, grant: () => Promise<void>): Promise<unknown>;
+};
+
+/** Sharing one connection across this browser's tabs. */
+export type LiveShare = {
+  channel(name: string): ChannelLike;
+  locks: LocksLike;
+  /** This tab's id (unique in the browser). */
+  tab: string;
+};
+
 export type LiveHubOptions = {
-  /** Open the stream at `url` (the console: `new EventSource(url)`); null when there is none. */
+  /** Open the stream at `url` (the console: lib/long-lived.ts openEventStream); null when there is none. */
   open: ((url: string) => EventSourceLike) | null;
   setTimer?: (fn: () => void, ms: number) => Timer;
   clearTimer?: (t: Timer) => void;
+  /** A repeating timer (the followers' heartbeat); returns its stop. */
+  every?: (fn: () => void, ms: number) => () => void;
+  now?: () => number;
   /** Batch subscribe/unsubscribe bursts into one reopen. */
   settleMs?: number;
+  /** Share the connection with the browser's other tabs; null: this tab is its own leader. */
+  share?: LiveShare | null;
+  /** Who is signed in now (the channel and the lock are theirs). */
+  scope?: string | null;
+  /** Whether the tab is shown now. */
+  visible?: boolean;
 };
 
-/** At most this many runs on one connection (the API's MAX_RUNS). */
 export const LIVE_MAX_RUNS = 8;
 /** How often a subscriber polls while the stream is down. */
 export const LIVE_FALLBACK_MS = 15_000;
 /** Sources the API streams for named runs only. */
 const RUN_SCOPED: ReadonlySet<LiveSource> = new Set<LiveSource>(["turn", "output"]);
+/** A new leader waits this long for the other tabs to say what they want before it opens. */
+export const LIVE_LEAD_SETTLE_MS = 150;
+/** A follower says what it wants this often; the leader forgets a tab silent for 3 beats. */
+export const LIVE_HEARTBEAT_MS = 20_000;
+/** A union across projects streams the org; if the API refuses that, it narrows to one project. */
+export const LIVE_ORG_READY_MS = 10_000;
 const ORDER: readonly LiveSource[] = ["event", "turn", "step", "meeting", "output"];
 
 /** The stream URL for these sources and runs (same origin: app/api/events/stream proxies it).
@@ -133,43 +192,90 @@ function wants(sub: LiveSubscriber, row: LiveRow): boolean {
   return sub.match ? sub.match(row) : true;
 }
 
+
+/** What one tab asks the stream for (null: nothing — hidden, suspended, or no subscriber). */
+type Want = { project: string | null; sources: LiveSource[]; runs: string[] };
+
+/** What the browser's connection streams now (the leader says it to every tab). */
+type Cover = Want;
+
+type Wire =
+  | { t: "want"; from: string; want: Want | null }
+  | { t: "lead"; from: string }
+  | { t: "row"; from: string; data: string; id: string | null; p: string | null }
+  | { t: "ready"; from: string; why: "ready" | "resync" }
+  | { t: "state"; from: string; up: boolean; cover: Cover | null };
+
+const sameWant = (a: Want | null, b: Want | null): boolean =>
+  a === b || (!!a && !!b && a.project === b.project
+    && a.sources.join(",") === b.sources.join(",") && a.runs.join(",") === b.runs.join(","));
+
+/** Whether the connection that streams `cover` gives this tab everything it asked. */
+function covers(cover: Cover | null, want: Want | null): boolean {
+  if (!cover || !want) return false;
+  if (cover.project !== null && cover.project !== want.project) return false;
+  if (!want.sources.every((s) => cover.sources.includes(s))) return false;
+  if (want.sources.some((s) => RUN_SCOPED.has(s)) && !want.runs.every((r) => cover.runs.includes(r))) return false;
+  return true;
+}
+
+/** The one URL for everything the visible tabs asked. Tabs on different projects share the org
+ *  stream (rows are filtered per tab); if the API refuses the org, the most-asked project wins. */
+function unionOf(all: Want[], narrow: boolean, preferred: string | null): Cover | null {
+  if (!all.length) return null;
+  const sources = new Set<LiveSource>();
+  const runs: string[] = [];
+  const projects = new Map<string | null, number>();
+  for (const w of all) {
+    for (const s of w.sources) sources.add(s);
+    if (w.sources.some((s) => RUN_SCOPED.has(s))) for (const r of w.runs) if (!runs.includes(r)) runs.push(r);
+    projects.set(w.project, (projects.get(w.project) ?? 0) + 1);
+  }
+  if (!runs.length) for (const k of RUN_SCOPED) sources.delete(k);
+  if (!sources.size) return null;
+  let project: string | null = null;
+  if (projects.size === 1) project = [...projects.keys()][0];
+  else if (narrow) {
+    let best = -1;
+    for (const [p, n] of projects) {
+      if (p === null) continue;
+      if (n > best || (n === best && p === preferred)) { best = n; project = p; }
+    }
+  }
+  return { project, sources: ORDER.filter((s) => sources.has(s)), runs: runs.slice(-LIVE_MAX_RUNS).sort() };
+}
+
 export function createLiveHub(options: LiveHubOptions): LiveHub {
   const setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = options.clearTimer ?? ((t) => clearTimeout(t as ReturnType<typeof setTimeout>));
+  // The heartbeat posts a message to the other tabs; it never reads anything from the server.
+  const every = options.every ?? ((fn, ms) => {
+    let t: ReturnType<typeof setTimeout> | null = null;
+    const next = () => { t = setTimeout(() => { fn(); next(); }, ms); };
+    next();
+    return () => { if (t) clearTimeout(t); t = null; };
+  });
+  const now = options.now ?? (() => Date.now());
   const settleMs = options.settleMs ?? 30;
+  const share = options.share ?? null;
+  const tab = share?.tab ?? "solo";
   const subs = new Set<LiveSubscriber>();
   let project: string | null = null;
-  let source: EventSourceLike | null = null;
-  let openUrl: string | null = null;
-  let lastId: string | null = null;
-  let up = false;
-  let pending: Timer | null = null;
+  let visible = options.visible ?? true;
+  let suspended = false;
+  let scope: string | null = options.scope ?? null;
   let closed = false;
 
-  const setUp = (next: boolean) => {
-    if (up === next) return;
-    up = next;
-    for (const s of [...subs]) s.onState?.(next);
-  };
+  // ── What this tab sees (leader or follower) ─────────────────────────────────────────────────
+  let cover: Cover | null = null;     // what the browser's connection streams
+  let coverUp = false;                // and whether it is up (said `ready`, no error since)
+  let upSeen = false;                 // what this tab's subscribers were last told
+  let owedResync = false;             // hidden while rows went by: read the snapshot when covered
+  let lastId: string | null = null;
+  let lastIdProject: string | null = null;
 
-  const desired = (): string | null => {
-    if (!subs.size || !options.open) return null;
-    const sources = new Set<LiveSource>();
-    const runs: string[] = [];
-    for (const s of subs) {
-      for (const k of s.sources) sources.add(k);
-      if (s.sources.some((k) => RUN_SCOPED.has(k))) {
-        for (const r of s.runIds ?? []) if (r && !runs.includes(r)) runs.push(r);
-      }
-    }
-    // A run-scoped source with no run to stream for asks the API for nothing it would send.
-    if (!runs.length) for (const k of RUN_SCOPED) sources.delete(k);
-    if (!sources.size) return null;
-    return liveUrl(project, sources, runs.slice(-LIVE_MAX_RUNS));
-  };
-
-  // ROWS ARE DELIVERED ONCE. A handover (below) overlaps two connections, and a resumed one
-  // replays from its cursor: a row already given to the subscribers is not given again.
+  // ROWS ARE DELIVERED ONCE. A resumed connection replays from its cursor, and a new leader
+  // resumes from the last id every tab saw: a row already given to the subscribers is not again.
   const delivered = new Set<string>();
   const order: string[] = [];
   const firstTime = (row: LiveRow): boolean => {
@@ -181,85 +287,319 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
     return true;
   };
 
-  let retiring: EventSourceLike | null = null;
-  const close = (es: EventSourceLike | null) => {
-    if (!es) return;
-    es.onmessage = null; es.onerror = null; es.close();
+  const mine = (): Want | null => {
+    if (closed || !visible || suspended || !subs.size || !options.open) return null;
+    const sources = new Set<LiveSource>();
+    const runs: string[] = [];
+    for (const s of subs) {
+      for (const k of s.sources) sources.add(k);
+      if (s.sources.some((k) => RUN_SCOPED.has(k))) {
+        for (const r of s.runIds ?? []) if (r && !runs.includes(r)) runs.push(r);
+      }
+    }
+    // A run-scoped source with no run to stream for asks the API for nothing it would send.
+    if (!runs.length) for (const k of RUN_SCOPED) sources.delete(k);
+    if (!sources.size) return null;
+    return { project, sources: ORDER.filter((s) => sources.has(s)), runs: runs.slice(-LIVE_MAX_RUNS).sort() };
   };
-  const shut = () => {
-    close(source); close(retiring);
-    source = null; retiring = null;
+
+  const refreshUp = () => {
+    if (!visible) return;   // a hidden tab is told nothing (its fallback poll does not run hidden)
+    const next = coverUp && covers(cover, mine());
+    if (next !== upSeen) {
+      upSeen = next;
+      for (const s of [...subs]) s.onState?.(next);
+    }
+    if (next && owedResync) {
+      owedResync = false;
+      for (const s of [...subs]) s.onReady?.("resync");
+    }
+  };
+
+  const receive = (data: string, id: string | null, p: string | null) => {
+    if (!visible) return;
+    if (id) { lastId = id; lastIdProject = p; }
+    const row = parseRow(data);
+    if (!row) return;
+    // Another tab's project, on a shared org stream: not this tab's to show.
+    if (project && row.project_id && row.project_id !== project) return;
+    if (!firstTime(row)) return;
+    for (const s of [...subs]) if (wants(s, row)) s.onRow?.(row);
+  };
+
+  const readyHere = (why: "ready" | "resync") => {
+    refreshUp();
+    if (!visible || !upSeen) return;
+    for (const s of [...subs]) s.onReady?.(why);
+  };
+
+  // ── The channel (one per signed-in person) ──────────────────────────────────────────────────
+  let channel: ChannelLike | null = null;
+  const room = () => `boss.live:${scope ?? "anonymous"}`;
+  const post = (msg: Wire) => { try { channel?.postMessage(msg); } catch { /* the channel closed */ } };
+
+  // ── Leading: the one connection ─────────────────────────────────────────────────────────────
+  let role: "idle" | "waiting" | "leader" = share ? "idle" : "leader";
+  const others = new Map<string, { want: Want; at: number }>();
+  let source: EventSourceLike | null = null;
+  let openUrl: string | null = null;
+  let pending: Timer | null = null;
+  let narrow = false;
+  let orgTimer: Timer | null = null;
+  let releaseLock: (() => void) | null = null;
+  let abortLock: AbortController | null = null;
+
+  const announce = () => { if (role === "leader") post({ t: "state", from: tab, up: coverUp, cover }); };
+
+  const closeSource = () => {
+    if (orgTimer !== null) { clearTimer(orgTimer); orgTimer = null; }
+    if (!source) return;
+    source.onmessage = null; source.onerror = null; source.close();
+    source = null;
     openUrl = null;
-    setUp(false);
   };
 
   const reconcile = (force = false) => {
     pending = null;
-    if (closed) return;
-    const want = desired();
-    if (want === openUrl && !force) return;
-    if (!want || !options.open) { shut(); return; }
-    // HAND OVER WITHOUT A GAP. The connection that is up stays open until its replacement says
-    // `ready`; a step or a meeting moving in between still arrives (state is not replayed).
-    if (up && source) { close(retiring); retiring = source; } else { close(source); close(retiring); retiring = null; }
-    source = null;
+    if (closed || role !== "leader") return;
+    for (const [id, o] of others) if (now() - o.at > 3 * LIVE_HEARTBEAT_MS) others.delete(id);
+    const all = [mine(), ...[...others.values()].map((o) => o.want)].filter((w): w is Want => !!w);
+    const projects = new Set(all.map((w) => w.project));
+    if (projects.size <= 1) narrow = false;
+    const want = unionOf(all, narrow, project);
+    const url = want ? liveUrl(want.project, new Set(want.sources), want.runs) : null;
+    if (url === openUrl && !force) { announce(); refreshUp(); return; }
+    // A REOPEN CLOSES FIRST: two connections at once is what starved the pool.
+    closeSource();
+    coverUp = false;
+    cover = want;
+    if (!url || !want || !options.open) {
+      cover = null;
+      announce(); refreshUp();
+      return;
+    }
     // RESUME WHERE THE LAST CONNECTION WAS: its last id (a cursor, or an event id) rides the URL,
-    // since a new EventSource cannot send Last-Event-ID itself.
-    const url = lastId ? `${want}${want.includes("?") ? "&" : "?"}last_event_id=${encodeURIComponent(
-      want.includes("sources=") ? lastId : eventPart(lastId))}` : want;
+    // since a new EventSource cannot send Last-Event-ID itself. Another project's means nothing.
+    const resume = lastId && lastIdProject === want.project ? lastId : null;
+    const full = resume ? `${url}${url.includes("?") ? "&" : "?"}last_event_id=${encodeURIComponent(
+      url.includes("sources=") ? resume : eventPart(resume))}` : url;
     let es: EventSourceLike;
-    try { es = options.open(url); } catch { return; }
+    try { es = options.open(full); } catch { cover = null; announce(); refreshUp(); return; }
     source = es;
-    openUrl = want;
-    const mine = () => source === es || retiring === es;
+    openUrl = url;
+    const p = want.project;
     es.onmessage = (msg) => {
-      if (!mine()) return;
-      if (msg.lastEventId && source === es) lastId = msg.lastEventId;
-      const row = parseRow(msg.data);
-      if (!row || !firstTime(row)) return;
-      for (const s of [...subs]) if (wants(s, row)) s.onRow?.(row);
+      if (source !== es) return;
+      const id = msg.lastEventId || null;
+      post({ t: "row", from: tab, data: msg.data, id, p });
+      receive(msg.data, id, p);
     };
     es.addEventListener("ready", () => {
       if (source !== es) return;
-      close(retiring); retiring = null;
-      setUp(true);
-      for (const s of [...subs]) s.onReady?.("ready");
+      if (orgTimer !== null) { clearTimer(orgTimer); orgTimer = null; }
+      coverUp = true;
+      announce();
+      post({ t: "ready", from: tab, why: "ready" });
+      readyHere("ready");
     });
     es.addEventListener("resync", () => {
       if (source !== es) return;
-      for (const s of [...subs]) s.onReady?.("resync");
+      post({ t: "ready", from: tab, why: "resync" });
+      readyHere("resync");
     });
-    // The server ends a stream at its max_seconds and says so first: open the next one now,
-    // overlapping, instead of a reconnect that would leave a gap.
+    // The server ends a stream at its max_seconds and says so first: the next one opens now.
     es.addEventListener("bye", () => { if (source === es) reconcile(true); });
     // EventSource reconnects by itself (with Last-Event-ID); until it says `ready` again the
     // subscribers poll slowly.
     es.onerror = () => {
-      if (retiring === es) { close(es); retiring = null; return; }
-      if (source === es) setUp(false);
+      if (source !== es || !coverUp) return;
+      coverUp = false;
+      announce(); refreshUp();
     };
+    // The org stream across projects: if it never comes up, the API refused it here; narrow.
+    if (want.project === null && projects.size > 1) {
+      orgTimer = setTimer(() => {
+        orgTimer = null;
+        if (source === es && !coverUp) { narrow = true; reconcile(true); }
+      }, LIVE_ORG_READY_MS);
+    }
+    announce(); refreshUp();
   };
 
-  const schedule = () => {
+  const schedule = (ms = settleMs) => {
     if (pending !== null || closed) return;
-    pending = setTimer(() => reconcile(), settleMs);
+    pending = setTimer(() => reconcile(), ms);
+  };
+
+  const resign = () => {
+    if (role !== "leader") return;
+    if (pending !== null) { clearTimer(pending); pending = null; }
+    closeSource();
+    coverUp = false;
+    cover = null;
+    post({ t: "state", from: tab, up: false, cover: null });
+    others.clear();
+    role = "idle";
+    const release = releaseLock;
+    releaseLock = null;
+    release?.();
+  };
+
+  const requestLock = () => {
+    if (!share || role !== "idle" || closed) return;
+    role = "waiting";
+    const ac = typeof AbortController === "function" ? new AbortController() : null;
+    abortLock = ac;
+    const name = room();
+    const grant = () => new Promise<void>((release) => {
+      if (closed || role !== "waiting" || abortLock !== ac || room() !== name) { release(); return; }
+      abortLock = null;
+      releaseLock = release;
+      role = "leader";
+      others.clear();
+      post({ t: "lead", from: tab });
+      // The other tabs answer `lead` with what they want: wait a moment for them, then open.
+      schedule(LIVE_LEAD_SETTLE_MS);
+    });
+    try {
+      share.locks.request(name, ac ? { signal: ac.signal } : {}, grant).catch(() => {
+        if (abortLock === ac) { abortLock = null; if (role === "waiting") role = "idle"; }
+      });
+    } catch {
+      abortLock = null;
+      role = "idle";
+    }
+  };
+
+  const stopWaiting = () => {
+    if (role !== "waiting") return;
+    const ac = abortLock;
+    abortLock = null;
+    role = "idle";
+    try { ac?.abort(); } catch { /* already granted or gone */ }
+  };
+
+  let posted: Want | null = null;
+  const postWant = (w: Want | null, again = false) => {
+    if (!share || role === "leader") return;
+    if (!again && sameWant(posted, w)) return;
+    posted = w;
+    post({ t: "want", from: tab, want: w });
+  };
+
+  const onWire = (msg: Wire) => {
+    if (!msg || typeof msg !== "object" || msg.from === tab || closed) return;
+    switch (msg.t) {
+      case "want":
+        if (role !== "leader") return;
+        if (msg.want) others.set(msg.from, { want: msg.want, at: now() });
+        else others.delete(msg.from);
+        schedule();
+        return;
+      case "lead":
+        if (role === "leader") return;
+        postWant(mine(), true);
+        return;
+      case "row":
+        if (role === "leader") return;
+        receive(msg.data, msg.id, msg.p);
+        return;
+      case "ready":
+        if (role === "leader") return;
+        readyHere(msg.why);
+        return;
+      case "state":
+        if (role === "leader") return;
+        cover = msg.cover;
+        coverUp = msg.up;
+        refreshUp();
+        return;
+      default:
+    }
+  };
+
+  const join = () => {
+    if (!share || channel || closed) return;
+    try {
+      channel = share.channel(room());
+      channel.onmessage = (ev) => onWire(ev.data as Wire);
+    } catch { channel = null; }
+  };
+
+  const leave = () => {
+    if (!share) return;
+    postWant(null);
+    stopWaiting();
+    resign();
+    try { if (channel) { channel.onmessage = null; channel.close(); } } catch { /* gone */ }
+    channel = null;
+    posted = null;
+    cover = null;
+    coverUp = false;
+  };
+
+  // A follower says what it wants now and then: a leader forgets a tab that went quiet (closed
+  // without a word), so its runs stop riding the connection.
+  let stopBeat: (() => void) | null = null;
+  const beat = () => {
+    if (stopBeat || !share) return;
+    stopBeat = every(() => {
+      if (closed) return;
+      if (role === "leader") schedule();
+      else if (posted) postWant(posted, true);
+    }, LIVE_HEARTBEAT_MS);
+  };
+
+  /** Everything follows from what this tab wants now. */
+  const sync = () => {
+    if (closed) return;
+    const w = mine();
+    if (!share) { schedule(); refreshUp(); return; }
+    if (w) { join(); beat(); }
+    postWant(w);
+    if (w && role === "idle") requestLock();
+    if (!w) { stopWaiting(); resign(); }
+    if (role === "leader") schedule();
+    refreshUp();
   };
 
   const hub: LiveHub = {
     subscribe(sub) {
       subs.add(sub);
-      if (up) sub.onState?.(true);
-      schedule();
-      return () => { subs.delete(sub); schedule(); };
+      if (upSeen) sub.onState?.(true);
+      sync();
+      return () => { subs.delete(sub); sync(); };
     },
     setProject(projectId) {
       if (projectId === project) return;
       project = projectId;
-      lastId = null;          // another project's cursor means nothing here
-      schedule();
+      sync();
     },
-    connected: () => up,
+    setVisible(next) {
+      if (next === visible) return;
+      if (!next && subs.size) owedResync = true;
+      visible = next;
+      sync();
+    },
+    setScope(next) {
+      if (next === scope) return;
+      // ANOTHER PERSON: nothing of the last one's stream stays — not the channel, not the cursor.
+      leave();
+      scope = next;
+      lastId = null; lastIdProject = null;
+      delivered.clear(); order.length = 0;
+      if (upSeen && visible) { upSeen = false; for (const s of [...subs]) s.onState?.(false); }
+      sync();
+    },
+    setSuspended(next) {
+      if (next === suspended) return;
+      suspended = next;
+      if (next && subs.size) owedResync = true;
+      sync();
+    },
+    connected: () => upSeen,
     url: () => openUrl,
+    leading: () => role === "leader" && source !== null,
     eventsSource() {
       const fake: EventSourceLike & { _listeners: Map<string, ((ev: { data: string }) => void)[]> } = {
         onmessage: null,
@@ -280,10 +620,15 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
       return fake;
     },
     close() {
+      if (closed) return;
+      leave();
       closed = true;
       if (pending !== null) { clearTimer(pending); pending = null; }
+      stopBeat?.(); stopBeat = null;
       subs.clear();
-      shut();
+      closeSource();
+      cover = null;
+      coverUp = false;
     },
   };
   return hub;
@@ -291,15 +636,52 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
 
 let shared: LiveHub | null = null;
 
-/** The console's hub (one per page). Without EventSource (an old browser, a test) it never
- *  connects, and every subscriber keeps its fallback poll. */
+function newTabId(): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  } catch { /* not a secure context */ }
+  return `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+/** The browser's sharing, when it has both Web Locks and BroadcastChannel. */
+function browserShare(): LiveShare | null {
+  if (typeof window === "undefined" || typeof window.BroadcastChannel !== "function") return null;
+  const locks = (typeof navigator !== "undefined" ? (navigator as Navigator & { locks?: LocksLike }).locks : undefined);
+  if (!locks || typeof locks.request !== "function") return null;
+  return {
+    channel: (name) => new window.BroadcastChannel(name) as unknown as ChannelLike,
+    locks,
+    tab: newTabId(),
+  };
+}
+
+/** The console's hub (one per tab; one connection per browser). Without EventSource (an old
+ *  browser, a test) it never connects, and every subscriber keeps its fallback poll. */
 export function liveHub(): LiveHub {
   if (shared) return shared;
   const can = typeof window !== "undefined" && typeof window.EventSource === "function";
-  shared = createLiveHub({
-    open: can ? (url) => new window.EventSource(url) as unknown as EventSourceLike : null,
+  const shown = () => typeof document === "undefined" || document.visibilityState !== "hidden";
+  const hub = createLiveHub({
+    open: can ? openEventStream : null,
+    share: can ? browserShare() : null,
+    scope: pxCacheScope(),
+    visible: shown(),
   });
-  return shared;
+  shared = hub;
+  if (typeof document !== "undefined" && typeof window !== "undefined") {
+    document.addEventListener("visibilitychange", () => hub.setVisible(shown()));
+    // Leaving (or into the back-forward cache): let the lock and the connection go now.
+    window.addEventListener("pagehide", () => hub.setVisible(false));
+    window.addEventListener("pageshow", () => hub.setVisible(shown()));
+  }
+  // Set during the identity provider's render: act on it after the render, not inside it.
+  onPxScope((next) => { queueMicrotask(() => hub.setScope(next)); });
+  registerStreamHolder({
+    held: () => (hub.leading() ? 1 : 0),
+    release: () => hub.setSuspended(true),
+    resume: () => hub.setSuspended(false),
+  });
+  return hub;
 }
 
 /** Tests: forget the page's hub. */

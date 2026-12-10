@@ -1367,6 +1367,12 @@ BOSS_BIN_DIR="${BOSS_BIN_DIR:-$_saved_bin_dir}"
 # when given once, so a later `boss update` does not fall back to the default.
 _saved_preview_port=""
 [ ! -f "$ENV_FILE" ] || _saved_preview_port="$(grep -E '^BOSS_PREVIEW_PORT=' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- || true)"
+# API worker processes (apps/api/serve.py): `auto` is the host's cores. The API serves with ONE until
+# every piece of state it keeps in memory has moved to the database (BOSSAPP-1640); an operator's
+# own value survives a reinstall.
+_saved_api_workers=""
+[ ! -f "$ENV_FILE" ] || _saved_api_workers="$(grep -E '^BOSS_API_WORKERS=' "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2- || true)"
+BOSS_API_WORKERS="${BOSS_API_WORKERS:-${_saved_api_workers:-auto}}"
 PREVIEW_PORT="${BOSS_PREVIEW_PORT:-$_saved_preview_port}"
 [[ -z "$PREVIEW_PORT" || "$PREVIEW_PORT" =~ ^[0-9]{1,5}$ ]] || die "BOSS_PREVIEW_PORT must be a port number"
 case "$BOSS_BIN_DIR" in *$'\n'*|*' '*) die "BOSS_BIN_DIR must be a path without spaces" ;; esac
@@ -1496,6 +1502,7 @@ BOSS_API_BIND=${API_BIND}
 BOSS_WEB_PORT=${WEB_PORT}
 # Where previews open; empty means 3001.
 BOSS_PREVIEW_PORT=${PREVIEW_PORT}
+BOSS_API_WORKERS=${BOSS_API_WORKERS}
 BOSS_POSTGRES_PORT=${PG_PORT}
 BOSS_COMMUNITY_WEB_ENABLED=${WITH_WEB}
 # The bundled Prometheus and Grafana (with Mission Control); empty when it is skipped.

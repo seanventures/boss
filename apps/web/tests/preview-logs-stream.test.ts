@@ -55,13 +55,16 @@ describe("the stream goes through the server", () => {
 
 describe("failure is visible", () => {
   it("distinguishes connecting, streaming, ended and failed", () => {
-    expect(SRC).toContain('useState<"connecting" | "streaming" | "ended" | "failed">');
+    expect(SRC).toContain('useState<"connecting" | "streaming" | "ended" | "failed" | "paused">');
   });
 
   it("only says failed when EventSource has actually given up", () => {
     // It reports the same error event for a transient drop it will retry; calling that failure
     // would flap the panel on every hiccup.
-    expect(SRC).toContain("source.readyState === EventSource.CLOSED");
+    // The panel's stream is a side stream (lib/long-lived.ts, one long-lived connection per
+    // tab): it says `closed` only when EventSource is CLOSED, and the panel fails only then.
+    expect(SRC).toContain('if (closed) setState("failed")');
+    expect(codeOnly("lib/long-lived.ts")).toContain("handlers.onError?.(source.readyState === 2");
   });
 
   it("stops claiming to be waiting once it has failed", () => {

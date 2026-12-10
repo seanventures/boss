@@ -7,7 +7,9 @@
  * cleared the moment it is written through, and the only key material shown is a public half.
  */
 import { GatedButton } from "../../components/gated";
-import { Globe } from "@phosphor-icons/react";
+import { CheckRow } from "../../components/form-kit";
+import { PickSelect } from "../../components/pick-select";
+import { Database, Globe, Key } from "@phosphor-icons/react";
 import React, { useCallback, useEffect, useState } from "react";
 
 import { showToast } from "../client-forms";
@@ -19,11 +21,23 @@ import {
 import { CopyButton, ErrorLine } from "./infra-util";
 import { Sheet } from "./kit";
 
-const KINDS = ["api_token", "ssh_private_key", "kubeconfig", "access_key"];
-const BACKENDS: { key: string; label: string }[] = [
-  { key: "platform_secret_store", label: "Secret store" }, { key: "database", label: "Database" },
-  { key: "file", label: "File" }, { key: "env", label: "Env (read only)" },
+/** Each kind in words; the stored value is the tooltip (re-walk 4, R4-9: the picker listed
+ *  `api_token`, `ssh_private_key` …). */
+export const KINDS: { key: string; label: string; tip: string }[] = [
+  { key: "api_token", label: "API token", tip: "A token an API takes (api_token)" },
+  { key: "ssh_private_key", label: "SSH private key", tip: "The private half of an SSH key (ssh_private_key)" },
+  { key: "kubeconfig", label: "Kubeconfig", tip: "A Kubernetes config file (kubeconfig)" },
+  { key: "access_key", label: "Access key", tip: "A cloud access key (access_key)" },
 ];
+export const BACKENDS: { key: string; label: string; tip: string }[] = [
+  { key: "platform_secret_store", label: "Secret store", tip: "BOSS's secret store (platform_secret_store)" },
+  { key: "database", label: "Database", tip: "Encrypted in BOSS's database (database)" },
+  { key: "file", label: "File", tip: "A file on the BOSS host (file)" },
+  { key: "env", label: "Env (read only)", tip: "An environment variable on the BOSS host; read only (env)" },
+];
+/** A stored kind or backend in words; an unknown one as it is. */
+export function kindWords(k: string): string { return KINDS.find((x) => x.key === k)?.label ?? k; }
+export function backendWords(b: string): string { return BACKENDS.find((x) => x.key === b)?.label ?? b; }
 
 export function useSecrets(projectId: string): { secrets: SecretRow[]; error: string | null; reload: () => void } {
   const [secrets, setSecrets] = useState<SecretRow[]>([]);
@@ -103,24 +117,21 @@ export function SecretsSheet({ projectId, actor, onClose, canWrite = true }: {
             <label className="inf-field"><span>Name</span>
               <input value={name} onChange={(e) => setName(e.target.value)} placeholder="ssh_key" data-testid="inf-secret-name"
                      autoComplete="off" spellCheck={false} /></label>
-            <label className="inf-field"><span>Kind</span>
-              <select value={kind} onChange={(e) => setKind(e.target.value)} data-testid="inf-secret-kind">
-                {KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
-              </select></label>
-            <label className="inf-field"><span>Backend</span>
-              <select value={backend} onChange={(e) => setBackend(e.target.value)} data-testid="inf-secret-backend">
-                {BACKENDS.map((b) => <option key={b.key} value={b.key}>{b.label}</option>)}
-              </select></label>
+            <div className="inf-field"><span>Kind</span>
+              <PickSelect value={kind} label="Kind" testId="inf-secret-kind" tip="What the secret is" wide icon={<Key size={13} aria-hidden />}
+                          choices={KINDS.map((k) => ({ value: k.key, label: k.label, tip: k.tip }))} onChange={setKind} /></div>
+            <div className="inf-field"><span>Backend</span>
+              <PickSelect value={backend} label="Backend" testId="inf-secret-backend" tip="Where BOSS keeps it" wide icon={<Database size={13} aria-hidden />}
+                          choices={BACKENDS.map((b) => ({ value: b.key, label: b.label, tip: b.tip }))} onChange={setBackend} /></div>
           </div>
           <label className="inf-field" title="Write only. Never shown again.">
             <span>Value</span>
             <input type="password" value={value} onChange={(e) => setValue(e.target.value)} autoComplete="off"
                    data-testid="inf-secret-value" placeholder="Never shown again" />
           </label>
-          <label className="inf-field" title="Lets a contract test send this secret as a request header. Never shown.">
-            <span><input type="checkbox" checked={httpAuth} onChange={(e) => setHttpAuth(e.target.checked)}
-                         data-testid="inf-secret-http-auth" /> Use as an HTTP auth header</span>
-          </label>
+          {/* The console's styled check row, not a bare native box (re-walk 4, R4-9). */}
+          <CheckRow label="Use as an HTTP auth header" checked={httpAuth} onChange={() => setHttpAuth((v) => !v)}
+                    tip="Lets a contract test send this secret as a request header. Never shown." testId="inf-secret-http-auth" />
           {httpAuth ? (
             <label className="inf-field" title="Sent only to this server (scheme, host and port). Another server needs the value typed again.">
               <span><Globe size={14} weight="bold" aria-hidden /> Only sent to</span>
@@ -147,79 +158,76 @@ export function SecretsSheet({ projectId, actor, onClose, canWrite = true }: {
         </div>
       ) : null}
       <ErrorLine error={loadError} />
-      <div className="inf-table-wrap">
-        <table className="inf-table" data-testid="inf-secrets-table">
-          <thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col">Backend</th>
-            <th scope="col">Fingerprint</th><th scope="col">Bound to</th><th scope="col">Status</th><th scope="col"><span className="ag-sr">Verify</span></th><th scope="col"><span className="ag-sr">Access log</span></th></tr></thead>
-          <tbody>
-            {secrets.length === 0 ? <tr><td colSpan={8} className="inf-muted">No secrets yet</td></tr> : null}
-            {secrets.map((s) => (
-              <React.Fragment key={s.secret_ref_id}>
-              <tr>
-                <td className="inf-mono" data-copy="data">{s.name.split("/").pop()}</td>
-                <td>{s.secret_kind}</td>
-                <td className="inf-muted">{s.backend}</td>
-                <td className="inf-mono inf-trunc" data-copy="data" title={s.fingerprint ?? undefined}>
-                  {s.fingerprint ? `${s.fingerprint.slice(0, 18)}…` : s.last4 ? `…${s.last4}` : "—"}
-                </td>
-                <td className="inf-muted" data-copy="data">{s.bound_to.length ? s.bound_to.join(", ") : "—"}</td>
-                <td>
-                  {verdict[s.secret_ref_id] ?? s.status}
-                  {s.http_auth ? (s.http_auth_origin
-                    ? <> <span className="inf-chip" title={`HTTP auth header, sent only to ${s.http_auth_origin}`}
-                               data-testid={`inf-secret-http-auth-${s.secret_ref_id}`}>HTTP auth</span></>
-                    : <> <span className="inf-notice" title="Marked for HTTP auth before servers were recorded: upload the value again with Only sent to"
-                               data-testid={`inf-secret-needs-server-${s.secret_ref_id}`}>Needs server</span></>) : null}
-                </td>
-                <td>
-                  <button type="button" className="ag-btn" disabled={busy !== null} data-testid={`inf-secret-verify-${s.secret_ref_id}`}
-                          onClick={() => void verify(s)}>Verify</button>
-                </td>
-                <td>
-                  <button type="button" className="ag-btn" aria-expanded={logFor === s.secret_ref_id}
-                          data-testid={`inf-secret-log-${s.secret_ref_id}`} title="Who read it, and when"
-                          onClick={() => void toggleLog(s)}>Access log</button>
-                </td>
-              </tr>
-              {logFor === s.secret_ref_id ? (
-                <tr data-testid="inf-secret-access-log">
-                  <td colSpan={8}>
-                    <ErrorLine error={logError} />
-                    {!log && !logError ? <span className="inf-muted">Loading…</span> : null}
-                    {log ? (
-                      <>
-                        <div className="inf-muted" data-testid="inf-secret-versions">
-                          {log.version ? `Version ${log.version}` : "Version —"}
-                          {log.versions.length > 1 ? ` · ${log.versions.length} versions` : ""}
-                        </div>
-                        {log.events.length === 0 ? <div className="inf-muted">Not read yet</div> : (
-                          <table className="inf-table">
-                            <thead><tr><th scope="col">When</th><th scope="col">Result</th><th scope="col">Run</th>
-                              <th scope="col">Person</th><th scope="col">Agent</th><th scope="col">Version</th></tr></thead>
-                            <tbody>
-                              {log.events.map((e) => (
-                                <tr key={e.id} data-testid="inf-secret-access-row">
-                                  <td className="inf-muted">{e.accessed_at ? localFull(e.accessed_at) : "—"}</td>
-                                  <td title={e.reason ?? undefined}>{e.outcome === "resolved" ? "Read" : "Refused"}</td>
-                                  <td className="inf-mono" data-copy="data">{e.run_id ?? "—"}</td>
-                                  <td className="inf-mono">{e.person_id ?? "—"}</td>
-                                  <td>{e.agent_role ?? "—"}</td>
-                                  <td>{e.version ?? "—"}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        )}
-                      </>
-                    ) : null}
-                  </td>
-                </tr>
-              ) : null}
-              </React.Fragment>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      {/* STACKED, NEVER WIDER THAN THE SHEET (re-walk 4, R4-10: an 8-column table was 987 px in
+          a 519 px sheet; Fingerprint, Bound to, Status, Verify and Access log sat behind a
+          sideways scroll and names were cut). One card per secret: its name (wrapping), status
+          and actions; then kind · backend · fingerprint · bound to on a line that wraps. */}
+      <ul className="inf-secrets" data-testid="inf-secrets-table" aria-label="Secrets">
+        {secrets.length === 0 ? <li className="inf-muted">No secrets yet</li> : null}
+        {secrets.map((s) => (
+          <li key={s.secret_ref_id} className="inf-secret" data-testid={`inf-secret-row-${s.secret_ref_id}`}>
+            <div className="inf-secret-head">
+              <span className="inf-mono inf-secret-name" data-copy="data" title={s.name}>{s.name.split("/").pop()}</span>
+              <span className="inf-chip" data-testid={`inf-secret-status-${s.secret_ref_id}`}>{verdict[s.secret_ref_id] ?? s.status}</span>
+              {s.http_auth ? (s.http_auth_origin
+                ? <span className="inf-chip" title={`HTTP auth header, sent only to ${s.http_auth_origin}`}
+                        data-testid={`inf-secret-http-auth-${s.secret_ref_id}`}>HTTP auth</span>
+                : <span className="inf-notice" title="Marked for HTTP auth before servers were recorded: upload the value again with Only sent to"
+                        data-testid={`inf-secret-needs-server-${s.secret_ref_id}`}>Needs server</span>) : null}
+              <span className="ag-spacer" />
+              <span className="inf-secret-acts">
+                <button type="button" className="ag-btn" disabled={busy !== null} data-testid={`inf-secret-verify-${s.secret_ref_id}`}
+                        title="Check BOSS can still read it" onClick={() => void verify(s)}>Verify</button>
+                <button type="button" className="ag-btn" aria-expanded={logFor === s.secret_ref_id}
+                        data-testid={`inf-secret-log-${s.secret_ref_id}`} title="Who read it, and when"
+                        onClick={() => void toggleLog(s)}>Access log</button>
+              </span>
+            </div>
+            <div className="inf-secret-meta inf-muted">
+              <span title={s.secret_kind}>{kindWords(s.secret_kind)}</span>
+              <span title={s.backend}>{backendWords(s.backend)}</span>
+              <span className="inf-mono" data-copy="data" title={s.fingerprint ?? undefined}>
+                {s.fingerprint ? `${s.fingerprint.slice(0, 18)}…` : s.last4 ? `…${s.last4}` : "no fingerprint"}
+              </span>
+              <span data-copy="data">{s.bound_to.length ? `Bound to ${s.bound_to.join(", ")}` : "Not bound"}</span>
+            </div>
+            {logFor === s.secret_ref_id ? (
+              <div className="inf-secret-log" data-testid="inf-secret-access-log">
+                <ErrorLine error={logError} />
+                {!log && !logError ? <span className="inf-muted">Loading…</span> : null}
+                {log ? (
+                  <>
+                    <div className="inf-muted" data-testid="inf-secret-versions">
+                      {log.version ? `Version ${log.version}` : "Version —"}
+                      {log.versions.length > 1 ? ` · ${log.versions.length} versions` : ""}
+                    </div>
+                    {log.events.length === 0 ? <div className="inf-muted">Not read yet</div> : (
+                      <div className="inf-table-wrap">
+                        <table className="inf-table">
+                          <thead><tr><th scope="col">When</th><th scope="col">Result</th><th scope="col">Run</th>
+                            <th scope="col">Person</th><th scope="col">Agent</th><th scope="col">Version</th></tr></thead>
+                          <tbody>
+                            {log.events.map((e) => (
+                              <tr key={e.id} data-testid="inf-secret-access-row">
+                                <td className="inf-muted">{e.accessed_at ? localFull(e.accessed_at) : "—"}</td>
+                                <td title={e.reason ?? undefined}>{e.outcome === "resolved" ? "Read" : "Refused"}</td>
+                                <td className="inf-mono" data-copy="data">{e.run_id ?? "—"}</td>
+                                <td className="inf-mono">{e.person_id ?? "—"}</td>
+                                <td>{e.agent_role ?? "—"}</td>
+                                <td>{e.version ?? "—"}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+          </li>
+        ))}
+      </ul>
     </Sheet>
   );
 }

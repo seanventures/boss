@@ -355,6 +355,18 @@ def _kind_words(kind: str) -> str:
                                                                                  "a feature")
 
 
+def out_of_time(chat: Sequence[Mapping[str, Any]] = (), *, seconds: float = 0.0) -> dict[str, Any]:
+    """The answer when the read's bound ran out before Helm answered (re-walk 5, Q-2): the same
+    shape as understand's own `no_model`, so the card falls back to the person's words."""
+    return {"issue": None, "graph": {"indexed": False, "files": 0},
+            "agent": {"name": "Helm", "role_key": "engineering_captain"},
+            "asked": own_questions(chat), "by": {}, "seconds": round(float(seconds), 1),
+            "status": "no_model", "brief": None, "ask": None, "applied": [], "settings": {},
+            "why": "Helm took too long",
+            "reply": ("I couldn't read it just now. Start uses your words as written; "
+                      "you can try again.")}
+
+
 def understand(connection: Connection, settings: Any, project_id: str, *, actor: str,
                kind: str, words: str, chat: Sequence[Mapping[str, Any]] = (),
                brief: Optional[Mapping[str, Any]] = None, hint: str = "", draft: str = "",
@@ -416,6 +428,15 @@ def understand(connection: Connection, settings: Any, project_id: str, *, actor:
                                kind_words=_kind_words(kind),
                                ask_rule=_ASK_OPEN if can_ask else _ASK_SPENT)
     started = time.monotonic()
+    if deadline - started < 1.0:
+        # THE BOUND IS ALREADY SPENT (re-walk 4, Q-2): the queue, the reads or the graph used it
+        # up. Ask no model past it — Start uses the person's words, now, not at 23 s.
+        return {"issue": issue, "graph": {"indexed": graph["indexed"], "files": len(graph["files"])},
+                "agent": helm, "asked": asked, "by": {}, "seconds": 0.0,
+                "status": "no_model", "brief": None, "ask": None, "applied": [], "settings": {},
+                "why": "Helm took too long",
+                "reply": ("I couldn't read it just now. Start uses your words as written; "
+                          "you can try again.")}
     decision = turn(connection, settings, project_id, subject="work", actor=actor,
                     agent=f"{helm['name']}, the project's captain", message=message,
                     situation=("A person is describing new work in the New work box; you write "

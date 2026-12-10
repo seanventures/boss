@@ -20,7 +20,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  CaretDown, Check, FolderOpen, GitBranch, GithubLogo, HardDrives, MagnifyingGlass, RocketLaunch, User, Warning,
+  ArrowClockwise, CaretDown, Check, FolderOpen, GitBranch, GithubLogo, HardDrives, MagnifyingGlass, RocketLaunch, User, Warning,
 } from "@phosphor-icons/react";
 
 import { GatedButton, useGate } from "../../components/gated";
@@ -78,15 +78,23 @@ function CheckRow({ label, sub, state, testId }: { label: string; sub: string; s
   );
 }
 
-/** THE ORG'S REGISTRY for a picker, with the account it opens on — and, once, a re-read from
- *  GitHub when rows lack their last push (03-11: rows listed before the push time was kept). */
-export function useRegistry(projectId: string): { registry: Registry | null; loadError: string | null; account: string; setAccount: (a: string) => void; reload: () => void } {
+/** THE ORG'S REGISTRY for a picker, with the account it opens on. Rows listed before the push
+ *  time was kept (03-11) are re-read from GitHub only when the person presses "Read push dates":
+ *  the re-read is a `repository:register` write, a step-up permission, and opening a sheet (the
+ *  sample confirm, Add a project) must never send a step-up-gated write (re-walk 4, R4-7). */
+export function useRegistry(projectId: string): {
+  registry: Registry | null; loadError: string | null; account: string; setAccount: (a: string) => void; reload: () => void;
+  /** Re-read the push dates, on a press; null when nothing lacks one or the viewer may not. */
+  readDates: (() => Promise<void>) | null; readingDates: boolean; datesError: string | null;
+} {
   const [registry, setRegistry] = useState<Registry | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [account, setAccount] = useState("");
   const [n, setN] = useState(0);
   const canRefresh = useGate("repository:register", projectId);
-  const refreshed = useRef(false);
+  const guarded = useGuardedCall();
+  const [readingDates, setReadingDates] = useState(false);
+  const [datesError, setDatesError] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
     multirepo.registry(projectId).then((r) => {
@@ -96,23 +104,27 @@ export function useRegistry(projectId: string): { registry: Registry | null; loa
     }).catch((e) => { if (alive) setLoadError(refusalMessage(e)); });
     return () => { alive = false; };
   }, [projectId, n]);
-  useEffect(() => {
-    if (!registry || refreshed.current || !canRefresh.allowed) return undefined;
-    if (!registry.items.some((r) => r.allowed && r.reachable !== false && !r.archived && !r.pushed_at)) return undefined;
-    refreshed.current = true;
-    let alive = true;
-    multirepo.refresh(projectId).then((r) => { if (alive && r) setRegistry(r); }).catch(() => undefined);
-    return () => { alive = false; };
-  }, [registry, canRefresh.allowed, projectId]);
-  return { registry, loadError, account, setAccount, reload: () => setN((x) => x + 1) };
+  const lacksDates = !!registry?.items.some((r) => r.allowed && r.reachable !== false && !r.archived && !r.pushed_at);
+  const readDates = lacksDates && canRefresh.allowed ? async () => {
+    setReadingDates(true); setDatesError(null);
+    try {
+      const r = await guarded("Read each repository's last push from GitHub.", () => multirepo.refresh(projectId));
+      if (r) setRegistry(r);
+    } catch (e) {
+      setDatesError(refusalMessage(e));
+    } finally { setReadingDates(false); }
+  } : null;
+  return { registry, loadError, account, setAccount, reload: () => setN((x) => x + 1), readDates, readingDates, datesError };
 }
 
 /** TODAY'S IMPORT-A-REPO PICKER (03-08..13), one component wherever a repository is picked (Add a
  *  project, and Add repo on a project: 06-01 / 13-23): the account chips (read-only, `+ account`
  *  opens Setup), the search, and the rows — name, the last push ("3h", "12d"), or a tag
  *  (`in use` by another project, `in this project` here). */
-export function RepoPicker({ registry, loadError, account, onAccount, query, onQuery, picked, onPick, addAccount, here, testid = "import" }: {
+export function RepoPicker({ registry, loadError, account, onAccount, query, onQuery, picked, onPick, addAccount, here, testid = "import", dates }: {
   registry: Registry | null; loadError: string | null; account: string; onAccount: (a: string) => void;
+  /** useRegistry's "Read push dates" press (offered when a row has no last push). */
+  dates?: { read: (() => Promise<void>) | null; reading: boolean; error: string | null };
   query: string; onQuery: (q: string) => void; picked: string; onPick: (id: string) => void; addAccount: string;
   /** Repository ids already in the project this picker adds to: tagged, not pickable. */
   here?: Set<string>; testid?: string;
@@ -134,7 +146,12 @@ export function RepoPicker({ registry, loadError, account, onAccount, query, onQ
         ))}
         <a className="spj-link spj-small" href={addAccount} data-testid={`${testid}-add-account`}
            title="Connect another GitHub account or allow more repositories in Setup">+ account</a>
+        {dates?.read ? (
+          <button type="button" className="spj-link spj-small" data-testid={`${testid}-read-dates`} disabled={dates.reading}
+                  title="Ask GitHub when each repository was last pushed" onClick={() => void dates.read?.()}>
+            <ArrowClockwise size={11} aria-hidden /> {dates.reading ? "Reading…" : "Read push dates"}</button>) : null}
       </div>
+      {dates?.error ? <p className="bx-np-error" role="alert" data-testid={`${testid}-dates-error`}>{dates.error}</p> : null}
       <label className="spj-search">
         <MagnifyingGlass size={14} aria-hidden />
         <input type="search" placeholder="Search repos" aria-label="Search repos" data-testid={`${testid}-search`}
@@ -179,7 +196,7 @@ export function ImportRepo({ projectId, onCreated }: {
   const guarded = useGuardedCall();
   const canCreate = useGate("project:create");
   const [source, setSource] = useState<Source>("github");
-  const { registry, loadError, account, setAccount } = useRegistry(projectId);
+  const { registry, loadError, account, setAccount, readDates, readingDates, datesError } = useRegistry(projectId);
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<string>("");
   const [facts, setFacts] = useState<RepoFacts | null>(null);
@@ -340,7 +357,7 @@ export function ImportRepo({ projectId, onCreated }: {
         </div>
         {source === "github" ? (
           <>
-            <RepoPicker registry={registry} loadError={loadError} account={account}
+            <RepoPicker registry={registry} loadError={loadError} account={account} dates={{ read: readDates, reading: readingDates, error: datesError }}
                         onAccount={(a) => { setAccount(a); setPicked(""); }} query={query} onQuery={setQuery}
                         picked={picked} onPick={pick} addAccount={addAccount} />
           </>

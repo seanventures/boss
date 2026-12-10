@@ -85,13 +85,18 @@ export function plural(n: number, one: string, many = `${one}s`): string {
 /**
  * At most six words, for a red line, a field's error or a toast; the whole message goes in its
  * tooltip. THE SAME RULES AS kit_connections.short_error on the server, in the same order, so a
- * card's line and the drawer's never disagree: token, reach, TLS, not found, an already-short
+ * card's line and the drawer's never disagree: an unset install token, token, reach, TLS, not found, an already-short
  * curated sentence, a missing setting, else "Test failed". A raw provider body
  * (`HTTP 502: {"message": …`, `SMTPNotSupportedError…`) never reaches the screen.
  */
 export function shortError(message: string | null | undefined): string {
   const said = String(message ?? "").trim();
   if (!said) return "Test failed";
+  // An install missing one of its own internal tokens names it (internal_tokens.py), never "Token rejected".
+  const unset = /\b(BOSS_[A-Z0-9_]+) is not set on this install\b/.exec(said);
+  if (unset) return `${unset[1]} not set`;
+  // A step-up not completed (R5-3) is the confirmation to do, never the code.
+  if (/confirm it.s you|\bstep_up_(required|not_confirmed)\b/i.test(said)) return "Confirm it's you";
   if (/\b40[13]\b|bad credentials|unauthori[sz]ed|forbidden|invalid api key|invalid_auth|token rejected|authentication|\b535\b/i.test(said)) return "Token rejected";
   if (/connecterror|connection refused|unreachable|timed out|timeout|can't reach|no answer|name or service|nodename|gaierror|urlopen error|\b5\d\d\b|bad gateway|service unavailable/i.test(said)) return "Can't reach server";
   if (/starttls|smtpnotsupported|ssl|wrong version number|tls/i.test(said)) return "TLS setting mismatch";
@@ -102,8 +107,59 @@ export function shortError(message: string | null | undefined): string {
   return "Test failed";
 }
 
+/** A REFUSAL THAT IS ALREADY A SENTENCE IS SHOWN WHOLE (re-walk 6, R6-1: the internal-address
+ *  refusal — "mcp-tools:8770 is one of BOSS's own built-in tool servers; it cannot be added…" —
+ *  read only "Test failed", its words in a tooltip). The API's own words for a person are kept;
+ *  a code, a stack, an HTTP status or JSON still become shortError's few words. */
+export function readableError(message: string | null | undefined): string {
+  const said = String(message ?? "").trim();
+  const sentence = /^[A-Za-z0-9][\s\S]{20,400}[.!?…]$/.test(said)
+    && !/[{}<>"]|traceback|exception|errno|\bhttp\/|\bHTTP \d|^\d{3}\b|\b\d{3} [A-Z][a-z]+( [A-Z][a-z]+)?:|step_up_/i.test(said);
+  return sentence ? said : shortError(said);
+}
+
+/** EACH OUTCOME NAMES ITS OWN ACTION (re-walk 6, R5-3: cancelling the step-up on Add server read
+ *  "Test failed, Confirm it's you" — the test had passed; the ADD was what was not done). */
+export type KitAction = "test" | "add";
+const OUTCOME: Record<KitAction, { not: string; failed: string; doing: string; button: string }> = {
+  test: { not: "Not tested", failed: "Test failed", doing: "test the connection", button: "Test connection" },
+  add: { not: "Not added", failed: "Not added", doing: "add a server", button: "Add server" },
+};
+export function failedWords(action: KitAction, error: string | null | undefined, stepUp = false): string {
+  const o = OUTCOME[action];
+  if (stepUp || /confirm it.s you|\bstep_up_(required|not_confirmed)\b/i.test(String(error ?? ""))) {
+    return `${o.not} · Confirm it's you to ${o.doing}, then press ${o.button} again.`;
+  }
+  return `${o.failed} · ${readableError(error)}`;
+}
+
 /** What the console calls an agent: its callsign (Juno), else its role's name. */
 export function agentName(roleKey: string): string {
   const id = agentIdentity(roleKey);
   return id.callsign || id.name;
+}
+
+/** THE KIT'S SUMMARY, HONEST (re-walk 5: "0 of 12 ready" while every skill read Not tested and
+ *  none was failing — untested read as broken). Each state is counted by its own words, failing
+ *  first; never-tested is "not tested yet", never folded into "not ready". All passing: "All N
+ *  ready". `tip` says each count's meaning. */
+export function kitSummary(abilities: readonly { status: AbilityStatus }[]): { text: string; tip: string; tone: "green" | "red" | "muted" | "amber" } {
+  const n = (...st: AbilityStatus[]) => abilities.filter((a) => st.includes(a.status)).length;
+  const total = abilities.length;
+  const ready = n("ready"), failing = n("failing"), untested = n("untested", "testing"),
+    setup = n("setup", "needs_repo"), unheld = n("unheld"), review = n("review"), off = n("off");
+  if (total && ready === total) return { text: `All ${total} ready`, tip: "Every ability passed its test", tone: "green" };
+  const parts: string[] = [];
+  if (failing) parts.push(`${failing} failing`);
+  if (ready) parts.push(`${ready} ready`);
+  if (untested) parts.push(`${untested} not tested yet`);
+  if (setup) parts.push(`${setup} to set up`);
+  if (unheld) parts.push(`${unheld} not given to agents`);
+  if (review) parts.push(`${review} to review`);
+  if (off) parts.push(`${off} off`);
+  return {
+    text: parts.join(" · ") || "No abilities yet",
+    tip: "Ready: passed its test. Not tested yet: set up, never tested — Test all runs them. Failing: its last test failed.",
+    tone: failing ? "red" : untested && !ready ? "muted" : review || setup ? "amber" : "muted",
+  };
 }

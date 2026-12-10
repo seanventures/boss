@@ -9,6 +9,8 @@ import { plural, riskOf, shortError } from "../app/skills/kit-copy";
 describe("shortError: six words at most, the same rules as the server's", () => {
   it.each([
     ["HTTP 401: Bad credentials", "Token rejected"],
+    // An install that never provisioned its own internal token names it (R4-2), not "Token rejected".
+    ["401 Unauthorized: mcp-tools refused BOSS's sign-in. BOSS_MCP_TOOLS_TOKEN is not set on this install (x). Run `boss upgrade`.", "BOSS_MCP_TOOLS_TOKEN not set"],
     ["(535, b'5.7.8 Username and Password not accepted')", "Token rejected"],
     ['Linear: HTTP 502: {"message": "502 Bad Gateway"}', "Can't reach server"],
     ["502 Bad Gateway", "Can't reach server"],

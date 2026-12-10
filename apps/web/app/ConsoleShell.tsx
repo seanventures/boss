@@ -126,6 +126,9 @@ import { ConsentHost } from "../components/identity/consent-sheet";
 import { Face } from "../components/identity/kit";
 import { avatarTone } from "../lib/identity/avatar";
 import { shellHeading, shownArea } from "../lib/shell-heading";
+import { looksStarved, releaseStreamsHere, resumeStreamsHere } from "../lib/long-lived";
+import { asShell, moveLanded, setSoftMove, SOFT_RELOAD_MS, SOFT_REPUSH_MS, softMoveStep } from "../lib/soft-move";
+import { requestsInFlight } from "../lib/px-cache";
 
 export type { AreaId };
 
@@ -482,21 +485,24 @@ function documentServerMs(): number {
   }
 }
 
-/** How long a soft navigation may take before the console falls back to a page load: Next
- *  leaving it uncommitted is the only reason to, never a server that is merely slow. */
-export const SOFT_FALLBACK_MS = 8_000;
-function softFallbackMs(): number {
-  return Math.max(SOFT_FALLBACK_MS, documentServerMs() * 4);
-}
+/** A SLOW MOVE IS NEVER A RELOAD (UI re-walk 4, R4-3; perf re-test 2026-12-09). A timer used to
+ *  hard-load the page when the router had not committed in 8 s; on a busy host router moves do
+ *  take longer, and the reload threw away what the person was doing (3 times in one walk) and
+ *  cost more than it saved. Now a move in flight keeps going under the area's loading bar; after
+ *  SOFT_SLOW_MS it says so with Try again, and after SOFT_STUCK_MS it says it could not open the
+ *  place, with Try again and an explicit Open as a new page. Only the person reloads. A failed
+ *  RSC fetch is Next's to handle: it falls back to a document load itself. */
+export const SOFT_SLOW_MS = 15_000;
+/** How long a pointer rests on a rail item before its area is prefetched. */
+export const RAIL_PREFETCH_DWELL_MS = 200;
+/** A rail item's area is prefetched at most this often (next.config staleTimes keeps it). */
+export const RAIL_PREFETCH_EVERY_MS = 50_000;
+export const SOFT_STUCK_MS = 60_000;
 
 /** Has the router committed the soft navigation to `pending`? Its pathname, area and project are
  *  on the URL now (the shell may still tidy the rest, e.g. put `org=` back). */
 export function softNavigationLanded(pending: string, pathname: string, query: string): boolean {
-  const [path, rest = ""] = pending.split("#")[0].split("?");
-  if ((path || "/") !== pathname) return false;
-  const want = new URLSearchParams(rest);
-  const now = new URLSearchParams(query);
-  return ["area", "project_id"].every((k) => (want.get(k) ?? "") === (now.get(k) ?? ""));
+  return moveLanded(pending, pathname, query);
 }
 
 function ConsoleShellInner({
@@ -668,8 +674,16 @@ function ConsoleShellInner({
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryString = searchParams.toString();
+  // The router's committed query, for callbacks that outlive a render (the soft-move watchdog).
+  const queryRef = useRef(queryString);
+  queryRef.current = queryString;
+  // Server renders that have landed in this document (a new renderToken, or new areas).
+  const rendersLanded = useRef(0);
+  useEffect(() => { rendersLanded.current += 1; }, [renderToken, loadedAreas]);
   const loadedRef = useRef<string[] | undefined>(loadedAreas);
   loadedRef.current = loadedAreas;
+  const activeRef = useRef<string>(active);
+  activeRef.current = active;
   const [areaLoadAsked, setAreaLoadAsked] = useState<{ id: string; at: number } | null>(null);
   const [mountedSlice, setMountedSlice] = useState<string | null>(null);
 
@@ -843,7 +857,7 @@ function ConsoleShellInner({
     const restored = withOrgRestored(window.location.search, orgId);
     if (restored) {
       try {
-        window.history.replaceState(null, "", `${window.location.pathname}${restored}${window.location.hash}`);
+        asShell(() => window.history.replaceState(null, "", `${window.location.pathname}${restored}${window.location.hash}`));
       } catch { /* non-browser */ }
     }
   }, [orgId, routeMode, queryString]);
@@ -859,7 +873,7 @@ function ConsoleShellInner({
     const legacy = meant.changed ? meant.params : null;
     if (legacy) {
       try {
-        window.history.replaceState(null, "", `${window.location.pathname}?${legacy}${window.location.hash}`);
+        asShell(() => window.history.replaceState(null, "", `${window.location.pathname}?${legacy}${window.location.hash}`));
         window.dispatchEvent(new PopStateEvent("popstate"));
       } catch { /* non-browser */ }
     }
@@ -884,34 +898,108 @@ function ConsoleShellInner({
   // (lib/area-loading.ts). One that is not in the DOM yet is added to the session cookie and
   // the page refreshes; the areas already on screen keep their tree positions, so they update
   // rather than remount. Every later click on it is the pure reveal below.
-  const deferredUrl = useRef<{ id: string; href: string } | null>(null);
+  const deferredUrl = useRef<{ id: string; href: string; left?: Record<string, string> } | null>(null);
   // ONE SOFT NAVIGATION AT A TIME, AND A WAY OUT IF NEXT NEVER COMMITS IT. `softPending` is the
   // URL asked for until the router has committed it: the area's loading bar shows meanwhile
   // (also for a project switch, whose area is already in the document but not for that project).
   const [softPending, setSoftPending] = useState<string | null>(null);
-  const softAsked = useRef<{ key: string; at: number } | null>(null);
-  const softLoad = useCallback((href: string, key: string) => {
-    const now = Date.now();
+  // `first`: when this move was first asked; `query`: the router's committed query when it was
+  // last pushed (the watchdog compares it, lib/soft-move.ts); `repushes`/`reloaded`: what the
+  // watchdog has done for it already.
+  const softAsked = useRef<{ key: string; at: number; href: string; first: number; renders: number;
+                             repushes: number; reloaded: boolean } | null>(null);
+  const softLoad = useCallback((href: string, key: string, again = false) => {
     const prev = softAsked.current;
-    if (prev && prev.key === key && now - prev.at < softFallbackMs()) return;  // already on its way
-    softAsked.current = { key, at: now };
+    if (!again && prev && prev.key === key) return;  // already on its way: never two pushes for one move
+    const same = !!prev && prev.key === key && prev.href === href;
+    softAsked.current = { key, at: Date.now(), href, first: same ? prev!.first : Date.now(),
+                          renders: rendersLanded.current, repushes: same ? prev!.repushes : 0,
+                          reloaded: same ? prev!.reloaded : false };
+    // Held back while it is in flight: a page's own URL write would make the router discard it.
+    setSoftMove(href);
     const here = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    // ANOTHER PROJECT RENDERS ITS ASKED-FOR AREA ALONE (perf re-test, 2026-12-09): every area kept
+    // in the session cookie was re-rendered for the new project and each re-read everything it
+    // shows — 61-72 reads at once, the visible page's own landing last. The others render again,
+    // for this project, when they are opened.
+    const want = new URLSearchParams(href.split("?")[1] ?? "").get("project_id");
+    const now = new URLSearchParams(window.location.search).get("project_id");
+    if (want && want !== now) {
+      try { document.cookie = loadedAreasCookie(""); } catch { /* cookies blocked */ }
+    }
     setSoftPending(href);
+    setSoftSlow(null);
     if (href === here) router.replace(href, { scroll: false });
     else router.push(href, { scroll: false });
-    window.setTimeout(() => {
-      // Landed already (the landing effect clears it), or another navigation took over.
-      if (softAsked.current?.key !== key || softAsked.current.at !== now) return;
-      // ARRIVED IS AREA AND PROJECT, NOT THE WHOLE URL: an area writes its own params as soon as
-      // it mounts (Workflows' `&tab=`, a run opened, a filter, the dock's one-shot keys), and an
-      // exact-URL test took that for a navigation that never came and reloaded the page.
-      const arrived = softNavigationLanded(href, window.location.pathname, window.location.search)
-        && (!loadedRef.current || loadedRef.current.includes(new URLSearchParams(href.split("?")[1] ?? "").get("area") ?? ""));
-      if (arrived) { softAsked.current = null; return; }
-      // Next left it uncommitted: the page load this replaced, bounded rather than a dead click.
-      window.location.assign(href);
-    }, softFallbackMs());
   }, [router]);
+  // How long the move in flight has taken: "slow" says so with Try again; "stuck" says it could not.
+  const [softSlow, setSoftSlow] = useState<"slow" | "stuck" | null>(null);
+  // THE STARVED-NAVIGATION SAFETY NET (connection starvation, 2026-12-09). A browser gives the
+  // console six connections; a move that has not landed after SOFT_SLOW_MS while this tab has
+  // requests queued and a stream open is waiting behind long-lived connections. This tab lets
+  // its streams go (lib/long-lived.ts) and asks once more; they open again when the move lands.
+  // Never a reload.
+  //
+  // WHICH TAB IT ACTS IN. The event stream is one per browser (lib/live-stream.ts): only the
+  // LEADER tab holds it. With two visible tabs, the follower holds no event stream, so in the
+  // follower the net fires only if it holds a side stream (a preview log) or a streamed reply;
+  // otherwise `looksStarved` is false and it waits like any slow move. In the leader the net lets
+  // the event stream go: the lock passes to the other visible tab, which opens it there — the
+  // browser still holds one, so the net frees a connection only when the pool is held by more
+  // than the event stream (side streams, streamed replies, another app on the same host).
+  const rescuedStreams = useRef(false);
+  useEffect(() => {
+    if (!softPending) {
+      setSoftSlow(null);
+      if (rescuedStreams.current) { rescuedStreams.current = false; resumeStreamsHere(); }
+      return undefined;
+    }
+    const slow = window.setTimeout(() => {
+      setSoftSlow("slow");
+      if (rescuedStreams.current || !looksStarved(requestsInFlight())) return;
+      rescuedStreams.current = true;
+      releaseStreamsHere();
+      const asked = softAsked.current;
+      if (asked) softLoadRef.current(asked.href, asked.key, true);
+    }, SOFT_SLOW_MS);
+    const stuck = window.setTimeout(() => setSoftSlow("stuck"), SOFT_STUCK_MS);
+    return () => { window.clearTimeout(slow); window.clearTimeout(stuck); };
+  }, [softPending]);
+  // THE WATCHDOG (lib/soft-move.ts): a move the router discarded (it committed another URL while
+  // the move was pending) or that has not landed after SOFT_REPUSH_MS is pushed again; one that
+  // has not landed after SOFT_RELOAD_MS is loaded as a page, once. Never with a draft on screen.
+  const checkSoftMove = useCallback(() => {
+    const asked = softAsked.current;
+    if (!asked || softNavigationLanded(asked.href, window.location.pathname, queryRef.current)) return;
+    const step = softMoveStep({
+      wrongRenders: rendersLanded.current - asked.renders, elapsedMs: Date.now() - asked.first,
+      repushes: asked.repushes, reloaded: asked.reloaded, typed: typedSinceLoad.current,
+    });
+    if (step === "repush") {
+      asked.repushes += 1;
+      asked.renders = rendersLanded.current;
+      setSoftMove(asked.href);
+      router.push(asked.href, { scroll: false });
+    } else if (step === "reload") {
+      asked.reloaded = true;
+      window.location.assign(asked.href);
+    }
+  }, [router]);
+  useEffect(() => {
+    if (!softPending) return undefined;
+    const asked = softAsked.current;
+    const since = asked ? Date.now() - asked.first : 0;
+    const repush = window.setTimeout(checkSoftMove, Math.max(0, SOFT_REPUSH_MS - since));
+    const reload = window.setTimeout(checkSoftMove, Math.max(0, SOFT_RELOAD_MS - since));
+    return () => { window.clearTimeout(repush); window.clearTimeout(reload); };
+  }, [softPending, checkSoftMove]);
+  // A server answer landed while a move was pending: if it is not for the asked URL, the move was
+  // discarded; ask again at once. (After the counter effect above: this render is counted.)
+  useEffect(() => { if (softPending) checkSoftMove(); }, [renderToken, loadedAreas, queryString, softPending, checkSoftMove]);
+  const softRetry = useCallback(() => {
+    const asked = softAsked.current;
+    if (asked) softLoadRef.current(asked.href, asked.key, true);
+  }, []);
   const softLoadRef = useRef(softLoad);
   softLoadRef.current = softLoad;
   const openRoute = useCallback((target: string) => {
@@ -920,11 +1008,14 @@ function ConsoleShellInner({
   // A DRAFT ON SCREEN: something typed into the console since this document loaded. Opening an
   // area is a page load unless a draft would be lost by one (ensureLoaded below).
   const typedSinceLoad = useRef(false);
+  const draftAreas = useRef<Set<string>>(new Set());
   useEffect(() => {
     const onInput = (event: Event) => {
       const el = event.target as HTMLElement | null;
       if (el && typeof el.closest === "function" && el.closest("main.bx-content, .bx-dock")) {
         typedSinceLoad.current = true;
+        // Which area holds the draft: it is never the one the kept-areas LRU lets go.
+        if (el.closest("main.bx-content")) draftAreas.current.add(activeRef.current);
       }
     };
     document.addEventListener("input", onInput, true);
@@ -952,7 +1043,8 @@ function ConsoleShellInner({
     // (lib/px-cache.ts); the server renders the asked-for area alone (the session cookie is not
     // grown on this path), and Next's client cache (next.config staleTimes) serves an area seen
     // in the last minute without a round trip. If Next ever leaves the navigation uncommitted
-    // (the 2026-10-10 failure), `softLoad` falls back to the page load after SOFT_FALLBACK_MS.
+    // (the 2026-10-10 failure), the loading bar says so after SOFT_SLOW_MS with Try again, and
+    // after SOFT_STUCK_MS says it could not open the area — never a reload nobody asked for.
     if (!typedSinceLoad.current) {
       try {
         const url = new URL(window.location.href);
@@ -970,6 +1062,11 @@ function ConsoleShellInner({
       // mounted area before fetching another, so that refresh cannot discard an unsaved draft.
       let remembered = loadedAreasCookieValue(document.cookie);
       for (const area of loaded) remembered = cookieWith(remembered, area);
+      // The area on screen (where the draft is) is the newest kept one, then the one asked for:
+      // the cookie keeps only the last few (lib/area-loading.ts KEPT_AREAS).
+      remembered = cookieWith(remembered, activeRef.current);
+      // An area holding a typed draft is kept newest, so the LRU (KEPT_AREAS) never evicts it.
+      for (const area of draftAreas.current) remembered = cookieWith(remembered, area);
       document.cookie = loadedAreasCookie(
         cookieWith(remembered, id));
     } catch {
@@ -980,14 +1077,32 @@ function ConsoleShellInner({
     // area), this one is owed and starts the moment it lands, never alongside it.
     refreshCoordinator.request("now");
   }, [refreshCoordinator, softLoad]);
+  // The area this document opened on is kept from the first soft render on (keptAreas).
+  useEffect(() => {
+    if (routeMode || !loadedRef.current?.includes(activeRef.current)) return;
+    try {
+      document.cookie = loadedAreasCookie(cookieWith(loadedAreasCookieValue(document.cookie), activeRef.current));
+    } catch { /* cookies blocked */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // The soft navigation has landed once Next's search params say so (they change on commit).
   useEffect(() => {
     if (softPending && softNavigationLanded(softPending, window.location.pathname, queryString)) {
       setSoftPending(null);
+      setSoftMove(null);
+      // THE AREA ON SCREEN IS KEPT (lib/area-loading.ts keptAreas): the next soft render has it
+      // too, so coming back to it is a reveal, not another server render.
+      const landed = new URLSearchParams(queryString).get("area");
+      if (landed) {
+        try {
+          document.cookie = loadedAreasCookie(cookieWith(loadedAreasCookieValue(document.cookie), landed));
+        } catch { /* cookies blocked */ }
+      }
       // Landed: the fallback stands down, and a draft typed in the area left behind went with it
       // (the dock, outside every area, keeps its own), so the next move is soft again.
       softAsked.current = null;
       typedSinceLoad.current = false;
+      draftAreas.current.clear();
     }
   }, [softPending, queryString, renderToken]);
   const activeLoading = (!!loadedAreas && !loadedAreas.includes(active)) || softPending !== null;
@@ -1052,6 +1167,46 @@ function ConsoleShellInner({
     window.dispatchEvent(new CustomEvent(KIT_ADD_EVENT, { detail: kind }));
   };
 
+  // A RAIL ITEM POINTED AT OR FOCUSED IS FETCHED BEFORE THE PRESS (release measurement,
+  // 2026-12-10: Agent Studio's server render was 3.8 s, Projects' 6.2 s, after the press). An area
+  // already on the page is a reveal and fetches nothing; another is asked of Next as a full
+  // prefetch after RAIL_PREFETCH_DWELL_MS of pointing at ONE item (a pointer crossing the rail to
+  // reach its target asks for nothing: tests/navigating-never-blanks-the-screen),
+  // at once on keyboard focus, and at most once a minute per URL (next.config staleTimes keeps it).
+  const prefetchedAt = useRef(new Map<string, number>());
+  const dwell = useRef<{ id: string; t: number } | null>(null);
+  const prefetchArea = useCallback((id: string) => {
+    if (routeMode || ROUTE_AREAS[id as AreaId] || softAsked.current) return;
+    // Never an area this person cannot open (its render would only say so, at server cost).
+    if (!areaCan(id as AreaId).allowed) return;
+    if (!loadedRef.current || loadedRef.current.includes(id) || id === activeRef.current) return;
+    try {
+      const url = new URL(window.location.href);
+      moveToArea(url.searchParams, id);
+      const href = `${url.pathname}${url.search}`;
+      const last = prefetchedAt.current.get(href) ?? 0;
+      if (Date.now() - last < RAIL_PREFETCH_EVERY_MS) return;
+      prefetchedAt.current.set(href, Date.now());
+      router.prefetch(href, { kind: "full" } as unknown as Parameters<typeof router.prefetch>[1]);
+    } catch { /* no router prefetch (a test, an old router): the press still works */ }
+  }, [router, routeMode, areaCan]);
+  const railIntent = useCallback((target: EventTarget | null, how: "hover" | "leave" | "focus",
+                                  to: EventTarget | null = null) => {
+    const el = (target as HTMLElement | null)?.closest?.("[data-area-nav]");
+    const id = el?.getAttribute("data-area-nav") ?? null;
+    if (how === "leave") {
+      if (el && (to as Node | null) && el.contains(to as Node)) return;   // still inside the item
+      if (dwell.current && (!id || dwell.current.id === id)) { window.clearTimeout(dwell.current.t); dwell.current = null; }
+      return;
+    }
+    if (!id) return;
+    if (how === "focus") { prefetchArea(id); return; }
+    if (dwell.current?.id === id) return;
+    if (dwell.current) window.clearTimeout(dwell.current.t);
+    dwell.current = { id, t: window.setTimeout(() => { dwell.current = null; prefetchArea(id); }, RAIL_PREFETCH_DWELL_MS) };
+  }, [prefetchArea]);
+  useEffect(() => () => { if (dwell.current) window.clearTimeout(dwell.current.t); }, []);
+
   const go = useCallback((id: AreaId) => {
     // An area with its own route (Identity), or any area pressed from a route page: navigate.
     const routed = ROUTE_AREAS[id];
@@ -1063,6 +1218,16 @@ function ConsoleShellInner({
       const target = routed ?? `/?area=${id}${org ? `&org=${encodeURIComponent(org)}` : ""}`;
       // Another route (Identity), or back from one: a soft navigation too, never a page load.
       openRoute(target);
+      return;
+    }
+    // THE SAME AREA PRESSED AGAIN WHILE ITS MOVE IS IN FLIGHT pushes the asked-for URL again
+    // (release measurement, 2026-12-10: a second press re-asked the CURRENT URL, and the move
+    // never landed).
+    const inFlight = softAsked.current;
+    if (inFlight && new URLSearchParams(inFlight.href.split("?")[1] ?? "").get("area") === id) {
+      setNavOpen(false);
+      setPaletteOpen(false);
+      softLoadRef.current(inFlight.href, inFlight.key, true);
       return;
     }
     // A RAIL CLICK TOUCHES THE SERVER ZERO TIMES.
@@ -1097,10 +1262,21 @@ function ConsoleShellInner({
         // area through the session cookie, not the URL, so the URL can follow it.
         const loaded = loadedRef.current;
         if (loaded && !loaded.includes(id)) {
-          deferredUrl.current = { id, href: `${url.pathname}${url.search}` };
+          // What the area left behind had in the URL at the click: only THESE go when the new
+          // area's URL is written, never what the new area writes while it loads.
+          const left: Record<string, string> = {};
+          new URLSearchParams(window.location.search).forEach((v, k) => {
+            if (!url.searchParams.has(k)) left[k] = v;
+          });
+          deferredUrl.current = { id, href: `${url.pathname}${url.search}`, left };
         } else {
           deferredUrl.current = null;
-          window.history.pushState(null, "", `${url.pathname}${url.search}`);
+          // A REVEAL SUPERSEDES A MOVE STILL IN FLIGHT (#507 review): its loading bar, Try again
+          // and Open as a new page must not point at the area left behind.
+          softAsked.current = null;
+          setSoftPending(null);
+          setSoftMove(null);
+          asShell(() => window.history.pushState(null, "", `${url.pathname}${url.search}`));
           window.dispatchEvent(new PopStateEvent("popstate"));
         }
       }
@@ -1119,9 +1295,14 @@ function ConsoleShellInner({
       // From the URL as it is NOW, not as it was at the click: a filter or a restore that
       // committed while the area loaded (`&state=pending`) is kept, never overwritten.
       const url = new URL(window.location.href);
-      moveToArea(url.searchParams, due.id);
+      // The area left behind's own params, as they were at the click, go; what the new area
+      // wrote while it loaded (`&state=pending`) stays (#507 review).
+      for (const [k, v] of Object.entries(due.left ?? {})) {
+        if (url.searchParams.get(k) === v) url.searchParams.delete(k);
+      }
+      url.searchParams.set("area", due.id);
       if (url.toString() === window.location.href) return;
-      window.history.pushState(null, "", `${url.pathname}${url.search}${url.hash}`);
+      asShell(() => window.history.pushState(null, "", `${url.pathname}${url.search}${url.hash}`));
       window.dispatchEvent(new PopStateEvent("popstate"));
     } catch { /* non-browser */ }
   }, [loadedAreas, active]);
@@ -1201,10 +1382,21 @@ function ConsoleShellInner({
         }
         event.preventDefault();
         const next = url.searchParams.get("area") as AreaId;
-        setActive(next);
-        setNavTarget(next);
+        // ANOTHER PROJECT'S PAGE IS NOT REVEALED BEFORE IT ARRIVES (UI re-walk 4, N-2): revealing
+        // the area at once showed it for the OLD project (a client-fed area is always in the
+        // document), an arrival landed on that copy, and when the new project's render came the
+        // areas re-mounted under it and the page jumped back to the top. The page stays as it
+        // is under the loading bar until the switch lands; the URL then reveals the area.
+        const otherProject = (url.searchParams.get("project_id") ?? "")
+          !== (new URLSearchParams(window.location.search).get("project_id") ?? "");
+        if (!otherProject) {
+          setActive(next);
+          setNavTarget(next);
+        }
+        // A PRESS IS ALWAYS ASKED (release measurement, 2026-12-10): pressing the same link
+        // again while its move is in flight pushes the asked-for URL again, never nothing.
         softLoadRef.current(`${url.pathname}${url.search}${url.hash}`,
-                            `${next}:${url.searchParams.get("project_id") ?? ""}`);
+                            `${next}:${url.searchParams.get("project_id") ?? ""}`, true);
         return;
       }
       const area = url.searchParams.get("area") as AreaId;
@@ -1227,7 +1419,7 @@ function ConsoleShellInner({
       // re-render all forty areas to show one the browser already had.
       setActive(area as AreaId);
       setNavTarget(area as AreaId);
-      window.history.pushState(null, "", `${url.pathname}${url.search}`);
+      asShell(() => window.history.pushState(null, "", `${url.pathname}${url.search}`));
       window.dispatchEvent(new PopStateEvent("popstate"));
     };
     // CAPTURE phase, deliberately. The spine nodes and card pills call stopPropagation() so a
@@ -1304,7 +1496,7 @@ function ConsoleShellInner({
         try {
           const url = new URL(window.location.href);
           url.searchParams.delete("dock_fresh");
-          window.history.replaceState(null, "", url.toString());
+          asShell(() => window.history.replaceState(null, "", url.toString()));
         } catch { /* non-browser */ }
       }
       const asked = params.get("dock_ask");
@@ -1313,7 +1505,7 @@ function ConsoleShellInner({
         try {
           const url = new URL(window.location.href);
           url.searchParams.delete("dock_ask");
-          window.history.replaceState(null, "", url.toString());
+          asShell(() => window.history.replaceState(null, "", url.toString()));
         } catch { /* non-browser */ }
       }
     };
@@ -1366,7 +1558,7 @@ function ConsoleShellInner({
     // reason, a run, a role, a question about a deploy, arrive as an idea discussion that
     // refuses to start anything.
     url.searchParams.delete("dock_mode");
-    window.history.pushState({}, "", url.toString());
+    asShell(() => window.history.pushState({}, "", url.toString()));
     window.dispatchEvent(new PopStateEvent("popstate"));
   }, []);
 
@@ -1399,7 +1591,7 @@ function ConsoleShellInner({
       for (const k of ["agent", "dock_mode", "dock_role", "dock_role_key", "dock_act", "dock_ask", "dock_fresh"]) {
         if (url.searchParams.has(k)) { url.searchParams.delete(k); changed = true; }
       }
-      if (changed) window.history.replaceState(null, "", url.toString());
+      if (changed) asShell(() => window.history.replaceState(null, "", url.toString()));
     } catch { /* non-browser */ }
   }, [scope.projectId, scope.project]);
 
@@ -1605,6 +1797,9 @@ function ConsoleShellInner({
         <nav
           className="bx-nav"
           aria-label="Console areas"
+          onPointerOver={(e) => railIntent(e.target, "hover")}
+          onPointerOut={(e) => railIntent(e.target, "leave", e.relatedTarget)}
+          onFocus={(e) => railIntent(e.target, "focus")}
           data-edition={resolvedEdition}
           data-community={community ? "true" : "false"}
         >
@@ -1980,7 +2175,22 @@ function ConsoleShellInner({
                  data-testid="area-loading">
               <div className="area-loading-bar" aria-hidden />
               <span>Loading {activeDef.label}…</span>
-              {loadSlow ? (
+              {softSlow === "stuck" ? (
+                <span data-testid="area-loading-stuck">
+                  BOSS has not opened {activeDef.label} after a minute.{" "}
+                  <button type="button" className="linklike" onClick={softRetry} data-testid="area-loading-retry">Try again</button>
+                  {" · "}
+                  <button type="button" className="linklike" data-testid="area-loading-open-page"
+                          onClick={() => { if (softPending) window.location.assign(softPending); }}>
+                    Open it as a new page
+                  </button>
+                </span>
+              ) : softSlow === "slow" ? (
+                <span data-testid="area-loading-slow">
+                  Still working, the control plane is busy.{" "}
+                  <button type="button" className="linklike" onClick={softRetry} data-testid="area-loading-retry">Try again</button>
+                </span>
+              ) : loadSlow ? (
                 <span>
                   This is taking longer than usual, the control plane may be busy.{" "}
                   <button type="button" className="linklike"

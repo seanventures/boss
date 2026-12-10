@@ -462,7 +462,7 @@ def test_loading_again_replaces_the_previous_sample(loaded):
                "k": dq_platform.node_key("exception_group", D.RUNNING_EXAMPLE)})
     mcp_registry.ensure_mcp_server(c, project, OLD.lower(), f"http://mcp-tools:8774/{OLD.lower()}/mcp",
                                    risk_tier=0, description=f"DQ sample {OLD} DQ monitor",
-                                   provenance={**builtin_provenance(), "sample": "dq"})
+                                   provenance={**builtin_provenance(), "sample": "dq"}, _seed=True)
     old_def = workflows.create_definition(c, project_id=project, workflow_key=old_key,
                                           name=f"DQ {OLD} Intake", description=f"Read {OLD}.",
                                           actor="ceo", namespace=workflows.PRODUCT_NAMESPACE,

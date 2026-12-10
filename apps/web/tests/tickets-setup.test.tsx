@@ -6,6 +6,7 @@
  * Advanced webhook shown once, Connect with Atlassian. Every state: loading, empty, error in
  * words, permission denied.
  */
+import { pickOptions, pickSet } from "./_helpers/pick";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -61,6 +62,8 @@ function api(over: (url: string, method: string, body: Record<string, unknown>) 
   return calls;
 }
 const type = async (sel: string, value: string) => {
+  // The console's styled picker (components/pick-select.tsx): pick the option, as a person does.
+  if ($(sel)?.matches("button.ps-btn")) { await pickSet($(sel), value); await settle(); return; }
   const el = $(sel) as HTMLInputElement | HTMLSelectElement;
   const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value);
@@ -478,7 +481,7 @@ describe("the Add drawer's words", () => {
     await mount(<TicketSystemsRow projectId="p1" />);
     await click('[data-testid="tk-menu-wtp_1"]');
     await click('[data-testid="tk-edit-wtp_1"]');
-    expect($$('[data-testid="tk-pickup-mode"] option').map((o) => o.textContent)).toEqual(["Ask me first", "Start automatically"]);
+    expect((await pickOptions($('[data-testid="tk-pickup-mode"]'))).map((o) => o.label)).toEqual(["Ask me first", "Start automatically"]);
     expect($('[data-testid="tk-secret-replace"]')?.textContent).toBe("Replace API token");
   });
 
@@ -487,7 +490,7 @@ describe("the Add drawer's words", () => {
     await mount(<TicketSystemsRow projectId="p1" />);
     await click('[data-testid="tk-menu-wtp_1"]');
     await click('[data-testid="tk-edit-wtp_1"]');
-    expect($$('[data-testid="tk-map-to-0"] option').map((o) => o.textContent)).toEqual(["Lending (this project)", "Payments"]);
+    expect((await pickOptions($('[data-testid="tk-map-to-0"]'))).map((o) => o.label)).toEqual(["Lending (this project)", "Payments"]);
     await type('[data-testid="tk-map-to-0"]', "p2");
     await click('[data-testid="tk-save"]');
     expect(calls.find((c) => c.method === "PATCH")!.body.mappings).toEqual([{ external_project: "LEND", boss_project_id: "p2", default: true }]);

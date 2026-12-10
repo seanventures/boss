@@ -21,12 +21,14 @@
  * Reuses the change page's tree (file-tree.tsx), dock (review-dock.tsx) and diff
  * (review-panes.tsx DiffBrowser); nothing of review is copied here.
  */
+import { loadedCountWords } from "../../../lib/loaded-count";
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowClockwise, ArrowsLeftRight, CaretDown, ClockCounterClockwise, Code, Copy, FileCode, FolderOpen, GearSix, GitBranch, Key, GitCommit, Hammer, Info, TestTube,
   GitPullRequest, MagnifyingGlass, PencilSimple, Tag, User, UserList, X, CheckCircle, XCircle, CircleNotch, MinusCircle,
   AppWindow, GitMerge,
 } from "@phosphor-icons/react";
+import { AnchoredPop } from "../../../components/anchored-pop";
 import { GatedButton } from "../../../components/gated";
 import type {
   RepoBlameResponse, RepoCommit, RepoCommitsResponse, RepoCompareResponse, RepoFileResponse, RepoRefsResponse, RepoSearchResponse, RepoTreeResponse,
@@ -53,7 +55,7 @@ import {
   readRepoState, repoApi, EMPTY_TREE, distinctRepos, filterMessages, markHits, repoCommitHref, repoHref, repoPatch, repoRefusal, sizeWords, type RepoPr, type RepoState,
   type RepoView, changeLabel, headerComment, mergeCommits, prFromMessage, provenanceApi, relatedTests,
   type RepoAbout, type RepoChange, type RepoLink, type RepoLinks,
-  commitSize, factsFor, pullsApi, shownLayout, NARROW_DIFF, type PullChecks, type RepoPulls, type SizedCommit,
+  commitSize, factsFor, pullsApi, mergedPrFor, shownLayout, NARROW_DIFF, type PullChecks, type RepoPulls, type SizedCommit,
   branchWords, mergePrs, shared, liveCue, livePrPath, withinDeadline, repoWords, type OpenedPull,
 } from "./repo-state";
 
@@ -84,7 +86,11 @@ function useRepoUrl(): [RepoState, (s: Partial<RepoState>, mode?: "push" | "repl
   const go = useCallback((s: Partial<RepoState>, mode: "push" | "replace" = "push") => {
     // THE REF STAYS UNLESS A MOVE NAMES ONE (walk R-6): Compare, a commit's diff and back to
     // Commits are all still on the branch the person picked. `ref: null` is the default branch.
-    const next = "ref" in s ? s : { ...s, ref: readRepoState(window.location.search).ref };
+    // A COMPARE THAT NAMES ITS BRANCH IS ON THAT BRANCH (UI re-walk 4, R4-11): the bar's branch
+    // picker read the old `ref` ("7a89ce6") while comparing another branch.
+    const next = "ref" in s ? s
+      : s.view === "compare" && s.head && !s.sha ? { ...s, ref: s.head }
+      : { ...s, ref: readRepoState(window.location.search).ref };
     writePxUrl(repoPatch(next), mode);
     setSt(readRepoState(window.location.search));
   }, []);
@@ -265,26 +271,18 @@ function ProvChips({ link, fallback = null, plain = false }: { link?: RepoLink; 
 function ClonePop({ about }: { about: RepoAbout }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return undefined;
-    const off = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
-    document.addEventListener("mousedown", off);
-    document.addEventListener("keydown", esc);
-    return () => { document.removeEventListener("mousedown", off); document.removeEventListener("keydown", esc); };
-  }, [open]);
   const c = about.clone;
   return (
     <div className="rp-ref" ref={box}>
       <button type="button" className="lr-btn" data-kind="ghost" aria-expanded={open} aria-haspopup="dialog" data-testid="rp-clone"
               title="Clone: the URL and the command" onClick={() => setOpen((v) => !v)}><Copy size={13} aria-hidden /><span className="rp-vl">Clone</span></button>
       {open ? (
-        <div className="gr-pop rp-refpop rp-clonepop" role="dialog" aria-label="Clone" data-testid="rp-clonepop">
+        <AnchoredPop anchor={box} align="end" onClose={() => setOpen(false)} className="gr-pop rp-refpop rp-clonepop" role="dialog" aria-label="Clone" data-testid="rp-clonepop">
           <b className="cs-small">Clone {about.repository}</b>
           <div className="rp-cl-row"><code className="cs-ell" data-testid="rp-clone-url" title={c.url}>{c.url}</code><CopyButton value={c.url} label="Copy the URL" testid="rp-clone-copy" /></div>
           <div className="rp-cl-row"><code className="cs-ell" data-testid="rp-clone-cmd" title={c.command}>{c.command}</code><CopyButton value={c.command} label="Copy the command" /></div>
           {c.web_url ? <a className="cs-small" href={c.web_url} target="_blank" rel="noreferrer" data-testid="rp-clone-web">Open on the host ↗</a> : null}
-        </div>) : null}
+        </AnchoredPop>) : null}
     </div>
   );
 }
@@ -369,7 +367,7 @@ function SearchView({ pid, st, go, refName }: { pid: string; st: RepoState; go: 
               <button type="button" className="rp-hit" title={`Open ${g.file} at line ${m.line}`} data-testid="rp-search-open"
                       onClick={() => go({ repo: st.repo, ref: st.ref, view: "code", path: g.file, line: m.line })}>
                 <span className="cs-faint rp-hit-n">{m.line}</span>
-                <span className="cs-ell">{markHits(m.text, q).map((part, i) => (part.hit ? <mark key={i} className="rp-mark">{part.t}</mark> : <React.Fragment key={i}>{part.t}</React.Fragment>))}</span>
+                <span className="cs-ell">{markHits(m.text, q).map((part, i) => (part.hit ? <mark key={i} className="rp-hitmark">{part.t}</mark> : <React.Fragment key={i}>{part.t}</React.Fragment>))}</span>
               </button></li>))}</ul>
         </section>))}
       {hits.data && !groups.length ? <p className="cs-empty">Nothing matches at {refName ?? "this ref"}.</p> : null}
@@ -392,14 +390,6 @@ function PickPop({ options, current, onPick, testid, icon: Icon, label, tip, lis
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return undefined;
-    const off = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
-    document.addEventListener("mousedown", off);
-    document.addEventListener("keydown", esc);
-    return () => { document.removeEventListener("mousedown", off); document.removeEventListener("keydown", esc); };
-  }, [open]);
   const now = options.find((x) => x.key === current) ?? options[0];
   return (
     <div className="rp-ref rp-repo" ref={box}>
@@ -407,11 +397,11 @@ function PickPop({ options, current, onPick, testid, icon: Icon, label, tip, lis
               aria-label={`${label}: ${now?.name ?? ""}`} title={now?.tip ? `${tip} · ${now.tip}` : tip} onClick={() => setOpen((v) => !v)}>
         <Icon size={13} aria-hidden /><span className="rp-ref-n" data-testid={`${testid}-name`}>{now?.name ?? ""}</span><CaretDown size={11} aria-hidden /></button>
       {open ? (
-        <div className="gr-pop rp-refpop" role="dialog" aria-label={listLabel} data-testid={`${testid}pop`}>
+        <AnchoredPop anchor={box} onClose={() => setOpen(false)} className="gr-pop rp-refpop" role="dialog" aria-label={listLabel} data-testid={`${testid}pop`}>
           <ul className="rp-reflist" role="listbox" aria-label={listLabel}>
             {options.map((x) => (
               <li key={x.key} role="option" aria-selected={x === now}>
-                <button type="button" onClick={() => { setOpen(false); onPick(x.key); }} data-testid={`${testid}-item`} data-value={x.key} data-repo={x.key} title={x.tip ?? x.name}>
+                <button type="button" data-pop-item="" onClick={() => { setOpen(false); onPick(x.key); }} data-testid={`${testid}-item`} data-value={x.key} data-repo={x.key} title={x.tip ?? x.name}>
                   <span className="cs-ell">{x.name}</span>
                   {x.where ? <span className="cs-faint cs-small cs-ell">{x.where}</span> : null}
                   <span className="cs-spacer" />
@@ -419,7 +409,7 @@ function PickPop({ options, current, onPick, testid, icon: Icon, label, tip, lis
                 </button>
               </li>))}
           </ul>
-        </div>) : null}
+        </AnchoredPop>) : null}
     </div>
   );
 }
@@ -456,14 +446,6 @@ function RefPicker({ refs, current, onPick, links, testid = "rp-ref", label = nu
   const [kind, setKind] = useState<"branches" | "tags">("branches");
   const [q, setQ] = useState("");
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return undefined;
-    const off = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
-    document.addEventListener("mousedown", off);
-    document.addEventListener("keydown", esc);
-    return () => { document.removeEventListener("mousedown", off); document.removeEventListener("keydown", esc); };
-  }, [open]);
   const list = filterRefs(kind === "branches" ? refs.branches : refs.tags, q);
   const isTag = refs.tags.some((t) => t.name === current);
   const isSha = !!current && !refs.branches.some((b) => b.name === current) && !isTag;
@@ -477,7 +459,7 @@ function RefPicker({ refs, current, onPick, links, testid = "rp-ref", label = nu
         {label ? <span className="cs-faint cs-small">{label}</span> : null}
         <span className="cs-mono rp-ref-n" data-testid={`${testid}-name`}>{name}</span><CaretDown size={11} aria-hidden /></button>
       {open ? (
-        <div className="gr-pop rp-refpop" role="dialog" aria-label="Switch branch or tag" data-testid="rp-refpop">
+        <AnchoredPop anchor={box} onClose={() => { setOpen(false); setQ(""); }} className="gr-pop rp-refpop" role="dialog" aria-label="Switch branch or tag" data-testid="rp-refpop">
           <label className="lr-goto"><MagnifyingGlass size={13} aria-hidden />
             <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a branch or tag" aria-label="Find a branch or tag" data-testid="rp-ref-find" /></label>
           <div className="lr-seg" role="tablist" aria-label="Branches or tags">
@@ -489,11 +471,13 @@ function RefPicker({ refs, current, onPick, links, testid = "rp-ref", label = nu
           <ul className="rp-reflist" role="listbox" aria-label={kind}>
             {list.map((x) => (
               <li key={x.name} role="option" aria-selected={x.name === current}>
-                <button type="button" onClick={() => { setOpen(false); setQ(""); onPick(x.name); }} data-testid="rp-ref-item"
+                <button type="button" data-pop-item="" onClick={() => { setOpen(false); setQ(""); onPick(x.name); }} data-testid="rp-ref-item"
                         title={kind === "branches" && branchWords(x.name).machine ? `${branchWords(x.name).tip}${x.message ? ` · ${x.message}` : ""}` : x.message || x.name}>
+                  {/* THE BRANCH'S NAME IS THE ROW (re-walk 5, R5-5: five rows read "BOSS build branch"
+                      alike, the name only in the tooltip); a BOSS branch's words follow it, quieter. */}
+                  <span className="cs-mono cs-ell rp-ref-bn" data-testid="rp-ref-item-name">{x.name}</span>
                   {kind === "branches" && branchWords(x.name).machine
-                    ? <span className="cs-ell">{branchWords(x.name, links[x.name]?.run?.title).words}</span>
-                    : <span className="cs-mono cs-ell">{x.name}</span>}
+                    ? <span className="cs-faint cs-small cs-ell rp-ref-bw" data-testid="rp-ref-item-words">{branchWords(x.name, links[x.name]?.run?.title).words}</span> : null}
                   {x.default ? <span className="lr-tag" data-tone="green">default</span> : null}
                   {kind === "branches" ? <ProvChips link={links[x.name]} plain /> : null}
                   <span className="cs-spacer" /><span className="cs-faint cs-small">{age(x.date)}</span>
@@ -501,7 +485,7 @@ function RefPicker({ refs, current, onPick, links, testid = "rp-ref", label = nu
               </li>))}
             {!list.length ? <li className="cs-empty" data-testid="rp-ref-none">{q.trim() ? "Nothing matches." : kind === "tags" ? "No tags yet." : "No branches yet."}</li> : null}
           </ul>
-        </div>) : null}
+        </AnchoredPop>) : null}
     </div>
   );
 }
@@ -772,7 +756,11 @@ function CommitsView({ pid, st, go, refName, onCommit, about, repository }: {
       {loading ? <div className="cs-loading" role="status" aria-label="Reading the commits"><i /><i /></div> : null}
       {!loading && !items.length && !err ? <p className="cs-empty">No commits{st.path ? " touch this file" : ""}.</p> : null}
       <div className="rp-more">
-        <span className="cs-faint cs-small" data-testid="rp-commit-count">{shown.length} commit{shown.length === 1 ? "" : "s"}{next != null ? " so far" : ""}</span>
+        {/* Said once the list has answered, never "0 commits" beside its own skeleton (R4-5). */}
+        {loadedCountWords(shown.length, !loading || shown.length > 0, "commit") ? (
+          <span className="cs-faint cs-small" data-testid="rp-commit-count">
+            {loadedCountWords(shown.length, true, "commit")}{next != null ? " so far" : ""}</span>
+        ) : null}
         {next != null ? <button type="button" className="lr-btn" onClick={() => void load(false)} disabled={loading} data-testid="rp-older"
                                 title="Load the next page of older commits"><CaretDown size={13} aria-hidden />Older</button> : null}
       </div>
@@ -1036,14 +1024,16 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
   const pid = ctx.projectId;
   // One commit (G4): base = its parent.
   const parent = useRead<string | null>(st.sha ? `parent:${pid}:${st.repo ?? ""}:${st.sha}` : null, () => parentOf(pid, st.repo, st.sha!));
-  const dflt = defaultCompare(refs);
+  const { prs, facts: prFacts, known: prsKnown } = usePrs(ctx, st.repo);
+  // The default head waits for the PR list (R5-6: never a merged PR's branch while one is open).
+  const dflt = defaultCompare(refs, null, prsKnown ? prs : null);
+  const pickingDefault = !st.sha && !st.head && !prsKnown && !!dflt;
   // The first commit has no parent: it is compared with the empty tree, so its diff is every
   // file it added (GitHub's view of a root commit), never "nothing to compare with".
   const root = !!st.sha && parent.data === null && !parent.loading && !parent.error;
   const b = st.sha ? (root ? EMPTY_TREE : parent.data ?? null) : st.base ?? dflt?.base ?? refs.default_branch ?? null;
-  const h = st.sha ? st.sha : st.head ?? dflt?.head ?? null;
+  const h = st.sha ? st.sha : st.head ?? (pickingDefault ? null : dflt?.head ?? null);
   const cmp = useRead<RepoCompareResponse>(b && h ? `cmp:${pid}:${st.repo ?? ""}:${b}:${h}` : null, () => repoApi.compare(pid, st.repo, b!, h!));
-  const { prs, facts: prFacts } = usePrs(ctx, st.repo);
   const [picked, setLayout] = useLayoutPref();
   const narrow = useNarrow();
   const layout = shownLayout(picked, narrow);
@@ -1054,6 +1044,7 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
     parseUnifiedDiff(d.diff)) : []), [d]);
   const sum = totals(files);
   const pr = b && h ? prForCompare(prs, b, h, d?.head_sha) : null;
+  const merged = !pr && b && h ? mergedPrFor(prs, b, h, d?.head_sha) : null;
   const cs = useMemo(() => parseChangeSet({ repository: refs.repository.full_name }), [refs.repository.full_name]);
   const at = useMemo(() => ({ projectId: pid, number: 0 }), [pid]);
   const pick = (which: "base" | "head", v: string) => go({ repo: st.repo, view: "compare", base: which === "base" ? v : b, head: which === "head" ? v : h });
@@ -1064,7 +1055,7 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
                label={which === "base" ? "base" : "compare"}
                tip={which === "base" ? "Base: what it is compared against" : "Compare: what it brings"} />);
   const toolbar = (
-    <div className="gr-cmp rp-cmp" role="toolbar" aria-label="What the diff shows" data-testid="rp-cmp-bar">
+    <div className="gr-cmp rp-cmpbar" role="toolbar" aria-label="What the diff shows" data-testid="rp-cmp-bar">
       {st.sha ? (
         <span className="rp-onecommit" data-testid="rp-onecommit"><GitCommit size={14} aria-hidden />
           <b className="cs-ell">{d?.commits[0]?.message ?? "Commit"}</b><code className="cs-chip">{st.sha.slice(0, 7)}</code>
@@ -1085,6 +1076,10 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
       <span className="cs-spacer" />
       {!st.sha && d ? (pr ? <a className="lr-btn" data-kind="primary" href={pr.href} data-testid="rp-review-pr" title="Its review: conversation, checks, comments">
         <GitPullRequest size={13} aria-hidden />Review PR #{pr.number}</a>
+        // MERGED ALREADY (R5-6): the PR that carried it, never "Open a PR" for a duplicate.
+        : merged ? <a className="lr-tag" data-tone="violet" href={merged.href} data-testid="rp-merged-pr"
+                      title={`This branch's work already merged in PR #${merged.number}: ${merged.title}`}>
+            <GitMerge size={12} aria-hidden /> Merged in PR #{merged.number}</a>
         // OPEN A PR ONLY ONCE THE PR LIST HAS ANSWERED (#503 review): while it loads, or when it
         // failed, "no PR found" is not known, so nothing is offered.
         : !prFacts ? <span className="cs-faint cs-small" data-testid="rp-pr-checking" title="Reading this repository's pull requests">Checking for an open PR…</span>
@@ -1108,10 +1103,10 @@ function CompareView({ ctx, refs, st, go, onCommit }: {
             </li>))}</ul>
         </details>) : null}
       {d && (d.diff_truncated || d.files_truncated) ? <p className="cs-faint cs-small" data-testid="rp-cmp-cut">The diff is long; BOSS shows its first part.</p> : null}
-      {cmp.loading ? <>{toolbar}<div className="cs-loading" role="status" aria-label="Comparing"><i /><i /></div></> : null}
+      {cmp.loading || pickingDefault ? <>{toolbar}<div className="cs-loading" role="status" aria-label={pickingDefault ? "Picking the branch to compare" : "Comparing"} data-testid={pickingDefault ? "rp-cmp-picking" : undefined}><i /><i /></div></> : null}
       {d ? <DiffBrowser cs={cs} at={at} files={files} diff={d.diff} inline={new Map()} layout={layout} toolbar={toolbar} allowAll={false} focus={focus}
                         emptyWords={b === h ? "Base and compare are the same." : "No file changes."}
-                        onViewFile={(p) => go({ repo: st.repo, view: "code", ref: h, path: p })} /> : !cmp.loading ? toolbar : null}
+                        onViewFile={(p) => go({ repo: st.repo, view: "code", ref: h, path: p })} /> : !cmp.loading && !pickingDefault ? toolbar : null}
     </div>
   );
 }

@@ -52,9 +52,18 @@ let order = 0;
 let changedAt = 0;
 let listening = false;
 
+/** Readers that keep their own answers outside this cache (a module-level promise) and must forget
+ *  them on the same change: `onPxChanged(fn)` returns its unsubscribe. */
+const forgetters = new Set<() => void>();
+export function onPxChanged(fn: () => void): () => void {
+  forgetters.add(fn);
+  return () => { forgetters.delete(fn); };
+}
+
 /** A console change (app/changed.ts `boss:changed`, fired by every write that succeeded): nothing
  *  read before it may be drawn as the current answer again. */
 export function pxChanged(): void {
+  for (const fn of [...forgetters]) { try { fn(); } catch { /* never fail a change over a reader */ } }
   order += 1;
   changedAt = order;
   memory.clear();
@@ -110,13 +119,31 @@ export function endsKeptAnswers(input: RequestInfo | URL, init: RequestInit | un
   }
 }
 
-/** Wrap the current fetch (once per fetch function) so its writes end the kept answers. */
+/** Requests this tab has sent whose answer has not begun to arrive (the starved-navigation
+ *  safety net, lib/long-lived.ts: a pool held by streams shows as requests that never start). */
+let flying = 0;
+/** Next's router marks its prefetches with this header. */
+export const PREFETCH_HEADER = "next-router-prefetch";
+export function requestsInFlight(): number { return flying; }
+
+/** Wrap the current fetch (once per fetch function) so its writes end the kept answers, and count
+ *  what is in flight. */
 export function watchWrites(): void {
   if (typeof window === "undefined" || typeof globalThis.fetch !== "function") return;
   const current = globalThis.fetch as Fetch;
   if (current.__bossPxWrites) return;
   const watched: Fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const response = await current.call(globalThis, input, init);
+    // A prefetch (the rail's, ConsoleShell prefetchArea) is asked ahead of need: it is never a
+    // request the person is waiting on, so it never makes the pool look starved.
+    let counted = false;
+    try { counted = !hasHeader(input, init, PREFETCH_HEADER); } catch { counted = true; }
+    if (counted) flying += 1;
+    let response: Response;
+    try {
+      response = await current.call(globalThis, input, init);
+    } finally {
+      if (counted) flying = Math.max(0, flying - 1);
+    }
     try {
       if (endsKeptAnswers(input, init, response)) pxChanged();
     } catch { /* never fail a request over the cache */ }
@@ -173,14 +200,26 @@ function dropKept(keep?: string): void {
 
 /** Who is signed in (the identity provider sets it as it renders). Persisted entries belong to
  *  that person; a change of person drops what memory holds. */
+const scopeListeners = new Set<(next: string | null) => void>();
+/** Hear who is signed in change (lib/live-stream.ts: the browser's stream is shared per person). */
+export function onPxScope(fn: (next: string | null) => void): () => void {
+  scopeListeners.add(fn);
+  return () => { scopeListeners.delete(fn); };
+}
+
 export function setPxCacheScope(next: string | null): void {
   if (next === scope) return;
+  for (const fn of [...scopeListeners]) {
+    try { fn(next); } catch { /* a listener never stops the change */ }
+  }
   // Signed out, or someone else signed in: what the last person read leaves this tab, at rest too.
   if (scope !== null) {
     memory.clear();
     dropKept();
+    dropChatDrafts();
   } else if (next !== null) {
     dropKept(`${PREFIX}${next}:`);   // another person's, left in this tab: never theirs to see
+    dropChatDrafts(`${CHAT_DRAFT_PREFIX}${next}:`);  // and their unsent words (#507 review)
   }
   scope = next;
 }
@@ -189,6 +228,28 @@ export function setPxCacheScope(next: string | null): void {
 export function dropPxKept(): void {
   memory.clear();
   dropKept();
+  dropChatDrafts();
+}
+
+/** Where a conversation's unsent words are kept: `boss.chat.draft:<principal>:<conversation>`. */
+export const CHAT_DRAFT_PREFIX = "boss.chat.draft:";
+
+/** Who is signed in, for keys that must belong to one person (a chat draft); null when unknown. */
+export function pxCacheScope(): string | null {
+  return scope;
+}
+
+/** The unsent words kept for each conversation (app/agent-ui.tsx): the person's, so they go too.
+ *  `keep`: the new person's own prefix, kept. */
+function dropChatDrafts(keep?: string): void {
+  const store = storage();
+  if (!store) return;
+  try {
+    for (let i = store.length - 1; i >= 0; i -= 1) {
+      const k = store.key(i);
+      if (k && k.startsWith(CHAT_DRAFT_PREFIX) && !(keep && k.startsWith(keep))) store.removeItem(k);
+    }
+  } catch { /* storage refused */ }
 }
 
 function storage(): Storage | null {

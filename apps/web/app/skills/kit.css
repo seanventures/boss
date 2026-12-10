@@ -28,6 +28,10 @@
 .kit-btn-sm { padding: 4px 9px; font-size: var(--fs-meta); }
 .kit-btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .kit-btn-primary:hover:not(:disabled) { filter: brightness(1.1); }
+/* A DISABLED PRIMARY READS DISABLED (re-walk 6, R6-2: Add server stayed accent-blue while it could
+   not be pressed): not only faded, but off the accent, so no later rule's opacity can undo it. */
+.kit-btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+.kit-btn-primary:disabled, .kit-btn-primary[aria-disabled="true"] { background: var(--surface-2); border-color: var(--border-strong); color: var(--faint); filter: none; }
 .kit-btn-danger { color: var(--red); }
 .kit-btn-done { color: var(--green); border-color: color-mix(in srgb, var(--green) 40%, transparent); }
 .kit-icon-btn { display: inline-grid; place-items: center; width: 28px; height: 28px; border: 1px solid transparent; border-radius: var(--r-sm); background: transparent; color: var(--muted); cursor: pointer; font: 600 1rem var(--sans); }
@@ -373,6 +377,8 @@
 .kit-srv-name:hover { color: var(--accent-text); text-decoration: underline; }
 .kit-srv-err { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kit-srv-err .kit-err { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-meta); }
+/* A row's Test answer, kept on the row (re-walk 5, R5-4). */
+.kit-srv-err .kit-ok { display: inline-flex; align-items: center; gap: 4px; font: 600 var(--fs-meta) var(--sans); }
 .kit-srv-acts { display: inline-flex; gap: 6px; justify-self: end; }
 
 .kit-add .kit-chips { align-items: center; }

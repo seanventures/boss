@@ -64,16 +64,23 @@ describe("switching areas keeps the screen populated", () => {
     expect(SHELL).toContain("areasForEdition.find((a) => a.id === active)");
   });
 
-  it("hovering the rail does not fetch anything", () => {
-    // PREFETCHING THE RAIL MAKES ONE CLICK INTO EIGHT RENDERS.
+  it("passing over the rail fetches nothing; only resting on an item (or focusing it) does", () => {
+    // PREFETCHING THE RAIL MADE ONE CLICK INTO EIGHT RENDERS.
     //
     // The pointer must travel ACROSS every item above its target to reach it, and each one it
-    // passes fired a full server-side area render. Reaching "Infra and Models" crosses seven
+    // passed fired a full server-side area render. Reaching "Infra and Models" crosses seven
     // items. Measured live: infra alone 0.46s, infra during one pointer traverse 2.84s.
     //
-    // Moot now that a click fetches nothing at all — and kept for exactly that reason, so the
-    // idea cannot come back the next time navigation is made to reach the server again.
-    expect(SHELL).not.toContain("router.prefetch");
+    // Navigation reaches the server again (release measurement, 2026-12-10: 3.8-6.2 s renders
+    // after the press), so the rail prefetches again — but ONLY after the pointer rests on one
+    // item for RAIL_PREFETCH_DWELL_MS, or on keyboard focus, and never an area already on the
+    // page. A pass across the rail asks for nothing (tests/a-rail-click-is-never-a-page-load).
+    expect(SHELL.match(/router\.prefetch\(/g) ?? []).toHaveLength(1);
+    const fn = SHELL.slice(SHELL.indexOf("const prefetchArea = useCallback"), SHELL.indexOf("const railIntent"));
+    expect(fn).toContain("router.prefetch(");
+    expect(fn).toContain("loadedRef.current.includes(id)");
+    const intent = SHELL.slice(SHELL.indexOf("const railIntent"), SHELL.indexOf("const go = useCallback"));
+    expect(intent).toContain("prefetchArea(id); }, RAIL_PREFETCH_DWELL_MS)");
     expect(SHELL).not.toMatch(/onMouseEnter=\{\(\) => warm\(/);
     expect(SHELL).not.toMatch(/prefetch=\{true\}/);
   });

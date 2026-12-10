@@ -15,29 +15,9 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 
-def test_in_memory_rate_limiter_bounds_keys_and_memory() -> None:
-    from apps.api.app.main import InMemoryRateLimiter
-
-    limiter = InMemoryRateLimiter(rpm=5, max_keys=256, window_seconds=60.0)
-    # Warm-up fills to capacity.
-    for i in range(300):
-        assert limiter.is_allowed(f"10.0.0.{i}:proj:actor")
-    assert len(limiter._hits) <= 256
-
-    gc.collect()
-    tracemalloc.start()
-    try:
-        base_current, _ = tracemalloc.get_traced_memory()
-        for i in range(300, 5_300):
-            assert limiter.is_allowed(f"10.1.{i // 256}.{i % 256}:proj_{i}:actor_{i}")
-        gc.collect()
-        after_current, _ = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
-
-    assert len(limiter._hits) <= 256
-    # Net retained heap delta across 5,000 unique keys must stay tiny (< 2 MB).
-    assert (after_current - base_current) < 2 * 1024 * 1024
+# The high-cost API limiter and the token-exchange fallback held their windows in memory; both
+# are counted in Postgres now (identity_rate_limits, BOSSAPP-1640), bounded by its sweep
+# (engine/tests/test_a_rate_limit_holds_across_a_window_boundary.py), so neither is here.
 
 
 def test_event_stream_cache_and_sse_disconnect_cleanup() -> None:
@@ -96,22 +76,7 @@ def test_event_stream_cache_and_sse_disconnect_cleanup() -> None:
 
 
 def test_identity_tokens_legacy_grants_and_shadow_ledger_stay_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
-    from boss_engine.identity import enforcement, grants, legacy, shadow_report, tokens
-
-    # 1. tokens._local_hits fallback limiter
-    from boss_engine.identity import ratelimit
-
-    def _raise_ni(*args, **kwargs):
-        raise NotImplementedError
-
-    monkeypatch.setattr(ratelimit, "hit", _raise_ni)
-    tokens._local_hits.clear()
-    try:
-        for i in range(tokens._LOCAL_HITS_MAX + 1_000):
-            tokens._rate_limit(f"run_{i}", db=None)
-        assert len(tokens._local_hits) <= tokens._LOCAL_HITS_MAX
-    finally:
-        tokens._local_hits.clear()
+    from boss_engine.identity import enforcement, grants, legacy, shadow_report
 
     # 2. legacy._sunsets, _usage, _events_today, _claims_noted
     legacy.forget_usage()

@@ -3642,6 +3642,27 @@ details.wf-turn[open] > summary { border-bottom: 1px solid var(--border); margin
   accent-color: var(--accent);
 }
 
+/* THE CONSOLE'S CHECKBOX, DRAWN (re-walk 5, R4-9: the Secrets "Use as an HTTP auth header" box read
+   as the browser's own control). Every CheckRow (components/form-kit) gets the same box: tokens
+   only, a check mark when on, the focus ring the buttons use. Still a real <input type=checkbox>,
+   so the keyboard, the label and screen readers behave as before. */
+.check-row input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none; margin: 0; flex: none;
+  display: inline-grid; place-content: center;
+  border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface);
+  cursor: pointer; transition: background 0.12s, border-color 0.12s;
+}
+.check-row input[type="checkbox"]::before {
+  content: ""; width: 9px; height: 5px; margin-top: -2px;
+  border-left: 2px solid var(--accent-ink); border-bottom: 2px solid var(--accent-ink);
+  transform: rotate(-45deg) scale(0); transition: transform 0.12s;
+}
+.check-row input[type="checkbox"]:checked { background: var(--accent); border-color: var(--accent); }
+.check-row input[type="checkbox"]:checked::before { transform: rotate(-45deg) scale(1); }
+.check-row input[type="checkbox"]:hover:not(:disabled) { border-color: var(--accent); }
+.check-row input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.check-row input[type="checkbox"]:disabled { opacity: 0.5; cursor: not-allowed; }
+
 .check-row {
   display: flex;
   gap: 9px;
@@ -8608,6 +8629,9 @@ a.agent-chip-name:hover { text-decoration: underline; }
 .split-action-main:hover:not(:disabled), .split-action-caret:hover:not(:disabled) {
   filter: brightness(1.07);
 }
+/* A pop-over portalled onto the body and placed fixed from its anchor (components/anchored-pop.tsx):
+   above every sheet and dialog it can open from, under toasts and tooltips. */
+.ap-pop { z-index: calc(var(--z-toast) - 1); box-sizing: border-box; overscroll-behavior: contain; }
 .split-action-menu {
   /* FIXED, AND ON THE BODY. Positioned from the button's rect by split-action.tsx: the composer
      box has a backdrop-filter, so anything inside it is trapped in that stacking context and

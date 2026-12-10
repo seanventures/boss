@@ -10,7 +10,7 @@ import React, { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ARRIVED_ATTR, KG_FOCUS, arriveAt, useArrivalFocus, wantedPlace } from "../lib/arrival-focus";
+import { ARRIVED_ATTR, KG_FOCUS, REMEMBER_MS, arriveAt, rememberArrival, rememberedPlace, useArrivalFocus, wantedPlace } from "../lib/arrival-focus";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -197,5 +197,182 @@ describe("arrival survives the page growing above the place (re-walk 3 N-2)", ()
     await act(async () => { FakeResizeObserver.grow(); });
     await wait(30);
     expect(scrolled.mock.calls.length).toBe(after);
+  });
+});
+
+describe("re-walk 4 N-2: the arrival stays with its place when the place is drawn again", () => {
+  it("a place re-drawn after the landing (a late re-read) is landed on again; the person's scroll ends it", async () => {
+    window.history.replaceState(null, "", "/?area=knowledge&kg_tab=documents&kg_focus=dq-rulebook");
+    const scrolled: Element[] = [];
+    (HTMLElement.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = function (this: Element) { scrolled.push(this); };
+    await mount();
+    await act(async () => { showLate(true); });
+    await wait(40);
+    const first = place()!;
+    expect(scrolled).toContain(first);
+    // About 5 s later the list re-renders: the place goes and is drawn again, a new element.
+    await act(async () => { showLate(false); });
+    await act(async () => { showLate(true); });
+    await wait(40);
+    const again = place()!;
+    expect(again).not.toBe(first);
+    expect(scrolled).toContain(again);
+    expect(again.getAttribute(ARRIVED_ATTR)).toBe("true");
+    // Once the person scrolls, a later re-draw leaves the page where they put it.
+    window.dispatchEvent(new Event("wheel"));
+    const before = scrolled.length;
+    await act(async () => { showLate(false); });
+    await act(async () => { showLate(true); });
+    await wait(40);
+    expect(scrolled.length).toBe(before);
+  });
+});
+
+describe("#507 review: a press or a scrollbar drag is the person's too", () => {
+  it("pointerdown ends the re-landing", async () => {
+    window.history.replaceState(null, "", "/?area=knowledge&kg_tab=documents&kg_focus=dq-rulebook");
+    const scrolled: Element[] = [];
+    (HTMLElement.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = function (this: Element) { scrolled.push(this); };
+    await mount();
+    await act(async () => { showLate(true); });
+    await wait(40);
+    window.dispatchEvent(new Event("pointerdown"));
+    const before = scrolled.length;
+    await act(async () => { showLate(false); });
+    await act(async () => { showLate(true); });
+    await wait(40);
+    expect(scrolled.length).toBe(before);
+  });
+});
+
+describe("re-walk 5 N-2: the place survives a first-visit page load, and the page cannot scroll it away", () => {
+  const spyScroll = () => {
+    const scrolled: Element[] = [];
+    (HTMLElement.prototype as unknown as { scrollIntoView: unknown }).scrollIntoView = function (this: Element) { scrolled.push(this); };
+    return scrolled;
+  };
+  afterEach(() => { try { window.sessionStorage.clear(); } catch { /* none */ } });
+
+  it("a page load that dropped kg_focus still lands on the place the link remembered, then forgets it", async () => {
+    rememberArrival(KG_FOCUS, "dq-rulebook", "knowledge");
+    // The first visit's document load arrived WITHOUT the parameter.
+    window.history.replaceState(null, "", "/?area=knowledge&kg_tab=documents");
+    const scrolled = spyScroll();
+    await mount();
+    await act(async () => { showLate(true); });
+    await wait(40);
+    expect(scrolled).toContain(place());
+    expect(place()!.getAttribute(ARRIVED_ATTR)).toBe("true");
+    expect(rememberedPlace(KG_FOCUS)).toBeNull();
+  });
+
+  it("a remembered place is only for its own area, and only for a short while", () => {
+    rememberArrival(KG_FOCUS, "dq-rulebook", "knowledge", 1_000);
+    expect(rememberedPlace(KG_FOCUS, "?area=knowledge", 2_000)).toBe("dq-rulebook");
+    expect(rememberedPlace(KG_FOCUS, "?area=setup", 2_000)).toBeNull();
+    expect(rememberedPlace(KG_FOCUS, "?area=knowledge", 1_000 + REMEMBER_MS + 1)).toBeNull();
+    rememberArrival(KG_FOCUS, 'a"],x', "knowledge");
+    expect(rememberedPlace(KG_FOCUS, "?area=knowledge")).toBeNull();
+  });
+
+  it("the Library's Load sample link remembers its place when followed", async () => {
+    const { AreaLink } = await import("../app/area-link");
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => { root!.render(<AreaLink area="knowledge" params={{ kg_tab: "documents", [KG_FOCUS]: "dq-rulebook" }} testId="go">Load sample</AreaLink>); });
+    const a = document.querySelector<HTMLAnchorElement>('[data-testid="go"]')!;
+    expect(a.getAttribute("href")).toContain("kg_focus=dq-rulebook");
+    a.addEventListener("click", (e) => e.preventDefault());   // no navigation in the test
+    await act(async () => { a.click(); });
+    window.history.replaceState(null, "", "/?area=knowledge");
+    expect(rememberedPlace(KG_FOCUS)).toBe("dq-rulebook");
+  });
+
+  it("scrolled out of view by the page (no wheel, key or press of the person's), it is brought back", async () => {
+    window.history.replaceState(null, "", "/?area=knowledge&kg_tab=documents&kg_focus=dq-rulebook");
+    const scrolled = spyScroll();
+    await mount();
+    await act(async () => { showLate(true); });
+    await wait(40);
+    const el = place()!;
+    const before = scrolled.length;
+    // The page re-renders and the window goes back to the top: the card now sits below the fold.
+    el.getBoundingClientRect = () => ({ top: 952, bottom: 1031, left: 0, right: 100, width: 100, height: 79, x: 0, y: 952, toJSON: () => ({}) }) as DOMRect;
+    Object.defineProperty(window, "innerHeight", { value: 890, configurable: true });
+    await act(async () => { window.dispatchEvent(new Event("scroll")); });
+    await wait(200);
+    expect(scrolled.length).toBeGreaterThan(before);
+    expect(scrolled.at(-1)).toBe(el);
+    // The person's own wheel ends it: their scroll away stays.
+    window.dispatchEvent(new Event("wheel"));
+    const after = scrolled.length;
+    await act(async () => { window.dispatchEvent(new Event("scroll")); });
+    await wait(200);
+    expect(scrolled.length).toBe(after);
+  });
+
+  it("a place re-drawn hidden and revealed later (an attribute change) is landed on again", async () => {
+    window.history.replaceState(null, "", "/?area=knowledge&kg_tab=documents&kg_focus=dq-rulebook");
+    const scrolled = spyScroll();
+    await mount();
+    await act(async () => { showLate(true); });
+    await wait(40);
+    // The area re-mounts hidden, then the shell reveals it.
+    host!.hidden = true;
+    await act(async () => { showLate(false); });
+    await act(async () => { showLate(true); });
+    await wait(40);
+    const redrawn = place()!;
+    expect(scrolled).not.toContain(redrawn);
+    await act(async () => { host!.hidden = false; });
+    await wait(40);
+    expect(scrolled).toContain(redrawn);
+  });
+});
+
+describe("re-walk 6 N-2: a cold first visit still arrives, however late the place is drawn", () => {
+  let showCold: (v: boolean) => void = () => {};
+  function ColdPage() {
+    const box = useRef<HTMLElement | null>(null);
+    const [late, setLate] = useState(false);
+    showCold = setLate;
+    useArrivalFocus(KG_FOCUS, box);   // the page's own defaults, as Documents uses them
+    return (
+      <section ref={box}>
+        {late ? <div data-focus-key="dq-rulebook" data-testid="place"><button type="button">Load the rulebook</button></div> : null}
+      </section>
+    );
+  }
+  async function mountCold() {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => { root!.render(<ColdPage />); });
+  }
+  afterEach(() => { try { window.sessionStorage.clear(); } catch { /* none */ } });
+
+  it("the place drawn 20 s after a load that lost kg_focus is still landed on", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    rememberArrival(KG_FOCUS, "dq-rulebook", "knowledge");
+    window.history.replaceState(null, "", "/?area=knowledge&kg_tab=documents");
+    await mountCold();
+    await act(async () => { vi.advanceTimersByTime(20_000); });
+    await act(async () => { showCold(true); });
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    expect(place()!.getAttribute(ARRIVED_ATTR)).toBe("true");
+    expect(rememberedPlace(KG_FOCUS)).toBeNull();
+  });
+
+  it("the person's own scroll while it waits lets the place go: no late jump", async () => {
+    window.history.replaceState(null, "", "/?area=knowledge&kg_tab=documents&kg_focus=dq-rulebook");
+    rememberArrival(KG_FOCUS, "dq-rulebook", "knowledge");
+    await mountCold();
+    await act(async () => { window.dispatchEvent(new WheelEvent("wheel")); });
+    await act(async () => { showCold(true); });
+    await wait(50);
+    expect(place()!.getAttribute(ARRIVED_ATTR)).toBeNull();
+    expect(new URLSearchParams(window.location.search).get("kg_focus")).toBeNull();
+    expect(rememberedPlace(KG_FOCUS)).toBeNull();
   });
 });

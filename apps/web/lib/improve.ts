@@ -1,3 +1,4 @@
+import { localWith } from "./hydration-state";
 import { apiWrite } from "./api-write";
 
 /**
@@ -127,8 +128,8 @@ export const HARNESS_NAMES: Record<string, string> = {
 /** A time and date in the reader's locale: "Mon 5 Oct, 18:20". */
 export function stamp(iso: string | null | undefined): string {
   if (!iso) return "";
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  // Hydration-safe: UTC until the page has hydrated, the reader's locale and zone after.
+  return localWith(iso, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
 /** Words for the person: chips and ratings as the console says them (≤ 3 words each). */

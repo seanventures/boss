@@ -99,6 +99,8 @@ def test_one_call_answers_the_whole_setup_question():
 def test_and_it_reports_what_will_actually_run(monkeypatch):
     """A diagnosis that contradicts the console is worse than none: the chat and the page read
     one view, so whatever the page says about who does each job, the tool says too."""
+    # An install token present, so the only next step is the model row's (internal_tokens).
+    monkeypatch.setenv("BOSS_MCP_TOOLS_TOKEN", "fixture-token")
     from contextlib import nullcontext
     from types import SimpleNamespace
 

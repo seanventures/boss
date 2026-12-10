@@ -19,6 +19,7 @@
  *   P-13  a link that names a project and no area opens the project.
  *   D-1   a designed workflow that isn't here is a styled empty state with the ways on.
  */
+import { pickSet } from "./_helpers/pick";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -58,6 +59,7 @@ const type = async (el: Element | null, value: string) => {
   await settle();
 };
 const pick = async (el: Element | null, value: string) => {
+  if (el?.matches("button.ps-btn")) { await pickSet(el, value); await settle(); return; }
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(el, value);
     (el as HTMLElement).dispatchEvent(new Event("change", { bubbles: true }));

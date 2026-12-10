@@ -726,6 +726,12 @@ button.px-h-num:focus-visible { outline: 2px solid var(--accent-text); outline-o
 .px-menu-i { display: flex; align-items: center; gap: 8px; font: inherit; font-size: var(--fs-meta); color: var(--ink); background: none; border: 0;
   border-radius: 7px; padding: 7px 9px; cursor: pointer; text-align: left; }
 .px-menu-i:hover { background: var(--accent-soft); }
+/* Runs › Run a workflow (re-walk 4, R4-8): a menu wide enough that a workflow's name reads on one
+   line ("Standard Product Delivery" wrapped to three in 140 px), portalled above the page. */
+.px-runs-menu.ap-pop { z-index: calc(var(--z-toast) - 1); min-width: 16rem; width: max-content; max-width: min(24rem, calc(100vw - 32px)); }
+.px-runs-menu .px-menu-i { font-size: var(--fs-ui); white-space: nowrap; }
+.px-menu-i:focus-visible { background: var(--accent-soft); outline: none; }
+@media (max-width: 767px) { .px-runs-menu .px-menu-i { min-height: 44px; white-space: normal; } }
 .px-ob-ed { display: grid; grid-template-columns: .95rem minmax(0, 1fr) auto auto; gap: 6px; align-items: center; padding: 4px 0; }
 .px-ob-ed[data-off] .px-input { opacity: .45; text-decoration: line-through; }
 .px-ob-more { width: 100%; background: none; border: 0; border-top: 1px solid var(--border); color: var(--accent-text); font: inherit; cursor: pointer; text-align: left; }

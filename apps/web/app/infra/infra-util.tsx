@@ -51,7 +51,9 @@ export function Menu({ label, testId, items, tip, primary, icon }: {
   label: React.ReactNode; testId: string; tip?: string; primary?: boolean;
   /** The action's phosphor icon; with it the menu draws its caret too. */
   icon?: React.ReactNode;
-  items: { key: string; label: string; testId: string; tip?: string; onPick: () => void; hidden?: boolean }[];
+  /** Each worded item carries its phosphor `icon` (re-walk 4, R4-13: Infra › Add listed six
+   *  bare words while every other action in the console leads with one). */
+  items: { key: string; label: string; testId: string; tip?: string; onPick: () => void; hidden?: boolean; icon?: React.ReactNode }[];
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLSpanElement>(null);
@@ -75,7 +77,7 @@ export function Menu({ label, testId, items, tip, primary, icon }: {
           {shown.map((i) => (
             <button key={i.key} type="button" role="menuitem" data-testid={i.testId} title={i.tip}
                     onClick={() => { setOpen(false); i.onPick(); }}>
-              {i.label}
+              {i.icon}{i.label}
             </button>
           ))}
         </span>

@@ -26,6 +26,12 @@ BUCKETS = frozenset({
     # A run's public hook door (services/run_hooks.py, BOSSAPP-1516): per caller address and per
     # token, counted before anything is looked up, so a guesser learns nothing from being slowed.
     "run_hook.ip", "run_hook.token",
+    # The API's high-cost paths (apps/api/app/main.py DbRateLimiter, BOSSAPP-1506/1640): per
+    # (client address, project, actor), shared by every API process.
+    "api.high_cost",
+    # The start card's model judgment, once per JUDGE_EVERY_S per (person, project)
+    # (apps/api/app/routers/project_experience.py).
+    "staffing.judge",
 })
 
 
@@ -123,10 +129,16 @@ def _slices(db: Any, bucket: str, key_hash: str, *, since: int) -> list[tuple[fl
     return [((ws if ws.tzinfo else ws.replace(tzinfo=timezone.utc)).timestamp(), int(c)) for ws, c in rows]
 
 
-def hit(bucket: str, identifier: str, *, limit: int, window_seconds: int, db: Any) -> RateDecision:
+def hit(bucket: str, identifier: str, *, limit: int, window_seconds: int, db: Any,
+        count_denied: bool = True) -> RateDecision:
     """Count one event. `identifier` is HMAC'd with the server key before it is stored, so a typed
     email (or a password typed into the email box) never lands in the table. Allowed while the
-    events of the last `window_seconds` (this one included) are at most `limit`."""
+    events of the last `window_seconds` (this one included) are at most `limit`.
+
+    `count_denied=False` counts only the events it ALLOWS: a caller steadily over the limit still
+    gets `limit` through every window (a throughput limit: the API's high-cost paths, the start
+    card's judgment). The default counts every attempt, so a caller who keeps trying stays out
+    (an abuse throttle: sign-in, reset, token exchange)."""
     if bucket not in BUCKETS:
         raise ValueError(f"unknown rate-limit bucket {bucket!r}")
     if limit < 1 or window_seconds < 1:
@@ -154,7 +166,14 @@ def hit(bucket: str, identifier: str, *, limit: int, window_seconds: int, db: An
         "DO UPDATE SET count = identity_rate_limits.count + 1"),
         {"b": bucket, "k": key_hash, "w": _utc(slice_start(now, window_seconds))})
     slices = _slices(db, bucket, key_hash, since=span_start(now, window_seconds))
-    return decide(slices, limit=limit, window_seconds=window_seconds, now=now)
+    decision = decide(slices, limit=limit, window_seconds=window_seconds, now=now)
+    if not decision.allowed and not count_denied:
+        # Take this event back out, under the same lock: a refused attempt is not counted.
+        db.execute(text(
+            "UPDATE identity_rate_limits SET count = count - 1 "
+            "WHERE bucket = :b AND key_hash = :k AND window_start = :w"),
+            {"b": bucket, "k": key_hash, "w": _utc(slice_start(now, window_seconds))})
+    return decision
 
 
 def peek(bucket: str, identifier: str, *, window_seconds: int, db: Any) -> int:

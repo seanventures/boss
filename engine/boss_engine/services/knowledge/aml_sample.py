@@ -96,7 +96,7 @@ def load_sample(connection: Connection, *, project_id: str, actor: str) -> dict[
             risk_tier=server["risk_tier"], data_boundary="internal",
             description=server["description"],
             publisher={"id": "boss", "name": "BOSS", "kind": "system"},
-            provenance={**builtin_provenance(), "sample": "aml"}, respect_operator=True)
+            provenance={**builtin_provenance(), "sample": "aml"}, respect_operator=True, _seed=True)
         registered.append({"name": server["name"], "registered": row is not None})
 
     ds = generate()

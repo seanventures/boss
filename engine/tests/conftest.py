@@ -380,3 +380,14 @@ def _github_credentials_strict(request, monkeypatch):
 
     if Path(str(request.node.fspath)).name not in _untagged_legacy(__file__):
         monkeypatch.setenv("BOSS_GITHUB_CREDENTIALS_STRICT", "1")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_github_token_reuse():
+    """A control-plane token minted against one test's fake GitHub is never handed to the next
+    test's (github_setup reuses an unscoped token per repository for half its life)."""
+    from boss_engine.identity import github_setup
+
+    github_setup.forget_reusable_tokens()
+    yield
+    github_setup.forget_reusable_tokens()

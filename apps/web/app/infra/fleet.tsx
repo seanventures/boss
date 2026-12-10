@@ -12,7 +12,7 @@
  */
 import { useGate, GatedButton } from "../../components/gated";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ChatCircleDots, HardDrives, Plus } from "@phosphor-icons/react";
+import { ChatCircleDots, Cloud, Desktop, HardDrives, Key, Plus, Rocket, Terminal } from "@phosphor-icons/react";
 
 import type { Polled } from "../../lib/factory-floor";
 import type { Fleet, Rack, Resident, StageAction } from "../../lib/infra-view";
@@ -231,14 +231,14 @@ export function InfraAddMenu({ projectId, actor, go, fleet, url }: InfraTabProps
           <HardDrives size={14} aria-hidden />Add a server</GatedButton>
       ) : null}
       <Menu label="Add" icon={<Plus size={14} weight="bold" aria-hidden />} testId="infra-add" tip="Add a machine, an app target, a secret or an account" items={[
-        { key: "server", label: "Server", testId: "infra-add-server", hidden: !pre.outwardSshAllowed,
+        { key: "server", label: "Server", testId: "infra-add-server", icon: <HardDrives size={14} aria-hidden />, hidden: !pre.outwardSshAllowed,
           tip: "Add a server: name it, hand over access once, and the agent sets it up", onPick: pick("server") },
-        { key: "host", label: "Host", testId: "infra-add-host", hidden: !pre.outwardSshAllowed,
+        { key: "host", label: "Host", testId: "infra-add-host", icon: <Terminal size={14} aria-hidden />, hidden: !pre.outwardSshAllowed,
           tip: "A machine BOSS reaches over SSH", onPick: pick("host") },
-        { key: "enroll", label: "Enroll machine", testId: "infra-add-enroll", tip: "Run the hardware agent on a machine you have", onPick: pick("enroll") },
-        { key: "target", label: "App target", testId: "infra-add-target", tip: "Where an app deploys", onPick: pick("target") },
-        { key: "secret", label: "Secret", testId: "infra-add-secret", tip: "A key or token BOSS keeps by reference", onPick: pick("secret") },
-        { key: "hwaccount", label: "Hardware account", testId: "infra-add-hwaccount", tip: "A provider account for machines", onPick: pick("hwaccount") },
+        { key: "enroll", label: "Enroll machine", testId: "infra-add-enroll", icon: <Desktop size={14} aria-hidden />, tip: "Run the hardware agent on a machine you have", onPick: pick("enroll") },
+        { key: "target", label: "App target", testId: "infra-add-target", icon: <Rocket size={14} aria-hidden />, tip: "Where an app deploys", onPick: pick("target") },
+        { key: "secret", label: "Secret", testId: "infra-add-secret", icon: <Key size={14} aria-hidden />, tip: "A key or token BOSS keeps by reference", onPick: pick("secret") },
+        { key: "hwaccount", label: "Hardware account", testId: "infra-add-hwaccount", icon: <Cloud size={14} aria-hidden />, tip: "A provider account for machines", onPick: pick("hwaccount") },
       ]} />
       {open?.item === "server" ? (
         <AddServerSheet projectId={projectId} actor={actor} onClose={close}

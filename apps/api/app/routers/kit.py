@@ -10,7 +10,8 @@ Mounted from main.py with the auth helpers injected, so this module does not imp
 from __future__ import annotations
 
 from boss_engine.identity import P, PublicReason, Scope, authenticated, permit, public  # noqa: E402,F401  (identity S2)
-from ..identity_guard import writing_get  # noqa: E402  (identity int-b)
+from ..identity_guard import checks_before_step_up, writing_get  # noqa: E402  (identity int-b)
+from boss_engine.services.mcp_auth import internal_host_problem_in_body  # noqa: E402
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Optional
@@ -334,6 +335,7 @@ def build_kit_router(
 
     # ----------------------------------------------------------------- MCP additions
     @router.post("/v1/mcp/servers/test")
+    @checks_before_step_up(internal_host_problem_in_body)
     @permit(P.MCP_SERVER_REGISTER, scope=Scope.project(body="project_id"))
     def test_mcp(body: McpTestBody) -> dict[str, Any]:
         """Test a URL and sign-in as TYPED. Writes no row (Save & test, then register).

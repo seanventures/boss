@@ -491,7 +491,7 @@ describe("screen 2 — Add a project › Existing · repo or folder (wireframe 0
     expect(go).not.toHaveBeenCalled();
   });
 
-  it("03-11: rows listed before the push time was kept are read again once, and each gets its age", async () => {
+  it("03-11 / R4-7: rows without a push time are read again only on a press (a step-up write never fires on open)", async () => {
     const reg = registryFixture();
     reg.items[1] = { ...reg.items[1], used_by: [] };
     const fresh = { ...reg, items: reg.items.map((r) => ({ ...r, pushed_at: new Date(Date.now() - 12 * 86_400_000).toISOString() })) };
@@ -501,8 +501,13 @@ describe("screen 2 — Add a project › Existing · repo or folder (wireframe 0
       return undefined;
     });
     await mountAs(<StartProjectSheet step="import" onStep={() => {}} onClose={() => {}} projectId="p1" homeId="p1" go={() => {}} />);
+    // Opening sends no write: /v1/github/repos/refresh is `repository:register`, a step-up permission.
+    expect(calls.filter((c) => c.method === "POST" && c.path === "/v1/github/repos/refresh")).toHaveLength(0);
+    await click(tid("import-read-dates"));
     expect(calls.filter((c) => c.method === "POST" && c.path === "/v1/github/repos/refresh")).toHaveLength(1);
     expect(tid("import-age-ghr_api")!.textContent).toBe("12d");
+    // Every row has its date now: nothing left to read.
+    expect(tid("import-read-dates")).toBeNull();
   });
 
   it("names its accounts from the registry, the connection's first", () => {
