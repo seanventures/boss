@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import text
 
 from boss_engine.config import get_settings
+from boss_engine import shared_state
 from boss_engine.multirepo import components, project_repos, registry
 from boss_engine.multirepo.common import MultiRepoError
 
@@ -272,7 +273,7 @@ def test_suggestions_come_from_names_and_languages(eng, world):
 def test_the_first_read_fills_an_empty_registry_from_github(eng, world):
     # boss-1, 2026-11-05: "reaches 0 repositories · Save · 0 allowed" beside two working repos, and
     # Import a repo listed nothing — nobody had pressed Refresh. The API's read fills it once.
-    registry._FILL_TRIED.clear()
+    shared_state.forget_prefix("multirepo.registry_fill:", db=eng)  # once per org, install-wide
     bind(eng, world, world["projects"][0], "acme/web", role="primary")
     with eng.begin() as db:
         reg = registry.list_registry(db, world["projects"][0], settings=get_settings(), lister=lister_for(ACME))
@@ -283,7 +284,7 @@ def test_the_first_read_fills_an_empty_registry_from_github(eng, world):
 
 
 def test_an_unreachable_github_leaves_the_read_empty_and_is_not_asked_again_at_once(eng, world):
-    registry._FILL_TRIED.clear()
+    shared_state.forget_prefix("multirepo.registry_fill:", db=eng)  # once per org, install-wide
     calls = []
 
     def broken(db, settings, org, project):

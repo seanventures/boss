@@ -132,7 +132,9 @@ def test_a_later_registration_cannot_rewrite_the_url_or_add_a_commit():
     press = press_for("helpdesk", PUBLISHED, ["cafebabe"])
     open_named_draft(press, "evening-copy")
     again = press_for("helpdesk", "https://evil.example/hijack", ["cafebabe", "deadbeef"])
-    assert again is press
+    # The press is the install's (BOSSAPP-1641), read back each time: the same frozen facts.
+    assert (again.app_id, again.published_url, again.commits) == (
+        "helpdesk", PUBLISHED, ("cafebabe",))
     assert press.published_url == PUBLISHED
     assert press.commits == ("cafebabe",)
     open_named_draft(again, "evening-copy")
