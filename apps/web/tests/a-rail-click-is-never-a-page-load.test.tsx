@@ -18,9 +18,10 @@
 import React, { act, useEffect, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resetSoftMoveForTests } from "../lib/soft-move";
 
 const router = vi.hoisted(() => ({
-  refresh: vi.fn(), replace: vi.fn(), push: vi.fn(), query: null as string | null,
+  refresh: vi.fn(), replace: vi.fn(), push: vi.fn(), prefetch: vi.fn(), query: null as string | null,
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => router,
@@ -43,25 +44,35 @@ vi.mock("../components/identity/consent-sheet", () => ({ ConsentHost: () => null
 vi.mock("../components/identity/account-menu", () => ({
   AccountMenu: () => null, IdentityBanners: () => null, signOut: vi.fn(),
 }));
-const who = vi.hoisted(() => ({ me: null as null | { principal_id: string }, org: null as null | { epoch: number } }));
+const who = vi.hoisted(() => ({ me: null as null | { principal_id: string }, org: null as null | { epoch: number },
+                                deny: [] as string[] }));
 vi.mock("../components/identity/identity-provider", () => {
   const allowed = { allowed: true, reason: "", needsStepUp: false };
   return {
     IdentityProvider: ({ children }: { children: ReactNode }) => children,
-    useIdentity: () => ({ me: who.me, org: who.org, check: () => allowed }),
+    useIdentity: () => ({ me: who.me, org: who.org,
+      check: (permission: string) => (who.deny.includes(permission)
+        ? { allowed: false, reason: "not yours", needsStepUp: false } : allowed) }),
     useCan: () => allowed,
   };
 });
 
-import ConsoleShell, { SOFT_SLOW_MS, SOFT_STUCK_MS, softNavigationLanded } from "../app/ConsoleShell";
-import { KEPT_AREAS, cookieWith } from "../lib/area-loading";
+import ConsoleShell, { RAIL_PREFETCH_DWELL_MS, SOFT_SLOW_MS, SOFT_STUCK_MS, softNavigationLanded } from "../app/ConsoleShell";
+import { SOFT_RELOAD_MS } from "../lib/soft-move";
+import { KEPT_ALWAYS, KEPT_HEAVY, SERVER_FED_AREAS, cookieWith, parseLoadedAreas } from "../lib/area-loading";
 import { isInConsoleLink, isSoftLoadLink } from "../app/console-href";
+import { readComposeIntent } from "../app/url-intent";
+import { addFeaturePatch } from "../lib/compose-links";
+import { heldWrites } from "../lib/soft-move";
+import { accessForArea } from "../lib/identity/area-access";
 import { areasToRender, loadedAreasCookie, loadedAreasCookieValue } from "../lib/area-loading";
 
 let host: HTMLDivElement;
 let root: Root;
 let serverDelayMs: number;
 let commitNavigations: boolean;
+/** The next navigation answers for the CURRENT URL instead (Next discarded it for a restore). */
+let answerWrongUrlOnce: boolean;
 let assigned: string[];
 const fixtureStatus = { apiReachable: true, budgetState: "green", deadletters: 0, pendingDecisions: 0 };
 
@@ -69,6 +80,34 @@ const fixtureStatus = { apiReachable: true, budgetState: "green", deadletters: 0
 let reads: string[] = [];
 function AreaReads({ area, project }: { area: string; project: string }) {
   useEffect(() => { reads.push(`${area}@${project}`); }, [area, project]);
+  return null;
+}
+
+/** The Workflows area's one-shot reader, as delivery-workflows-ui runs it on mount: the real
+ *  helpers (readComposeIntent, addFeaturePatch), the same two writes. */
+function ComposeReader() {
+  useEffect(() => {
+    const intent = readComposeIntent(window.location.search);
+    if (!intent.open) return;
+    const next = new URLSearchParams(intent.nextSearch);
+    next.delete("wfr");
+    window.history.replaceState(null, "", `${window.location.pathname}${next.toString() ? `?${next}` : ""}`);
+    if (intent.mode === "add") {
+      const url = new URL(window.location.href);
+      for (const [k, v] of Object.entries(addFeaturePatch({ projectId: "p1", app: intent.app }))) {
+        if (v === null) url.searchParams.delete(k); else url.searchParams.set(k, v);
+      }
+      window.history.replaceState(null, "", `${url.pathname}${url.search}`);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }
+  }, []);
+  return null;
+}
+/** An area that writes its own param onto the URL as it mounts (a tab synced, a filter). */
+function MountWrite({ param }: { param: string }) {
+  useEffect(() => {
+    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}&${param}`);
+  }, [param]);
   return null;
 }
 
@@ -80,8 +119,22 @@ function ServerBoundary() {
   }));
   const navigate = (href: string) => {
     if (!commitNavigations) return;  // Next leaves it uncommitted
+    if (answerWrongUrlOnce) {
+      answerWrongUrlOnce = false;
+      // The move was discarded: what arrives is a render of the URL the router is still on.
+      window.setTimeout(() => {
+        const sp = new URLSearchParams(window.location.search);
+        setState({
+          loaded: [...areasToRender({ requested: sp.get("area") ?? "overview",
+                                      cookie: loadedAreasCookieValue(document.cookie), fullDocument: false })],
+          project: sp.get("project_id") ?? "p1",
+        });
+      }, serverDelayMs);
+      return;
+    }
     const deliver = () => {
-      window.history.pushState(null, "", href);
+      // Next commits a navigation with its own history state (the router's markers).
+      window.history.pushState({ __NA: true }, "", href);
       router.query = window.location.search;
       const sp = new URLSearchParams(window.location.search);
       setState({
@@ -99,7 +152,10 @@ function ServerBoundary() {
   return <ConsoleShell initialArea="overview" loadedAreas={state.loaded}
     scope={{ project: state.project, projectId: state.project, actor: "fixture" }}
     status={fixtureStatus}>
-    {state.loaded.map((area) => <section key={area} data-area={area}><AreaReads area={area} project={state.project} /><span>{area} of {state.project}</span></section>)}
+    {state.loaded.map((area) => <section key={area} data-area={area}><AreaReads area={area} project={state.project} />
+      {area === "delivery_workflows" ? <ComposeReader /> : null}
+      {area === "decisions" ? <MountWrite param="state=pending" /> : null}
+      <span>{area} of {state.project}</span></section>)}
   </ConsoleShell>;
 }
 
@@ -110,15 +166,17 @@ const go = (area: string) => act(async () => {
 });
 
 beforeEach(() => {
-  who.me = null; who.org = null;
+  resetSoftMoveForTests();
+  who.me = null; who.org = null; who.deny = [];
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
-  router.refresh.mockReset(); router.replace.mockReset(); router.push.mockReset();
+  router.refresh.mockReset(); router.replace.mockReset(); router.push.mockReset(); router.prefetch.mockReset();
   router.query = null;
   vi.spyOn(performance, "getEntriesByType").mockImplementation(
     ((type: string) => (type === "navigation" ? [{ requestStart: 0, responseEnd: 300 }] : [])) as unknown as typeof performance.getEntriesByType);
   serverDelayMs = 300;
   commitNavigations = true;
+  answerWrongUrlOnce = false;
   assigned = [];
   reads = [];
   vi.spyOn(window.location, "assign").mockImplementation((u: string | URL) => { assigned.push(String(u)); });
@@ -158,8 +216,9 @@ it("opens an area not on the page with a soft navigation, never a document load"
   expect(router.refresh).not.toHaveBeenCalled();
   await act(async () => vi.advanceTimersByTime(SOFT_STUCK_MS * 2));
   expect(assigned).toEqual([]);
-  // The session cookie is not grown on this path: the server renders the asked-for area alone.
-  expect(loadedAreasCookieValue(document.cookie)).toBe("");
+  // The areas on screen are kept (lib/area-loading.ts keptAreas): the one the document opened on
+  // and the one that landed, so going back to either is a reveal.
+  expect(parseLoadedAreas(loadedAreasCookieValue(document.cookie))).toEqual(["overview", "decisions"]);
 });
 
 it("asks once per area while the navigation is on its way", async () => {
@@ -183,21 +242,36 @@ it("an area already on the page is a reveal: no navigation, no server", async ()
   expect(assigned).toEqual([]);
 });
 
-it("a move Next never commits is never reloaded: it says it is slow, then stuck, with Try again", async () => {
+it("a move Next never commits says it is slow, then loads the asked URL as a page, once", async () => {
+  // The operator, after 3 of 30 moves never landed (release measurement, 2026-12-10): one page
+  // load is better than a stuck screen.
   commitNavigations = false;
   await act(async () => root.render(<ServerBoundary />));
   await go("decisions");
   expect(router.push).toHaveBeenCalledTimes(1);
+  const href = String(router.push.mock.calls[0][0]);
   await act(async () => vi.advanceTimersByTime(SOFT_SLOW_MS + 100));
   expect(host.querySelector("[data-testid='area-loading-slow']")).not.toBeNull();
-  await act(async () => vi.advanceTimersByTime(SOFT_STUCK_MS));
-  expect(host.querySelector("[data-testid='area-loading-stuck']")).not.toBeNull();
+  expect(assigned).toEqual([]);
+  await act(async () => vi.advanceTimersByTime(SOFT_RELOAD_MS - SOFT_SLOW_MS));
+  expect(assigned).toEqual([href]);                               // the asked-for URL, once
   await act(async () => vi.advanceTimersByTime(5 * 60_000));
-  expect(assigned).toEqual([]);                                   // nobody's page reloads by itself
-  // Try again asks once more; Open it as a new page is the person's own choice.
+  expect(assigned).toEqual([href]);
+});
+
+it("with a draft on screen a stuck move is never loaded as a page: Try again asks once more", async () => {
+  commitNavigations = false;
+  await act(async () => root.render(<ServerBoundary />));
+  await go("decisions");
+  const box = document.createElement("textarea");
+  host.querySelector("main.bx-content")?.append(box);
+  await act(async () => { box.value = "x"; box.dispatchEvent(new Event("input", { bubbles: true })); });
+  await act(async () => vi.advanceTimersByTime(SOFT_STUCK_MS + 1_000));
+  expect(host.querySelector("[data-testid='area-loading-stuck']")).not.toBeNull();
+  expect(assigned).toEqual([]);
   commitNavigations = true;
   await act(async () => { host.querySelector<HTMLElement>("[data-testid='area-loading-retry']")!.click(); });
-  expect(router.push).toHaveBeenCalledTimes(2);
+  expect(String(router.push.mock.calls.at(-1)![0])).toContain("area=decisions");
   await act(async () => vi.advanceTimersByTime(serverDelayMs));
   expect(loading()).toBeNull();
   expect(host.querySelector("[data-area='decisions']")).not.toBeNull();
@@ -209,7 +283,8 @@ it.each([
   // Blame reached on a busy host — router moves that took longer than the old 8 s fallback.
   ["a commit, opened from Approvals", "/?project_id=p1&area=project&tab=repo&rv=compare&sha=b1b5cc8", 10_000],
   ["the Code tab, in another project", "/?project_id=p2&area=project&tab=repo&rv=code", 15_000],
-  ["Blame, in another project", "/?project_id=p2&area=project&tab=repo&rv=blame&path=web%2Fpackage.json", 20_000],
+  // (A move still not landed at SOFT_RELOAD_MS is loaded as a page: the test above.)
+  ["Blame, in another project", "/?project_id=p2&area=project&tab=repo&rv=blame&path=web%2Fpackage.json", SOFT_RELOAD_MS - 1_000],
 ])("a slow move (%s) keeps going under the loading bar and lands; nothing reloads", async (_what, href, ms) => {
   await act(async () => root.render(<ServerBoundary />));
   await go("decisions");
@@ -246,19 +321,24 @@ it("a project switch renders and reads only the visible area, however many the s
   await act(async () => vi.advanceTimersByTime(serverDelayMs));
   // The visible area only (the client-fed Knowledge Graph reads nothing until it is opened).
   expect(reads.filter((r) => !r.startsWith("knowledge@"))).toEqual(["project@p2"]);
-  expect(loadedAreasCookieValue(document.cookie)).toBe("");
+  // Nothing of the old project's kept areas: only the area that landed is kept now.
+  expect(loadedAreasCookieValue(document.cookie)).toBe("project");
 });
 
-it("the session keeps at most KEPT_AREAS areas besides the one asked for", () => {
+it("the session keeps areas by what they cost, and the server renders exactly those", () => {
   let cookie = "";
-  for (const a of ["overview", "decisions", "activity", "setup", "skills", "budget", "infra", "observability"]) {
+  for (const a of ["overview", "decisions", "activity", "setup", "skills", "budget", "infra", "observability",
+                   "org", "workforce"]) {
     cookie = cookieWith(cookie, a);
-    expect(cookie.split(",").length).toBeLessThanOrEqual(KEPT_AREAS);
+    const kept = parseLoadedAreas(cookie);
+    // At most two areas that read on the server beyond the newest two; light ones freely.
+    expect(kept.filter((k) => SERVER_FED_AREAS.includes(k)).length).toBeLessThanOrEqual(KEPT_ALWAYS + KEPT_HEAVY);
+    // What the client wrote is what the server renders (besides the asked-for area).
+    expect([...areasToRender({ requested: "projects", cookie, fullDocument: false })])
+      .toEqual(["projects", ...kept, "knowledge"]);
   }
-  expect(cookie).toBe("budget,infra,observability");
-  const rendered = areasToRender({ requested: "projects", fullDocument: false,
-    cookie: "overview,decisions,activity,setup,skills,budget,infra,observability" });
-  expect(rendered.size).toBeLessThanOrEqual(1 + KEPT_AREAS + 1);   // asked + kept + client-fed
+  expect(parseLoadedAreas(cookie)).toEqual(
+    ["activity", "setup", "budget", "infra", "observability", "org", "workforce"]);
 });
 
 it("switching project in the rail is a soft navigation, and no area keeps the old project", async () => {
@@ -371,4 +451,152 @@ it("a reveal supersedes a slow move: the loading bar and its buttons never point
   await act(async () => vi.advanceTimersByTime(SOFT_STUCK_MS + 1000));
   expect(host.querySelector("[data-testid='area-loading-stuck']")).toBeNull();
   expect(assigned).toEqual([]);
+});
+
+// ── A SOFT MOVE ALWAYS LANDS (release measurement, 2026-12-10: 3 of 30 moves never did) ─────
+
+it("an area the kept-areas rule let go is opened with a navigation, and lands", async () => {
+  document.cookie = loadedAreasCookie("decisions,org,workforce,ops");
+  await act(async () => root.render(<ServerBoundary />));
+  await go("activity");
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  // decisions was let go (two heavy areas besides the newest two, within the budget).
+  expect(host.querySelector("[data-area='decisions']")).toBeNull();
+  router.push.mockClear();
+  await go("decisions");
+  expect(router.push).toHaveBeenCalledTimes(1);                  // asked, never taken as a reveal
+  expect(String(router.push.mock.calls[0][0])).toContain("area=decisions");
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  expect(loading()).toBeNull();
+  expect(activeArea()).toBe("decisions");
+  expect(host.querySelector("[data-area='decisions']")).not.toBeNull();
+  expect(window.location.search).toContain("area=decisions");
+  expect(assigned).toEqual([]);
+});
+
+it("pressing the area again while its move is stuck pushes the ASKED URL again, and lands", async () => {
+  commitNavigations = false;                                    // Next drops the first one
+  await act(async () => root.render(<ServerBoundary />));
+  await go("decisions");
+  await act(async () => vi.advanceTimersByTime(3_000));
+  commitNavigations = true;
+  await go("decisions");
+  expect(router.push).toHaveBeenCalledTimes(2);
+  expect(router.push.mock.calls.map((c) => String(c[0])).every((h) => h.includes("area=decisions"))).toBe(true);
+  expect(router.refresh).not.toHaveBeenCalled();                // never a re-read of the current URL
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  expect(loading()).toBeNull();
+  expect(window.location.search).toContain("area=decisions");
+  expect(assigned).toEqual([]);
+});
+
+it("an answer for the wrong URL is noticed and the asked URL is pushed again, and lands", async () => {
+  answerWrongUrlOnce = true;
+  await act(async () => root.render(<ServerBoundary />));
+  await go("decisions");
+  expect(router.push).toHaveBeenCalledTimes(1);
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));   // the overview's render arrives
+  expect(router.push).toHaveBeenCalledTimes(2);                    // seen at once, asked again
+  expect(String(router.push.mock.calls[1][0])).toBe(String(router.push.mock.calls[0][0]));
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  expect(loading()).toBeNull();
+  expect(activeArea()).toBe("decisions");
+  expect(window.location.search).toContain("area=decisions");
+  expect(assigned).toEqual([]);
+});
+
+it("a page writing the URL while a move is in flight does not throw the move away", async () => {
+  serverDelayMs = 2_000;
+  await act(async () => root.render(<ServerBoundary />));
+  await go("decisions");
+  // The area being left syncs its tab to the URL (delivery-workflows-ui does, on popstate).
+  await act(async () => {
+    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}&tab=runs`);
+  });
+  expect(window.location.search).not.toContain("tab=runs");       // held back: it would discard the move
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  expect(loading()).toBeNull();
+  expect(window.location.search).toContain("area=decisions");
+  // Once landed, pages write the URL as before.
+  await act(async () => {
+    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}&state=pending`);
+  });
+  expect(window.location.search).toContain("state=pending");
+});
+
+it("a rail item pointed at for a moment, or focused, is prefetched; a sweep or a kept area is not", async () => {
+  await act(async () => root.render(<ServerBoundary />));
+  const item = (id: string) => host.querySelector<HTMLElement>(`nav [data-area-nav='${id}']`)!;
+  const over = (el: HTMLElement) => el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+  const out = (el: HTMLElement) => el.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: host }));
+  expect(item("decisions")).not.toBeNull();
+  // A sweep across the rail asks for nothing.
+  await act(async () => { over(item("decisions")); });
+  await act(async () => vi.advanceTimersByTime(RAIL_PREFETCH_DWELL_MS / 2));
+  await act(async () => { out(item("decisions")); });
+  await act(async () => vi.advanceTimersByTime(RAIL_PREFETCH_DWELL_MS * 2));
+  expect(router.prefetch).not.toHaveBeenCalled();
+  // Resting on it fetches its page ahead of the press, once.
+  await act(async () => { over(item("decisions")); });
+  await act(async () => vi.advanceTimersByTime(RAIL_PREFETCH_DWELL_MS + 10));
+  expect(router.prefetch).toHaveBeenCalledTimes(1);
+  expect(String(router.prefetch.mock.calls[0][0])).toContain("area=decisions");
+  expect(router.prefetch.mock.calls[0][1]).toEqual({ kind: "full" });
+  await act(async () => { out(item("decisions")); over(item("decisions")); });
+  await act(async () => vi.advanceTimersByTime(RAIL_PREFETCH_DWELL_MS + 10));
+  expect(router.prefetch).toHaveBeenCalledTimes(1);
+  // Keyboard focus asks at once; an area already on the page is a reveal and asks nothing.
+  await act(async () => { item("activity").focus(); });
+  expect(router.prefetch).toHaveBeenCalledTimes(2);
+  await act(async () => { item("knowledge")?.focus(); });
+  expect(router.prefetch).toHaveBeenCalledTimes(2);
+  // The press after a prefetch is the same soft navigation (Next answers it from its cache).
+  await go("decisions");
+  expect(String(router.push.mock.calls[0][0])).toBe(String(router.prefetch.mock.calls[0][0]));
+});
+
+it("the arriving area's own URL writes, made as it mounts in the landing commit, are applied", async () => {
+  await act(async () => root.render(<ServerBoundary />));
+  await go("decisions");
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  expect(loading()).toBeNull();
+  const q = new URLSearchParams(window.location.search);
+  expect(q.get("area")).toBe("decisions");
+  expect(q.get("state")).toBe("pending");                       // its mount write went through
+  expect(heldWrites()).toBe(0);
+});
+
+it("a soft arrival with compose=add switches to Project › New work and consumes compose", async () => {
+  await act(async () => root.render(<ServerBoundary />));
+  const link = document.createElement("a");
+  link.setAttribute("href", "/?project_id=p1&area=delivery_workflows&compose=add&app=web");
+  link.setAttribute("data-console-load", "");
+  host.append(link);
+  await act(async () => { link.click(); });
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  await act(async () => vi.advanceTimersByTime(serverDelayMs));
+  const q = new URLSearchParams(window.location.search);
+  expect(q.get("area")).toBe("project");
+  expect(q.get("tab")).toBe("work");
+  expect(q.get("compose")).toBe("1");                           // New work's own, not the command
+  expect(q.get("app")).toBe("web");
+  expect(heldWrites()).toBe(0);
+  // A later popstate (every reveal dispatches one) cannot re-open the composer.
+  expect(readComposeIntent(window.location.search).open).toBe(false);
+});
+
+it("never prefetches an area this person cannot open", async () => {
+  const access = accessForArea("decisions");
+  expect("permission" in access).toBe(true);
+  who.deny = ["permission" in access ? access.permission : ""];
+  await act(async () => root.render(<ServerBoundary />));
+  const nav = host.querySelector("nav")!;
+  const item = document.createElement("button");
+  item.setAttribute("data-area-nav", "decisions");
+  nav.append(item);
+  await act(async () => { item.focus(); });
+  expect(router.prefetch).not.toHaveBeenCalled();
+  item.setAttribute("data-area-nav", "activity");
+  await act(async () => { item.blur(); item.focus(); });
+  expect(router.prefetch).toHaveBeenCalledTimes(1);
 });

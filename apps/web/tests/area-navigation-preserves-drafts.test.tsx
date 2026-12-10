@@ -3,6 +3,7 @@
 import React, { act, useEffect, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { resetSoftMoveForTests } from "../lib/soft-move";
 
 const router = vi.hoisted(() => ({ refresh: vi.fn(), replace: vi.fn(), query: null as string | null }));
 vi.mock("next/navigation", () => ({
@@ -92,6 +93,7 @@ function ServerBoundary() {
 }
 
 beforeEach(() => {
+  resetSoftMoveForTests();
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean })
     .IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();

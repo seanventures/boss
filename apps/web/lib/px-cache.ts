@@ -122,6 +122,8 @@ export function endsKeptAnswers(input: RequestInfo | URL, init: RequestInit | un
 /** Requests this tab has sent whose answer has not begun to arrive (the starved-navigation
  *  safety net, lib/long-lived.ts: a pool held by streams shows as requests that never start). */
 let flying = 0;
+/** Next's router marks its prefetches with this header. */
+export const PREFETCH_HEADER = "next-router-prefetch";
 export function requestsInFlight(): number { return flying; }
 
 /** Wrap the current fetch (once per fetch function) so its writes end the kept answers, and count
@@ -131,12 +133,16 @@ export function watchWrites(): void {
   const current = globalThis.fetch as Fetch;
   if (current.__bossPxWrites) return;
   const watched: Fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
-    flying += 1;
+    // A prefetch (the rail's, ConsoleShell prefetchArea) is asked ahead of need: it is never a
+    // request the person is waiting on, so it never makes the pool look starved.
+    let counted = false;
+    try { counted = !hasHeader(input, init, PREFETCH_HEADER); } catch { counted = true; }
+    if (counted) flying += 1;
     let response: Response;
     try {
       response = await current.call(globalThis, input, init);
     } finally {
-      flying = Math.max(0, flying - 1);
+      if (counted) flying = Math.max(0, flying - 1);
     }
     try {
       if (endsKeptAnswers(input, init, response)) pxChanged();
