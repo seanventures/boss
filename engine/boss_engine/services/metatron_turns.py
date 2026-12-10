@@ -76,16 +76,37 @@ class MetatronBudgetError(RuntimeError):
         self.message = message
 
 
+# WHO RUNS A TURN, AND WHETHER IT WAS CANCELLED, ARE ROWS (BOSSAPP-1642). With N API worker
+# processes the request that cancels a turn, posts its tool result or streams its events may land
+# on any of them, not on the one whose thread runs it:
+#
+#   * the runner is metatron_turns.runner_process (an api_processes id), claimed when the runner
+#     starts and released when it ends; `runner_alive` asks the row and that process's liveness;
+#   * a cancel is metatron_turns.cancel_requested_at; the runner reads it at every step and while
+#     it waits for a tool result (`_cancel_requested`);
+#   * a wake is a NOTIFY on the event stream's channel (`append_turn_event`, a cancel, a tool
+#     result), heard by every process's listener (`_ensure_wakes`), so a stream or a runner in
+#     another process wakes at once, not on its next poll.
+#
+# `_LIVE_TURNS` only holds this process's own wake conditions (threads of this process wait on
+# them) and a mirror of the cancel for this process's model stream; it decides nothing.
+
+#: The event stream's channel; a note with this source is a turn's wake, never a stream event.
+WAKE_SOURCE = "metatron_turn"
+
+
 @dataclass
 class _TurnWaiter:
     turn_id: str
     cond: threading.Condition = field(default_factory=threading.Condition)
     cancel_event: threading.Event = field(default_factory=threading.Event)
-    runner_active: bool = False
+    #: This process's own runner thread holds the waiter (memory upkeep only, never a decision).
+    runner_here: bool = False
 
 
 _LIVE_TURNS_LOCK = threading.Lock()
 _LIVE_TURNS: dict[str, _TurnWaiter] = {}
+_WAKES: Optional[Any] = None
 
 
 def _waiter_for(turn_id: str) -> _TurnWaiter:
@@ -100,8 +121,127 @@ def _waiter_for(turn_id: str) -> _TurnWaiter:
 def _cleanup_waiter(turn_id: str) -> None:
     with _LIVE_TURNS_LOCK:
         waiter = _LIVE_TURNS.get(turn_id)
-        if waiter is not None and not waiter.runner_active:
+        if waiter is not None and not waiter.runner_here:
             _LIVE_TURNS.pop(turn_id, None)
+
+
+def _me() -> str:
+    from .api_processes import current_id
+
+    return current_id()
+
+
+def _wake_note(turn_id: str, *, cancel: bool = False) -> str:
+    return json.dumps({"source": WAKE_SOURCE, "turn_id": turn_id,
+                       **({"cancel": True} if cancel else {})})
+
+
+def _send_wake(connection: Any, turn_id: str, *, cancel: bool = False) -> None:
+    """Wake every process's waiters of `turn_id` when this transaction commits."""
+    from .event_stream import CHANNEL
+
+    connection.execute(text("SELECT pg_notify(:c, :n)"),
+                       {"c": CHANNEL, "n": _wake_note(turn_id, cancel=cancel)})
+
+
+def _on_wake(note: Mapping[str, Any]) -> None:
+    """The listener thread heard a turn's wake (or lost notes: wake every waiter here)."""
+    if note.get("__resync__"):
+        with _LIVE_TURNS_LOCK:
+            waiters = list(_LIVE_TURNS.values())
+    else:
+        with _LIVE_TURNS_LOCK:
+            waiter = _LIVE_TURNS.get(str(note.get("turn_id") or ""))
+        waiters = [waiter] if waiter is not None else []
+    for waiter in waiters:
+        if note.get("cancel"):
+            waiter.cancel_event.set()
+        with waiter.cond:
+            waiter.cond.notify_all()
+
+
+def _ensure_wakes(engine: Any) -> None:
+    """Hear other processes' wakes (once per process, on the event stream's listener)."""
+    global _WAKES
+    if _WAKES is not None:
+        return
+    try:
+        from .event_stream import Interest, get_hub
+
+        with _LIVE_TURNS_LOCK:
+            if _WAKES is None:
+                _WAKES = get_hub(engine).listen(
+                    Interest(sources=frozenset({WAKE_SOURCE})), _on_wake)
+    except Exception:  # noqa: BLE001 — without a listener every wait still polls the rows
+        log.debug("turn wakes not heard; waits poll", exc_info=True)
+
+
+def runner_alive(connection: Any, turn_id: str) -> bool:
+    """Is a live API process running `turn_id` (metatron_turns.runner_process)?"""
+    from .api_processes import is_alive, live_ids
+
+    owner = connection.execute(text("SELECT runner_process FROM metatron_turns WHERE id = :t"),
+                               {"t": turn_id}).scalar()
+    if not owner:
+        return False
+    if owner == _me():
+        with _LIVE_TURNS_LOCK:
+            waiter = _LIVE_TURNS.get(turn_id)
+            return bool(waiter is not None and waiter.runner_here)
+    return is_alive(owner, live_ids(connection))
+
+
+def _claim_runner(engine: Any, turn_id: str) -> _TurnWaiter:
+    """This process runs `turn_id` from now: the row says so, and its waiter is held here."""
+    _ensure_wakes(engine)
+    waiter = _waiter_for(turn_id)
+    with waiter.cond:
+        waiter.runner_here = True
+    with begin(engine) as c:
+        c.execute(text("UPDATE metatron_turns SET runner_process = :p, heartbeat_at = now() "
+                       "WHERE id = :t"), {"p": _me(), "t": turn_id})
+    return waiter
+
+
+def _release_runner(engine: Any, turn_id: str, waiter: _TurnWaiter) -> None:
+    try:
+        with begin(engine) as c:
+            c.execute(text("UPDATE metatron_turns SET runner_process = NULL WHERE id = :t "
+                           "AND runner_process = :p"), {"t": turn_id, "p": _me()})
+            _send_wake(c, turn_id)
+    except Exception:  # noqa: BLE001 — a claim left behind is freed when this process is gone
+        log.debug("turn runner not released turn_id=%s", turn_id, exc_info=True)
+    with waiter.cond:
+        waiter.runner_here = False
+        waiter.cond.notify_all()
+    _cleanup_waiter(turn_id)
+
+
+def _cancel_requested(engine: Any, turn_id: str, waiter: _TurnWaiter) -> bool:
+    """Was `turn_id` cancelled, from any process? The row decides; the event mirrors it here."""
+    if waiter.cancel_event.is_set():
+        return True
+    with begin(engine) as c:
+        asked = c.execute(text("SELECT cancel_requested_at IS NOT NULL FROM metatron_turns "
+                               "WHERE id = :t"), {"t": turn_id}).scalar()
+    if asked:
+        waiter.cancel_event.set()
+    return bool(asked)
+
+
+def _finish_cancelled(engine: Any, turn_id: str) -> None:
+    """The runner stops a cancelled turn: status, the closing event, a wake."""
+    with begin(engine) as c:
+        c.execute(
+            text(
+                "UPDATE metatron_turns SET status = 'cancelled', stop_reason = 'cancelled', "
+                "pending_tool_calls = '[]'::jsonb, updated_at = now(), finished_at = now() "
+                "WHERE id = :t"
+            ),
+            {"t": turn_id},
+        )
+        append_turn_event(c, turn_id, "turn.completed", {"turn_id": turn_id, "stop_reason": "cancelled"})
+    _notify(turn_id)
 
 
 def _now() -> datetime:
@@ -156,6 +296,7 @@ def append_turn_event(connection: Any, turn_id: str, event_type: str, payload: M
             "p": json.dumps(dict(payload), ensure_ascii=False, default=str),
         },
     )
+    _send_wake(connection, turn_id)
     return next_seq
 
 
@@ -934,29 +1075,15 @@ def _run_turn_loop(
     messages: list[dict[str, Any]] = list(state["messages"])
     tool_deadline_s = int(state.get("tool_deadline_s") or DEFAULT_TURN_DEADLINE_S)
     ctx = state.get("ctx")
-    waiter = _waiter_for(turn_id)
-
-    with waiter.cond:
-        waiter.runner_active = True
+    waiter = _claim_runner(engine, turn_id)
 
     step = start_step
     max_steps = 16
     final_reply = ""
     try:
         while step <= max_steps:
-            if waiter.cancel_event.is_set():
-                with begin(engine) as c:
-                    c.execute(
-                        text(
-                            "UPDATE metatron_turns SET status = 'cancelled', stop_reason = 'cancelled', "
-                            "updated_at = now(), finished_at = now() WHERE id = :t"
-                        ),
-                        {"t": turn_id},
-                    )
-                    append_turn_event(
-                        c, turn_id, "turn.completed", {"turn_id": turn_id, "stop_reason": "cancelled"}
-                    )
-                _notify(turn_id)
+            if _cancel_requested(engine, turn_id, waiter):
+                _finish_cancelled(engine, turn_id)
                 return
 
             with begin(engine) as c:
@@ -1060,7 +1187,7 @@ def _run_turn_loop(
                 _notify(turn_id)
                 return
             except TypedDecisionSpendError as exc:
-                if waiter.cancel_event.is_set():
+                if _cancel_requested(engine, turn_id, waiter):
                     with begin(engine) as c:
                         c.execute(
                             text(
@@ -1373,7 +1500,7 @@ def _run_turn_loop(
                 expected_ids = [pc["call_id"] for pc in pending_client_calls]
                 collected: dict[str, dict[str, Any]] = {}
                 while True:
-                    if waiter.cancel_event.is_set():
+                    if _cancel_requested(engine, turn_id, waiter):
                         with begin(engine) as c:
                             c.execute(
                                 text(
@@ -1508,16 +1635,13 @@ def _run_turn_loop(
             )
         _notify(turn_id)
     finally:
-        with waiter.cond:
-            waiter.runner_active = False
-            waiter.cond.notify_all()
-        _cleanup_waiter(turn_id)
+        _release_runner(engine, turn_id, waiter)
 
 
 def launch_turn_runner(engine: Any, settings: Settings, state: dict[str, Any]) -> threading.Thread:
-    waiter = _waiter_for(state["turn_id"])
-    with waiter.cond:
-        waiter.runner_active = True
+    # Claimed before the thread starts, so a cancel or a tool result arriving at once (on any
+    # process) already sees a live runner; the loop's own claim renews it.
+    _claim_runner(engine, state["turn_id"])
     thread = threading.Thread(
         target=_run_turn_loop,
         args=(engine, settings, state),
@@ -1539,6 +1663,7 @@ def stream_turn_events(
     """Yield persisted + live SSE frames for `turn_id` starting after `after_seq`."""
     cursor = max(0, int(after_seq))
     last_emit = time.monotonic()
+    _ensure_wakes(engine)
     waiter = _waiter_for(turn_id)
     while True:
         with begin(engine) as c:
@@ -1665,6 +1790,7 @@ def submit_tool_result(
             text("UPDATE metatron_turns SET heartbeat_at = now(), updated_at = now() WHERE id = :t"),
             {"t": turn_id},
         )
+        _send_wake(c, turn_id)
         all_done = False
         if pending_ids:
             got_count = int(
@@ -1681,11 +1807,11 @@ def submit_tool_result(
 
     _notify(turn_id)
 
-    # If the original runner is gone (e.g., process restart) and all pending results are now present,
-    # resume the turn in the background so GET /events subscribers receive completion.
-    waiter = _waiter_for(turn_id)
-    with waiter.cond:
-        active = waiter.runner_active
+    # If the original runner is gone (a process restart, or it ran in a sibling that died) and all
+    # pending results are now present, resume the turn in the background so GET /events
+    # subscribers receive completion. A runner alive in ANY process picks the result up itself.
+    with begin(engine) as c:
+        active = runner_alive(c, turn_id)
     if all_done and not active:
         _resume_after_restart(engine, settings, turn_id, ctx)
 
@@ -1789,11 +1915,10 @@ def cancel_turn(
             text("UPDATE metatron_turns SET cancel_requested_at = now(), updated_at = now() WHERE id = :t"),
             {"t": turn_id},
         )
-    waiter = _waiter_for(turn_id)
-    with waiter.cond:
-        waiter.cancel_event.set()
-        active = waiter.runner_active
-        waiter.cond.notify_all()
+        _send_wake(c, turn_id, cancel=True)
+    _on_wake({"turn_id": turn_id, "cancel": True})      # this process's own runner, at once
+    with begin(engine) as c:
+        active = runner_alive(c, turn_id)
 
     if not active:
         with begin(engine) as c:
