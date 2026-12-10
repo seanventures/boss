@@ -132,3 +132,33 @@ def test_an_owner_that_is_gone_answers_owner_gone_never_a_hang(engine, monkeypat
     with pytest.raises(owner_requests.OwnerGone):
         owner_requests.ask("nohost:999999:deadbeef", "standin.describe",
                            {"project_id": PROJECT, "environment": "staging"}, timeout=5)
+
+
+def test_a_release_that_fails_is_retried_until_the_row_is_gone(engine, monkeypatch):
+    """Review round 3: giving an owner row up is never fire-and-forget."""
+    from sqlalchemy import text
+
+    run_id = f"crun_rt{uuid.uuid4().hex[:8]}"
+    runtime_services._record(run_id, PROJECT)
+    monkeypatch.setattr(owner_requests, "RELEASE_RETRY_SECONDS", 0.05)
+    real_db = owner_requests._db
+    calls = {"n": 0}
+
+    def blip():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("database blip")
+        return real_db()
+
+    monkeypatch.setattr(owner_requests, "_db", blip)
+    runtime_services._forget(run_id)
+    end = time.monotonic() + 10
+    while True:
+        with engine.connect() as c:
+            left = c.execute(text("SELECT count(*) FROM runtime_supervisors WHERE run_id = :r"),
+                             {"r": run_id}).scalar()
+        if not left:
+            break
+        assert time.monotonic() < end, "the release was never retried"
+        time.sleep(0.05)
+    assert calls["n"] >= 2
