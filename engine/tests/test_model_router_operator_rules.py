@@ -428,7 +428,7 @@ def test_H3_a_breaker_open_source_gets_one_half_open_trial_instead_of_a_refusal(
     # Right after the failure, no trial yet: refused, but only for now — with when to ask again.
     first = go(b("write_tests", FEATURE), s)
     assert first.refused and first.retry_after_s and first.retry_after_s <= breaker.TRIAL_GAP_S
-    breaker._TRIALS["openrouter"] -= breaker.TRIAL_GAP_S        # the gap has passed
+    breaker._age_trial_for_tests("openrouter", breaker.TRIAL_GAP_S)   # the gap has passed
     trial = go(b("write_tests", FEATURE), s)
     assert not trial.refused and trial.engine == "openrouter" and "half_open" in trial.rules
     assert any("trial call" in w for w in trial.why)

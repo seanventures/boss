@@ -4194,6 +4194,15 @@ CREATE TABLE IF NOT EXISTS itsm_change_links (
 );
 CREATE INDEX IF NOT EXISTS idx_itsm_change_links_sys ON itsm_change_links (org_id, sys_id);
 CREATE INDEX IF NOT EXISTS idx_itsm_change_links_project ON itsm_change_links (project_id);
+-- A MODEL SOURCE THAT IS FAILING, FOR EVERY PROCESS (BOSSAPP-1642, model_router/breaker.py): open
+-- until `open_until`, and the last half-open trial (one per TRIAL_GAP_S, claimed by a conditional
+-- UPDATE so one process gets it).
+CREATE TABLE IF NOT EXISTS model_breakers (
+  source TEXT PRIMARY KEY,
+  open_until TIMESTAMPTZ NOT NULL,
+  reason TEXT,
+  trial_at TIMESTAMPTZ
+);
 -- A BUILD PARKED ON A PERSON (BOSSAPP-1642, services/stage_clock.parked): one row per call the MCP
 -- gateway holds while a decision is answered. The stage clock of the run stops for it, read by
 -- the session's deadline and idle checks in whichever API process runs the session. An open park
