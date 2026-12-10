@@ -868,11 +868,39 @@ def in_written_transaction() -> bool:
     return any(frame.written for frame in _OPEN_TX_STACK.get())
 
 
+#: Frames a violation is never blamed on: the guard itself and the GitHub token plumbing every
+#: caller goes through.
+_GUARD_PLUMBING = ("boss_engine/db.py", "boss_engine/identity/github_app.py",
+                   "boss_engine/identity/github_setup.py")
+
+
+def _callers_outside_the_guard(depth: int = 4) -> str:
+    """WHO held the transaction: the nearest BOSS frames past the plumbing, innermost first.
+    The bare warning named only the operation, so the laptop's "github_app.POST cannot run
+    inside a written database transaction" could not say which path still did it (2026-12-10).
+    File, line and function only — never arguments or locals."""
+    import traceback
+
+    found: list[str] = []
+    for frame in reversed(traceback.extract_stack()[:-2]):
+        path = frame.filename.replace("\\", "/")
+        marker = next((m for m in ("boss_engine/", "/apps/") if m in path), None)
+        if marker is None or path.endswith(_GUARD_PLUMBING):
+            continue
+        found.append(f"{path.split(marker, 1)[1]}:{frame.lineno} {frame.name}")
+        if len(found) >= depth:
+            break
+    return " < ".join(found)
+
+
 def assert_not_in_written_tx(op_name: str) -> None:
     """Guard external/slow operations against running inside an open written transaction."""
     if not in_written_transaction():
         return
     message = f"{op_name} cannot run inside a written database transaction"
+    where = _callers_outside_the_guard()
+    if where:
+        message += f" (from {where})"
     if os.environ.get(STRICT_TX_GUARD_ENV, "") not in ("", "0"):
         raise WaitInWrittenTransactionError(message)
     import logging

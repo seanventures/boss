@@ -326,3 +326,38 @@ describe("one long-lived connection through area moves (1.4.1-pre: 29 in ~6 min,
     expect(t1.connected()).toBe(true);
   });
 });
+
+describe("30 mixed moves open at most 3 connections (#519 measured 30 in ~8 min, most 1-5 s)", () => {
+  it("area moves, project switches and a moment of asking nothing never churn the stream", async () => {
+    const b = new FakeBrowser();
+    const t1 = b.tab("t1");
+    t1.preferOrg(true);                                         // the person may read the org's activity
+    t1.setProject("p");
+    let shellOff = t1.subscribe({ sources: ["event"] });        // the shell
+    await b.run(LIVE_LEAD_SETTLE_MS + 50);
+    b.last().emit("ready");
+    const areas: Array<{ sources: ("step" | "turn" | "meeting")[]; runIds?: string[] }> = [
+      { sources: [] }, { sources: ["step"] }, { sources: [] }, { sources: ["meeting"] },
+      { sources: ["turn"], runIds: ["r1"] }, { sources: ["step"] }, { sources: [] },
+    ];
+    const projects = ["p", "q", "p", "r"];
+    let off: (() => void) | null = null;
+    for (let move = 0; move < 30; move += 1) {
+      off?.();
+      const a = areas[move % areas.length];
+      off = a.sources.length ? t1.subscribe({ sources: a.sources, runIds: a.runIds }) : null;
+      if (move % 5 === 4) {
+        // A project switch: the shell's subscription goes and comes back (its effect re-runs).
+        shellOff();
+        t1.setProject(projects[(move / 5) % projects.length | 0]);
+        shellOff = t1.subscribe({ sources: ["event"] });
+      }
+      await b.run(1_500);
+      b.openNow()[0]?.emit("ready");
+    }
+    const log = (globalThis as unknown as { __bossStream?: { reason: string }[] }).__bossStream ?? [];
+    expect(b.opened.length, JSON.stringify(log.map((l) => l.reason))).toBeLessThanOrEqual(3);
+    expect(b.openNow()).toHaveLength(1);
+    expect(t1.connected()).toBe(true);
+  });
+});
