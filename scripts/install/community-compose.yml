@@ -108,6 +108,12 @@ services:
       - temp_file_limit=${BOSS_PG_TEMP_FILE_LIMIT:-5GB}
       - -c
       - idle_in_transaction_session_timeout=${BOSS_PG_IDLE_IN_TRANSACTION_TIMEOUT:-15min}
+      # CONNECTIONS (BOSSAPP-1644, engine/boss_engine/db_sizing.py): the API's worker processes
+      # share one budget (BOSS_API_DB_CONNECTIONS: 48 for one process, 96 for several), the worker
+      # and the rest of the stack ~25. Postgres's own default (100) is too tight for several API
+      # processes; the API says at start when the install does not fit.
+      - -c
+      - max_connections=${BOSS_PG_MAX_CONNECTIONS:-200}
     # Parallel hash joins use /dev/shm; Docker's 64 MB default refused the knowledge graph's
     # schema counts ("could not resize shared memory segment … No space left on device").
     shm_size: 512m
@@ -605,6 +611,9 @@ services:
       # One database pool per process (stability spec §4a.10), sized per service.
       BOSS_DB_POOL_SIZE: ${BOSS_API_DB_POOL_SIZE:-10}
       BOSS_DB_MAX_OVERFLOW: ${BOSS_API_DB_MAX_OVERFLOW:-10}
+      # The API container's ONE connection budget, divided among its worker processes
+      # (engine/boss_engine/db_sizing.py; empty: 48 for one process, 96 for several).
+      BOSS_API_DB_CONNECTIONS: ${BOSS_API_DB_CONNECTIONS:-}
       # API WORKER PROCESSES (apps/api/serve.py): `auto` is this container's cores, or a number.
       # Served with ONE until every piece of state the API keeps in memory has moved to the
       # database (BOSSAPP-1640); serve.py says so at start. Each process holds its own pool above

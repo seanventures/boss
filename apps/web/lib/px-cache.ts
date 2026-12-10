@@ -28,6 +28,7 @@
  */
 
 /** A kept answer older than this is not drawn after a page load (it would mislead, not help). */
+import { fetchRsc } from "./rsc-guard";
 import { dropLearned, dropWarm, isWarming, noteRead, noteReadTook, setWarmScope, takeWarm } from "./area-warm";
 import { onChanged } from "../app/changed";
 import { WRITING_GET_TWIN_HEADER, WRITING_GET_TWIN_SUFFIX } from "./writing-get";
@@ -127,6 +128,15 @@ let flying = 0;
 /** Next's router marks its prefetches with this header. */
 export const PREFETCH_HEADER = "next-router-prefetch";
 export function requestsInFlight(): number { return flying; }
+const flights = new Map<number, number>();
+let flightSeq = 0;
+/** How long the oldest request still waiting has waited (ms); 0 when none. The API looks busy
+ *  when a request has waited long (the rail's dwell warms nothing then: ConsoleShell). */
+export function oldestInFlightMs(now = Date.now()): number {
+  let oldest = 0;
+  for (const at of flights.values()) oldest = Math.max(oldest, now - at);
+  return oldest;
+}
 
 /** Wrap the current fetch (once per fetch function) so its writes end the kept answers, and count
  *  what is in flight. */
@@ -150,12 +160,18 @@ export function watchWrites(): void {
     const started = Date.now();
     let counted = false;
     try { counted = !warming && !hasHeader(input, init, PREFETCH_HEADER); } catch { counted = true; }
-    if (counted) flying += 1;
+    const mine = counted ? (flightSeq += 1) : 0;
+    if (counted) { flying += 1; flights.set(mine, Date.now()); }
     let response: Response;
     try {
-      response = await current.call(globalThis, input, init);
+      // The router's own request for a page (not its prefetch) is asked once more over a
+      // transient failure, and a failure that would load the page is recorded (lib/rsc-guard.ts).
+      const rsc = !warming && hasHeader(input, init, "rsc") && !hasHeader(input, init, PREFETCH_HEADER);
+      response = rsc
+        ? await fetchRsc((i, n) => current.call(globalThis, i, n), input, init)
+        : await current.call(globalThis, input, init);
     } finally {
-      if (counted) flying = Math.max(0, flying - 1);
+      if (counted) { flying = Math.max(0, flying - 1); flights.delete(mine); }
     }
     if (!warming) { try { noteReadTook(input, init, Date.now() - started); } catch { /* diagnostics */ } }
     try {
@@ -223,6 +239,7 @@ export function onPxScope(fn: (next: string | null) => void): () => void {
 
 export function setPxCacheScope(next: string | null): void {
   if (next === scope) return;
+  dropped();
   setWarmScope(next);
   for (const fn of [...scopeListeners]) {
     try { fn(next); } catch { /* a listener never stops the change */ }
@@ -240,7 +257,18 @@ export function setPxCacheScope(next: string | null): void {
 }
 
 /** Sign-out: empty this tab's kept reads before leaving (components/identity/account-menu). */
+const droppers = new Set<() => void>();
+/** Hear a sign-out or a change of person (app/kept-area.tsx: the areas the page keeps drawn). */
+export function onPxDropped(fn: () => void): () => void {
+  droppers.add(fn);
+  return () => { droppers.delete(fn); };
+}
+function dropped(): void {
+  for (const fn of [...droppers]) { try { fn(); } catch { /* the rest still drop */ } }
+}
+
 export function dropPxKept(): void {
+  dropped();
   // What each area was learned to read (area-warm: project and run ids, a search's text) too.
   dropLearned();
   dropWarm();

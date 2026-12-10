@@ -69,16 +69,28 @@ describe("the console's live connection", () => {
     const offAgain = w.hub.subscribe({ sources: ["step"] });
     w.settle();
     expect(w.opened).toHaveLength(2);
-    // Resumes where it was: the last id rides the next URL (a new EventSource cannot send it).
+    // Asking for LESS never reopens (1.4.1-pre: a reopen per area move): the open connection
+    // already streams it, and rows nobody asked for are dropped per subscriber.
     w.last().send(turn("r1"), "c1:evt_9|2026-01-01T00:00:00+00:00~turn_1|");
     offBuild();
-    w.settle();
-    expect(w.last().url).toContain("sources=event%2Cstep");
-    expect(w.last().url).toContain(`last_event_id=${encodeURIComponent("c1:evt_9|2026-01-01T00:00:00+00:00~turn_1|")}`);
     offRuns(); offAgain();
     w.settle();
-    // Back to events only: the cursor's event part, the shell's URL.
+    expect(w.opened).toHaveLength(2);
+    // Renewed (the server's `bye`): the exact union again, resuming where it was — the cursor's
+    // event part on the shell's events-only URL.
+    w.last().emit("bye");
+    expect(w.opened).toHaveLength(3);
     expect(w.last().url).toBe("/api/events/stream?project_id=p&last_event_id=evt_9");
+    // Asking for MORE than it streams reopens it for both, so moving back is not another reopen.
+    w.last().send({ id: "evt_12", event_type: "code_task.started", project_id: "p", data: {} }, "evt_12");
+    const offSteps = w.hub.subscribe({ sources: ["step"] });
+    w.settle();
+    expect(w.last().url).toContain("sources=event%2Cstep");
+    // A grow-reopen resumes where the last connection was: its cursor rides the URL.
+    expect(w.last().url).toContain("last_event_id=evt_12");
+    offSteps();
+    w.settle();
+    expect(w.opened).toHaveLength(4);
     offShell();
     w.settle();
     expect(w.last().closed).toBe(true);

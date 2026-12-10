@@ -180,6 +180,17 @@ def with_workers(argv: list[str], configured: str | None) -> list[str]:
         out.append(arg)
     _requested, served, why = resolve_workers(given if given is not None else configured)
     print(f"[serve] {why}", flush=True)
+    if served > 1:
+        import os
+
+        from boss_engine import db_sizing
+
+        fit = db_sizing.workers_that_fit(os.environ, served)
+        if fit < served:
+            print(f"[serve] {served} worker(s) do not fit the database connection budget "
+                  f"(BOSS_API_DB_CONNECTIONS, {db_sizing.budget(os.environ, served)}); serving "
+                  f"with {fit}", flush=True)
+            served = fit
     # ALWAYS explicit, 1 included: with no --workers uvicorn falls back to WEB_CONCURRENCY (a base
     # image's or a platform's), and would start that many while this line says one.
     return [*out, "--workers", str(served)]
@@ -195,6 +206,17 @@ def drop_foreign_worker_counts(environ: dict) -> list[str]:
     return [name for name in WORKER_COUNT_ENV if environ.pop(name, None) is not None]
 
 
+def connection_environment(environ: dict, served: int) -> dict[str, str]:
+    """The pool sizes each of `served` worker processes takes (boss_engine/db_sizing.split: the
+    API's one connection budget divided among them), and the count itself for the start-up
+    check (BOSS_API_SERVED_WORKERS). Says what each holds."""
+    from boss_engine import db_sizing
+
+    sized, line = db_sizing.split(environ, served)
+    print(f"[serve] {line}", flush=True)
+    return {**sized, "BOSS_API_SERVED_WORKERS": str(served)}
+
+
 def main(argv: list[str] | None = None) -> None:
     import os
 
@@ -207,6 +229,7 @@ def main(argv: list[str] | None = None) -> None:
                          os.environ.get("BOSS_API_WORKERS"))
     for key, value in preview_listen_env(given).items():
         os.environ.setdefault(key, value)
+    os.environ.update(connection_environment(os.environ, int(_option(given, "--workers") or 1)))
     args = uvicorn_argv(given, str(getattr(get_settings(), "trusted_proxies", "") or ""))
     uvicorn.main.main(args=args, prog_name="uvicorn")
 
