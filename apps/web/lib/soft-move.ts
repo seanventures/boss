@@ -29,9 +29,11 @@
  */
 
 /** The watchdog looks again after this (an answer for another URL that landed unnoticed). */
-export const SOFT_REPUSH_MS = 10_000;
+export const SOFT_REPUSH_MS = 15_000;
 /** Load the asked URL as a page, once, when nothing has landed after this. */
-export const SOFT_RELOAD_MS = 20_000;
+export const SOFT_RELOAD_MS = 45_000;
+/** While a move waits, the watchdog looks this often (did its request end without an answer?). */
+export const SOFT_CHECK_EVERY_MS = 5_000;
 /** Re-pushes for one move (wrong URL committed, or the watchdog). */
 export const SOFT_MAX_REPUSH = 2;
 
@@ -125,6 +127,9 @@ export type SoftMoveState = {
   /** Server renders that landed since the move was (last) pushed, while it had not landed: each
    *  is an answer for ANOTHER URL (the move was discarded or superseded). */
   wrongRenders: number;
+  /** The router's request for the asked URL is still on its way (lib/px-cache.ts rscPending):
+   *  the server is SLOW, not gone. */
+  answering: boolean;
   /** Since the move was first asked. */
   elapsedMs: number;
   repushes: number;
@@ -133,13 +138,24 @@ export type SoftMoveState = {
   typed: boolean;
 };
 
-/** What the watchdog does now: nothing yet, push the asked URL again, or load it as a page. */
+/**
+ * What the watchdog does now (#519 measured: both page loads fired at 20 s with no re-push, while
+ * the API was stalled and a page load waited on the same API):
+ *
+ *   * WHILE THE SERVER IS ANSWERING (the router's request for the asked URL is in flight), nothing:
+ *     a re-push would throw that request away and start again behind the stall, and a page load
+ *     waits on the same API. The bar says "Still working…" with Try again from SOFT_SLOW_MS.
+ *   * NOTHING ON ITS WAY — the move was dropped (an answer for another URL landed, or no request
+ *     is out after SOFT_REPUSH_MS): push the asked URL again, at most SOFT_MAX_REPUSH times.
+ *   * STILL NOTHING ON ITS WAY after a re-push and SOFT_RELOAD_MS: the server clearly failed
+ *     this move; one page load of the asked URL, never with a draft on screen.
+ */
 export function softMoveStep(s: SoftMoveState): "wait" | "repush" | "reload" {
-  // An answer for another URL arrived while the move was pending: it was discarded. Ask again.
-  if (s.wrongRenders > 0 && s.repushes < SOFT_MAX_REPUSH) return "repush";
-  // Not landed after SOFT_RELOAD_MS (genuinely slow moves measured 10-15 s on a busy host land
-  // before it): one page load of the asked URL, never with a draft on screen.
-  if (s.elapsedMs >= SOFT_RELOAD_MS && !s.reloaded && !s.typed) return "reload";
+  if (s.answering) return "wait";
+  if (s.repushes < SOFT_MAX_REPUSH && (s.wrongRenders > 0 || (s.elapsedMs >= SOFT_REPUSH_MS && s.repushes === 0))) {
+    return "repush";
+  }
+  if (s.elapsedMs >= SOFT_RELOAD_MS && s.repushes > 0 && !s.reloaded && !s.typed) return "reload";
   return "wait";
 }
 

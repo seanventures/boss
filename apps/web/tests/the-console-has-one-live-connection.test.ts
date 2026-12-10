@@ -64,7 +64,8 @@ describe("the console's live connection", () => {
     w.settle();
     expect(w.opened).toHaveLength(2);
     expect(w.opened[0].closed).toBe(true);
-    expect(w.last().url).toBe("/api/events/stream?project_id=p&sources=event%2Cturn%2Cstep&run_id=r1");
+    // Grown: every project-wide source at once (events, steps, meetings), the runs one by one.
+    expect(w.last().url).toBe("/api/events/stream?project_id=p&sources=event%2Cturn%2Cstep%2Cmeeting&run_id=r1");
     // The same union again is the same connection.
     const offAgain = w.hub.subscribe({ sources: ["step"] });
     w.settle();
