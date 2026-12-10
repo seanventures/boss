@@ -107,8 +107,6 @@ STATE: dict[str, tuple[str, str, str, str]] = {
         ''),
     'engine/boss_engine/identity/runs.py:_BRIDGE': ('cache', '', 'sibling API run-token shims minted per jti; another process mints its own',
         ''),
-    'engine/boss_engine/identity/runs.py:_EGRESS': ('truth', 'M', 'verified egress claims by credential hash in the egress process; a second egress/in-process worker refuses egress_not_registered',
-        'store the egress run token on identity_egress_credentials and verify from the row'),
     'engine/boss_engine/identity/runs.py:_HOST_SHIMS': ('process', '', 'host-held run token shims for runs this process started',
         ''),
     'engine/boss_engine/identity/runs.py:_SHIMS': ('process', '', 'run token shims (with private DPoP keys) for runs this process executes; other processes bridge',
