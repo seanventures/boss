@@ -17,8 +17,10 @@
  *     and everything held for another scope is dropped (ConsoleShell, forgetKeptExcept);
  *   * a sign-out or a change of person (lib/px-cache.ts onPxDropped) drops everything;
  *   * a change (a write that succeeded, `boss:changed`: lib/px-cache.ts onPxChanged) drops every
- *     held block of an area whose server render reads (SERVER_FED_AREAS): its next reveal is a
- *     full render, never the pre-change block shown as current (#505's rule).
+ *     held block of a HIDDEN area whose server render reads (SERVER_FED_AREAS): its next reveal is
+ *     a full render, never the pre-change block shown as current (#505's rule). The area ON
+ *     SCREEN is never dropped (that blanked it and lost what was typed): its block stays mounted,
+ *     marked stale, until the change's own refresh replaces it in place.
  *
  * What is held was rendered when the area was last asked for; the shell asks the server again when
  * a kept server-fed area is revealed after KEPT_FRESH_MS (ConsoleShell).
@@ -46,6 +48,20 @@ function bump(): void { version += 1; for (const w of [...watchers]) w(); }
 export function subscribeKept(fn: () => void): () => void { watchers.add(fn); return () => { watchers.delete(fn); }; }
 export function keptVersion(): number { return version; }
 
+/** The area on screen (ConsoleShell). Its held block is never dropped by a change: the change's
+ *  own refresh (the URL names this area, so the server draws it in full) replaces it in place —
+ *  the same element at the same place, so what was typed, an open drawer and the scroll stay. */
+let onScreen: string | null = null;
+export function setKeptOnScreen(area: string | null): void {
+  const left = onScreen;
+  onScreen = area;
+  if (!left || left === area) return;
+  // Left before the change's refresh replaced it: a stale block is dropped like any hidden one.
+  let n = 0;
+  for (const [k, h] of [...held]) if (areaOf(k) === left && h.at === -Infinity) { held.delete(k); n += 1; }
+  if (n) bump();
+}
+
 let listening = false;
 function listen(): void {
   if (listening || typeof window === "undefined") return;
@@ -53,7 +69,13 @@ function listen(): void {
   onPxDropped(() => { if (held.size) { held.clear(); bump(); } });
   onPxChanged(() => {
     let n = 0;
-    for (const k of [...held.keys()]) if (SERVER_FED_AREAS.includes(areaOf(k))) { held.delete(k); n += 1; }
+    for (const [k, h] of [...held]) {
+      if (!SERVER_FED_AREAS.includes(areaOf(k))) continue;
+      // On screen: kept mounted, marked stale (a later reveal redraws it); never blanked.
+      if (areaOf(k) === onScreen) { h.at = -Infinity; continue; }
+      held.delete(k);
+      n += 1;
+    }
     if (n) bump();
   });
 }

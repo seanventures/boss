@@ -77,8 +77,15 @@ const status = { apiReachable: true, budgetState: "green", deadletters: 0, pendi
 /** A panel with state: a counter that survives only if it is never mounted again. */
 function Panel({ area }: { area: string }) {
   const [n, setN] = useState(0);
+  const [drawer, setDrawer] = useState(false);
   useEffect(() => { mounts.push(area); }, [area]);
-  return <button type="button" data-testid={`count-${area}`} onClick={() => setN((v) => v + 1)}>{n}</button>;
+  return <>
+    <button type="button" data-testid={`count-${area}`} onClick={() => setN((v) => v + 1)}>{n}</button>
+    <input data-testid={`composer-${area}`} aria-label="composer" />
+    <button type="button" data-testid={`drawer-${area}`} onClick={() => setDrawer(true)}>open</button>
+    {drawer ? <aside data-testid={`drawer-open-${area}`}>drawer</aside> : null}
+    <div data-testid={`scroll-${area}`} style={{ height: 50, overflow: "auto" }}><div style={{ height: 500 }} /></div>
+  </>;
 }
 
 const AREAS = ["overview", "decisions", "activity", "setup", "knowledge"];
@@ -111,7 +118,7 @@ function Page() {
       <KeptArea key={area} area={area} part={i} scope={whoScope}
                 kept={state.loaded.includes(area) && !state.full.has(area)}>
         {state.loaded.includes(area) && state.full.has(area)
-          ? <section data-area={area}><Panel area={area} /></section> : null}
+          ? <section data-area={area} data-rendered={state.token}><Panel area={area} /></section> : null}
       </KeptArea>
     ))}
   </ConsoleShell>;
@@ -267,4 +274,54 @@ it("after a write, a kept server-fed area is never shown as it was before it: a 
   expect(host.querySelector("[data-area='decisions']")).not.toBeNull();
   // A light kept area (it reads for itself) is kept through a change.
   expect(host.querySelector("[data-area='activity']")).not.toBeNull();
+});
+
+it.each([
+  ["Decisions, approving in place", "decisions"],
+  ["the Command Center's stand-in (Overview), a dock write", "overview"],
+])("a write while %s is on screen, revealed from the kept set, keeps what was typed, the drawer and the scroll", async (_what, area) => {
+  await act(async () => root.render(<Page />));
+  await walk([area === "overview" ? "decisions" : area, "activity"]);        // drawn once, then left
+  router.push.mockClear();
+  await walk([area]);
+  expect(router.push).not.toHaveBeenCalled();                            // a reveal from the kept set
+  const section = host.querySelector<HTMLElement>(`[data-area='${area}']`)!;
+  expect(section).not.toBeNull();
+  const before = section.getAttribute("data-rendered");
+  const composer = host.querySelector<HTMLInputElement>(`[data-testid='composer-${area}']`)!;
+  composer.value = "half a thought";
+  await act(async () => { host.querySelector<HTMLElement>(`[data-testid='drawer-${area}']`)!.click(); });
+  const scroller = host.querySelector<HTMLElement>(`[data-testid='scroll-${area}']`)!;
+  scroller.scrollTop = 120;
+  mounts = []; feedsRead = [];
+  const { notifyChanged } = await import("../app/changed");
+  await act(async () => { notifyChanged("dock", {}); });                 // approved / a dock write
+  // Never blanked, never "Loading": the same block, still mounted.
+  expect(host.querySelector(`[data-area='${area}']`)).toBe(section);
+  expect(host.querySelector("[data-testid='area-loading']")).toBeNull();
+  await act(async () => vi.advanceTimersByTime(400));                    // the change's refresh lands
+  // Fresh from the server, in place: same nodes, nothing mounted again, nothing typed lost.
+  expect(host.querySelector(`[data-area='${area}']`)).toBe(section);
+  expect(section.getAttribute("data-rendered")).not.toBe(before);
+  expect(feedsRead).toContain(area);
+  expect(mounts.filter((a) => a !== "knowledge")).toEqual([]);
+  expect(host.querySelector<HTMLInputElement>(`[data-testid='composer-${area}']`)).toBe(composer);
+  expect(composer.value).toBe("half a thought");
+  expect(host.querySelector(`[data-testid='drawer-open-${area}']`)).not.toBeNull();
+  expect(host.querySelector<HTMLElement>(`[data-testid='scroll-${area}']`)!.scrollTop).toBe(120);
+});
+
+it("a block left before the change's refresh replaced it is dropped like any hidden one", async () => {
+  await act(async () => root.render(<Page />));
+  await walk(["decisions", "activity"]);
+  await walk(["decisions"]);                                              // revealed from the kept set
+  router.refresh.mockImplementation(() => {});                            // the refresh never lands
+  const { notifyChanged } = await import("../app/changed");
+  await act(async () => { notifyChanged("dock", {}); });
+  expect(host.querySelector("[data-area='decisions']")).not.toBeNull();   // kept on screen
+  await walk(["activity"]);                                               // left, still stale
+  expect(host.querySelector("[data-area='decisions']")).toBeNull();
+  router.push.mockClear();
+  await go("decisions");
+  expect(router.push).toHaveBeenCalledTimes(1);                           // a full render, not the stale block
 });

@@ -132,7 +132,7 @@ import { shellHeading, shownArea } from "../lib/shell-heading";
 import { looksStarved, releaseStreamsHere, resumeStreamsHere } from "../lib/long-lived";
 import { learnArea, warmArea, warmStats } from "../lib/area-warm";
 import { takeNavFailure } from "../lib/rsc-guard";
-import { forgetKeptExcept, keptAge, keptHolds, keptVersion, KEPT_FRESH_MS, subscribeKept } from "./kept-area";
+import { forgetKeptExcept, keptAge, keptHolds, keptVersion, KEPT_FRESH_MS, setKeptOnScreen, subscribeKept } from "./kept-area";
 import { asShell, moveLanded, setSoftMove, SOFT_RELOAD_MS, SOFT_REPUSH_MS, softMoveStep } from "../lib/soft-move";
 import { oldestInFlightMs, requestsInFlight } from "../lib/px-cache";
 
@@ -600,6 +600,8 @@ function ConsoleShellInner({
   };
   const deepLinkArea = (AREAS.some((a) => a.id === initialArea) ? initialArea : undefined) as AreaId | undefined;
   const [active, setActive] = useState<AreaId>(deepLinkArea ?? "overview");
+  // The area on screen is never dropped by a change (app/kept-area.tsx).
+  useLayoutEffect(() => { setKeptOnScreen(active); }, [active]);
   // `active` is the area currently painted. `navTarget` mirrors the last press; with
   // client-side navigation the two are set together and never diverge, but the rail reads
   // `selected` so that a future change which does defer `active` cannot silently stop the
