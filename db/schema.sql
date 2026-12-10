@@ -16197,6 +16197,10 @@ ALTER TABLE agent_deployments ADD COLUMN IF NOT EXISTS isolation_required BOOLEA
 -- minted before its VM exists binds to the first VM that redeems it; another VM's use is a replay.
 ALTER TABLE identity_egress_credentials ADD COLUMN IF NOT EXISTS org_id TEXT;
 ALTER TABLE identity_egress_credentials ADD COLUMN IF NOT EXISTS vm_id TEXT;
+-- THE RUN'S VERIFIED EGRESS CLAIMS (BOSSAPP-1642, identity/runs.register_egress): the payload of the
+-- egress token the supervisor registered, checked (signature, issuer, audience) before it is kept.
+-- Never the token. Every API or egress process resolves a credential from this row.
+ALTER TABLE identity_egress_credentials ADD COLUMN IF NOT EXISTS egress_claims JSONB;
 ALTER TABLE identity_egress_credentials ADD COLUMN IF NOT EXISTS fence_epoch BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE identity_egress_credentials ADD COLUMN IF NOT EXISTS deployment_id TEXT;
 ALTER TABLE identity_egress_credentials ADD COLUMN IF NOT EXISTS revoked_reason TEXT;
