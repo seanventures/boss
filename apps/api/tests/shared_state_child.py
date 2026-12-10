@@ -55,12 +55,12 @@ def _call(name: str, args: tuple) -> Any:
         return got["id"] if got else None
     if name == "draft_open":
         from boss_engine.services.named_draft import open_named_draft, press_for
-        app, url, commits, draft = args
-        return open_named_draft(press_for(app, url, commits), draft).as_dict()
+        project, app, url, commits, draft = args
+        return open_named_draft(press_for(project, app, url, commits), draft).as_dict()
     if name == "draft_chat":
         from boss_engine.services.named_draft import peek_press, post_draft_chat
-        app, draft, line = args
-        return post_draft_chat(peek_press(app), draft, line).as_dict()
+        project, app, draft, line = args
+        return post_draft_chat(peek_press(project, app), draft, line).as_dict()
     if name == "probe_take":
         from boss_engine.services.mcp_registry import take_remembered_probe
         return take_remembered_probe(*args)
@@ -69,6 +69,9 @@ def _call(name: str, args: tuple) -> Any:
         project, url, found = args
         remember_probe(project, url, None, found)
         return True
+    if name == "mutate_append":
+        key, item = args
+        return shared_state.mutate(key, lambda cur: [*(cur or []), item])
     raise ValueError(f"no call {name}")
 
 

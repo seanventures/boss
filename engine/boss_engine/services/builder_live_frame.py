@@ -21,7 +21,8 @@ STILL_GOING = frozenset({"building", "queued", "running"})
 #: A local publish is recorded once per build, for the whole install (shared_state,
 #: BOSSAPP-1641): a repeat on another API worker process is "already published" too.
 _PUBLISHED_KEY = "builder.published:"
-_FOREVER_S = 10 * 365 * 24 * 3600.0
+#: How long a publish is remembered (the dedupe's window; the build is long over by then).
+_PUBLISHED_FOR_S = 30 * 24 * 3600.0
 
 
 def reset_publishes() -> None:
@@ -47,7 +48,7 @@ def _record(key: str, seen: set[str] | None) -> bool:
         return True
     from .. import shared_state
 
-    return shared_state.turn(_PUBLISHED_KEY + key, _FOREVER_S)
+    return shared_state.turn(_PUBLISHED_KEY + key, _PUBLISHED_FOR_S)
 
 
 def fake_build() -> dict[str, Any]:

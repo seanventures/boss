@@ -425,7 +425,9 @@ def _claim_ask(key: tuple[str, str], now: float) -> bool:
     from .. import shared_state
 
     try:
-        return shared_state.turn(f"{_ASK_KEY}{key[0]}:{key[1]}", _ASK_SECONDS)
+        # Quick: this read holds its request's connection; a claim that cannot be had within
+        # QUICK_POOL_TIMEOUT_S fails open at once (asked, as with no throttle), never seconds.
+        return shared_state.turn(f"{_ASK_KEY}{key[0]}:{key[1]}", _ASK_SECONDS, quick=True)
     except Exception:  # noqa: BLE001 — no claim can be written: ask, as with no throttle
         return True
 

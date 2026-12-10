@@ -20,6 +20,7 @@ from boss_engine.services.named_draft import (
 )
 
 PUBLISHED = "https://helpdesk.example/live"
+PROJECT = "proj-named-draft"
 PREVIEW = "https://draft.boss.test/helpdesk/evening-copy"
 CHAT = "chat_helpdesk_evening-copy"
 
@@ -129,9 +130,9 @@ def test_an_unpublished_app_stays_unpublished_when_a_draft_opens():
 
 def test_a_later_registration_cannot_rewrite_the_url_or_add_a_commit():
     clear_named_drafts()
-    press = press_for("helpdesk", PUBLISHED, ["cafebabe"])
+    press = press_for(PROJECT, "helpdesk", PUBLISHED, ["cafebabe"])
     open_named_draft(press, "evening-copy")
-    again = press_for("helpdesk", "https://evil.example/hijack", ["cafebabe", "deadbeef"])
+    again = press_for(PROJECT, "helpdesk", "https://evil.example/hijack", ["cafebabe", "deadbeef"])
     # The press is the install's (BOSSAPP-1641), read back each time: the same frozen facts.
     assert (again.app_id, again.published_url, again.commits) == (
         "helpdesk", PUBLISHED, ("cafebabe",))
@@ -142,12 +143,18 @@ def test_a_later_registration_cannot_rewrite_the_url_or_add_a_commit():
     assert press.published_url == PUBLISHED
 
 
-def test_opening_over_http_does_not_commit_or_change_the_published_url():
+def test_opening_over_http_does_not_commit_or_change_the_published_url(monkeypatch):
+    # The routes' tie of the app to the caller's project is tested over the real API
+    # (apps/api/tests/test_a_named_draft_is_its_projects_own.py); here every app is the project's.
+    from apps.api.app.routers import gap_1245
+
+    monkeypatch.setattr(gap_1245, "_app_is_the_projects", lambda project_id, app_id: True)
     clear_named_drafts()
     app = FastAPI()
     app.include_router(router)
     client = TestClient(app)
     body = {
+        "project_id": PROJECT,
         "app_id": "helpdesk",
         "name": "evening-copy",
         "published_url": PUBLISHED,
@@ -181,6 +188,7 @@ def test_opening_over_http_does_not_commit_or_change_the_published_url():
     assert blank.json()["message"] == "Name the draft before opening it."
 
     chat = client.post("/v1/named-drafts/chat", json={
+        "project_id": PROJECT,
         "app_id": "helpdesk",
         "name": "evening-copy",
         "text": "Move the price under the title",
@@ -205,6 +213,7 @@ def test_opening_over_http_does_not_commit_or_change_the_published_url():
     assert other["published_url"] == PUBLISHED
 
     early = client.post("/v1/named-drafts/chat", json={
+        "project_id": PROJECT,
         "app_id": "other-app",
         "name": "evening-copy",
         "text": "Should not land",

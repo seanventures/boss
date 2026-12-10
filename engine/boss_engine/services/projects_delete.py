@@ -788,6 +788,10 @@ def purge(connection: Any, settings: Any, project_id: str, *, actor: str,
     graph_dropped = _drop_age(connection, project_id)
     scopes = _identity_scopes(connection, cat, project_id, actor)
     connection.execute(text("DELETE FROM projects WHERE id = :p"), {"p": project_id})
+    # The project's named-draft presses and their chats (shared_state rows keyed by project).
+    from .named_draft import forget_project as _forget_drafts
+
+    _forget_drafts(project_id, db=connection)
     counts = _by_kind(per_table)
     summary = {
         "name": project["name"], "org_id": project["org_id"],

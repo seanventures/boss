@@ -130,16 +130,27 @@ def test_a_simulated_checklist_stored_on_one_worker_is_read_on_another():
 
 
 def test_a_draft_opened_on_one_worker_is_chatted_in_on_another():
-    app = f"app-{uuid.uuid4().hex[:6]}"
-    [opened] = across([("draft_open", (app, "https://app.example/live", ["cafebabe"], "evening"))])
+    project, app = f"proj-{uuid.uuid4().hex[:6]}", f"app-{uuid.uuid4().hex[:6]}"
+    [opened] = across([("draft_open", (project, app, "https://app.example/live", ["cafebabe"],
+                                       "evening"))])
     assert opened["messages"] == []
-    said = across([("draft_chat", (app, "evening", "Move the price")),
-                   ("draft_chat", (app, "evening", "Keep the hero"))])
+    said = across([("draft_chat", (project, app, "evening", "Move the price")),
+                   ("draft_chat", (project, app, "evening", "Keep the hero"))])
     assert {tuple(m.values()) for s in said for m in s["messages"]} >= {
         ("operator", "Move the price"), ("operator", "Keep the hero")}
-    [again] = across([("draft_open", (app, "https://elsewhere.example", ["deadbeef"], "evening"))])
+    [again] = across([("draft_open", (project, app, "https://elsewhere.example", ["deadbeef"],
+                                      "evening"))])
     assert len(again["messages"]) == 2, "neither line was lost"
     assert again["published_url"] == "https://app.example/live", "the first registration wins"
+
+
+def test_a_missing_key_changed_by_several_processes_at_once_loses_nothing():
+    """mutate creates the row and locks it in one transaction: the first changes of a key that
+    does not exist yet are serialised too."""
+    key = _k("mutate")
+    got = across([("mutate_append", (key, i)) for i in range(5)])
+    assert len(got) == 5
+    assert sorted(shared_state.get(key)) == [0, 1, 2, 3, 4]
 
 
 def test_a_save_and_test_probe_reaches_the_register_on_another_worker():
@@ -147,3 +158,24 @@ def test_a_save_and_test_probe_reaches_the_register_on_another_worker():
     across([("probe_keep", (project, url, {"tools": ["search"]}))])
     got = across([("probe_take", (project, url, None)), ("probe_take", (project, url, None))])
     assert sorted(got, key=str) == [None, {"tools": ["search"]}], "taken once"
+
+
+def test_a_turn_never_waits_long_behind_another_transaction(engine):
+    """A row held by a long transaction elsewhere: the turn gives up after LOCK_TIMEOUT (its
+    callers treat that as "no answer") instead of blocking the request behind it."""
+    import time
+
+    import pytest
+    from sqlalchemy import text
+
+    key = _k("locked")
+    assert shared_state.turn(key, 0.0)
+    with engine.connect() as holder:
+        holder.execute(text("SELECT 1 FROM system_state WHERE key = :k FOR UPDATE"),
+                       {"k": "shared:" + key})
+        started = time.monotonic()
+        with pytest.raises(Exception):
+            shared_state.turn(key, 0.0)
+        assert time.monotonic() - started < 5.0
+        holder.rollback()
+    assert shared_state.turn(key, 0.0), "free again once the other transaction ends"

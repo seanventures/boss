@@ -40,30 +40,39 @@ SWEEP_PROBABILITY = 0.01
 OWN_POOL_SIZE = 1
 OWN_POOL_OVERFLOW = 4
 OWN_POOL_TIMEOUT_S = 5.0
-_OWN: dict[str, Any] = {}
+#: A QUICK call (a page read claiming a throttle while it holds the request's own connection)
+#: waits this long at most for the pool, and its caller fails open: never seconds of a request.
+QUICK_POOL_TIMEOUT_S = 0.25
+#: No statement here waits behind another transaction's row lock longer than this: a turn or a
+#: counter that cannot be decided now is an error its caller already treats as "no answer".
+LOCK_TIMEOUT = "2s"
+_OWN: dict[tuple[str, bool], Any] = {}
 
 
-def _own_engine() -> Any:
+def _own_engine(quick: bool = False) -> Any:
     from .db import get_engine
 
     shared = get_engine()
-    key = str(shared.url)
+    key = (str(shared.url), bool(quick))
     own = _OWN.get(key)
     if own is None:
         from sqlalchemy import create_engine
 
         own = create_engine(shared.url, future=True, pool_pre_ping=True, pool_size=OWN_POOL_SIZE,
-                            max_overflow=OWN_POOL_OVERFLOW, pool_timeout=OWN_POOL_TIMEOUT_S)
+                            max_overflow=OWN_POOL_OVERFLOW,
+                            pool_timeout=QUICK_POOL_TIMEOUT_S if quick else OWN_POOL_TIMEOUT_S)
         _OWN[key] = own
     return own
 
 
 @contextmanager
-def _connection(db: Any) -> Iterator[Any]:
+def _connection(db: Any, *, quick: bool = False) -> Iterator[Any]:
+    """The caller's connection as it is; else a transaction of our own, with LOCK_TIMEOUT."""
     if db is not None and hasattr(db, "execute"):
         yield db
         return
-    with (db if db is not None else _own_engine()).begin() as c:
+    with (db if db is not None else _own_engine(quick)).begin() as c:
+        c.execute(text(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'"))
         yield c
 
 
@@ -79,10 +88,11 @@ def _sweep(c: Any) -> None:
             "AND updated_at < now() - interval '1 day'"))
 
 
-def turn(key: str, seconds: float, *, db: Any = None) -> bool:
+def turn(key: str, seconds: float, *, db: Any = None, quick: bool = False) -> bool:
     """True when nobody took `key` in the last `seconds` (and takes it now); False otherwise.
-    One statement: two processes asking at once get one True."""
-    with _connection(db) as c:
+    One statement: two processes asking at once get one True. `quick`: on the quick pool (a
+    request holding its own connection; the caller fails open)."""
+    with _connection(db, quick=quick) as c:
         _sweep(c)
         row = c.execute(text(
             "INSERT INTO system_state (key, value, updated_at) VALUES (:k, "
@@ -128,33 +138,51 @@ def next_turn_in(key: str, seconds: float, *, every: float, db: Any = None) -> N
             {"k": _key(key), "back": max(0.0, float(every) - float(seconds))})
 
 
-def first(key: str, value: Any, *, db: Any = None) -> Any:
-    """Keep `value` under `key` unless something is kept there already; the kept value either
-    way (the first registration wins, whoever registers)."""
+def first(key: str, value: Any, *, ttl: Optional[float] = None, db: Any = None) -> Any:
+    """Keep `value` under `key` unless something is kept there already (and not past its ttl);
+    the kept value either way (the first registration wins, whoever registers)."""
     with _connection(db) as c:
         c.execute(text(
             "INSERT INTO system_state (key, value, updated_at) VALUES (:k, "
-            "  jsonb_build_object('v', CAST(:v AS JSONB)), now()) ON CONFLICT (key) DO NOTHING"),
-            {"k": _key(key), "v": json.dumps(value, default=str)})
+            "  jsonb_build_object('v', CAST(:v AS JSONB)) || " + _UNTIL_SQL + ", now()) "
+            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now() "
+            "WHERE system_state.value ? 'until' "
+            "  AND (system_state.value->>'until')::timestamptz <= now()"),
+            {"k": _key(key), "v": json.dumps(value, default=str),
+             "t": None if ttl is None else float(ttl)})
         return get(key, value, db=c)
 
 
-def mutate(key: str, change: Callable[[Any], Any], *, db: Any = None) -> Any:
-    """Read-change-write `key` under its row lock (two processes changing it at once are
-    serialised, neither change lost). `change(current)` returns the new value; the new value is
-    returned. A missing key reaches `change` as None."""
+#: `|| this` adds an `until` ttl seconds away (:t), or nothing when :t is NULL.
+_UNTIL_SQL = ("CASE WHEN CAST(:t AS DOUBLE PRECISION) IS NULL THEN '{}'::jsonb ELSE "
+              "jsonb_build_object('until', now() + make_interval(secs => "
+              "CAST(:t AS DOUBLE PRECISION))) END")
+
+
+def mutate(key: str, change: Callable[[Any], Any], *, ttl: Optional[float] = None,
+           db: Any = None) -> Any:
+    """Read-change-write `key` under its row lock: two processes changing it at once are
+    serialised and neither change is lost, a missing key included (the row is created, then
+    locked, in the same transaction). `change(current)` returns the new value, which is returned;
+    a missing or expired key reaches `change` as None. `ttl` (re)starts the key's life."""
     with _connection(db) as c:
-        raw = c.execute(text("SELECT value FROM system_state WHERE key = :k FOR UPDATE"),
-                        {"k": _key(key)}).scalar()
-        if isinstance(raw, str):
-            raw = json.loads(raw)
-        current = raw.get("v") if isinstance(raw, dict) else None
-        new = change(current)
         c.execute(text(
             "INSERT INTO system_state (key, value, updated_at) VALUES (:k, "
-            "  jsonb_build_object('v', CAST(:v AS JSONB)), now()) "
-            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()"),
-            {"k": _key(key), "v": json.dumps(new, default=str)})
+            "  jsonb_build_object('v', NULL), now()) ON CONFLICT (key) DO NOTHING"),
+            {"k": _key(key)})
+        row = c.execute(text(
+            "SELECT value, (NOT value ? 'until' OR (value->>'until')::timestamptz > now()) "
+            "FROM system_state WHERE key = :k FOR UPDATE"), {"k": _key(key)}).first()
+        raw = row[0] if row else None
+        if isinstance(raw, str):
+            raw = json.loads(raw)
+        current = raw.get("v") if isinstance(raw, dict) and row[1] else None
+        new = change(current)
+        c.execute(text(
+            "UPDATE system_state SET value = jsonb_build_object('v', CAST(:v AS JSONB)) || "
+            + _UNTIL_SQL + ", updated_at = now() WHERE key = :k"),
+            {"k": _key(key), "v": json.dumps(new, default=str),
+             "t": None if ttl is None else float(ttl)})
     return new
 
 
