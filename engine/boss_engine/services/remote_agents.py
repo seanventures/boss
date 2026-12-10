@@ -475,7 +475,16 @@ class RemoteAgentCodeAgent(_CustomAgentBase):
             events.extend(e for e in state.get("events") or [] if isinstance(e, dict))
             cost = int((state.get("usage") or {}).get("cost_usd_micros") or 0)
             if cost > seen_cost:
-                total = _record_spent(self.profile.name, run_key, str(run_id), cost)
+                try:
+                    total = _record_spent(self.profile.name, run_key, str(run_id), cost)
+                except Exception as error:  # noqa: BLE001 — spend BOSS cannot count is never left running
+                    _log.warning("remote spend not recorded for %s; cancelling the remote run",
+                                 run_id, exc_info=True)
+                    if status in ("queued", "running"):
+                        self._cancel(run_id)
+                    raise CustomHarnessError(
+                        f"{self.engine}: BOSS could not record this run's spend, so it cancelled "
+                        "the remote run rather than let it spend uncounted") from error
                 seen_cost = cost
                 if total >= ceiling and status in ("queued", "running"):
                     self._cancel(run_id)
