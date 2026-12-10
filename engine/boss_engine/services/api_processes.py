@@ -26,7 +26,7 @@ import threading
 import time
 import uuid
 from datetime import timedelta
-from typing import Any, Iterable, Optional
+from typing import Any, Optional
 
 from sqlalchemy import text
 
@@ -81,16 +81,69 @@ def _pid_exists(pid: int) -> bool:
     return True
 
 
+def process_start(pid: int) -> Optional[str]:
+    """When process `pid` started, as the OS says (Linux: /proc/<pid>/stat starttime, in clock
+    ticks since boot; elsewhere: `ps -o lstart=`). Another process given the same pid later has
+    another start. None when it cannot be read."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            raw = fh.read().decode("utf-8", "replace")
+        rest = raw[raw.rfind(")") + 2:].split()
+        return rest[19]
+    except (OSError, IndexError):
+        pass
+    try:
+        import subprocess
+
+        out = subprocess.run(["ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True,
+                             text=True, timeout=5).stdout.strip()
+        return out or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# ── this process's own beat ─────────────────────────────────────────────────────────────────
+#
+# A LEADER THAT WAS ITSELF CUT OFF DECLARES NOBODY DEAD (#520 review). Through a database outage
+# (an update's Postgres restart, a failover) every process's beat fails; on recovery the leader's
+# first tick would find every sibling "stale" before their next beat and end their builds. So a
+# process may call a beat-only sibling dead only once its OWN beat has been fresh, without a
+# failure, for STALE_SECONDS: by then every live sibling has beaten too.
+
+_FRESH_SINCE: Optional[float] = None
+
+
+def _beat_succeeded() -> None:
+    global _FRESH_SINCE
+    if _FRESH_SINCE is None:
+        _FRESH_SINCE = time.monotonic()
+
+
+def _beat_failed() -> None:
+    global _FRESH_SINCE
+    _FRESH_SINCE = None
+
+
+def settled() -> bool:
+    """Has this process's own beat been fresh, without a failure, for STALE_SECONDS?"""
+    return _FRESH_SINCE is not None and time.monotonic() - _FRESH_SINCE >= STALE_SECONDS
+
+
 def beat(engine: Any) -> None:
     """Say this process is alive (and forget processes silent for a day)."""
     pid = os.getpid()
-    with engine.begin() as c:
-        c.execute(text(
-            "INSERT INTO api_processes (process_id, node, pid) VALUES (:id, :n, :p) "
-            "ON CONFLICT (process_id) DO UPDATE SET heartbeat_at = now()"),
-            {"id": current_id(), "n": node_id(), "p": pid})
-        c.execute(text("DELETE FROM api_processes WHERE heartbeat_at < now() - make_interval("
-                       "secs => :s)"), {"s": FORGET_AFTER_SECONDS})
+    try:
+        with engine.begin() as c:
+            c.execute(text(
+                "INSERT INTO api_processes (process_id, node, pid, pid_start) "
+                "VALUES (:id, :n, :p, :s) ON CONFLICT (process_id) DO UPDATE SET heartbeat_at = now()"),
+                {"id": current_id(), "n": node_id(), "p": pid, "s": process_start(pid)})
+            c.execute(text("DELETE FROM api_processes WHERE heartbeat_at < now() - make_interval("
+                           "secs => :s)"), {"s": FORGET_AFTER_SECONDS})
+    except Exception:
+        _beat_failed()
+        raise
+    _beat_succeeded()
 
 
 def forget(engine: Any) -> None:
@@ -103,36 +156,71 @@ def forget(engine: Any) -> None:
         _log.debug("could not forget this process", exc_info=True)
 
 
-def live_ids(connection: Any, *, stale_after: float = STALE_SECONDS) -> set[str]:
-    """Every process whose beat is fresh (its pid NOT checked: see is_alive)."""
+class Liveness:
+    """What the database says about every API process, read once for a pass:
+    `fresh` (beat within the window), `starts` (each recorded process's start), and whether THIS
+    process may call a beat-only sibling dead now (`settled`)."""
+
+    def __init__(self, fresh: set[str], starts: dict[str, Optional[str]], settled_: bool) -> None:
+        self.fresh, self.starts, self.settled = fresh, starts, settled_
+
+    def __contains__(self, process_id: object) -> bool:
+        return process_id in self.fresh
+
+    def __iter__(self):
+        return iter(self.fresh)
+
+
+def live_ids(connection: Any, *, stale_after: float = STALE_SECONDS) -> Liveness:
+    """Every recorded process: which beat within the window, and when each started."""
     rows = connection.execute(text(
-        "SELECT process_id FROM api_processes WHERE heartbeat_at > now() - make_interval("
-        "secs => :s)"), {"s": stale_after}).scalars().all()
-    return {str(r) for r in rows}
+        "SELECT process_id, pid_start, heartbeat_at > now() - make_interval(secs => :s) "
+        "FROM api_processes"), {"s": stale_after}).all()
+    return Liveness({str(r[0]) for r in rows if r[2]}, {str(r[0]): r[1] for r in rows},
+                    settled())
 
 
-def is_alive(process_id: Optional[str], live: Iterable[str]) -> bool:
-    """Is the process that owns something still running? This one always is. Another is when its
-    beat is fresh and, on this node, its pid still exists (a crash is seen at once)."""
+def is_alive(process_id: Optional[str], live: Any) -> bool:
+    """Is the process that owns something still running?
+
+      * this process: yes;
+      * on THIS node: its pid decides, whatever its beat says (a process whose beat went stale
+        through a database outage or a starved pool is alive). Dead when the pid is gone, or
+        when the pid now belongs to a process that started at another time than the one
+        recorded (reused). With no record to compare (its first beat never landed) a live pid
+        is alive: never kill on a guess;
+      * on another node: alive while its beat is fresh, AND whenever this process has not been
+        settled for STALE_SECONDS itself (after an outage nobody is called dead on a stale beat).
+    """
     if not process_id:
         return False
     if process_id == current_id():
         return True
-    if process_id not in set(live):
-        return False
+    starts = getattr(live, "starts", None)
+    fresh = getattr(live, "fresh", None)
+    fresh = set(live) if fresh is None else fresh
     node, pid = parse(process_id)
     if node == node_id() and pid is not None:
-        return _pid_exists(pid)
-    return True
+        if not _pid_exists(pid):
+            return False
+        recorded = (starts or {}).get(process_id)
+        now = process_start(pid) if recorded else None
+        if recorded and now and recorded != now:
+            return False              # the pid was reused by another process
+        return True
+    if process_id in fresh:
+        return True
+    return not getattr(live, "settled", True)
 
 
 def live_pids_here(connection: Any) -> list[int]:
     """The pids of every live API process on this node (this one included)."""
     here = node_id()
     out = {os.getpid()}
-    for pid_id in live_ids(connection):
+    live = live_ids(connection)
+    for pid_id in live.starts:
         node, pid = parse(pid_id)
-        if node == here and pid is not None and _pid_exists(pid):
+        if node == here and pid is not None and is_alive(pid_id, live):
             out.add(pid)
     return sorted(out)
 
@@ -179,13 +267,27 @@ def registered() -> bool:
     return _STARTED_PID == os.getpid() and _THREAD is not None and _THREAD.is_alive()
 
 
+def _own_engine(engine: Any) -> Any:
+    """The heartbeat's own one connection (never the requests' pool: a saturated pool must not
+    starve the beat), with a short checkout limit."""
+    try:
+        from sqlalchemy import create_engine
+
+        return create_engine(engine.url, future=True, pool_pre_ping=True, pool_size=1,
+                             max_overflow=0, pool_timeout=5)
+    except Exception:  # noqa: BLE001 — an engine without a URL (a test double): share it
+        return engine
+
+
 def start(engine: Any, *, interval: float = HEARTBEAT_SECONDS) -> threading.Thread:
-    """Beat now (before any job asks who is alive) and every `interval` after."""
+    """Beat now (before any job asks who is alive) and every `interval` after, on a connection
+    of its own."""
     global _THREAD, _STARTED_PID
     if _THREAD is not None and _THREAD.is_alive() and _STARTED_PID == os.getpid():
         return _THREAD
+    own = _own_engine(engine)
     try:
-        beat(engine)
+        beat(own)
     except Exception:  # noqa: BLE001 — the loop tries again
         _log.warning("first heartbeat failed", exc_info=True)
 
@@ -193,12 +295,12 @@ def start(engine: Any, *, interval: float = HEARTBEAT_SECONDS) -> threading.Thre
         while True:
             time.sleep(interval)
             try:
-                beat(engine)
+                beat(own)
             except Exception:  # noqa: BLE001
                 _log.debug("heartbeat failed", exc_info=True)
 
     _THREAD = threading.Thread(target=_loop, name="boss-api-heartbeat", daemon=True)
     _THREAD.start()
     _STARTED_PID = os.getpid()
-    atexit.register(forget, engine)
+    atexit.register(forget, own)
     return _THREAD

@@ -188,8 +188,10 @@ def _status(engine, dep: str) -> str:
                          {"i": dep}).scalar()
 
 
-def test_a_worker_starting_never_fails_a_siblings_deploy_in_flight(engine):
+def test_a_worker_starting_never_fails_a_siblings_deploy_in_flight(engine, monkeypatch):
     from boss_engine.services.delivery_pipeline import fail_orphaned_deployments
+
+    monkeypatch.setattr(api_processes, "settled", lambda: True)   # this process beat long enough
 
     with api_workers(1) as (sibling,):
         live = _deployment(engine, minutes_old=10)
@@ -319,7 +321,7 @@ def test_the_heartbeat_says_who_is_alive(engine):
         ids = [ask(w, "id") for w in workers]
         with engine.connect() as c:
             live = api_processes.live_ids(c)
-        assert set(ids) <= live and all(api_processes.is_alive(i, live) for i in ids)
+        assert set(ids) <= live.fresh and all(api_processes.is_alive(i, live) for i in ids)
         assert ask(workers[0], "stop")
         workers[0][0].join(timeout=10)
         kill(workers[1])
@@ -328,3 +330,83 @@ def test_the_heartbeat_says_who_is_alive(engine):
         assert ids[0] not in live, "a process that stops says so"
         assert not api_processes.is_alive(ids[1], live), "a crashed one is dead: its pid is gone"
     assert api_processes.parse(ids[1])[1] is not None
+
+
+# ── a stale beat is not a death (#520 review) ───────────────────────────────────────────────
+
+def _stale(engine, process_id: str) -> None:
+    """What a database outage (or a starved pool) leaves: the process's beat ten minutes old."""
+    with engine.begin() as c:
+        c.execute(text("UPDATE api_processes SET heartbeat_at = now() - interval '10 minutes' "
+                       "WHERE process_id = :i"), {"i": process_id})
+
+
+def test_a_live_process_on_this_node_is_alive_whatever_its_beat_says(engine):
+    with api_workers(1) as (sibling,):
+        sid = ask(sibling, "id")
+        _stale(engine, sid)
+        with engine.connect() as c:
+            live = api_processes.live_ids(c)
+        assert sid not in live.fresh, "its beat is stale"
+        assert api_processes.is_alive(sid, live), "but its pid runs on this node: alive"
+
+
+def test_a_reused_pid_is_another_process(engine):
+    with api_workers(1) as (sibling,):
+        sid = ask(sibling, "id")
+        with engine.begin() as c:
+            c.execute(text("UPDATE api_processes SET pid_start = 'another start' "
+                           "WHERE process_id = :i"), {"i": sid})
+        with engine.connect() as c:
+            live = api_processes.live_ids(c)
+        assert not api_processes.is_alive(sid, live), "same pid, another start: not that process"
+
+
+def test_after_a_database_outage_no_siblings_build_is_killed_and_no_deploy_failed(
+        engine, monkeypatch):
+    """Through an outage longer than STALE_SECONDS every beat failed. On recovery this process
+    (the leader) runs its first tick before the siblings' next beat: a sibling on this node is
+    alive by its pid, and one on another node by the rule that a leader just back calls nobody
+    dead on a stale beat until its own beat has been fresh for STALE_SECONDS."""
+    from boss_engine.services.delivery_pipeline import fail_orphaned_deployments
+
+    ended: list[str] = []
+    monkeypatch.setattr(owned_process, "terminate_tree",
+                        lambda pgid, token=None, **_: ended.append(token))
+    elsewhere = f"othernode:{uuid.uuid4().hex[:8]}:4242:{uuid.uuid4().hex[:8]}"
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO api_processes (process_id, node, pid, pid_start) "
+                       "VALUES (:i, 'othernode', 4242, 'x')"), {"i": elsewhere})
+    token = f"tok{uuid.uuid4().hex[:12]}"
+    with api_workers(1) as (sibling,):
+        sid = ask(sibling, "id")
+        row = ask(sibling, "own_tree", f"token:{token}")
+        _backdate(engine, row)
+        here_deploy = _deployment(engine, minutes_old=10)
+        ask(sibling, "stamp_deploy", here_deploy)
+        there_deploy = _deployment(engine, minutes_old=10, executor=elsewhere)
+        _stale(engine, sid)
+        _stale(engine, elsewhere)
+        # The outage: this process's own beats failed too; it has just beaten again.
+        api_processes._beat_failed()  # noqa: SLF001
+        api_processes._beat_succeeded()  # noqa: SLF001
+        assert not api_processes.settled()
+        resource_reaper.reap_processes(engine, ledger=True)
+        fail_orphaned_deployments(engine, at_boot=False)
+        assert token not in ended and _open(engine, row), "the sibling's build runs on"
+        assert _status(engine, here_deploy) == "running"
+        assert _status(engine, there_deploy) == "running", "no verdict on a stale beat yet"
+        # STALE_SECONDS of fresh beats later: the other node's process never beat again.
+        monkeypatch.setattr(api_processes, "settled", lambda: True)
+        fail_orphaned_deployments(engine, at_boot=False)
+        assert _status(engine, there_deploy) == "failed"
+        assert _status(engine, here_deploy) == "running", "the live sibling's never is"
+    api_processes._beat_failed()  # noqa: SLF001
+
+
+def test_the_heartbeat_has_a_connection_of_its_own():
+    import inspect
+
+    source = inspect.getsource(api_processes.start)
+    assert "_own_engine(engine)" in source and "beat(own)" in source
+    assert "max_overflow=0" in inspect.getsource(api_processes._own_engine)  # noqa: SLF001

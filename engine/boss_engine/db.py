@@ -687,10 +687,11 @@ def ensure_schema(engine: Engine, settings: Optional[Settings] = None) -> Option
     raw_connection = engine.raw_connection()
     locked = False
     try:
-        # ONE APPLY AT A TIME (BOSSAPP-1643): several API worker processes boot together, and two
-        # applies racing each other's DDL and index repairs fail with catalog conflicts and repair
-        # what the other is building. A session advisory lock on this connection: the second
-        # waits, then finds everything in place and skips it.
+        # ONE APPLY AT A TIME (BOSSAPP-1643): several processes that apply the schema themselves
+        # (a source install, tests; a compose API connects as the app role and returned above)
+        # must not race each other's DDL and index repairs. A session advisory lock on this
+        # connection serialises them: the second waits for the first to finish, then runs its own
+        # apply, where every statement already in place is skipped or a no-op.
         if getattr(getattr(engine, "dialect", None), "name", "") == "postgresql":
             with raw_connection.cursor() as cursor:
                 cursor.execute("SELECT pg_advisory_lock(%s)", (SCHEMA_APPLY_LOCK_KEY,))

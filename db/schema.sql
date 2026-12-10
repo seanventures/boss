@@ -4127,9 +4127,11 @@ CREATE TABLE IF NOT EXISTS api_processes (
   process_id TEXT PRIMARY KEY,   -- <node>:<pid>:<nonce>
   node TEXT NOT NULL,
   pid INTEGER NOT NULL,
+  pid_start TEXT,                -- when the OS started that pid: a reused pid is another process
   started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   heartbeat_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE api_processes ADD COLUMN IF NOT EXISTS pid_start TEXT;
 CREATE INDEX IF NOT EXISTS idx_api_processes_heartbeat ON api_processes (heartbeat_at);
 ALTER TABLE owned_resources ADD COLUMN IF NOT EXISTS owner_process TEXT;
 ALTER TABLE deployment_runs ADD COLUMN IF NOT EXISTS executor_process TEXT;

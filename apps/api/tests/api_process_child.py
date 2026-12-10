@@ -30,7 +30,7 @@ def worker(commands: Any, answers: Any) -> None:
     from boss_engine.services.resource_ledger import DbLedger, claim_dir
 
     engine = _engine()
-    api_processes.start(engine, interval=1.0)
+    api_processes.start(engine, interval=3600.0)   # one beat; the tests age it themselves
     owned_process.set_ledger(DbLedger(engine))
     while True:
         cmd = commands.get()
