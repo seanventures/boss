@@ -156,6 +156,24 @@ def test_the_ceiling_cancels_the_remote_run_and_holds_for_the_rest_of_the_run(re
     assert (repo / "hello.txt").read_text() == "hello\n"
 
 
+def test_spend_that_cannot_be_recorded_cancels_the_remote_run(repo, monkeypatch):
+    """Review round 3 of #528: an error recording the spend (the database) must not skip the
+    cancel and leave the remote run spending uncounted."""
+    def broken(*_a, **_k):
+        raise OSError("database blip")
+
+    monkeypatch.setattr(ra, "_record_spent", broken)
+    agent = FakeAgent([{"status": "running", "usage": {"cost_usd_micros": 1_000}},
+                       {"status": "done"}])
+    agent_impl = ra.RemoteAgentCodeAgent(None, _profile(agent.url), git=_git)
+    try:
+        with pytest.raises(CustomHarnessError, match="could not record"):
+            agent_impl.run_role("x", repo)
+        assert agent.cancelled == ["/v1/runs/r1"]
+    finally:
+        agent.close()
+
+
 @pytest.mark.parametrize("change,why", [
     ({"retention_ack_at": None}, "retention acknowledgement"),
     ({"status": "disabled"}, "disabled"),

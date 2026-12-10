@@ -4173,6 +4173,14 @@ CREATE TABLE IF NOT EXISTS standin_gateways (
   owner_process TEXT,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (project_id, environment)
+-- A MODEL SOURCE THAT IS FAILING, FOR EVERY PROCESS (BOSSAPP-1642, model_router/breaker.py): open
+-- until `open_until`, and the last half-open trial (one per TRIAL_GAP_S, claimed by a conditional
+-- UPDATE so one process gets it).
+CREATE TABLE IF NOT EXISTS model_breakers (
+  source TEXT PRIMARY KEY,
+  open_until TIMESTAMPTZ NOT NULL,
+  reason TEXT,
+  trial_at TIMESTAMPTZ
 );
 -- A BUILD PARKED ON A PERSON (BOSSAPP-1642, services/stage_clock.parked): one row per call the MCP
 -- gateway holds while a decision is answered. The stage clock of the run stops for it, read by
