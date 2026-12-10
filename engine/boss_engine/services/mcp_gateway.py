@@ -515,8 +515,10 @@ class McpGateway:
             grant = self._grants.get(_hash(token))
             if grant is not None:
                 grant.revoked = True
-        if grant is not None and grant.run_id:
-            stage_clock.forget(grant.run_id)
+        if grant is not None:
+            # Its run's ENDED parks (another grant's waiting call keeps its own), or, for a grant
+            # bound to no run, the parks keyed by the grant itself (run_key).
+            stage_clock.forget(grant.run_key)
 
     def revoke_run(self, run_id: str) -> int:
         n = 0
