@@ -396,8 +396,37 @@ def describe(gw: _Running) -> dict[str, Any]:
             "running": gw.server is not None, "reloads": gw.reloads, "tenants": gw.tenants()}
 
 
+class _BindLost(Exception):
+    """The port was taken while this process tried to bind it."""
+
+    def __init__(self, port: int):
+        super().__init__(port)
+        self.port = port
+
+
 def start(settings: Any, project_id: str, environment: str, *, port: Optional[int] = None,
           host: Optional[str] = None) -> dict[str, Any]:
+    """Start (or find) the stand-in for this project's environment (see _start). A bind lost to a
+    sibling that serves it answers that sibling's description; asked outside _GUARD."""
+    try:
+        return _start(settings, project_id, environment, port=port, host=host)
+    except _BindLost as lost:
+        from . import owner_requests
+
+        env = environment if environment in ENVIRONMENTS else "staging"
+        raced = _owner(project_id, env)
+        if raced is not None and int(raced["port"]) == lost.port:
+            try:
+                got = _ask(raced, "standin.describe", project_id, env)
+                if got:
+                    return got
+            except (owner_requests.OwnerGone, owner_requests.OwnerRequestFailed, TimeoutError):
+                pass
+        raise PortBusy(lost.port, suggest_port(avoid=(lost.port,))) from None
+
+
+def _start(settings: Any, project_id: str, environment: str, *, port: Optional[int] = None,
+           host: Optional[str] = None) -> dict[str, Any]:
     """Start (or find) the stand-in for this project's environment. Without `port`: the one it
     was recorded on, else the environment's default. Raises PortBusy with a free port BOSS
     found when the port is taken by another process."""
@@ -443,11 +472,8 @@ def start(settings: Any, project_id: str, environment: str, *, port: Optional[in
             server = _CappedServer((gw.host, wanted), _handler(gw))
         except OSError as error:
             if error.errno in (errno.EADDRINUSE, errno.EACCES) or "in use" in str(error).lower():
-                # A sibling bound it a moment ago: that one serves it.
-                raced = _owner(project_id, env)
-                if raced is not None and int(raced["port"]) == wanted:
-                    return _ask(raced, "standin.describe", project_id, env)
-                raise PortBusy(wanted, suggest_port(avoid=(wanted,))) from None
+                # A sibling may have bound it a moment ago: asked below, never under _GUARD.
+                raise _BindLost(wanted) from None
             raise
         gw.server = server
         threading.Thread(target=server.serve_forever, name=f"standin-{env}-{wanted}",

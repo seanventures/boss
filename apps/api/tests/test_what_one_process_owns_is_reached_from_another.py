@@ -162,3 +162,42 @@ def test_a_release_that_fails_is_retried_until_the_row_is_gone(engine, monkeypat
         assert time.monotonic() < end, "the release was never retried"
         time.sleep(0.05)
     assert calls["n"] >= 2
+
+
+# ── review round 4 ──────────────────────────────────────────────────────────────────────────────
+
+def test_a_bind_lost_to_a_sibling_answers_it_and_a_silent_one_is_port_busy(engine, tmp_path,
+                                                                            monkeypatch):
+    settings = SimpleNamespace(artifact_root=str(tmp_path))
+    port = _free_port()
+    with api_workers(1) as (sibling,):
+        ask(sibling, "call", STANDIN, str(tmp_path), port)
+        real = standin_gateway._start
+
+        def lose(*_a, **_k):     # the bind race: the sibling won the port a moment ago
+            raise standin_gateway._BindLost(port)
+
+        monkeypatch.setattr(standin_gateway, "_start", lose)
+        got = standin_gateway.start(settings, PROJECT, "staging", port=port)
+        assert got["port"] == port and got["running"], "the sibling's stand-in, asked outside _GUARD"
+        monkeypatch.setattr(standin_gateway, "_ask", lambda *_a, **_k: None)
+        with pytest.raises(standin_gateway.PortBusy):
+            standin_gateway.start(settings, PROJECT, "staging", port=port)
+        monkeypatch.setattr(standin_gateway, "_start", real)
+
+
+def test_requests_nobody_answered_are_swept(engine, monkeypatch):
+    from sqlalchemy import text
+
+    from boss_engine.services import api_processes
+
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO owner_requests (target_process, kind, created_at) VALUES "
+                       "('gone:1:x', 'standin.describe', now() - interval '2 days')"))
+    monkeypatch.setattr(owner_requests, "SWEEP_PROBABILITY", 1.0)
+    monkeypatch.setattr(api_processes, "settled", lambda: True)
+    with pytest.raises(owner_requests.OwnerGone):
+        owner_requests.ask("nohost:999999:deadbeef", "standin.describe", {}, timeout=5)
+    with engine.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM owner_requests WHERE target_process = 'gone:1:x'"
+                              )).scalar() == 0
