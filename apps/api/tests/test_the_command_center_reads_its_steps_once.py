@@ -85,7 +85,9 @@ def test_the_view_reads_the_steps_once_and_stays_in_budget(world, busy_project):
     # The heavy read: step rows WITH their output (light lookups of a step's decision stay).
     step_reads = [s for s in statements if "FROM workflow_step_runs" in s
                   and re.search(r"\boutput\b", s.split("FROM workflow_step_runs")[0])]
-    assert len(step_reads) == 1, "the steps are read once for the whole view:\n" + "\n".join(
+    # At most once — and on this warm read not at all: the first view read every step at its row
+    # version, and nothing changed since (command_center._step_rows, API-wide stalls 2026-12-10).
+    assert len(step_reads) <= 1, "the steps are read once for the whole view:\n" + "\n".join(
         s[:160] for s in step_reads)
     assert len(statements) <= VIEW_STATEMENTS, f"{len(statements)} statements for one view"
     # The board still reads the busy runs (nothing dropped to save the read).

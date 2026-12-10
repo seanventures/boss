@@ -391,3 +391,13 @@ def _fresh_github_token_reuse():
     github_setup.forget_reusable_tokens()
     yield
     github_setup.forget_reusable_tokens()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_command_center_read_cache():
+    """The Command Center read keeps step outputs and specs per row version; a test that
+    rebuilds rows under the same ids starts from nothing."""
+    from boss_engine.services import command_center
+
+    command_center.forget_read_cache()
+    yield

@@ -20,7 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AREA_WEIGHT_KB, SERVER_FED_AREAS, keptAreas } from "../lib/area-loading";
 import {
-  asShell, heldWrites, resetSoftMoveForTests, setSoftMove, SOFT_MAX_REPUSH, SOFT_RELOAD_MS,
+  asShell, heldWrites, resetSoftMoveForTests, setSoftMove, SOFT_MAX_REPUSH, SOFT_RELOAD_MS, SOFT_REPUSH_MS,
   softMoveStep,
 } from "../lib/soft-move";
 
@@ -87,17 +87,27 @@ describe("the history guard", () => {
   });
 });
 
-describe("the watchdog's rule", () => {
-  const base = { wrongRenders: 0, elapsedMs: 0, repushes: 0, reloaded: false, typed: false };
-  it("asks again when an answer for another URL arrived, a bounded number of times", () => {
+describe("the watchdog's rule (#519 measured: both page loads at 20 s, no re-push, mid-stall)", () => {
+  const base = { wrongRenders: 0, answering: false, elapsedMs: 0, repushes: 0, reloaded: false, typed: false };
+  it("never re-pushes or loads the page while the server is answering, however long it takes", () => {
+    for (const elapsedMs of [SOFT_REPUSH_MS, SOFT_RELOAD_MS, 5 * SOFT_RELOAD_MS]) {
+      expect(softMoveStep({ ...base, answering: true, elapsedMs })).toBe("wait");
+      expect(softMoveStep({ ...base, answering: true, elapsedMs, wrongRenders: 2, repushes: 1 })).toBe("wait");
+    }
+  });
+  it("re-pushes a dropped move (an answer for another URL, or nothing out after SOFT_REPUSH_MS), bounded", () => {
     expect(softMoveStep({ ...base, wrongRenders: 1 })).toBe("repush");
+    expect(softMoveStep({ ...base, elapsedMs: SOFT_REPUSH_MS - 1 })).toBe("wait");
+    expect(softMoveStep({ ...base, elapsedMs: SOFT_REPUSH_MS })).toBe("repush");
     expect(softMoveStep({ ...base, wrongRenders: 1, repushes: SOFT_MAX_REPUSH })).toBe("wait");
   });
-  it("waits on a slow move, then loads it as a page once, never with a draft", () => {
-    expect(softMoveStep({ ...base, elapsedMs: SOFT_RELOAD_MS - 1 })).toBe("wait");
-    expect(softMoveStep({ ...base, elapsedMs: SOFT_RELOAD_MS })).toBe("reload");
-    expect(softMoveStep({ ...base, elapsedMs: SOFT_RELOAD_MS, reloaded: true })).toBe("wait");
-    expect(softMoveStep({ ...base, elapsedMs: SOFT_RELOAD_MS, typed: true })).toBe("wait");
+  it("loads the page only after a re-push and SOFT_RELOAD_MS with nothing on its way; once; never with a draft", () => {
+    expect(SOFT_RELOAD_MS).toBeGreaterThanOrEqual(45_000);
+    expect(softMoveStep({ ...base, elapsedMs: SOFT_RELOAD_MS })).toBe("repush");        // never without a re-push first
+    expect(softMoveStep({ ...base, elapsedMs: SOFT_RELOAD_MS - 1, repushes: 1 })).toBe("wait");
+    expect(softMoveStep({ ...base, elapsedMs: SOFT_RELOAD_MS, repushes: 1 })).toBe("reload");
+    expect(softMoveStep({ ...base, elapsedMs: SOFT_RELOAD_MS, repushes: 1, reloaded: true })).toBe("wait");
+    expect(softMoveStep({ ...base, elapsedMs: SOFT_RELOAD_MS, repushes: 1, typed: true })).toBe("wait");
   });
 });
 

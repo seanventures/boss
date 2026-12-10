@@ -17389,6 +17389,10 @@ CREATE INDEX IF NOT EXISTS idx_metatron_turns_live
 CREATE INDEX IF NOT EXISTS idx_metatron_turns_tool_deadline
   ON metatron_turns (tool_deadline_at)
   WHERE status = 'awaiting_tool_result' AND tool_deadline_at IS NOT NULL;
+-- WHO RUNS A TURN (BOSSAPP-1642, services/metatron_turns.runner_alive): the api_processes id of
+-- the process whose thread runs it. A cancel, a tool result or a stream on another process asks
+-- this row (and that process's liveness), never its own memory.
+ALTER TABLE metatron_turns ADD COLUMN IF NOT EXISTS runner_process TEXT;
 
 CREATE TABLE IF NOT EXISTS metatron_turn_events (
   id BIGSERIAL PRIMARY KEY,

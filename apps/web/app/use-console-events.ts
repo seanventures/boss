@@ -19,7 +19,14 @@ import { notifyChanged } from "./changed";
  * nothing.
  */
 export function useConsoleEvents(coordinator: RefreshCoordinator, projectId: string | null,
-                                 activeArea: string): void {
+                                 activeArea: string, canReadOrg = false): void {
+  // ONE STREAM FOR EVERY PROJECT (#519 measured 30 reopens in ~8 min): a person who may read the
+  // org's activity gets the org's stream from the start, filtered to the project per tab, so a
+  // project switch never reopens it.
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.EventSource !== "function") return;
+    liveHub().preferOrg(canReadOrg);
+  }, [canReadOrg]);
   const area = useRef(activeArea);
   area.current = activeArea;
   useEffect(() => {

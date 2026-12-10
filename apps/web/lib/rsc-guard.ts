@@ -11,8 +11,9 @@
  * The console's fetch wrapper (lib/px-cache.ts) sends every RSC request (not a prefetch: Next
  * handles a failed prefetch itself) through `fetchRsc`:
  *
- *   * a TRANSIENT failure (the request rejected, or 502/503/504) is asked once more after
- *     RSC_RETRY_MS; only if that fails too does Next get the failure (and load the page, as before);
+ *   * a TRANSIENT failure (the request rejected, or 502/503/504) that came back quickly is asked
+ *     ONCE more after RSC_RETRY_MS; one that took longer than RSC_NO_RETRY_AFTER_MS is a stall
+ *     and is not (retries never stack behind a stall). Only then does Next get the failure;
  *   * every answer that would make Next load the page is RECORDED (`boss.navfail` in this tab's
  *     sessionStorage: path, status, content type, whether it was retried) and, on the page that
  *     loads next, published as `window.__bossHardNav` — so the measurement says which it was.
@@ -21,7 +22,10 @@
  * answer, not a failure).
  */
 
-export const RSC_RETRY_MS = 300;
+export const RSC_RETRY_MS = 1_000;
+/** An attempt that took longer than this is a stall, not a blip: it is not asked again (the
+ *  retry would wait behind the same stall; #519 measured 5 RSC GETs of 4-8 s on one move). */
+export const RSC_NO_RETRY_AFTER_MS = 3_000;
 const TRANSIENT = new Set([502, 503, 504]);
 const RECORD_KEY = "boss.navfail";
 const FLIGHT = "text/x-component";
@@ -75,11 +79,13 @@ export async function fetchRsc(send: Fetch, input: RequestInfo | URL, init?: Req
   const once = async (): Promise<{ r: Response | null; e: unknown }> => {
     try { return { r: await send(input, init), e: null }; } catch (e) { return { r: null, e }; }
   };
+  const started = Date.now();
   let first = await once();
   if (first.e && aborted(init, first.e)) throw first.e;
+  const took = Date.now() - started;
   const transient = (x: { r: Response | null; e: unknown }) => x.r === null || TRANSIENT.has(x.r.status);
   let retried = false;
-  if (transient(first)) {
+  if (transient(first) && took <= RSC_NO_RETRY_AFTER_MS) {
     retried = true;
     await wait(RSC_RETRY_MS);
     if (init?.signal?.aborted) { if (first.e) throw first.e; return first.r!; }
