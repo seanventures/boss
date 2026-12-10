@@ -750,6 +750,17 @@ def decide_all(engine: Engine, settings: Any, *, actor: str = "boss",
 # single-flight and the cooldown hold whichever API worker process answers; a pass whose process
 # died is not "running" any more.
 PASS_KEEP_SECONDS = 24 * 3600
+#: A pass "running" longer than this is not running (its end was never recorded): failed.
+PASS_MAX_SECONDS = 1800
+#: An end that could not be recorded is retried this often, for at most PASS_MAX_SECONDS.
+PASS_RETRY_SECONDS = 2.0
+
+
+def _pass_running(current: Any) -> bool:
+    """A pass that is running now: by a live process, and within PASS_MAX_SECONDS."""
+    return (isinstance(current, dict) and current.get("state") == "running"
+            and time.time() - float(current.get("started_at") or 0.0) < PASS_MAX_SECONDS
+            and _pass_alive(current.get("by")))
 
 
 def _pass_key(project_id: str) -> str:
@@ -773,8 +784,9 @@ def model_pass_status(project_id: str) -> dict[str, Any]:
     got = shared_state.get(_pass_key(project_id))
     if not isinstance(got, dict):
         return {"state": "idle"}
-    if got.get("state") == "running" and not _pass_alive(got.get("by")):
-        return {**got, "state": "failed", "result": {"error": "the pass's process ended"}}
+    if got.get("state") == "running" and not _pass_running(got):
+        return {k: v for k, v in got.items() if k != "by"} | {
+            "state": "failed", "result": {"error": "the pass ended without recording its end"}}
     return {k: v for k, v in got.items() if k != "by"}
 
 
@@ -793,7 +805,7 @@ def start_model_pass(engine: Engine, settings: Any, project_id: str, *, actor: s
 
     def claim(current: Any) -> Any:
         current = current if isinstance(current, dict) else {}
-        if current.get("state") == "running" and _pass_alive(current.get("by")):
+        if _pass_running(current):
             answer.update({k: v for k, v in current.items() if k != "by"}, state="running")
             return current
         last = float(current.get("finished_at") or 0.0)
@@ -816,9 +828,21 @@ def start_model_pass(engine: Engine, settings: Any, project_id: str, *, actor: s
         except Exception as error:  # noqa: BLE001
             _log.warning("agent template model pass failed for %s", project_id, exc_info=True)
             result, state = {"error": f"{type(error).__name__}"}, "failed"
-        shared_state.put(_pass_key(project_id),
-                         {"state": state, "started_at": now, "finished_at": time.time(),
-                          "result": result, "by": me}, ttl=PASS_KEEP_SECONDS)
+        ended = {"state": state, "started_at": now, "finished_at": time.time(),
+                 "result": result, "by": me}
+        # NEVER FIRE-AND-FORGET: an end that cannot be written now is retried (PASS_MAX_SECONDS
+        # bounds "running" whatever happens).
+        until = time.monotonic() + PASS_MAX_SECONDS
+        while True:
+            try:
+                shared_state.put(_pass_key(project_id), ended, ttl=PASS_KEEP_SECONDS)
+                return
+            except Exception:  # noqa: BLE001
+                _log.warning("agent template pass end not recorded for %s; retrying",
+                             project_id, exc_info=True)
+                if time.monotonic() >= until:
+                    return
+                time.sleep(PASS_RETRY_SECONDS)
 
     threading.Thread(target=run, name=f"agent-templates-{project_id}", daemon=True).start()
     return {"state": "started", "started_at": now}

@@ -96,3 +96,50 @@ def test_a_match_again_pass_in_a_sibling_is_one_pass_seen_everywhere(engine):
     cooling = agent_templates.start_model_pass(engine, SimpleNamespace(), project, actor="ceo")
     assert cooling["state"] == "cooldown"
     shared_state.forget(agent_templates._pass_key(project))
+
+
+# ── review round 3: releases are never fire-and-forget ──────────────────────────────────────────
+
+def test_a_failed_unclaim_is_retried(engine, monkeypatch):
+    from boss_engine import shared_state
+
+    key = (PROJECT, f"wf-{uuid.uuid4().hex[:6]}", "", "hash")
+    assert step_staffing._claim(key) is None
+    real = shared_state.forget
+    calls = {"n": 0}
+
+    def blip(k, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("database blip")
+        return real(k, **kw)
+
+    monkeypatch.setattr(shared_state, "forget", blip)
+    monkeypatch.setattr(step_staffing, "UNCLAIM_RETRY_SECONDS", 0.05)
+    step_staffing._unclaim(key)
+    end = time.monotonic() + 10
+    while shared_state.get(step_staffing._claim_key(key)) is not None:
+        assert time.monotonic() < end, "the claim was never released"
+        time.sleep(0.05)
+
+
+def test_a_pass_running_past_its_bound_is_not_running(engine, monkeypatch):
+    from boss_engine import shared_state
+    from boss_engine.services.api_processes import current_id
+
+    project = PROJECT
+    shared_state.put(agent_templates._pass_key(project),
+                     {"state": "running", "started_at": time.time() - 2 * agent_templates.PASS_MAX_SECONDS,
+                      "finished_at": None, "result": None, "by": current_id()}, ttl=600)
+    assert agent_templates.model_pass_status(project)["state"] == "failed"
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(agent_templates, "decide_project", lambda *_a, **_k: {"decided": 0})
+    again = agent_templates.start_model_pass(engine, SimpleNamespace(), project, actor="ceo",
+                                             force=True)
+    assert again["state"] == "started", "a pass whose end was lost never blocks Match again"
+    end = time.monotonic() + 15
+    while agent_templates.model_pass_status(project)["state"] == "running":
+        assert time.monotonic() < end
+        time.sleep(0.1)
+    shared_state.forget(agent_templates._pass_key(project))

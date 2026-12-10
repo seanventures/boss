@@ -1802,13 +1802,35 @@ def _claim(key: tuple[str, str, str, str]) -> Optional[str]:
     return seen.get("by")
 
 
+#: A release of the claim that failed is retried this often, for at most CLAIM_TTL_SECONDS (the
+#: claim's own ttl ends it after that anyway).
+UNCLAIM_RETRY_SECONDS = 2.0
+
+
 def _unclaim(key: tuple[str, str, str, str]) -> None:
+    """Give the judgment's claim up. NEVER FIRE-AND-FORGET: retried in the background when it
+    fails, so a blip never leaves other processes waiting on a judgment that has landed."""
     from .. import shared_state
 
     try:
         shared_state.forget(_claim_key(key))
-    except Exception:  # noqa: BLE001 — the ttl ends it
-        _log.debug("staffing claim not released", exc_info=True)
+        return
+    except Exception:  # noqa: BLE001
+        _log.warning("staffing claim not released; retrying", exc_info=True)
+
+    def _retry() -> None:
+        import time as _time
+
+        until = _time.monotonic() + CLAIM_TTL_SECONDS
+        while _time.monotonic() < until:
+            _time.sleep(UNCLAIM_RETRY_SECONDS)
+            try:
+                shared_state.forget(_claim_key(key))
+                return
+            except Exception:  # noqa: BLE001
+                continue
+
+    threading.Thread(target=_retry, name="boss-staffing-unclaim", daemon=True).start()
 
 
 def _judged_elsewhere(key: tuple[str, str, str, str]) -> Optional[str]:
