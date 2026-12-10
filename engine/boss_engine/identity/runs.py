@@ -566,8 +566,6 @@ def publish_egress(*, raw_hash: str, token: str, strict: bool = True) -> bool:
     return ok
 
 
-#: credential hash -> the run's verified egress claims (in the egress process's memory).
-_EGRESS: dict[str, RunTokenClaims] = {}
 
 
 def register_egress(*, raw_hash: str, token: str, db: Any) -> RunTokenClaims:
@@ -580,8 +578,15 @@ def register_egress(*, raw_hash: str, token: str, db: Any) -> RunTokenClaims:
     if raw.get("aud") != AUD_EGRESS or raw.get("iss") != tokens.issuer():
         raise tokens.TokenError("unauthenticated", 401, "not_an_egress_token")
     claims = tokens._parse_claims(raw)
-    with _lock:
-        _EGRESS[raw_hash] = claims
+    # THE VERIFIED CLAIMS GO ON THE CREDENTIAL'S ROW (BOSSAPP-1642), never the token itself (the
+    # table keeps hashes only): every API or egress process resolves the credential from the row,
+    # not from the memory of the one that registered it.
+    import json
+
+    from sqlalchemy import text
+
+    db.execute(text("UPDATE identity_egress_credentials SET egress_claims = CAST(:c AS jsonb) "
+                    "WHERE token_hash = :h"), {"c": json.dumps(raw, default=str), "h": raw_hash})
     return claims
 
 
@@ -594,8 +599,9 @@ def resolve_egress(raw: Optional[str], *, db: Any, peer: Optional[str] = None) -
     if not raw or not raw.startswith(EGRESS_PREFIX) or len(raw) > 128:
         raise tokens.TokenError("unauthenticated", 401, "no_egress_credential")
     h = _hash(raw)
-    row = db.execute(text("SELECT token_hash, run_id, jti, revoked_at, expires_at, sandbox_id "
-                          "FROM identity_egress_credentials WHERE token_hash = :h"), {"h": h}).mappings().first()
+    row = db.execute(text("SELECT token_hash, run_id, jti, revoked_at, expires_at, sandbox_id, "
+                          "egress_claims FROM identity_egress_credentials WHERE token_hash = :h"),
+                     {"h": h}).mappings().first()
     if row is None or row["revoked_at"] is not None or row["expires_at"] <= datetime.now(timezone.utc):
         raise tokens.TokenError("unauthenticated", 401, "egress_credential_dead")
     if str(row.get("sandbox_id") or "") == "host:":
@@ -603,9 +609,17 @@ def resolve_egress(raw: Optional[str], *, db: Any, peer: Optional[str] = None) -
         # proves the VM; presented here directly it is worthless (P8b S11).
         raise tokens.TokenError("unauthenticated", 401, "egress_host_route_only")
     _check_network(db, row, peer)
-    with _lock:
-        claims = _EGRESS.get(h)
+    registered = row.get("egress_claims")
+    if isinstance(registered, str):
+        import json
+
+        registered = json.loads(registered)
+    claims = tokens._parse_claims(registered) if registered else None
     if claims is None or claims.task.run_id != row["run_id"]:
+        raise tokens.TokenError("unauthenticated", 401, "egress_not_registered")
+    if claims.jti != row["jti"]:
+        # The row names the run's CURRENT egress token (renewal moves it): claims kept from an
+        # older token never resolve, however long that token itself still lives.
         raise tokens.TokenError("unauthenticated", 401, "egress_not_registered")
     if claims.exp <= int(datetime.now(timezone.utc).timestamp()) - tokens.CLOCK_SKEW_SECONDS:
         raise tokens.TokenError("unauthenticated", 401, "egress_token_expired")   # the supervisor stopped renewing
