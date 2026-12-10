@@ -37,8 +37,6 @@ STATE: dict[str, tuple[str, str, str, str]] = {
         ''),
     'apps/api/app/routers/improve.py:_RESOLVED': ('cache', '', 'DNS resolution of trusted proxy names, TTL 60s',
         ''),
-    'apps/api/app/routers/itsm_connectors.py:_SN_ADAPTERS': ('truth', 'M', 'ServiceNow adapters per org/project holding changeset<->change-request links in memory',
-        'itsm_change_links table keyed (org, changeset)/(org, sys_id); adapter rebuilt per request'),
     'engine/boss_engine/app_links/console.py:LINK_GENERATED_METRIC': ('process', '', "link_generated_total counter for this process's telemetry",
         ''),
     'engine/boss_engine/app_links/run_env.py:_ENV': ('process', '', 'app-link env per run this process executes',
@@ -432,12 +430,12 @@ STATE: dict[str, tuple[str, str, str, str]] = {
 #: Module-level objects that keep truth in their own attributes (the container scan cannot see
 #: inside an instance).
 SINGLETONS: dict[str, tuple[str, str, str, str]] = {
-    'apps/api/app/routers/gap_1242.py:default_service': ('truth', 'M', 'ElementSelectService: change receipts (dedupe), effects, reserved budget, dead letters in memory',
-        'element_select_receipts / dead_letters tables keyed by dedupe_key'),
-    'apps/api/app/routers/itsm_connectors.py:_RECEIPT_STORE': ('truth', 'M', 'ITSM idempotent receipts (org, dedupe_key) and audit list in memory; replay check fails across workers',
-        'receipts table via ReceiptService (already mirrored when a connection is passed); make it the only store'),
+    'apps/api/app/routers/gap_1242.py:default_service': ('registry', '', 'a handle to the element-select ledger, kept in shared_state (SharedElementSelectService); the same in every process',
+        ''),
+    'apps/api/app/routers/itsm_connectors.py:_RECEIPT_STORE': ('registry', '', 'a handle to the ITSM receipts and audit tables (DbReceiptStore); the same in every process',
+        ''),
     'engine/boss_engine/services/model_rate_limiter.py:_singleton': ('process', '', "the limiter handle; with the install-wide lanes its own lane is only a conservative floor used when the database cannot be reached (concurrency, AIMD cap, backoff and pacing are model_call_lanes / model_call_slots)",
         ''),
-    'engine/boss_engine/services/provider_terms.py:_TERMS': ('truth', 'M', 'ProviderTerms: recorded provider facts, disclosures, dedupe and the one run each allows, held in process',
-        'provider_terms_facts / disclosures tables with dedupe unique key and consumed_at'),
+    'engine/boss_engine/services/provider_terms.py:_TERMS': ('registry', '', 'a handle to provider_terms_facts / provider_terms_disclosures; the same in every process',
+        ''),
 }
