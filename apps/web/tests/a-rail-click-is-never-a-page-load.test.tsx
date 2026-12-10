@@ -181,6 +181,9 @@ beforeEach(() => {
   resetSoftMoveForTests();
   resetWarmForTests();
   activityGot = [];
+  // No test here reaches a network: every read (and every warmed one) answers locally.
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
+  watchWrites();
   who.me = null; who.org = null; who.deny = [];
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
@@ -209,6 +212,7 @@ afterEach(async () => {
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 it("opens an area not on the page with a soft navigation, never a document load", async () => {

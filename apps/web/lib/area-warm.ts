@@ -29,6 +29,12 @@
 export const LEARN_WINDOW_MS = 4_000;
 export const MAX_PER_AREA = 10;
 export const WARM_TTL_MS = 15_000;
+/** Warming requests in flight at once: warming never holds more than these of the browser's six
+ *  connections to the host (#511): with the event stream holding one, a navigation always has at
+ *  least two. */
+export const MAX_WARM_IN_FLIGHT = 3;
+/** Warmed answers held in memory, in all. */
+export const MAX_WARM_BYTES = 2 * 1024 * 1024;
 /** The init flag a warming request carries (the fetch wrapper passes it straight through). */
 export const WARM_MARK = "__bossWarm";
 
@@ -40,7 +46,26 @@ type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 let scope: string | null = null;
 let learned: Record<string, string[]> | null = null;
 let recording: { area: string; project: string | null; until: number; urls: string[] } | null = null;
-const warm = new Map<string, { at: number; p: Promise<Response>; area: string; template: string; pressed: boolean }>();
+/** A warmed answer, READ WHOLE as it arrives: an unread body keeps its connection (the browser
+ *  holds the socket while the stream waits for a reader), and a warmed answer may never be taken. */
+type Buffered = { status: number; statusText: string; headers: [string, string][]; body: ArrayBuffer | null };
+type Entry = {
+  url: string; at: number; area: string; template: string; pressed: boolean;
+  state: "queued" | "flying" | "done";
+  abort: AbortController | null;
+  p: Promise<Buffered | null>;
+  settle: (b: Buffered | null) => void;
+  bytes: number;
+  /** Discarded (dropped, expired, over budget): never served. */
+  dropped: boolean;
+  /** Handed to the area's fetch: its bytes are the area's now, not the warm budget's. */
+  taken: boolean;
+};
+const warm = new Map<string, Entry>();
+const queue: Entry[] = [];
+let flyingNow = 0;
+let bytesHeld = 0;
+let fetcherNow: Fetch | null = null;
 let now: () => number = () => Date.now();
 let warmedCount = 0;
 let servedCount = 0;
@@ -70,13 +95,67 @@ function save(): void {
   try { store()?.setItem(`${STORE_PREFIX}${scope}`, JSON.stringify(learned)); } catch { /* full or refused */ }
 }
 
+/** How long each learned read took last time (ms), so the slowest is asked first: with at most
+ *  MAX_WARM_IN_FLIGHT at once, the one the area waits on longest must not wait in the queue. */
+let durations: Record<string, number> | null = null;
+function loadMs(): Record<string, number> {
+  if (durations) return durations;
+  durations = {};
+  if (!scope) return durations;
+  try {
+    const parsed = JSON.parse(store()?.getItem(`${STORE_PREFIX}${scope}~ms`) ?? "null");
+    if (parsed && typeof parsed === "object") {
+      for (const [k, v] of Object.entries(parsed)) if (typeof v === "number") durations[k] = v;
+    }
+  } catch { /* unreadable */ }
+  return durations;
+}
+
+/** The wrapper's note when a read it passed on has answered (a learned one's time is kept). */
+export function noteReadTook(input: RequestInfo | URL, init: RequestInit | undefined, ms: number): void {
+  if (!scope && !learned) return;
+  const key = readKey(input, init);
+  if (!key) return;
+  const all = load();
+  const ms0 = loadMs();
+  let hit = false;
+  for (const list of Object.values(all)) {
+    for (const t of list) {
+      // The project placeholder matches any value there.
+      const re = new RegExp(`^${t.split(PROJECT).map(escapeRe).join("[^&/?#]+")}$`);
+      if (re.test(key)) { ms0[t] = Math.round(ms); hit = true; }
+    }
+  }
+  if (!hit || !scope) return;
+  const keep = new Set(Object.values(all).flat());
+  for (const k of Object.keys(ms0)) if (!keep.has(k)) delete ms0[k];
+  try { store()?.setItem(`${STORE_PREFIX}${scope}~ms`, JSON.stringify(ms0)); } catch { /* full */ }
+}
+
 /** Who is signed in (lib/px-cache.ts setPxCacheScope): what was learned is theirs. */
 export function setWarmScope(next: string | null): void {
   if (next === scope) return;
+  // What one person's areas read (project and run ids, a search's `q=`) leaves with them, at
+  // rest too, the way their drafts do (lib/px-cache.ts setPxCacheScope).
+  if (scope !== null) dropLearned(); else if (next !== null) dropLearned(`${STORE_PREFIX}${next}`);
   scope = next;
   learned = null;
+  durations = null;
   recording = null;
-  warm.clear();
+  dropWarm();
+}
+
+/** Forget every person's learned reads in this browser (sign-out), or all but `keep`'s. */
+export function dropLearned(keep?: string): void {
+  const st = store();
+  if (!st) return;
+  try {
+    for (let i = st.length - 1; i >= 0; i -= 1) {
+      const k = st.key(i);
+      if (k && k.startsWith(STORE_PREFIX) && k !== keep && k !== `${keep}~ms`) st.removeItem(k);
+    }
+  } catch { /* storage refused */ }
+  if (!keep) { learned = null; durations = null; }
 }
 
 /** A same-origin GET path+query, or null when this request is not one to learn or serve. */
@@ -153,23 +232,87 @@ export function learnedReads(area: string): string[] {
 export function warmArea(area: string, project: string | null, fetcher: Fetch,
                          how: "press" | "dwell" = "press"): number {
   sweep();
-  const list = load()[area] ?? [];
+  fetcherNow = fetcher;
+  const ms = loadMs();
+  const list = [...(load()[area] ?? [])].sort((a, b) => (ms[b] ?? 0) - (ms[a] ?? 0));
   let n = 0;
   for (const t of list) {
     const url = urlFrom(t, project);
     if (!url) continue;
     const have = warm.get(url);
     if (have && now() - have.at < WARM_TTL_MS) { if (how === "press") have.pressed = true; continue; }
-    let p: Promise<Response>;
-    try {
-      p = fetcher(url, { cache: "no-store", credentials: "same-origin", [WARM_MARK]: true } as RequestInit);
-    } catch { continue; }
-    p.catch(() => { if (warm.get(url)?.p === p) warm.delete(url); });
-    warm.set(url, { at: now(), p, area, template: t, pressed: how === "press" });
+    if (have) discard(have);
+    let settle: (b: Buffered | null) => void = () => {};
+    const p = new Promise<Buffered | null>((r) => { settle = r; });
+    const e: Entry = { url, at: now(), area, template: t, pressed: how === "press", state: "queued",
+                       abort: null, p, settle, bytes: 0, dropped: false, taken: false };
+    warm.set(url, e);
+    queue.push(e);
     warmedCount += 1;
     n += 1;
   }
+  pump();
   return n;
+}
+
+const NULL_BODY = new Set([101, 204, 205, 304]);
+
+/** Start queued warms while fewer than MAX_WARM_IN_FLIGHT fly and the byte budget allows. */
+function pump(): void {
+  while (flyingNow < MAX_WARM_IN_FLIGHT && queue.length && bytesHeld < MAX_WARM_BYTES) {
+    const e = queue.shift()!;
+    if (warm.get(e.url) !== e || e.state !== "queued") continue;
+    const fetcher = fetcherNow;
+    if (!fetcher) { discard(e); continue; }
+    e.state = "flying";
+    e.abort = typeof AbortController === "function" ? new AbortController() : null;
+    flyingNow += 1;
+    let p: Promise<Response>;
+    try {
+      p = fetcher(e.url, { cache: "no-store", credentials: "same-origin", signal: e.abort?.signal,
+                           [WARM_MARK]: true } as RequestInit);
+    } catch {
+      flyingNow -= 1;
+      discard(e);
+      continue;
+    }
+    void p.then(async (r) => {
+      // Read whole at once: the connection goes back to the pool now, taken or not.
+      const body = NULL_BODY.has(r.status) ? null : await r.arrayBuffer();
+      return { status: r.status, statusText: r.statusText, headers: [...r.headers.entries()], body } as Buffered;
+    }).then((b) => {
+      flyingNow -= 1;
+      if (e.dropped) { e.settle(null); pump(); return; }   // dropped meanwhile
+      e.state = "done";
+      if (!e.taken) {
+        e.bytes = b.body?.byteLength ?? 0;
+        bytesHeld += e.bytes;
+        // Over the budget: this answer goes, and nothing still queued is asked for.
+        if (bytesHeld > MAX_WARM_BYTES) { discard(e); for (const q of queue.splice(0)) discard(q); pump(); return; }
+      }
+      e.settle(b);
+      pump();
+    }, () => {
+      flyingNow -= 1;
+      discard(e);
+      e.settle(null);
+      pump();
+    });
+  }
+  // Over the byte budget: what is still queued is not asked for.
+  if (bytesHeld >= MAX_WARM_BYTES) for (const e of queue.splice(0)) discard(e);
+}
+
+/** Forget an entry: a flying request is cancelled, a buffered body released. */
+function discard(e: Entry): void {
+  if (e.dropped) return;
+  e.dropped = true;
+  if (warm.get(e.url) === e) warm.delete(e.url);
+  const i = queue.indexOf(e);
+  if (i >= 0) queue.splice(i, 1);
+  if (e.state === "flying") { try { e.abort?.abort(); } catch { /* gone */ } }
+  if (e.state === "done") { bytesHeld = Math.max(0, bytesHeld - e.bytes); e.bytes = 0; }
+  if (e.state !== "flying") { e.settle(null); e.state = "done"; }
 }
 
 /** A warmed read nobody took within WARM_TTL_MS was not one the area makes as it opens (a
@@ -179,7 +322,7 @@ export function warmArea(area: string, project: string | null, fetcher: Fetch,
 function sweep(): void {
   for (const [url, w] of warm) {
     if (now() - w.at <= WARM_TTL_MS) continue;
-    warm.delete(url);
+    discard(w);
     // Only when the area WAS opened: a rest on its rail item that led nowhere says nothing.
     if (!w.pressed) continue;
     const all = load();
@@ -199,10 +342,17 @@ export function takeWarm(input: RequestInfo | URL, init?: RequestInit): Promise<
   if (!key) return null;
   const hit = warm.get(key);
   if (!hit) return null;
+  // Not started yet: the area asks for itself, now.
+  if (hit.state === "queued" || now() - hit.at > WARM_TTL_MS) { discard(hit); return null; }
   warm.delete(key);
-  if (now() - hit.at > WARM_TTL_MS) return null;
   servedCount += 1;
-  return hit.p.then((r) => r.clone());
+  hit.taken = true;
+  if (hit.bytes) { bytesHeld = Math.max(0, bytesHeld - hit.bytes); hit.bytes = 0; }
+  return hit.p.then((b) => {
+    if (!b) throw new Error("warm read dropped");
+    return new Response(b.body === null ? null : b.body.slice(0), {
+      status: b.status, statusText: b.statusText, headers: b.headers });
+  });
 }
 
 /** Whether a request is a warming one (the wrapper passes it on untouched and uncounted). */
@@ -212,11 +362,12 @@ export function isWarming(init?: RequestInit): boolean {
 
 /** Something changed (a write): no warmed answer outlives it. */
 export function dropWarm(): void {
-  warm.clear();
+  for (const e of [...warm.values()]) discard(e);
+  queue.length = 0;
 }
 
-export function warmStats(): { warmed: number; served: number; pending: number } {
-  return { warmed: warmedCount, served: servedCount, pending: warm.size };
+export function warmStats(): { warmed: number; served: number; pending: number; flying: number; bytes: number } {
+  return { warmed: warmedCount, served: servedCount, pending: warm.size, flying: flyingNow, bytes: bytesHeld };
 }
 
 /** Tests: a clock, and forget everything. */
@@ -224,8 +375,12 @@ export function resetWarmForTests(clock?: () => number): void {
   now = clock ?? (() => Date.now());
   scope = null;
   learned = null;
+  durations = null;
   recording = null;
-  warm.clear();
+  dropWarm();
+  flyingNow = 0;
+  bytesHeld = 0;
+  fetcherNow = null;
   warmedCount = 0;
   servedCount = 0;
 }

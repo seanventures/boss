@@ -19,7 +19,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  LEARN_WINDOW_MS, WARM_TTL_MS, dropWarm, finishLearning, learnArea, learnedReads, noteRead,
+  LEARN_WINDOW_MS, WARM_TTL_MS, dropWarm, finishLearning, learnArea, learnedReads, noteRead, noteReadTook,
   resetWarmForTests, setWarmScope, takeWarm, templateOf, urlFrom, warmArea, warmStats,
 } from "../lib/area-warm";
 
@@ -51,11 +51,12 @@ describe("what an area reads is learned, and asked again at the press", () => {
     finishLearning();
     expect(learnedReads("activity")).toEqual([
       "/api/activity/histogram?project_id={p}", "/api/activity/facets?project_id={p}"]);
-    // Another person sees nothing of it.
+    expect(window.localStorage.getItem("boss.warm1:prn_ann")).not.toBeNull();
+    // Another person signs in: nothing of it is theirs, and it leaves this browser (it holds
+    // project and run ids, a search's text), the way drafts do.
     setWarmScope("prn_bob");
     expect(learnedReads("activity")).toEqual([]);
-    setWarmScope("prn_ann");
-    expect(learnedReads("activity")).toHaveLength(2);
+    expect(window.localStorage.getItem("boss.warm1:prn_ann")).toBeNull();
   });
 
   it("asks them for the project moved to; the area's own fetch takes each answer once", async () => {
@@ -162,6 +163,7 @@ describe("the bench: measured waterfalls, first useful before and after", () => 
       learnArea(area, "p1");
       for (const u of urls) noteRead(u);
       finishLearning();
+      urls.forEach((u, i) => noteReadTook(u, undefined, reads[i]));     // how long each took
       // The press: the router's render, and (after) the area's reads beside it.
       const rendered = new Promise((r) => setTimeout(r, render + COMMIT));
       if (warmed) warmArea(area, "p1", net);
@@ -192,5 +194,82 @@ describe("the bench: measured waterfalls, first useful before and after", () => 
       "delivery_workflows: 2866 -> 2028 ms",
     ]);
     expect(warmStats().warmed).toBeGreaterThan(0);
+  });
+});
+
+describe("a warmed read never holds a connection (#511: six per host)", () => {
+  /** A fake browser pool: six connections to the host; a response holds its connection until its
+   *  body has been read to the end (an unread body is backpressure: the socket stays allocated). */
+  function pool(size = 6) {
+    let free = size;
+    let lowest = size;
+    const waiting: (() => void)[] = [];
+    const take = () => new Promise<void>((r) => { if (free > 0) { free -= 1; lowest = Math.min(lowest, free); r(); } else waiting.push(r); });
+    const give = () => { const next = waiting.shift(); if (next) { lowest = Math.min(lowest, free); next(); } else free += 1; };
+    const signals: AbortSignal[] = [];
+    const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.signal) signals.push(init.signal);
+      await take();
+      let done = false;
+      const release = () => { if (!done) { done = true; give(); } };
+      init?.signal?.addEventListener("abort", release);
+      const body = new ReadableStream<Uint8Array>({
+        pull(c) { c.enqueue(new TextEncoder().encode("{\"rows\":[]}")); c.close(); release(); },
+        cancel() { release(); },
+      });
+      return new Response(body, { status: 200 });
+    });
+    return { fetcher, free: () => free, lowest: () => lowest, take, signals };
+  }
+
+  function learn(area: string, n: number) {
+    learnArea(area, "p1");
+    for (let i = 0; i < n; i += 1) noteRead(`/api/${area}/view${i}?project_id=p1`);
+    finishLearning();
+  }
+  const settle = async () => { for (let i = 0; i < 30; i += 1) await new Promise((r) => setTimeout(r, 0)); };
+
+  it("reads every warmed body whole as it arrives, taken or not", async () => {
+    const p = pool();
+    learn("activity", 3);
+    warmArea("activity", "p1", p.fetcher, "dwell");
+    await settle();
+    expect(p.free()).toBe(6);                                   // every connection back in the pool
+    const got = takeWarm("/api/activity/view0?project_id=p1");
+    expect(await (await got!).json()).toEqual({ rows: [] });     // and still served whole
+  });
+
+  it("cancels what it drops: flying requests are aborted, queued ones never start", async () => {
+    const p = pool();
+    learn("activity", 8);
+    warmArea("activity", "p1", p.fetcher, "dwell");
+    expect(p.fetcher).toHaveBeenCalledTimes(3);                 // MAX_WARM_IN_FLIGHT
+    dropWarm();
+    expect(p.signals.every((s) => s.aborted)).toBe(true);
+    await settle();
+    expect(p.fetcher).toHaveBeenCalledTimes(3);                 // the queued five never asked
+    expect(p.free()).toBe(6);
+    expect(warmStats().pending).toBe(0);
+  });
+
+  it("a dwell over three areas never leaves fewer than two connections for the next navigation", async () => {
+    const p = pool();
+    await p.take();                                             // the browser's one event stream
+    for (const a of ["activity", "observability", "delivery_workflows"]) learn(a, 10);
+    for (const a of ["activity", "observability", "delivery_workflows"]) warmArea(a, "p1", p.fetcher, "dwell");
+    expect(p.free()).toBeGreaterThanOrEqual(2);
+    await settle();
+    expect(p.lowest()).toBeGreaterThanOrEqual(2);
+    expect(p.free()).toBe(5);                                   // all warm reads done, bodies read
+  });
+
+  it("holds at most MAX_WARM_BYTES of warmed answers; past it, nothing more is asked", async () => {
+    const big = "x".repeat(900 * 1024);
+    const fetcher = vi.fn(async () => new Response(big));
+    learn("activity", 6);
+    warmArea("activity", "p1", fetcher, "dwell");
+    await settle();
+    expect(warmStats().bytes).toBeLessThanOrEqual(2 * 1024 * 1024);
+    expect(fetcher.mock.calls.length).toBeLessThan(6);
   });
 });

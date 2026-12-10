@@ -28,7 +28,7 @@
  */
 
 /** A kept answer older than this is not drawn after a page load (it would mislead, not help). */
-import { dropWarm, isWarming, noteRead, setWarmScope, takeWarm } from "./area-warm";
+import { dropLearned, dropWarm, isWarming, noteRead, noteReadTook, setWarmScope, takeWarm } from "./area-warm";
 import { onChanged } from "../app/changed";
 import { WRITING_GET_TWIN_HEADER, WRITING_GET_TWIN_SUFFIX } from "./writing-get";
 
@@ -147,6 +147,7 @@ export function watchWrites(): void {
       if (answer) return answer;
     }
     if (!warming) noteRead(input, init);
+    const started = Date.now();
     let counted = false;
     try { counted = !warming && !hasHeader(input, init, PREFETCH_HEADER); } catch { counted = true; }
     if (counted) flying += 1;
@@ -156,6 +157,7 @@ export function watchWrites(): void {
     } finally {
       if (counted) flying = Math.max(0, flying - 1);
     }
+    if (!warming) { try { noteReadTook(input, init, Date.now() - started); } catch { /* diagnostics */ } }
     try {
       if (endsKeptAnswers(input, init, response)) pxChanged();
     } catch { /* never fail a request over the cache */ }
@@ -239,6 +241,9 @@ export function setPxCacheScope(next: string | null): void {
 
 /** Sign-out: empty this tab's kept reads before leaving (components/identity/account-menu). */
 export function dropPxKept(): void {
+  // What each area was learned to read (area-warm: project and run ids, a search's text) too.
+  dropLearned();
+  dropWarm();
   memory.clear();
   dropKept();
   dropChatDrafts();
