@@ -68,3 +68,22 @@ def test_a_credential_registered_here_resolves_in_another_process(env, monkeypat
         c.execute(text("UPDATE identity_egress_credentials SET egress_claims = NULL "
                        "WHERE run_id = :r"), {"r": "run_ct:crun_egress_mp"})
     assert _in_another_process(shim.egress_credential) == ("refused", "egress_not_registered")
+
+
+def test_claims_of_an_older_token_never_resolve(env, monkeypatch):
+    """Review round 4 (security): the row names the run's current egress jti; registered claims
+    of another jti, however long that token still lives, are refused."""
+    install_github(monkeypatch, env)
+    g = env.grant(agents=(env.forge,), children=(), repos=("acme/web",))
+    shim = start(env, g.id, agent=env.forge, run="run_ct:crun_egress_jti", repos=("acme/web",))
+    with env.db() as c:
+        assert runs.resolve_egress(shim.egress_credential, db=c).jti == shim.tokens[AUD_EGRESS].jti
+    with env.db() as c:                       # renewal moved the row to a newer token
+        c.execute(text("UPDATE identity_egress_credentials SET jti = 'jti_newer' WHERE run_id = :r"),
+                  {"r": "run_ct:crun_egress_jti"})
+    from boss_engine.identity import tokens
+
+    with env.db() as c:
+        with pytest.raises(tokens.TokenError) as refused:
+            runs.resolve_egress(shim.egress_credential, db=c)
+    assert refused.value.reason == "egress_not_registered"

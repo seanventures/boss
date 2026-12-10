@@ -617,6 +617,10 @@ def resolve_egress(raw: Optional[str], *, db: Any, peer: Optional[str] = None) -
     claims = tokens._parse_claims(registered) if registered else None
     if claims is None or claims.task.run_id != row["run_id"]:
         raise tokens.TokenError("unauthenticated", 401, "egress_not_registered")
+    if claims.jti != row["jti"]:
+        # The row names the run's CURRENT egress token (renewal moves it): claims kept from an
+        # older token never resolve, however long that token itself still lives.
+        raise tokens.TokenError("unauthenticated", 401, "egress_not_registered")
     if claims.exp <= int(datetime.now(timezone.utc).timestamp()) - tokens.CLOCK_SKEW_SECONDS:
         raise tokens.TokenError("unauthenticated", 401, "egress_token_expired")   # the supervisor stopped renewing
     if not tokens._jti_live(db, claims.jti, claims.org_id):
