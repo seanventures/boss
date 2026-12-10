@@ -181,31 +181,31 @@ def test_service_caches_stay_bounded_under_soak(monkeypatch: pytest.MonkeyPatch)
     )
     from boss_engine.services.knowledge import service as kg_service
 
-    # 1. security_scan._RUNS & _RUNS_BY_PROJECT
+    # 1-2. security_scan and cicd_pipelines keep their runs in tables now (BOSSAPP-1642), each
+    # capped per project: nothing of them grows in a process's memory.
+    from sqlalchemy import text as _t
+
+    from boss_engine.db import get_engine
+
     security_scan.reset_store()
     try:
-        for i in range(security_scan._MAX_TOTAL_RUNS + 250):
-            pid = f"proj_{i % 10}"
+        for i in range(security_scan._MAX_RUNS_PER_PROJECT + 15):
             rid = f"scan_{i}"
-            security_scan._store_run(pid, rid, {"id": rid, "project_id": pid, "findings": ["x" * 200]})
-        assert len(security_scan._RUNS) <= security_scan._MAX_TOTAL_RUNS
-        assert all(len(v) <= security_scan._MAX_RUNS_PER_PROJECT for v in security_scan._RUNS_BY_PROJECT.values())
+            security_scan._store_run("proj_cap", rid, {"id": rid, "project_id": "proj_cap"})
+        with get_engine().connect() as c:
+            assert c.execute(_t("SELECT count(*) FROM security_scan_runs WHERE project_id = 'proj_cap'")
+                             ).scalar() == security_scan._MAX_RUNS_PER_PROJECT
     finally:
         security_scan.reset_store()
-
-    # 2. cicd_pipelines._RUNS across > _MAX_PROJECTS projects
     cicd_pipelines.reset_for_tests()
     try:
-        for i in range(cicd_pipelines._MAX_PROJECTS + 80):
-            cicd_pipelines.record_run(
-                project_id=f"proj_{i}",
-                vendor="github_actions",
-                status="passed",
-                dedupe_key=f"dedupe_{i}",
-            )
-        assert len(cicd_pipelines._RUNS) <= cicd_pipelines._MAX_PROJECTS
-        assert len(cicd_pipelines._DEDUPE) <= cicd_pipelines._MAX_PROJECTS
+        cicd_pipelines.MAX_RUNS_PER_PROJECT = 20
+        for i in range(30):
+            cicd_pipelines.record_run(project_id="proj_cap", vendor="github_actions",
+                                      status="passed", dedupe_key=f"dedupe_{i}")
+        assert cicd_pipelines.list_runs(project_id="proj_cap", limit=200)["count"] == 20
     finally:
+        cicd_pipelines.MAX_RUNS_PER_PROJECT = 500
         cicd_pipelines.reset_for_tests()
 
     # 3. people_names._CACHE
