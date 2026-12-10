@@ -41,8 +41,11 @@ class RequestMetrics:
         return (time.perf_counter() - self.started) * 1000.0
 
     def header(self) -> str:
+        # `worker`: WHICH API worker process answered (its pid), so a multi-worker install can be
+        # seen spreading requests (BOSSAPP-1642). Only with BOSS_SERVER_TIMING, like the rest.
         return (f'total;dur={self.total_ms():.1f}, db;dur={self.db_ms:.1f};desc="{self.queries} queries", '
-                f'auth;dur={self.auth_ms:.1f};desc="{self.auth_queries} queries"')
+                f'auth;dur={self.auth_ms:.1f};desc="{self.auth_queries} queries", '
+                f'worker;desc="{os.getpid()}"')
 
 
 CURRENT: ContextVar[Optional[RequestMetrics]] = ContextVar("boss_request_metrics", default=None)
