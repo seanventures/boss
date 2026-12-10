@@ -130,6 +130,7 @@ KEPT_TABLES: dict[str, str] = {
     "ha_scheduler_leases": "install job leases (which API process runs each background job), "
                            "not project data",
     "api_processes": "install API processes' heartbeats, not project data",
+    "model_breakers": "install model sources' circuit breakers, not project data",
     "director_leases": "org director leases", "director_nodes": "org director nodes",
     "extension_installs": "install extensions", "extension_job_leases": "install extension leases",
     "factory_launch_attachments": "org launch attachments", "fleet_ca": "install fleet CA",

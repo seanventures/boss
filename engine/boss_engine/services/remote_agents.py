@@ -45,7 +45,6 @@ import json
 import logging
 import os
 import re
-import threading
 import time
 import urllib.error
 import urllib.request
@@ -304,8 +303,10 @@ def _project_in_context() -> Optional[str]:
 
 # ── the spend ceiling, per BOSS run ───────────────────────────────────────────────────────────
 
-_SPENT: dict[tuple[str, str], int] = {}
-_SPENT_LOCK = threading.Lock()
+#: THE SPEND IS IN THE DATABASE (BOSSAPP-1642): per (profile, BOSS run), the cumulative cost each
+#: remote run reported, under one shared_state key ({remote run id: micros}). A run's next call may
+#: be made by another API worker process; the ceiling is the sum, whoever reads it. Kept a week.
+SPEND_KEEP_S = 7 * 24 * 3600
 
 
 def _run_key() -> str:
@@ -315,16 +316,28 @@ def _run_key() -> str:
     return str(ctx.get("run_id") or ctx.get("workflow_run_id") or "adhoc")
 
 
+def _spend_key(profile: str, run_key: str) -> str:
+    return f"remote_agent_spend:{profile}:{run_key}"
+
+
 def spent(profile: str, run_key: str) -> int:
-    with _SPENT_LOCK:
-        return _SPENT.get((profile, run_key), 0)
+    from .. import shared_state
+
+    got = shared_state.get(_spend_key(profile, run_key), {}) or {}
+    return sum(int(v or 0) for v in got.values()) if isinstance(got, dict) else 0
 
 
-def _add_spent(profile: str, run_key: str, micros: int) -> int:
-    with _SPENT_LOCK:
-        total = _SPENT.get((profile, run_key), 0) + max(0, int(micros))
-        _SPENT[(profile, run_key)] = total
-        return total
+def _record_spent(profile: str, run_key: str, remote_run: str, cost_micros: int) -> int:
+    """The remote run `remote_run` reports `cost_micros` so far (cumulative): the run's total."""
+    from .. import shared_state
+
+    def change(current: Any) -> dict:
+        book = dict(current) if isinstance(current, dict) else {}
+        book[remote_run] = max(int(book.get(remote_run) or 0), max(0, int(cost_micros)))
+        return book
+
+    book = shared_state.mutate(_spend_key(profile, run_key), change, ttl=SPEND_KEEP_S)
+    return sum(int(v or 0) for v in book.values())
 
 
 # ── the harness ───────────────────────────────────────────────────────────────────────────────
@@ -462,7 +475,7 @@ class RemoteAgentCodeAgent(_CustomAgentBase):
             events.extend(e for e in state.get("events") or [] if isinstance(e, dict))
             cost = int((state.get("usage") or {}).get("cost_usd_micros") or 0)
             if cost > seen_cost:
-                total = _add_spent(self.profile.name, run_key, cost - seen_cost)
+                total = _record_spent(self.profile.name, run_key, str(run_id), cost)
                 seen_cost = cost
                 if total >= ceiling and status in ("queued", "running"):
                     self._cancel(run_id)
@@ -564,5 +577,9 @@ def forget(name: str) -> None:
 
 
 def clear_spend_for_tests() -> None:
-    with _SPENT_LOCK:
-        _SPENT.clear()
+    from .. import shared_state
+
+    try:
+        shared_state.forget_prefix("remote_agent_spend:")
+    except Exception:  # noqa: BLE001 — a test without a database kept nothing
+        pass
