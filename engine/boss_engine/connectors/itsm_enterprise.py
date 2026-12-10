@@ -1164,16 +1164,26 @@ class ServiceNowChangeAdapter:
             return str(self.config.secret_resolver(ref_name) or "").strip() or None
         return None
 
-    def get_link(self, org_id: str, changeset_id: str) -> Optional[ChangeRequestLink]:
-        self._check_org(org_id, actor="boss-engine", action="get_link")
+    # The link store: this adapter's own dicts; DbServiceNowChangeAdapter keeps them in the
+    # database (BOSSAPP-1642). Every read and write of a link goes through these two.
+    def _find_link(self, org_id: str, *, changeset_id: str = "",
+                   sys_id: str = "") -> Optional[ChangeRequestLink]:
         with self._lock:
-            return self._links_by_changeset.get((org_id, changeset_id))
+            return ((self._links_by_changeset.get((org_id, changeset_id)) if changeset_id else None)
+                    or (self._links_by_sys_id.get((org_id, sys_id)) if sys_id else None))
 
-    def register_link(self, link: ChangeRequestLink) -> None:
-        self._check_org(link.org_id, actor="boss-engine", action="register_link")
+    def _save_link(self, link: ChangeRequestLink) -> None:
         with self._lock:
             self._links_by_changeset[(link.org_id, link.changeset_id)] = link
             self._links_by_sys_id[(link.org_id, link.sys_id)] = link
+
+    def get_link(self, org_id: str, changeset_id: str) -> Optional[ChangeRequestLink]:
+        self._check_org(org_id, actor="boss-engine", action="get_link")
+        return self._find_link(org_id, changeset_id=changeset_id)
+
+    def register_link(self, link: ChangeRequestLink) -> None:
+        self._check_org(link.org_id, actor="boss-engine", action="register_link")
+        self._save_link(link)
 
     def propose_change_request(
         self,
@@ -1495,16 +1505,7 @@ class ServiceNowChangeAdapter:
             payload.get("changeset_id") or payload.get("correlation_id") or ""
         ).strip()
         sys_id = str(payload.get("sys_id") or "").strip()
-        with self._lock:
-            link = (
-                self._links_by_changeset.get((self.config.org_id, changeset_id))
-                if changeset_id
-                else None
-            ) or (
-                self._links_by_sys_id.get((self.config.org_id, sys_id))
-                if sys_id
-                else None
-            )
+        link = self._find_link(self.config.org_id, changeset_id=changeset_id, sys_id=sys_id)
         if link is None:
             raise ChangeSetTransitionError(
                 f"servicenow: unknown ChangeSet/CR (changeset_id={changeset_id!r}, sys_id={sys_id!r})"
@@ -1555,6 +1556,7 @@ class ServiceNowChangeAdapter:
         link.decision_state = decision
         link.cr_state = next_cr_state
         link.approver = approver
+        self._save_link(link)
 
         receipt = Receipt(
             receipt_id=_deterministic_id("rcpt", dedupe_key),
@@ -1710,6 +1712,7 @@ class ServiceNowChangeAdapter:
         link.cr_state = "Closed"
         link.close_code = close_code
         link.implementation_receipt_id = implementation_receipt_id
+        self._save_link(link)
 
         receipt = Receipt(
             receipt_id=_deterministic_id("rcpt", dedupe_key),
@@ -1780,3 +1783,129 @@ __all__ = [
     "make_servicenow_dedupe_key",
     "validate_enterprise_url",
 ]
+
+
+
+# -------------------------------------------------------------------------------------------------
+# The stores in the database (BOSSAPP-1642): what the API's turnkey routes keep, for every process
+# -------------------------------------------------------------------------------------------------
+
+def _db_tx():
+    from ..shared_state import _connection
+
+    return _connection(None)
+
+
+class DbReceiptStore(ReceiptStore):
+    """ReceiptStore over itsm_receipts / itsm_audit_events: a replay on any API process finds the
+    first receipt (one INSERT ... ON CONFLICT DO NOTHING per receipt)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+
+    def get(self, org_id: str, dedupe_key: str) -> Optional[Receipt]:
+        from sqlalchemy import text
+
+        with _db_tx() as c:
+            raw = c.execute(text("SELECT receipt FROM itsm_receipts WHERE org_id = :o AND "
+                                 "dedupe_key = :d"), {"o": org_id, "d": dedupe_key}).scalar()
+        return Receipt(**_loaded(raw)) if raw else None
+
+    def put(self, receipt: Receipt) -> Receipt:
+        import dataclasses
+
+        from sqlalchemy import text
+
+        with _db_tx() as c:
+            made = c.execute(text(
+                "INSERT INTO itsm_receipts (org_id, dedupe_key, project_id, receipt) VALUES "
+                "(:o, :d, :p, CAST(:r AS jsonb)) ON CONFLICT (org_id, dedupe_key) DO NOTHING "
+                "RETURNING 1"),
+                {"o": receipt.org_id, "d": receipt.dedupe_key, "p": receipt.project_id,
+                 "r": json.dumps(dataclasses.asdict(receipt), default=str)}).first()
+            if made is not None:
+                return receipt
+            raw = c.execute(text("SELECT receipt FROM itsm_receipts WHERE org_id = :o AND "
+                                 "dedupe_key = :d"),
+                            {"o": receipt.org_id, "d": receipt.dedupe_key}).scalar()
+        return Receipt(**_loaded(raw)).as_replay()
+
+    def list_receipts(self, org_id: str) -> list[Receipt]:
+        from sqlalchemy import text
+
+        with _db_tx() as c:
+            rows = c.execute(text("SELECT receipt FROM itsm_receipts WHERE org_id = :o "
+                                  "ORDER BY created_at"), {"o": org_id}).scalars().all()
+        return [Receipt(**_loaded(r)) for r in rows]
+
+    def record_audit(self, *, org_id: str, project_id: Optional[str], event_type: str,
+                     provider: str, actor: str, outcome: Literal["success", "refused", "error"],
+                     dedupe_key: Optional[str] = None,
+                     details: Optional[Mapping[str, Any]] = None) -> AuditEvent:
+        import dataclasses
+        import uuid
+
+        from sqlalchemy import text
+
+        event = AuditEvent(event_id=f"evt_{uuid.uuid4().hex[:24]}", org_id=org_id,
+                           project_id=project_id, event_type=event_type, provider=provider,
+                           actor=actor, outcome=outcome, dedupe_key=dedupe_key,
+                           details=dict(details or {}), created_at=_now_iso())
+        with _db_tx() as c:
+            c.execute(text("INSERT INTO itsm_audit_events (event_id, org_id, project_id, event) "
+                           "VALUES (:i, :o, :p, CAST(:e AS jsonb))"),
+                      {"i": event.event_id, "o": org_id, "p": project_id,
+                       "e": json.dumps(dataclasses.asdict(event), default=str)})
+        return event
+
+    def audit_events(self, org_id: Optional[str] = None) -> list[AuditEvent]:
+        from sqlalchemy import text
+
+        with _db_tx() as c:
+            rows = c.execute(text("SELECT event FROM itsm_audit_events WHERE "
+                                  "(CAST(:o AS TEXT) IS NULL OR org_id = :o) ORDER BY created_at"),
+                             {"o": org_id}).scalars().all()
+        return [AuditEvent(**_loaded(r)) for r in rows]
+
+
+class DbServiceNowChangeAdapter(ServiceNowChangeAdapter):
+    """ServiceNowChangeAdapter whose ChangeSet <-> CR links are itsm_change_links rows: a link made
+    on one API process is the one another approves or closes. Scoped to THIS adapter's org AND
+    project: another project of the org never finds, approves or closes it."""
+
+    def _find_link(self, org_id: str, *, changeset_id: str = "",
+                   sys_id: str = "") -> Optional[ChangeRequestLink]:
+        from sqlalchemy import text
+
+        scope = {"o": org_id, "p": self.config.project_id}
+        with _db_tx() as c:
+            raw = None
+            if changeset_id:
+                raw = c.execute(text("SELECT link FROM itsm_change_links WHERE org_id = :o AND "
+                                     "project_id = :p AND changeset_id = :c"),
+                                {**scope, "c": changeset_id}).scalar()
+            if raw is None and sys_id:
+                raw = c.execute(text("SELECT link FROM itsm_change_links WHERE org_id = :o AND "
+                                     "project_id = :p AND sys_id = :s"),
+                                {**scope, "s": sys_id}).scalar()
+        return ChangeRequestLink(**_loaded(raw)) if raw else None
+
+    def _save_link(self, link: ChangeRequestLink) -> None:
+        from sqlalchemy import text
+
+        if link.project_id != self.config.project_id:
+            raise TenantScopeError(
+                f"servicenow: a link of project {link.project_id!r} is not this adapter's "
+                f"({self.config.project_id!r})")
+        with _db_tx() as c:
+            c.execute(text(
+                "INSERT INTO itsm_change_links (org_id, project_id, changeset_id, sys_id, link) "
+                "VALUES (:o, :p, :c, :s, CAST(:l AS jsonb)) "
+                "ON CONFLICT (org_id, project_id, changeset_id) "
+                "DO UPDATE SET sys_id = EXCLUDED.sys_id, link = EXCLUDED.link, updated_at = now()"),
+                {"o": link.org_id, "c": link.changeset_id, "s": link.sys_id,
+                 "p": link.project_id, "l": json.dumps(link.to_dict(), default=str)})
+
+
+def _loaded(raw: Any) -> dict[str, Any]:
+    return dict(json.loads(raw) if isinstance(raw, str) else raw)

@@ -11,12 +11,13 @@ from pydantic import BaseModel
 from boss_engine.services.element_select import (
     ChangeRequest,
     ElementSelectError,
-    ElementSelectService,
+    SharedElementSelectService,
 )
 
 router = APIRouter(prefix="/v1/element-select", tags=["element-select"])
 
-default_service = ElementSelectService()
+#: A handle to the ledger in the database (BOSSAPP-1642), the same for every API process.
+default_service = SharedElementSelectService()
 
 _STATUS = {
     "invalid": 400,
