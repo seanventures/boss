@@ -492,7 +492,7 @@ function documentServerMs(): number {
  *  RSC fetch is Next's to handle: it falls back to a document load itself. */
 export const SOFT_SLOW_MS = 15_000;
 /** How long a pointer rests on a rail item before its area is prefetched. */
-export const RAIL_PREFETCH_DWELL_MS = 120;
+export const RAIL_PREFETCH_DWELL_MS = 200;
 /** A rail item's area is prefetched at most this often (next.config staleTimes keeps it). */
 export const RAIL_PREFETCH_EVERY_MS = 50_000;
 export const SOFT_STUCK_MS = 60_000;
@@ -1172,7 +1172,8 @@ function ConsoleShellInner({
   // A RAIL ITEM POINTED AT OR FOCUSED IS FETCHED BEFORE THE PRESS (release measurement,
   // 2026-12-10: Agent Studio's server render was 3.8 s, Projects' 6.2 s, after the press). An area
   // already on the page is a reveal and fetches nothing; another is asked of Next as a full
-  // prefetch after RAIL_PREFETCH_DWELL_MS of pointing (a sweep across the rail asks for nothing),
+  // prefetch after RAIL_PREFETCH_DWELL_MS of pointing at ONE item (a pointer crossing the rail to
+  // reach its target asks for nothing: tests/navigating-never-blanks-the-screen),
   // at once on keyboard focus, and at most once a minute per URL (next.config staleTimes keeps it).
   const prefetchedAt = useRef(new Map<string, number>());
   const dwell = useRef<{ id: string; t: number } | null>(null);
