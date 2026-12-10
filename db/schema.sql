@@ -4174,6 +4174,28 @@ CREATE TABLE IF NOT EXISTS standin_gateways (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (project_id, environment)
 );
+-- CI/CD PIPELINE RUN PROVENANCE (BOSSAPP-1642, services/cicd_pipelines.record_run): the ledger every
+-- API process lists; idempotent on (project, dedupe key). Capped per project by the service.
+CREATE TABLE IF NOT EXISTS cicd_pipeline_runs (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  vendor TEXT NOT NULL,
+  dedupe_key TEXT,
+  record JSONB NOT NULL,
+  recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (project_id, dedupe_key)
+);
+CREATE INDEX IF NOT EXISTS idx_cicd_pipeline_runs_project ON cicd_pipeline_runs (project_id, recorded_at DESC);
+
+-- SECURITY SCAN RUNS (BOSSAPP-1642, services/security_scan): status, findings and gate, read by
+-- every API process. Capped per project by the service.
+CREATE TABLE IF NOT EXISTS security_scan_runs (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  record JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_security_scan_runs_project ON security_scan_runs (project_id, created_at DESC);
 
 -- What a kind of work costs the machine (stability spec §4b.2): the memory it must find free to
 -- start (request) and the most it may take (limit), seeded from measured footprints and moved by
