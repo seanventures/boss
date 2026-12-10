@@ -21,6 +21,7 @@ data:
   BOSS_DB_POOL_SIZE: {{ .Values.externalPostgres.poolSize | quote }}
   BOSS_DB_MAX_OVERFLOW: {{ .Values.externalPostgres.maxOverflow | quote }}
   BOSS_API_WORKERS: {{ .Values.api.workers | default "auto" | quote }}
+  BOSS_API_DB_CONNECTIONS: {{ .Values.api.dbConnections | default "" | quote }}
   BOSS_REDIS_ENABLED: {{ .Values.externalRedis.enabled | quote }}
   BOSS_LEASE_TTL_SECONDS: {{ .Values.worker.leaseTtlSeconds | quote }}
   BOSS_LEASE_HEARTBEAT_SECONDS: {{ .Values.worker.heartbeatIntervalSeconds | quote }}

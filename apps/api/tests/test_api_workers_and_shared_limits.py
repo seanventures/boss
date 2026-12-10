@@ -53,6 +53,8 @@ def test_the_command_line_says_what_runs(capsys, monkeypatch):
         "held to one, and said on the command line"
     assert "4 requested; serving with 1" in capsys.readouterr().out
     monkeypatch.setattr(serve, "MULTI_WORKER_READY", True)
+    # A budget that holds six processes (BOSSAPP-1644: never more than the connections fit).
+    monkeypatch.setenv("BOSS_API_DB_CONNECTIONS", "200")
     assert serve.with_workers(["--port", "8000"], "auto") == ["--port", "8000", "--workers", "6"]
     assert serve.with_workers(["--workers=3"], None) == ["--workers", "3"]
     # one process: the preview origin listens in it, exactly as before

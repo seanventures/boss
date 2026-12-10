@@ -93,6 +93,40 @@ kubectl -n boss get pods,pdb,hpa,netpol
 | **medium** | 3 | 4 | `500m / 1Gi` → `2 / 2Gi` | `1 / 2Gi` → `4 / 8Gi` | 200 | Production team HA, up to 40 concurrent runs |
 | **enterprise** | 5 | 8 (autoscale up to 24) | `1 / 2Gi` → `4 / 4Gi` | `2 / 4Gi` → `8 / 16Gi` | 450 | Multi-org enterprise HA with KEDA & version pools |
 
+### Database connections (BOSSAPP-1644)
+
+Every API process holds, at its busiest, its request pool (`externalPostgres.poolSize` +
+`maxOverflow`), the workflow advancer's own pool (4 pass threads + 8 fast + 4 slow lanes + 4), the
+model call slots' pool (4) and ~4 LISTEN / leader connections: **48 at 10 / 10**. Each API pod
+has ONE budget, `api.dbConnections` (empty: 48 for one process, 96 when `api.workers` runs
+several), and divides it among its worker processes; it starts no more processes than fit at the
+floors (23 each). At start the API compares the whole install with `max_connections` and says
+when it does not fit.
+
+Keep, per profile:
+
+```
+api.replicaCount × api.dbConnections
+  + worker replicas × (poolSize + maxOverflow)
+  + ~25 (backups, the console's server, an operator's psql, Postgres's reserved slots)
+  ≤ Postgres max_connections
+```
+
+With the chart's defaults (poolSize 10, maxOverflow 10: 48 per API pod with one process, 20 per
+worker pod):
+
+| Profile | API pods × 48 | Worker pods × 20 | + 25 | Needs `max_connections` | Profile sets | Fits? |
+|---|---:|---:|---:|---:|---:|---|
+| small | 96 | 40 | 25 | **161** | 80 | No: raise it to ≥ 170, or lower poolSize / maxOverflow (an API process holds 32 at 2 / 2) |
+| medium | 144 | 80 | 25 | **249** | 200 | No: raise it to ≥ 250, or poolSize / maxOverflow 6 / 6 (an API process holds 40; 120 + 48 + 25 = 193) |
+| enterprise | 240 | 160 | 25 | **425** | 450 | Yes |
+
+`api.dbConnections` divides a pod's budget among SEVERAL API processes (`api.workers`); one
+process always holds what its pool settings say.
+
+With PgBouncer (`externalPostgres.pgbouncerPoolMode: transaction`) the server-side count is the
+bouncer's pool, and these are client connections to it.
+
 ---
 
 ## 4. Zero-Downtime Rolling Upgrade Runbook (with `BOSSAPP-1518` Code Pinning)

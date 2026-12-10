@@ -103,6 +103,12 @@ api:
   # ONE until every piece of state the API keeps in memory has moved to the database
   # (BOSSAPP-1640). Each process is ~400-600 MiB: raise resources.limits.memory with it.
   workers: "auto"
+  # Each API pod's ONE database connection budget, divided among its worker processes
+  # (engine/boss_engine/db_sizing.py, BOSSAPP-1644). Empty: what one process holds with the pool
+  # below (poolSize + maxOverflow + the workflow advancer's 20 + 8 more: 48 at 10/10), 96 for
+  # several processes. Keep replicaCount x dbConnections + the workers' pools + ~25 under the
+  # profile's Postgres max_connections (README "Database connections").
+  dbConnections: ""
   port: 8000
   terminationGracePeriodSeconds: 60
   preStopSleepSeconds: 5

@@ -1601,6 +1601,17 @@ async def lifespan(_: FastAPI):
             print("[lifespan] ensure_schema applied (idempotent schema sync)")
     except Exception as exc:  # noqa: BLE001
         print(f"[lifespan] ensure_schema skipped — DB not ready or migration error: {exc}")
+    # DOES THE INSTALL FIT POSTGRES? (BOSSAPP-1644): every API worker process's pools and the
+    # rest of the stack against max_connections. Said at start, never a refusal.
+    try:
+        from boss_engine import db_sizing
+
+        with engine.connect() as _connection:
+            _tight = db_sizing.check(_connection)
+        if _tight:
+            print(f"[lifespan] DATABASE CONNECTIONS: {_tight}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[lifespan] connection sizing not checked: {type(exc).__name__}")
     _install_shipped_cast()
     _map_agent_templates()
     # THE SAMPLES' STAND-IN GATEWAYS (BOSSAPP-1592) start again with the API, on their recorded
