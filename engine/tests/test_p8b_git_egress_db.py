@@ -624,30 +624,32 @@ def test_a_host_route_refuses_a_vm_or_deployment_it_does_not_hold(world):
     assert (refused.value.status, refused.value.reason) == (403, "binding_not_owned")
 
 
-def test_the_in_process_egress_table_does_not_admit_a_pre_s13_host(world):
-    """BOSSAPP-1177: nothing registers a VM handle into runs._EGRESS. A planted row must not
-    let a host that attached no boss:egress token through."""
+def test_registered_egress_claims_do_not_admit_a_pre_s13_host(world):
+    """BOSSAPP-1177: a VM handle is never resolved from registered egress claims (since
+    BOSSAPP-1642 on the credential's row, identity_egress_credentials.egress_claims). Claims planted
+    on its row must not let a host that attached no boss:egress token through."""
+    import json
     import time
 
-    from boss_engine.identity import runs
-    from boss_engine.identity.principal import ActorChain, RunMode, RunTokenClaims, TaskBinding
     from boss_engine.services import fleet
 
     with world.eng.begin() as c:
         loaded = egress_handles.load(c, world.work["handles"]["egr"])
         c.execute(text("UPDATE agent_hosts SET host_tokens = false WHERE id = :h"),
                   {"h": world.host.host_id})
+        now = int(time.time())
+        c.execute(text("UPDATE identity_egress_credentials SET egress_claims = CAST(:c AS jsonb) "
+                       "WHERE token_hash = :h"),
+                  {"h": loaded.token_hash, "c": json.dumps({
+                      "iss": "boss", "aud": delegation.AUD_EGRESS, "sub": "agt_x",
+                      "boss_org": world.org, "boss_mode": "autonomous", "boss_chain": [],
+                      "boss_depth": 0, "boss_task": {"run": world.work["run_id"],
+                                                     "project": world.project},
+                      "cnf": {"jkt": "jkt"}, "jti": "jti", "iat": now, "exp": now + 600})})
     fleet._HOST_TOKENS_CACHE.clear()
-    now = int(time.time())
-    runs._EGRESS[loaded.token_hash] = RunTokenClaims(
-        iss="boss", aud=delegation.AUD_EGRESS, sub="agt_x", org_id=world.org,
-        mode=RunMode.AUTONOMOUS, chain=ActorChain(()), grant_id=None,
-        task=TaskBinding(run_id=world.work["run_id"], project_id=world.project),
-        scope=frozenset(), cnf_jkt="jkt", jti="jti", parent_jti=None, iat=now, exp=now + 600)
     try:
         resp = _proxy_call(world, {})
     finally:
-        runs._EGRESS.pop(loaded.token_hash, None)
         fleet._HOST_TOKENS_CACHE.clear()
     assert resp.status == 401 and _reason(resp) == "egress_not_registered"
 
