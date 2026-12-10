@@ -520,17 +520,20 @@ def _record(run_id: str, project_id: Optional[str]) -> None:
 
 
 def _forget(run_id: str) -> None:
+    """This process no longer supervises the run: its row goes (retried until it does)."""
     from sqlalchemy import text
 
     from . import owner_requests
     from .api_processes import current_id
 
-    try:
+    me = current_id()
+
+    def release() -> None:
         with owner_requests._db() as c:
             c.execute(text("DELETE FROM runtime_supervisors WHERE run_id = :r AND owner_process = :o"),
-                      {"r": run_id, "o": current_id()})
-    except Exception:  # noqa: BLE001 — a row whose owner is gone answers None anyway
-        _log.debug("runtime supervisor row not removed run_id=%s", run_id, exc_info=True)
+                      {"r": run_id, "o": me})
+
+    owner_requests.release_until_done(release, f"runtime supervisor of {run_id}")
 
 
 def _registered() -> None:

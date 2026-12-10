@@ -51,6 +51,35 @@ class OwnerRequestFailed(RuntimeError):
     """The owner ran the request and it raised; the message is its error."""
 
 
+#: A release of an owner row that failed is tried again this often, for at most this long.
+RELEASE_RETRY_SECONDS = 2.0
+RELEASE_RETRY_FOR = 900.0
+
+
+def release_until_done(release: Callable[[], None], what: str) -> None:
+    """Run `release()` (a write that gives an owner row up) now; NEVER FIRE-AND-FORGET: when it
+    fails it is retried in the background, so one database blip never leaves this process named
+    as the owner of something it no longer holds."""
+    try:
+        release()
+        return
+    except Exception:  # noqa: BLE001
+        _log.warning("%s not released; retrying", what, exc_info=True)
+
+    def _retry() -> None:
+        until = time.monotonic() + RELEASE_RETRY_FOR
+        while time.monotonic() < until:
+            time.sleep(RELEASE_RETRY_SECONDS)
+            try:
+                release()
+                return
+            except Exception:  # noqa: BLE001
+                continue
+        _log.error("%s never released", what)
+
+    threading.Thread(target=_retry, name="boss-owner-release", daemon=True).start()
+
+
 def handles(kind: str) -> Callable[[Callable[[dict], Any]], Callable[[dict], Any]]:
     """Register the handler the owner runs for requests of `kind` (at import)."""
     def register(fn: Callable[[dict], Any]) -> Callable[[dict], Any]:

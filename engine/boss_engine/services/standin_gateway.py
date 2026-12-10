@@ -279,13 +279,15 @@ def _release_owner(project_id: str, environment: str) -> None:
     from . import owner_requests
     from .api_processes import current_id
 
-    try:
+    me = current_id()
+
+    def release() -> None:
         with owner_requests._db() as c:
             c.execute(text("UPDATE standin_gateways SET owner_process = NULL, updated_at = now() "
                            "WHERE project_id = :p AND environment = :e AND owner_process = :o"),
-                      {"p": project_id, "e": environment, "o": current_id()})
-    except Exception:  # noqa: BLE001
-        log.debug("stand-in owner not released", exc_info=True)
+                      {"p": project_id, "e": environment, "o": me})
+
+    owner_requests.release_until_done(release, f"stand-in {project_id}/{environment}")
 
 
 def _ask(owner: dict[str, Any], kind: str, project_id: str, environment: str) -> Any:
@@ -411,8 +413,12 @@ def start(settings: Any, project_id: str, environment: str, *, port: Optional[in
 
         if not port or int(port) == int(elsewhere["port"]):
             try:
-                return _ask(elsewhere, "standin.describe", project_id, env)
-            except owner_requests.OwnerGone:
+                got = _ask(elsewhere, "standin.describe", project_id, env)
+                if got:
+                    return got
+                # The row names it, but it serves nothing (a release still on its way): this
+                # process starts it.
+            except (owner_requests.OwnerGone, owner_requests.OwnerRequestFailed, TimeoutError):
                 pass
         else:
             try:
