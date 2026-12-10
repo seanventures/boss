@@ -4135,6 +4135,12 @@ ALTER TABLE api_processes ADD COLUMN IF NOT EXISTS pid_start TEXT;
 CREATE INDEX IF NOT EXISTS idx_api_processes_heartbeat ON api_processes (heartbeat_at);
 ALTER TABLE owned_resources ADD COLUMN IF NOT EXISTS owner_process TEXT;
 ALTER TABLE deployment_runs ADD COLUMN IF NOT EXISTS executor_process TEXT;
+-- WHO EXECUTES A BUILD (BOSSAPP-1642, services/run_liveness.run_once): the api_processes id that
+-- claimed the run under its row lock, since when, and the answer it left for a delivery that
+-- waited on it in another process. A claim whose owner is not alive is free.
+ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS executor_process TEXT;
+ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS executor_since TIMESTAMPTZ;
+ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS executor_result JSONB;
 
 -- What a kind of work costs the machine (stability spec §4b.2): the memory it must find free to
 -- start (request) and the most it may take (limit), seeded from measured footprints and moved by

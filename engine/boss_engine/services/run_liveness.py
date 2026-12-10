@@ -15,12 +15,13 @@ implement stage had been streaming agent turns for an hour and a half when:
 Every one of those remedies judged liveness on its own, by a clock, and none of them asked
 whether the run was doing anything. This module is the one place that question is answered:
 
-* `executing_here` / `join_or_claim` — a run already executing in this process is never
-  started a second time (and so never torn down by a second execution's cleanup);
+* `executing` / `run_once` — a run already executing in any API process (its claim on
+  code_task_runs.executor_process) is never started a second time (and so never torn down by a
+  second execution's cleanup);
 * `stall_horizon_seconds` — how long silence must last before it can be a stall: the
   configured agent timeout plus grace, never a fixed window shorter than one agent turn;
 * `progressing` — the run is in flight and has produced an agent turn or a state change
-  within that horizon (or is executing right here);
+  within that horizon (or is executing in a live API process);
 * `superseded_by` — a newer attempt of the same work exists (retry lineage, a person's
   workflow-step retry, or the same work fingerprint), so the old one is history.
 """
@@ -51,8 +52,24 @@ def stall_horizon_seconds(settings: Any) -> int:
 
 
 # ------------------------------------------------------------------------------------------ #
-# Executions in THIS process
+# Who executes a run: a row, not a memory (BOSSAPP-1642)
 # ------------------------------------------------------------------------------------------ #
+#
+# WHO EXECUTES A RUN IS code_task_runs.executor_process: the api_processes id of the process that
+# claimed it (services/api_processes: a heartbeat, and on one node the pid itself, say whether
+# that process is alive). With N API worker processes a redelivered job may land on any of them;
+# the claim, made under the run row's lock, is what makes it JOIN the live execution instead of
+# starting a second pipeline whose cleanup ends the first one's agent (crun_1839849d). An owner
+# that died leaves its claim behind; a claim whose owner is not alive is free, and the next
+# delivery takes it. The answer of the execution is written back (executor_result) so a delivery
+# that waited in another process returns it.
+#
+# `_HERE` only holds this process's own executions' waiters (threads of this process wait on an
+# Event of this process); it never decides whether a run executes.
+
+#: How often a delivery waiting on another process's execution looks again.
+JOIN_POLL_SECONDS = 2.0
+
 
 class _Execution:
     __slots__ = ("done", "result", "error")
@@ -63,43 +80,132 @@ class _Execution:
         self.error: Optional[BaseException] = None
 
 
+class JoinedExecutionFailed(RuntimeError):
+    """The execution a delivery joined in another API process ended with an error."""
+
+
 _LOCK = threading.Lock()
-_EXECUTING: dict[str, _Execution] = {}
-
-
-def executing_here(run_id: str) -> bool:
-    with _LOCK:
-        return str(run_id) in _EXECUTING
+_HERE: dict[str, _Execution] = {}
 
 
 def executing_ids() -> list:
-    """The runs this process is executing now (host_suspend puts a freeze on their timeline)."""
+    """The runs THIS process is executing now (host_suspend puts a freeze on their timeline)."""
     with _LOCK:
-        return list(_EXECUTING)
+        return list(_HERE)
 
 
-def run_once(run_id: str, execute, *, on_join=None) -> Any:
-    """Run `execute()` for `run_id` unless this process is already executing it.
+def executor_of(connection, run_id: str) -> Optional[str]:
+    """The live API process executing `run_id`, or None (no claim, or its owner is gone)."""
+    from .api_processes import is_alive, live_ids
 
-    A redelivered job for a run that is still executing here JOINS the live execution: it waits
-    for it and returns its result. It never starts a second pipeline, and so never reaches the
-    second pipeline's cleanup, which ends every process the run owns."""
-    run_id = str(run_id)
-    with _LOCK:
-        live = _EXECUTING.get(run_id)
-        owner = live is None
-        if owner:
-            live = _EXECUTING[run_id] = _Execution()
+    row = connection.execute(sql("SELECT executor_process FROM code_task_runs WHERE id = :r"),
+                             {"r": str(run_id)}).first()
+    owner = row[0] if row is not None else None
     if not owner:
-        if on_join is not None:
-            try:
-                on_join()
-            except Exception:  # noqa: BLE001 — telemetry never decides the outcome
-                pass
-        live.done.wait()
-        if live.error is not None:
-            raise live.error
-        return live.result
+        return None
+    from .api_processes import current_id
+
+    if owner == current_id():
+        with _LOCK:
+            return owner if str(run_id) in _HERE else None
+    return owner if is_alive(owner, live_ids(connection)) else None
+
+
+def executing(connection, run_id: str) -> bool:
+    """Is `run_id` executing in any live API process (this one or a sibling)?"""
+    return executor_of(connection, run_id) is not None
+
+
+def _claim(engine, run_id: str) -> tuple[str, Optional[str]]:
+    """Under the run row's lock: ("mine", None) this call executes it; ("here", None) this process
+    already does; ("other", owner) a live sibling does."""
+    from .api_processes import current_id, is_alive, live_ids
+
+    me = current_id()
+    with engine.begin() as c:
+        c.execute(sql("SET LOCAL lock_timeout = '30s'"))
+        row = c.execute(sql("SELECT executor_process FROM code_task_runs WHERE id = :r FOR UPDATE"),
+                        {"r": run_id}).first()
+        if row is None:
+            return "mine", None          # no row to claim: nothing a sibling could duplicate
+        owner = row[0]
+        if owner == me and run_id in _HERE:
+            return "here", None
+        if owner and owner != me and is_alive(owner, live_ids(c)):
+            return "other", owner
+        c.execute(sql("UPDATE code_task_runs SET executor_process = :p, executor_since = now(), "
+                      "executor_result = NULL WHERE id = :r"), {"p": me, "r": run_id})
+        return "mine", None
+
+
+def _release(engine, run_id: str, result: Any, error: Optional[BaseException]) -> None:
+    import json
+
+    from .api_processes import current_id
+
+    answer = ({"error": f"{type(error).__name__}: {error}"[:2000]} if error is not None
+              else {"result": result})
+    try:
+        with engine.begin() as c:
+            c.execute(sql(
+                "UPDATE code_task_runs SET executor_process = NULL, executor_since = NULL, "
+                "executor_result = CAST(:a AS jsonb) WHERE id = :r AND executor_process = :p"),
+                {"a": json.dumps(answer, default=str), "r": run_id, "p": current_id()})
+    except Exception:  # noqa: BLE001 — a claim left behind is freed when this process is gone
+        pass
+
+
+def _wait_for_other(engine, run_id: str) -> tuple[bool, Any]:
+    """Wait while a live sibling executes `run_id`. (True, answer) when it released the run with
+    its answer; (False, None) when its owner died first (the caller claims it)."""
+    import time
+
+    from .api_processes import is_alive, live_ids
+
+    while True:
+        time.sleep(JOIN_POLL_SECONDS)
+        with engine.begin() as c:
+            row = c.execute(sql("SELECT executor_process, executor_result FROM code_task_runs "
+                                "WHERE id = :r"), {"r": run_id}).first()
+            if row is None:
+                return True, {}
+            owner, answer = row[0], row[1]
+            if not owner:
+                return True, answer or {}
+            if not is_alive(owner, live_ids(c)):
+                return False, None
+
+
+def run_once(engine, run_id: str, execute, *, on_join=None) -> Any:
+    """Run `execute()` for `run_id` unless an API process is already executing it.
+
+    A redelivered job for a run that is still executing — in this process or in a sibling —
+    JOINS the live execution: it waits for it and returns its answer. It never starts a second
+    pipeline, and so never reaches the second pipeline's cleanup, which ends every process the
+    run owns. An execution whose process died is taken over by the next delivery."""
+    run_id = str(run_id)
+    while True:
+        with _LOCK:
+            local = _HERE.get(run_id)
+            if local is None:
+                where, owner = _claim(engine, run_id)
+                if where == "mine":
+                    live = _HERE[run_id] = _Execution()
+                    break
+            else:
+                where = "here"
+        _joined(on_join)
+        if where == "here":
+            local.done.wait()
+            if local.error is not None:
+                raise local.error
+            return local.result
+        released, answer = _wait_for_other(engine, run_id)
+        if released:
+            if isinstance(answer, dict) and "error" in answer:
+                raise JoinedExecutionFailed(str(answer["error"]))
+            return answer.get("result") if isinstance(answer, dict) else answer
+        # its owner died mid-execution: claim it (once more round the loop)
     try:
         live.result = execute()
         return live.result
@@ -107,10 +213,19 @@ def run_once(run_id: str, execute, *, on_join=None) -> Any:
         live.error = error
         raise
     finally:
+        _release(engine, run_id, live.result, live.error)
         with _LOCK:
-            if _EXECUTING.get(run_id) is live:
-                _EXECUTING.pop(run_id, None)
+            if _HERE.get(run_id) is live:
+                _HERE.pop(run_id, None)
         live.done.set()
+
+
+def _joined(on_join) -> None:
+    if on_join is not None:
+        try:
+            on_join()
+        except Exception:  # noqa: BLE001 — telemetry never decides the outcome
+            pass
 
 
 # ------------------------------------------------------------------------------------------ #
@@ -150,15 +265,16 @@ def progressing(connection, settings: Any, run_id: str) -> bool:
     return is_progressing(status=status,
                           seconds_since_activity=seconds_since_activity(connection, run_id),
                           horizon_seconds=stall_horizon_seconds(settings),
-                          executing=executing_here(run_id),
+                          executing=executing(connection, run_id),
                           runner_alive=runner_alive(connection, run_id))
 
 
 def executing_now(connection, run_id: str) -> bool:
-    """The run's attempt is executing right now: in this BOSS's own process, or in a boss-runner
-    that reports its turn alive. A worker restart drops only the worker's request; the attempt
-    goes on here and the next worker's redelivery joins it (REC-34)."""
-    if executing_here(run_id):
+    """The run's attempt is executing right now: in a live API process of this BOSS (its claim,
+    code_task_runs.executor_process), or in a boss-runner that reports its turn alive. A worker
+    restart drops only the worker's request; the attempt goes on and the next worker's redelivery
+    joins it (REC-34)."""
+    if executing(connection, run_id):
         return True
     try:
         return bool(runner_alive(connection, run_id))
