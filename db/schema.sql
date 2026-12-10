@@ -4158,6 +4158,65 @@ CREATE INDEX IF NOT EXISTS idx_sample_project_jobs_latest
   ON sample_project_jobs (org_id, sample_key, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_sample_project_jobs_running
   ON sample_project_jobs (org_id, sample_key) WHERE state = 'running';
+-- PROVIDER TERMS (BOSSAPP-1642, services/provider_terms): the facts a provider recorded, each
+-- disclosure that showed them, and the one run it allowed (run), for every API process. A repeat
+-- disclosure is deduped by `dedupe`; a repeat run finds `run`.
+CREATE TABLE IF NOT EXISTS provider_terms_facts (
+  project_id TEXT NOT NULL,
+  provider_key TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  region TEXT,
+  log_retention TEXT,
+  may_train TEXT,
+  PRIMARY KEY (project_id, provider_key)
+);
+CREATE TABLE IF NOT EXISTS provider_terms_disclosures (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  provider_key TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  region TEXT NOT NULL,
+  log_retention TEXT NOT NULL,
+  may_train TEXT NOT NULL,
+  shown BOOLEAN NOT NULL DEFAULT false,
+  dedupe TEXT NOT NULL UNIQUE,
+  run JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_provider_terms_disclosures_project ON provider_terms_disclosures (project_id);
+
+-- ITSM TURNKEY STORES (BOSSAPP-1642, connectors/itsm_enterprise Db*): idempotent receipts by
+-- (org, dedupe key), the audit trail, and ServiceNow ChangeSet <-> Change Request links.
+CREATE TABLE IF NOT EXISTS itsm_receipts (
+  org_id TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL,
+  project_id TEXT,
+  receipt JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, dedupe_key)
+);
+CREATE INDEX IF NOT EXISTS idx_itsm_receipts_project ON itsm_receipts (project_id);
+CREATE TABLE IF NOT EXISTS itsm_audit_events (
+  event_id TEXT PRIMARY KEY,
+  org_id TEXT NOT NULL,
+  project_id TEXT,
+  event JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_itsm_audit_events_org ON itsm_audit_events (org_id, created_at);
+-- Scoped to the PROJECT as well as the org: a ChangeSet of project A is never found, approved or
+-- closed through project B's sync in the same org.
+CREATE TABLE IF NOT EXISTS itsm_change_links (
+  org_id TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  changeset_id TEXT NOT NULL,
+  sys_id TEXT NOT NULL,
+  link JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, project_id, changeset_id)
+);
+CREATE INDEX IF NOT EXISTS idx_itsm_change_links_sys ON itsm_change_links (org_id, project_id, sys_id);
 -- ASK THE PROCESS THAT OWNS IT (BOSSAPP-1642, services/owner_requests.py): a request for the one
 -- API process that holds something only it can act on (a build's runtime services, a stand-in
 -- gateway's socket), and its answer. The owner's thread takes its own rows (SKIP LOCKED).

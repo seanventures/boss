@@ -21,13 +21,13 @@ from boss_engine.connectors.itsm_enterprise import (
     ChangeSetTransitionError,
     CredentialConfig,
     CredentialResolutionError,
+    DbReceiptStore,
+    DbServiceNowChangeAdapter,
     HttpRequest,
     HttpResponse,
     ItsmConnectorError,
     JiraConfig,
     JiraEnterpriseAdapter,
-    ReceiptStore,
-    ServiceNowChangeAdapter,
     ServiceNowConfig,
     TenantScopeError,
     UrlPolicyRefusedError,
@@ -42,9 +42,9 @@ from boss_engine.identity.iam_rehearsal import (
 
 router = APIRouter(tags=["itsm-iam-connectors"])
 
-# Tenant-scoped receipt & link stores for dry-run / turnkey API invocations.
-_RECEIPT_STORE = ReceiptStore()
-_SN_ADAPTERS: dict[tuple[str, str], ServiceNowChangeAdapter] = {}
+# Tenant-scoped receipt & link stores for dry-run / turnkey API invocations, in the database
+# (BOSSAPP-1642): a handle, the same for every API process; the adapter is built per request.
+_RECEIPT_STORE = DbReceiptStore()
 
 
 def _dry_run_servicenow_transport(request: HttpRequest) -> HttpResponse:
@@ -194,27 +194,23 @@ def post_servicenow_changeset_sync(body: ServiceNowChangeSetSyncBody) -> dict[st
     """Synchronize a BOSS ChangeSet bidirectionally with a ServiceNow Change Request."""
     try:
         validate_enterprise_url(body.instance_url, provider="servicenow")
-        key = (body.org_id, body.project_id)
-        adapter = _SN_ADAPTERS.get(key)
-        if adapter is None or adapter.config.instance_url != body.instance_url:
-            cred = CredentialConfig(
-                secret_ref=body.secret_ref or ("secret://dry-run/servicenow" if body.dry_run else None),
-                secret_resolver=(lambda _ref: "dry-run-ephemeral-token") if body.dry_run else None,
-            )
-            cfg = ServiceNowConfig(
-                org_id=body.org_id,
-                project_id=body.project_id,
-                instance_url=body.instance_url,
-                credential=cred,
-                webhook_secret_ref=body.webhook_secret_ref,
-                authorized_approvers=tuple(body.authorized_approvers),
-            )
-            adapter = ServiceNowChangeAdapter(
-                cfg,
-                transport=_dry_run_servicenow_transport if body.dry_run else None,
-                receipt_store=_RECEIPT_STORE,
-            )
-            _SN_ADAPTERS[key] = adapter
+        cred = CredentialConfig(
+            secret_ref=body.secret_ref or ("secret://dry-run/servicenow" if body.dry_run else None),
+            secret_resolver=(lambda _ref: "dry-run-ephemeral-token") if body.dry_run else None,
+        )
+        cfg = ServiceNowConfig(
+            org_id=body.org_id,
+            project_id=body.project_id,
+            instance_url=body.instance_url,
+            credential=cred,
+            webhook_secret_ref=body.webhook_secret_ref,
+            authorized_approvers=tuple(body.authorized_approvers),
+        )
+        adapter = DbServiceNowChangeAdapter(
+            cfg,
+            transport=_dry_run_servicenow_transport if body.dry_run else None,
+            receipt_store=_RECEIPT_STORE,
+        )
 
         if body.action == "propose":
             if not body.title:
