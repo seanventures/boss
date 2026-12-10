@@ -213,3 +213,40 @@ def test_a_cancel_racing_an_end_emits_one_closing_event(engine):
     metatron_turns._finish_cancelled(engine, turn)
     metatron_turns._finish_cancelled(engine, turn)          # a racing second close
     assert _completions(engine, turn) == 1
+
+
+def test_a_resume_racing_the_sweep_ends_the_turn_once(engine, monkeypatch):
+    """#525 re-review: the resume committed `running` while runner_process still named the dead
+    runner; a sweep in that gap marked it runner_lost beside the new runner. The resuming process
+    now owns the turn in the same UPDATE."""
+    from apps.api.tests.test_background_jobs_run_once_across_api_processes import kill
+
+    turn = _turn(engine, status="awaiting_tool_result")
+    with api_workers(1) as (runner,):
+        rid = ask(runner, "id")
+        runner[1].put(("call", RUNNER, turn))
+        _wait(lambda: _row(engine, turn)["runner_process"] == rid)
+        kill(runner)
+    with engine.begin() as c:
+        c.execute(text("UPDATE metatron_turns SET status = 'awaiting_tool_result', "
+                       "pending_tool_calls = CAST(:p AS jsonb) WHERE id = :t"),
+                  {"t": turn, "p": json.dumps([{"call_id": "call_r", "name": "ssh_run"}])})
+        c.execute(text("INSERT INTO metatron_turn_tool_results (turn_id, call_id, status, output, "
+                       "decision) VALUES (:t, 'call_r', 'ok', '{}'::jsonb, '{}'::jsonb)"), {"t": turn})
+    launched: list[str] = []
+    monkeypatch.setattr(metatron_turns, "launch_turn_runner",
+                        lambda _e, _s, st: launched.append(st["turn_id"]))   # the gap, held open
+    metatron_turns._resume_after_restart(engine, get_settings(), turn, None)
+    assert launched == [turn]
+    row = _row(engine, turn)
+    assert row["status"] == "running" and row["runner_process"] != rid, "owned by the resumer"
+    metatron_turns.sweep_orphaned_turns(engine)              # the sweep lands in the gap
+    with engine.connect() as c:
+        assert metatron_turns.close_if_orphaned(c, turn) is None
+    assert _row(engine, turn)["status"] == "running"
+    metatron_turns._finish_cancelled(engine, turn)           # the new runner ends it
+    with engine.connect() as c:
+        ends = c.execute(text("SELECT count(*) FROM metatron_turn_events WHERE turn_id = :t "
+                              "AND event_type IN ('turn.completed', 'turn.failed')"),
+                         {"t": turn}).scalar()
+    assert ends == 1

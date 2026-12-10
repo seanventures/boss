@@ -287,9 +287,9 @@ def close_if_orphaned(connection: Any, turn_id: str) -> Optional[str]:
     if row is None or row["status"] in TERMINAL_TURN_STATUSES:
         return None
     owner = row["runner_process"]
-    if owner and (owner == _me() and runner_alive(connection, turn_id)):
-        return None
-    if owner and owner != _me() and is_alive(owner, live_ids(connection)):
+    if owner == _me():
+        return None          # this process is alive: its runner is starting or running here
+    if owner and is_alive(owner, live_ids(connection)):
         return None
     if row["status"] in ("running", "queued") and owner:
         if _fail_turn(connection, turn_id, code="runner_lost",
@@ -1353,11 +1353,12 @@ def _run_turn_loop(
                         content=final_reply,
                         agent_role=agent_role,
                     )
-                    c.execute(
+                    ended = c.execute(
                         text(
                             "UPDATE metatron_turns SET status = 'completed', stop_reason = 'end_turn', "
                             "reply_message_id = :rm, messages = CAST(:msgs AS JSONB), usage = CAST(:u AS JSONB), "
-                            "updated_at = now(), finished_at = now() WHERE id = :t"
+                            "updated_at = now(), finished_at = now() WHERE id = :t "
+                            "AND status NOT IN ('completed', 'failed', 'cancelled') RETURNING id"
                         ),
                         {
                             "t": turn_id,
@@ -1365,10 +1366,11 @@ def _run_turn_loop(
                             "msgs": json.dumps(messages + [{"role": "assistant", "content": final_reply}]),
                             "u": json.dumps(usage),
                         },
-                    )
-                    append_turn_event(
-                        c, turn_id, "turn.completed", {"turn_id": turn_id, "stop_reason": "end_turn"}
-                    )
+                    ).first()
+                    if ended is not None:          # one closing event, whoever ended it first
+                        append_turn_event(
+                            c, turn_id, "turn.completed", {"turn_id": turn_id, "stop_reason": "end_turn"}
+                        )
                 _notify(turn_id)
                 return
 
@@ -1680,16 +1682,18 @@ def _run_turn_loop(
             step += 1
 
         with begin(engine) as c:
-            c.execute(
+            ended = c.execute(
                 text(
                     "UPDATE metatron_turns SET status = 'completed', stop_reason = 'max_tokens', "
-                    "updated_at = now(), finished_at = now() WHERE id = :t"
+                    "updated_at = now(), finished_at = now() WHERE id = :t "
+                    "AND status NOT IN ('completed', 'failed', 'cancelled') RETURNING id"
                 ),
                 {"t": turn_id},
-            )
-            append_turn_event(
-                c, turn_id, "turn.completed", {"turn_id": turn_id, "stop_reason": "max_tokens"}
-            )
+            ).first()
+            if ended is not None:
+                append_turn_event(
+                    c, turn_id, "turn.completed", {"turn_id": turn_id, "stop_reason": "max_tokens"}
+                )
         _notify(turn_id)
     except Exception as exc:  # noqa: BLE001
         log.exception("metatron turn %s crashed", turn_id)
@@ -1951,10 +1955,14 @@ def _resume_after_restart(engine: Any, settings: Settings, turn_id: str, ctx: An
             )
         c.execute(
             text(
+                # THE RESUMING PROCESS OWNS IT IN THE SAME UPDATE (#525 re-review): a sweep or a
+                # stream's check landing between this commit and the runner's own claim never sees
+                # `running` under the old, dead runner (runner_lost beside a live runner).
                 "UPDATE metatron_turns SET status = 'running', pending_tool_calls = '[]'::jsonb, "
-                "messages = CAST(:msgs AS JSONB), tool_deadline_at = NULL, updated_at = now() WHERE id = :t"
+                "messages = CAST(:msgs AS JSONB), tool_deadline_at = NULL, runner_process = :me, "
+                "updated_at = now() WHERE id = :t"
             ),
-            {"t": turn_id, "msgs": json.dumps(messages)},
+            {"t": turn_id, "msgs": json.dumps(messages), "me": _me()},
         )
         resolved_org_id = (
             ctx.principal.org_id if ctx is not None else None
