@@ -125,8 +125,44 @@ import contextvars as _contextvars
 
 _RUN_IN_CONTEXT = _contextvars.ContextVar("boss_executing_run", default=None)
 _GUARD_INSTALLED = False
-_WRITES = ("insert", "update", "delete", "merge", "copy", "create", "alter", "drop", "truncate",
-           "grant", "revoke", "select pg_notify")
+_BOSS_DATABASE: Optional[str] = None
+#: Statements that write nothing (a SELECT or VALUES is checked for side-effect functions).
+_READS = frozenset({"select", "values", "show", "explain", "set", "reset", "begin", "commit",
+                    "rollback", "savepoint", "release", "start", "fetch", "declare", "close",
+                    "listen", "unlisten", "discard", "end", "abort"})
+
+
+def _boss_database() -> str:
+    """The name of BOSS's own database: the guard and the fence act only on connections to it
+    (an admin engine on `postgres`, a build's own test database, are not the run's)."""
+    global _BOSS_DATABASE
+    if _BOSS_DATABASE is None:
+        try:
+            from ..db import get_engine
+
+            _BOSS_DATABASE = str(get_engine().url.database or "")
+        except Exception:  # noqa: BLE001
+            return ""
+    return _BOSS_DATABASE
+
+
+def _is_write(statement: Any, context: Any) -> bool:
+    """Does this statement change anything? SQLAlchemy's own word for a compiled INSERT,
+    UPDATE or DELETE; for text, the statement itself: a data-modifying CTE (`WITH … AS (UPDATE …)`)
+    is a write, a SELECT is one only when it calls a function with a side effect."""
+    import re
+
+    if context is not None and any(getattr(context, flag, False)
+                                   for flag in ("isinsert", "isupdate", "isdelete")):
+        return True
+    code = re.sub(r"--[^\n]*|/\*.*?\*/", " ", str(statement or ""), flags=re.S)
+    code = re.sub(r"'(?:[^']|'')*'", "''", code).strip().lower()
+    head = code.split(None, 1)[0] if code else ""
+    if head == "with":
+        return bool(re.search(r"\b(insert|update|delete|merge)\b", code))
+    if head in ("select", "values"):
+        return bool(re.search(r"\b(pg_notify|nextval|setval)\s*\(", code))
+    return head not in _READS
 
 
 def claim_lost(run_id: str) -> bool:
@@ -138,7 +174,7 @@ def _claim_lock_key(run_id: str) -> str:
     return f"boss.run_claim:{run_id}"
 
 
-def _fence(cursor, run_id: str) -> None:
+def _fence(cursor, run_id: str, *, lock: bool = True) -> None:
     """Before the first statement of each transaction of the execution: take the run's claim
     lock SHARED for the transaction and check the claim is still this process's. A claim
     (`_claim`) takes the lock EXCLUSIVE, so a takeover waits for the old executor's transactions
@@ -149,7 +185,9 @@ def _fence(cursor, run_id: str) -> None:
 
     cur = cursor.connection.cursor()
     try:
-        cur.execute("SELECT pg_advisory_xact_lock_shared(hashtext(%s))", (_claim_lock_key(run_id),))
+        if lock:
+            cur.execute("SELECT pg_advisory_xact_lock_shared(hashtext(%s))",
+                        (_claim_lock_key(run_id),))
         cur.execute("SELECT executor_process FROM code_task_runs WHERE id = %s", (run_id,))
         row = cur.fetchone()
     finally:
@@ -165,18 +203,32 @@ def _refuse_writes_of_a_lost_claim(conn, cursor, statement, parameters, context,
     run_id = _RUN_IN_CONTEXT.get()
     if not run_id:
         return
+    try:
+        if str(conn.engine.url.database or "") != _boss_database():
+            return                    # not BOSS's database: not the run's claim to fence
+    except Exception:  # noqa: BLE001
+        return
+    write = _is_write(statement, context)
     with _LOCK:
         lost = run_id in _LOST_HERE
     if not lost:
         txn = conn.get_transaction()
-        fenced = conn.info.get("boss_claim_fenced")
-        if not (fenced and fenced[0] == run_id and fenced[1] is txn):
-            # (holding the transaction object itself: an id() could be reused by the next one)
-            conn.info["boss_claim_fenced"] = (run_id, txn)
-            _fence(cursor, run_id)
-            with _LOCK:
-                lost = run_id in _LOST_HERE
-    if lost and str(statement).lstrip().lower().startswith(_WRITES):
+        autocommit = (txn is None or str(conn.get_execution_options().get("isolation_level") or
+                                         "").upper() == "AUTOCOMMIT")
+        if autocommit:
+            # Every statement is its own transaction: no lock outlives it, so each WRITE checks
+            # the claim right before it runs.
+            if write:
+                _fence(cursor, run_id, lock=False)
+        else:
+            fenced = conn.info.get("boss_claim_fenced")
+            if not (fenced and fenced[0] == run_id and fenced[1] is txn):
+                # (holding the transaction object itself: an id() could be reused by the next)
+                conn.info["boss_claim_fenced"] = (run_id, txn)
+                _fence(cursor, run_id)
+        with _LOCK:
+            lost = run_id in _LOST_HERE
+    if lost and write:
         raise ClaimLost(f"run {run_id}: this process lost its claim; the write is refused")
 
 
@@ -287,29 +339,56 @@ def executing(connection, run_id: str) -> bool:
     return executor_of(connection, run_id) is not None
 
 
+#: Taking over a dead owner's claim waits at most this long for the claim lock (the old
+#: executor's transactions in flight, if it is in fact alive) before it waits as a joiner.
+TAKEOVER_LOCK_TRIES, TAKEOVER_LOCK_PAUSE = 10, 0.2
+
+
 def _claim(engine, run_id: str) -> tuple[str, Optional[str]]:
-    """Under the run row's lock: ("mine", None) this call executes it; ("other", owner) a live
-    sibling does. Called under the run's own lock in this process, never _LOCK."""
+    """("mine", None) this call executes it; ("other", owner) a live sibling does (or one whose
+    transactions still hold the claim lock).
+
+    NO LOCK FOR A LIVE OWNER: the claim is read and its owner's liveness checked first; a
+    delivery or a join for a run a live process executes takes no lock at all, so it never waits
+    behind (or holds up) that execution's transactions. Only taking a claim over (none, ours left
+    behind, or a dead owner's) takes the claim lock EXCLUSIVE, by a bounded try."""
+    import time as _time
+
     from .api_processes import current_id, is_alive, live_ids
 
     me = current_id()
     with engine.begin() as c:
-        c.execute(sql("SET LOCAL lock_timeout = '30s'"))
-        # EXCLUSIVE against the executor's transactions (_fence): a takeover waits for the old
-        # executor's writes in flight, and the old executor sees the takeover before its next.
-        c.execute(sql("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": _claim_lock_key(run_id)})
-        row = c.execute(sql("SELECT executor_process FROM code_task_runs WHERE id = :r FOR UPDATE"),
+        row = c.execute(sql("SELECT executor_process FROM code_task_runs WHERE id = :r"),
                         {"r": run_id}).first()
         if row is None:
             return "mine", None          # no row to claim: nothing a sibling could duplicate
         owner = row[0]
-        # Held while its owner lives, whatever the heartbeat or the status say: a stale beat (an
-        # outage) or a status written before the release is not a free claim.
         if owner and owner != me and is_alive(owner, live_ids(c)):
             return "other", owner
-        c.execute(sql("UPDATE code_task_runs SET executor_process = :p, executor_since = now(), "
-                      "executor_result = NULL WHERE id = :r"), {"p": me, "r": run_id})
-        return "mine", None
+    for _attempt in range(TAKEOVER_LOCK_TRIES):
+        with engine.begin() as c:
+            got = c.execute(sql("SELECT pg_try_advisory_xact_lock(hashtext(:k))"),
+                            {"k": _claim_lock_key(run_id)}).scalar()
+            if got:
+                # Under the lock: the claim as it is now (another delivery may have taken it).
+                c.execute(sql("SET LOCAL lock_timeout = '30s'"))
+                row = c.execute(sql("SELECT executor_process FROM code_task_runs WHERE id = :r "
+                                    "FOR UPDATE"), {"r": run_id}).first()
+                if row is None:
+                    return "mine", None
+                owner = row[0]
+                if owner and owner != me and is_alive(owner, live_ids(c)):
+                    return "other", owner
+                c.execute(sql("UPDATE code_task_runs SET executor_process = :p, "
+                              "executor_since = now(), executor_result = NULL WHERE id = :r"),
+                          {"p": me, "r": run_id})
+                return "mine", None
+        _time.sleep(TAKEOVER_LOCK_PAUSE)
+    if owner:
+        # Its transactions still hold the lock: it is executing after all. Wait as a joiner.
+        return "other", owner
+    raise RuntimeError(f"run {run_id}: its claim lock stayed busy with no owner recorded; the "
+                       "delivery is retried")
 
 
 def _release_once(engine, run_id: str, answer: str) -> None:

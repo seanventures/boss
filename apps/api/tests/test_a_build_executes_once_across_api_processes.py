@@ -347,3 +347,196 @@ def test_run_code_task_answers_claim_lost_and_records_no_crash():
 
     body = inspect.getsource(code_task_service.run_code_task)
     assert "except run_liveness.ClaimLost" in body and '"claim_lost"' in body
+
+
+# ── review round 7 ──────────────────────────────────────────────────────────────────────────────
+
+def test_writes_are_told_apart_from_reads():
+    w = run_liveness._is_write
+    assert w("WITH moved AS (UPDATE code_task_runs SET phase = 'x' RETURNING id) SELECT * FROM moved", None)
+    assert w("/* note */ -- why\n  UPDATE code_task_runs SET phase = 'x'", None)
+    assert w("INSERT INTO events VALUES (1)", None) and w("DELETE FROM jobs", None)
+    assert w("SELECT pg_notify('c', 'n')", None)
+    assert not w("SELECT phase FROM code_task_runs WHERE note = 'update this'", None)
+    assert not w("WITH last AS (SELECT 1) SELECT * FROM last", None)
+    assert not w("SET LOCAL lock_timeout = '2s'", None)
+
+
+def hold_a_transaction_in_sibling(engine, run_id: str, folder: str) -> dict:
+    """Runs IN THE SIBLING: execute the run, holding one transaction of the execution open (its
+    shared claim lock) until <folder>/release exists."""
+    from pathlib import Path
+
+    def execute():
+        with engine.begin() as c:
+            c.execute(text("UPDATE code_task_runs SET phase = 'long-turn' WHERE id = :i"),
+                      {"i": run_id})
+            (Path(folder) / "holding").write_text("1")
+            while not (Path(folder) / "release").exists():
+                time.sleep(0.05)
+        return {"ok": True}
+
+    return run_liveness.run_once(engine, run_id, execute)
+
+
+def test_a_delivery_during_a_long_execution_transaction_neither_waits_nor_fails(engine, tmp_path):
+    """Review round 7: _claim took the claim lock EXCLUSIVE on every delivery, so a redelivery
+    queued behind the execution's open transaction (and held up its next ones) for up to the
+    lock timeout, then failed. A live owner's run takes no lock now."""
+    run_id = _run(engine)
+    with api_workers(1) as (sibling,):
+        sid = ask(sibling, "id")
+        _send(sibling, "call", f"{__name__}:hold_a_transaction_in_sibling", run_id, str(tmp_path))
+        _wait(lambda: (tmp_path / "holding").exists())
+        began = time.monotonic()
+        assert run_liveness._claim(engine, run_id) == ("other", sid)
+        assert time.monotonic() - began < 2.0, "the delivery waited on the execution's lock"
+        (tmp_path / "release").write_text("go")
+        assert _answer(sibling) == {"ok": True}
+
+
+def test_the_guard_leaves_other_databases_alone(engine, monkeypatch):
+    """Review round 7: a build opens an admin engine on `postgres` (self_fix_build); the fence's
+    read of code_task_runs failed there. The guard acts on BOSS's own database only."""
+    import os
+
+    from sqlalchemy import create_engine
+
+    base = os.environ.get("BOSS_TEST_PG_URL")
+    if not base:
+        import pytest
+
+        pytest.skip("needs BOSS_TEST_PG_URL")
+    run_id = _run(engine)
+    admin = create_engine(f"{base}/postgres")
+    with run_liveness._LOCK:
+        run_liveness._LOST_HERE.add(run_id)
+    token = run_liveness._RUN_IN_CONTEXT.set(run_id)
+    try:
+        run_liveness._install_write_guard()
+        with admin.begin() as c:                       # another database: never fenced, never refused
+            c.execute(text("CREATE TEMP TABLE boss_guard_probe (i int)"))
+            c.execute(text("INSERT INTO boss_guard_probe VALUES (1)"))
+        import pytest
+
+        with pytest.raises(run_liveness.ClaimLost):    # BOSS's own: refused
+            with engine.begin() as c:
+                c.execute(text("UPDATE code_task_runs SET phase = 'x' WHERE id = :i"), {"i": run_id})
+    finally:
+        run_liveness._RUN_IN_CONTEXT.reset(token)
+        with run_liveness._LOCK:
+            run_liveness._LOST_HERE.discard(run_id)
+        admin.dispose()
+
+
+def test_an_autocommit_connection_checks_the_claim_before_every_write(engine):
+    run_id = _run(engine)
+    with engine.begin() as c:
+        c.execute(text("UPDATE code_task_runs SET executor_process = :p WHERE id = :i"),
+                  {"p": api_processes.current_id(), "i": run_id})
+    run_liveness._install_write_guard()
+    token = run_liveness._RUN_IN_CONTEXT.set(run_id)
+    try:
+        auto = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+        auto.execute(text("UPDATE code_task_runs SET phase = 'mine-1' WHERE id = :i"), {"i": run_id})
+        with engine.begin() as c2:                     # another node takes it
+            run_liveness._RUN_IN_CONTEXT.set(None)
+            c2.execute(text("UPDATE code_task_runs SET executor_process = 'nodeA:1:a' "
+                            "WHERE id = :i"), {"i": run_id})
+        run_liveness._RUN_IN_CONTEXT.set(run_id)
+        import pytest
+
+        with pytest.raises(run_liveness.ClaimLost):
+            auto.execute(text("UPDATE code_task_runs SET phase = 'mine-2' WHERE id = :i"),
+                         {"i": run_id})
+        auto.close()
+    finally:
+        run_liveness._RUN_IN_CONTEXT.reset(token)
+        time.sleep(0.3)                                # the stop thread it started finishes
+        with run_liveness._LOCK:
+            run_liveness._LOST_HERE.discard(run_id)
+            run_liveness._STOPPING.discard(run_id)
+    with engine.connect() as c:
+        assert c.execute(text("SELECT phase FROM code_task_runs WHERE id = :i"),
+                         {"i": run_id}).scalar() == "mine-1"
+
+
+def execute_until_taken_in_sibling(engine, run_id: str, folder: str) -> dict:
+    """Runs IN THE SIBLING: execute the run (an agent process, progress writes) until the claim
+    is taken from it; answer what became of it."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from boss_engine.services import owned_process
+
+    agent = {}
+
+    def execute():
+        agent["p"] = owned_process.popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                         owner=owned_process.Owner(kind="code_run", id=run_id),
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        (Path(folder) / "running").write_text("1")
+        n = 0
+        while True:
+            n += 1
+            with engine.begin() as c:
+                c.execute(text("UPDATE code_task_runs SET phase = :p WHERE id = :i"),
+                          {"p": f"b-step-{n}", "i": run_id})
+            time.sleep(0.05)
+
+    try:
+        run_liveness.run_once(engine, run_id, execute)
+        return {"lost": False}
+    except run_liveness.ClaimLost:
+        return {"lost": True, "agent_ended": agent["p"].poll() is not None}
+
+
+def test_a_sibling_that_lost_its_claim_stops_and_writes_nothing(engine, tmp_path):
+    """The lost-claim path in a REAL sibling process: it executes; this process takes the claim
+    as a takeover does (the claim lock, then the row); the sibling ends its agent, writes nothing
+    more, and only this process's write stands."""
+    run_id = _run(engine)
+    with api_workers(1) as (sibling,):
+        sid = ask(sibling, "id")
+        _send(sibling, "call", f"{__name__}:execute_until_taken_in_sibling", run_id, str(tmp_path))
+        _wait(lambda: (tmp_path / "running").exists())
+        time.sleep(0.3)
+        with engine.begin() as c:
+            c.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
+                      {"k": run_liveness._claim_lock_key(run_id)})
+            c.execute(text("UPDATE code_task_runs SET executor_process = 'nodeA:1:a', "
+                           "phase = 'a-owns-it' WHERE id = :i"), {"i": run_id})
+        got = _answer(sibling, timeout=60)
+    assert got == {"lost": True, "agent_ended": True}, got
+    with engine.connect() as c:
+        row = c.execute(text("SELECT phase, executor_process FROM code_task_runs WHERE id = :i"),
+                        {"i": run_id}).one()
+        said = c.execute(text("SELECT count(*) FROM events WHERE entity_id = :i AND "
+                              "event_type = 'code_task.executor_claim_lost'"),
+                         {"i": run_id}).scalar()
+    assert tuple(row) == ("a-owns-it", "nodeA:1:a") and said == 1
+    assert sid != "nodeA:1:a"
+
+
+def test_every_thread_a_build_starts_carries_its_context():
+    """The write guard keys on the execution's context: a thread the pipeline starts must copy it
+    (contextvars.copy_context / db.spawn_thread / db.submit_in_context), or be a diagnostic that
+    writes nothing. A new bare thread here fails this."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3] / "engine/boss_engine/services"
+    allowed = {"model-slot-watchdog"}                  # reads lane state, writes nothing
+    bare = []
+    for name in ("governed_code_task_service.py", "code_agent.py", "code_task_service.py",
+                 "review_seats.py"):
+        src = (root / name).read_text()
+        for m in re.finditer(r"threading\.Thread\((.{0,240})", src, re.S):
+            call = m.group(1)
+            if "copy_context" in call or "ctx.run" in call:
+                continue
+            if any(a in call for a in allowed):
+                continue
+            bare.append(f"{name}: {' '.join(call.split())[:90]}")
+    assert not bare, f"threads started without the build's context: {bare}"
