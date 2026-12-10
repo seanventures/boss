@@ -31,7 +31,9 @@ ADVANCER_PASS_THREADS = 4
 ADVANCER_EXTRA = 2 + 2
 #: services/model_call_slots._own_pool: pool_size=1, max_overflow=3.
 SLOTS_POOL = 1 + 3
-#: LISTEN connections and leaders' session locks held outside the pools' accounting.
+#: Held outside the pools' accounting: the event stream's and the identity change feed's LISTEN
+#: connections, the heartbeat's own connection (services/api_processes), and the session lock a
+#: job's leader holds (telemetry retention or environment blockers; one leader per job).
 DEDICATED = 4
 
 DEFAULTS = {"BOSS_DB_POOL_SIZE": 5, "BOSS_DB_MAX_OVERFLOW": 10,
