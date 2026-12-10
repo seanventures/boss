@@ -13,14 +13,14 @@ deployment remains ChangeSet-gated in the Resource Plane.
 """
 from __future__ import annotations
 
-import threading
-from collections import OrderedDict
+import json
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Optional
 from uuid import uuid4
 
 import yaml
+from sqlalchemy import text
 
 from .ci_config_generator import (
     SUPPORTED_TARGETS,
@@ -106,13 +106,22 @@ VENDOR_CATALOG: list[dict[str, Any]] = [
 ]
 
 
-_RUN_LOCK = threading.RLock()
-_MAX_PROJECTS = 256
-_MAX_DEDUPE = 50_000
-# In-process provenance ledger: project_id -> list[run dict] (newest first).
-_RUNS: "OrderedDict[str, list[dict[str, Any]]]" = OrderedDict()
-# dedupe_key -> run_id for idempotent record_run
-_DEDUPE: "OrderedDict[str, str]" = OrderedDict()
+# THE PROVENANCE LEDGER IS A TABLE (cicd_pipeline_runs, BOSSAPP-1642): a run recorded on one API
+# worker process is listed by every other, and a dedupe key replayed on another worker returns the
+# first record (unique per project and key). Per-project history is capped at MAX_RUNS_PER_PROJECT.
+MAX_RUNS_PER_PROJECT = 500
+
+
+def _db():
+    from ..shared_state import _connection
+
+    return _connection(None)
+
+
+def _row(record: Any) -> dict[str, Any]:
+    if isinstance(record, str):
+        record = json.loads(record)
+    return dict(record or {})
 
 _VALID_RUN_STATUSES = frozenset(
     {
@@ -341,62 +350,43 @@ def record_run(
         )
 
     dedupe = (dedupe_key or "").strip() or None
-    with _RUN_LOCK:
-        if dedupe and dedupe in _DEDUPE:
-            existing_id = _DEDUPE[dedupe]
-            for run in _RUNS.get(project_id, []):
-                if run["id"] == existing_id:
-                    return deepcopy(run)
-            # Dedupe points at a different project — fall through to create.
-
-        run_id = _make_id("cicd_run")
-        now = _now_iso()
-        record = {
-            "id": run_id,
-            "project_id": project_id,
-            "vendor": vendor_norm,
-            "status": status_norm,
-            "external_id": (external_id or "").strip() or None,
-            "repository": (repository or "").strip() or None,
-            "ref": (ref or "").strip() or None,
-            "workflow": (workflow or "").strip() or None,
-            "commit_sha": (commit_sha or "").strip() or None,
-            "url": (url or "").strip() or None,
-            "dedupe_key": dedupe,
-            "delivery_run_id": (delivery_run_id or "").strip() or None,
-            "deployment_run_id": (deployment_run_id or "").strip() or None,
-            "metadata": dict(metadata or {}),
-            "actor": (actor or "").strip() or None,
-            "recorded_at": now,
-            "source": "boss_provenance_ledger",
-        }
-        bucket = _RUNS.get(project_id)
-        if bucket is None:
-            while len(_RUNS) >= _MAX_PROJECTS:
-                _, evicted_runs = _RUNS.popitem(last=False)
-                for old in evicted_runs:
-                    old_key = old.get("dedupe_key")
-                    if old_key and _DEDUPE.get(old_key) == old["id"]:
-                        _DEDUPE.pop(old_key, None)
-            bucket = []
-            _RUNS[project_id] = bucket
-        else:
-            _RUNS.move_to_end(project_id)
-        bucket.insert(0, record)
-        # Cap per-project history to keep memory bounded.
-        if len(bucket) > 500:
-            dropped = bucket[500:]
-            del bucket[500:]
-            for old in dropped:
-                old_key = old.get("dedupe_key")
-                if old_key and _DEDUPE.get(old_key) == old["id"]:
-                    _DEDUPE.pop(old_key, None)
-        if dedupe:
-            _DEDUPE[dedupe] = run_id
-            _DEDUPE.move_to_end(dedupe)
-            while len(_DEDUPE) > _MAX_DEDUPE:
-                _DEDUPE.popitem(last=False)
-        return deepcopy(record)
+    run_id = _make_id("cicd_run")
+    record = {
+        "id": run_id,
+        "project_id": project_id,
+        "vendor": vendor_norm,
+        "status": status_norm,
+        "external_id": (external_id or "").strip() or None,
+        "repository": (repository or "").strip() or None,
+        "ref": (ref or "").strip() or None,
+        "workflow": (workflow or "").strip() or None,
+        "commit_sha": (commit_sha or "").strip() or None,
+        "url": (url or "").strip() or None,
+        "dedupe_key": dedupe,
+        "delivery_run_id": (delivery_run_id or "").strip() or None,
+        "deployment_run_id": (deployment_run_id or "").strip() or None,
+        "metadata": dict(metadata or {}),
+        "actor": (actor or "").strip() or None,
+        "recorded_at": _now_iso(),
+        "source": "boss_provenance_ledger",
+    }
+    with _db() as c:
+        made = c.execute(text(
+            "INSERT INTO cicd_pipeline_runs (id, project_id, vendor, dedupe_key, record) "
+            "VALUES (:i, :p, :v, :d, CAST(:r AS jsonb)) "
+            "ON CONFLICT (project_id, dedupe_key) DO NOTHING RETURNING id"),
+            {"i": run_id, "p": project_id, "v": vendor_norm, "d": dedupe,
+             "r": json.dumps(record, default=str)}).first()
+        if made is None:
+            # Idempotent: the record this key first made, whichever process made it.
+            kept = c.execute(text("SELECT record FROM cicd_pipeline_runs WHERE project_id = :p "
+                                  "AND dedupe_key = :d"), {"p": project_id, "d": dedupe}).scalar()
+            return _row(kept)
+        c.execute(text(
+            "DELETE FROM cicd_pipeline_runs WHERE project_id = :p AND id IN (SELECT id FROM "
+            "cicd_pipeline_runs WHERE project_id = :p ORDER BY recorded_at DESC, id DESC "
+            "OFFSET :n)"), {"p": project_id, "n": MAX_RUNS_PER_PROJECT})
+    return deepcopy(record)
 
 
 def list_runs(
@@ -412,11 +402,13 @@ def list_runs(
     limit = max(1, min(int(limit or 50), 200))
     vendor_norm = (vendor or "").strip().lower().replace("-", "_") or None
 
-    with _RUN_LOCK:
-        items = list(_RUNS.get(project_id, []))
-    if vendor_norm:
-        items = [r for r in items if r.get("vendor") == vendor_norm]
-    items = items[:limit]
+    with _db() as c:
+        rows = c.execute(text(
+            "SELECT record FROM cicd_pipeline_runs WHERE project_id = :p "
+            "AND (CAST(:v AS TEXT) IS NULL OR vendor = :v) "
+            "ORDER BY recorded_at DESC, id DESC LIMIT :n"),
+            {"p": project_id, "v": vendor_norm, "n": limit}).scalars().all()
+    items = [_row(r) for r in rows]
     return {
         "project_id": project_id,
         "items": deepcopy(items),
@@ -462,10 +454,9 @@ def status(*, project_id: str) -> dict[str, Any]:
 
 
 def reset_for_tests() -> None:
-    """Clear the in-process provenance ledger (tests only)."""
-    with _RUN_LOCK:
-        _RUNS.clear()
-        _DEDUPE.clear()
+    """Clear the provenance ledger (tests only)."""
+    with _db() as c:
+        c.execute(text("DELETE FROM cicd_pipeline_runs"))
 
 
 # Module-level convenience for callers that prefer a class façade.
