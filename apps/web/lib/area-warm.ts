@@ -92,7 +92,7 @@ function readKey(input: RequestInfo | URL, init?: RequestInit): string | null {
     if (url.pathname.startsWith("/api/events/") || url.pathname.startsWith("/api/preview-logs")) return null;
     const h = new Headers((init?.headers as HeadersInit | undefined) ?? (input instanceof Request ? input.headers : undefined));
     if (h.has("if-none-match") || h.has("rsc") || h.has("next-router-prefetch") || h.has("range")) return null;
-    if ((h.get("accept") ?? "").includes("text/event-stream")) return null;
+    if ((h.get("accept") ?? "").includes("event-stream")) return null;   // a stream (lib/long-lived.ts)
     return `${url.pathname}${url.search}`;
   } catch {
     return null;
