@@ -80,6 +80,9 @@ export type LiveHub = {
   setScope(scope: string | null): void;
   /** The starved-navigation safety net: let go of the stream for a while (lib/long-lived.ts). */
   setSuspended(suspended: boolean): void;
+  /** The person may read the org's activity: open the org's stream from the start, so a project
+   *  switch never reopens it (rows are filtered per tab). A refusal still narrows. */
+  preferOrg(yes: boolean): void;
   connected(): boolean;
   /** The URL this tab's connection has open; null when another tab leads, or none is open. */
   url(): string | null;
@@ -247,10 +250,29 @@ function unionOf(all: Want[], narrow: boolean, preferred: string | null, org = f
 
 /** What `cover` streams and `want` asks, together: sources joined, the runs asked first. */
 function grown(cover: Cover, want: Cover): Cover {
-  const sources = new Set<LiveSource>([...cover.sources, ...want.sources]);
+  // A connection reopened to grow takes every project-wide source at once (events, step state,
+  // meetings): the next area that shows steps or a meeting is not another reopen. Only runs grow
+  // one by one (the API streams a transcript for named runs only).
+  const sources = new Set<LiveSource>([...cover.sources, ...want.sources, ...GROW_SOURCES]);
   const runs = [...want.runs];
   for (const r of cover.runs) if (!runs.includes(r) && runs.length < LIVE_MAX_RUNS) runs.push(r);
   return { project: want.project, sources: ORDER.filter((s) => sources.has(s)), runs: runs.sort() };
+}
+
+const GROW_SOURCES: readonly LiveSource[] = ["event", "step", "meeting"];
+/** A tab that briefly asks for nothing (an area's subscribers unmount before the next mounts, a
+ *  project switch re-subscribes the shell) keeps its connection this long before letting it go. */
+export const LIVE_IDLE_CLOSE_MS = 3_000;
+
+/** Why the browser's connection opened (window.__bossStream, for the measurement harness). */
+function logStream(reason: string, url: string | null): void {
+  try {
+    if (typeof window === "undefined") return;
+    const w = window as unknown as { __bossStream?: { at: number; reason: string; url: string | null }[] };
+    const list = w.__bossStream ?? (w.__bossStream = []);
+    list.push({ at: Date.now(), reason, url: url ? url.replace(/last_event_id=[^&]*/, "last_event_id=…") : null });
+    if (list.length > 200) list.shift();
+  } catch { /* diagnostics only */ }
 }
 
 export function createLiveHub(options: LiveHubOptions): LiveHub {
@@ -373,7 +395,8 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
     openUrl = null;
   };
 
-  const reconcile = (force = false) => {
+  let idleSince = 0;
+  const reconcile = (force = false, why = "") => {
     pending = null;
     if (closed || role !== "leader") return;
     for (const [id, o] of others) if (now() - o.at > 3 * LIVE_HEARTBEAT_MS) others.delete(id);
@@ -385,6 +408,15 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
     if (cover?.project && only && only !== cover.project) orgWide = true;
     if (projects.size <= 1 && !orgWide) narrow = false;
     let want = unionOf(all, narrow, project, orgWide);
+    // ASKED FOR NOTHING, FOR A MOMENT (an area's subscribers unmount before the next mounts): the
+    // connection stays LIVE_IDLE_CLOSE_MS before it goes — unless hidden or let go on purpose.
+    if (!want && source && !force && visible && !suspended && !closed) {
+      if (!idleSince) idleSince = now();
+      if (now() - idleSince < LIVE_IDLE_CLOSE_MS) { schedule(LIVE_IDLE_CLOSE_MS); return; }
+    }
+    idleSince = 0;
+    // Nobody here or in another tab asks for anything: the leader lets the lock go too.
+    if (!want && share && role === "leader") { resign(); return; }
     // THE CONNECTION ONLY GROWS (1.4.1-pre: 29 connections in ~6 min, most living 1-3 s). Every
     // area move changed what the tabs asked for (Command Center's step rows, a build's runs) and
     // each change reopened the stream. Now a connection that already streams everything asked
@@ -395,6 +427,8 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
     if (!force && want && cover && source && cover.project === want.project) want = grown(cover, want);
     const url = want ? liveUrl(want.project, new Set(want.sources), want.runs) : null;
     if (url === openUrl && !force) { announce(); refreshUp(); return; }
+    logStream(why || (!source ? "open" : !want ? "nothing asked" : cover && cover.project !== want.project
+      ? "project" : "grow"), url);
     // A REOPEN CLOSES FIRST: two connections at once is what starved the pool.
     closeSource();
     coverUp = false;
@@ -434,13 +468,14 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
       readyHere("resync");
     });
     // The server ends a stream at its max_seconds and says so first: the next one opens now.
-    es.addEventListener("bye", () => { if (source === es) reconcile(true); });
+    es.addEventListener("bye", () => { if (source === es) reconcile(true, "bye"); });
     // EventSource reconnects by itself (with Last-Event-ID); until it says `ready` again the
     // subscribers poll slowly.
     const askedOrg = want.project === null && (orgWide || projects.size > 1);
     es.onerror = () => {
       // The org refused before it ever came up: narrow at once, not after LIVE_ORG_READY_MS.
-      if (source === es && !coverUp && askedOrg && !narrow) { narrow = true; reconcile(true); return; }
+      if (source === es && !coverUp && askedOrg && !narrow) { narrow = true; reconcile(true, "org refused"); return; }
+      if (source === es) logStream("error (the browser reconnects)", openUrl);
       if (source !== es || !coverUp) return;
       coverUp = false;
       announce(); refreshUp();
@@ -587,7 +622,12 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
     if (w) { join(); beat(); }
     postWant(w);
     if (w && role === "idle") requestLock();
-    if (!w) { stopWaiting(); resign(); }
+    if (!w) {
+      // Asked for nothing only for a moment, still shown: the leader keeps the lock and the
+      // connection LIVE_IDLE_CLOSE_MS (reconcile decides then); hidden or let go: at once.
+      if (role === "leader" && visible && !suspended) { schedule(); refreshUp(); return; }
+      stopWaiting(); resign();
+    }
     if (role === "leader") schedule();
     refreshUp();
   };
@@ -619,6 +659,11 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
       lastId = null; lastIdProject = null;
       delivered.clear(); order.length = 0;
       if (upSeen && visible) { upSeen = false; for (const s of [...subs]) s.onState?.(false); }
+      sync();
+    },
+    preferOrg(yes) {
+      if (narrow || orgWide === yes) return;
+      orgWide = yes;
       sync();
     },
     setSuspended(next) {

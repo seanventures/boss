@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LEARN_WINDOW_MS, WARM_TTL_MS, dropWarm, finishLearning, learnArea, learnedReads, noteRead, noteReadTook,
   resetWarmForTests, setWarmScope, takeWarm, templateOf, urlFrom, warmArea, warmStats, worthWarming, WARM_TRIAL,
+  lastVisitReads,
 } from "../lib/area-warm";
 
 let clock = 0;
@@ -132,7 +133,7 @@ describe("through the console's fetch wrapper", () => {
     expect(px.oldestInFlightMs()).toBe(0);
     const { readFileSync } = await import("node:fs");
     const shell = readFileSync(`${__dirname}/../app/ConsoleShell.tsx`, "utf8");
-    const gate = shell.indexOf("if (oldestInFlightMs() <= DWELL_WARM_BUSY_MS) {");
+    const gate = shell.indexOf("if (oldestInFlightMs() <= DWELL_WARM_BUSY_MS && !apiLooksSlow()) {");
     expect(gate).toBeGreaterThan(0);
     const dwell = shell.indexOf("\"dwell\")");
     expect(dwell).toBeGreaterThan(gate);
@@ -298,5 +299,54 @@ describe("a warmed read never holds a connection (#511: six per host)", () => {
     await settle();
     expect(warmStats().bytes).toBeLessThanOrEqual(2 * 1024 * 1024);
     expect(fetcher.mock.calls.length).toBeLessThan(6);
+  });
+});
+
+describe("warm only what the area read on its last visit, and never while the API looks slow (#519)", () => {
+  it("a read learned long ago that the area did not make on its last visit is not warmed", () => {
+    learnArea("workflows", "p1");
+    noteRead("/api/workflows/view?v=runs&project_id=p1");
+    noteRead("/api/workflows/run-acts?project_id=p1");
+    finishLearning();
+    // The next visit reads only the first (the other is asked conditionally now, or not at all).
+    learnArea("workflows", "p1");
+    noteRead("/api/workflows/view?v=runs&project_id=p1");
+    finishLearning();
+    expect(learnedReads("workflows")).toHaveLength(2);
+    expect(lastVisitReads("workflows")).toEqual(["/api/workflows/view?v=runs&project_id={p}"]);
+    const asked: string[] = [];
+    warmArea("workflows", "p1", vi.fn(async (u: RequestInfo | URL) => { asked.push(String(u)); return new Response("{}"); }));
+    expect(asked).toEqual(["/api/workflows/view?v=runs&project_id=p1"]);
+  });
+
+  it("a read taken warmed counts as read on that visit, so the next press warms it again", async () => {
+    learnArea("govern", "p1");
+    noteRead("/api/budget?project_id=p1");
+    finishLearning();
+    const fetcher = vi.fn(async () => new Response("{}"));
+    warmArea("govern", "p1", fetcher);
+    learnArea("govern", "p1");                                     // the next visit lands
+    await new Promise((r) => setTimeout(r, 0));
+    expect(takeWarm("/api/budget?project_id=p1")).not.toBeNull();  // and takes it
+    expect(lastVisitReads("govern")).toEqual(["/api/budget?project_id={p}"]);
+  });
+
+  it("the API looks slow after a request took over API_SLOW_MS, or while one waits over a second", async () => {
+    vi.resetModules();
+    let answer: (r: Response) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((r) => { answer = r; })));
+    const px = await import("../lib/px-cache");
+    px.watchWrites();
+    expect(px.apiLooksSlow()).toBe(false);
+    const t0 = Date.now();
+    const p = fetch("/v1/identity/me");
+    expect(px.apiLooksSlow(t0 + 1_500)).toBe(true);              // waiting over a second
+    answer(new Response("{}"));
+    await p;
+    expect(px.apiLooksSlow()).toBe(false);
+    vi.unstubAllGlobals();
+    const shell = (await import("node:fs")).readFileSync(`${__dirname}/../app/ConsoleShell.tsx`, "utf8");
+    expect(shell).toContain("if (targetArea && !apiLooksSlow()) warmArea(");
+    expect(shell).toContain("oldestInFlightMs() <= DWELL_WARM_BUSY_MS && !apiLooksSlow()");
   });
 });
