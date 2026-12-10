@@ -268,3 +268,45 @@ def test_a_late_retry_insert_is_closed(engine, monkeypatch):
     _wait(closed, 15)
     assert not stage_clock.is_parked(run), "a late insert never leaves an open park"
     stage_clock.forget(run)
+
+
+# ── review round 3: a close that failed, a park past its bound ──────────────────────────────────
+
+def test_a_failed_close_is_retried(engine, monkeypatch):
+    run = f"crun_park{uuid.uuid4().hex[:8]}"
+    real = stage_clock._close_park_once
+    calls = {"n": 0}
+
+    def blip(*args):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("database blip as the person answers")
+        return real(*args)
+
+    monkeypatch.setattr(stage_clock, "_close_park_once", blip)
+    monkeypatch.setattr(stage_clock, "CLOSE_RETRY_SECONDS", 0.05)
+    with stage_clock.parked(run):
+        time.sleep(0.2)
+    _wait(lambda: not stage_clock.is_parked(run), 15)
+    paused = stage_clock.paused_between(run, time.time() - 60)
+    time.sleep(0.5)
+    assert stage_clock.paused_between(run, time.time() - 60) == pytest.approx(paused, abs=0.05), \
+        "the retried close kept the time the call really ended"
+    stage_clock.forget(run)
+
+
+def test_a_park_past_its_bound_stops_counting(engine, monkeypatch):
+    from sqlalchemy import text
+
+    from boss_engine.services.api_processes import current_id
+
+    run = f"crun_park{uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(stage_clock, "max_park_seconds", lambda: 3600.0)
+    with engine.begin() as c:    # a close that never landed, ten hours ago, by this live process
+        c.execute(text("INSERT INTO run_parks (run_id, owner_process, started_at) VALUES "
+                       "(:r, :p, now() - interval '10 hours')"), {"r": run, "p": current_id()})
+    assert not stage_clock.is_parked(run), "past its bound it is no park"
+    paused = stage_clock.paused_between(run, time.time() - 24 * 3600)
+    assert paused == pytest.approx(3600.0, abs=5), "it counts its bound, never more"
+    with engine.begin() as c:
+        c.execute(text("DELETE FROM run_parks WHERE run_id = :r"), {"r": run})

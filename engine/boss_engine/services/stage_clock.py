@@ -160,15 +160,59 @@ def _open_park(run_id: str) -> Optional[int]:
         return None
 
 
+def max_park_seconds() -> float:
+    """The most any one park counts: MAX_PARK_FACTOR x the gateway's ask timeout (a call waits no
+    longer than that), at least MIN_MAX_PARK_SECONDS. A park whose close never landed stops
+    counting there, so it can never lift a run's deadline for good."""
+    from .mcp_gateway import ask_timeout_seconds
+
+    try:
+        ask = float(ask_timeout_seconds())
+    except Exception:  # noqa: BLE001
+        ask = 1800.0
+    return max(MIN_MAX_PARK_SECONDS, MAX_PARK_FACTOR * ask)
+
+
+MAX_PARK_FACTOR = 4.0
+MIN_MAX_PARK_SECONDS = 2 * 3600.0
+#: A close that failed is tried again this often, for at most CLOSE_RETRY_FOR seconds (past that
+#: the park's bound, max_park_seconds, ends it anyway).
+CLOSE_RETRY_SECONDS = 2.0
+CLOSE_RETRY_FOR = 3600.0
+
+
+def _close_park_once(park_id: int, ended: float) -> None:
+    with _db() as c:
+        c.execute(text("UPDATE run_parks SET ended_at = to_timestamp(:t) WHERE id = :i "
+                       "AND ended_at IS NULL"), {"t": ended, "i": park_id})
+
+
 def _close_park(park_id: Optional[int]) -> None:
+    """End the park now. NEVER FIRE-AND-FORGET: a close that fails is retried in the background
+    with the time the call really ended, so one database blip when a person answers never leaves
+    the run parked (and its clock stopped) for the life of the process."""
     if park_id is None:
         return
+    ended = time.time()
     try:
-        with _db() as c:
-            c.execute(text("UPDATE run_parks SET ended_at = to_timestamp(:t) WHERE id = :i"),
-                      {"t": time.time(), "i": park_id})
-    except Exception:  # noqa: BLE001 — an open park whose process ends is no park
-        _log.warning("park not closed id=%s", park_id, exc_info=True)
+        _close_park_once(park_id, ended)
+        return
+    except Exception:  # noqa: BLE001
+        _log.warning("park not closed id=%s; retrying", park_id, exc_info=True)
+
+    def _retry() -> None:
+        until = time.monotonic() + CLOSE_RETRY_FOR
+        while time.monotonic() < until:
+            time.sleep(CLOSE_RETRY_SECONDS)
+            try:
+                _close_park_once(park_id, ended)
+                return
+            except Exception:  # noqa: BLE001
+                continue
+        _log.error("park id=%s never closed; its bound (%.0fs) ends it", park_id,
+                   max_park_seconds())
+
+    threading.Thread(target=_retry, name="boss-park-close-retry", daemon=True).start()
 
 
 #: While a park could not be recorded, it is tried again this often until it is.
@@ -226,11 +270,17 @@ def _parks(run_id: str) -> list[tuple[float, Optional[float]]]:
         _read_failed()
         raise ParksUnknown(str(run_id)) from error
     _read_ok()
+    bound = max_park_seconds()
+    now = time.time()
     out = []
     for start, end, owner in rows:
         if end is None and not is_alive(owner, live):
             continue
-        out.append((float(start), float(end) if end is not None else None))
+        start = float(start)
+        # NO PARK COUNTS PAST ITS BOUND: an open one older than that has stopped (its close was
+        # lost), and a closed one is clipped to it.
+        end = float(end) if end is not None else (None if now - start < bound else start + bound)
+        out.append((start, min(end, start + bound) if end is not None else None))
     return out
 
 
