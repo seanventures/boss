@@ -19,6 +19,9 @@
  */
 
 export const LOADED_AREAS_COOKIE = "boss_areas";
+/** One area the shell asks the next render to draw in full although the URL names another (the
+ *  draft-keeping refresh: ConsoleShell ensureLoaded). Cleared once that area is on the page. */
+export const FULL_AREA_COOKIE = "boss_area_full";
 
 /** Area ids are short snake/kebab words. Anything else in the cookie is ignored. */
 const AREA_ID = /^[a-z][a-z0-9_-]{0,39}$/;
@@ -195,4 +198,11 @@ export function loadedAreasCookieValue(cookieString: string): string {
 /** The Set-Cookie string the shell writes: session-scoped, the whole console, never sent cross-site. */
 export function loadedAreasCookie(value: string): string {
   return `${LOADED_AREAS_COOKIE}=${encodeURIComponent(value)}; path=/; SameSite=Lax`;
+}
+
+/** The key a kept area's held blocks belong to (app/kept-area.tsx): the project, the signed-in
+ *  person and their org permission epoch. page.tsx makes it; the shell receives it. */
+export function keptScopeOf(projectId: string | null | undefined, principal: string | null | undefined,
+                            epoch: number | null | undefined): string {
+  return `${projectId ?? ""}~${principal ?? "-"}~${epoch ?? 0}`;
 }

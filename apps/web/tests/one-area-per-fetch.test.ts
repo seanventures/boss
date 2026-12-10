@@ -62,8 +62,8 @@ describe("only the requested area is fetched", () => {
     // IDENTITY (S4): both gates also drop an area the viewer cannot open — the same `openable`
     // in both, so they still cannot drift apart, and a denied area is neither fetched nor drawn.
     expect(PAGE).toContain(
-      "const needs = (...areas: string[]) => areas.some((area) => loadedAreas.has(area) && openable(area));");
-    expect(PAGE).toContain("const shows = (area: string) => loadedAreas.has(area) && openable(area);");
+      "const needs = (...areas: string[]) => areas.some((area) => shows(area));");
+    expect(PAGE).toContain("const shows = (area: string) => loadedAreas.has(area) && openable(area) && fullAreas.has(area);");
   });
 
   it("every feed in the platform-ops wave is gated on the area that reads it", () => {

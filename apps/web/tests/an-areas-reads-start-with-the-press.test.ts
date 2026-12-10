@@ -20,7 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   LEARN_WINDOW_MS, WARM_TTL_MS, dropWarm, finishLearning, learnArea, learnedReads, noteRead, noteReadTook,
-  resetWarmForTests, setWarmScope, takeWarm, templateOf, urlFrom, warmArea, warmStats,
+  resetWarmForTests, setWarmScope, takeWarm, templateOf, urlFrom, warmArea, warmStats, worthWarming, WARM_TRIAL,
 } from "../lib/area-warm";
 
 let clock = 0;
@@ -75,23 +75,28 @@ describe("what an area reads is learned, and asked again at the press", () => {
     expect(takeWarm("/api/activity/histogram?project_id=p2")).toBeNull();  // once
   });
 
-  it("forgets a learned read that was warmed and never taken (it is not one the area opens with)", () => {
+  it("stops warming a read the area rarely takes (1.4.1-pre: 0 of 10 taken on Workflows)", async () => {
     learnArea("activity", "p1");
     noteRead("/api/activity/histogram?project_id=p1");
     noteRead("/v1/projects/summary");                     // a shell-wide read in the window
     finishLearning();
-    const fetcher = vi.fn(async () => new Response("{}"));
-    warmArea("activity", "p1", fetcher);
-    expect(takeWarm("/api/activity/histogram?project_id=p1")).not.toBeNull();
+    const asked: string[] = [];
+    const fetcher = vi.fn(async (u: RequestInfo | URL) => { asked.push(String(u)); return new Response("{}"); });
+    const press = async () => {
+      warmArea("activity", "p1", fetcher);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(takeWarm("/api/activity/histogram?project_id=p1")).not.toBeNull();   // the area takes this
+      clock += WARM_TTL_MS + 1;                                                     // the other expires
+    };
+    for (let i = 0; i < WARM_TRIAL; i += 1) await press();
+    // A rest on the rail item that led nowhere is no trial.
+    warmArea("activity", "p1", fetcher, "dwell");
     clock += WARM_TTL_MS + 1;
+    asked.length = 0;
     warmArea("activity", "p1", fetcher);
-    expect(learnedReads("activity")).toEqual(["/api/activity/histogram?project_id={p}"]);
-    expect(takeWarm("/api/activity/histogram?project_id=p1")).not.toBeNull();   // that press's, taken
-    // A rest on the rail item that led nowhere forgets nothing.
-    warmArea("activity", "p1", fetcher, "dwell");
-    clock += 2 * WARM_TTL_MS + 2;
-    warmArea("activity", "p1", fetcher, "dwell");
-    expect(learnedReads("activity")).toEqual(["/api/activity/histogram?project_id={p}"]);
+    expect(asked).toEqual(["/api/activity/histogram?project_id=p1"]);            // summary is no longer asked
+    expect(worthWarming("/v1/projects/summary")).toBe(false);
+    expect(worthWarming("/api/activity/histogram?project_id={p}")).toBe(true);
   });
 
   it("never serves an answer older than WARM_TTL_MS, or one a write has made stale", () => {
@@ -112,6 +117,28 @@ describe("what an area reads is learned, and asked again at the press", () => {
 
 describe("through the console's fetch wrapper", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("says how long the oldest waiting request has waited; the rail warms nothing while it is long", async () => {
+    vi.resetModules();
+    let answer: (r: Response) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((r) => { answer = r; })));
+    const px = await import("../lib/px-cache");
+    px.watchWrites();
+    const t0 = Date.now();
+    const pending = fetch("/v1/identity/me");
+    expect(px.oldestInFlightMs(t0 + 1500)).toBeGreaterThanOrEqual(1400);
+    answer(new Response("{}"));
+    await pending;
+    expect(px.oldestInFlightMs()).toBe(0);
+    const { readFileSync } = await import("node:fs");
+    const shell = readFileSync(`${__dirname}/../app/ConsoleShell.tsx`, "utf8");
+    const gate = shell.indexOf("if (oldestInFlightMs() <= DWELL_WARM_BUSY_MS) {");
+    expect(gate).toBeGreaterThan(0);
+    const dwell = shell.indexOf("\"dwell\")");
+    expect(dwell).toBeGreaterThan(gate);
+    expect(dwell - gate).toBeLessThan(200);                // the dwell warm is the gated one
+    expect(shell.match(/"dwell"\)/g)).toHaveLength(1);
+  });
 
   it("the mounted area's read makes no request: it is answered by the one the press started", async () => {
     vi.resetModules();

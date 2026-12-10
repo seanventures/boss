@@ -245,6 +245,14 @@ function unionOf(all: Want[], narrow: boolean, preferred: string | null, org = f
   return { project, sources: ORDER.filter((s) => sources.has(s)), runs: runs.slice(-LIVE_MAX_RUNS).sort() };
 }
 
+/** What `cover` streams and `want` asks, together: sources joined, the runs asked first. */
+function grown(cover: Cover, want: Cover): Cover {
+  const sources = new Set<LiveSource>([...cover.sources, ...want.sources]);
+  const runs = [...want.runs];
+  for (const r of cover.runs) if (!runs.includes(r) && runs.length < LIVE_MAX_RUNS) runs.push(r);
+  return { project: want.project, sources: ORDER.filter((s) => sources.has(s)), runs: runs.sort() };
+}
+
 export function createLiveHub(options: LiveHubOptions): LiveHub {
   const setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = options.clearTimer ?? ((t) => clearTimeout(t as ReturnType<typeof setTimeout>));
@@ -376,7 +384,15 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
     const only = projects.size === 1 ? [...projects][0] : undefined;
     if (cover?.project && only && only !== cover.project) orgWide = true;
     if (projects.size <= 1 && !orgWide) narrow = false;
-    const want = unionOf(all, narrow, project, orgWide);
+    let want = unionOf(all, narrow, project, orgWide);
+    // THE CONNECTION ONLY GROWS (1.4.1-pre: 29 connections in ~6 min, most living 1-3 s). Every
+    // area move changed what the tabs asked for (Command Center's step rows, a build's runs) and
+    // each change reopened the stream. Now a connection that already streams everything asked
+    // stays (the rows nobody asked for are dropped per tab, in receive); one that does not is
+    // reopened for what it streamed AND what is asked, so moving back is not another reopen. It
+    // shrinks to the exact union only when it is renewed anyway (the server's `bye`).
+    if (!force && want && source && cover && covers(cover, want)) { announce(); refreshUp(); return; }
+    if (!force && want && cover && source && cover.project === want.project) want = grown(cover, want);
     const url = want ? liveUrl(want.project, new Set(want.sources), want.runs) : null;
     if (url === openUrl && !force) { announce(); refreshUp(); return; }
     // A REOPEN CLOSES FIRST: two connections at once is what starved the pool.
@@ -424,7 +440,7 @@ export function createLiveHub(options: LiveHubOptions): LiveHub {
     const askedOrg = want.project === null && (orgWide || projects.size > 1);
     es.onerror = () => {
       // The org refused before it ever came up: narrow at once, not after LIVE_ORG_READY_MS.
-      if (source === es && !coverUp && askedOrg && !narrow) { narrow = true; schedule(); return; }
+      if (source === es && !coverUp && askedOrg && !narrow) { narrow = true; reconcile(true); return; }
       if (source !== es || !coverUp) return;
       coverUp = false;
       announce(); refreshUp();
