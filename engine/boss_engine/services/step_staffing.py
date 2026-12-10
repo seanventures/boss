@@ -1752,13 +1752,100 @@ _INFLIGHT: dict[tuple[str, str, str], threading.Event] = {}
 _INFLIGHT_LOCK = threading.Lock()
 #: How long a re-staff waits for a judgment of the same start still in flight.
 INFLIGHT_WAIT_SECONDS = 300.0
-#: The start-door judgments running now, one per (project, workflow, work class, prompt):
-#: {key: (thread, its result box)}. A caller for a key already here joins that thread.
+#: This process's own start-door judgment threads, one per (project, workflow, work class,
+#: prompt): {key: (thread, its result box)}. A caller here for a key already here joins that
+#: thread. WHETHER A JUDGMENT IS IN FLIGHT ANYWHERE is the shared claim (`_claim`, BOSSAPP-1642):
+#: a caller on another API worker process waits for that one's kept judgment, never asks the
+#: model a second time.
 _STARTING: dict[tuple[str, str, str, str], tuple[threading.Thread, dict[str, Any]]] = {}
 _STARTING_LOCK = threading.Lock()
 #: A start card's read starts no new judgment while this many are running in this process
 #: (each holds a pooled connection for its model call): it answers by rule and reads again.
 MAX_JUDGMENTS = 4
+
+
+#: A claim outlives no judgment by more than this (a process that died mid-judgment).
+CLAIM_TTL_SECONDS = 600.0
+#: How often a caller waiting on another process's judgment looks again.
+CLAIM_POLL_SECONDS = 0.5
+
+
+def _claim_key(key: tuple[str, str, str, str]) -> str:
+    return "staffing_judgment:" + ":".join(key)
+
+
+def _alive(process_id: str) -> bool:
+    from ..shared_state import _connection
+    from .api_processes import is_alive, live_ids
+
+    with _connection(None) as c:
+        return is_alive(process_id, live_ids(c))
+
+
+def _claim(key: tuple[str, str, str, str]) -> Optional[str]:
+    """Take the judgment for `key` for this process. None when taken here; else the id of the
+    live process judging it now. Liveness is read BEFORE any write (never on a connection opened
+    inside another), and the claim is one compare-and-set (shared_state.swap): a read never
+    re-stamps a claim's ttl, so only its holder keeps it alive."""
+    from .. import shared_state
+    from .api_processes import current_id
+
+    me = current_id()
+    for _ in range(3):
+        current = shared_state.get(_claim_key(key))
+        by = current.get("by") if isinstance(current, dict) else None
+        if by and by != me and _alive(by):
+            return by
+        if by == me:
+            return None
+        if shared_state.swap(_claim_key(key), current, {"by": me}, ttl=CLAIM_TTL_SECONDS):
+            return None
+    holder = shared_state.get(_claim_key(key))
+    by = holder.get("by") if isinstance(holder, dict) else None
+    return by if by and by != me else None
+
+
+#: A release of the claim that failed is retried this often, for at most CLAIM_TTL_SECONDS (the
+#: claim's own ttl ends it after that anyway).
+UNCLAIM_RETRY_SECONDS = 2.0
+
+
+def _unclaim(key: tuple[str, str, str, str]) -> None:
+    """Give the judgment's claim up. NEVER FIRE-AND-FORGET: retried in the background when it
+    fails, so a blip never leaves other processes waiting on a judgment that has landed."""
+    from .. import shared_state
+
+    try:
+        shared_state.forget(_claim_key(key))
+        return
+    except Exception:  # noqa: BLE001
+        _log.warning("staffing claim not released; retrying", exc_info=True)
+
+    def _retry() -> None:
+        import time as _time
+
+        until = _time.monotonic() + CLAIM_TTL_SECONDS
+        while _time.monotonic() < until:
+            _time.sleep(UNCLAIM_RETRY_SECONDS)
+            try:
+                shared_state.forget(_claim_key(key))
+                return
+            except Exception:  # noqa: BLE001
+                continue
+
+    threading.Thread(target=_retry, name="boss-staffing-unclaim", daemon=True).start()
+
+
+def _judged_elsewhere(key: tuple[str, str, str, str]) -> Optional[str]:
+    from .. import shared_state
+    from .api_processes import current_id
+
+    try:
+        got = shared_state.get(_claim_key(key))
+    except Exception:  # noqa: BLE001
+        return None
+    by = got.get("by") if isinstance(got, dict) else None
+    return by if by and by != current_id() and _alive(by) else None
 
 
 def judgments_in_flight() -> int:
@@ -1865,6 +1952,14 @@ def settle_for_start(engine: Any, settings: Any, project_id: str, *, run_input: 
                 # Every judgment slot is taken: this caller (a start card's read) is answered by
                 # rule now and reads again later; it never queues a model call behind the rest.
                 return None
+            try:
+                elsewhere = _claim(key)
+            except Exception:  # noqa: BLE001 — no shared answer: judge here, as one process did
+                _log.debug("staffing claim not taken", exc_info=True)
+                elsewhere = None
+            if elsewhere is not None:
+                running = ("elsewhere", elsewhere)
+        if running is None:
             box: dict[str, Any] = {}
 
             def work() -> None:
@@ -1873,6 +1968,7 @@ def settle_for_start(engine: Any, settings: Any, project_id: str, *, run_input: 
                                               workflow_key=workflow_key, work_class=work_class,
                                               decide=decide or ask_model)
                 finally:
+                    _unclaim(key)
                     with _STARTING_LOCK:
                         if (_STARTING.get(key) or (None, None))[1] is box:
                             _STARTING.pop(key, None)
@@ -1884,9 +1980,24 @@ def settle_for_start(engine: Any, settings: Any, project_id: str, *, run_input: 
                 thread.start()
             except Exception:  # noqa: BLE001 — no thread: nothing in flight, the rule decides
                 _STARTING.pop(key, None)
+                _unclaim(key)
                 _log.warning("step staffing: the judgment for %s could not start", project_id,
                              exc_info=True)
                 return None
+    if running[0] == "elsewhere":
+        # ANOTHER API PROCESS IS JUDGING THIS START: wait for its judgment to be kept, then read
+        # it (the store keeps it per version and prompt); never a second model call.
+        import time as _time
+
+        until = _time.monotonic() + max(0.0, float(wait_s))
+        while _judged_elsewhere(key) is not None:
+            if _time.monotonic() >= until:
+                _log.info("step staffing: the judgment for %s runs in another process past "
+                          "%.0fs; the run starts plain", project_id, wait_s)
+                return None
+            _time.sleep(CLAIM_POLL_SECONDS)
+        return _settle(engine, settings, project_id, brief, workflow_key=workflow_key,
+                       work_class=work_class, decide=None)
     thread, box = running
     thread.join(max(0.0, float(wait_s)))
     if thread.is_alive():
@@ -1903,10 +2014,12 @@ CONSENT_GRACE_SECONDS = 1.0
 
 def judging(project_id: str, *, run_input: dict[str, Any], workflow_key: str = "",
             work_class: str = "") -> bool:
-    """Is this start's judgment (project, workflow, prompt) still being made in this process?"""
+    """Is this start's judgment (project, workflow, prompt) still being made, in any process?"""
     key = (project_id, workflow_key, work_class, _brief_hash(brief_of(run_input)))
     with _STARTING_LOCK:
-        return key in _STARTING
+        if key in _STARTING:
+            return True
+    return _judged_elsewhere(key) is not None
 
 
 def proposal_in_hand(engine: Any, settings: Any, project_id: str, *, run_input: dict[str, Any],
