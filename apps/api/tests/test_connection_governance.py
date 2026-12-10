@@ -7,6 +7,7 @@ from sqlalchemy import text
 
 from apps.api.tests.identity_fixtures import IdentityWorld
 from apps.api.tests.setup_helpers import fakes
+from boss_engine import shared_state
 from boss_engine.services import setup_actions, setup_checks
 
 
@@ -44,7 +45,8 @@ def test_owner_intent_replays_across_process_cache_and_records_canonical_actor(
         first = client.post("/v1/setup/models", json=payload)
         assert first.status_code == 200, first.text
         first_checked_at = first.json()["models"][0]["checked_at"]
-        setup_actions._PRESSES.clear()  # A different API process has no short cache.
+        # No press on record (the window passed): the durable intent replays it.
+        shared_state.forget_prefix(setup_actions._PRESS_KEY)  # noqa: SLF001
         again = client.post("/v1/setup/models", json=payload)
         assert again.status_code == 200, again.text
         assert again.json()["models"][0]["checked_at"] == first_checked_at

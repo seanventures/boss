@@ -40,8 +40,31 @@ _LOCK = threading.Lock()
 _KEYS: dict[tuple[str, str], tuple[float, str]] = {}
 _ROWS: dict[str, tuple[float, dict[str, Any]]] = {}
 _WRITTEN: dict[str, float] = {}
-#: The last headroom state seen per account, for hysteresis (headroom.state_for).
-PREVIOUS: dict[str, str] = {}
+#: The last headroom state seen per account, for hysteresis (headroom.state_for). The
+#: install's, not one process's (shared_state, BOSSAPP-1641): two API worker processes must not
+#: hold an account in different states and route differently.
+_PREVIOUS_KEY = "model_router.headroom_state:"
+
+
+def previous_state(account: str) -> Optional[str]:
+    from ...shared_state import get
+
+    try:
+        value = get(_PREVIOUS_KEY + account)
+    except Exception:  # noqa: BLE001 — no hysteresis this once: the state is computed fresh
+        return None
+    return str(value) if value else None
+
+
+def note_state(account: str, state: str, previous: Optional[str]) -> None:
+    if state == previous:
+        return
+    from ...shared_state import put
+
+    try:
+        put(_PREVIOUS_KEY + account, state)
+    except Exception:  # noqa: BLE001
+        log.debug("headroom state of %s not kept", account, exc_info=True)
 
 
 def reset_caches() -> None:
@@ -49,7 +72,12 @@ def reset_caches() -> None:
         _KEYS.clear()
         _ROWS.clear()
         _WRITTEN.clear()
-        PREVIOUS.clear()
+    from ...shared_state import forget_prefix
+
+    try:
+        forget_prefix(_PREVIOUS_KEY)
+    except Exception:  # noqa: BLE001 — no database (a unit test): nothing was kept
+        pass
 
 
 def _json(value: Any) -> dict:

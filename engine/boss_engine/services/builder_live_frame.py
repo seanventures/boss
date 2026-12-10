@@ -18,11 +18,36 @@ DEVICES: tuple[dict[str, Any], ...] = (
 
 STILL_GOING = frozenset({"building", "queued", "running"})
 
-_SEEN: set[str] = set()
+#: A local publish is recorded once per build, for the whole install (shared_state,
+#: BOSSAPP-1641): a repeat on another API worker process is "already published" too.
+_PUBLISHED_KEY = "builder.published:"
+_FOREVER_S = 10 * 365 * 24 * 3600.0
 
 
 def reset_publishes() -> None:
-    _SEEN.clear()
+    from .. import shared_state
+
+    shared_state.forget_prefix(_PUBLISHED_KEY)
+
+
+def _already(key: str, seen: set[str] | None) -> bool:
+    if seen is not None:
+        return key in seen
+    from .. import shared_state
+
+    return shared_state.cooling(_PUBLISHED_KEY + key)
+
+
+def _record(key: str, seen: set[str] | None) -> bool:
+    """Record the publish; False when another request recorded it first."""
+    if seen is not None:
+        if key in seen:
+            return False
+        seen.add(key)
+        return True
+    from .. import shared_state
+
+    return shared_state.turn(_PUBLISHED_KEY + key, _FOREVER_S)
 
 
 def fake_build() -> dict[str, Any]:
@@ -128,7 +153,6 @@ def publish(
 ) -> dict[str, Any]:
     build_id = _require_id(build)
     key = dedupe_key(build_id)
-    box = _SEEN if seen is None else seen
     destination = (publish_to or "local").strip().lower()
     if destination == "github":
         return {
@@ -146,15 +170,16 @@ def publish(
             "dedupe_key": key,
             "recorded": False,
         }
-    if key in box:
-        return {
-            "ok": True,
-            "code": "already_published",
-            "message": "Already published.",
-            "dedupe_key": key,
-            "recorded": False,
-            "where": "local",
-        }
+    already = {
+        "ok": True,
+        "code": "already_published",
+        "message": "Already published.",
+        "dedupe_key": key,
+        "recorded": False,
+        "where": "local",
+    }
+    if _already(key, seen):
+        return already
     if _app_url(build) is None:
         return {
             "ok": False,
@@ -163,7 +188,8 @@ def publish(
             "dedupe_key": key,
             "recorded": False,
         }
-    box.add(key)
+    if not _record(key, seen):
+        return already
     return {
         "ok": True,
         "code": "published",

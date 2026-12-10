@@ -13,7 +13,6 @@ honest blocker, not a pass.
 
 from __future__ import annotations
 
-import threading
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
@@ -213,14 +212,15 @@ def evaluate_protection_payload(
     }
 
 
-# Process-local simulated checklists (tests / dry-run). Keyed by surface_key.
-_sim_lock = threading.Lock()
-_simulated: dict[str, dict[str, Any]] = {}
+# Simulated checklists (tests / dry-run), keyed by surface_key. In the database (shared_state,
+# BOSSAPP-1641): one stored through one API worker process is read by the gate on any other.
+_SIM_KEY = "branch_protection.simulated:"
 
 
 def reset_simulated_for_tests() -> None:
-    with _sim_lock:
-        _simulated.clear()
+    from .. import shared_state
+
+    shared_state.forget_prefix(_SIM_KEY)
 
 
 def surface_key(owner: str, repo: str, branch: str) -> str:
@@ -261,16 +261,17 @@ def store_simulated_checklist(
             "owner-approved plan upgrade path."
         ),
     }
-    with _sim_lock:
-        _simulated[key] = record
+    from .. import shared_state
+
+    shared_state.put(_SIM_KEY + key, record)
     return deepcopy(record)
 
 
 def get_simulated(owner: str, repo: str, branch: str) -> Optional[dict[str, Any]]:
-    key = surface_key(owner, repo, branch)
-    with _sim_lock:
-        rec = _simulated.get(key)
-        return deepcopy(rec) if rec else None
+    from .. import shared_state
+
+    rec = shared_state.get(_SIM_KEY + surface_key(owner, repo, branch))
+    return rec if isinstance(rec, dict) else None
 
 
 def _checks_to_protection_payload(checks: dict[str, bool]) -> dict[str, Any]:

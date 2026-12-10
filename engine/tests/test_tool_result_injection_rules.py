@@ -299,7 +299,7 @@ def test_a_model_that_says_no_or_fails_leaves_the_result_as_it_was(answer):
 
 
 def test_the_model_checker_is_bounded_parsed_and_cools_down(monkeypatch):
-    monkeypatch.setattr(trs, "_MODEL_COOL_UNTIL", [0.0])
+    trs._MODEL_COOLDOWN.reset()  # noqa: SLF001
     prompts = []
 
     def ask(system, prompt):
@@ -321,6 +321,7 @@ def test_the_model_checker_is_bounded_parsed_and_cools_down(monkeypatch):
     count = len(prompts)
     assert check({"output": _LONG}) is None
     assert len(prompts) == count
+    trs._MODEL_COOLDOWN.reset()  # noqa: SLF001 — the next test starts warm
 
 
 def test_a_model_reply_that_is_not_the_asked_json_is_no_answer():

@@ -19,7 +19,6 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections import OrderedDict
 from typing import Any, Iterable, Mapping, Optional
 
 from sqlalchemy import text
@@ -403,11 +402,10 @@ def _merged_before(connection: Any, project_id: str, run: Mapping[str, Any]) -> 
 
 
 #: An open pull request is asked of GitHub at most this often from a page read. A merge that
-#: was recorded is not asked again (the sha is on the run). Keyed by (project, run).
+#: was recorded is not asked again (the sha is on the run). Keyed by (project, run), for the
+#: whole install (shared_state, BOSSAPP-1641): every API worker process's page reads share it.
 _ASK_SECONDS = 60.0
-_ASKED_MAX = 2_048
-_ASKED: "OrderedDict[tuple[str, str], float]" = OrderedDict()
-_ASKED_LOCK = threading.Lock()
+_ASK_KEY = "pr_merge.asked:"
 
 
 #: A page read asks GitHub for this long at most, then draws from the record; the runs it did not
@@ -421,35 +419,24 @@ _ASK_TIMEOUT_SECONDS = 3.0
 
 def _claim_ask(key: tuple[str, str], now: float) -> bool:
     """Claim this run's ask BEFORE asking: concurrent reads of the same page (four console tabs,
-    the server render and the client) each walked every pull request, because the throttle was
-    written only after the ask came back. False when someone asked (or is asking) within
-    _ASK_SECONDS."""
-    with _ASKED_LOCK:
-        asked = _ASKED.get(key)
-        if asked is not None and now - asked < _ASK_SECONDS:
-            return False
-        _remember_asked_locked(key, now)
+    the server render and the client, any API process) each walked every pull request, because
+    the throttle was written only after the ask came back. False when someone asked (or is
+    asking) within _ASK_SECONDS. Its own short transaction, so every other read sees it at once."""
+    from .. import shared_state
+
+    try:
+        return shared_state.turn(f"{_ASK_KEY}{key[0]}:{key[1]}", _ASK_SECONDS)
+    except Exception:  # noqa: BLE001 — no claim can be written: ask, as with no throttle
         return True
 
 
 def _forget_ask(key: tuple[str, str]) -> None:
-    with _ASKED_LOCK:
-        _ASKED.pop(key, None)
+    from .. import shared_state
 
-
-def _remember_asked(key: tuple[str, str], now: float) -> None:
-    with _ASKED_LOCK:
-        _remember_asked_locked(key, now)
-
-
-def _remember_asked_locked(key: tuple[str, str], now: float) -> None:
-    if len(_ASKED) >= _ASKED_MAX:
-        for k in [k for k, ts in _ASKED.items() if now - ts >= _ASK_SECONDS]:
-            _ASKED.pop(k, None)
-        while len(_ASKED) >= _ASKED_MAX:
-            _ASKED.popitem(last=False)
-    _ASKED[key] = now
-    _ASKED.move_to_end(key)
+    try:
+        shared_state.forget(f"{_ASK_KEY}{key[0]}:{key[1]}")
+    except Exception:  # noqa: BLE001 — it expires on its own
+        pass
 
 
 def notice_github_merges(connection: Any, project_id: str, *, run_id: Optional[str] = None,

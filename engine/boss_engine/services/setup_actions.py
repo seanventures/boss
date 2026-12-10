@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import re
-import threading
 import time
 import uuid
 from datetime import timedelta
@@ -46,8 +45,9 @@ class ConsentRequired(SetupActionError):
 
 # ── One press, one effect ─────────────────────────────────────────────────────────────────────
 
-_PRESSES: dict[str, float] = {}
-_PRESS_LOCK = threading.Lock()
+#: One press, one effect, for the whole install (shared_state, BOSSAPP-1641): a double press
+#: whose two requests land on two API worker processes is still one press.
+_PRESS_KEY = "setup_actions.press:"
 
 
 def first_press(project_id: str, key: Optional[str], window: float = 120.0) -> bool:
@@ -55,15 +55,9 @@ def first_press(project_id: str, key: Optional[str], window: float = 120.0) -> b
     key is always a first press."""
     if not key:
         return True
-    now = time.monotonic()
-    tag = f"{project_id}:{key}"
-    with _PRESS_LOCK:
-        for old in [k for k, at in _PRESSES.items() if now - at > window]:
-            _PRESSES.pop(old, None)
-        if tag in _PRESSES:
-            return False
-        _PRESSES[tag] = now
-        return True
+    from .. import shared_state
+
+    return shared_state.turn(f"{_PRESS_KEY}{project_id}:{key}", window)
 
 
 # ── Consent ───────────────────────────────────────────────────────────────────────────────────

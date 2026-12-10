@@ -340,12 +340,12 @@ def sources_from(connected: Mapping[str, Mapping[str, Any]], policy: RoutingPoli
                         "windows": dict(account.get("windows") or {})}
             if account.get("learned_weekly_allowance_usd"):
                 observed["learned_weekly_allowance_usd"] = account["learned_weekly_allowance_usd"]
-            previous = accounts.PREVIOUS.get(account_key or engine)
+            previous = accounts.previous_state(account_key or engine)
             headroom = assess(engine, observed, thresholds=policy.thresholds,
                               used_usd=used.get(engine),
                               allowance_usd=policy.weekly_allowance_usd.get(engine), now=now,
                               previous=previous)
-            accounts.PREVIOUS[account_key or engine] = headroom.state
+            accounts.note_state(account_key or engine, headroom.state, previous)
         else:
             headroom = assess(engine, {k: v for k, v in observed.items() if k != "windows"},
                               thresholds=policy.thresholds, now=now)

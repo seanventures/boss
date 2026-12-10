@@ -180,9 +180,10 @@ class _Reader:
 
 
 def _follow_ups(engine, monkeypatch, reader):
+    from boss_engine import shared_state
     from boss_engine.services import cleared_causes
 
-    monkeypatch.setattr(cleared_causes, "_last_read", {})
+    shared_state.forget_prefix(cleared_causes._READ_KEY)  # noqa: SLF001
     with engine.begin() as c:
         return cleared_causes.reconsider_follow_ups(c, get_settings(), _pid(), reader=reader)
 

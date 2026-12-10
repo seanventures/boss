@@ -119,7 +119,10 @@ def apply_preset(body: dict[str, Any]) -> dict[str, Any]:
 _LOCK = threading.Lock()
 _ANY: dict[str, Any] = {"at": 0.0, "value": None}
 _STOPS: dict[str, str] = {}
-_WARNED: set[tuple[str, str]] = set()
+#: Each policy warns (and says it stopped) once per period, for the whole install
+#: (shared_state, BOSSAPP-1641): not once per API worker process. The period is in the key.
+_SAID_KEY = "scoped_budgets.said:"
+_SAID_FOR_S = 400 * 24 * 3600.0
 
 
 class ScopedBudgetError(ValueError):
@@ -547,10 +550,11 @@ def after_call(connection: Any, *, project_id: Optional[str], role: Optional[str
                 key = (str(policy["id"]), "warn:" + period_key)
             else:
                 continue
-            with _LOCK:
-                if key in _WARNED:
-                    continue
-                _WARNED.add(key)
+            from .. import shared_state
+
+            if not shared_state.turn(f"{_SAID_KEY}{key[0]}:{key[1]}", _SAID_FOR_S,
+                                     db=connection):
+                continue
             emit_event(connection, str(project_id),
                        "budget.scoped_stopped" if key[1].startswith("stop") else "budget.scoped_warning",
                        "budget_governor", "scoped_budget_policy", str(policy["id"]),
@@ -564,5 +568,10 @@ def after_call(connection: Any, *, project_id: Optional[str], role: Optional[str
 def reset_for_tests() -> None:
     with _LOCK:
         _STOPS.clear()
-        _WARNED.clear()
         _ANY.update(at=0.0, value=None)
+    from .. import shared_state
+
+    try:
+        shared_state.forget_prefix(_SAID_KEY)
+    except Exception:  # noqa: BLE001 — no database: nothing was said
+        pass

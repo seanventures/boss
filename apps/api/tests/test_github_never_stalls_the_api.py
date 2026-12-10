@@ -89,7 +89,9 @@ def slow_github(monkeypatch):
     monkeypatch.setattr(github_app, "revoke_installation_token", gh.revoke)
     monkeypatch.setattr(github_setup, "_UNSCOPED", [])
     monkeypatch.setattr(github_setup, "_REUSABLE", {}, raising=False)
-    monkeypatch.setattr(pr_merge, "_ASKED", type(pr_merge._ASKED)())
+    from boss_engine import shared_state
+
+    shared_state.forget_prefix(pr_merge._ASK_KEY)  # noqa: SLF001
 
     class _Reader:
         def pull_request(self, number):  # noqa: ANN001

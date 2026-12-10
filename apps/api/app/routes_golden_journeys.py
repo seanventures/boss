@@ -76,7 +76,7 @@ def build_golden_journeys_router(engine_getter: Optional[Callable[[], Any]] = No
             out = results.summary(c)
             out["schedule"] = service.daily_wake(c)
             out["scorecard"] = scorecard.executive_scorecard(c)
-        out["running"] = service.status().get("running", False)
+        out["running"] = service.status(_engine()).get("running", False)
         out["fixture_project"] = service.fixture_project() or None
         return out
 

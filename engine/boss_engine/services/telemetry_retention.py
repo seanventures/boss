@@ -440,7 +440,32 @@ def _autocommit(engine: Any):
 #: After a build that failed (a lock wait, a timeout), wait this long before the next try —
 #: never a CONCURRENTLY rebuild of the same index every hour.
 INDEX_RETRY_AFTER = timedelta(hours=24)
-_INDEX_BACKOFF: dict[str, datetime] = {}
+#: The back-offs are the install's (shared_state, BOSSAPP-1641): the leader lock moves between
+#: API processes, and a back-off kept in one process's memory was forgotten by the next holder.
+_BACKOFF_KEY = "telemetry_retention.backoff:"
+
+
+def _backed_off(engine: Any, kind: str, name: str, now: datetime) -> bool:
+    from .. import shared_state
+
+    try:
+        until = shared_state.get(f"{_BACKOFF_KEY}{kind}:{name}", db=engine)
+    except Exception:  # noqa: BLE001 — unknown: try it (the attempt is bounded by its own limits)
+        return False
+    return bool(until) and datetime.fromisoformat(str(until)) > now
+
+
+def _back_off(engine: Any, kind: str, name: str, until: Optional[datetime]) -> None:
+    from .. import shared_state
+
+    key = f"{_BACKOFF_KEY}{kind}:{name}"
+    try:
+        if until is None:
+            shared_state.forget(key, db=engine)
+        else:
+            shared_state.put(key, until.isoformat(), ttl=2 * 24 * 3600.0, db=engine)
+    except Exception:  # noqa: BLE001
+        _log.debug("back-off for %s %s not kept", kind, name, exc_info=True)
 
 
 def ensure_indexes(engine: Any, *, now: Optional[datetime] = None, skip: Sequence[str] = (),
@@ -455,7 +480,7 @@ def ensure_indexes(engine: Any, *, now: Optional[datetime] = None, skip: Sequenc
     with _autocommit(engine) as c:
         c.execute(text(f"SET lock_timeout = '{LOCK_TIMEOUT}'"))
         for name, table, column in TS_INDEXES:
-            if name in skip or (_INDEX_BACKOFF.get(name) and _INDEX_BACKOFF[name] > now):
+            if name in skip or _backed_off(engine, "index", name, now):
                 continue
             try:
                 if not _exists(c, table):
@@ -473,9 +498,9 @@ def ensure_indexes(engine: Any, *, now: Optional[datetime] = None, skip: Sequenc
                 made.append(name)
                 if on_attempt is not None:
                     on_attempt(name, "done")
-                _INDEX_BACKOFF.pop(name, None)
+                _back_off(engine, "index", name, None)
             except Exception:  # noqa: BLE001 — the sweep still runs; retried after the back-off
-                _INDEX_BACKOFF[name] = now + INDEX_RETRY_AFTER
+                _back_off(engine, "index", name, now + INDEX_RETRY_AFTER)
                 _log.info("telemetry index %s not built; retried after %s", name, INDEX_RETRY_AFTER,
                           exc_info=True)
         c.execute(text("RESET lock_timeout"))
@@ -1127,7 +1152,6 @@ COMPACT_STATEMENT_TIMEOUT = "120s"
 COMPACT_MAX_LIVE_BYTES = 64 * 1024 * 1024
 #: A table whose rewrite failed, or did not halve it, is left alone this long.
 COMPACT_RETRY_AFTER = timedelta(hours=24)
-_COMPACT_BACKOFF: dict[str, datetime] = {}
 
 
 def compaction_candidates(connection: Any) -> list[dict[str, Any]]:
@@ -1166,7 +1190,7 @@ def compact(engine: Any, *, dry_run: bool = False) -> list[dict[str, Any]]:
     with engine.connect() as c:
         found = compaction_candidates(c)
     now = _now()
-    found = [x for x in found if not (_COMPACT_BACKOFF.get(x["table"]) and _COMPACT_BACKOFF[x["table"]] > now)]
+    found = [x for x in found if not _backed_off(engine, "compact", x["table"], now)]
     if dry_run:
         return found
     out = []
@@ -1186,10 +1210,10 @@ def compact(engine: Any, *, dry_run: bool = False) -> list[dict[str, Any]]:
                     c.execute(text("RESET lock_timeout"))
             out.append({**cand, "after": after, "error": None})
             if after * 2 > cand["bytes"]:
-                _COMPACT_BACKOFF[name] = now + COMPACT_RETRY_AFTER   # it did not shrink: stop trying
+                _back_off(engine, "compact", name, now + COMPACT_RETRY_AFTER)   # it did not shrink: stop trying
             _log.info("compacted %s: %d → %d bytes", name, cand["bytes"], after)
         except Exception as exc:  # noqa: BLE001 — a busy table waits; a failed one backs off
-            _COMPACT_BACKOFF[name] = now + COMPACT_RETRY_AFTER
+            _back_off(engine, "compact", name, now + COMPACT_RETRY_AFTER)
             out.append({**cand, "after": None, "error": f"{type(exc).__name__}"})
             _log.info("table %s not compacted this pass", name, exc_info=True)
     return out

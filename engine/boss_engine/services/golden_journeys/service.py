@@ -68,8 +68,10 @@ ALLOWED = frozenset({
 #: pg_try_advisory_lock key: one run per install.
 LOCK_KEY = 1284_1285
 
-_lock = threading.Lock()
-_state: dict[str, Any] = {"running": False, "started_at": None, "journeys": []}
+#: The run's own facts (started_at, journeys) for the whole install (shared_state,
+#: BOSSAPP-1641). Whether one is RUNNING is whether LOCK_KEY is held: a run in a process that
+#: died is not "running" for ever.
+_STATE_KEY = "golden_journeys.run"
 
 
 class Refused(RuntimeError):
@@ -138,9 +140,21 @@ def preflight(client: Any, project_id: str) -> str:
     return str(me.get("principal_id") or "")
 
 
-def status() -> dict[str, Any]:
-    with _lock:
-        return dict(_state)
+def status(engine: Any = None) -> dict[str, Any]:
+    """{running, started_at, journeys} of today's run, whichever API process runs it."""
+    from sqlalchemy import text
+
+    from ... import shared_state
+    from ...db import begin
+
+    with begin(engine) as c:
+        facts = shared_state.get(_STATE_KEY, {}, db=c) or {}
+        running = bool(c.execute(text(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' "
+            "AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = :k)"),
+            {"k": LOCK_KEY}).scalar())
+    return {"running": running, "started_at": facts.get("started_at"),
+            "journeys": list(facts.get("journeys") or [])}
 
 
 def _advisory(engine: Any):
@@ -185,9 +199,10 @@ def start(engine: Any, settings: Any, *, actor: str, only: Optional[list[str]] =
     picked = [j for j in journeys if not only or j.id in only]
     from datetime import datetime, timezone
 
-    with _lock:
-        _state.update(running=True, started_at=datetime.now(timezone.utc).isoformat(),
-                      journeys=[j.id for j in picked])
+    from ... import shared_state
+
+    shared_state.put(_STATE_KEY, {"started_at": datetime.now(timezone.utc).isoformat(),
+                                  "journeys": [j.id for j in picked]}, db=engine)
     values = {**configured_variables(), "project_id": project_id, "actor": principal}
 
     def work() -> None:
@@ -215,8 +230,6 @@ def start(engine: Any, settings: Any, *, actor: str, only: Optional[list[str]] =
                 except Exception:  # noqa: BLE001 — Plane reporting is best-effort
                     log.warning("golden journeys: Plane daily summary report failed", exc_info=True)
         finally:
-            with _lock:
-                _state.update(running=False)
             try:
                 held.close()           # ends the session, releasing the advisory lock
             except Exception:  # noqa: BLE001

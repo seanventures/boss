@@ -2506,10 +2506,26 @@ def pg_json(value) -> str:
 
 
 #: Whether a task's context block carries the service standards, sticky per task once any
-#: stage asked, so every stage of one build renders the SAME bytes (_ctx_block). Bounded: a
-#: long-lived worker builds many tasks.
-_CTX_SERVICE: dict = {}
-_CTX_SERVICE_MAX = 256
+#: stage asked, so every stage of one build renders the SAME bytes (_ctx_block). In the database
+#: (shared_state, BOSSAPP-1641): a stage run by another API worker process renders them too.
+_CTX_SERVICE_KEY = "governed.ctx_service:"
+_CTX_SERVICE_TTL_S = 7 * 24 * 3600.0
+
+
+def _ctx_service_sticky(key: tuple, asked: bool) -> bool:
+    import hashlib
+
+    from .. import shared_state
+
+    digest = hashlib.sha256(json.dumps(key).encode("utf-8")).hexdigest()[:32]
+    try:
+        if asked:
+            if not shared_state.get(_CTX_SERVICE_KEY + digest):
+                shared_state.put(_CTX_SERVICE_KEY + digest, True, ttl=_CTX_SERVICE_TTL_S)
+            return True
+        return bool(shared_state.get(_CTX_SERVICE_KEY + digest))
+    except Exception:  # noqa: BLE001 — unknown: the stage's own ask decides (a cache miss at worst)
+        return asked
 
 
 def _ctx_block(title, instructions, criteria, *, service: bool = False) -> str:
@@ -2523,11 +2539,7 @@ def _ctx_block(title, instructions, criteria, *, service: bool = False) -> str:
     any stage of a task asks for the service standards, every later stage of the same task
     gets them too (code_agent.SHARED_CONTEXT_START puts the block in the system prompt)."""
     key = (str(title or ""), str(instructions or ""), tuple(str(c) for c in (criteria or [])))
-    sticky = bool(service) or bool(_CTX_SERVICE.get(key))
-    if sticky and not _CTX_SERVICE.get(key):
-        if len(_CTX_SERVICE) >= _CTX_SERVICE_MAX:
-            _CTX_SERVICE.pop(next(iter(_CTX_SERVICE)), None)
-        _CTX_SERVICE[key] = True
+    sticky = _ctx_service_sticky(key, bool(service))
     return _render_ctx_block(title, instructions, criteria, service=sticky)
 
 

@@ -7,8 +7,9 @@ is bounded and validated before it is stored:
 
   * ≤ 256 KB compressed, ≤ 2 MB after a BOUNDED gunzip (a zip bomb stops at the cap);
   * schema version 1, validated by the same allow-list the client uses (unknown fields dropped);
-  * 30 requests per IP per hour and 6 per install id per day, in memory. The IP is a bucket key
-    for one hour and is never written anywhere;
+  * 30 requests per IP per hour and 6 per install id per day, counted in the database for every
+    API process (fixed windows: the hour, the UTC day). The IP is stored only as a keyed hash in
+    its window's counter, which is deleted after the window;
   * idempotent per (install_id, day) for the heartbeat and per (install_id, batch day) for each
     batch: a repeat answers {"ok": true, "duplicate": true}.
 
@@ -22,7 +23,6 @@ import hashlib
 import hmac
 import io
 import json
-import threading
 import time
 import zlib
 from datetime import date, datetime, timedelta, timezone
@@ -59,41 +59,43 @@ def enabled(connection) -> bool:
 
 
 class _Window:
-    """A sliding-window counter per key, bounded in keys (oldest evicted)."""
+    """A limit of `limit` per `seconds` per key, counted in the database for the whole install
+    (shared_state.take_slot, BOSSAPP-1641): every API worker process shares one count, so N
+    processes never let N x the limit through, and a restart forgets nothing. Fixed windows (the
+    hour, the UTC day): the window is in the key. Keys are stored only as a keyed hash."""
 
-    def __init__(self, limit: int, seconds: int, max_keys: int = 20_000):
-        self.limit, self.seconds, self.max_keys = limit, seconds, max_keys
-        self.hits: "collections.OrderedDict[str, collections.deque]" = collections.OrderedDict()
-        self.lock = threading.Lock()
+    def __init__(self, name: str, limit: int, seconds: int):
+        self.name, self.limit, self.seconds = name, limit, seconds
 
-    def allow(self, key: str, now: Optional[float] = None) -> bool:
-        now = time.monotonic() if now is None else now
-        with self.lock:
-            q = self.hits.get(key)
-            if q is None:
-                q = collections.deque()
-                self.hits[key] = q
-                while len(self.hits) > self.max_keys:
-                    self.hits.popitem(last=False)
-            self.hits.move_to_end(key)
-            while q and now - q[0] > self.seconds:
-                q.popleft()
-            if len(q) >= self.limit:
-                return False
-            q.append(now)
-            return True
+    def _key(self, key: str, now: float) -> str:
+        try:
+            from ..identity.authn_support import keyed_hash
+
+            hashed = keyed_hash(f"collector:{self.name}", key)
+        except Exception:  # noqa: BLE001 — no server key (a bare test): a plain digest
+            hashed = hashlib.sha256(f"collector:{self.name}|{key}".encode()).hexdigest()
+        return f"{_LIMIT_KEY}{self.name}:{hashed}:{int(now // self.seconds)}"
+
+    def allow(self, key: str, now: Optional[float] = None, *, db: Any = None) -> bool:
+        from .. import shared_state
+
+        at = time.time() if now is None else now
+        return shared_state.take_slot(self._key(key, at), self.limit,
+                                      ttl=2 * self.seconds, db=db)
 
     def reset(self) -> None:
-        with self.lock:
-            self.hits.clear()
+        from .. import shared_state
+
+        shared_state.forget_prefix(f"{_LIMIT_KEY}{self.name}:")
 
 
-IP_LIMIT = _Window(IP_PER_HOUR, 3600)
-INSTALL_LIMIT = _Window(INSTALL_PER_DAY, 86400)
+_LIMIT_KEY = "improve_collector.limit:"
+IP_LIMIT = _Window("ip", IP_PER_HOUR, 3600)
+INSTALL_LIMIT = _Window("install", INSTALL_PER_DAY, 86400)
 #: NEW install ids one address may introduce per day before the rest are marked suspicious and
 #: kept out of every count (the proof card cannot be inflated by minting ids).
 NEW_INSTALLS_PER_IP_DAY = 3
-NEW_INSTALL_LIMIT = _Window(NEW_INSTALLS_PER_IP_DAY, 86400)
+NEW_INSTALL_LIMIT = _Window("new_install", NEW_INSTALLS_PER_IP_DAY, 86400)
 
 
 def ip_key(ip: str) -> str:

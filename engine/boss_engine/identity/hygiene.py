@@ -16,8 +16,6 @@
 from __future__ import annotations
 
 import logging
-import threading
-import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -29,28 +27,27 @@ EXPIRED_LOOKBACK = timedelta(days=7)
 AUDIT_MIN_RETENTION_DAYS = 30
 EGRESS_RETENTION_DAYS = 30
 EGRESS_PARTITIONS_AHEAD = 3
-#: Steps that need not run every 30-second pass: name -> seconds between runs (per process).
+#: Steps that need not run every 30-second pass: name -> seconds between runs, for the whole
+#: install (shared_state, BOSSAPP-1641): whichever API process holds the maintenance lock, a step
+#: runs once per window, not once per process.
 _EVERY = {"audit_retention": 6 * 3600, "egress_partitions": 3600, "key_hygiene": 300, "agent_identities": 600}
-_last_run: dict[str, float] = {}
-_last_lock = threading.Lock()
+_DUE_KEY = "identity.hygiene.due:"
 
 
-def due(step: str, *, force: bool = False) -> bool:
+def due(step: str, *, force: bool = False, db: Any = None) -> bool:
     if force:
         return True
-    now = time.monotonic()
-    with _last_lock:
-        last = _last_run.get(step)
-        if last is not None and now - last < _EVERY.get(step, 0):
-            return False
-        _last_run[step] = now
-        return True
+    from .. import shared_state
+
+    return shared_state.turn(_DUE_KEY + step, _EVERY.get(step, 0), db=db)
 
 
-def forget_schedule() -> None:
+def forget_schedule(db: Any = None) -> None:
     """Tests: run every step on the next pass."""
-    with _last_lock:
-        _last_run.clear()
+    from .. import shared_state
+
+    for step in _EVERY:
+        shared_state.forget(_DUE_KEY + step, db=db)
 
 
 def _sql(statement: str):

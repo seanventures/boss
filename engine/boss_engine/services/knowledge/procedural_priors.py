@@ -28,7 +28,6 @@ import logging
 import os
 import re
 import threading
-import time
 import uuid
 from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import contextmanager
@@ -39,6 +38,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from ...shared_state import Cooldown
 from ..engine_contract import BASH, WRITE_TOOLS, canonical_tool_name
 from .code_parse import EXTENSIONS
 from .learning import days_between, decay, usefulness
@@ -67,7 +67,8 @@ _EVIDENCE_ORDER = (EVIDENCE_CORRELATION, EVIDENCE_JEV, EVIDENCE_GROUND_TRUTH)
 #: Hard timeout + negative cooldown for optional Jev calls (mirrors model_router/classifier.py).
 DEFAULT_JEV_TIMEOUT_MS = 1_500
 JEV_COOLDOWN_S = 60.0
-_JEV_COOL_UNTIL = [0.0]
+#: Shared by every API process (shared_state, BOSSAPP-1641): one timeout cools Jev for all.
+_JEV_COOLDOWN = Cooldown("procedural_priors.jev", JEV_COOLDOWN_S)
 #: Fixed labels Jev may choose from when labelling an ambiguous fingerprint.
 AMBIGUOUS_FINGERPRINT_LABELS: dict[str, str] = {
     "code_exploration": "Inspecting an unfamiliar repository or locating definitions before editing.",
@@ -337,7 +338,7 @@ def stronger_grade(a: Optional[str], b: Optional[str]) -> str:
 
 def reset_jev_cooldown() -> None:
     """Clear the Jev timeout negative-cache cooldown (for tests)."""
-    _JEV_COOL_UNTIL[0] = 0.0
+    _JEV_COOLDOWN.reset()
 
 
 def optional_jev_decider(settings: Any) -> Optional[Any]:
@@ -455,7 +456,7 @@ def label_fingerprint(
             judge="fallback",
             reason="Jev unavailable; kept deterministic label",
         )
-    if time.monotonic() < _JEV_COOL_UNTIL[0]:
+    if _JEV_COOLDOWN.cooling():
         return FingerprintLabel(
             fingerprint_key=fingerprint_key,
             label=fallback_label,
@@ -502,7 +503,7 @@ def label_fingerprint(
             confidence=conf if decision is not None else None,
         )
     except FutureTimeout:
-        _JEV_COOL_UNTIL[0] = time.monotonic() + JEV_COOLDOWN_S
+        _JEV_COOLDOWN.start()
         return FingerprintLabel(
             fingerprint_key=fingerprint_key,
             label=fallback_label,
@@ -602,7 +603,7 @@ def judge_step_progress(
             credited=False, verdict="unclear", evidence_grade=EVIDENCE_CORRELATION,
             judge="correlation", reason="no deterministic signal and no Jev judge configured",
         )
-    if time.monotonic() < _JEV_COOL_UNTIL[0]:
+    if _JEV_COOLDOWN.cooling():
         return ProgressVerdict(
             credited=False, verdict="unclear", evidence_grade=EVIDENCE_CORRELATION,
             judge="fallback", reason="Jev cooling down after timeout; fell back to correlation",
@@ -653,7 +654,7 @@ def judge_step_progress(
             confidence=conf if decision is not None else None,
         )
     except FutureTimeout:
-        _JEV_COOL_UNTIL[0] = time.monotonic() + JEV_COOLDOWN_S
+        _JEV_COOLDOWN.start()
         return ProgressVerdict(
             credited=False, verdict="unclear", evidence_grade=EVIDENCE_CORRELATION,
             judge="fallback", reason="Jev timed out; fell back to correlation",
@@ -710,7 +711,7 @@ def sanity_gate_prior(
                 reason="Jev sanity-gate unavailable; prior stays advisory",
                 judge="fallback", confidence=None, checked_at=now_iso,
             )
-    elif time.monotonic() < _JEV_COOL_UNTIL[0]:
+    elif _JEV_COOLDOWN.cooling():
         verdict = SanityVerdict(
             approved=False, verdict="no",
             reason="Jev cooling down after timeout; prior stays advisory",
@@ -759,7 +760,7 @@ def sanity_gate_prior(
                     confidence=conf if decision is not None else None, checked_at=now_iso,
                 )
         except FutureTimeout:
-            _JEV_COOL_UNTIL[0] = time.monotonic() + JEV_COOLDOWN_S
+            _JEV_COOLDOWN.start()
             verdict = SanityVerdict(
                 approved=False, verdict="no",
                 reason="Jev sanity-gate timed out; prior stays advisory",

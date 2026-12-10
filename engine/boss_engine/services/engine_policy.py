@@ -675,7 +675,7 @@ def run_check(engine: Any, settings: Any, *, job_id: str, project_id: str, provi
 
 #: BOSS re-runs a failed writer check itself at most this often per login (BOSSAPP-1441).
 RECHECK_SECONDS = 600
-_RECHECKED: dict[str, float] = {}
+_RECHECK_KEY = "engine_policy.recheck:"
 
 
 def recheck_before_refusing(settings: Any, source_id: Optional[str], provider: str, *,
@@ -688,12 +688,15 @@ def recheck_before_refusing(settings: Any, source_id: Optional[str], provider: s
     if not source_id:
         return recorded(source_id)
     key = f"{provider}:{source_id}"
-    now = time.monotonic()
-    with _CACHE_LOCK:
-        last = _RECHECKED.get(key)
-        if last is not None and now - last < RECHECK_SECONDS:
+    # Once per login per RECHECK_SECONDS for the whole install (shared_state, BOSSAPP-1641), not
+    # once per API worker process. A database that cannot say: no re-check (the recorded result).
+    from .. import shared_state
+
+    try:
+        if not shared_state.turn(_RECHECK_KEY + key, RECHECK_SECONDS):
             return recorded(source_id)
-        _RECHECKED[key] = now
+    except Exception:  # noqa: BLE001
+        return recorded(source_id)
     try:
         from ..db import get_engine
         from .core import make_id

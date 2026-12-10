@@ -223,9 +223,10 @@ def _note(engine, did: str) -> str:
 
 
 def test_a_merged_pull_request_withdraws_its_merge_question(engine, monkeypatch):
+    from boss_engine import shared_state
     from boss_engine.services import cleared_causes
 
-    monkeypatch.setattr(cleared_causes, "_last_read", {})
+    shared_state.forget_prefix(cleared_causes._READ_KEY)  # noqa: SLF001
     did, _run = _merge_with_build(engine, n=11)
     gone = _reconsider(engine, monkeypatch, _Reader({"merged": True, "merge_commit_sha": "abc123"}))
     assert did in gone
@@ -234,9 +235,10 @@ def test_a_merged_pull_request_withdraws_its_merge_question(engine, monkeypatch)
 
 
 def test_a_closed_pull_request_withdraws_its_merge_question(engine, monkeypatch):
+    from boss_engine import shared_state
     from boss_engine.services import cleared_causes
 
-    monkeypatch.setattr(cleared_causes, "_last_read", {})
+    shared_state.forget_prefix(cleared_causes._READ_KEY)  # noqa: SLF001
     did, _run = _merge_with_build(engine, status="pending", n=12)
     gone = _reconsider(engine, monkeypatch, _Reader({"state": "closed", "merged": False}))
     assert did in gone
@@ -245,9 +247,10 @@ def test_a_closed_pull_request_withdraws_its_merge_question(engine, monkeypatch)
 
 def test_an_open_or_unreadable_pull_request_leaves_the_question_and_is_rate_limited(
         engine, monkeypatch):
+    from boss_engine import shared_state
     from boss_engine.services import cleared_causes
 
-    monkeypatch.setattr(cleared_causes, "_last_read", {})
+    shared_state.forget_prefix(cleared_causes._READ_KEY)  # noqa: SLF001
     did, _run = _merge_with_build(engine, n=13)
     still_open = _Reader({"state": "open", "merged": False})
     assert did not in _reconsider(engine, monkeypatch, still_open, now=1_000_000.0)
