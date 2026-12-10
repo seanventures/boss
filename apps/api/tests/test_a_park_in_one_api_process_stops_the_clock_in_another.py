@@ -89,3 +89,95 @@ def test_no_park_is_kept_in_memory():
     assert "_PARKS" not in src
     assert "run_parks" in inspect.getsource(stage_clock._open_park)
     assert "run_parks" in inspect.getsource(stage_clock._parks)
+
+
+# ── review of #526 ──────────────────────────────────────────────────────────────────────────────
+
+def test_a_failed_park_read_never_kills_a_session(engine, monkeypatch):
+    """One database blip during the deadline check must not end a run parked on a person: an
+    unreadable park is parked, and the session's deadline tick ends nothing."""
+    import subprocess
+    import sys
+
+    from boss_engine.services import code_agent, mcp_gateway
+    from boss_engine.services.llm_telemetry import set_llm_context
+
+    run = f"crun_park{uuid.uuid4().hex[:8]}"
+
+    def broken():
+        raise OSError("database blip")
+
+    monkeypatch.setattr(stage_clock, "_db", broken)
+    assert stage_clock.is_parked(run) is True, "not known is parked"
+    with pytest.raises(stage_clock.ParksUnknown):
+        stage_clock.paused_between(run, time.time() - 60)
+
+    monkeypatch.setenv(mcp_gateway.FLAG, "on")
+    monkeypatch.setattr(code_agent, "_idle_timeout_seconds", lambda: 0.3)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2.0); print('ok')"],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    set_llm_context(run_id=run)
+    try:
+        orig_wait = child.wait
+        monkeypatch.setattr(child, "wait", lambda timeout=None: orig_wait(
+            timeout=min(timeout or 0.2, 0.2)))
+        # 0.3 s idle limit and a 1 s timeout: with parks unreadable neither ends it.
+        out, _ = code_agent._drain(child, timeout=1.0)
+        assert "ok" in out
+    finally:
+        set_llm_context(run_id=None)
+
+
+def test_forget_keeps_another_grants_open_park(engine):
+    run = f"crun_park{uuid.uuid4().hex[:8]}"
+    with stage_clock.parked(run):
+        pass                                              # a closed park
+    gate = stage_clock.parked(run)
+    gate.__enter__()                                      # another grant's call, still waiting
+    try:
+        stage_clock.forget(run)                           # one grant of the run revoked
+        assert stage_clock.is_parked(run), "the waiting call's park survives"
+    finally:
+        gate.__exit__(None, None, None)
+    stage_clock.forget(run)
+    assert stage_clock.paused_between(run, time.time() - 3600) == 0.0
+
+
+def test_revoking_a_grant_with_no_run_clears_its_own_parks(engine):
+    from boss_engine.services import mcp_gateway
+
+    gateway = mcp_gateway.McpGateway()
+    try:
+        token, _ = gateway.issue("p", {})
+        key = gateway.grant_for(token).run_key            # no run bound: keyed by the grant
+        with stage_clock.parked(key):
+            pass
+        assert stage_clock.paused_between(key, time.time() - 60) >= 0.0
+        with engine.connect() as c:
+            from sqlalchemy import text
+
+            assert c.execute(text("SELECT count(*) FROM run_parks WHERE run_id = :r"),
+                             {"r": key}).scalar() == 1
+        gateway.revoke(token)
+        with engine.connect() as c:
+            assert c.execute(text("SELECT count(*) FROM run_parks WHERE run_id = :r"),
+                             {"r": key}).scalar() == 0
+    finally:
+        gateway.stop()
+
+
+def test_a_park_the_database_could_not_take_is_recorded_when_it_can(engine, monkeypatch):
+    run = f"crun_park{uuid.uuid4().hex[:8]}"
+    real = stage_clock._open_park
+    calls = {"n": 0}
+
+    def flaky(run_id):
+        calls["n"] += 1
+        return None if calls["n"] == 1 else real(run_id)
+
+    monkeypatch.setattr(stage_clock, "_open_park", flaky)
+    monkeypatch.setattr(stage_clock, "PARK_RETRY_SECONDS", 0.05)
+    with stage_clock.parked(run):
+        _wait(lambda: stage_clock.is_parked(run), 10)
+    assert not stage_clock.is_parked(run)
+    stage_clock.forget(run)

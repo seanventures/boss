@@ -318,7 +318,8 @@ def test_the_governed_implement_budget_reads_the_pause_through_one_seam():
     start = source.index("def _impl_over_budget")
     body = source[start:source.index("def _within_budget", start)]
     assert "stage_clock.extended(" in body and "since=_impl_deadline - _impl_budget_s" in body
-    assert source.count("stage_clock") == 2           # the import and the call: one seam
+    # the import, the call and its ParksUnknown answer (never over budget on a failed read): one seam
+    assert source.count("stage_clock") == 3
 
 
 def test_a_parked_session_is_not_killed_as_stalled(monkeypatch):

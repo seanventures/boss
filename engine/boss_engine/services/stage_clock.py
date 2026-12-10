@@ -79,6 +79,11 @@ def _recorded(book: dict, run_id: Optional[str]) -> Iterator[None]:
             interval[1] = time.time()
 
 
+class ParksUnknown(RuntimeError):
+    """The run's parks could not be read: whether it is parked is not known. Every check that
+    could end a session treats it as parked (never kills on a failed read)."""
+
+
 @contextlib.contextmanager
 def _db() -> Iterator[Any]:
     """A short transaction on shared_state's own small pool (never the requests' pool)."""
@@ -116,17 +121,34 @@ def _close_park(park_id: Optional[int]) -> None:
         _log.warning("park not closed id=%s", park_id, exc_info=True)
 
 
+#: While a park could not be recorded, it is tried again this often until it is.
+PARK_RETRY_SECONDS = 2.0
+
+
 @contextlib.contextmanager
 def parked(run_id: Optional[str]) -> Iterator[None]:
-    """The run is waiting on a person for the duration of the block (a run_parks row)."""
+    """The run is waiting on a person for the duration of the block (a run_parks row). A park the
+    database could not take at once is recorded as soon as it can be, while the call waits."""
     if not run_id:
         yield
         return
-    park_id = _open_park(str(run_id))
+    held: dict[str, Optional[int]] = {"id": _open_park(str(run_id))}
+    stop = threading.Event()
+    retry = None
+    if held["id"] is None:
+        def _retry() -> None:
+            while held["id"] is None and not stop.wait(PARK_RETRY_SECONDS):
+                held["id"] = _open_park(str(run_id))
+
+        retry = threading.Thread(target=_retry, name="boss-park-retry", daemon=True)
+        retry.start()
     try:
         yield
     finally:
-        _close_park(park_id)
+        stop.set()
+        if retry is not None:
+            retry.join(timeout=30)
+        _close_park(held["id"])
 
 
 def _parks(run_id: str) -> list[tuple[float, Optional[float]]]:
@@ -140,9 +162,9 @@ def _parks(run_id: str) -> list[tuple[float, Optional[float]]]:
                 "SELECT EXTRACT(EPOCH FROM started_at), EXTRACT(EPOCH FROM ended_at), owner_process "
                 "FROM run_parks WHERE run_id = :r"), {"r": run_id}).all()
             live = live_ids(c) if any(r[1] is None for r in rows) else None
-    except Exception:  # noqa: BLE001 — no answer is no pause: the clock runs as before parks
+    except Exception as error:  # noqa: BLE001 — not known is never "not parked"
         _log.warning("parks not read run_id=%s", run_id, exc_info=True)
-        return []
+        raise ParksUnknown(str(run_id)) from error
     out = []
     for start, end, owner in rows:
         if end is None and not is_alive(owner, live):
@@ -209,13 +231,19 @@ def waiting_for_a_slot(run_id: Optional[str]) -> Iterator[None]:
 
 
 def is_parked(run_id: Optional[str]) -> bool:
+    """Is a call of the run waiting on a person? A park read that failed answers True: silence
+    is never called a stall on a guess."""
     if not run_id:
         return False
-    return any(end is None for _start, end in _parks(str(run_id)))
+    try:
+        return any(end is None for _start, end in _parks(str(run_id)))
+    except ParksUnknown:
+        return True
 
 
 def paused_between(run_id: Optional[str], t0: float, t1: Optional[float] = None) -> float:
-    """Seconds the run was parked inside [t0, t1] (t1: now), overlapping parks counted once."""
+    """Seconds the run was parked inside [t0, t1] (t1: now), overlapping parks counted once.
+    Raises ParksUnknown when the parks cannot be read (the caller must not end anything)."""
     return _merged(run_id, True, False, t0, t1)
 
 
@@ -261,7 +289,8 @@ def extended(run_id: Optional[str], deadline: Optional[float], *,
     """`deadline` moved out by the time `run_id` spent parked, or waiting for a model slot, after
     `since` (the moment the deadline was set). Without `since`, the first time this deadline was read for the run is
     used: a stage reads its deadline when its first session starts, before anything could park.
-    None stays None; a run that never parked gets its deadline back unchanged."""
+    None stays None; a run that never parked gets its deadline back unchanged. Raises
+    ParksUnknown when the parks cannot be read (the caller must not end anything on it)."""
     if deadline is None or not run_id:
         return deadline
     key = (str(run_id), float(deadline))
@@ -283,10 +312,12 @@ def forget(run_id: Optional[str]) -> None:
             del _FIRST_SEEN[key]
     try:
         with _db() as c:
-            c.execute(text("DELETE FROM run_parks WHERE run_id = :r"), {"r": str(run_id)})
+            # Only ENDED parks: another grant's call of the same run may still be waiting.
+            c.execute(text("DELETE FROM run_parks WHERE run_id = :r AND ended_at IS NOT NULL"),
+                      {"r": str(run_id)})
     except Exception:  # noqa: BLE001 — the KEEP_DAYS sweep takes them later
         _log.debug("parks not forgotten run_id=%s", run_id, exc_info=True)
 
 
-__all__ = ["WaitMeter", "extended", "forget", "is_parked", "metering", "parked",
+__all__ = ["ParksUnknown", "WaitMeter", "extended", "forget", "is_parked", "metering", "parked",
            "paused_between", "queued_between", "stopped_between", "waiting_for_a_slot"]
