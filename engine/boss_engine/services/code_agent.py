@@ -223,9 +223,9 @@ def _stage_deadline() -> Optional[float]:
     try:
         return stage_clock.extended(ctx.get("run_id"), deadline, since=since)
     except stage_clock.ParksUnknown:
-        # The parks cannot be read now: the deadline unextended caps the session, and the
-        # session's own loop adds the parked time each time it can read it (_drain).
-        return deadline
+        # The parks cannot be read now: NO cap from the stage (the session's own timeout bounds
+        # it). The unextended deadline would cut a run short of the park time it is owed.
+        return None
 
 
 def _cap_to_deadline(timeout: int, *, read_only: bool) -> int:
@@ -503,12 +503,12 @@ def _drain(child, *, timeout: Optional[float], on_line=None,
                     now = time.monotonic()
                     if parked_run and stage_clock.is_parked(parked_run):
                         last_output_at[0] = now
-                    try:
-                        paused = stage_clock.paused_between(parked_run, launched_at) \
-                            if parked_run else 0.0
-                    except stage_clock.ParksUnknown:
-                        # NOT KNOWN IS NOT "NOT PARKED" (review of #526): this tick ends nothing;
-                        # the next one reads again.
+                    paused = stage_clock.paused_or_last(parked_run, launched_at) \
+                        if parked_run else 0.0
+                    if paused is None:
+                        # NOT KNOWN IS NOT "NOT PARKED" (review of #526): within the grace this
+                        # tick ends nothing and the next reads again; past it, paused_or_last
+                        # answers the last pause it read and the killers judge on that.
                         last_output_at[0] = now
                         continue
                     if deadline and now > deadline + paused:

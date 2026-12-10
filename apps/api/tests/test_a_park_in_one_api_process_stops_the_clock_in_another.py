@@ -181,3 +181,90 @@ def test_a_park_the_database_could_not_take_is_recorded_when_it_can(engine, monk
         _wait(lambda: stage_clock.is_parked(run), 10)
     assert not stage_clock.is_parked(run)
     stage_clock.forget(run)
+
+
+# ── #526 re-review ──────────────────────────────────────────────────────────────────────────────
+
+def _broken_db():
+    raise OSError("database blip")
+
+
+def test_a_failing_read_at_session_start_never_caps_the_session(engine, monkeypatch):
+    """The stage deadline is read once when a session starts; with the parks unreadable then, the
+    unextended deadline would cut short a run owed park time. No cap: its own timeout bounds it."""
+    from boss_engine.services import code_agent
+    from boss_engine.services.llm_telemetry import set_llm_context
+
+    run = f"crun_park{uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(stage_clock, "_FAILING_SINCE", None)
+    monkeypatch.setattr(stage_clock, "_db", _broken_db)
+    set_llm_context(run_id=run, stage_deadline=time.time() + 1, stage_deadline_since=time.time() - 3600)
+    try:
+        assert code_agent._stage_deadline() is None
+    finally:
+        set_llm_context(run_id=None, stage_deadline=None, stage_deadline_since=None)
+
+
+def test_reads_that_keep_failing_do_enforce_the_deadline_after_the_grace(engine, monkeypatch):
+    import subprocess
+    import sys
+
+    from boss_engine.services import code_agent, mcp_gateway
+    from boss_engine.services.llm_telemetry import set_llm_context
+
+    run = f"crun_park{uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(stage_clock, "_FAILING_SINCE", None)
+    monkeypatch.setattr(stage_clock, "UNKNOWN_GRACE_SECONDS", 0.5)
+    monkeypatch.setattr(stage_clock, "_db", _broken_db)
+    monkeypatch.setenv(mcp_gateway.FLAG, "on")
+    monkeypatch.setattr(code_agent, "_idle_timeout_seconds", lambda: 100.0)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    set_llm_context(run_id=run)
+    began = time.monotonic()
+    try:
+        orig_wait = child.wait
+        monkeypatch.setattr(child, "wait", lambda timeout=None: orig_wait(
+            timeout=min(timeout or 0.2, 0.2)))
+        with pytest.raises(subprocess.TimeoutExpired):
+            code_agent._drain(child, timeout=1.0)
+        assert time.monotonic() - began < 10, "an unreadable database bounds the run again"
+        assert child.poll() is not None
+    finally:
+        set_llm_context(run_id=None)
+        if child.poll() is None:
+            child.kill()
+
+
+def test_a_late_retry_insert_is_closed(engine, monkeypatch):
+    import threading as _th
+
+    from sqlalchemy import text
+
+    run = f"crun_park{uuid.uuid4().hex[:8]}"
+    real = stage_clock._open_park
+    calls = {"n": 0}
+    exited = _th.Event()
+
+    def late(run_id):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return None                      # the database refuses the park at first
+        exited.wait(10)                      # the retry lands only after the call has ended
+        return real(run_id)
+
+    monkeypatch.setattr(stage_clock, "_open_park", late)
+    monkeypatch.setattr(stage_clock, "PARK_RETRY_SECONDS", 0.05)
+    with stage_clock.parked(run):
+        time.sleep(0.2)                      # the retry thread is now inside its insert
+    exited.set()
+
+    def closed() -> bool:
+        with engine.connect() as c:
+            rows = c.execute(text("SELECT ended_at IS NOT NULL FROM run_parks WHERE run_id = :r"),
+                             {"r": run}).scalars().all()
+        return bool(rows) and all(rows)
+
+    _wait(closed, 15)
+    assert not stage_clock.is_parked(run), "a late insert never leaves an open park"
+    stage_clock.forget(run)

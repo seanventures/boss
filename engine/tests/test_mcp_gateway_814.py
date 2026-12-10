@@ -317,8 +317,8 @@ def test_the_governed_implement_budget_reads_the_pause_through_one_seam():
     source = (ROOT / "engine/boss_engine/services/governed_code_task_service.py").read_text()
     start = source.index("def _impl_over_budget")
     body = source[start:source.index("def _within_budget", start)]
-    assert "stage_clock.extended(" in body and "since=_impl_deadline - _impl_budget_s" in body
-    # the import, the call and its ParksUnknown answer (never over budget on a failed read): one seam
+    assert "stage_clock.extended_or_last(" in body and "since=_impl_deadline - _impl_budget_s" in body
+    # the import, the call and its comment on unreadable parks: one seam
     assert source.count("stage_clock") == 3
 
 

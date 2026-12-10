@@ -81,7 +81,57 @@ def _recorded(book: dict, run_id: Optional[str]) -> Iterator[None]:
 
 class ParksUnknown(RuntimeError):
     """The run's parks could not be read: whether it is parked is not known. Every check that
-    could end a session treats it as parked (never kills on a failed read)."""
+    could end a session treats it as parked (never kills on a failed read) for
+    UNKNOWN_GRACE_SECONDS; past that it judges on the last pause it could read (`known_or_last`),
+    so a database that stays unreadable never lifts the deadline for good."""
+
+
+#: How long failed park reads may keep every killer away (then the last read pause is used).
+UNKNOWN_GRACE_SECONDS = 600.0
+#: When the park reads started failing (monotonic), or None while they work.
+_FAILING_SINCE: Optional[float] = None
+#: cache: the last stopped time read for (run, since, parks, queued); used only once the reads
+#: have failed for UNKNOWN_GRACE_SECONDS. Bounded; dropped by forget().
+_LAST_READ: dict[tuple, float] = {}
+_MAX_LAST_READ = 4_096
+
+
+def failing_for() -> float:
+    """Seconds the park reads have been failing (0 while they work)."""
+    since = _FAILING_SINCE
+    return 0.0 if since is None else max(0.0, time.monotonic() - since)
+
+
+def _read_ok() -> None:
+    global _FAILING_SINCE
+    _FAILING_SINCE = None
+
+
+def _read_failed() -> None:
+    global _FAILING_SINCE
+    if _FAILING_SINCE is None:
+        _FAILING_SINCE = time.monotonic()
+    if failing_for() >= UNKNOWN_GRACE_SECONDS:
+        _log.error("stage clock: run_parks unreadable for %.0fs; deadlines now use the last pause "
+                   "read", failing_for())
+
+
+def known_or_last(compute, key: tuple) -> Optional[float]:
+    """`compute()` (a stopped time read now), remembered under `key`; when the parks cannot be
+    read: None within UNKNOWN_GRACE_SECONDS (judge nothing this time), then the last value read
+    for `key` (0 when none): an unreadable database bounds a run again."""
+    try:
+        value = float(compute())
+    except ParksUnknown:
+        if failing_for() < UNKNOWN_GRACE_SECONDS:
+            return None
+        with _LOCK:
+            return _LAST_READ.get(key, 0.0)
+    with _LOCK:
+        if key not in _LAST_READ and len(_LAST_READ) >= _MAX_LAST_READ:
+            _LAST_READ.clear()
+        _LAST_READ[key] = value
+    return value
 
 
 @contextlib.contextmanager
@@ -134,21 +184,30 @@ def parked(run_id: Optional[str]) -> Iterator[None]:
         return
     held: dict[str, Optional[int]] = {"id": _open_park(str(run_id))}
     stop = threading.Event()
+    guard = threading.Lock()
     retry = None
     if held["id"] is None:
         def _retry() -> None:
-            while held["id"] is None and not stop.wait(PARK_RETRY_SECONDS):
-                held["id"] = _open_park(str(run_id))
+            while not stop.wait(PARK_RETRY_SECONDS):
+                got = _open_park(str(run_id))
+                if got is None:
+                    continue
+                with guard:
+                    if not stop.is_set():
+                        held["id"] = got
+                        return
+                _close_park(got)          # recorded after the call ended: closed at once
+                return
 
         retry = threading.Thread(target=_retry, name="boss-park-retry", daemon=True)
         retry.start()
     try:
         yield
     finally:
-        stop.set()
-        if retry is not None:
-            retry.join(timeout=30)
-        _close_park(held["id"])
+        with guard:
+            stop.set()
+            park_id = held["id"]
+        _close_park(park_id)
 
 
 def _parks(run_id: str) -> list[tuple[float, Optional[float]]]:
@@ -164,7 +223,9 @@ def _parks(run_id: str) -> list[tuple[float, Optional[float]]]:
             live = live_ids(c) if any(r[1] is None for r in rows) else None
     except Exception as error:  # noqa: BLE001 — not known is never "not parked"
         _log.warning("parks not read run_id=%s", run_id, exc_info=True)
+        _read_failed()
         raise ParksUnknown(str(run_id)) from error
+    _read_ok()
     out = []
     for start, end, owner in rows:
         if end is None and not is_alive(owner, live):
@@ -238,7 +299,7 @@ def is_parked(run_id: Optional[str]) -> bool:
     try:
         return any(end is None for _start, end in _parks(str(run_id)))
     except ParksUnknown:
-        return True
+        return failing_for() < UNKNOWN_GRACE_SECONDS
 
 
 def paused_between(run_id: Optional[str], t0: float, t1: Optional[float] = None) -> float:
@@ -284,6 +345,21 @@ def _merged(run_id: Optional[str], parks: bool, queued: bool, t0: float,
     return total
 
 
+def paused_or_last(run_id: Optional[str], t0: float) -> Optional[float]:
+    """paused_between(run_id, t0) through known_or_last: None means "judge nothing now"."""
+    return known_or_last(lambda: paused_between(run_id, t0), (str(run_id), float(t0), "paused"))
+
+
+def extended_or_last(run_id: Optional[str], deadline: Optional[float], *,
+                     since: float) -> Optional[float]:
+    """extended() through known_or_last: None means "judge nothing now" (or no deadline)."""
+    if deadline is None or not run_id:
+        return deadline
+    stopped = known_or_last(lambda: stopped_between(run_id, float(since)),
+                            (str(run_id), float(since), "stopped"))
+    return None if stopped is None else float(deadline) + stopped
+
+
 def extended(run_id: Optional[str], deadline: Optional[float], *,
              since: Optional[float] = None) -> Optional[float]:
     """`deadline` moved out by the time `run_id` spent parked, or waiting for a model slot, after
@@ -310,6 +386,8 @@ def forget(run_id: Optional[str]) -> None:
         _QUEUED.pop(str(run_id), None)
         for key in [k for k in _FIRST_SEEN if k[0] == str(run_id)]:
             del _FIRST_SEEN[key]
+        for key in [k for k in _LAST_READ if k[0] == str(run_id)]:
+            del _LAST_READ[key]
     try:
         with _db() as c:
             # Only ENDED parks: another grant's call of the same run may still be waiting.
@@ -319,5 +397,5 @@ def forget(run_id: Optional[str]) -> None:
         _log.debug("parks not forgotten run_id=%s", run_id, exc_info=True)
 
 
-__all__ = ["ParksUnknown", "WaitMeter", "extended", "forget", "is_parked", "metering", "parked",
+__all__ = ["ParksUnknown", "WaitMeter", "extended", "extended_or_last", "paused_or_last", "forget", "is_parked", "metering", "parked",
            "paused_between", "queued_between", "stopped_between", "waiting_for_a_slot"]
