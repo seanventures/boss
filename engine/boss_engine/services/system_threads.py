@@ -62,6 +62,16 @@ def start_all(engine: Any, settings: Any) -> dict[str, bool]:
         _log.warning("stop watch not started", exc_info=True)
         started["stop_watch"] = False
     try:
+        # A Metatron turn nobody will finish (its runner's process died, its tool wait ran out)
+        # is ended by one process, by lease (metatron_turns.start_sweeper, BOSSAPP-1642).
+        from . import metatron_turns
+
+        metatron_turns.start_sweeper(engine)
+        started["metatron_turn_sweep"] = True
+    except Exception:  # noqa: BLE001
+        _log.warning("metatron turn sweep not started", exc_info=True)
+        started["metatron_turn_sweep"] = False
+    try:
         # A deploy drains instead of killing builds mid-turn (drain.py). Needs the main thread,
         # which the API's lifespan runs on.
         from .drain import install_sigterm_drain

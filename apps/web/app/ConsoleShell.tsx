@@ -133,8 +133,8 @@ import { looksStarved, releaseStreamsHere, resumeStreamsHere } from "../lib/long
 import { learnArea, warmArea, warmStats } from "../lib/area-warm";
 import { takeNavFailure } from "../lib/rsc-guard";
 import { forgetKeptExcept, keptAge, keptHolds, keptVersion, KEPT_FRESH_MS, setKeptOnScreen, subscribeKept } from "./kept-area";
-import { asShell, moveLanded, setSoftMove, SOFT_RELOAD_MS, SOFT_REPUSH_MS, softMoveStep } from "../lib/soft-move";
-import { oldestInFlightMs, requestsInFlight } from "../lib/px-cache";
+import { asShell, moveLanded, setSoftMove, SOFT_CHECK_EVERY_MS, SOFT_RELOAD_MS, SOFT_REPUSH_MS, softMoveStep } from "../lib/soft-move";
+import { apiLooksSlow, oldestInFlightMs, requestsInFlight, rscPending } from "../lib/px-cache";
 
 export type { AreaId };
 
@@ -850,7 +850,8 @@ function ConsoleShellInner({
     return () => { unregister(); refreshCoordinator.dispose(); };
   }, [refreshCoordinator]);
   // Realtime push (BOSSAPP-835): a matching event refreshes the area on screen sooner; polling stays.
-  useConsoleEvents(refreshCoordinator, scope.projectId ?? null, active);
+  useConsoleEvents(refreshCoordinator, scope.projectId ?? null, active,
+                   orgPermissions?.permissions?.has?.("activity:read") ?? false);
   // A shell without a render token (a route page): newly committed server props acknowledge the
   // refresh (rc9). Dispatching router.refresh() can finish the transition before Next delivers
   // its response, so a transition ending is not an acknowledgment. Both objects come from the
@@ -1005,7 +1006,8 @@ function ConsoleShellInner({
     // THE AREA'S OWN READS START NOW, beside the render, not after it (lib/area-warm.ts). After
     // the push, so the router's request is the first in the browser's queue.
     const targetArea = new URLSearchParams(href.split("?")[1] ?? "").get("area");
-    if (targetArea) warmArea(targetArea, want ?? now ?? warmProjectRef.current, globalThis.fetch);
+    // Never while the API looks slow: warmed reads would queue behind the stall with the render.
+    if (targetArea && !apiLooksSlow()) warmArea(targetArea, want ?? now ?? warmProjectRef.current, globalThis.fetch);
   }, [router]);
   // How long the move in flight has taken: "slow" says so with Try again; "stuck" says it could not.
   const [softSlow, setSoftSlow] = useState<"slow" | "stuck" | null>(null);
@@ -1048,6 +1050,10 @@ function ConsoleShellInner({
     if (!asked || softNavigationLanded(asked.href, window.location.pathname, queryRef.current)) return;
     const step = softMoveStep({
       wrongRenders: rendersLanded.current - asked.renders, elapsedMs: Date.now() - asked.first,
+      answering: rscPending().some((u) => {
+        try { const x = new URL(u, window.location.href); return moveLanded(asked.href, x.pathname, x.search.slice(1)); }
+        catch { return false; }
+      }),
       repushes: asked.repushes, reloaded: asked.reloaded, typed: typedSinceLoad.current,
     });
     if (step === "repush") {
@@ -1066,7 +1072,9 @@ function ConsoleShellInner({
     const since = asked ? Date.now() - asked.first : 0;
     const repush = window.setTimeout(checkSoftMove, Math.max(0, SOFT_REPUSH_MS - since));
     const reload = window.setTimeout(checkSoftMove, Math.max(0, SOFT_RELOAD_MS - since));
-    return () => { window.clearTimeout(repush); window.clearTimeout(reload); };
+    // And now and then between: a request that ended without an answer leaves nothing on its way.
+    const look = window.setInterval(checkSoftMove, SOFT_CHECK_EVERY_MS);
+    return () => { window.clearTimeout(repush); window.clearTimeout(reload); window.clearInterval(look); };
   }, [softPending, checkSoftMove]);
   // A server answer landed while a move was pending: if it is not for the asked URL, the move was
   // discarded; ask again at once. (After the counter effect above: this render is counted.)
@@ -1311,7 +1319,7 @@ function ConsoleShellInner({
       // Its data too, not only its page: the reads it makes as it opens (lib/area-warm.ts).
       // Not while the API looks busy (a request waiting over a second): warming would compete
       // with what the person is already waiting on.
-      if (oldestInFlightMs() <= DWELL_WARM_BUSY_MS) {
+      if (oldestInFlightMs() <= DWELL_WARM_BUSY_MS && !apiLooksSlow()) {
         warmArea(id, url.searchParams.get("project_id") ?? warmProjectRef.current, globalThis.fetch, "dwell");
       }
     } catch { /* no router prefetch (a test, an old router): the press still works */ }

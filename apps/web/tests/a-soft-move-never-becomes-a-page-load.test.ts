@@ -14,7 +14,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { fetchRsc, RSC_RETRY_MS, takeNavFailure, wouldLoadPage } from "../lib/rsc-guard";
+import { fetchRsc, RSC_NO_RETRY_AFTER_MS, RSC_RETRY_MS, takeNavFailure, wouldLoadPage } from "../lib/rsc-guard";
 
 const flight = (status = 200) => new Response("0:{}", { status, headers: { "content-type": "text/x-component" } });
 const RSC_INIT = { headers: { rsc: "1" } } as RequestInit;
@@ -56,6 +56,15 @@ describe("the router's request for a page", () => {
     const r = await fetchRsc(send, "/?area=x", { method: "POST", headers: { rsc: "1", "next-action": "a" } });
     expect(r.status).toBe(503);
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("never asks again after a slow failure: retries do not stack behind a stall", async () => {
+    const send = vi.fn(async () => { await new Promise((r) => setTimeout(r, RSC_NO_RETRY_AFTER_MS + 500)); return flight(504); });
+    const p = fetchRsc(send, "/?area=observability&_rsc=s", RSC_INIT);
+    await vi.advanceTimersByTimeAsync(RSC_NO_RETRY_AFTER_MS + 500 + RSC_RETRY_MS + 10);
+    expect((await p).status).toBe(504);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(takeNavFailure()).toMatchObject({ status: 504, retried: false });
   });
 
   it("records a failure that stays after the retry, for the page that loads next", async () => {
@@ -110,7 +119,7 @@ describe("the shell's own page loads are a closed list", () => {
       "window.location.reload()",                             // the person's own "Reload the page"
     ]);
     // The watchdog is the only one a soft move can reach by itself, and it waits SOFT_RELOAD_MS.
-    const watchdog = shell.slice(shell.indexOf("const checkSoftMove"), shell.indexOf("const checkSoftMove") + 900);
+    const watchdog = shell.slice(shell.indexOf("const checkSoftMove"), shell.indexOf("const checkSoftMove") + 1400);
     expect(watchdog).toContain("window.location.assign(asked.href)");
     expect(watchdog).toContain('step === "reload"');
   });
