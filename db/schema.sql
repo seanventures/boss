@@ -4173,6 +4173,8 @@ CREATE TABLE IF NOT EXISTS standin_gateways (
   owner_process TEXT,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (project_id, environment)
+);
+
 -- A MODEL SOURCE THAT IS FAILING, FOR EVERY PROCESS (BOSSAPP-1642, model_router/breaker.py): open
 -- until `open_until`, and the last half-open trial (one per TRIAL_GAP_S, claimed by a conditional
 -- UPDATE so one process gets it).
