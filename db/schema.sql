@@ -4136,6 +4136,15 @@ CREATE INDEX IF NOT EXISTS idx_api_processes_heartbeat ON api_processes (heartbe
 ALTER TABLE owned_resources ADD COLUMN IF NOT EXISTS owner_process TEXT;
 ALTER TABLE deployment_runs ADD COLUMN IF NOT EXISTS executor_process TEXT;
 
+-- A MODEL SOURCE THAT IS FAILING, FOR EVERY PROCESS (BOSSAPP-1642, model_router/breaker.py): open
+-- until `open_until`, and the last half-open trial (one per TRIAL_GAP_S, claimed by a conditional
+-- UPDATE so one process gets it).
+CREATE TABLE IF NOT EXISTS model_breakers (
+  source TEXT PRIMARY KEY,
+  open_until TIMESTAMPTZ NOT NULL,
+  reason TEXT,
+  trial_at TIMESTAMPTZ
+);
 -- A BUILD PARKED ON A PERSON (BOSSAPP-1642, services/stage_clock.parked): one row per call the MCP
 -- gateway holds while a decision is answered. The stage clock of the run stops for it, read by
 -- the session's deadline and idle checks in whichever API process runs the session. An open park
@@ -16152,6 +16161,10 @@ ALTER TABLE agent_deployments ADD COLUMN IF NOT EXISTS isolation_required BOOLEA
 -- minted before its VM exists binds to the first VM that redeems it; another VM's use is a replay.
 ALTER TABLE identity_egress_credentials ADD COLUMN IF NOT EXISTS org_id TEXT;
 ALTER TABLE identity_egress_credentials ADD COLUMN IF NOT EXISTS vm_id TEXT;
+-- THE RUN'S VERIFIED EGRESS CLAIMS (BOSSAPP-1642, identity/runs.register_egress): the payload of the
+-- egress token the supervisor registered, checked (signature, issuer, audience) before it is kept.
+-- Never the token. Every API or egress process resolves a credential from this row.
+ALTER TABLE identity_egress_credentials ADD COLUMN IF NOT EXISTS egress_claims JSONB;
 ALTER TABLE identity_egress_credentials ADD COLUMN IF NOT EXISTS fence_epoch BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE identity_egress_credentials ADD COLUMN IF NOT EXISTS deployment_id TEXT;
 ALTER TABLE identity_egress_credentials ADD COLUMN IF NOT EXISTS revoked_reason TEXT;
