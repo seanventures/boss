@@ -4150,6 +4150,28 @@ CREATE TABLE IF NOT EXISTS run_parks (
 );
 CREATE INDEX IF NOT EXISTS idx_run_parks_run ON run_parks (run_id);
 CREATE INDEX IF NOT EXISTS idx_run_parks_started ON run_parks (started_at);
+-- CI/CD PIPELINE RUN PROVENANCE (BOSSAPP-1642, services/cicd_pipelines.record_run): the ledger every
+-- API process lists; idempotent on (project, dedupe key). Capped per project by the service.
+CREATE TABLE IF NOT EXISTS cicd_pipeline_runs (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  vendor TEXT NOT NULL,
+  dedupe_key TEXT,
+  record JSONB NOT NULL,
+  recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (project_id, dedupe_key)
+);
+CREATE INDEX IF NOT EXISTS idx_cicd_pipeline_runs_project ON cicd_pipeline_runs (project_id, recorded_at DESC);
+
+-- SECURITY SCAN RUNS (BOSSAPP-1642, services/security_scan): status, findings and gate, read by
+-- every API process. Capped per project by the service.
+CREATE TABLE IF NOT EXISTS security_scan_runs (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  record JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_security_scan_runs_project ON security_scan_runs (project_id, created_at DESC);
 
 -- What a kind of work costs the machine (stability spec §4b.2): the memory it must find free to
 -- start (request) and the most it may take (limit), seeded from measured footprints and moved by
@@ -17365,6 +17387,10 @@ CREATE INDEX IF NOT EXISTS idx_metatron_turns_live
 CREATE INDEX IF NOT EXISTS idx_metatron_turns_tool_deadline
   ON metatron_turns (tool_deadline_at)
   WHERE status = 'awaiting_tool_result' AND tool_deadline_at IS NOT NULL;
+-- WHO RUNS A TURN (BOSSAPP-1642, services/metatron_turns.runner_alive): the api_processes id of
+-- the process whose thread runs it. A cancel, a tool result or a stream on another process asks
+-- this row (and that process's liveness), never its own memory.
+ALTER TABLE metatron_turns ADD COLUMN IF NOT EXISTS runner_process TEXT;
 
 CREATE TABLE IF NOT EXISTS metatron_turn_events (
   id BIGSERIAL PRIMARY KEY,

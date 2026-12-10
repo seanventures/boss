@@ -733,6 +733,70 @@ def forget_reusable_tokens() -> None:
     """Hand out no token minted so far (tests that swap GitHub out; a disconnected App)."""
     with _cp_lock:
         _REUSABLE.clear()
+        _ASKED.clear()
+
+
+#: A REUSED TOKEN IS RENEWED BEFORE ITS CALLER NEEDS A NEW ONE (API-wide stalls, second round,
+#: 2026-12-10). Reuse cut the mints to one per repository and permission set every five minutes,
+#: but that one mint still happened in whoever asked first after the window closed — the
+#: advancer's CI and merge looks (`_look_at_ci`, `_follow_merge`, `_start_ci_wait`), each inside
+#: the tick's transaction that holds the run's row lock (`_lock_run`, FOR UPDATE), so the laptop
+#: logged "github_app.POST cannot run inside a written database transaction" in bursts of one to
+#: four every ~5 min (13:48:45, 13:54:14, 13:59:26, 14:04:31). The identity maintenance pass
+#: (every 30 s, in this process, no transaction of anyone's) now mints the replacement for every
+#: token somebody asked for within the last window, REFRESH_BEFORE_SECONDS before the window
+#: closes: the database half on a connection it gives back, then the POST with none held. A
+#: caller in a transaction mints only on the first ask for a repository (cold).
+REFRESH_BEFORE_SECONDS = 90.0
+#: {reuse key: (last asked, monotonic; repository; permissions)} — which tokens to renew. Not a
+#: record of anything: what this process's callers asked for, forgotten a window after the last ask.
+_ASKED: dict[tuple, tuple[float, str, tuple]] = {}
+
+
+def _note_asked(key: tuple, full: str, perms: Mapping[str, str]) -> None:
+    if _CP_RUN.get():
+        return                       # a run's tokens are its own: never renewed for it
+    with _cp_lock:
+        _ASKED[key] = (_monotonic(), full, tuple(sorted(perms.items())))
+
+
+def refresh_reusable_tokens(engine: Any) -> int:
+    """Mint ahead the tokens callers keep asking for, outside any transaction (see _ASKED).
+    Returns how many were minted. Never raises for one repository: the next pass tries again,
+    and a caller that misses mints as before."""
+    now = _monotonic()
+    due: list[tuple[tuple, str, dict[str, str]]] = []
+    with _cp_lock:
+        for key, (asked_at, full, perms) in list(_ASKED.items()):
+            if now - asked_at >= reuse_seconds():
+                _ASKED.pop(key, None)            # nobody asked for a whole window: let it lapse
+                continue
+            held = _REUSABLE.get(key)
+            if held is None or now - held[0] >= reuse_seconds() - REFRESH_BEFORE_SECONDS:
+                due.append((key, full, dict(perms)))
+    minted = 0
+    for key, full, perms in due:
+        try:
+            # begin, not connect: the key read's access event (append-only) is kept.
+            with engine.begin() as db:
+                cfg = app_config(db)
+                if cfg["source"] != "setup" or not app_ready(db):
+                    continue
+                if _reusable_key(db, cfg, full, perms) != key:
+                    with _cp_lock:               # another installation covers it now
+                        _ASKED.pop(key, None)
+                    continue
+                prepared = github_app.prepare_installation_token([full], perms, db=db)
+            # The connection is back in the pool: the POST holds nothing of the database's.
+            tok = github_app.mint_prepared(prepared)
+        except Exception:  # noqa: BLE001 — refused or unreachable: the caller mints as before
+            logging.getLogger(__name__).debug("control-plane token not renewed ahead",
+                                              exc_info=True)
+            continue
+        _account_for(replace(tok, kind=github_app.CONTROL_PLANE_KIND))
+        _keep_for_reuse(key, tok.token)
+        minted += 1
+    return minted
 
 
 def _reuse(key: tuple) -> Optional[str]:
@@ -852,6 +916,7 @@ def control_plane_token(db: Any, owner: str, repo: str) -> Optional[str]:
         try:
             perms = control_plane_permissions(db, full)
             key = _reusable_key(db, cfg, full, perms)
+            _note_asked(key, full, perms)
             held = _reuse(key)
             if held:
                 return github_urls.tag(held, "")           # the install's App: its host
