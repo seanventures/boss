@@ -184,26 +184,70 @@ def test_a_failed_release_is_retried_and_never_wedges_the_run(engine, monkeypatc
     assert ran == [1], "a new delivery executes, nobody waits for ever"
 
 
-def test_a_stale_or_ended_claim_of_a_live_process_is_free(engine):
+def test_a_stale_heartbeat_never_frees_the_claim_of_a_live_process(engine):
+    """Review round 4: a 10-minute outage left executor_since old while the build still ran; the
+    claim went to a second executor. Only a dead owner frees a claim."""
     run_id = _run(engine)
     with api_workers(1) as (sibling,):
         sid = ask(sibling, "id")
-        with engine.begin() as c:            # its heartbeat stopped an hour ago
+        with engine.begin() as c:            # its heartbeat stopped an hour ago (an outage)
             c.execute(text("UPDATE code_task_runs SET executor_process = :p, "
                            "executor_since = now() - interval '1 hour' WHERE id = :i"),
                       {"p": sid, "i": run_id})
         with engine.connect() as c:
-            assert not run_liveness.executing(c, run_id), "a claim past its horizon is free"
-        with engine.begin() as c:            # fresh claim, but the run has ended
-            c.execute(text("UPDATE code_task_runs SET executor_since = now(), status = 'completed' "
-                           "WHERE id = :i"), {"i": run_id})
+            assert run_liveness.executor_of(c, run_id) == sid, "a live owner still executes it"
+        assert run_liveness._claim(engine, run_id) == ("other", sid), "never claimed over it"
+        kill(sibling)
+    assert run_liveness._claim(engine, run_id)[0] == "mine", "its owner is dead: free"
+
+
+def test_an_ended_run_is_released_with_its_status_never_run_again(engine, monkeypatch):
+    """Review round 4: between status=completed and the release, a waiter claimed the run and
+    executed it a second time. An ended run is released."""
+    monkeypatch.setattr(run_liveness, "JOIN_POLL_SECONDS", 0.05)
+    run_id = _run(engine)
+    with api_workers(1) as (sibling,):
+        sid = ask(sibling, "id")
+        with engine.begin() as c:            # completed; the release has not landed yet
+            c.execute(text("UPDATE code_task_runs SET executor_process = :p, executor_since = now(), "
+                           "status = 'completed' WHERE id = :i"), {"p": sid, "i": run_id})
         with engine.connect() as c:
             assert not run_liveness.executing(c, run_id), "an ended run executes nothing"
-        with engine.begin() as c:            # fresh claim, run in flight: the sibling executes it
-            c.execute(text("UPDATE code_task_runs SET status = 'running' WHERE id = :i"),
-                      {"i": run_id})
+        ran: list[int] = []
+        got = run_liveness.run_once(engine, run_id, lambda: ran.append(1) or {"again": True})
+    assert ran == [], "never executed a second time"
+    assert got == {"status": "completed", "done": True}
+
+
+def test_a_lost_claim_is_said_loudly(engine, monkeypatch):
+    import threading
+
+    monkeypatch.setattr(run_liveness, "EXECUTOR_BEAT_SECONDS", 0.1)
+    run_id = _run(engine)
+    taken, release = threading.Event(), threading.Event()
+
+    def execute():
+        taken.set()
+        release.wait(10)
+        return {"ok": True}
+
+    t = threading.Thread(target=lambda: run_liveness.run_once(engine, run_id, execute))
+    t.start()
+    assert taken.wait(10)
+    with engine.begin() as c:                # someone else now holds it
+        c.execute(text("UPDATE code_task_runs SET executor_process = 'elsewhere:1:x' WHERE id = :i"),
+                  {"i": run_id})
+
+    def said() -> bool:
         with engine.connect() as c:
-            assert run_liveness.executor_of(c, run_id) == sid
+            return bool(c.execute(text("SELECT count(*) FROM events WHERE entity_id = :i AND "
+                                       "event_type = 'code_task.executor_claim_lost'"),
+                                  {"i": run_id}).scalar())
+
+    _wait(said, 10)
+    release.set()
+    t.join(10)
+    assert _executor(engine, run_id) == "elsewhere:1:x", "our release never clears another's claim"
 
 
 def test_the_database_claim_never_runs_under_the_process_lock():
