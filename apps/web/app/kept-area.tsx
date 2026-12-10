@@ -35,6 +35,8 @@ type Held = { node: ReactNode; at: number };
 const held = new Map<string, Held>();
 const key = (scope: string, area: string, part: number) => `${scope}|${area}|${part}`;
 const areaOf = (k: string) => k.split("|")[1];
+/** A monotonic clock (only ages are compared; never drawn, so nothing to hydrate). */
+const stamp = (): number => (typeof performance !== "undefined" ? performance.now() : 0);
 
 // What is held changed in a way the page must redraw (blocks dropped): the shell and every
 // placeholder read this version, so a dropped block disappears at once, never shown as current.
@@ -65,7 +67,7 @@ export function KeptArea({ area, part, kept, scope, children }: {
   const drawn = children !== null && children !== undefined && children !== false;
   // Held once COMMITTED, never during a render React may throw away.
   useLayoutEffect(() => {
-    if (drawn) held.set(k, { node: children, at: Date.now() });
+    if (drawn) held.set(k, { node: children, at: stamp() });
     else if (!kept) held.delete(k);
   }, [k, drawn, kept, children]);
   if (drawn) return <>{children}</>;
@@ -82,7 +84,7 @@ export function keptHolds(scope: string, area: string): boolean {
 }
 
 /** How long ago the area was last rendered in full here (ms); Infinity when never. */
-export function keptAge(scope: string, area: string, now = Date.now()): number {
+export function keptAge(scope: string, area: string, now = stamp()): number {
   const prefix = `${scope}|${area}|`;
   let newest = -Infinity;
   for (const [k, h] of held) if (k.startsWith(prefix)) newest = Math.max(newest, h.at);

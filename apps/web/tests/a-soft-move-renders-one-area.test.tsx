@@ -123,7 +123,8 @@ const counter = (area: string) => host.querySelector<HTMLButtonElement>(`[data-t
 beforeEach(() => {
   resetSoftMoveForTests(); resetWarmForTests(); resetKeptForTests();
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  vi.useFakeTimers();
+  // performance too: a held block's age is read off the monotonic clock (app/kept-area.tsx).
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"] });
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}")));
   watchWrites();
   router.refresh.mockReset(); router.replace.mockReset(); router.push.mockReset(); router.prefetch.mockReset();
