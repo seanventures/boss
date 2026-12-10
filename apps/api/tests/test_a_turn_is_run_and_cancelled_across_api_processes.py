@@ -158,3 +158,58 @@ def test_no_runner_flag_is_kept_in_memory():
     assert "runner_alive(c, turn_id)" in inspect.getsource(metatron_turns.cancel_turn)
     assert "runner_alive(c, turn_id)" in inspect.getsource(metatron_turns.submit_tool_result)
     assert "_cancel_requested(" in inspect.getsource(metatron_turns._run_turn_loop)
+
+
+def _frames(chunks) -> list[str]:
+    return [c.decode() for c in chunks]
+
+
+def test_a_stream_ends_with_runner_lost_when_the_runners_process_dies(engine, monkeypatch):
+    """Review of #525: a turn whose runner was killed mid-step never left `running`, and a
+    stream on another process pinged forever. The stream now ends it (runner_lost)."""
+    monkeypatch.setattr(metatron_turns, "RUNNER_CHECK_SECONDS", 0.5)
+    turn = _turn(engine)
+    with api_workers(1) as (runner,):
+        rid = ask(runner, "id")
+        runner[1].put(("call", RUNNER, turn))
+        _wait(lambda: _row(engine, turn)["runner_process"] == rid)
+        kill(runner)                                        # OOM-killed mid-step
+    began = time.monotonic()
+    frames = _frames(metatron_turns.stream_turn_events(engine, turn, heartbeat_s=0.2))
+    assert time.monotonic() - began < 15, "the stream ends within a bound, it never pings forever"
+    assert "event: turn.failed" in frames[-1] and "runner_lost" in frames[-1], frames[-1]
+    assert _row(engine, turn)["status"] == "failed"
+    # Ending it again (the sweep, a second stream) emits nothing more.
+    metatron_turns.sweep_orphaned_turns(engine)
+    with engine.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM metatron_turn_events WHERE turn_id = :t "
+                              "AND event_type = 'turn.failed'"), {"t": turn}).scalar() == 1
+
+
+def test_an_expired_tool_wait_with_no_runner_is_closed_by_the_sweep(engine):
+    turn = _turn(engine, status="awaiting_tool_result")
+    with engine.begin() as c:
+        c.execute(text("UPDATE metatron_turns SET tool_deadline_at = now() - interval '1 minute', "
+                       "pending_tool_calls = CAST(:p AS jsonb) WHERE id = :t"),
+                  {"t": turn, "p": json.dumps([{"call_id": "call_x", "name": "ssh_run"}])})
+    live = _turn(engine, status="awaiting_tool_result")     # not overdue: left alone
+    with engine.begin() as c:
+        c.execute(text("UPDATE metatron_turns SET tool_deadline_at = now() + interval '1 hour' "
+                       "WHERE id = :t"), {"t": live})
+    assert metatron_turns.sweep_orphaned_turns(engine) >= 1
+    with engine.connect() as c:
+        got = c.execute(text("SELECT status, error_code FROM metatron_turns WHERE id = :t"),
+                        {"t": turn}).one()
+    assert tuple(got) == ("failed", "tool_result_timeout")
+    assert _row(engine, live)["status"] == "awaiting_tool_result"
+    with engine.connect() as c:
+        failed = c.execute(text("SELECT count(*) FROM metatron_turn_events WHERE turn_id = :t "
+                                "AND event_type = 'turn.failed'"), {"t": turn}).scalar()
+    assert failed == 1
+
+
+def test_a_cancel_racing_an_end_emits_one_closing_event(engine):
+    turn = _turn(engine)
+    metatron_turns._finish_cancelled(engine, turn)
+    metatron_turns._finish_cancelled(engine, turn)          # a racing second close
+    assert _completions(engine, turn) == 1

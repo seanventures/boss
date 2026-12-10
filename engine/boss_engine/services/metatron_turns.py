@@ -230,18 +230,124 @@ def _cancel_requested(engine: Any, turn_id: str, waiter: _TurnWaiter) -> bool:
 
 
 def _finish_cancelled(engine: Any, turn_id: str) -> None:
-    """The runner stops a cancelled turn: status, the closing event, a wake."""
+    """The runner stops a cancelled turn: status, the closing event, a wake. Only a turn not yet
+    ended: a race (a cancel on another process, a sweep) never emits a second closing event."""
     with begin(engine) as c:
-        c.execute(
+        ended = c.execute(
             text(
                 "UPDATE metatron_turns SET status = 'cancelled', stop_reason = 'cancelled', "
                 "pending_tool_calls = '[]'::jsonb, updated_at = now(), finished_at = now() "
-                "WHERE id = :t"
+                "WHERE id = :t AND status NOT IN ('completed', 'failed', 'cancelled') RETURNING id"
             ),
             {"t": turn_id},
-        )
-        append_turn_event(c, turn_id, "turn.completed", {"turn_id": turn_id, "stop_reason": "cancelled"})
+        ).first()
+        if ended is not None:
+            append_turn_event(c, turn_id, "turn.completed", {"turn_id": turn_id, "stop_reason": "cancelled"})
     _notify(turn_id)
+
+
+# ── a turn whose runner is gone, or whose tool wait ran out with nobody to close it ─────────
+
+#: How often a stream asks whether its turn's runner is still alive.
+RUNNER_CHECK_SECONDS = 5.0
+#: The sweep's cadence, and its lease (one API process sweeps; api_processes.holds).
+SWEEP_SECONDS = 30.0
+SWEEP_LEASE = "metatron_turns.sweep"
+
+
+def _fail_turn(connection: Any, turn_id: str, *, code: str, message: str, where: str,
+               params: Mapping[str, Any]) -> bool:
+    """End a turn as failed, only while `where` still holds and it has not ended: one closing
+    event, whoever gets there first."""
+    ended = connection.execute(
+        text(
+            "UPDATE metatron_turns SET status = 'failed', error_code = :code, error_message = :msg, "
+            "pending_tool_calls = '[]'::jsonb, retryable = false, updated_at = now(), "
+            "finished_at = now() WHERE id = :t AND status NOT IN ('completed', 'failed', 'cancelled') "
+            f"AND {where} RETURNING id"
+        ),
+        {"t": turn_id, "code": code, "msg": message, **params},
+    ).first()
+    if ended is None:
+        return False
+    append_turn_event(connection, turn_id, "turn.failed",
+                      {"turn_id": turn_id, "code": code, "message": message, "retryable": False})
+    return True
+
+
+def close_if_orphaned(connection: Any, turn_id: str) -> Optional[str]:
+    """A turn nobody will finish is ended now: `running`/`queued` with its runner's process gone
+    (runner_lost), or `awaiting_tool_result` past its deadline with no live runner to time it
+    out (tool_result_timeout). Returns the code it ended with, or None."""
+    from .api_processes import is_alive, live_ids
+
+    row = connection.execute(
+        text("SELECT status, runner_process, tool_deadline_at < now() AS overdue "
+             "FROM metatron_turns WHERE id = :t"), {"t": turn_id}).mappings().first()
+    if row is None or row["status"] in TERMINAL_TURN_STATUSES:
+        return None
+    owner = row["runner_process"]
+    if owner and (owner == _me() and runner_alive(connection, turn_id)):
+        return None
+    if owner and owner != _me() and is_alive(owner, live_ids(connection)):
+        return None
+    if row["status"] in ("running", "queued") and owner:
+        if _fail_turn(connection, turn_id, code="runner_lost",
+                      message="The process running this turn ended; send the message again.",
+                      where="runner_process = :dead AND status IN ('running', 'queued')",
+                      params={"dead": owner}):
+            return "runner_lost"
+    if row["status"] == "awaiting_tool_result" and row["overdue"]:
+        if _fail_turn(connection, turn_id, code="tool_result_timeout",
+                      message="Timed out waiting for client tool result.",
+                      where="status = 'awaiting_tool_result' AND tool_deadline_at < now() "
+                            "AND runner_process IS NOT DISTINCT FROM :dead",
+                      params={"dead": owner}):
+            return "tool_result_timeout"
+    return None
+
+
+def sweep_orphaned_turns(engine: Any) -> int:
+    """Every turn nobody will finish, ended (close_if_orphaned). Returns how many."""
+    with begin(engine) as c:
+        ids = [r[0] for r in c.execute(text(
+            "SELECT id FROM metatron_turns WHERE (status IN ('running', 'queued') "
+            "AND runner_process IS NOT NULL) OR (status = 'awaiting_tool_result' "
+            "AND tool_deadline_at < now())")).all()]
+    n = 0
+    for turn_id in ids:
+        try:
+            with begin(engine) as c:
+                n += 1 if close_if_orphaned(c, turn_id) else 0
+            _notify(turn_id)
+        except Exception:  # noqa: BLE001 — one turn never stops the sweep
+            log.debug("orphaned turn not closed turn_id=%s", turn_id, exc_info=True)
+    return n
+
+
+_SWEEPER: Optional[threading.Thread] = None
+
+
+def start_sweeper(engine: Any, *, interval: float = SWEEP_SECONDS) -> threading.Thread:
+    """One API process (by lease) ends orphaned turns every `interval`."""
+    global _SWEEPER
+    if _SWEEPER is not None and _SWEEPER.is_alive():
+        return _SWEEPER
+
+    def _loop() -> None:
+        from .api_processes import holds
+
+        while True:
+            time.sleep(interval)
+            try:
+                if holds(engine, SWEEP_LEASE, ttl_seconds=interval * 3):
+                    sweep_orphaned_turns(engine)
+            except Exception:  # noqa: BLE001
+                log.debug("turn sweep failed", exc_info=True)
+
+    _SWEEPER = threading.Thread(target=_loop, name="boss-metatron-turn-sweep", daemon=True)
+    _SWEEPER.start()
+    return _SWEEPER
 
 
 def _now() -> datetime:
@@ -1188,18 +1294,7 @@ def _run_turn_loop(
                 return
             except TypedDecisionSpendError as exc:
                 if _cancel_requested(engine, turn_id, waiter):
-                    with begin(engine) as c:
-                        c.execute(
-                            text(
-                                "UPDATE metatron_turns SET status = 'cancelled', stop_reason = 'cancelled', "
-                                "updated_at = now(), finished_at = now() WHERE id = :t"
-                            ),
-                            {"t": turn_id},
-                        )
-                        append_turn_event(
-                            c, turn_id, "turn.completed", {"turn_id": turn_id, "stop_reason": "cancelled"}
-                        )
-                    _notify(turn_id)
+                    _finish_cancelled(engine, turn_id)
                     return
                 with begin(engine) as c:
                     c.execute(
@@ -1501,22 +1596,7 @@ def _run_turn_loop(
                 collected: dict[str, dict[str, Any]] = {}
                 while True:
                     if _cancel_requested(engine, turn_id, waiter):
-                        with begin(engine) as c:
-                            c.execute(
-                                text(
-                                    "UPDATE metatron_turns SET status = 'cancelled', stop_reason = 'cancelled', "
-                                    "pending_tool_calls = '[]'::jsonb, updated_at = now(), finished_at = now() "
-                                    "WHERE id = :t"
-                                ),
-                                {"t": turn_id},
-                            )
-                            append_turn_event(
-                                c,
-                                turn_id,
-                                "turn.completed",
-                                {"turn_id": turn_id, "stop_reason": "cancelled"},
-                            )
-                        _notify(turn_id)
+                        _finish_cancelled(engine, turn_id)
                         return
 
                     with begin(engine) as c:
@@ -1665,7 +1745,17 @@ def stream_turn_events(
     last_emit = time.monotonic()
     _ensure_wakes(engine)
     waiter = _waiter_for(turn_id)
+    next_runner_check = time.monotonic() + RUNNER_CHECK_SECONDS
     while True:
+        if time.monotonic() >= next_runner_check:
+            # A TURN NOBODY WILL FINISH ENDS HERE (its runner's process died; its tool wait ran
+            # out with no runner to time it out): the stream gets turn.failed, never pings forever.
+            next_runner_check = time.monotonic() + RUNNER_CHECK_SECONDS
+            try:
+                with begin(engine) as c:
+                    close_if_orphaned(c, turn_id)
+            except Exception:  # noqa: BLE001 — the sweep tries again
+                log.debug("orphan check failed turn_id=%s", turn_id, exc_info=True)
         with begin(engine) as c:
             row = c.execute(
                 text("SELECT status FROM metatron_turns WHERE id = :t"), {"t": turn_id}
