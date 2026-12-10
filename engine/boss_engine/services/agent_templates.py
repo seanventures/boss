@@ -745,33 +745,80 @@ def decide_all(engine: Engine, settings: Any, *, actor: str = "boss",
 
 
 # A person's Match again: the model pass runs OFF the request, one at a time per project.
-_PASSES: dict[str, dict[str, Any]] = {}
-_PASSES_LOCK = threading.Lock()
+# THE PASS'S STATE IS IN THE DATABASE (BOSSAPP-1642): a shared_state key per project
+# ({state, started_at, finished_at, result, by}). The status a later request polls, the
+# single-flight and the cooldown hold whichever API worker process answers; a pass whose process
+# died is not "running" any more.
+PASS_KEEP_SECONDS = 24 * 3600
+#: A pass "running" longer than this is not running (its end was never recorded): failed.
+PASS_MAX_SECONDS = 1800
+#: An end that could not be recorded is retried this often, for at most PASS_MAX_SECONDS.
+PASS_RETRY_SECONDS = 2.0
+
+
+def _pass_running(current: Any) -> bool:
+    """A pass that is running now: by a live process, and within PASS_MAX_SECONDS."""
+    return (isinstance(current, dict) and current.get("state") == "running"
+            and time.time() - float(current.get("started_at") or 0.0) < PASS_MAX_SECONDS
+            and _pass_alive(current.get("by")))
+
+
+def _pass_key(project_id: str) -> str:
+    return f"agent_template_pass:{project_id}"
+
+
+def _pass_alive(by: Any) -> bool:
+    from ..shared_state import _connection
+    from .api_processes import is_alive, live_ids
+
+    if not by:
+        return False
+    with _connection(None) as c:
+        return is_alive(str(by), live_ids(c))
 
 
 def model_pass_status(project_id: str) -> dict[str, Any]:
-    """{state: idle|running|done|failed, started_at, finished_at, result} for this process."""
-    with _PASSES_LOCK:
-        return dict(_PASSES.get(project_id) or {"state": "idle"})
+    """{state: idle|running|done|failed, started_at, finished_at, result}, for every process."""
+    from .. import shared_state
+
+    got = shared_state.get(_pass_key(project_id))
+    if not isinstance(got, dict):
+        return {"state": "idle"}
+    if got.get("state") == "running" and not _pass_running(got):
+        return {k: v for k, v in got.items() if k != "by"} | {
+            "state": "failed", "result": {"error": "the pass ended without recording its end"}}
+    return {k: v for k, v in got.items() if k != "by"}
 
 
 def start_model_pass(engine: Engine, settings: Any, project_id: str, *, actor: str,
                      retry: bool = False, force: bool = False,
                      decide: Optional[Decider] = None) -> dict[str, Any]:
     """Start the model pass in the background. SINGLE-FLIGHT per project (a pass already
-    running is reported, not doubled) and a COOLDOWN between passes unless forced.
-    Returns the status (state started|running|cooldown)."""
+    running, in any process, is reported, not doubled) and a COOLDOWN between passes unless
+    forced. Returns the status (state started|running|cooldown)."""
+    from .. import shared_state
+    from .api_processes import current_id
+
     now = time.time()
-    with _PASSES_LOCK:
-        current = _PASSES.get(project_id) or {}
-        if current.get("state") == "running":
-            return {**current, "state": "running"}
-        last = float(current.get("finished_at") or 0.0)
+    me = current_id()
+    # Read, decide (liveness on its own connection, never inside a write), then one
+    # compare-and-set: two processes pressing at once start one pass; a read never writes.
+    for _ in range(3):
+        current = shared_state.get(_pass_key(project_id))
+        shown = {k: v for k, v in current.items() if k != "by"} if isinstance(current, dict) else {}
+        if _pass_running(current):
+            return {**shown, "state": "running"}
+        last = float(shown.get("finished_at") or 0.0)
         if not force and last and now - last < COOLDOWN_SECONDS:
-            return {**current, "state": "cooldown",
+            return {**shown, "state": "cooldown",
                     "retry_after_s": int(COOLDOWN_SECONDS - (now - last))}
-        _PASSES[project_id] = {"state": "running", "started_at": now, "finished_at": None,
-                               "result": None}
+        claimed = {"state": "running", "started_at": now, "finished_at": None, "result": None,
+                   "by": me}
+        if shared_state.swap(_pass_key(project_id), current, claimed, ttl=PASS_KEEP_SECONDS):
+            break
+    else:
+        got = model_pass_status(project_id)
+        return {**got, "state": "running"} if got.get("state") == "running" else got
 
     def run() -> None:
         try:
@@ -781,9 +828,21 @@ def start_model_pass(engine: Engine, settings: Any, project_id: str, *, actor: s
         except Exception as error:  # noqa: BLE001
             _log.warning("agent template model pass failed for %s", project_id, exc_info=True)
             result, state = {"error": f"{type(error).__name__}"}, "failed"
-        with _PASSES_LOCK:
-            _PASSES[project_id] = {"state": state, "started_at": now,
-                                   "finished_at": time.time(), "result": result}
+        ended = {"state": state, "started_at": now, "finished_at": time.time(),
+                 "result": result, "by": me}
+        # NEVER FIRE-AND-FORGET: an end that cannot be written now is retried (PASS_MAX_SECONDS
+        # bounds "running" whatever happens).
+        until = time.monotonic() + PASS_MAX_SECONDS
+        while True:
+            try:
+                shared_state.put(_pass_key(project_id), ended, ttl=PASS_KEEP_SECONDS)
+                return
+            except Exception:  # noqa: BLE001
+                _log.warning("agent template pass end not recorded for %s; retrying",
+                             project_id, exc_info=True)
+                if time.monotonic() >= until:
+                    return
+                time.sleep(PASS_RETRY_SECONDS)
 
     threading.Thread(target=run, name=f"agent-templates-{project_id}", daemon=True).start()
     return {"state": "started", "started_at": now}

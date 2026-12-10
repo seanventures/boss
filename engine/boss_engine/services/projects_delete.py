@@ -130,6 +130,7 @@ KEPT_TABLES: dict[str, str] = {
     "ha_scheduler_leases": "install job leases (which API process runs each background job), "
                            "not project data",
     "api_processes": "install API processes' heartbeats, not project data",
+    "model_breakers": "install model sources' circuit breakers, not project data",
     "run_parks": "stage-clock pauses keyed by run id (no project column), deleted when the "
                  "run's gateway grant ends and swept after 7 days",
     "director_leases": "org director leases", "director_nodes": "org director nodes",
