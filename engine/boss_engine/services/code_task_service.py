@@ -3735,9 +3735,10 @@ def run_code_task(engine, settings: Settings, jobs, run_id: str,
                   *, fencing_token: Optional[str] = None, job_id: Optional[str] = None) -> dict:
     """Execute one full code-task attempt. Safe to re-run after a crash.
 
-    ONCE PER PROCESS. A redelivered job for a run this api is STILL executing (its lease lapsed
-    and another worker slot reclaimed it) joins the live execution instead of starting a second
-    one. The second one used to crash on entry and its cleanup — terminate_owner(run_id) — sent
+    ONCE ACROSS EVERY API PROCESS. A redelivered job for a run an API process is STILL executing
+    (its lease lapsed and another worker slot reclaimed it; with N API workers it may land on any
+    of them) joins the live execution instead of starting a second one (the claim is
+    code_task_runs.executor_process, BOSSAPP-1642). The second one used to crash on entry and its cleanup — terminate_owner(run_id) — sent
     SIGTERM to the first execution's live agent: crun_1839849d, killed three times in ten
     minutes, "claude code agent exited 143" (run_liveness)."""
     from . import run_liveness
@@ -3747,7 +3748,8 @@ def run_code_task(engine, settings: Settings, jobs, run_id: str,
     def _joined() -> None:
         joined.append(True)
         logger.warning("code_task_redelivery_joined run_id=%s — this run is already executing "
-                       "here; the redelivery waits for it instead of starting it again", run_id)
+                       "in an API process; the redelivery waits for it instead of starting it "
+                       "again", run_id)
         with _transaction(engine) as c:
             run = load_code_task_run(c, run_id)
             if run is not None:
@@ -3759,7 +3761,7 @@ def run_code_task(engine, settings: Settings, jobs, run_id: str,
                     float(getattr(settings, "lease_ttl_seconds", 0) or 0) + 600)
                 emit_event(c, run["project_id"], "code_task.redelivery_joined", "boss",
                            "code_task_run", run_id,
-                           {"reason": "already executing in this process; not started twice",
+                           {"reason": "already executing in an API process; not started twice",
                             **({"said": (host_suspend.words(slept).capitalize()
                                          + ": the build's lease ran out while it slept and the "
                                            "build carried on when it woke; nothing was redone."),
@@ -3768,7 +3770,7 @@ def run_code_task(engine, settings: Settings, jobs, run_id: str,
 
     def execute() -> dict:
         # THE JOB IS STILL THIS EXECUTION'S (review of #387): checked once this process counts
-        # the run as executing (run_once registered it), under a shared lock on the job row.
+        # the run as executing (run_once claimed it), under a shared lock on the job row.
         # run_liveness.end_build_jobs locks the same row for update and then asks whether the
         # run executes: whichever comes first, a live execution never loses its job and a
         # replaced job never starts.
@@ -3778,13 +3780,19 @@ def run_code_task(engine, settings: Settings, jobs, run_id: str,
             return {"status": "cancelled", "done": True, "reason": "job_replaced"}
         return _run_code_task_once(engine, settings, jobs, run_id, fencing_token=fencing_token)
 
-    result = run_liveness.run_once(run_id, execute, on_join=_joined)
+    try:
+        result = run_liveness.run_once(engine, run_id, execute, on_join=_joined)
+    except run_liveness.ClaimLost as lost:
+        # ANOTHER PROCESS EXECUTES THIS RUN NOW (BOSSAPP-1642): this one stopped and wrote
+        # nothing more; its answer is not the run's, and no crash is recorded on the run.
+        logger.error("code_task_step_claim_lost run_id=%s — %s", run_id, lost)
+        return {"status": "claim_lost", "done": True, "reason": "executing_elsewhere"}
     if joined and _resumed_after_park(engine, run_id, result):
         # A JOINED PARK OR STAND-DOWN IS NOT THIS JOB'S ANSWER (review of #387): the attempt this
         # redelivery joined parked on a person (the plan gate) and the person approved while it
         # ended, or it stood down because its own job was replaced. The run is running; this
         # job runs it.
-        return run_liveness.run_once(run_id, execute, on_join=_joined)
+        return run_liveness.run_once(engine, run_id, execute, on_join=_joined)
     return result
 
 

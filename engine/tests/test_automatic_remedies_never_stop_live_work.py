@@ -31,6 +31,26 @@ from boss_engine.services.shepherd_watch import (
 LAPTOP = SimpleNamespace(code_agent_timeout_seconds=5400)
 
 
+class _NoRunRow:
+    """An engine whose database holds no row for the run: nothing a sibling could duplicate, so
+    the claim is this process's (run_liveness._claim) and only its own waiters decide joins."""
+
+    def begin(self):
+        import contextlib
+
+        class _Conn:
+            def execute(self, *_a, **_k):
+                class _R:
+                    def first(self):
+                        return None
+                return _R()
+
+        return contextlib.nullcontext(_Conn())
+
+
+NO_ROW = _NoRunRow()
+
+
 def snap(**over) -> RunSnapshot:
     base = dict(run_id="crun_live", project_id="boss-dogfood", status="running",
                 phase="implement", title="HelpDesk: add Login", minutes_running=104.0,
@@ -99,12 +119,12 @@ def test_a_redelivered_run_joins_the_live_execution_instead_of_starting_twice():
         return {"status": "failed"}
 
     out: dict = {}
-    t1 = threading.Thread(target=lambda: out.setdefault("a", run_liveness.run_once("crun_j", first)))
+    t1 = threading.Thread(target=lambda: out.setdefault("a", run_liveness.run_once(NO_ROW, "crun_j", first)))
     t1.start()
     assert started.wait(5)
-    assert run_liveness.executing_here("crun_j")
+    assert "crun_j" in run_liveness.executing_ids()
     t2 = threading.Thread(target=lambda: out.setdefault(
-        "b", run_liveness.run_once("crun_j", second, on_join=lambda: joined.append(True))))
+        "b", run_liveness.run_once(NO_ROW, "crun_j", second, on_join=lambda: joined.append(True))))
     t2.start()
     time.sleep(0.2)
     release.set()
@@ -113,7 +133,7 @@ def test_a_redelivered_run_joins_the_live_execution_instead_of_starting_twice():
     assert calls == ["first"]
     assert joined == [True]
     assert out["a"] == out["b"] == {"status": "completed", "done": True}
-    assert not run_liveness.executing_here("crun_j")
+    assert "crun_j" not in run_liveness.executing_ids()
 
 
 def test_a_joined_redelivery_sees_the_live_executions_error():
@@ -128,7 +148,7 @@ def test_a_joined_redelivery_sees_the_live_executions_error():
 
     def call(fn):
         try:
-            run_liveness.run_once("crun_e", fn)
+            run_liveness.run_once(NO_ROW, "crun_e", fn)
         except RuntimeError as e:
             errors.append(str(e))
 

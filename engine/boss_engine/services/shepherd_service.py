@@ -2044,7 +2044,7 @@ def _inflight_snapshots(connection, project_id: str, limit: int = 50, *,
                 seconds_since_activity=(float(row["secs_since_activity"])
                                         if row["secs_since_activity"] is not None else None),
                 horizon_seconds=horizon_seconds,
-                executing=run_liveness.executing_here(row["id"])),
+                executing=run_liveness.executing(connection, row["id"])),
             # The same "same work" rule as start_code_task's dedupe, for a dead run the lineage
             # SQL above did not cover (run_liveness.superseded_by).
             superseded_by=row["superseded_by"] or (
