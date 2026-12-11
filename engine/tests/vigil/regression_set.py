@@ -1,5 +1,8 @@
-"""Held-out fixture family: written after the review fixes and NOT used to tune anything.
+"""Regression set for the review's hard situations (built on ``synth``).
 
+It was written after the first review round and is not tuned on, but it shares the ``synth``
+generator with the code it tests, so it is a **regression set**, not a held-out check. The
+held-out check is ``reviewer_fixtures.py``, built on the independent reviewer's own generator.
 It mixes the situations the review found hard, in combinations the other fixtures do not
 have, and is scored with the replay harness:
 
@@ -15,7 +18,7 @@ have, and is scored with the replay harness:
   4 hours (the other regions must stay quiet);
 - ``mixed_clean``: clean series of every kind in random timezones.
 
-Run ``python3 engine/tests/vigil/heldout.py`` for the table.
+Run ``python3 engine/tests/vigil/regression_set.py`` for the table.
 """
 from __future__ import annotations
 

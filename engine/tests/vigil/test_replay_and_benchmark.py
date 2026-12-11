@@ -9,7 +9,7 @@ import pytest
 from boss_engine.vigil.detect import detect
 from boss_engine.vigil.replay import format_table, main
 
-from . import heldout, replay_fixtures, synth
+from . import regression_set, replay_fixtures, reviewer_fixtures, synth
 
 
 @pytest.fixture(scope="module")
@@ -32,10 +32,24 @@ def test_replay_must_stay_quiet_types_are_quiet(replay_result):
         assert replay_result.per_type[t].fp <= 1, t
 
 
-def test_heldout_family_meets_the_precision_target():
-    """The held-out family (heldout.py) was written after the review fixes and not tuned on;
-    this guards the precision target, recall is reported as measured."""
-    r = heldout.replay()
+def test_reviewer_held_out_fixtures():
+    """The independent reviewer's generator (reviewer_fixtures.py): the mixed bursty fleet,
+    short changes through bursty noise, clean batteries in four noise models and a DST week."""
+    r = reviewer_fixtures.replay()
+    print("\n" + format_table(r))
+    assert r.overall.precision >= 0.8 and r.overall.label_precision >= 0.8
+    assert r.per_type["fleet_anomaly"].recalled >= 98
+    assert r.per_type["fleet_clean_bursty"].fp_events <= 2       # was 11 series
+    for t, s in r.per_type.items():
+        if t.startswith(("clean", "DST")):
+            assert s.fp_events <= 1, t
+    assert r.per_type["bursty traffic x1.8 1h"].recalled >= 15     # was 7/20
+    assert r.per_type["bursty traffic x0.6 3h"].recalled >= 8      # was 1/20
+
+
+def test_regression_set_meets_the_precision_target():
+    """regression_set.py (synth-based, not tuned on); precision is guarded, recall reported."""
+    r = regression_set.replay()
     print("\n" + format_table(r))
     assert r.overall.precision >= 0.8 and r.overall.label_precision >= 0.8
     for t in ("dst_clean", "short_clean", "mixed_clean"):

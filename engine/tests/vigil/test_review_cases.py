@@ -6,7 +6,7 @@ import math
 import numpy as np
 import pytest
 
-from boss_engine.vigil.detect import detect, severity
+from boss_engine.vigil.detect import Finding, detect, severity
 from boss_engine.vigil.detect.suite import peers_fan_in
 from boss_engine.vigil.health import RegionInfo, compute_health, validate_skill
 from boss_engine.vigil.series import SeriesKey, SignalMeta, make_series
@@ -84,13 +84,13 @@ def test_b4_an_availability_series_that_is_mostly_missing_is_unknown():
     assert u.grade == "Unknown" and u.score is None
     assert any("10%" in w for w in u.why)
     ok = np.full(N, 0.9999)
-    ok[: N // 10] = np.nan                                  # 90% present: still trusted
+    ok[::10] = np.nan                         # 90% present, scattered gaps: still trusted
     assert compute_health([_av("r1", "s", ok)], []).units[0].grade == "Healthy"
 
 
 def test_b4_coverage_threshold_is_configurable():
     v = np.full(N, 0.9999)
-    v[: N // 4] = np.nan                                    # 75% present
+    v[::4] = np.nan                                         # 75% present, scattered
     assert compute_health([_av("r1", "s", v)], []).units[0].grade == "Unknown"
     s = VigilSettings.from_dict({"health": {"min_coverage": 0.7}})
     assert compute_health([_av("r1", "s", v)], [], s).units[0].grade == "Healthy"
@@ -283,3 +283,130 @@ def test_traffic_share_raises_severity():
     kw = dict(z=-5, observed=50, expected=100, duration_s=1800, voted=2, applicable=3,
               kind="traffic", direction="down", plane="control")
     assert severity.score(traffic_share=0.9, **kw) > severity.score(traffic_share=0.0, **kw)
+
+
+# --- re-review (round 2) ----------------------------------------------------------------------
+
+def test_r2_findings_from_short_history_are_marked_learning_baseline():
+    o = R.batch(5, "other", inject=R.shift(0.4, start_day=3, hours=3), hist_weeks=1)
+    assert o.findings and all(x.learning_baseline for x in o.findings)
+    full = R.batch(5, "other", inject=R.shift(0.4, start_day=3, hours=3))
+    assert full.findings and not any(x.learning_baseline for x in full.findings)
+    d = full.findings[0].to_dict()
+    assert d["learning_baseline"] is False
+
+
+@pytest.mark.parametrize("tz, start, weeks", [
+    ("America/New_York", R.DST_WEEKS["us_autumn"][1], 4),
+    ("Etc/GMT+5", synth.REPORT_START, 1),
+    ("Asia/Kolkata", synth.REPORT_START, 4),
+])
+def test_r2_a_missing_region_timezone_is_flagged(tz, start, weeks):
+    cs, bs = [], []
+    for i in range(5):
+        c = synth.make(100 + i, "other", tz=tz, report_start=start, hist_weeks=weeks,
+                       missing=0.0)
+        cs.append(c.series)
+        bs.append(c.baseline)
+    notices = []
+    f = detect(cs, baseline=bs, notices=notices)
+    assert [n["kind"] for n in notices] == ["timezone_suspect"] and notices[0]["region"] == "r1"
+    sug = notices[0]
+    want = {"America/New_York": -5.0, "Etc/GMT+5": -5.0, "Asia/Kolkata": 5.0}[tz]
+    assert abs(sug["suggested_offset_h"] - want) <= 0.5 and sug["gain"] >= 0.3
+    assert all(any("timezone suspect" in n for n in x.notes) for x in f)
+    # with the timezone set, nothing is flagged
+    notices = []
+    detect(cs, baseline=bs, notices=notices, timezones={"r1": tz})
+    assert notices == []
+
+
+def test_r2_utc_data_is_not_flagged():
+    cs = [synth.make(100 + i, "other", missing=0.0) for i in range(5)]
+    notices = []
+    detect([c.series for c in cs], baseline=[c.baseline for c in cs], notices=notices)
+    assert notices == []
+
+
+def test_r2_an_hour_long_gap_is_excluded_named_and_caps_at_watch():
+    v = np.full(N, 0.9999)
+    v[1000:1000 + int(0.15 * N)] = np.nan            # one 15% gap (25 h)
+    u = compute_health([_av("r1", "s", v)], []).units[0]
+    assert u.grade == "Watch" and not u.availability_missed
+    assert u.availability == pytest.approx(0.9999)   # excluded, not counted as down
+    assert any("25.2 h without data, excluded" in w for w in u.why)
+    big = np.full(N, 0.9999)
+    big[1000:1000 + int(0.30 * N)] = np.nan          # 30%: below min_coverage
+    assert compute_health([_av("r1", "s", big)], []).units[0].grade == "Unknown"
+    short = np.full(N, 0.9999)
+    short[1000:1006] = np.nan                        # 30 minutes: below gap_min_s
+    assert compute_health([_av("r1", "s", short)], []).units[0].grade == "Healthy"
+
+
+def test_r2_a_real_outage_next_to_a_gap_still_counts():
+    v = np.full(N, 0.9999)
+    v[1000:1000 + int(0.10 * N)] = np.nan
+    v[200:260] = 0.0                                 # 5 h down while data is present
+    u = compute_health([_av("r1", "s", v)], []).units[0]
+    assert u.availability_missed and u.score <= 69
+
+
+def test_r2_a_gap_in_data_plane_traffic_is_named_and_drops_still_count():
+    tr = np.full(N, 60.0)
+    tr[1000:1000 + int(0.15 * N)] = np.nan
+    s = [_av("r1", "s", np.full(N, 0.9999)),
+         _av("r1", "s", tr, sig="rps", kind="traffic", plane="data", unit="req/s")]
+    u = compute_health(s, []).units[0]
+    assert u.grade == "Watch" and any("rps" in w and "excluded" in w for w in u.why)
+    tr2 = tr.copy()
+    tr2[200:236] = 0.0                               # a drop with data present
+    drop = Finding(id="d", key=s[1].key, kind="anomaly", direction="down",
+                   start=int(s[1].t[200]), end=int(s[1].t[235]) + STEP, peak_ts=int(s[1].t[200]),
+                   observed=0.0, expected=60.0, band_lo=50.0, band_hi=70.0, z=-20.0,
+                   p_value=1e-12, magnitude_rel=-1.0, duration_s=36 * STEP,
+                   detectors={"counts": 20.0}, severity=80)
+    s2 = [s[0], _av("r1", "s", tr2, sig="rps", kind="traffic", plane="data", unit="req/s")]
+    u2 = compute_health(s2, [drop]).units[0]
+    assert u2.availability < u.availability and any("below expected" in w for w in u2.why)
+
+
+def test_r2_peer_fan_in_matches_one_process_over_many_groups():
+    mismatches = 0
+    for seed in range(30):
+        for regions, kw in ((list("abcde"), dict(model="bursty")),
+                            (["a", "b", "c"], dict(bad="c", frac=0.7))):
+            cs, bs = R.region_set(seed, regions, **kw)
+            one = sorted([x.to_dict() for x in detect(cs, baseline=bs, peers={"g": regions})
+                          if x.kind == "peer_outlier"], key=lambda d: d["id"])
+            summ = []
+            for r in regions:
+                mine = [i for i, s in enumerate(cs) if s.key.region == r]
+                detect([cs[i] for i in mine], baseline=[bs[i] for i in mine], summaries=summ)
+            fan = sorted([x.to_dict() for x in peers_fan_in(summ, {"g": regions})],
+                         key=lambda d: d["id"])
+            mismatches += one != fan
+    assert mismatches == 0
+
+
+def test_r2_mixed_fleet_keeps_clean_bursty_series_quiet():
+    """The reviewer's fleet: 100 clean bursty series + 100 strong anomalies in one call."""
+    from . import reviewer_fixtures as RF
+    series, base, labels, types = RF.fleet()
+    f = detect(series, baseline=base)
+    clean = {k for k, t in types.items() if t == "fleet_clean_bursty"}
+    assert len({x.key for x in f if x.key in clean}) <= 2          # was 11
+    assert len({x.key for x in f if x.key not in clean}) >= 98
+
+
+@pytest.mark.parametrize("typ, need", [("bursty traffic x0.6 3h", 8),
+                                       ("bursty traffic x1.8 1h", 15),
+                                       ("bursty traffic x0.5 3h", 15),
+                                       ("bursty traffic x2.2 1h", 18)])
+def test_r2_short_changes_through_bursty_noise(typ, need):
+    from . import reviewer_fixtures as RF
+    (series, base, labels, types), _ = [s for s in RF.bursty_recall()
+                                        if next(iter(s[0][3].values())) == typ][0]
+    f = detect(series, baseline=base)
+    hit = sum(any(x.key == lb.key and x.start < lb.end and x.end > lb.start for x in f)
+              for lb in labels)
+    assert hit >= need
