@@ -190,7 +190,9 @@ describe("what the engine doubts", () => {
     expect(timezoneSuspect({ timezone: "UTC", timezone_suspect: null })).toBeNull();
     expect(timezoneSuspect({ timezone: "UTC", timezone_suspect: true })?.text).toMatch(/does not peak when UTC/);
     const both = timezoneSuspect({ timezone: "UTC", timezone_suspect: { suggested_timezone: "Asia/Kolkata", suggested_offset: 5.5 } });
-    expect(both).toEqual({ text: "Its traffic peaks look shifted: suggested Asia/Kolkata (+5:30h from UTC).", suggest: "Asia/Kolkata" });
+    expect(both).toEqual({ text: "Its traffic peaks look shifted: suggested Asia/Kolkata (+5:30h from UTC).", suggest: "Asia/Kolkata",
+                          short: "Asia/Kolkata" });
+    expect(timezoneSuspect({ timezone: "UTC", timezone_suspect: { suggested_offset_h: -5 } })?.short).toBe("UTC-5");
     expect(timezoneSuspect({ timezone: "Europe/Dublin", timezone_suspect: { offset_h: -3 } })?.text).toContain("-3h from Europe/Dublin");
     expect(timezoneSuspect({ timezone: null, timezone_suspect: { suggested_offset: "+05:00" } })?.suggest).toBeNull();
   });
