@@ -13,12 +13,14 @@
  */
 import React, { useEffect, useMemo, useState } from "react";
 import {
-  ArrowLeft, ArrowRight, Broadcast, CalendarBlank, Check, Database, Heartbeat, Play, Plus, X,
+  ArrowLeft, ArrowRight, Broadcast, CalendarBlank, Check, Database, Flask, Heartbeat, Play, Plus, UploadSimple, X,
 } from "@phosphor-icons/react";
 
 import {
-  getIn, groupsUrl, regionsUrl, settingsUrl, storeHealthUrl, timezoneSuspect,
-  type RegionSelector, type ResolvedSelector, type SettingsView, type VigilGroup, type VigilRegion,
+  SOURCE_KINDS, getIn, groupsUrl, regionsUrl, scheduleOf, selectorText, settingsUrl, signalSetsUrl, sourcesUrl, storeHealthUrl,
+  taskRunsUrl, taskUrl, tasksUrl, timezoneSuspect,
+  type RegionSelector, type ResolvedSelector, type SettingsView, type SignalDraft, type SignalSet, type SourceKind, type TaskDefinition,
+  type TaskRun, type VigilGroup, type VigilRegion, type VigilSource, type VigilTask,
 } from "../../lib/vigil";
 import { Btn, Card, Chip, Pill, useHere, useVigilRead } from "./kit";
 import { HEALTH_SKILL_KIND, draftWithBoss } from "./health-models";
@@ -47,23 +49,56 @@ export type Draft = {
   name: string;
   purpose: string;
   dashboard: string;
+  sourceId: string;
+  signalSet: SignalSet | null;
   selector: RegionSelector;
-  skills: string[];
   schedule: Schedule;
-  outputs: string[];
+  confluence: boolean;
+  confluenceSpace: string;
+  confluenceTitle: string;
   retentionDays: number | null;
+  budget: number | null;
+  periodDays: number;
+  /** Set once the task exists (Try it makes it, on demand, so the dry run has something to run). */
+  taskId: string | null;
+  taskVersion: number | null;
 };
 
-export function NewTask({ projectId, onClose }: {
+/** The task definition S4 takes (vigil/tasks.py validate_definition) from the form. */
+export function definitionOf(d: Draft): TaskDefinition {
+  const conf = d.confluence && d.confluenceSpace.trim()
+    ? { space: d.confluenceSpace.trim(), ...(d.confluenceTitle.trim() ? { title: d.confluenceTitle.trim() } : {}) } : null;
+  return {
+    name: d.name.trim(), description: d.purpose.trim(), signal_set_id: d.signalSet?.id ?? "", source_id: d.sourceId || undefined,
+    region_selector: d.selector, health_model: { standard: true, skills: [] }, period: { days: d.periodDays },
+    outputs: { internal: true, confluence: conf }, retention_days: d.retentionDays, budget_usd: d.budget,
+    run_as: "service", approval: { publish: conf ? "person" : "auto" }, schedule: scheduleOf(d.schedule),
+  };
+}
+
+/** What still stops the task being made, in words (empty when it can be). */
+export function draftProblems(d: Draft): string[] {
+  const out: string[] = [];
+  if (!d.name.trim()) out.push("Give it a name (step 1).");
+  if (!d.sourceId) out.push("Pick the metric source (step 2).");
+  if (!d.signalSet) out.push("Import a dashboard or pick a signal set (step 2).");
+  const sel = d.selector;
+  if (!sel.all && !(sel.groups?.length || sel.tiers?.length || sel.include?.length)) out.push("Pick the regions (step 3).");
+  if (d.confluence && !d.confluenceSpace.trim()) out.push("Name the Confluence space (step 7).");
+  return out;
+}
+
+export function NewTask({ projectId, onClose, onCreated }: {
   projectId: string; actor: string; onClose: () => void; onCreated: (taskId: string) => void;
 }) {
   const [step, setStep] = useState(0);
   const [done, setDone] = useState<Set<number>>(new Set());
   const tz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" : "UTC";
   const [d, setD] = useState<Draft>({
-    name: "Weekly health & anomaly report", purpose: "", dashboard: "",
-    selector: { groups: [] }, skills: [],
-    schedule: { kind: "weekly", time: "07:00", day: 0, tz }, outputs: ["html"], retentionDays: null,
+    name: "Weekly health & anomaly report", purpose: "", dashboard: "", sourceId: "", signalSet: null,
+    selector: { groups: [] }, schedule: { kind: "weekly", time: "07:00", day: 0, tz },
+    confluence: false, confluenceSpace: "", confluenceTitle: "", retentionDays: null, budget: null, periodDays: 7,
+    taskId: null, taskVersion: null,
   });
   const patch = (p: Partial<Draft>) => setD((cur) => ({ ...cur, ...p }));
   const next = () => { setDone((s) => new Set(s).add(step)); setStep((s) => Math.min(STEP_NAMES.length - 1, s + 1)); };
@@ -87,11 +122,11 @@ export function NewTask({ projectId, onClose }: {
       {step === 1 ? <SignalsStep d={d} patch={patch} /> : null}
       {step === 2 ? <RegionsStep d={d} patch={patch} /> : null}
       {step === 3 ? <ModelStep d={d} patch={patch} projectId={projectId} /> : null}
-      {step === 4 ? <TryStep /> : null}
+      {step === 4 ? <TryStep d={d} patch={patch} /> : null}
       {step === 5 ? <WhenStep d={d} patch={patch} /> : null}
       {step === 6 ? <WhereStep d={d} patch={patch} /> : null}
       {step === 7 ? <DataStep d={d} patch={patch} /> : null}
-      {step === 8 ? <ReviewStep d={d} /> : null}
+      {step === 8 ? <ReviewStep d={d} patch={patch} onCreated={onCreated} /> : null}
       <div className="vg-acts">
         {step > 0 ? <Btn icon={ArrowLeft} testId="vg-new-back" onClick={back}>Back</Btn> : <Btn icon={X} onClick={onClose}>Cancel</Btn>}
         <span className="vg-spacer" />
@@ -122,17 +157,152 @@ function WhatStep({ d, patch }: StepProps) {
 }
 
 function SignalsStep({ d, patch }: StepProps) {
+  const sources = useVigilRead<{ sources: VigilSource[] }>(sourcesUrl(), 120_000);
+  const sets = useVigilRead<{ signal_sets: SignalSet[] }>(signalSetsUrl(), 120_000);
+  const [adding, setAdding] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const file = React.useRef<HTMLInputElement>(null);
+  const list = sources.data?.sources ?? [];
+  const source = list.find((x) => x.id === d.sourceId) ?? null;
+  // One source and none picked yet: pre-pick it (the import pattern's pre-picked chips).
+  useEffect(() => { if (!d.sourceId && list.length === 1) patch({ sourceId: list[0].id }); }, [list.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const read = async () => {
+    setError(null);
+    const text = d.dashboard.trim();
+    let body: Record<string, unknown>;
+    if (text.startsWith("{")) {
+      try { body = { dashboard: JSON.parse(text) }; } catch { setError("That is not valid dashboard JSON."); return; }
+      if (source?.kind === "grafana") body.source_id = source.id;
+    } else if (source?.kind === "grafana") {
+      body = { source_id: source.id, url: text };
+    } else {
+      setError("A dashboard URL is read through a Grafana source: pick one, or paste the dashboard's JSON.");
+      return;
+    }
+    setBusy(true);
+    const got = await vgWrite<{ signal_set: SignalSet }>("/v1/vigil/signal-sets/import", body, "Read the dashboard", "POST", { quiet: true });
+    setBusy(false);
+    if (got.ok && got.body) { patch({ signalSet: got.body.signal_set }); sets.refresh(); } else setError(got.error);
+  };
+  const ss = d.signalSet;
+  const review = new Set(ss?.needs_review ?? []);
   return (
-    <Card title="2 · Signals: import a Grafana dashboard" testId="vg-new-signals">
-      <p className="vg-note">Paste a Grafana dashboard URL or its JSON. BOSS reads its panels, queries, units and the <span className="vg-mono">$region</span> variable,
-        and proposes a kind and direction for each panel for you to confirm.</p>
-      <textarea className="textarea" rows={4} value={d.dashboard} data-testid="vg-new-dashboard"
-                placeholder="https://grafana.example.com/d/checkout-slo   or the dashboard JSON"
-                onChange={(e) => patch({ dashboard: e.target.value })} />
-      <div className="vg-acts">
-        <Btn icon={Broadcast} primary disabled testId="vg-new-import" title="Reading a dashboard needs the Vigil pipeline API">Read the dashboard</Btn>
+    <div className="vg-row">
+      <Card title="2 · Signals" testId="vg-new-signals">
+        <dl className="vg-kv">
+          <dt>Metric source</dt>
+          <dd>
+            <div className="vg-chips">
+              {list.map((x) => (
+                <Chip key={x.id} on={d.sourceId === x.id} testId={`vg-new-source-${x.id}`} title={SOURCE_KINDS.find((k) => k.kind === x.kind)?.tip}
+                      onClick={() => patch({ sourceId: x.id })}>{x.name} · {SOURCE_KINDS.find((k) => k.kind === x.kind)?.label ?? x.kind}</Chip>
+              ))}
+              <Chip on={false} testId="vg-new-source-add" onClick={() => setAdding(true)}><Plus size={12} aria-hidden /> Add a source</Chip>
+            </div>
+          </dd>
+        </dl>
+        {adding ? <AddSource onDone={(id) => { setAdding(false); sources.refresh(); if (id) patch({ sourceId: id }); }} /> : null}
+        {(sets.data?.signal_sets ?? []).length ? (
+          <div className="vg-col" style={{ gap: 6 }}>
+            <span className="vg-sub">Use a signal set already imported</span>
+            <div className="vg-chips">
+              {(sets.data?.signal_sets ?? []).map((x) => (
+                <Chip key={x.id} on={ss?.id === x.id} testId={`vg-new-set-${x.id}`}
+                      onClick={async () => {
+                        const r = await fetch(`/v1/vigil/signal-sets/${encodeURIComponent(x.id)}`, { cache: "no-store" });
+                        const b = await r.json().catch(() => null) as { signal_set?: SignalSet } | null;
+                        if (r.ok && b?.signal_set) patch({ signalSet: b.signal_set, sourceId: d.sourceId || b.signal_set.source_id || "" });
+                      }}>{x.name} · {x.signal_count}</Chip>
+              ))}
+            </div>
+          </div>
+        ) : null}
+        <p className="vg-note">Or import a Grafana dashboard: paste its URL (read through a Grafana source) or its JSON. BOSS reads its panels,
+          queries, units and the <span className="vg-mono">$region</span> variable and proposes a kind and direction for each panel.</p>
+        <textarea className="textarea" rows={4} value={d.dashboard} data-testid="vg-new-dashboard"
+                  placeholder="https://grafana.example.com/d/checkout-slo   or the dashboard JSON"
+                  onChange={(e) => patch({ dashboard: e.target.value })} />
+        <div className="vg-acts">
+          <Btn icon={Broadcast} primary={!ss} permission="vigil:manage" busy={busy} disabled={!d.dashboard.trim()} testId="vg-new-import"
+               title="BOSS reads the dashboard (rules only, nothing is queried) and saves it as a signal set" onClick={read}>Read the dashboard</Btn>
+          <input ref={file} type="file" accept=".json,application/json" hidden
+                 onChange={async (e) => { const f = e.target.files?.[0]; if (f) patch({ dashboard: await f.text() }); }} />
+          <Btn icon={UploadSimple} onClick={() => file.current?.click()} testId="vg-new-dashboard-file">Upload the JSON</Btn>
+        </div>
+        {error ? <p className="vg-err" role="alert">{error}</p> : null}
+      </Card>
+      {ss ? (
+        <Card title={`Imported: ${ss.name}`} sub={`${ss.signal_count} signals${ss.region_variable ? ` · $${ss.region_variable} mapped to the region catalogue` : ""}`} testId="vg-new-signal-set">
+          {ss.signals?.length ? (
+            <div className="vg-table-wrap">
+              <table className="vg-table">
+                <thead><tr><th>Panel</th><th>Kind</th><th>Direction</th></tr></thead>
+                <tbody>
+                  {ss.signals.slice(0, 12).map((x: SignalDraft) => (
+                    <tr key={x.id} data-testid={`vg-new-signal-${x.id}`}>
+                      <td>{x.panel_title || x.title}{x.unit ? <div className="vg-s">{x.unit}</div> : null}</td>
+                      <td><span className="vg-chip" data-on={!review.has(x.id) && !x.needs_review} title={x.reasons.join("; ")}>
+                        {x.kind}{x.plane ? ` · ${x.plane} plane` : ""}{review.has(x.id) || x.needs_review ? " · needs you" : ""}</span></td>
+                      <td>{x.direction === "up_bad" ? "higher is bad" : x.direction === "down_bad" ? "lower is bad" : "both"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+          <span className="vg-note">
+            {(ss.signals?.length ?? 0) > 12 ? `${(ss.signals?.length ?? 0) - 12} more classified by unit and query shape` : ""}
+            {review.size ? ` · ${review.size} need you: change them under Signals` : ""}
+            {ss.skipped?.length ? ` · ${ss.skipped.length} panels skipped (no query to watch)` : ""}
+          </span>
+        </Card>
+      ) : null}
+    </div>
+  );
+}
+
+/** + Add a source: a name, a kind and where it is; a credential only as a stored secret
+ *  reference (never the credential itself). */
+export function AddSource({ onDone }: { onDone: (sourceId: string | null) => void }) {
+  const [kind, setKind] = useState<SourceKind>("prometheus");
+  const [name, setName] = useState("");
+  const [url, setUrl] = useState("");
+  const [project, setProject] = useState("");
+  const [secret, setSecret] = useState("");
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    const config: Record<string, unknown> = kind === "boss_floor" ? { project_id: project.trim() } : { base_url: url.trim() };
+    const got = await vgWrite<{ source: VigilSource }>("/v1/vigil/sources",
+      { name: name.trim(), kind, config, ...(secret.trim() ? { secret_ref: secret.trim() } : {}) }, `Add source ${name.trim()}`, "POST");
+    setBusy(false);
+    if (got.ok) onDone(got.body?.source?.id ?? null);
+  };
+  return (
+    <div className="vg-card vg-pad vg-col" data-testid="vg-add-source">
+      <div className="vg-chips">
+        {SOURCE_KINDS.map((k) => <Chip key={k.kind} on={kind === k.kind} title={k.tip} testId={`vg-source-kind-${k.kind}`} onClick={() => setKind(k.kind)}>{k.label}</Chip>)}
       </div>
-    </Card>
+      <div className="vg-form">
+        <label className="field"><span>Name</span><input className="input" value={name} placeholder="Production Prometheus" data-testid="vg-source-name" onChange={(e) => setName(e.target.value)} /></label>
+        {kind === "boss_floor" ? (
+          <label className="field" title="The project whose metrics BOSS stores (OTLP, remote write, the demo fleet)"><span>Project</span>
+            <input className="input vg-mono" value={project} placeholder="project id" data-testid="vg-source-project" onChange={(e) => setProject(e.target.value)} /></label>
+        ) : (
+          <label className="field"><span>Address</span><input className="input vg-mono" value={url} placeholder="https://prometheus.example.com" data-testid="vg-source-url" onChange={(e) => setUrl(e.target.value)} /></label>
+        )}
+        {kind !== "boss_floor" ? (
+          <label className="field" title="A secret stored in BOSS (Setup › Secrets), by its reference: never the token itself"><span>Credential (secret ref)</span>
+            <input className="input vg-mono" value={secret} placeholder="sr_… (optional)" data-testid="vg-source-secret" onChange={(e) => setSecret(e.target.value)} /></label>
+        ) : null}
+      </div>
+      <div className="vg-acts">
+        <Btn icon={Check} primary permission="vigil:manage" busy={busy} testId="vg-source-save"
+             disabled={!name.trim() || (kind === "boss_floor" ? !project.trim() : !url.trim())} onClick={save}>Add source</Btn>
+        <Btn icon={X} onClick={() => onDone(null)}>Cancel</Btn>
+      </div>
+    </div>
   );
 }
 
@@ -229,7 +399,7 @@ function RegionsStep({ d, patch }: StepProps) {
   );
 }
 
-function ModelStep({ d, patch, projectId }: StepProps & { projectId: string }) {
+function ModelStep({ projectId }: StepProps & { projectId: string }) {
   const skills = useVigilRead<{ items: { id: string; kind: string; description: string }[] }>(
     projectId ? `/v1/skills?project_id=${encodeURIComponent(projectId)}` : null, 300_000);
   const mine = (skills.data?.items ?? []).filter((s) => s.kind === HEALTH_SKILL_KIND);
@@ -237,24 +407,59 @@ function ModelStep({ d, patch, projectId }: StepProps & { projectId: string }) {
     <Card title="4 · Health model" testId="vg-new-model">
       <div className="vg-chips">
         <Chip on title="Availability first: weights and grades from Vigil settings">Standard (availability first)</Chip>
-        {mine.map((s) => (
-          <Chip key={s.id} on={d.skills.includes(s.id)} title={s.description} testId={`vg-new-skill-${s.id}`}
-                onClick={() => patch({ skills: d.skills.includes(s.id) ? d.skills.filter((x) => x !== s.id) : [...d.skills, s.id] })}>
-            + skill: {s.id}
-          </Chip>
-        ))}
+        {mine.map((s) => <Chip key={s.id} on={false} disabled title={s.description}>skill: {s.id}</Chip>)}
         <Chip on={false} testId="vg-new-skill-draft" onClick={() => draftWithBoss()}><Plus size={12} aria-hidden /> Draft a skill with BOSS</Chip>
       </div>
-      <p className="vg-note">A skill overrides availability for the services it names and adds the repos, log sources and hosts root cause uses. Everything else uses the standard model.</p>
+      <p className="vg-note">A health skill overrides availability for the services it names and adds the repos, log sources and hosts root cause uses.
+        {mine.length ? " Approved skills attach to a task once their content is published to it." : " Everything uses the standard model until one is approved."}</p>
     </Card>
   );
 }
 
-function TryStep() {
+/** Make the task (or save the draft over it) and say so; the created id and version go back in the draft. */
+async function saveTask(d: Draft, patch: (p: Partial<Draft>) => void, opts: { schedule: boolean }): Promise<VigilTask | null> {
+  const def = definitionOf(d);
+  if (!opts.schedule) def.schedule = null;
+  const got = d.taskId
+    ? await vgWrite<{ task: VigilTask }>(taskUrl(d.taskId), { definition: def, expected_version: d.taskVersion }, `Save ${def.name}`, "PUT", { quiet: true })
+    : await vgWrite<{ task: VigilTask }>(tasksUrl(), { definition: def }, `Create ${def.name}`, "POST", { quiet: true });
+  if (!got.ok || !got.body) return null;
+  patch({ taskId: got.body.task.id, taskVersion: got.body.task.version });
+  return got.body.task;
+}
+
+function TryStep({ d, patch }: StepProps) {
+  const [busy, setBusy] = useState(false);
+  const [started, setStarted] = useState<string | null>(null);
+  const runs = useVigilRead<{ runs: TaskRun[] }>(d.taskId && started ? taskRunsUrl(d.taskId, 10) : null, 5_000);
+  const mine = (runs.data?.runs ?? []).find((r) => r.workflow_run_id === started) ?? null;
+  const here = useHere();
+  const problems = draftProblems(d);
+  const dry = async () => {
+    setBusy(true);
+    const task = await saveTask(d, patch, { schedule: false });
+    if (task) {
+      const got = await vgWrite<{ run: { workflow_run_id: string } }>(`${taskUrl(task.id)}/dry-run`, { sample: 3 }, "Dry run", "POST",
+                                                                     { done: "Dry run started on 3 regions" });
+      if (got.ok && got.body) setStarted(got.body.run.workflow_run_id);
+    }
+    setBusy(false);
+  };
   return (
     <Card title="5 · Try it" testId="vg-new-try">
-      <p className="vg-note">A dry run on a sample of regions: it collects, detects and scores without sending anything, so you see what the report will say before it is scheduled.</p>
-      <div className="vg-acts"><Btn icon={Play} primary disabled testId="vg-new-dryrun" title="A dry run needs the Vigil pipeline API">Dry run on 3 regions</Btn></div>
+      <p className="vg-note">A dry run on the first 3 regions in run order: it collects, detects and scores without sending anything, and is kept apart
+        from the real reports. The task is saved on demand first; it gets its schedule at Review.</p>
+      {problems.length ? <p className="vg-err">{problems.join(" ")}</p> : null}
+      <div className="vg-acts">
+        <Btn icon={Flask} primary permission="vigil:manage" busy={busy} disabled={problems.length > 0} testId="vg-new-dryrun" onClick={dry}>Dry run on 3 regions</Btn>
+        {started ? (
+          <span className="vg-sub" data-testid="vg-new-dryrun-state">
+            {mine?.vigil_status === "complete" ? "Done." : mine?.vigil_status === "failed" || mine?.workflow_status === "failed" ? "It failed." : "Running…"}
+            {" "}{mine?.vigil_run_id ? <a className="text-link" href={here({ area: "tasks", new: null, run: mine.vigil_run_id })}>Open the dry run</a>
+              : <a className="text-link" href={here({ area: "delivery_workflows", new: null, view: null, wfr: started })}>Watch it in Workflows</a>}
+          </span>
+        ) : null}
+      </div>
     </Card>
   );
 }
@@ -289,24 +494,23 @@ function WhenStep({ d, patch }: StepProps) {
   );
 }
 
-const OUTPUTS: { key: string; label: string; tip: string; person?: boolean }[] = [
-  { key: "html", label: "HTML report", tip: "Always: Health & Reports shows it, kept for the retention period" },
-  { key: "confluence", label: "Confluence", tip: "Published as a page; a person approves before anything leaves the team", person: true },
-  { key: "markdown", label: "Markdown", tip: "For a repo or a wiki" },
-  { key: "notify", label: "Notify the team", tip: "A short summary with the grade and new problems, through Govern › notification channels" },
-];
-
 function WhereStep({ d, patch }: StepProps) {
   return (
     <Card title="7 · Where it goes" testId="vg-new-where">
       <div className="vg-chips">
-        {OUTPUTS.map((o) => (
-          <Chip key={o.key} on={d.outputs.includes(o.key)} title={o.tip} testId={`vg-out-${o.key}`} disabled={o.key === "html"}
-                onClick={() => patch({ outputs: d.outputs.includes(o.key) ? d.outputs.filter((x) => x !== o.key) : [...d.outputs, o.key] })}>
-            {o.label}{o.person ? " · needs approval" : ""}
-          </Chip>
-        ))}
+        <Chip on disabled title="Always: Health & Reports shows it, kept for the retention period">HTML report</Chip>
+        <Chip on disabled title="Always rendered beside the HTML, for a repo or a wiki">Markdown</Chip>
+        <Chip on={d.confluence} testId="vg-out-confluence" title="Published as a page; a person approves before anything leaves the team"
+              onClick={() => patch({ confluence: !d.confluence })}>Confluence · needs approval</Chip>
       </div>
+      {d.confluence ? (
+        <div className="vg-form">
+          <label className="field"><span>Confluence space</span>
+            <input className="input vg-mono" value={d.confluenceSpace} placeholder="SRE" data-testid="vg-out-space" onChange={(e) => patch({ confluenceSpace: e.target.value })} /></label>
+          <label className="field"><span>Page title (optional)</span>
+            <input className="input" value={d.confluenceTitle} placeholder={`${d.name} · <period>`} onChange={(e) => patch({ confluenceTitle: e.target.value })} /></label>
+        </div>
+      ) : null}
       <p className="vg-note">Copies already delivered (Confluence, email) are outside BOSS's retention.</p>
     </Card>
   );
@@ -344,21 +548,39 @@ function DataStep({ d, patch }: StepProps) {
   );
 }
 
-function ReviewStep({ d }: { d: Draft }) {
+function ReviewStep({ d, patch, onCreated }: StepProps & { onCreated: (taskId: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  const problems = draftProblems(d);
+  const create = async () => {
+    setBusy(true);
+    const task = await saveTask(d, patch, { schedule: true });
+    setBusy(false);
+    if (task) onCreated(task.id);
+  };
   return (
     <Card title="9 · Review" testId="vg-new-review">
       <dl className="vg-kv">
         <dt>Task</dt><dd><b>{d.name}</b>{d.purpose ? <div className="vg-s">{d.purpose}</div> : null}</dd>
-        <dt>Signals</dt><dd>{d.dashboard ? <span className="vg-mono">{d.dashboard.slice(0, 80)}</span> : <span className="vg-s">none yet</span>}</dd>
-        <dt>Regions</dt><dd>{d.selector.all ? "All active" : [...(d.selector.groups ?? []), ...(d.selector.tiers ?? []).map((t) => `tier ${t}`)].join(", ") || <span className="vg-s">none picked</span>}
-          {d.selector.exclude?.length ? <span className="vg-s"> · excluding {d.selector.exclude.join(", ")}</span> : null}</dd>
-        <dt>Health model</dt><dd>Standard{d.skills.length ? ` + ${d.skills.join(", ")}` : ""}</dd>
+        <dt>Signals</dt><dd>{d.signalSet ? `${d.signalSet.name} · ${d.signalSet.signal_count} signals` : <span className="vg-s">none yet</span>}</dd>
+        <dt>Regions</dt><dd>{selectorText(d.selector)}</dd>
+        <dt>Health model</dt><dd>Standard (availability first)</dd>
+        <dt>Covers</dt><dd>
+          <select className="input" value={d.periodDays} style={{ maxWidth: 160, minHeight: 30, padding: "4px 8px" }} data-testid="vg-new-period"
+                  onChange={(e) => patch({ periodDays: Number(e.target.value) })}>
+            <option value={7}>the previous week</option><option value={1}>the previous day</option><option value={14}>two weeks</option>
+          </select></dd>
         <dt>When</dt><dd>{scheduleText(d.schedule)}</dd>
-        <dt>Where</dt><dd>{d.outputs.map((o) => OUTPUTS.find((x) => x.key === o)?.label ?? o).join(", ")}</dd>
+        <dt>Where</dt><dd>HTML and Markdown{d.confluence ? `, Confluence space ${d.confluenceSpace || "?"} (approved by a person)` : ""}</dd>
         <dt>Kept for</dt><dd>{d.retentionDays ? `${d.retentionDays} days` : "the org default"}</dd>
+        <dt>Budget</dt><dd><span className="vg-knob-in">
+          <input className="input" type="number" min={0} step={1} value={d.budget ?? ""} placeholder="none" style={{ maxWidth: 110 }} data-testid="vg-new-budget"
+                 onChange={(e) => patch({ budget: e.target.value === "" ? null : Math.max(0, Number(e.target.value)) })} />
+          <span className="vg-sub">USD a run, for validation and root cause (detection is free)</span></span></dd>
       </dl>
+      {problems.length ? <p className="vg-err" data-testid="vg-new-problems">{problems.join(" ")}</p> : null}
       <div className="vg-acts">
-        <Btn icon={Check} primary disabled testId="vg-new-create" title="Creating a task needs the Vigil pipeline API">Create task</Btn>
+        <Btn icon={Check} primary permission="vigil:manage" busy={busy} disabled={problems.length > 0} testId="vg-new-create" onClick={create}>
+          {d.taskId ? "Save and schedule" : "Create task"}</Btn>
       </div>
     </Card>
   );

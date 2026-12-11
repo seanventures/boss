@@ -21,9 +21,9 @@ import {
 
 import { Drawer, DrawerSection, Empty, FindBox, Sheet, Skeleton } from "../infra/kit";
 import {
-  REGION_STATUSES, STATUS_TONE, STATUS_WORD, TIER_WORDS, groupsUrl, parseRegionInput, pct, timezoneSuspect, validRegionKey,
+  REGION_STATUSES, STATUS_TONE, STATUS_WORD, TIER_WORDS, groupsUrl, parseRegionInput, pct, sourcesUrl, timezoneSuspect, validRegionKey,
   regionsUrl, ruleMatches, ruleText, tierLabel, trafficShares,
-  type DiscoverResult, type GroupRule, type RegionStatus, type VigilGroup, type VigilRegion,
+  type DiscoverResult, type GroupRule, type RegionStatus, type VigilGroup, type VigilRegion, type VigilSource,
 } from "../../lib/vigil";
 import { Btn, Card, Chip, Pill, ReadError, useVigilRead } from "./kit";
 import { vgWrite } from "./write";
@@ -292,6 +292,17 @@ function AddRegionsSheet({ mode, known, onClose, onDone }: {
   const fresh = parsed.filter((r) => validRegionKey(r.key) && !knownKeys.has(r.key));
   const chosen = parsed.filter((r) => validRegionKey(r.key) && !off.has(r.key));
   const title = mode === "discover" ? "Discover regions from metrics" : "Import regions from CSV";
+  const sources = useVigilRead<{ sources: VigilSource[] }>(mode === "discover" ? sourcesUrl() : null, 120_000);
+  const [sourceId, setSourceId] = useState("");
+  const [label, setLabel] = useState("region");
+  const [match, setMatch] = useState("");
+  const fromSource = async () => {
+    setBusy(true);
+    const got = await vgWrite<DiscoverResult>("/v1/vigil/regions/discover-from-source",
+      { source_id: sourceId, label: label.trim() || "region", ...(match.trim() ? { match: match.trim() } : {}) }, title, "POST", { quiet: true });
+    setBusy(false);
+    if (got.ok && got.body) { setResult(got.body); onDone(); }
+  };
   const onFile = async (f: File | undefined) => {
     if (!f) return;
     const body = await f.text();
@@ -315,6 +326,27 @@ function AddRegionsSheet({ mode, known, onClose, onDone }: {
         </div>
       ) : (
         <div className="vg-col">
+          {mode === "discover" ? (
+            <div className="vg-col" data-testid="vg-discover-source">
+              <span className="vg-sub">Read the region label's values from a metric source</span>
+              <div className="vg-chips">
+                {(sources.data?.sources ?? []).map((x) => (
+                  <Chip key={x.id} on={sourceId === x.id} testId={`vg-discover-source-${x.id}`} onClick={() => setSourceId(x.id)}>{x.name}</Chip>
+                ))}
+                {!(sources.data?.sources ?? []).length ? <span className="vg-s">No metric source yet: add one in New task › Signals, or paste the values below.</span> : null}
+              </div>
+              <div className="vg-form">
+                <label className="field" title="The label that names the region in your metrics"><span>Label</span>
+                  <input className="input vg-mono" value={label} data-testid="vg-discover-label" onChange={(e) => setLabel(e.target.value)} /></label>
+                <label className="field" title="Optional: only values matching this regular expression"><span>Only values matching</span>
+                  <input className="input vg-mono" value={match} placeholder="^(us|eu|ap)-" onChange={(e) => setMatch(e.target.value)} /></label>
+              </div>
+              <div className="vg-acts">
+                <Btn icon={Broadcast} primary permission="vigil:manage" busy={busy} disabled={!sourceId} testId="vg-discover-run" onClick={fromSource}>Discover</Btn>
+              </div>
+              <span className="vg-sub">Or paste the values yourself:</span>
+            </div>
+          ) : null}
           <p className="vg-note">
             {mode === "discover"
               ? <>Paste the values of your region label (the <span className="vg-mono">region</span>, <span className="vg-mono">cluster</span> or <span className="vg-mono">datacenter</span> label), one per line or as a Prometheus <span className="vg-mono">label_values</span> answer.</>

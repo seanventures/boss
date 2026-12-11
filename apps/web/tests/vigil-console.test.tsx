@@ -21,7 +21,7 @@ import {
   contentReadError, isLearningBaseline, timezoneSuspect,
   type SettingsRegistry, type VigilRegion,
 } from "../lib/vigil";
-import { scheduleCron, scheduleText } from "../app/vigil/new-task";
+import { definitionOf, draftProblems, scheduleCron, scheduleText, type Draft } from "../app/vigil/new-task";
 import { countsText, heatRowsFromReport, isDryRun, latestReadable, sparkProps } from "../app/vigil/health-home";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -216,6 +216,36 @@ describe("a task's schedule", () => {
     expect(scheduleCron(s)).toBe("0 7 * * 1");
     expect(scheduleCron({ ...s, kind: "daily", time: "06:30" })).toBe("30 6 * * *");
     expect(scheduleCron({ ...s, kind: "on_demand" })).toBeNull();
+  });
+});
+
+describe("New task", () => {
+  const draft = (p: Partial<Draft> = {}): Draft => ({
+    name: "Checkout weekly", purpose: "", dashboard: "", sourceId: "vs_1",
+    signalSet: { id: "vss_1", name: "Checkout SLO", source_id: "vs_1", dashboard_uid: null, imported_from: "upload", region_variable: "region",
+                 region_label: "region", version: 1, signal_count: 5, updated_at: null },
+    selector: { groups: ["Big-6"], exclude: ["ap-east-2"] }, schedule: { kind: "weekly", time: "07:30", day: 0, tz: "Europe/London" },
+    confluence: false, confluenceSpace: "", confluenceTitle: "", retentionDays: null, budget: 6, periodDays: 7, taskId: null, taskVersion: null, ...p,
+  });
+
+  it("sends S4 the task definition it validates", () => {
+    expect(definitionOf(draft())).toEqual({
+      name: "Checkout weekly", description: "", signal_set_id: "vss_1", source_id: "vs_1",
+      region_selector: { groups: ["Big-6"], exclude: ["ap-east-2"] }, health_model: { standard: true, skills: [] }, period: { days: 7 },
+      outputs: { internal: true, confluence: null }, retention_days: null, budget_usd: 6, run_as: "service",
+      approval: { publish: "auto" }, schedule: { cadence: "weekly", hour: 7, minute: 30, weekday: 0, timezone: "Europe/London" } });
+    // Confluence is always approved by a person.
+    const conf = definitionOf(draft({ confluence: true, confluenceSpace: "SRE" }));
+    expect(conf.outputs?.confluence).toEqual({ space: "SRE" });
+    expect(conf.approval).toEqual({ publish: "person" });
+    expect(definitionOf(draft({ schedule: { kind: "on_demand", time: "07:00", day: 0, tz: "UTC" } })).schedule).toBeNull();
+  });
+
+  it("says what still stops the task being made", () => {
+    expect(draftProblems(draft())).toEqual([]);
+    expect(draftProblems(draft({ sourceId: "", signalSet: null, selector: { groups: [] }, confluence: true }))).toEqual([
+      "Pick the metric source (step 2).", "Import a dashboard or pick a signal set (step 2).", "Pick the regions (step 3).",
+      "Name the Confluence space (step 7)."]);
   });
 });
 
