@@ -297,33 +297,42 @@ def replace_key(s: Any, **changes: Any) -> Any:
 
 
 def detect_region(region: Mapping[str, Any], series: Sequence[Any], baseline: Sequence[Any],
-                  settings: Any) -> tuple[list[Any], list[dict]]:
-    """Profile and detect one region's series (FDR within the region; peers come at fan-in)."""
+                  settings: Any) -> dict[str, Any]:
+    """Profile and detect one region's series (FDR within the region). Returns the findings,
+    the profiles, the series detection skipped (with why), and the per-series peer summaries
+    the fan-in compares across regions (``detect.suite.peers_fan_in``) without the raw data."""
     from .detect.suite import detect
     from .profile import profile_series
 
-    import inspect
-
     tier = region.get("tier")
     tiers = {region["key"]: int(tier)} if tier is not None else {}
-    kw: dict[str, Any] = {}
     tz = region.get("timezone")
-    if tz and "timezones" in inspect.signature(detect).parameters:
-        kw["timezones"] = {region["key"]: tz}
-    findings = detect(list(series), settings, baseline=list(baseline), tiers=tiers, **kw)
+    summaries: list[Any] = []
+    skipped: list[dict] = []
+    findings = detect(list(series), settings, baseline=list(baseline), tiers=tiers,
+                      timezones={region["key"]: tz} if tz else None, skipped=skipped,
+                      summaries=summaries)
     bmap = {b.key: b for b in baseline}
     profiles = []
     for s in sorted(series, key=lambda s: s.key.sort_tuple()):
         rs = settings.resolve(s.key, s.meta.kind, tiers.get(s.key.region))
-        prof = profile_series(s, bmap.get(s.key), rs)
+        try:
+            prof = profile_series(s, bmap.get(s.key), rs)
+        except Exception as error:  # noqa: BLE001 — detection already recorded why it skipped it
+            profiles.append({"key": s.key.to_dict(), "kind": s.meta.kind,
+                             "error": f"{type(error).__name__}: {error}"[:300]})
+            continue
         profiles.append({"key": s.key.to_dict(), "kind": s.meta.kind, **prof.to_dict()})
-    return findings, profiles
+    return {"findings": findings, "profiles": profiles, "summaries": summaries,
+            "skipped": [{"key": k["key"].to_dict() if hasattr(k["key"], "to_dict") else k["key"],
+                         "reason": str(k["reason"])[:300]} for k in skipped]}
 
 
 def write_region(folder: Any, region_key: str, collected: Mapping[str, Any],
-                 findings: Sequence[Any], profiles: Sequence[Mapping]) -> dict[str, Any]:
-    """Parquet per (region, signal) for the period and the baseline, coverage, profiles and
-    the region's findings."""
+                 detected: Mapping[str, Any]) -> dict[str, Any]:
+    """Parquet per (region, signal) for the period and the baseline, coverage, profiles, the
+    region's findings and its peer summaries."""
+    findings, profiles = detected["findings"], detected["profiles"]
     from .series import to_parquet_bytes
 
     rdir = f"collect/{fs_name(region_key)}"
@@ -338,8 +347,11 @@ def write_region(folder: Any, region_key: str, collected: Mapping[str, Any],
     for sig, ss in sorted(base_sig.items()):
         folder.put(f"{rdir}/{fs_name(sig)}.baseline.parquet", to_parquet_bytes(ss))
     folder.put(f"{rdir}/profile.json", dumps(list(profiles)))
+    folder.put(f"peers/{fs_name(region_key)}.json",
+               dumps([x.to_dict() for x in detected.get("summaries") or []]))
     cov = dict(collected["coverage"])
     cov["findings"] = len(findings)
+    cov["skipped"] = list(detected.get("skipped") or [])
     folder.put(f"coverage/{fs_name(region_key)}.json", dumps(cov))
     folder.put(f"findings/{fs_name(region_key)}.jsonl", jsonl(f.to_dict() for f in findings))
     return cov
@@ -372,30 +384,21 @@ def read_region_series(folder: Any, region_key: str) -> tuple[list[Any], list[An
 
 # ── fan-in: peers, group, health ──────────────────────────────────────────────────────────────
 
-def peer_findings(series: Sequence[Any], baseline: Sequence[Any], settings: Any,
-                  groups: Mapping[str, Sequence[str]], tiers: Mapping[str, int]) -> list[Any]:
-    """Peer comparison across every region of each group, once, at fan-in (DESIGN §3.4), with
-    its own Benjamini-Hochberg pass at the settings' q."""
-    from .detect import fdr
-    from .detect import suite
-    from .detect.windows import sort_findings
-    from .profile import prepare
+def peers_from_summaries(folder: Any, regions: Sequence[Mapping[str, Any]], settings: Any,
+                         groups: Mapping[str, Sequence[str]], tiers: Mapping[str, int]
+                         ) -> list[Any]:
+    """Peer comparison across every region of each group, once, at fan-in (DESIGN §3.4), from
+    the summaries each region shard wrote (observed and expected, report period only)."""
+    from .detect.peers import PeerSummary
+    from .detect.suite import peers_fan_in
 
     if not groups:
         return []
-    bmap = {b.key: b for b in baseline}
-    prepared = []
-    for s in sorted(series, key=lambda s: s.key.sort_tuple()):
-        tier = tiers.get(s.key.region) if s.key.region is not None else None
-        rs = settings.resolve(s.key, s.meta.kind, tier)
-        if not rs.on("peers"):
-            continue
-        prepared.append((prepare(s, bmap.get(s.key), rs), rs))
-    pending = suite._peer_pending(prepared, dict(groups), settings, dict(tiers))
-    if not pending:
+    summaries = [PeerSummary.from_dict(d) for r in regions
+                 for d in read_json(folder, f"peers/{fs_name(r['key'])}.json") or []]
+    if not summaries:
         return []
-    keep = fdr.benjamini_hochberg([p.p for p in pending], settings.fdr_q)
-    return sort_findings([suite._finding(p) for p, k in zip(pending, keep) if k])
+    return peers_fan_in(summaries, dict(groups), settings, tiers=dict(tiers))
 
 
 def _health_regions(regions: Sequence[Mapping[str, Any]]):
@@ -426,8 +429,8 @@ def health_for(series: Sequence[Any], findings: Sequence[Any], settings: Any,
     from .health import compute_health
 
     return compute_health(list(series), list(findings), settings,
-                          regions=_health_regions(regions), skills=list(skills or ()),
-                          period=period).to_dict()
+                          regions=_health_regions(regions),
+                          skills=list(skills or ())).to_dict()
 
 
 def heatmap(series: Sequence[Any], findings: Sequence[Any], settings: Any,
@@ -548,7 +551,7 @@ def fan_in(folder: Any, scope: Mapping[str, Any], settings: Any, *,
     groups = {g: [k for k in ks if k in {r["key"] for r in collected}]
               for g, ks in (scope.get("groups") or {}).items()}
     groups = {g: ks for g, ks in groups.items() if len(ks) >= 2}
-    peers = peer_findings(series, baseline, settings, groups, tiers)
+    peers = peers_from_summaries(folder, collected, settings, groups, tiers)
     findings = sort_findings(findings + peers)
     folder.put("findings.jsonl", jsonl(f.to_dict() for f in findings))
 

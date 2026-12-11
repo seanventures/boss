@@ -604,7 +604,12 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
     elif ps is None:
         ps = pe - days * 86400
     ps, pe = int(ps) - int(ps) % pl.STEP_S, int(pe) - int(pe) % pl.STEP_S
-    settings = settings_store.resolved(connection, org_id, d.get("settings") or {})
+    task_tz = str((d.get("schedule") or {}).get("timezone") or "")
+    overrides = dict(d.get("settings") or {})
+    if task_tz and "timezone" not in overrides:
+        # The task's timezone is the default for regions with none of their own.
+        overrides["timezone"] = task_tz
+    settings = settings_store.resolved(connection, org_id, overrides)
     resolved = rg.resolve_selector(connection, org_id, d.get("region_selector") or {},
                                    may_see_restricted=True)
     regions = pl.scope_regions(resolved, dry_run=dry, sample=sample)
@@ -632,7 +637,7 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
         "settings_version": settings_store.get_org(connection, org_id)["version"],
         "outputs": d.get("outputs") or {"internal": True}, "approval": d.get("approval") or {},
         "dry_run": dry, "sample": sample if dry else None,
-        "timezone": ((d.get("schedule") or {}).get("timezone") or "UTC"),
+        "timezone": settings.timezone,
     }
     if not signals:
         raise TaskError("the task's signal set has no signals")
@@ -642,6 +647,11 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
                                                cpu_reserve=int(settings.parallelism.cpu_reserve),
                                                rate_limit_per_s=float(caps.rate_limit_per_s))
     index_task = task_id + (DRY_SUFFIX if dry else "")
+    # A scope that includes a restricted region group makes the run's content restricted too.
+    hidden = {g["name"] for g in rg.list_groups(connection, org_id, may_see_restricted=True)
+              if g["restricted"]}
+    restricted = bool(hidden & {g for reg in regions for g in reg.get("groups") or []})
+    scope["restricted"] = restricted
     store = store_from_settings(app_settings)
     folder = None
     for _attempt in range(3):
@@ -651,7 +661,8 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
                 folder = runs.open_run(connection, store, org_id=org_id, project_id=project_id,
                                        task_id=index_task, period_start=_dt(ps),
                                        period_end=_dt(pe), version=rv,
-                                       retention_days=int(d.get("retention_days") or 0) or None)
+                                       retention_days=int(d.get("retention_days") or 0) or None,
+                                       restricted=restricted)
             break
         except Exception as error:  # noqa: BLE001 — a concurrent rerun took the version
             if "unique" not in str(error).lower() and "duplicate" not in str(error).lower():

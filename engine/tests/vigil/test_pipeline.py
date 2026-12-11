@@ -55,8 +55,8 @@ def _run(folder, scope, source, settings):
         if got["coverage"]["status"] != "collected":
             covs.append(pl.not_collected(folder, r, got["coverage"]["reason"] or "no data"))
             continue
-        f, prof = pl.detect_region(r, got["series"], got["baseline"], settings)
-        covs.append(pl.write_region(folder, r["key"], got, f, prof))
+        det = pl.detect_region(r, got["series"], got["baseline"], settings)
+        covs.append(pl.write_region(folder, r["key"], got, det))
     fan = pl.fan_in(folder, scope, settings)
     val = pl.validate(folder, scope, settings)
     pl.impact(folder, scope)
