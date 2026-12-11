@@ -40,6 +40,8 @@ GUARDED: dict[str, str] = {
     "services/knowledge/ingest.py::reconcile_projections": "reconcile_projections",
     "services/knowledge/embeddings.py::embed_due": "embed_due",
     "services/workflow_schedules.py::run_due": "run_due",
+    "services/zero_token_jobs.py::run_due": "run_due",
+    "services/zero_token_jobs.py::claim": "claim",
     "services/agent_wakeups.py::run_due": "due",
     "services/monitor_scheduler.py::tick": "tick",
     "services/monitor_scheduler.py::claim": "claim",
@@ -295,6 +297,7 @@ WORKER_ROUTES: dict[str, str] = {
     "/v1/monitoring/tick": "tick:services/monitor_scheduler.py::tick",
     "/v1/knowledge/ingest/tick": "tick:services/knowledge/ingest.py::tick",
     "/v1/delivery-workflows/schedules/tick": "tick:services/workflow_schedules.py::run_due",
+    "/v1/zero-token-jobs/tick": "tick:services/zero_token_jobs.py::run_due",
     "/v1/delivery-workflows/run-capabilities":
         "tick:services/workflow_capability_runner.py::projects_with_work",
     "/v1/agent/wakeups/tick": "tick:services/agent_wakeups.py::run_due",

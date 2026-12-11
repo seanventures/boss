@@ -177,7 +177,7 @@ def test_no_route_that_names_a_project_is_checked_org_wide_unless_justified():
     labels = {f"{m} {p}" for m, p, _a, _k in ORG_ROUTES_NAMING_A_PROJECT}
     unjustified = sorted(labels - set(ORG_WIDE_BY_DESIGN))
     assert not unjustified, ("declared @ org but they take project_id: declare them "
-                             "Scope.project(...) or Scope.project_or_org(query=...), or justify "
+                             "Scope.project(...) or Scope.project_or_org(...), or justify "
                              f"them in ORG_WIDE_BY_DESIGN: {unjustified}")
     stale = sorted(set(ORG_WIDE_BY_DESIGN) - labels)
     assert not stale, f"ORG_WIDE_BY_DESIGN names routes that are no longer org-wide: {stale}"
@@ -204,6 +204,8 @@ def test_naming_no_project_is_an_org_question_a_project_binding_cannot_answer(mi
     for method, path, access, _ in PROJECT_OR_ORG_OPS:
         request = identity_matrix.request_for(method, path, access, world.project_a)
         request["params"].pop("project_id", None)
+        if isinstance(request.get("json"), dict):     # Scope.project_or_org(body=...)
+            request["json"].pop("project_id", None)
         with world.acting_as(world.ctx(person)):
             got = mirror.request(**request).status_code
         if got != 403:

@@ -1045,8 +1045,6 @@ class EmailConfigBody(OpenRequestBody):
     from_name: SkipValidation[str | None] = None
 
 class WorkflowSchedulesTickBody(OpenRequestBody):
-    model_config = ConfigDict(json_schema_extra={"required": ['project_id']})
-
     project_id: SkipValidation[str | None] = None
     actor: SkipValidation[str | None] = None
 

@@ -77,12 +77,13 @@ class Scope:
         return ScopeSpec(ScopeSource.PROJECT, path=path, body=body, query=query)
 
     @staticmethod
-    def project_or_org(*, query: str) -> ScopeSpec:
-        """A list or read whose `project_id` is optional: checked AT THE PROJECT it names (so a
+    def project_or_org(*, query: Optional[str] = None, body: Optional[str] = None) -> ScopeSpec:
+        """A request whose `project_id` is optional: checked AT THE PROJECT it names (so a
         person bound to that project only reaches it), and at the org when it names none (the
-        handler then reads the default project, or every project — an org-wide question)."""
-        _one_location(None, None, query)
-        return ScopeSpec(ScopeSource.PROJECT, query=query, org_when_absent=True)
+        handler then reads the default project, or every project — an org-wide question; an
+        install-wide tick then checks each project it touches itself)."""
+        _one_location(None, body, query)
+        return ScopeSpec(ScopeSource.PROJECT, body=body, query=query, org_when_absent=True)
 
     @staticmethod
     def of(kind: str, *, path: Optional[str] = None, body: Optional[str] = None,
