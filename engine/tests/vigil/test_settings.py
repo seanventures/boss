@@ -137,3 +137,12 @@ def test_all_detectors_off_for_a_kind_is_rejected():
     off = {d: {"enabled": False} for d in PARAMS}
     with pytest.raises(SettingsError, match="at least one detector"):
         VigilSettings().merged({"detectors": {"other": off}})
+
+
+def test_parameters_of_a_disabled_detector_still_follow_the_kind_settings():
+    s = VigilSettings().merged({"detectors": {"latency": {"baseline_how": {
+        "params": {"z_open": 6, "merge_gap_s": 300}}}}})
+    r = s.resolve(KEY, "latency")
+    assert not r.on("baseline_how")            # latency uses its own primary...
+    assert r.p("baseline_how", "z_open") == 6  # ...but the windowing settings still apply
+    assert r.p("baseline_how", "merge_gap_s") == 300

@@ -301,14 +301,16 @@ class ResolvedSettings:
     fdr_q: float
     ensemble: str
     hard_rules: bool
+    params: dict[str, dict[str, float]] = field(default_factory=dict)  # every detector, on or off
 
     def on(self, name: str) -> bool:
         return name in self.detectors
 
     def p(self, name: str, param: str) -> float:
-        """A parameter of a detector, falling back to the registry default when it is off."""
-        if name in self.detectors:
-            return self.detectors[name][param]
+        """A detector parameter as configured for this kind (also when the detector is off,
+        e.g. the baseline's windowing settings used by the latency detector)."""
+        if name in self.params and param in self.params[name]:
+            return self.params[name][param]
         return PARAMS[name][param].default
 
 
@@ -468,7 +470,8 @@ class VigilSettings:
                             if d in enabled), None)
         return ResolvedSettings(kind=kind, detectors=enabled, primary=primary, sensitivity=sens,
                                 z_scale=z_scale(sens), min_dur_s=int(min_dur), fdr_q=self.fdr_q,
-                                ensemble=self.ensemble, hard_rules=self.hard_rules)
+                                ensemble=self.ensemble, hard_rules=self.hard_rules,
+                                params={n: p for n, (_, p) in dets.items()})
 
 
 # ---------------------------------------------------------------------------------------------
