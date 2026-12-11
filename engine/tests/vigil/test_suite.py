@@ -61,17 +61,16 @@ def test_direction_and_kind_of_the_headline_findings():
     assert "latency" in lat[0].detectors
 
 
-def test_pattern_shift_is_never_an_incident_and_explains_only_reshaping_windows():
+def test_pattern_shift_is_never_an_incident_and_explains_reshaping_windows():
     f = run(synth.injected("pattern_change", 5, shift_h=10.0))
     ps = [x for x in f if x.kind == "pattern_shift"]
     assert len(ps) == 1 and ps[0].severity < 45
-    up = [x for x in f if x.kind == "anomaly" and x.direction == "up"]
-    assert up and all("part of the weekly pattern shift" in x.notes and x.severity < 45
-                      for x in up)
-    # traffic missing at the old busy hours is lost traffic: never explained away
-    lost = [x for x in f if x.kind == "anomaly" and x.direction == "down"
-            and x.observed < 0.8 * x.expected]
-    assert lost and all("part of the weekly pattern shift" not in x.notes for x in lost)
+    an = [x for x in f if x.kind == "anomaly"]
+    # the week's level is normal: traffic moved between hours, in both directions, and was
+    # not lost (S4 follow-up: a moved peak must not cost availability)
+    assert {x.direction for x in an} == {"up", "down"}
+    assert all(x.explained and x.severity < 45 for x in an)
+    assert all(any("part of the weekly pattern shift" in n for n in x.notes) for x in an)
 
 
 def test_a_daytime_outage_is_not_relabelled_as_a_pattern_shift():
@@ -81,7 +80,7 @@ def test_a_daytime_outage_is_not_relabelled_as_a_pattern_shift():
         o = R.batch(5, kind, inject=R.daytime(0.4))
         assert o.detected == 5
         an = [x for x in o.findings if x.kind == "anomaly"]
-        assert not any("part of the weekly pattern shift" in x.notes for x in an)
+        assert not any(x.explained or any("pattern shift" in n for n in x.notes) for x in an)
         assert max(x.severity for x in an) >= 70
 
 

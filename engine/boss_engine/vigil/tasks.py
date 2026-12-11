@@ -52,6 +52,15 @@ def _restricted_sql() -> str:
 RESTRICTED = _restricted_sql()
 
 
+def _status_sql() -> str:
+    from .runs import STATUS_SQL
+
+    return STATUS_SQL
+
+
+STATUS = _status_sql()
+
+
 class TaskError(ValueError):
     def __init__(self, message: str, status: int = 422) -> None:
         super().__init__(message)
@@ -458,7 +467,8 @@ def list_tasks(connection: Any, org_id: str, *, include_archived: bool = False,
         t = _task_row(r)
         t["schedule"] = _schedule_view(connection, r["project_id"], r["schedule_id"])
         last = connection.execute(text(
-            "SELECT run_id, status, counts, period_end, version FROM vigil_runs "
+            "SELECT run_id, " + STATUS + " AS status, counts, period_end, version "
+            "FROM vigil_runs "
             "WHERE org_id = :o AND task_id = :t AND (:see OR NOT " + RESTRICTED + ") "
             "ORDER BY created_at DESC LIMIT 1"),
             {"o": org_id, "t": r["id"], "see": bool(may_see_restricted)}).mappings().first()
@@ -966,7 +976,7 @@ def note_finished(connection: Any, vigil_run_id: str) -> None:
 
 # ── runs and reports ──────────────────────────────────────────────────────────────────────────
 
-ENDED = ("failed", "cancelled", "canceled", "deadlettered", "stopped")
+ENDED = ("failed", "cancelled", "canceled", "deadlettered", "stopped")  # = runs.ENDED_WORKFLOW
 
 
 def reconcile(connection: Any, app_settings: Any, org_id: str) -> int:
@@ -1011,7 +1021,7 @@ def task_runs(connection: Any, org_id: str, task_id: str, *, limit: int = 50,
     rows = connection.execute(text(
         "SELECT t.workflow_run_id, t.task_version, t.vigil_run_id, t.trigger, t.period_start, "
         "t.period_end, t.dry_run, t.actor, t.created_at, w.status AS workflow_status, "
-        "vigil_runs.status AS vigil_status, vigil_runs.version AS report_version, "
+        + STATUS + " AS vigil_status, vigil_runs.version AS report_version, "
         "vigil_runs.counts "
         "FROM vigil_task_runs t LEFT JOIN workflow_runs w ON w.id = t.workflow_run_id "
         "LEFT JOIN vigil_runs ON vigil_runs.run_id = t.vigil_run_id "
@@ -1051,7 +1061,7 @@ def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: s
     unsealed folder."""
     link = connection.execute(text(
         "SELECT t.*, w.status AS workflow_status, " + RESTRICTED + " AS restricted, "
-        "vigil_runs.status AS vigil_status, vigil_runs.counts, vigil_runs.version "
+        + STATUS + " AS vigil_status, vigil_runs.counts, vigil_runs.version "
         "FROM vigil_task_runs t JOIN workflow_runs w ON w.id = t.workflow_run_id "
         "LEFT JOIN vigil_runs ON vigil_runs.run_id = t.vigil_run_id "
         "WHERE t.org_id = :o AND t.task_id = :t AND t.workflow_run_id = :w"),

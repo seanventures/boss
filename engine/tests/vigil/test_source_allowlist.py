@@ -123,3 +123,13 @@ def test_every_request_of_a_configured_source_is_checked_again(monkeypatch):
         src.label_values("region")
     assert not opened           # refused before anything left the process
     assert base._POLICY.get() is None    # the request's policy did not leak
+
+
+def test_the_allowlist_is_decided_before_any_lookup():
+    """A host on no list is refused without resolving it (no DNS dependency, no lookup leak)."""
+    def no_dns(*_a, **_k):
+        raise AssertionError("resolved a host that is on no list")
+
+    with pytest.raises(SourceUnreachable) as caught:
+        check_source_url("https://unlisted.example.com", ["prom.example.com"], resolve=no_dns)
+    assert "allowlist" in caught.value.message

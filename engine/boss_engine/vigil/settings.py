@@ -162,6 +162,11 @@ PARAMS: dict[str, dict[str, ParamSpec]] = {
                           "with the usual shape; a correlation below this is a change..."),
         "shift": ParamSpec(0.25, 0, 10, "fraction", "...when the typical hour also moved by at "
                            "least this share. Reported as a pattern shift, never an incident."),
+        "balance_tol": ParamSpec(0.05, 0, 0.5, "fraction", "A reshaped week explains its "
+                                 "traffic drops only when it is balanced: the traffic missing "
+                                 "from some hours turned up in others, so the week's total is "
+                                 "within this share of normal. Otherwise the drops are lost "
+                                 "users and stay incidents."),
     },
     "peers": {
         "z": ParamSpec(4, 1, 20, "robust z", "A region is an outlier when it is this many robust "
