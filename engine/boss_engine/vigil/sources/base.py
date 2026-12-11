@@ -186,7 +186,7 @@ def _opener():
 
 def http_json(url: str, *, method: str = "GET", body: Optional[dict[str, Any]] = None,
               headers: Optional[dict[str, str]] = None, timeout_s: float = 20.0,
-              source: str = "") -> Any:
+              source: str = "", allowed_hosts: Optional[Sequence[str]] = None) -> Any:
     """One JSON request (tests monkeypatch this). Never follows a redirect (the request may
     carry a credential). Maps every failure to a typed SourceError; the message names the
     status and the host path, never a header."""
@@ -197,8 +197,10 @@ def http_json(url: str, *, method: str = "GET", body: Optional[dict[str, Any]] =
         hdrs.setdefault("Content-Type", "application/json")
     where = url.split("?", 1)[0]
     refuse_metadata_host(url, source=source)
-    # TODO(BOSSAPP-1676): an operator allowlist for source URLs (private ranges included) when
-    # sources become user-configurable in S4; the telemetry adapters have no such hook today.
+    if allowed_hosts is not None:
+        # A user-configured source (vigil.sources_config): its host must still be allowed, and
+        # still resolve to allowed addresses, at the moment of every request.
+        check_source_url(url, allowed_hosts, source=source)
     req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
     try:
         with _opener().open(req, timeout=timeout_s) as r:  # noqa: S310 — operator-configured URL
@@ -245,6 +247,76 @@ def refuse_metadata_host(url: str, *, source: str = "") -> None:
     if bad:
         raise SourceUnreachable(f"{host}: a metadata or link-local address is never a metric "
                                 "source", source=source)
+
+
+def _resolved_ips(host: str, resolve: Optional[Callable] = None) -> list[Any]:
+    import ipaddress
+
+    try:
+        return [ipaddress.ip_address(host)]
+    except ValueError:
+        pass
+    try:
+        infos = (resolve or socket.getaddrinfo)(host, None)
+    except (socket.gaierror, OSError, UnicodeError):
+        return []
+    out = []
+    for info in infos:
+        try:
+            out.append(ipaddress.ip_address(str(info[4][0]).split("%", 1)[0]))
+        except (ValueError, IndexError, TypeError):
+            continue
+    return sorted(set(out), key=str)
+
+
+def operator_source_hosts() -> list[str]:
+    """Every host the operator lists in BOSS_CREDENTIAL_HOSTS (any connector)."""
+    from ...services import env_refs
+
+    return sorted({h for hosts in env_refs._operator_host_overrides().values() for h in hosts})
+
+
+def check_source_url(url: str, allowed: Sequence[str], *, source: str = "",
+                     resolve: Optional[Callable] = None) -> list[str]:
+    """THE SOURCE ALLOWLIST (BOSSAPP-1676). A user-configured source URL is allowed when its host
+    matches an allowed host name (``prom.example.com`` or ``*.example.com``) or every address it
+    resolves to lies in an allowed network (``10.20.0.0/16``). ``allowed`` is the org's list;
+    the operator's BOSS_CREDENTIAL_HOSTS are always added. No resolved address may be a
+    metadata, link-local, multicast or unspecified one, whatever the list says. Returns the
+    resolved addresses; raises SourceUnreachable naming why."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    from ...services import env_refs
+
+    refuse_metadata_host(url, source=source)
+    parts = urlsplit(url or "")
+    host = (parts.hostname or "").lower().rstrip(".")
+    if parts.scheme not in ("http", "https") or not host:
+        raise SourceUnreachable(f"{url[:80]!r} is not an http(s) URL with a host", source=source)
+    entries = [str(h).strip().lower().rstrip(".") for h in [*allowed, *operator_source_hosts()]
+               if str(h).strip()]
+    nets, names = [], []
+    for e in entries:
+        try:
+            nets.append(ipaddress.ip_network(e, strict=False))
+        except ValueError:
+            names.append(e)
+    ips = _resolved_ips(host, resolve)
+    for ip in ips:
+        if ip.is_link_local or ip.is_multicast or ip.is_unspecified or \
+                str(ip) in env_refs._BLOCKED_HTTP_HOSTS:
+            raise SourceUnreachable(f"{host} resolves to {ip}, a metadata or link-local "
+                                    "address, which is never a metric source", source=source)
+    by_name = any(env_refs._host_matches(host, n) for n in names)
+    by_net = bool(ips) and all(any(ip in n for n in nets) for ip in ips)
+    if not (by_name or by_net):
+        raise SourceUnreachable(
+            f"{host} is not on the source allowlist: add it to Vigil settings "
+            f"(sources.allowed_hosts) or the operator's {env_refs.HOSTS_VAR}", source=source)
+    if not ips:
+        raise SourceUnreachable(f"{host} does not resolve", source=source)
+    return [str(ip) for ip in ips]
 
 
 def _error_detail(exc: urllib.error.HTTPError) -> str:
@@ -597,7 +669,8 @@ def chunk_ranges(start: int, end: int, step_s: int, max_points: int) -> list[tup
 __all__ = [
     "AuthProvider", "Capabilities", "Dims", "MetricSource", "RateLimiter", "SignalQuery",
     "SourceAuthError", "SourceBadQuery", "SourceError", "SourceTimeout", "SourceUnreachable",
-    "apply_dims_promql", "as_signal_query", "check_label_name", "refuse_metadata_host",
+    "apply_dims_promql", "as_signal_query", "check_label_name", "check_source_url",
+    "operator_source_hosts", "refuse_metadata_host",
     "secret_ref_destination_problem", "chunk_ranges", "dim_matchers", "expand_variables",
     "fmt_duration", "grid", "http_json", "matches_dims", "merge_chunks", "points_to_series",
     "rate_interval_s", "secret_ref_auth", "series_key", "to_float", "unresolved_variables",

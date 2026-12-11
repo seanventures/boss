@@ -589,6 +589,17 @@ def _for_each_shape(step: dict[str, Any], bad: Callable[[Optional[str], str], No
                            f"1 and {FOR_EACH_MAX_CONCURRENCY}.")
     else:
         step["concurrency"] = at_once
+    # CONCURRENCY SUPPLIED AT START (Operation Vigil): a path to a whole number an earlier step
+    # produced (`steps.scope.output.concurrency`), read when the for_each starts. The step that
+    # knows the host's free cores and the source's rate limit decides how many items run at
+    # once; `concurrency` stays the fallback when the path has no usable number.
+    source = step.get("concurrency_from")
+    if source is not None:
+        if isinstance(source, str) and _ITEMS_PATH.fullmatch(source.strip()):
+            step["concurrency_from"] = source.strip()
+        else:
+            bad("concurrency_from", f"for_each step '{sid}' concurrency_from must be a path "
+                                    "such as steps.<step>.output.<field>.")
     items = step.get("items")
     if isinstance(items, list):
         if maximum is not None and len(items) > maximum:
@@ -5340,6 +5351,24 @@ def _for_each_items(template: dict[str, Any],
     return value, None
 
 
+def for_each_concurrency(template: dict[str, Any], context: dict[str, Any],
+                         previous: Optional[dict[str, Any]] = None) -> int:
+    """How many items a for_each runs at once: what a Retry already settled on, else the number
+    at `concurrency_from` (an earlier step's output), else `concurrency`; within 1 and
+    FOR_EACH_MAX_CONCURRENCY."""
+    fixed = int(template.get("concurrency") or 1)
+    kept = (previous or {}).get("concurrency")
+    if isinstance(kept, int) and not isinstance(kept, bool) and kept >= 1:
+        return min(kept, FOR_EACH_MAX_CONCURRENCY)
+    path = template.get("concurrency_from")
+    if path:
+        exists, value = _lookup_path(context, str(path))
+        if exists and isinstance(value, (int, float)) and not isinstance(value, bool) \
+                and value >= 1:
+            return max(1, min(int(value), FOR_EACH_MAX_CONCURRENCY))
+    return max(1, min(fixed, FOR_EACH_MAX_CONCURRENCY))
+
+
 def _fail_for_each(connection: Connection, run_id: str, row: Any, reason: str,
                    **data: Any) -> None:
     """A for_each that cannot finish: it fails with `reason`, and the run stops at it."""
@@ -5420,7 +5449,8 @@ def _start_for_each(connection: Connection, run: Any, row: Any, template: dict[s
     assert items is not None
     body_id = str(template["body"])
     count = len(items)
-    data = {"count": count, "concurrency": int(template.get("concurrency") or 1),
+    at_once = for_each_concurrency(template, context, previous)
+    data = {"count": count, "concurrency": at_once,
             "max_items": int(template.get("max_items") or FOR_EACH_DEFAULT_MAX_ITEMS),
             "body": body_id, **({"retried": True} if retried else {})}
     if not count:
@@ -5448,7 +5478,7 @@ def _start_for_each(connection: Connection, run: Any, row: Any, template: dict[s
              "completed_at=NULL, output = COALESCE(output, '{}'::jsonb) || CAST(:out AS JSONB), "
              "updated_at=now() WHERE id=:id"),
         {"id": row["id"], "out": json.dumps({"for_each": sid, "items": items, "count": count,
-                                             "done": 0})},
+                                             "done": 0, "concurrency": at_once})},
     )
     _emit_step_event(connection, run, "workflow.for_each_started",
                      _step_row(connection, run_id, sid, int(row["iteration"])), data)
@@ -5498,7 +5528,7 @@ def _advance_for_each(connection: Connection, run_id: str, template: dict[str, A
             {"id": each["id"], "d": json.dumps({"done": len(done)})},
         )
     live = sum(1 for r in rows.values() if r["status"] in ACTIVE_STEP_STATES)
-    room = int(template.get("concurrency") or 1) - live
+    room = int(out.get("concurrency") or template.get("concurrency") or 1) - live
     body = _step_map(_run_spec(connection, run_id))[body_id]
     for index in range(count):
         if room <= 0:

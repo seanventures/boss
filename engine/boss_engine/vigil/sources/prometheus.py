@@ -78,6 +78,8 @@ class PrometheusMetricSource:
     """A Prometheus-compatible HTTP API (``/api/v1/query_range``, ``/api/v1/label/.../values``)."""
 
     kind = "prometheus"
+    #: Set by vigil.sources_config for a user-configured source: every request re-checks it.
+    allowed_hosts: Optional[tuple[str, ...]] = None
 
     def __init__(self, base_url: str, *, bearer_env: str = "", proxy_prefix: str = "",
                  connector: str = "prometheus", name: str = "", timeout_s: float = 20.0,
@@ -99,6 +101,10 @@ class PrometheusMetricSource:
         self._limiter = RateLimiter(rate_limit_per_s)
 
     # -- wire ----------------------------------------------------------------
+    def _allow(self) -> dict[str, Any]:
+        """The allowlist re-check on every request, for a user-configured source only."""
+        return {} if self.allowed_hosts is None else {"allowed_hosts": self.allowed_hosts}
+
     def _headers(self) -> dict[str, str]:
         from ...services.telemetry_connectors import _auth_headers
 
@@ -110,7 +116,8 @@ class PrometheusMetricSource:
         self._limiter.acquire(self.name)
         url = f"{self.base}{path}?{urllib.parse.urlencode(params)}"
         data = http_json(url, headers=self._headers(), timeout_s=self._caps.timeout_s,
-                         source=self.name)
+                         source=self.name,
+                         **self._allow())
         if not isinstance(data, dict) or data.get("status", "success") != "success":
             err = (data or {}).get("error") if isinstance(data, dict) else None
             raise SourceBadQuery(f"{self.name}: {err or 'the answer was not a Prometheus result'}",

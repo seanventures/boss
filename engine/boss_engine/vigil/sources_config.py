@@ -1,0 +1,190 @@
+"""The metric sources an org's Vigil tasks read (vigil_sources): configuration, never credentials.
+
+    kind            config                                                    credential
+    prometheus      base_url, proxy_prefix?, timeout_s, rate_limit_per_s,     secret_ref (bearer),
+    mimir/thanos/   scrape_interval_s                                         or bearer_env (an
+    victoriametrics                                                           env-var NAME)
+    grafana         base_url, datasource_uid, datasource_type, org_id?, ...   the same
+    boss_floor      project_id (a project of this org; BOSS's own metric floor, promql_lite)
+
+THE SOURCE ALLOWLIST (BOSSAPP-1676). Sources are user-configurable, so a base URL is accepted only
+when its host is on the org's ``settings.sources.allowed_hosts`` or the operator's
+BOSS_CREDENTIAL_HOSTS, checked against the addresses it resolves to (``sources.base.
+check_source_url``): when it is saved, when a source is built for a run, and again before every
+request (``allowed_hosts`` on the source, so a DNS answer that changes mid-run is caught).
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from contextlib import contextmanager
+from typing import Any, Callable, Mapping, Optional
+
+from sqlalchemy import text
+
+KINDS = ("prometheus", "mimir", "victoriametrics", "thanos", "grafana", "boss_floor")
+HTTP_KINDS = ("prometheus", "mimir", "victoriametrics", "thanos", "grafana")
+_CONFIG_KEYS = {
+    "prometheus": ("base_url", "proxy_prefix", "timeout_s", "rate_limit_per_s",
+                   "scrape_interval_s", "bearer_env"),
+    "grafana": ("base_url", "datasource_uid", "datasource_type", "prometheus_uid", "org_id",
+                "timeout_s", "rate_limit_per_s", "scrape_interval_s", "bearer_env"),
+    "boss_floor": ("project_id", "scrape_interval_s"),
+}
+
+
+class SourceConfigError(ValueError):
+    def __init__(self, message: str, status: int = 422) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _keys_for(kind: str) -> tuple[str, ...]:
+    return _CONFIG_KEYS["prometheus" if kind in ("mimir", "victoriametrics", "thanos") else kind]
+
+
+def _row(r: Mapping[str, Any]) -> dict[str, Any]:
+    return {"id": r["id"], "name": r["name"], "kind": r["kind"], "config": dict(r["config"] or {}),
+            "has_secret": bool(r["secret_ref"]),
+            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+            "updated_at": r["updated_at"].isoformat() if r["updated_at"] else None}
+
+
+def org_of_project(connection: Any, project_id: str) -> Optional[str]:
+    return connection.execute(text(
+        "SELECT w.org_id FROM projects p JOIN workspaces w ON w.id = p.workspace_id "
+        "WHERE p.id = :p"), {"p": project_id}).scalar()
+
+
+def allowed_hosts(connection: Any, org_id: str) -> list[str]:
+    from . import settings_store
+
+    return list(settings_store.resolved(connection, org_id).sources.allowed_hosts)
+
+
+def check_config(connection: Any, org_id: str, kind: str, config: Mapping[str, Any],
+                 secret_ref: Optional[str] = None, *, resolve: Optional[Callable] = None
+                 ) -> dict[str, Any]:
+    if kind not in KINDS:
+        raise SourceConfigError(f"kind is one of {', '.join(KINDS)}")
+    if not isinstance(config, Mapping):
+        raise SourceConfigError("config is an object")
+    extra = sorted(set(config) - set(_keys_for(kind)))
+    if extra:
+        raise SourceConfigError(f"unknown config field(s) for {kind}: {', '.join(extra)}")
+    out = json.loads(json.dumps(dict(config)))
+    if kind == "boss_floor":
+        pid = str(out.get("project_id") or "")
+        if not pid or org_of_project(connection, pid) != org_id:
+            raise SourceConfigError("a BOSS floor source names a project of this organization",
+                                    404)
+        if secret_ref:
+            raise SourceConfigError("the BOSS floor needs no credential")
+        return out
+    url = str(out.get("base_url") or "").strip()
+    if not url.lower().startswith(("http://", "https://")):
+        raise SourceConfigError("base_url must be an http(s) URL")
+    if kind == "grafana" and not (out.get("datasource_uid") or out.get("prometheus_uid")):
+        raise SourceConfigError("a Grafana source names its datasource_uid")
+    from .sources.base import SourceError, check_source_url
+
+    try:
+        check_source_url(url, allowed_hosts(connection, org_id), resolve=resolve)
+    except SourceError as error:
+        raise SourceConfigError(error.message) from None
+    if secret_ref is not None and not str(secret_ref).startswith("sr_"):
+        raise SourceConfigError("secret_ref names a stored secret reference (sr_…)")
+    return out
+
+
+def create(connection: Any, org_id: str, body: Mapping[str, Any], *, actor: str,
+           resolve: Optional[Callable] = None) -> dict[str, Any]:
+    name = str(body.get("name") or "").strip()
+    if not 1 <= len(name) <= 120:
+        raise SourceConfigError("a source needs a name (at most 120 characters)")
+    kind = str(body.get("kind") or "")
+    secret = body.get("secret_ref") or None
+    config = check_config(connection, org_id, kind, body.get("config") or {}, secret,
+                          resolve=resolve)
+    sid = f"vs_{uuid.uuid4().hex[:16]}"
+    try:
+        with connection.begin_nested():
+            connection.execute(text(
+                "INSERT INTO vigil_sources (org_id, id, name, kind, config, secret_ref, "
+                "created_by) VALUES (:o, :i, :n, :k, CAST(:c AS jsonb), :s, :a)"),
+                {"o": org_id, "i": sid, "n": name, "k": kind, "c": json.dumps(config),
+                 "s": secret, "a": str(actor)[:200]})
+    except Exception as error:  # noqa: BLE001 — the unique name
+        if "unique" in str(error).lower() or "duplicate" in str(error).lower():
+            raise SourceConfigError("a source with that name exists", 409) from None
+        raise
+    return get(connection, org_id, sid)
+
+
+def get(connection: Any, org_id: str, source_id: str) -> Optional[dict[str, Any]]:
+    r = connection.execute(text(
+        "SELECT id, name, kind, config, secret_ref, created_at, updated_at FROM vigil_sources "
+        "WHERE org_id = :o AND id = :i"), {"o": org_id, "i": source_id}).mappings().first()
+    return _row(r) if r else None
+
+
+def list_sources(connection: Any, org_id: str) -> list[dict[str, Any]]:
+    rows = connection.execute(text(
+        "SELECT id, name, kind, config, secret_ref, created_at, updated_at FROM vigil_sources "
+        "WHERE org_id = :o ORDER BY name"), {"o": org_id}).mappings().all()
+    return [_row(r) for r in rows]
+
+
+def delete(connection: Any, org_id: str, source_id: str) -> bool:
+    used = connection.execute(text(
+        "SELECT 1 FROM vigil_task_versions v JOIN vigil_tasks t ON t.id = v.task_id "
+        "AND t.current_version = v.version WHERE t.org_id = :o AND t.status <> 'archived' "
+        "AND v.definition->>'source_id' = :i LIMIT 1"), {"o": org_id, "i": source_id}).first()
+    if used:
+        raise SourceConfigError("a task still reads this source", 409)
+    return connection.execute(text("DELETE FROM vigil_sources WHERE org_id = :o AND id = :i"),
+                              {"o": org_id, "i": source_id}).rowcount > 0
+
+
+@contextmanager
+def _same(connection: Any):
+    """The step's own connection as a ``connect()`` context (no new transaction)."""
+    yield connection
+
+
+def build(connection: Any, app_settings: Any, org_id: str, source_id: str, *,
+          connect: Optional[Callable[[], Any]] = None, resolve: Optional[Callable] = None,
+          operations_project: Optional[str] = None) -> Any:
+    """The MetricSource for a configured source, allowlist checked (again) now."""
+    r = connection.execute(text(
+        "SELECT id, name, kind, config, secret_ref FROM vigil_sources "
+        "WHERE org_id = :o AND id = :i"), {"o": org_id, "i": source_id}).mappings().first()
+    if r is None:
+        raise SourceConfigError("the task's metric source no longer exists", 404)
+    kind, config = r["kind"], dict(r["config"] or {})
+    connect = connect or (lambda: _same(connection))
+    if kind == "boss_floor":
+        from .sources.floor import BossFloorSource
+
+        pid = str(config.get("project_id") or "")
+        if org_of_project(connection, pid) != org_id:
+            raise SourceConfigError("the floor source's project is not in this organization", 403)
+        return BossFloorSource(connect, pid, name=r["name"],
+                               scrape_interval_s=int(config.get("scrape_interval_s") or 60))
+    hosts = allowed_hosts(connection, org_id)
+    from .sources.base import check_source_url, secret_ref_auth
+
+    check_source_url(str(config["base_url"]), hosts, resolve=resolve)
+    auth = None
+    if r["secret_ref"]:
+        auth = secret_ref_auth(connect, app_settings, operations_project or "", r["secret_ref"],
+                               base_url=str(config["base_url"]),
+                               connector="grafana" if kind == "grafana" else "prometheus")
+    spec = {**config, "kind": kind, "name": r["name"]}
+    if kind == "grafana":
+        from .sources.grafana import from_spec
+    else:
+        from .sources.prometheus import from_spec
+    src = from_spec(spec, auth=auth)
+    src.allowed_hosts = tuple(hosts)
+    return src

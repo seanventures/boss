@@ -81,6 +81,47 @@ class SettingsBody(BaseModel):
     expected_version: Optional[int] = None
 
 
+class SourceBody(BaseModel):
+    name: str
+    kind: str
+    config: dict[str, Any] = Field(default_factory=dict)
+    #: A stored secret reference (sr_…); never the credential itself.
+    secret_ref: Optional[str] = None
+
+
+class SignalSetImportBody(BaseModel):
+    name: Optional[str] = None
+    #: The dashboard JSON (an export or the API envelope), or a Grafana source + URL/uid.
+    dashboard: Optional[dict[str, Any]] = None
+    source_id: Optional[str] = None
+    url: Optional[str] = None
+
+
+class SignalSetReimportBody(BaseModel):
+    dashboard: Optional[dict[str, Any]] = None
+    url: Optional[str] = None
+    apply: bool = False
+
+
+class SourceDiscoverBody(BaseModel):
+    source_id: str
+    label: str = "region"
+    match: Optional[str] = None
+    exclude: list[str] = Field(default_factory=list)
+
+
+class TaskBody(BaseModel):
+    definition: dict[str, Any] = Field(default_factory=dict)
+    #: The version the editor read; a save over a newer one is refused (409).
+    expected_version: Optional[int] = None
+
+
+class PeriodBody(BaseModel):
+    #: {start?, end}: epoch seconds or ISO date-times. Run now without one covers the latest period.
+    period: Optional[dict[str, Any]] = None
+    sample: Optional[int] = Field(default=None, ge=1, le=50)
+
+
 class LegalHoldBody(BaseModel):
     on: bool
     reason: str = Field(default="", max_length=500)
@@ -94,7 +135,8 @@ _TYPES = {".json": "application/json", ".jsonl": "application/x-ndjson",
 
 
 def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
-    from boss_engine.vigil import operations, regions, runs, settings_store
+    from boss_engine.vigil import (engines, operations, regions, runs, settings_store,
+                                   sources_config, tasks)
     from boss_engine.vigil.store import (BadKey, NotFound, StoreError, read_manifest,
                                          store_from_settings)
     from boss_engine.vigil.store import join as store_join
@@ -140,7 +182,8 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
     def _fail(error: Exception):
         if isinstance(error, settings_store.VersionConflict):
             raise HTTPException(status_code=409, detail=str(error)) from error
-        if isinstance(error, (regions.RegionError, runs.RunError)):
+        if isinstance(error, (regions.RegionError, runs.RunError, tasks.TaskError,
+                              sources_config.SourceConfigError)):
             raise HTTPException(status_code=error.status, detail=str(error)) from error
         if isinstance(error, settings_store.SettingsError):
             raise HTTPException(status_code=422, detail=str(error)) from error
@@ -385,6 +428,10 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
     @router.get("/runs/{run_id}/files/{path:path}")
     @permit(P.VIGIL_READ, scope=Scope.of("vigil_run", path="run_id"))
     def get_file(run_id: str, path: str):
+        return _stream(run_id, path)
+
+    def _stream(run_id: str, path: str):
+        """One file of a sealed run folder, streamed after the route's permission check."""
         row = _run_row(run_id)
         try:
             store, prefix, manifest = _manifest(row)
@@ -444,6 +491,266 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             raise
         except Exception as error:  # noqa: BLE001
             _fail(error)
+
+    # ── engines (the validator's and root-cause agent's, BUILD decision 8) ─────────────────
+    @router.get("/engines")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def list_engines() -> dict[str, Any]:
+        return {"engines": engines.catalogue()}
+
+    # ── metric sources (configuration; credentials only as secret references) ───────────────
+    @router.get("/sources")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def list_sources(request: Request) -> dict[str, Any]:
+        org = _org(request)
+        with begin(engine) as c:
+            return {"sources": sources_config.list_sources(c, org)}
+
+    @router.post("/sources", status_code=201)
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def create_source(request: Request, body: SourceBody) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"source": sources_config.create(c, org, body.model_dump(),
+                                                        actor=_who(request))}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.delete("/sources/{source_id}")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def delete_source(request: Request, source_id: str) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                gone = sources_config.delete(c, org, source_id)
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+        if not gone:
+            raise HTTPException(status_code=404, detail="no such source")
+        return {"deleted": source_id}
+
+    @router.post("/regions/discover-from-source")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def discover_from_source(request: Request, body: SourceDiscoverBody) -> dict[str, Any]:
+        from boss_engine.vigil.sources.base import SourceError
+
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return tasks.discover_regions(c, settings(), org, body.source_id,
+                                              label=body.label, match=body.match,
+                                              exclude=tuple(body.exclude))
+        except SourceError as error:
+            raise HTTPException(status_code=502, detail=error.message) from None
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    # ── signal sets (imported Grafana dashboards) ───────────────────────────────────────────
+    @router.get("/signal-sets")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def list_signal_sets(request: Request) -> dict[str, Any]:
+        org = _org(request)
+        with begin(engine) as c:
+            return {"signal_sets": tasks.list_signal_sets(c, org)}
+
+    @router.get("/signal-sets/{set_id}")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def get_signal_set(request: Request, set_id: str) -> dict[str, Any]:
+        org = _org(request)
+        with begin(engine) as c:
+            found = tasks.get_signal_set(c, org, set_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="no such signal set")
+        return {"signal_set": found}
+
+    @router.post("/signal-sets/import", status_code=201)
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def import_signal_set(request: Request, body: SignalSetImportBody) -> dict[str, Any]:
+        from boss_engine.vigil.sources.base import SourceError
+
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"signal_set": tasks.import_signal_set(
+                    c, settings(), org, actor=_who(request), name=body.name,
+                    dashboard=body.dashboard, source_id=body.source_id, url=body.url)}
+        except SourceError as error:
+            raise HTTPException(status_code=502, detail=error.message) from None
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.post("/signal-sets/{set_id}/reimport")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def reimport_signal_set(request: Request, set_id: str,
+                            body: SignalSetReimportBody) -> dict[str, Any]:
+        from boss_engine.vigil.sources.base import SourceError
+
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"diff": tasks.reimport_signal_set(
+                    c, settings(), org, set_id, actor=_who(request), dashboard=body.dashboard,
+                    url=body.url, apply=body.apply)}
+        except SourceError as error:
+            raise HTTPException(status_code=502, detail=error.message) from None
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    # ── tasks ───────────────────────────────────────────────────────────────────────────────
+    @router.get("/tasks")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def list_tasks(request: Request, include_archived: bool = False) -> dict[str, Any]:
+        org = _org(request)
+        with begin(engine) as c:
+            tasks.reconcile(c, settings(), org)
+            return {"tasks": tasks.list_tasks(c, org, include_archived=include_archived)}
+
+    @router.post("/tasks", status_code=201)
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def create_task(request: Request, body: TaskBody) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"task": tasks.create_task(c, settings(), org, body.definition,
+                                                  actor=_who(request))}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    def _task_or_404(c: Any, org: str, task_id: str) -> dict[str, Any]:
+        found = tasks.get_task(c, org, task_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="no such task")
+        return found
+
+    @router.get("/tasks/{task_id}")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def get_task(request: Request, task_id: str) -> dict[str, Any]:
+        org = _org(request)
+        with begin(engine) as c:
+            return {"task": _task_or_404(c, org, task_id)}
+
+    @router.put("/tasks/{task_id}")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def update_task(request: Request, task_id: str, body: TaskBody) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"task": tasks.update_task(c, org, task_id, body.definition,
+                                                  actor=_who(request),
+                                                  expected_version=body.expected_version)}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.get("/tasks/{task_id}/versions")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def task_versions(request: Request, task_id: str) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"versions": tasks.versions(c, org, task_id)}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.post("/tasks/{task_id}/versions/{version}/restore")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def restore_task_version(request: Request, task_id: str, version: int) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"task": tasks.restore_version(c, org, task_id, version,
+                                                      actor=_who(request))}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.post("/tasks/{task_id}/pause")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def pause_task(request: Request, task_id: str) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"task": tasks.set_paused(c, org, task_id, True, actor=_who(request))}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.post("/tasks/{task_id}/resume")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def resume_task(request: Request, task_id: str) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"task": tasks.set_paused(c, org, task_id, False, actor=_who(request))}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    def _start(request: Request, task_id: str, trigger: str, body: PeriodBody) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"run": tasks.start(c, settings(), org, task_id, actor=_who(request),
+                                           trigger=trigger, period=body.period,
+                                           sample=body.sample)}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.post("/tasks/{task_id}/run", status_code=202)
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def run_task_now(request: Request, task_id: str, body: PeriodBody) -> dict[str, Any]:
+        return _start(request, task_id, "run_now", body)
+
+    @router.post("/tasks/{task_id}/rerun", status_code=202)
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def rerun_task_period(request: Request, task_id: str, body: PeriodBody) -> dict[str, Any]:
+        """Idempotent on (task, period, definition version): asked twice, one run, which takes
+        the period's next report version."""
+        return _start(request, task_id, "rerun", body)
+
+    @router.post("/tasks/{task_id}/dry-run", status_code=202)
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def dry_run_task(request: Request, task_id: str, body: PeriodBody) -> dict[str, Any]:
+        return _start(request, task_id, "dry_run", body)
+
+    @router.get("/tasks/{task_id}/runs")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def task_runs(request: Request, task_id: str, limit: int = 50) -> dict[str, Any]:
+        org = _org(request)
+        with begin(engine) as c:
+            _task_or_404(c, org, task_id)
+            tasks.reconcile(c, settings(), org)
+            return {"runs": tasks.task_runs(c, org, task_id, limit=limit)}
+
+    @router.get("/tasks/{task_id}/reports")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def task_reports(request: Request, task_id: str, period_start: Optional[str] = None,
+                     period_end: Optional[str] = None,
+                     include_dry_runs: bool = False) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                _task_or_404(c, org, task_id)
+                return {"reports": tasks.reports(c, org, task_id, period_start=period_start,
+                                                 period_end=period_end,
+                                                 include_dry=include_dry_runs)}
+        except HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    #: A report's formats, by the name the console asks for.
+    _REPORT_FORMATS = {"json": "json", "html": "html", "markdown": "md",
+                       "confluence": "confluence.xml"}
+
+    @router.get("/reports/{run_id}/{fmt}")
+    @permit(P.VIGIL_READ, scope=Scope.of("vigil_run", path="run_id"))
+    def get_report(run_id: str, fmt: str):
+        """The run's report (version N of its period) in one format, streamed from the store
+        after the permission check, exactly as the run's file route streams it."""
+        ext = _REPORT_FORMATS.get(fmt)
+        if ext is None:
+            raise HTTPException(status_code=404, detail="a report is json, html, markdown or "
+                                "confluence")
+        row = _run_row(run_id)
+        return _stream(run_id, f"report/v{int(row['version'])}.{ext}")
 
     # ── the store and the Operations project ────────────────────────────────────────────────
     @router.get("/store/health")

@@ -1277,6 +1277,13 @@ CAPABILITIES: dict[str, Capability] = {
     )
 }
 
+# ── OPERATION VIGIL (BOSSAPP-1676): scheduled health and anomaly reviews. Declared beside their
+# handlers in vigil/capabilities.py (plain dicts, so importing the registry never imports numpy);
+# the runner dispatches every `vigil.*` key there (workflow_capability_runner._perform_toolless).
+from ..vigil.capabilities import DECLARATIONS as _VIGIL_DECLARATIONS  # noqa: E402
+
+CAPABILITIES.update({d["key"]: _cap(**d) for d in _VIGIL_DECLARATIONS})
+
 CAPABILITY_KEYS = frozenset(CAPABILITIES)
 
 

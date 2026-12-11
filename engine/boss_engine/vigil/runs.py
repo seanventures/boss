@@ -182,3 +182,77 @@ def set_legal_hold(connection: Any, run_id: str, *, org_id: str, on: bool) -> Op
     connection.execute(text("UPDATE vigil_runs SET legal_hold = :h WHERE run_id = :r"),
                        {"h": bool(on), "r": run_id})
     return get(connection, run_id)
+
+
+# ── during a run (S4: the pipeline writes the folder over several workflow steps) ─────────────
+
+def next_version(connection: Any, org_id: str, task_id: str, period_start: datetime,
+                 period_end: datetime) -> int:
+    """The next report version for a task's period: v1, then v2 for a rerun, ..."""
+    got = connection.execute(text(
+        "SELECT COALESCE(max(version), 0) FROM vigil_runs WHERE org_id = :o AND task_id = :t "
+        "AND period_start = :ps AND period_end = :pe"),
+        {"o": org_id, "t": task_id, "ps": _utc(period_start), "pe": _utc(period_end)}).scalar()
+    return int(got or 0) + 1
+
+
+def add_counts(connection: Any, run_id: str, counts: Mapping[str, Any]) -> dict[str, float]:
+    """Merge numbers into a running run's counts (the console shows them while it runs)."""
+    clean = clean_counts(counts)
+    got = connection.execute(text(
+        "UPDATE vigil_runs SET counts = counts || CAST(:c AS jsonb) "
+        "WHERE run_id = :r AND status = 'running' RETURNING counts"),
+        {"c": json.dumps(clean), "r": run_id}).scalar()
+    if got is None:
+        raise RunError("the run is not running (already ended or deleted)", 409)
+    return dict(got)
+
+
+def reopen(connection: Any, settings: Any, run_id: str, *,
+           store: Optional[VigilStore] = None) -> RunFolder:
+    """A running run's folder, to write more files into from a later step (any process).
+
+    The manifest is not carried between steps: ``seal_listing`` rebuilds it from what the
+    folder holds when the run ends."""
+    r = row(connection, run_id)
+    if r is None:
+        raise RunError("no such Vigil run", 404)
+    if r["status"] != "running":
+        raise RunError(f"the Vigil run is {r['status']}; its folder is sealed", 409)
+    chosen, prefix = folder_of(settings, r, store=store)
+    return RunFolder(chosen, prefix, run_id=r["run_id"], org_id=r["org_id"],
+                     task_id=r["task_id"], period=prefix.split("/")[2],
+                     created_at=r["created_at"], expires_at=r["expires_at"])
+
+
+def seal_listing(folder: RunFolder) -> None:
+    """Fill the folder's manifest from every file it holds (each hashed as it is read back),
+    so ``complete`` seals exactly what the steps wrote."""
+    import hashlib
+
+    from .store import join as _join
+    from .store.manifest import NAME
+
+    files = []
+    base = folder.prefix + "/"
+    for item in folder.store.list(folder.prefix):
+        rel = item.key[len(base):] if item.key.startswith(base) else item.key
+        if rel == NAME:
+            continue
+        h, size = hashlib.sha256(), 0
+        for chunk in folder.store.get(_join(folder.prefix, rel)):
+            h.update(chunk)
+            size += len(chunk)
+        files.append({"path": rel, "sha256": h.hexdigest(), "bytes": size})
+    folder.manifest.files = files
+
+
+def increment_counts(connection: Any, run_id: str, deltas: Mapping[str, Any]) -> None:
+    """Add to a running run's counts atomically (for_each bodies finish in any order, in any
+    process: each adds its own numbers under the row lock)."""
+    clean = clean_counts(deltas)
+    for name, delta in clean.items():
+        connection.execute(text(
+            "UPDATE vigil_runs SET counts = counts || jsonb_build_object(CAST(:k AS text), "
+            "COALESCE((counts->>CAST(:k AS text))::numeric, 0) + :d) "
+            "WHERE run_id = :r AND status = 'running'"), {"k": name, "d": delta, "r": run_id})
