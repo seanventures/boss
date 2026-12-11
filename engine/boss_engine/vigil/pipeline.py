@@ -43,6 +43,7 @@ COLLECT_ATTEMPTS = 3          # the first try and two retries (DESIGN §3.3)
 SPARK_PAD_S = 6 * 3600
 SPARK_POINTS = 240
 DRY_RUN_SAMPLE = 3
+SLOW_S = 12 * 3600            # a finding this long is a slow problem (leak, drift), grouped apart
 
 _RATE_FN = re.compile(r"\b(rate|irate|increase)\s*\(", re.I)
 _SAFE = re.compile(r"[^A-Za-z0-9._-]")
@@ -553,11 +554,22 @@ def fan_in(folder: Any, scope: Mapping[str, Any], settings: Any, *,
 
     smap = {s.key: s for s in series}
     gs = settings.group
-    grouped = group(findings, scope.get("topology") or None, tau_s=gs.tau_s, series=smap,
-                    previous=list(previous or []), ongoing_gap_s=gs.ongoing_gap_s,
-                    match_jaccard=gs.match_jaccard)
-    problems = [p.to_dict() for p in grouped.problems]
-    folder.put("problems.json", dumps({"problems": problems, "resolved": grouped.resolved}))
+    # SLOW AND ACUTE APART. A window that lasts days (a leak, a drift) overlaps every short
+    # incident of the same service in its time, so grouping them together chains unrelated
+    # incidents into one problem. Slow findings are grouped among themselves (a leak rolled out
+    # to four regions is one problem), acute ones among themselves.
+    slow = [f for f in findings if f.end - f.start >= SLOW_S]
+    fast = [f for f in findings if f.end - f.start < SLOW_S]
+    prev = list(previous or [])
+    parts = [group(part, scope.get("topology") or None, tau_s=gs.tau_s, series=smap,
+                   previous=prev, ongoing_gap_s=gs.ongoing_gap_s, match_jaccard=gs.match_jaccard)
+             for part in (slow, fast)]
+    problems = sorted((p.to_dict() for g in parts for p in g.problems),
+                      key=lambda p: (-p["severity"], p["start"], p["id"]))
+    matched = {p.get("previous_id") for p in problems if p.get("previous_id")}
+    resolved = [{"id": q.get("id"), "signature": q.get("signature"), "end": q.get("end"),
+                 "status": "resolved"} for q in prev if q.get("id") not in matched]
+    folder.put("problems.json", dumps({"problems": problems, "resolved": resolved}))
 
     period = (int(scope["period"]["start"]), int(scope["period"]["end"]))
     skills = list((scope.get("health_model") or {}).get("skills") or [])
@@ -569,7 +581,7 @@ def fan_in(folder: Any, scope: Mapping[str, Any], settings: Any, *,
                                              int(scope.get("baseline_weeks") or 4))
     folder.put("health.json", dumps(health))
     return {"findings": len(findings), "peer_findings": len(peers), "problems": len(problems),
-            "resolved": len(grouped.resolved), "regions_collected": len(collected),
+            "resolved": len(resolved), "regions_collected": len(collected),
             "fleet_grade": (health.get("fleet") or {}).get("grade"),
             "fleet_score": (health.get("fleet") or {}).get("score")}
 
