@@ -75,7 +75,8 @@ KIND = "health_model"
 SCHEMA = "vigil.health_model/v1"
 KEY_PREFIX = "health_"
 LIVE_WEEKS = 4
-LIVE_STEP_S = 3600
+#: Hours are sampled every 3 h: enough to judge a target, cheap on a 4-week window.
+LIVE_STEP_S = 3 * 3600
 #: An SLI whose target was met in fewer hours than this, over the last 4 weeks, is implausible.
 MET_MIN = 0.5
 
@@ -309,8 +310,8 @@ def plausibility(component: str, values: Any, target: Optional[float]) -> dict[s
     out.update(median=float(np.median(v)), target=float(target), met_share=round(met, 4))
     if met < MET_MIN:
         return {**out, "plausible": False,
-                "note": f"the target was met in only {met:.0%} of the last {LIVE_WEEKS} weeks' "
-                        "hours: too strict, or the wrong signal"}
+                "note": f"the target was met in only {met:.0%} of the sampled hours of the last "
+                        f"{LIVE_WEEKS} weeks: too strict, or the wrong signal"}
     if loose:
         return {**out, "plausible": False,
                 "note": "the target is far looser than anything seen in the last 4 weeks: it "
@@ -340,7 +341,8 @@ def validate_live(connection: Any, app_settings: Any, org_id: str, doc: Mapping[
              "service_label": "service", "project_id": ""}
     if source is None:
         try:
-            source = tk.source_for_scope(connection, app_settings, scope)
+            with _savepoint(connection):
+                source = tk.source_for_scope(connection, app_settings, scope)
         except Exception as error:  # noqa: BLE001
             return {"ok": False, "checks": [], "error": f"the metric source cannot be read: "
                                                          f"{str(error)[:200]}"}
@@ -365,7 +367,8 @@ def validate_live(connection: Any, app_settings: Any, org_id: str, doc: Mapping[
         try:
             sq = pl.signal_query(sig, "$__all", scope)
             sq.variables[scope["region_variable"]] = "$__all"
-            got = source.query_range(sq, start, end, LIVE_STEP_S, None)
+            with _savepoint(connection):
+                got = source.query_range(sq, start, end, LIVE_STEP_S, None)
         except Exception as error:  # noqa: BLE001 — a query that fails is a failed check
             checks.append({"sli": comp, "signal": sig_id, "returns_data": False,
                            "plausible": False, "note": f"query failed: {str(error)[:160]}"})
@@ -383,8 +386,14 @@ def validate_live(connection: Any, app_settings: Any, org_id: str, doc: Mapping[
             checks.append({"sli": "latency", "signal": sig_id, "returns_data": False,
                            "plausible": False, "note": "not a signal of the signal set"})
             continue
-        got = source.query_range(pl.signal_query(sig, "$__all", scope), start, end,
-                                 LIVE_STEP_S, None)
+        try:
+            with _savepoint(connection):
+                got = source.query_range(pl.signal_query(sig, "$__all", scope), start, end,
+                                         LIVE_STEP_S, None)
+        except Exception as error:  # noqa: BLE001
+            checks.append({"sli": "latency", "signal": sig_id, "returns_data": False,
+                           "plausible": False, "note": f"query failed: {str(error)[:160]}"})
+            continue
         import numpy as np
 
         vals = np.concatenate([g.v for g in got]) if got else np.array([])
@@ -397,6 +406,13 @@ def validate_live(connection: Any, app_settings: Any, org_id: str, doc: Mapping[
                 c[k] = None
     return {"ok": ok, "checks": checks, "window": {"start": start, "end": end,
                                                     "weeks": LIVE_WEEKS}}
+
+
+def _savepoint(connection: Any):
+    """A savepoint, so a source query that fails does not abort the caller's transaction."""
+    import contextlib
+
+    return connection.begin_nested() if connection is not None else contextlib.nullcontext()
 
 
 # ── reading skills ────────────────────────────────────────────────────────────────────────────

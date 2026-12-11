@@ -178,7 +178,7 @@ def test_the_demo_task_runs_end_to_end_with_agents_tickets_root_cause_and_feedba
         "  logs:\n    - {service: checkout-api, source: demo-logs, query: '{app=\"checkout\"}'}\n"
         "  tickets:\n", 1)
     got = client.post("/v1/vigil/health-skills/import", json={
-        "text": text_, "source_id": src["id"], "signal_set_id": sset["id"]})
+        "text": text_, "source_id": src["id"], "signal_set_id": sset["id"], "as_of": END})
     assert got.status_code == 202, got.text
     proposal = got.json()["proposal"]
     assert proposal["status"] == "pending" and proposal["skill_key"] == "health_demo_fleet"
@@ -236,7 +236,7 @@ def test_the_demo_task_runs_end_to_end_with_agents_tickets_root_cause_and_feedba
     checkout = next(c for c in cards if "checkout-api" in c["services"]
                     and "eu-central-1" in c["regions"]
                     and any(f["signal"] == "data-plane-5xx-ratio" for f in c["findings"]))
-    assert [t["key"] for t in checkout["tickets"]] == ["SUP-4101", "SUP-4102"], checkout["tickets"]
+    assert sorted(t["key"] for t in checkout["tickets"]) == ["SUP-4101", "SUP-4102"], checkout["tickets"]
     reasons = " ".join(r for t in checkout["tickets"] for r in t["reasons"])
     assert "checkout" in reasons and "connection reset" in reasons
     rc = checkout["root_cause"]

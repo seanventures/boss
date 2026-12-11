@@ -165,6 +165,8 @@ class SkillDraftBody(BaseModel):
     services: list[str] = Field(default_factory=list)
     signal_set_id: str = ""
     source_id: str = ""
+    #: The live check covers the 4 weeks before this time (epoch s or ISO); default now.
+    as_of: Optional[Any] = None
 
 
 class SkillImportBody(BaseModel):
@@ -172,6 +174,8 @@ class SkillImportBody(BaseModel):
     text: str = Field(min_length=1, max_length=200_000)
     signal_set_id: str = ""
     source_id: str = ""
+    #: The live check covers the 4 weeks before this time (epoch s or ISO); default now.
+    as_of: Optional[Any] = None
 
 
 class SkillRepoBody(BaseModel):
@@ -180,12 +184,16 @@ class SkillRepoBody(BaseModel):
     ref: str = ""
     signal_set_id: str = ""
     source_id: str = ""
+    #: The live check covers the 4 weeks before this time (epoch s or ISO); default now.
+    as_of: Optional[Any] = None
 
 
 class SkillValidateBody(BaseModel):
     text: str = Field(min_length=1, max_length=200_000)
     signal_set_id: str = ""
     source_id: str = ""
+    #: The live check covers the 4 weeks before this time (epoch s or ISO); default now.
+    as_of: Optional[Any] = None
 
 
 class LegalHoldBody(BaseModel):
@@ -951,6 +959,16 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             _fail(error)
 
     # ── S5: health skills (kind health_model) ──────────────────────────────────────────────
+    def _as_of(value: Any) -> Optional[int]:
+        from boss_engine.vigil.changes import _ts
+
+        if value in (None, ""):
+            return None
+        got = _ts(value)
+        if got is None:
+            raise HTTPException(status_code=422, detail="as_of: epoch seconds or an ISO time")
+        return got
+
     def _ops_project(c: Any, org: str) -> str:
         found = operations.find(c, org)
         if found is None:
@@ -1017,7 +1035,7 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
                 return {"proposal": hs.draft_with_boss(
                     c, settings(), org, actor=_who(request), brief=body.brief, name=body.name,
                     services=body.services, signal_set_id=body.signal_set_id,
-                    source_id=body.source_id)}
+                    source_id=body.source_id, now=_as_of(body.as_of))}
         except Exception as error:  # noqa: BLE001
             _fail(error)
 
@@ -1031,7 +1049,8 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             with begin(engine) as c:
                 return {"proposal": hs.import_text(
                     c, settings(), org, actor=_who(request), text=body.text,
-                    signal_set_id=body.signal_set_id, source_id=body.source_id)}
+                    signal_set_id=body.signal_set_id, source_id=body.source_id,
+                    now=_as_of(body.as_of))}
         except Exception as error:  # noqa: BLE001
             _fail(error)
 
@@ -1046,7 +1065,7 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
                 return {"proposal": hs.from_repo(
                     c, settings(), org, actor=_who(request), kind=body.kind,
                     locator=body.locator, ref=body.ref, signal_set_id=body.signal_set_id,
-                    source_id=body.source_id)}
+                    source_id=body.source_id, now=_as_of(body.as_of))}
         except Exception as error:  # noqa: BLE001
             _fail(error)
 
@@ -1066,7 +1085,8 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         if body.source_id and not hs.secret_problems(doc):
             with begin(engine) as c:
                 live = hs.validate_live(c, settings(), org, doc, source_id=body.source_id,
-                                        signal_set_id=body.signal_set_id)
+                                        signal_set_id=body.signal_set_id,
+                                        now=_as_of(body.as_of))
         return {"ok": not problems and (live is None or bool(live.get("ok"))),
                 "problems": problems, "live": live}
 
