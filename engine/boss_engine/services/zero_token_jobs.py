@@ -25,7 +25,12 @@ from .core import emit_event, make_id
 from .receipts import ReceiptService
 
 VALID_KINDS = frozenset({"script", "command", "change_monitor"})
-VALID_CADENCES = frozenset({"interval", "hourly", "daily", "weekly"})
+#: WHEN A JOB RUNS BY ITSELF (the worker's tick, BOSSAPP-1672). Every cadence counts from the
+#: job's LAST RUN, not from a fixed time of day: ``hourly`` is every 60 minutes, ``daily`` every 24
+#: hours and ``weekly`` every 7 days after the last run (so a daily job drifts with its runs; it is
+#: not "at 09:00"), ``interval`` every ``interval_minutes``. ``manual`` never runs by itself, only
+#: when somebody presses Run; it is the default for a job created without a cadence.
+VALID_CADENCES = frozenset({"manual", "interval", "hourly", "daily", "weekly"})
 
 #: Safe baseline executables allowed for zero-token command jobs when no project override is set.
 DEFAULT_ALLOWED_EXECUTABLES = frozenset(
@@ -97,7 +102,7 @@ def create_job(
     *,
     name: str,
     kind: str,
-    cadence: str = "interval",
+    cadence: str = "manual",
     interval_minutes: int = 15,
     command_spec: Optional[Mapping[str, Any]] = None,
     watch_target: Optional[Mapping[str, Any]] = None,
@@ -105,11 +110,13 @@ def create_job(
     created_by: str = "boss",
 ) -> dict[str, Any]:
     """Create a zero-token recurring job or change-only monitor (on by default; agents or
-    people may create them for the project they work on)."""
+    people may create them for the project they work on). `cadence` defaults to ``manual``:
+    a job runs by itself only when it is given one (see VALID_CADENCES: counted from the last
+    run, so ``daily`` means every 24 hours, not a fixed time of day)."""
     norm_kind = str(kind or "").strip().lower()
     if norm_kind not in VALID_KINDS:
         raise ZeroTokenJobError(f"kind must be one of {sorted(VALID_KINDS)}")
-    norm_cadence = str(cadence or "interval").strip().lower()
+    norm_cadence = str(cadence or "manual").strip().lower()
     if norm_cadence not in VALID_CADENCES:
         raise ZeroTokenJobError(f"cadence must be one of {sorted(VALID_CADENCES)}")
     interval = max(1, min(int(interval_minutes), 24 * 60 * 7))
@@ -483,12 +490,13 @@ def cadence_minutes(job: Mapping[str, Any]) -> int:
 
 
 def due_jobs(connection: Connection, project_id: Optional[str] = None) -> list[dict[str, Any]]:
-    """Return enabled zero-token jobs whose cadence has elapsed, in live projects only."""
+    """Return enabled zero-token jobs whose cadence has elapsed since their last run, in live
+    projects only. ``manual`` jobs are never due."""
     from . import projects_archive
 
     rows = connection.execute(
         text(
-            "SELECT * FROM zero_token_jobs WHERE enabled = true "
+            "SELECT * FROM zero_token_jobs WHERE enabled = true AND cadence <> 'manual' "
             "AND (CAST(:p AS TEXT) IS NULL OR project_id = :p) AND "
             + projects_archive.live_sql("zero_token_jobs.project_id")
             + " ORDER BY created_at"
@@ -528,7 +536,8 @@ def claim(connection: Connection, job_id: str, *, now: Optional[datetime] = None
     return connection.execute(
         text(
             "UPDATE zero_token_jobs SET last_checked_at = :now, updated_at = now() "
-            "WHERE id = :j AND enabled AND (last_checked_at IS NULL OR last_checked_at <= "
+            "WHERE id = :j AND enabled AND cadence <> 'manual' "
+            "AND (last_checked_at IS NULL OR last_checked_at <= "
             "CAST(:now AS TIMESTAMPTZ) - make_interval(mins => " + _CADENCE_SQL + ")) AND "
             + projects_archive.live_sql("zero_token_jobs.project_id") + " RETURNING id"
         ),

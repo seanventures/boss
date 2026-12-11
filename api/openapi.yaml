@@ -70166,6 +70166,11 @@ paths:
       - zero-token-jobs
       - learned-skills
       summary: Create Zero Token Job
+      description: 'Create a zero-token job or change-only monitor. Its `cadence` says when it runs by
+
+        itself, counted from its last run: ''manual'' (the default) only when Run is pressed;
+
+        ''daily'' is every 24 hours after the last run, so it drifts, not a fixed time of day.'
       operationId: post_v1_zero_token_jobs_cc5048b4
       requestBody:
         required: true
@@ -135074,9 +135079,13 @@ components:
           title: Kind
         cadence:
           type: string
-          pattern: ^(interval|hourly|daily|weekly)$
+          pattern: ^(manual|interval|hourly|daily|weekly)$
           title: Cadence
-          default: interval
+          description: 'When the job runs by itself, counted from its last run: ''manual'' (default) only
+            when Run is pressed; ''interval'' every interval_minutes; ''hourly'' every 60 minutes; ''daily''
+            every 24 hours after the last run (it drifts with the runs, not a fixed time of day); ''weekly''
+            every 7 days after the last run.'
+          default: manual
         interval_minutes:
           type: integer
           maximum: 10080.0

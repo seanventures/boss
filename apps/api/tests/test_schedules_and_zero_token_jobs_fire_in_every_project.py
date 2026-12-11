@@ -13,6 +13,7 @@ Real Postgres; no model, no network.
 """
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -186,7 +187,8 @@ def _job(engine, project_id: str, **kw) -> str:
     with engine.begin() as c:
         return zero_token_jobs.create_job(
             c, project_id, name="echo", kind="command", interval_minutes=1,
-            command_spec={"argv": ["echo", "vigil"]}, created_by="test", **kw)["id"]
+            command_spec={"argv": ["echo", "vigil"]}, created_by="test",
+            **{"cadence": "interval", **kw})["id"]
 
 
 def _job_runs(engine, job_id: str) -> int:
@@ -278,3 +280,97 @@ def test_a_claim_is_taken_once(engine, projects):
         assert not zero_token_jobs.claim(c, job, now=now)
         assert not zero_token_jobs.claim(c, job, now=now + timedelta(seconds=30))
         assert zero_token_jobs.claim(c, job, now=now + timedelta(minutes=1, seconds=1))
+
+
+def test_a_job_created_without_a_cadence_is_manual_and_never_runs_by_itself(client, engine, projects):
+    p = _new_project(engine)
+    projects.append(p)
+    with engine.begin() as c:
+        job = zero_token_jobs.create_job(c, p, name="by hand", kind="command",
+                                         command_spec={"argv": ["echo", "x"]}, created_by="test")
+        assert job["cadence"] == "manual"
+        assert not zero_token_jobs.claim(c, job["id"])
+    made = client.post("/v1/zero-token-jobs", json={
+        "project_id": p, "name": "by hand too", "kind": "command",
+        "command_spec": {"argv": ["echo", "y"]}, "actor": "ceo"})
+    assert made.status_code == 201, made.text
+    assert made.json()["job"]["cadence"] == "manual"
+    client.post("/v1/zero-token-jobs/tick", json={"actor": "system"})
+    assert _job_runs(engine, job["id"]) == 0 and _job_runs(engine, made.json()["job"]["id"]) == 0
+    # Run by hand still works.
+    ran = client.post(f"/v1/zero-token-jobs/{job['id']}/run", json={"project_id": p, "actor": "ceo"})
+    assert ran.status_code == 200, ran.text
+    assert _job_runs(engine, job["id"]) == 1
+
+
+def test_the_upgrade_starts_every_existing_jobs_clock_so_nothing_bursts(engine, projects):
+    """The one-time backfill in db/schema.sql: a job that existed before the tick (clock NULL,
+    the old default cadence) waits one cadence instead of running on the first tick."""
+    from pathlib import Path
+
+    schema = (Path(__file__).resolve().parents[3] / "db" / "schema.sql").read_text()
+    block = re.search(r"DO \$\$\nDECLARE changed INTEGER;\nBEGIN\n  IF NOT EXISTS \(SELECT 1 FROM "
+                      r"schema_backfills WHERE key = 'zero_token_jobs_clock_starts_at_upgrade'\).*?"
+                      r"END \$\$;", schema, re.S)
+    assert block, "the one-time clock backfill is missing from db/schema.sql"
+    p = _new_project(engine)
+    projects.append(p)
+    job = _job(engine, p)
+    with engine.begin() as c:
+        c.execute(text("UPDATE zero_token_jobs SET interval_minutes = 15 WHERE id = :j"), {"j": job})
+        assert c.execute(text("SELECT last_checked_at FROM zero_token_jobs WHERE id = :j"),
+                         {"j": job}).scalar() is None
+        c.execute(text("DELETE FROM schema_backfills "
+                       "WHERE key = 'zero_token_jobs_clock_starts_at_upgrade'"))
+        c.exec_driver_sql(block.group(0))
+        assert c.execute(text("SELECT last_checked_at FROM zero_token_jobs WHERE id = :j"),
+                         {"j": job}).scalar() is not None
+        assert c.execute(text("SELECT 1 FROM schema_backfills "
+                              "WHERE key = 'zero_token_jobs_clock_starts_at_upgrade'")).scalar()
+    zero_token_jobs.run_due(engine, project_ids=[p])
+    assert _job_runs(engine, job) == 0
+
+
+def test_a_database_error_in_one_projects_firing_does_not_stop_the_others(
+        client, engine, projects, monkeypatch):
+    """THE REVIEW PROBE: project A's start_run hits a database error. A's failure is recorded
+    (moved on, counted) and B's schedule still fires — on this tick and the next."""
+    from boss_engine.services import workflows as wf
+
+    a, b = _new_project(engine), _new_project(engine)
+    projects.extend([a, b])
+    bad = _scheduled(engine, a)
+    good = _scheduled(engine, b)
+    with engine.begin() as c:   # A is the oldest due row, so it is claimed first
+        c.execute(text("UPDATE workflow_schedules SET next_run_at = now() - interval '2 hours' "
+                       "WHERE id = :i"), {"i": bad})
+    real = wf.start_run
+
+    def start_run(connection, *args, **kwargs):
+        if kwargs.get("project_id") == a:
+            connection.execute(text("SELECT 1/0"))
+        return real(connection, *args, **kwargs)
+
+    monkeypatch.setattr(wf, "start_run", start_run)
+    response = client.post("/v1/delivery-workflows/schedules/tick", json={"actor": "system"})
+    assert response.status_code == 200, response.text
+    out = {e["schedule_id"]: e for e in response.json()["started"]}
+    assert out[good].get("run_id"), out
+    assert out[bad].get("error"), out
+    assert _started(engine, good) == 1
+    with engine.begin() as c:
+        row = c.execute(text("SELECT consecutive_failures, last_error, next_run_at > now() AS moved "
+                             "FROM workflow_schedules WHERE id = :i"), {"i": bad}).mappings().one()
+        failed = c.execute(text("SELECT count(*) FROM workflow_schedule_runs WHERE schedule_id = :s "
+                                "AND outcome = 'failed'"), {"s": bad}).scalar()
+    assert row["consecutive_failures"] == 1 and row["last_error"] and row["moved"], dict(row)
+    assert failed == 1
+    # The next tick, with both due again: B fires again; A fails again and is counted again.
+    with engine.begin() as c:
+        c.execute(text("UPDATE workflow_schedules SET next_run_at = now() - interval '1 minute' "
+                       "WHERE id = ANY(:i)"), {"i": [bad, good]})
+    client.post("/v1/delivery-workflows/schedules/tick", json={"actor": "system"})
+    assert _started(engine, good) == 2
+    with engine.begin() as c:
+        assert c.execute(text("SELECT consecutive_failures FROM workflow_schedules WHERE id = :i"),
+                         {"i": bad}).scalar() == 2

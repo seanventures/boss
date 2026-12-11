@@ -978,7 +978,20 @@ def run_due(
         project_id = str(row["project_id"])
         # Every entry names its project: the install-wide tick reports firings from several.
         mark = len(started)
-        _run_one(connection, project_id, row, now, started)
+        # ONE SAVEPOINT PER SCHEDULE: a database error anywhere in one schedule's turn (the
+        # gate, the hold-back, a firing) rolls back that schedule only. Without it the tick's
+        # one transaction aborted, every project's firings rolled back, and the bad row — the
+        # oldest due — failed every tick after (BOSSAPP-1671 review).
+        try:
+            with connection.begin_nested():
+                _run_one(connection, project_id, row, now, started)
+        except Exception as error:  # noqa: BLE001 — recorded against the schedule; tick goes on
+            del started[mark:]
+            try:
+                following = plan_firings(row, now)[2]
+            except Exception:  # noqa: BLE001 — an expression that cannot plan: try again in an hour
+                following = now + timedelta(hours=1)
+            started.append(_fail(connection, project_id, row, now, following, error))
         for entry in started[mark:]:
             entry.setdefault("project_id", project_id)
     return started
@@ -1080,110 +1093,123 @@ def _fire(connection: Connection, project_id: str, row: Any, fired_at: datetime,
     from .workflows import start_run
 
     try:
-        # RESOLVED AT FIRE TIME, EVERY TIME. The schedule stores a workflow KEY, so it runs
-        # whatever version is current when it fires — edit the workflow and the next run
-        # picks the change up. Pinning a version at creation would quietly keep running the
-        # one that happened to be active months ago.
-        #
-        # Not via selector_kind: those resolve through the workflow MAPPING table, which is
-        # a different question ("which workflow handles this class of work") and would make
-        # a schedule depend on a mapping somebody may not have.
-        active = connection.execute(
-            text(
-                """
-                SELECT active_version_id FROM workflow_definitions
-                WHERE project_id = :p AND workflow_key = :k
-                """
-            ),
-            {"p": project_id, "k": row["workflow_key"]},
-        ).scalar()
-        if not active:
-            raise ScheduleError(
-                f"'{row['workflow_key']}' has no published version to run.")
-        # THE SCHEDULE'S AUTHORITY, CHECKED AT EVERY FIRING: its linked standing grant must still
-        # be live and its creator's. If not, the schedule PAUSES ("Renew authority").
-        from boss_engine.identity import consent as _consent
-        from boss_engine.identity import lineage as _lineage
+        # ONE SAVEPOINT PER FIRING: a database error inside start_run, readiness or staffing
+        # rolls back only this firing, so the failure can still be written and the tick goes
+        # on to the next schedule (the install-wide tick is one transaction for every project).
+        with connection.begin_nested():
+            # RESOLVED AT FIRE TIME, EVERY TIME. The schedule stores a workflow KEY, so it runs
+            # whatever version is current when it fires — edit the workflow and the next run
+            # picks the change up. Pinning a version at creation would quietly keep running the
+            # one that happened to be active months ago.
+            #
+            # Not via selector_kind: those resolve through the workflow MAPPING table, which is
+            # a different question ("which workflow handles this class of work") and would make
+            # a schedule depend on a mapping somebody may not have.
+            active = connection.execute(
+                text(
+                    """
+                    SELECT active_version_id FROM workflow_definitions
+                    WHERE project_id = :p AND workflow_key = :k
+                    """
+                ),
+                {"p": project_id, "k": row["workflow_key"]},
+            ).scalar()
+            if not active:
+                raise ScheduleError(
+                    f"'{row['workflow_key']}' has no published version to run.")
+            # THE SCHEDULE'S AUTHORITY, CHECKED AT EVERY FIRING: its linked standing grant must still
+            # be live and its creator's. If not, the schedule PAUSES ("Renew authority").
+            from boss_engine.identity import consent as _consent
+            from boss_engine.identity import lineage as _lineage
 
-        try:
-            schedule_acting = _consent.schedule_acting(connection, row)
-        except _consent.AuthorityLost as lost:
-            connection.execute(text(
-                "UPDATE workflow_schedules SET enabled = FALSE, next_run_at = :due, "
-                "last_error = :err, updated_at = now() WHERE id = :i"),
-                {"due": following, "i": row["id"],
-                 "err": f"Renew authority: the grant this schedule runs under has ended ({lost.reason})."})
-            emit_event(connection, project_id, "workflow.schedule_disabled", row["actor"],
-                       "workflow_schedule", row["id"], {"name": row["name"], "error": "authority ended"})
-            _record(connection, project_id, row, fired_at, "failed", reason="authority_ended")
-            return {"schedule_id": row["id"], "name": row["name"], "error": "authority ended",
-                    "disabled": True}
-        # TEMPLATED INPUTS (BOSSAPP-877): {{fired_at}} {{date}} {{since}} {{last_run_at}}
-        # {{schedule_name}} are filled in for THIS firing; nothing else is touched.
-        stored = row["input"] if isinstance(row["input"], dict) else {}
-        values = render_input(_consent.strip_identity(dict(stored)), _template_context(row, fired_at))
-        # CHECKED AT EVERY FIRING, NOT ONCE. A schedule runs unattended, so a newsletter on
-        # an install with no mail server would research every Monday and fail at the send
-        # every Monday. What the operator accepted when saving the schedule
-        # (`start_anyway`) is honoured; anything else missing refuses — see the handler
-        # below for what a refusal records.
-        from .workflow_readiness import WorkflowNotReadyError, refuse_unless_ready
+            try:
+                schedule_acting = _consent.schedule_acting(connection, row)
+            except _consent.AuthorityLost as lost:
+                connection.execute(text(
+                    "UPDATE workflow_schedules SET enabled = FALSE, next_run_at = :due, "
+                    "last_error = :err, updated_at = now() WHERE id = :i"),
+                    {"due": following, "i": row["id"],
+                     "err": f"Renew authority: the grant this schedule runs under has ended ({lost.reason})."})
+                emit_event(connection, project_id, "workflow.schedule_disabled", row["actor"],
+                           "workflow_schedule", row["id"], {"name": row["name"], "error": "authority ended"})
+                _record(connection, project_id, row, fired_at, "failed", reason="authority_ended")
+                return {"schedule_id": row["id"], "name": row["name"], "error": "authority ended",
+                        "disabled": True}
+            # TEMPLATED INPUTS (BOSSAPP-877): {{fired_at}} {{date}} {{since}} {{last_run_at}}
+            # {{schedule_name}} are filled in for THIS firing; nothing else is touched.
+            stored = row["input"] if isinstance(row["input"], dict) else {}
+            values = render_input(_consent.strip_identity(dict(stored)), _template_context(row, fired_at))
+            # CHECKED AT EVERY FIRING, NOT ONCE. A schedule runs unattended, so a newsletter on
+            # an install with no mail server would research every Monday and fail at the send
+            # every Monday. What the operator accepted when saving the schedule
+            # (`start_anyway`) is honoured; anything else missing refuses — see the handler
+            # below for what a refusal records.
+            from .workflow_readiness import WorkflowNotReadyError, refuse_unless_ready
 
-        try:
-            readiness = refuse_unless_ready(
-                connection, None, project_id, version_id=str(active),
-                input_data={k: v for k, v in values.items() if not str(k).startswith("_identity")},
-                start_anyway=[str(k) for k in _json_list(row.get("start_anyway"))])
-        except WorkflowNotReadyError as refused:
-            _refused(connection, project_id, row, following, refused.readiness)
-            missing = [m["key"] for m in refused.readiness["missing"]
-                       if m["key"] not in refused.readiness.get("started_anyway", [])]
-            _record(connection, project_id, row, fired_at, "refused", reason="not_ready",
-                    detail={"missing": missing})
-            return {"schedule_id": row["id"], "name": row["name"], "error": "not ready",
-                    "disabled": False, "missing": missing}
-        # WHO RUNS EACH STEP: the judgment made when the schedule was saved, when it still
-        # holds for this version and the project's agents; else plain, re-staffed after commit.
-        from ..config import get_settings
-        from .step_staffing import for_schedule
+            try:
+                readiness = refuse_unless_ready(
+                    connection, None, project_id, version_id=str(active),
+                    input_data={k: v for k, v in values.items() if not str(k).startswith("_identity")},
+                    start_anyway=[str(k) for k in _json_list(row.get("start_anyway"))])
+            except WorkflowNotReadyError as refused:
+                _refused(connection, project_id, row, following, refused.readiness)
+                missing = [m["key"] for m in refused.readiness["missing"]
+                           if m["key"] not in refused.readiness.get("started_anyway", [])]
+                _record(connection, project_id, row, fired_at, "refused", reason="not_ready",
+                        detail={"missing": missing})
+                return {"schedule_id": row["id"], "name": row["name"], "error": "not ready",
+                        "disabled": False, "missing": missing}
+            # WHO RUNS EACH STEP: the judgment made when the schedule was saved, when it still
+            # holds for this version and the project's agents; else plain, re-staffed after commit.
+            from ..config import get_settings
+            from .step_staffing import for_schedule
 
-        staffing = for_schedule(connection, get_settings(), project_id, row["id"], str(active),
-                                values)
-        with (_lineage.acting(schedule_acting) if schedule_acting is not None else _lineage.nullcontext()):
-            run = start_run(
-                connection,
-                project_id=project_id,
-                actor=row["actor"],
-                input_data=values,
-                # THE SCHEDULED TIME, NOT NOW. Two workers that both got past the lock, or a
-                # tick retried after a crash, produce the same key and therefore one run.
-                dedupe_key=f"schedule:{row['id']}:{fired_at.isoformat()}",
-                workflow_version_id=str(active),
-                staffing=staffing,
+            staffing = for_schedule(connection, get_settings(), project_id, row["id"], str(active),
+                                    values)
+            with (_lineage.acting(schedule_acting) if schedule_acting is not None else _lineage.nullcontext()):
+                run = start_run(
+                    connection,
+                    project_id=project_id,
+                    actor=row["actor"],
+                    input_data=values,
+                    # THE SCHEDULED TIME, NOT NOW. Two workers that both got past the lock, or a
+                    # tick retried after a crash, produce the same key and therefore one run.
+                    dedupe_key=f"schedule:{row['id']}:{fired_at.isoformat()}",
+                    workflow_version_id=str(active),
+                    staffing=staffing,
+                )
+            if not run.get("duplicate"):
+                from .workflow_readiness import record_started_anyway
+
+                record_started_anyway(connection, project_id, row["actor"],
+                                      str(run.get("id") or ""), readiness)
+            connection.execute(
+                text(
+                    """
+                    UPDATE workflow_schedules
+                    SET next_run_at=:due, last_run_at=:fired, last_run_id=:run,
+                        last_error=NULL, last_missing=NULL, consecutive_failures=0,
+                        updated_at=now()
+                    WHERE id=:i
+                    """
+                ),
+                {"due": following, "fired": now, "run": run.get("id"), "i": row["id"]},
             )
-        if not run.get("duplicate"):
-            from .workflow_readiness import record_started_anyway
-
-            record_started_anyway(connection, project_id, row["actor"],
-                                  str(run.get("id") or ""), readiness)
-        connection.execute(
-            text(
-                """
-                UPDATE workflow_schedules
-                SET next_run_at=:due, last_run_at=:fired, last_run_id=:run,
-                    last_error=NULL, last_missing=NULL, consecutive_failures=0,
-                    updated_at=now()
-                WHERE id=:i
-                """
-            ),
-            {"due": following, "fired": now, "run": run.get("id"), "i": row["id"]},
-        )
-        _record(connection, project_id, row, fired_at, "started", run_id=run.get("id"),
-                detail={"duplicate": True} if run.get("duplicate") else None)
-        return {"schedule_id": row["id"], "name": row["name"],
-                "workflow_key": row["workflow_key"], "run_id": run.get("id"),
-                "next_run_at": following.isoformat()}
+            _record(connection, project_id, row, fired_at, "started", run_id=run.get("id"),
+                    detail={"duplicate": True} if run.get("duplicate") else None)
+            return {"schedule_id": row["id"], "name": row["name"],
+                    "workflow_key": row["workflow_key"], "run_id": run.get("id"),
+                    "next_run_at": following.isoformat()}
     except Exception as error:  # noqa: BLE001 — one bad schedule must not stop the rest
+        return _fail(connection, project_id, row, fired_at, following, error)
+
+
+def _fail(connection: Connection, project_id: str, row: Any, fired_at: datetime,
+          following: datetime, error: BaseException) -> dict[str, Any]:
+    """Record a firing that failed: move the schedule on, count the failure (stopping it at
+    MAX_CONSECUTIVE_FAILURES), say why — in its own savepoint, after the failed work was
+    rolled back to the firing's."""
+    with connection.begin_nested():
         failures = int(row["consecutive_failures"] or 0) + 1
         stop = failures >= MAX_CONSECUTIVE_FAILURES
         connection.execute(

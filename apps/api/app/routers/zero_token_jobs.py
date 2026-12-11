@@ -15,7 +15,14 @@ class ZeroTokenJobCreateBody(BaseModel):
     project_id: str = Field(min_length=1, max_length=200)
     name: str = Field(min_length=1, max_length=200)
     kind: str = Field(pattern="^(script|command|change_monitor)$")
-    cadence: str = Field(default="interval", pattern="^(interval|hourly|daily|weekly)$")
+    # When the job runs by itself, counted from its LAST RUN: "daily" is every 24h after the last
+    # run (it drifts; not a fixed time of day). "manual" (the default) runs only on Run.
+    cadence: str = Field(
+        default="manual", pattern="^(manual|interval|hourly|daily|weekly)$",
+        description="When the job runs by itself, counted from its last run: 'manual' (default) "
+                    "only when Run is pressed; 'interval' every interval_minutes; 'hourly' every "
+                    "60 minutes; 'daily' every 24 hours after the last run (it drifts with the "
+                    "runs, not a fixed time of day); 'weekly' every 7 days after the last run.")
     interval_minutes: int = Field(default=15, ge=1, le=10080)
     command_spec: dict[str, Any] = Field(default_factory=dict)
     watch_target: dict[str, Any] = Field(default_factory=dict)
@@ -70,6 +77,9 @@ def build_zero_token_and_learned_skills_router(
     @router.post("/v1/zero-token-jobs", status_code=201)
     @permit(P.WORKFLOW_SCHEDULE_MANAGE, scope=Scope.project(body="project_id"))
     def create_zero_token_job(payload: ZeroTokenJobCreateBody) -> dict:
+        """Create a zero-token job or change-only monitor. Its `cadence` says when it runs by
+        itself, counted from its last run: 'manual' (the default) only when Run is pressed;
+        'daily' is every 24 hours after the last run, so it drifts, not a fixed time of day."""
         with begin(engine) as c:
             actor = require_write_actor(c, payload.project_id, payload.actor, "workflow_manage")
             try:
