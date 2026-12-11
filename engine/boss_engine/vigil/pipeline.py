@@ -309,9 +309,10 @@ def detect_region(region: Mapping[str, Any], series: Sequence[Any], baseline: Se
     tz = region.get("timezone")
     summaries: list[Any] = []
     skipped: list[dict] = []
+    notices: list[dict] = []
     findings = detect(list(series), settings, baseline=list(baseline), tiers=tiers,
                       timezones={region["key"]: tz} if tz else None, skipped=skipped,
-                      summaries=summaries)
+                      summaries=summaries, notices=notices)
     bmap = {b.key: b for b in baseline}
     profiles = []
     for s in sorted(series, key=lambda s: s.key.sort_tuple()):
@@ -324,8 +325,19 @@ def detect_region(region: Mapping[str, Any], series: Sequence[Any], baseline: Se
             continue
         profiles.append({"key": s.key.to_dict(), "kind": s.meta.kind, **prof.to_dict()})
     return {"findings": findings, "profiles": profiles, "summaries": summaries,
+            "notices": [_notice(n) for n in notices],
             "skipped": [{"key": k["key"].to_dict() if hasattr(k["key"], "to_dict") else k["key"],
                          "reason": str(k["reason"])[:300]} for k in skipped]}
+
+
+def _notice(n: Mapping[str, Any]) -> dict[str, Any]:
+    """A region-level notice as structured fields (the console never parses note text)."""
+    out = {"kind": str(n.get("kind") or "notice"), "region": n.get("region")}
+    for k in ("suggested_timezone", "suggested_offset_h", "gain"):
+        if k in n:
+            v = n[k]
+            out[k] = round(float(v), 4) if isinstance(v, float) else v
+    return out
 
 
 def write_region(folder: Any, region_key: str, collected: Mapping[str, Any],
@@ -355,6 +367,7 @@ def write_region(folder: Any, region_key: str, collected: Mapping[str, Any],
     cov = dict(collected["coverage"])
     cov["findings"] = len(findings)
     cov["skipped"] = list(detected.get("skipped") or [])
+    cov["notices"] = list(detected.get("notices") or [])
     folder.put(f"coverage/{fs_name(region_key)}.json", dumps(cov))
     folder.put(f"findings/{fs_name(region_key)}.jsonl", jsonl(f.to_dict() for f in findings))
     return cov

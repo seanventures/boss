@@ -94,7 +94,12 @@ def test_the_pipeline_finds_the_leak_as_one_problem_and_not_the_scrape_gap(tmp_p
     assert doc["fleet"]["grade"] in ("Healthy", "Watch", "At risk", "Unhealthy", "Unknown")
     assert {g["name"] for g in doc["groups"]} >= {"Big-6"}
     assert len(doc["heatmap"]["days"]) == 7 and len(doc["heatmap"]["rows"]) == len(REGIONS)
+    # every grade says why, in the JSON and the page
+    assert doc["fleet"]["why"] and all(g["why"] for g in doc["groups"])
+    assert all(r["why"] for r in doc["regions"])
+    assert isinstance(doc["notices"], list)
     html = folder.store.read(f"{folder.prefix}/report/v1.html").decode()
+    assert "<th>Why</th>" in html
     assert html.startswith("<!doctype html>") and "<svg" in html and "<script" not in html
     assert "prefers-color-scheme:dark" in html and "kept until" in html
     md = folder.store.read(f"{folder.prefix}/report/v1.md").decode()

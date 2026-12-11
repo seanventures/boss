@@ -3,7 +3,7 @@
 # One line per operation: its declaration, then the built-in roles allowed
 # (O owner, A admin, P operator, V viewer, U auditor; '-' none). Every other role is denied
 # 403, or 404 when the operation names an object the role cannot even read.
-# 2666 operations.
+# 2668 operations.
 "GET /.well-known/agent-card.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-jwks.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-mcp-client.json": ["public:jwks", "OAPVU"]
@@ -2495,6 +2495,7 @@
 "POST /v1/vigil/signal-sets/import": ["permit vigil:manage @ org", "OA"]
 "GET /v1/vigil/signal-sets/{set_id}": ["permit vigil:read @ org", "OAPVU"]
 "POST /v1/vigil/signal-sets/{set_id}/reimport": ["permit vigil:manage @ org", "OA"]
+"PATCH /v1/vigil/signal-sets/{set_id}/signals/{signal_id}": ["permit vigil:manage @ org", "OA"]
 "GET /v1/vigil/sources": ["permit vigil:read @ org", "OAPVU"]
 "POST /v1/vigil/sources": ["permit vigil:manage @ org", "OA"]
 "DELETE /v1/vigil/sources/{source_id}": ["permit vigil:manage @ org", "OA"]
@@ -2510,6 +2511,7 @@
 "POST /v1/vigil/tasks/{task_id}/resume": ["permit vigil:manage @ org", "OA"]
 "POST /v1/vigil/tasks/{task_id}/run": ["permit vigil:manage @ org", "OA"]
 "GET /v1/vigil/tasks/{task_id}/runs": ["permit vigil:read @ org", "OAPVU"]
+"GET /v1/vigil/tasks/{task_id}/runs/{workflow_run_id}/pipeline": ["permit vigil:read @ org", "OAPVU"]
 "GET /v1/vigil/tasks/{task_id}/versions": ["permit vigil:read @ org", "OAPVU"]
 "POST /v1/vigil/tasks/{task_id}/versions/{version}/restore": ["permit vigil:manage @ org", "OA"]
 "DELETE /v1/vips/{vip}/members/{replica_id}": ["permit fleet:host @ org", "-"]

@@ -18,7 +18,7 @@ VERDICT_CLASS = {"confirmed": "v-ok", "inconclusive": "v-maybe", "rejected": "v-
                  "unvalidated": "v-maybe"}
 
 CSS = """
-:root{--bg:#f7f8fa;--panel:#fff;--text:#1b1f24;--muted:#5b6470;--line:#e3e6ea;--accent:#2f5bea;
+:root{color-scheme:light dark;--bg:#f7f8fa;--panel:#fff;--text:#1b1f24;--muted:#5b6470;--line:#e3e6ea;--accent:#2f5bea;
 --ok:#1f8a4c;--watch:#b7791f;--risk:#c2410c;--bad:#b42318;--unknown:#6b7280;--band:#2f5bea22;
 --window:#c2410c26;--spark:#2f5bea}
 @media (prefers-color-scheme:dark){:root{--bg:#0f1216;--panel:#171b21;--text:#e6e9ee;
@@ -146,13 +146,29 @@ def render(doc: Mapping[str, Any]) -> str:
     # 2. Region groups
     out.append("<h2>Region groups</h2><div class=\"scroll\"><table><tr><th>Group</th>"
                "<th>Grade</th><th>Score</th><th>Worst region</th><th>Availability (data)</th>"
-               "<th>Availability (control)</th></tr>")
+               "<th>Availability (control)</th><th>Why</th></tr>")
     for g in doc["groups"]:
         out.append(f"<tr><td>{_e(g['name'])}</td><td>{_grade(g['grade'])}</td>"
                    f"<td>{_num(g['score'])}</td><td>{_e(g['worst_region'])}</td>"
                    f"<td>{_pct(g['availability_data'])}</td>"
-                   f"<td>{_pct(g['availability_control'])}</td></tr>")
+                   f"<td>{_pct(g['availability_control'])}</td>"
+                   f"<td>{_e('; '.join(g.get('why') or []))}</td></tr>")
     out.append("</table></div>")
+    out.append("<h2>Regions</h2><div class=\"scroll\"><table><tr><th>Region</th><th>Tier</th>"
+               "<th>Grade</th><th>Score</th><th>Availability</th><th>Why</th></tr>")
+    for r in doc.get("regions") or []:
+        out.append(f"<tr><td>{_e(r['region'])}</td><td>{_e(r['tier'])}</td>"
+                   f"<td>{_grade(r['grade'])}</td><td>{_num(r['score'])}</td>"
+                   f"<td>{_pct(r['availability'])}</td><td>{_e('; '.join(r.get('why') or []))}"
+                   "</td></tr>")
+    out.append("</table></div>")
+    if doc.get("notices"):
+        out.append("<h2>Notices</h2><ul>" + "".join(
+            f"<li>{_e(n.get('region'))}: the data looks like local time in "
+            f"{_e(n.get('suggested_timezone'))} (set the region's timezone)</li>"
+            if n.get("kind") == "timezone_suspect" else
+            f"<li>{_e(n.get('region'))}: {_e(n.get('kind'))}</li>" for n in doc["notices"])
+                   + "</ul>")
 
     # 3. Heatmap
     hm = doc["heatmap"]

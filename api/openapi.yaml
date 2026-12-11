@@ -63370,6 +63370,47 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/signal-sets/{set_id}/signals/{signal_id}:
+    patch:
+      tags:
+      - vigil
+      summary: Patch Signal
+      description: Correct an imported signal's kind, direction or plane; the set takes a new version.
+      operationId: patch_v1_vigil_signal_sets_set_id_signals_signal_id_2dc086f9
+      parameters:
+      - name: set_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Set Id
+      - name: signal_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Signal Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignalPatch'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Patch Signal V1 Vigil Signal Sets  Set Id  Signals  Signal Id  Patch
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/vigil/tasks:
     get:
       tags:
@@ -63739,6 +63780,46 @@ paths:
                 type: object
                 additionalProperties: true
                 title: Response Task Runs V1 Vigil Tasks  Task Id  Runs Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/tasks/{task_id}/runs/{workflow_run_id}/pipeline:
+    get:
+      tags:
+      - vigil
+      summary: Task Run Pipeline
+      description: 'The run view while it runs: per-step status, duration, tokens and cost, and one lane
+
+        per region, from the workflow''s step rows and the run index (never the unsealed
+
+        folder). A restricted run is 404 for a caller without vigil:restricted_read.'
+      operationId: get_v1_vigil_tasks_task_id_runs_workflow_run_id_pipeline_7cd8e9fc
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      - name: workflow_run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workflow Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Task Run Pipeline V1 Vigil Tasks  Task Id  Runs  Workflow Run Id  Pipeline
+                  Get
         '422':
           description: Validation Error
           content:
@@ -128239,6 +128320,25 @@ components:
       description: 'One in-container sign-in (subscription_sign_in.view): only the URL and code the CLI
 
         printed for the person, never anything else from its output.'
+    SignalPatch:
+      properties:
+        kind:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Kind
+        direction:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Direction
+        plane:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Plane
+      type: object
+      title: SignalPatch
     SignalSetImportBody:
       properties:
         name:
