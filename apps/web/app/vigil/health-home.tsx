@@ -26,8 +26,8 @@ import {
 import { AreaHead, Empty, Skeleton, useUrlState, writeUrl, type HeadTab } from "../infra/kit";
 import { openDockAbout } from "../../lib/dock-subject";
 import {
-  GRADE_TONE, availText, dayLabel, keptText, manifestUrl, openProblems, periodText, reportUrl, runFileUrl, runsUrl,
-  severityOf, shortDate,
+  GRADE_TONE, LEARNING_BASELINE_TIP, availText, contentReadError, dayLabel, isLearningBaseline, keptText, manifestUrl,
+  openProblems, periodText, reportUrl, runFileUrl, runsUrl, severityOf, shortDate,
   type ReportDoc, type ReportProblem, type Sparkline, type VigilManifest, type VigilRun,
 } from "../../lib/vigil";
 import {
@@ -60,8 +60,12 @@ export function latestReadable(runs: VigilRun[]): VigilRun | null {
 
 export function useReport(runId: string | null) {
   const got = useVigilRead<ReportDoc>(runId ? reportUrl(runId, "json") : null, 300_000);
-  return { ...got, error: got.errorStatus === 404 ? null : got.error };
+  return { ...got, error: contentReadError(got.errorStatus, got.error) };
 }
+
+/** A run named in the link that the index does not hold: gone, or restricted to people who may
+ *  see restricted regions (the API leaves such runs out rather than saying they exist). */
+export const HIDDEN_RUN = "This run is not there: it was removed, or it covers restricted regions you are not allowed to see.";
 
 export function HealthHome({ incidents, sre }: {
   projectId: string; actor: string; incidents?: React.ReactNode; sre?: React.ReactNode;
@@ -109,6 +113,7 @@ export function HealthHome({ incidents, sre }: {
       </div>
       <AreaHead area="vg" title="Health & Reports" tabs={tabs} active={url.view} onTab={setTab} />
       <ReadError error={runs.error} onRetry={runs.refresh} what="The run index" />
+      {url.run && !focus && !runs.loading ? <p className="vg-note" role="status" data-testid="vg-run-hidden">{HIDDEN_RUN}</p> : null}
       {url.view === "health" ? (
         runs.loading || report.loading ? <Skeleton testId="vg-health-loading" />
           : focus && doc ? (
@@ -143,7 +148,7 @@ export function useRunManifest(runId: string | null) {
 /** A JSON file of a run, through the API. A missing file is `data: null`, not an error. */
 export function useRunJson<T>(runId: string | null, path: string) {
   const got = useVigilRead<T>(runId ? runFileUrl(runId, path) : null, 300_000);
-  return { ...got, error: got.errorStatus === 404 ? null : got.error };
+  return { ...got, error: contentReadError(got.errorStatus, got.error) };
 }
 
 function NoReportsYet() {
@@ -312,6 +317,7 @@ export function ProblemCard({ p, onOpen }: { p: ReportProblem; onOpen: () => voi
           <Pill tone={sev.tone}>{sev.word} · {p.severity}</Pill>
           <Pill tone={v.tone}>{v.word}</Pill>
           {p.status !== "new" ? <Pill tone="mut">{p.status}</Pill> : null}
+          {p.findings.some(isLearningBaseline) ? <LearningPill testId={`vg-prob-learning-${p.id}`} /> : null}
         </div>
         {spark ? <Spark {...spark} label={`${p.sparkline?.signal ?? "signal"} against its normal range`} /> : null}
         <div className="vg-tags">
@@ -351,7 +357,7 @@ function ProblemsView({ run, doc, error, selected, onSelect }: {
         : problems.map((p) => <ProblemCard key={p.id} p={p} onOpen={() => onSelect(p.id)} />)}
       {doc?.pattern_shifts.length ? (
         <Card title="Weekly pattern shifts" sub="findings, not incidents" testId="vg-shifts">
-          <div className="vg-tags">{doc.pattern_shifts.map((f) => <span key={f.id} className="vg-tag">{f.region} · {f.signal}</span>)}</div>
+          <div className="vg-tags">{doc.pattern_shifts.map((f) => <span key={f.id} className="vg-tag" title={isLearningBaseline(f) ? LEARNING_BASELINE_TIP : undefined}>{f.region} · {f.signal}{isLearningBaseline(f) ? " · learning baseline" : ""}</span>)}</div>
         </Card>
       ) : null}
     </div>
@@ -388,6 +394,7 @@ function ProblemDetail({ run, p, onBack }: { run: VigilRun; p: ReportProblem; on
                 <span className="vg-tags">
                   {f.z !== null ? <Pill tone={f.severity >= 60 ? "bad" : "warn"}>z {f.z.toFixed(1)}</Pill> : null}
                   <Pill tone={(VERDICT[f.verdict] ?? VERDICT.unvalidated).tone}>{(VERDICT[f.verdict] ?? VERDICT.unvalidated).word}</Pill>
+                  {isLearningBaseline(f) ? <LearningPill testId={`vg-finding-learning-${f.id}`} /> : null}
                 </span>
               </div>
             ))}
@@ -476,11 +483,22 @@ function ReportsList({ runs, loading, onOpen, onChanged }: {
   );
 }
 
-export function RunState({ run }: { run: Pick<VigilRun, "tombstone" | "status" | "expires_at" | "legal_hold"> }) {
-  if (run.tombstone) return <Pill tone="mut" title={keptText(run)}>Deleted</Pill>;
-  if (run.status === "running") return <Pill tone="info">Running</Pill>;
-  if (run.status === "failed") return <Pill tone="bad">Failed</Pill>;
-  return <Pill tone="ok">Complete</Pill>;
+export function RunState({ run }: { run: Pick<VigilRun, "tombstone" | "status" | "expires_at" | "legal_hold" | "restricted"> }) {
+  const state = run.tombstone ? <Pill tone="mut" title={keptText(run)}>Deleted</Pill>
+    : run.status === "running" ? <Pill tone="info">Running</Pill>
+    : run.status === "failed" ? <Pill tone="bad">Failed</Pill>
+    : <Pill tone="ok">Complete</Pill>;
+  if (!run.restricted) return state;
+  return (
+    <span className="vg-tags">{state}
+      <Pill tone="info" title="It covers restricted regions: only people allowed to see restricted regions see this run" testId="vg-run-restricted">Restricted</Pill>
+    </span>
+  );
+}
+
+/** "Learning baseline" on a finding (or a problem with one): hard rules only, not statistics. */
+export function LearningPill({ testId }: { testId?: string }) {
+  return <Pill tone="mut" title={LEARNING_BASELINE_TIP} testId={testId}>Learning baseline</Pill>;
 }
 
 const COUNT_WORDS: Record<string, string> = {

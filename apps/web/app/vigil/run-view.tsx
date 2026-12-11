@@ -17,11 +17,11 @@ import React, { useState } from "react";
 
 import { Empty, Skeleton } from "../infra/kit";
 import {
-  fmtBytes, groupsUrl, lanesFor, periodText, regionsInScope, regionsUrl, runFileUrl, runUrl, settingsUrl, stepsFromFiles,
+  contentReadError, fmtBytes, groupsUrl, lanesFor, periodText, regionsInScope, regionsUrl, runFileUrl, runUrl, settingsUrl, stepsFromFiles,
   type SettingsView, type StepKey, type VigilGroup, type VigilRegion, type VigilRun,
 } from "../../lib/vigil";
 import { Card, Lanes, Pill, Pipeline, ReadError, StoreLine, useVigilRead } from "./kit";
-import { RunState, countsText, useRunJson, useRunManifest } from "./health-home";
+import { HIDDEN_RUN, RunState, countsText, useRunJson, useRunManifest } from "./health-home";
 
 export function RunView({ runId, onBack }: { runId: string; projectId: string; onBack: () => void }) {
   const run = useVigilRead<{ run: VigilRun }>(runUrl(runId), 10_000);
@@ -34,7 +34,15 @@ export function RunView({ runId, onBack }: { runId: string; projectId: string; o
   const settings = useVigilRead<SettingsView>(settingsUrl(), 300_000);
   const [step, setStep] = useState<StepKey | null>(null);
   if (run.loading) return <Skeleton testId="vg-run-loading" />;
-  if (!r) return <><ReadError error={run.error} onRetry={run.refresh} what="This run" /><Empty testId="vg-run-missing">No such run.</Empty></>;
+  if (!r) {
+    return (
+      <>
+        <button type="button" className="text-link" onClick={onBack} data-testid="vg-run-back">← Tasks</button>
+        {run.errorStatus === 404 || !run.error ? <Empty testId="vg-run-missing">{HIDDEN_RUN}</Empty>
+          : <ReadError error={run.error} onRetry={run.refresh} what="This run" />}
+      </>
+    );
+  }
 
   const files = manifest.data?.manifest.files ?? [];
   const paths = files.map((f) => f.path);
@@ -58,7 +66,7 @@ export function RunView({ runId, onBack }: { runId: string; projectId: string; o
       {r.status === "running" ? (
         <p className="vg-note">This run is still writing. Its files can be read once it is sealed; the steps fill in then.</p>
       ) : null}
-      <ReadError error={manifest.error} onRetry={manifest.refresh} what="This run's files" />
+      <ReadError error={contentReadError(manifest.errorStatus, manifest.error)} onRetry={manifest.refresh} what="This run's files" />
       <Pipeline nodes={steps.map((s) => ({
         key: s.key, name: s.name, state: s.state, model: s.model, tok: s.tok,
         meta: s.files.length ? `${s.files.length} file${s.files.length === 1 ? "" : "s"}` : s.state === "todo" && r.status === "complete" ? "not run" : "—",

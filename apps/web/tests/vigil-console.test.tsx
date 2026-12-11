@@ -18,6 +18,7 @@ import { isCommunityPrimaryNavVisible } from "../lib/edition";
 import {
   availText, enginesFrom, gradeOf, gradeText, keptText, lanesFor, overridesFrom, paramDoc, parseRegionInput,
   periodText, regionsInScope, reportFiles, ruleMatches, ruleText, setIn, stepsFromFiles, trafficShares,
+  contentReadError, isLearningBaseline, timezoneSuspect,
   type SettingsRegistry, type VigilRegion,
 } from "../lib/vigil";
 import { scheduleCron, scheduleText } from "../app/vigil/new-task";
@@ -184,6 +185,30 @@ describe("runs", () => {
   });
 });
 
+describe("what the engine doubts", () => {
+  it("says a suspect timezone in words, with the zone or offset it suggests", () => {
+    expect(timezoneSuspect({ timezone: "UTC", timezone_suspect: null })).toBeNull();
+    expect(timezoneSuspect({ timezone: "UTC", timezone_suspect: true })?.text).toMatch(/does not peak when UTC/);
+    const both = timezoneSuspect({ timezone: "UTC", timezone_suspect: { suggested_timezone: "Asia/Kolkata", suggested_offset: 5.5 } });
+    expect(both).toEqual({ text: "Its traffic peaks look shifted: suggested Asia/Kolkata (+5:30h from UTC).", suggest: "Asia/Kolkata" });
+    expect(timezoneSuspect({ timezone: "Europe/Dublin", timezone_suspect: { offset_h: -3 } })?.text).toContain("-3h from Europe/Dublin");
+    expect(timezoneSuspect({ timezone: null, timezone_suspect: { suggested_offset: "+05:00" } })?.suggest).toBeNull();
+  });
+
+  it("marks a finding from a series still learning its baseline", () => {
+    expect(isLearningBaseline({ notes: ["learning baseline: under 3 days of history, so only hard rules run"] })).toBe(true);
+    expect(isLearningBaseline({ learning_baseline: true })).toBe(true);
+    expect(isLearningBaseline({ notes: ["counter reset handled"] })).toBe(false);
+  });
+
+  it("says why run content would not open, and treats a hidden run as not there", () => {
+    expect(contentReadError(403, "forbidden")).toMatch(/run content access/);
+    expect(contentReadError(404, "no such run")).toBeNull();
+    expect(contentReadError(null, null)).toBeNull();
+    expect(contentReadError(500, "boom")).toBe("boom");
+  });
+});
+
 describe("a task's schedule", () => {
   it("is said in words and kept as a cron", () => {
     const s = { kind: "weekly" as const, time: "07:00", day: 0, tz: "Europe/London" };
@@ -264,13 +289,18 @@ describe("Regions", () => {
     routes["/v1/vigil/regions"] = { regions: [
       region("us-east-1", { tier: 0, traffic_weight: 3, groups: ["Big-6", "US"] }),
       region("me-central-2", { tier: 3, traffic_weight: 0, status: "building", groups: ["Build-out"] }),
-      region("ap-east-2", { traffic_weight: 1, status: "draining" })] };
+      region("ap-east-2", { traffic_weight: 1, status: "draining" }),
+      region("ap-south-2", { traffic_weight: 0, timezone: "UTC", timezone_suspect: { suggested_timezone: "Asia/Kolkata", suggested_offset: 5.5 } })] };
     routes["/v1/vigil/groups"] = { groups: [
       { name: "Big-6", tier: 0, restricted: false, rule: { kind: "top_traffic", n: 6 }, sort: 0, updated_at: null },
       { name: "Sovereign", tier: 1, restricted: true, rule: { kind: "regex", pattern: "gov|sov" }, sort: 1, updated_at: null }] };
     const { RegionsTab } = await import("../app/vigil/regions");
     await mount(<RegionsTab />);
-    expect(host.querySelector('[data-testid="vg-regions-count"]')?.textContent).toBe("3 regions · 2 groups");
+    expect(host.querySelector('[data-testid="vg-regions-count"]')?.textContent).toBe("4 regions · 2 groups");
+    const doubt = host.querySelector('[data-testid="vg-tz-suspect-ap-south-2"]');
+    expect(doubt?.textContent).toBe("Timezone? Asia/Kolkata");
+    expect(doubt?.getAttribute("title")).toContain("+5:30h from UTC");
+    expect(host.querySelector('[data-testid="vg-region-us-east-1"]')?.textContent).toContain("UTC");
     const row = host.querySelector('[data-testid="vg-region-us-east-1"]')?.textContent ?? "";
     expect(row).toContain("Big-6");
     expect(row).toContain("0 Critical");
@@ -427,7 +457,8 @@ function reportDoc() {
                         findings: [{ id: "f1", kind: "leak", direction: "up", signal: "worker_rss", region: "eu-west-1", service: "nginx-edge",
                                      start: "2026-12-03T13:52:00Z", end: null, start_ts: 100, end_ts: 200, observed: 1, expected: 1,
                                      magnitude_rel: 1, z: 7.4, severity: 86, detectors: ["leak"], verdict: "confirmed",
-                                     checks: [{ name: "1-minute requery", ok: true }], notes: [] }],
+                                     checks: [{ name: "1-minute requery", ok: true }],
+                                     notes: ["learning baseline: under 3 days of history, so only hard rules run"] }],
                         sparkline: { finding_id: "f1", t: [0, 1, 2, 3], v: [1, 2, 3, 4], band_lo: [0, 0, 0, 0], band_hi: [2, 2, 2, 2],
                                      window: [2, 3], unit: "bytes", signal: "worker_rss" },
                         tickets: [{ key: "JIRA-4471", title: "Checkout errors" }], root_cause: null }],
@@ -467,10 +498,28 @@ describe("Health & Reports", () => {
     expect(host.querySelector('[data-testid="vg-prob-P1"]')?.textContent).toContain("Confirmed");
     expect(host.querySelector('[data-testid="vg-prob-P1"]')?.textContent).toContain("JIRA-4471");
     expect(host.querySelector('[data-testid="vg-prob-P1"] svg.vg-spark')).not.toBeNull();
+    expect(host.querySelector('[data-testid="vg-prob-learning-P1"]')?.getAttribute("title")).toMatch(/only the hard rules ran/);
     expect(host.querySelector('[data-testid="vg-store"]')?.textContent).toContain("kept until Dec 29");
     // The dry run never becomes the landing report; the tabs hold what Reliability and AI SRE were.
     expect(calls.some((c) => c.url.includes("/reports/vr_dry/"))).toBe(false);
     const tabs = [...host.querySelectorAll('[role="tab"]')].map((t) => t.textContent);
     expect(tabs).toEqual(["Health", "Reports1", "Problems1", "Incidents", "AI SRE"]);
+  });
+});
+
+describe("restricted runs", () => {
+  it("are marked for whoever may see them, and a link to one the index leaves out says it is not there", async () => {
+    routes["/v1/vigil/runs"] = { runs: [{ ...RUN, restricted: true }] };
+    routes["/v1/vigil/reports/vr_1/json"] = reportDoc();
+    window.history.replaceState(null, "", "/?area=health&view=reports");
+    const { HealthHome } = await import("../app/vigil/health-home");
+    await mount(<HealthHome projectId="p1" actor="ceo" />);
+    expect(host.querySelector('[data-testid="vg-report-vr_1"] [data-testid="vg-run-restricted"]')).not.toBeNull();
+    await act(async () => { root?.unmount(); });
+    host.innerHTML = "";
+    routes["/v1/vigil/runs"] = { runs: [] };
+    window.history.replaceState(null, "", "/?area=health&view=reports&run=vr_hidden");
+    await mount(<HealthHome projectId="p1" actor="ceo" />);
+    expect(host.querySelector('[data-testid="vg-run-hidden"]')?.textContent).toMatch(/restricted regions you are not allowed to see/);
   });
 });

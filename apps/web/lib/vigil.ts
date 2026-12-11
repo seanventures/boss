@@ -23,9 +23,22 @@ export type VigilRegion = {
   groups: string[];
   manual_fields: string[];
   labels: Record<string, string>;
+  /** IANA timezone (default UTC): its days and hours of week are counted in it. */
+  timezone?: string | null;
+  /** The engine's doubt about that timezone (its traffic peaks sit at another offset), when it
+   *  has one: a flag, or what it suggests. Read through `timezoneSuspect`. */
+  timezone_suspect?: TimezoneSuspect | boolean | null;
   source: string | null;
   last_seen_at: string | null;
   updated_at: string | null;
+};
+
+export type TimezoneSuspect = {
+  suggested_timezone?: string | null;
+  /** Hours from the configured zone (+5, -3.5), or an offset string ("+05:00"). */
+  suggested_offset?: number | string | null;
+  offset_h?: number | null;
+  reason?: string | null;
 };
 
 export type GroupRule =
@@ -38,6 +51,8 @@ export type VigilGroup = {
   name: string;
   tier: number | null;
   restricted: boolean;
+  /** A timezone the group's rule gives its members (a region set by hand keeps its own). */
+  timezone?: string | null;
   rule: GroupRule | null;
   sort: number;
   updated_at: string | null;
@@ -74,6 +89,9 @@ export type VigilRun = {
   bytes: number;
   checksum: string | null;
   legal_hold: boolean;
+  /** Its scope includes a restricted region group: only people who may see restricted regions
+   *  get it at all (the index leaves it out for everyone else, and its files answer 404). */
+  restricted?: boolean;
   period_start: string | null;
   period_end: string | null;
   created_at: string | null;
@@ -714,6 +732,8 @@ export type ReportFinding = {
   magnitude_rel: number | null; z: number | null; severity: number; detectors: string[]; verdict: string;
   checks: { name?: string; check?: string; ok?: boolean; passed?: boolean; detail?: string; verdict?: string; [k: string]: unknown }[];
   notes: string[];
+  /** Hard rules only: the series has under 3 days of history (S2 profiling). */
+  learning_baseline?: boolean;
 };
 export type Sparkline = { finding_id: string; t: number[]; v: (number | null)[]; band_lo: (number | null)[]; band_hi: (number | null)[];
                           window: [number, number]; unit: string | null; signal: string };
@@ -756,4 +776,47 @@ export function openProblems(doc: ReportDoc | null | undefined): ReportProblem[]
   if (!doc) return [];
   return [...doc.problems.new, ...doc.problems.ongoing, ...doc.problems.recurring]
     .sort((a, b) => b.severity - a.severity || a.region_tier - b.region_tier);
+}
+
+
+// ── region timezones and the learning baseline ─────────────────────────────────────────────────
+
+function offsetText(v: number | string | null | undefined): string | null {
+  if (v === null || v === undefined || v === "") return null;
+  if (typeof v === "string") return v;
+  if (!Number.isFinite(v) || v === 0) return null;
+  const h = Math.trunc(v), m = Math.round(Math.abs(v - h) * 60);
+  return `${v > 0 ? "+" : "-"}${Math.abs(h)}${m ? `:${String(m).padStart(2, "0")}` : ""}h`;
+}
+
+/**
+ * What the engine doubts about a region's timezone, in words, or null when it has no doubt. The
+ * suggestion is the zone it would use instead, or the offset its traffic peaks sit at.
+ */
+export function timezoneSuspect(r: Pick<VigilRegion, "timezone" | "timezone_suspect">): { text: string; suggest: string | null } | null {
+  const s = r.timezone_suspect;
+  if (!s) return null;
+  const zone = r.timezone || "UTC";
+  if (s === true) return { text: `Its traffic does not peak when ${zone} says it should: check the timezone.`, suggest: null };
+  const off = offsetText(s.suggested_offset ?? s.offset_h);
+  const suggest = s.suggested_timezone || null;
+  const what = suggest && off ? `${suggest} (${off} from ${zone})` : suggest ? suggest : off ? `${off} from ${zone}` : null;
+  const text = what ? `Its traffic peaks look shifted: suggested ${what}.` : `Its traffic does not peak when ${zone} says it should: check the timezone.`;
+  return { text: s.reason ? `${text} ${s.reason}` : text, suggest };
+}
+
+/** S2 profiling: a series with under 3 days of history runs hard rules only ("learning baseline").
+ *  A finding says so in its notes (or a flag); the console marks it so nobody reads it as a
+ *  statistical finding. */
+export const LEARNING_BASELINE_TIP = "Under 3 days of history: only the hard rules ran. Statistical detection starts once the baseline is learned.";
+export function isLearningBaseline(f: { notes?: string[] | null; learning_baseline?: boolean | null }): boolean {
+  return Boolean(f.learning_baseline) || (f.notes ?? []).some((n) => /learning baseline/i.test(n));
+}
+
+/** What a failed run-content read means, in words (S1: run_content:read; restricted runs 404). */
+export function contentReadError(status: number | null | undefined, error: string | null): string | null {
+  if (!error) return null;
+  if (status === 403) return "Opening a run's reports and files needs run content access (owners, admins and operators have it).";
+  if (status === 404) return null;
+  return error;
 }

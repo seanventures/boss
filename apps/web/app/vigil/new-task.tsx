@@ -17,10 +17,10 @@ import {
 } from "@phosphor-icons/react";
 
 import {
-  getIn, groupsUrl, regionsUrl, settingsUrl, storeHealthUrl,
+  getIn, groupsUrl, regionsUrl, settingsUrl, storeHealthUrl, timezoneSuspect,
   type RegionSelector, type ResolvedSelector, type SettingsView, type VigilGroup, type VigilRegion,
 } from "../../lib/vigil";
-import { Btn, Card, Chip, Pill, useVigilRead } from "./kit";
+import { Btn, Card, Chip, Pill, useHere, useVigilRead } from "./kit";
 import { HEALTH_SKILL_KIND, draftWithBoss } from "./health-models";
 import { vgWrite } from "./write";
 
@@ -137,6 +137,7 @@ function SignalsStep({ d, patch }: StepProps) {
 }
 
 function RegionsStep({ d, patch }: StepProps) {
+  const here = useHere();
   const groups = useVigilRead<{ groups: VigilGroup[] }>(groupsUrl(), 300_000);
   const regions = useVigilRead<{ regions: VigilRegion[] }>(regionsUrl(), 300_000);
   const settings = useVigilRead<SettingsView>(settingsUrl(), 300_000);
@@ -168,6 +169,10 @@ function RegionsStep({ d, patch }: StepProps) {
   const cap = Number(getIn(settings.data?.effective, "parallelism.cap") ?? 12);
   const reserve = Number(getIn(settings.data?.effective, "parallelism.cpu_reserve") ?? 1);
   const draining = all.filter((r) => r.status === "draining");
+  // Regions in this selection whose timezone the engine doubts: a wrong zone shifts every
+  // hour-of-week baseline, so it is said before the task is made, with what it suggests.
+  const picked = new Set((resolved?.regions ?? []).map((r) => r.key));
+  const doubtful = all.filter((r) => picked.has(r.key)).map((r) => ({ r, d: timezoneSuspect(r) })).filter((x) => x.d);
   return (
     <div className="vg-row">
       <Card title="3 · Regions" testId="vg-new-regions">
@@ -202,6 +207,19 @@ function RegionsStep({ d, patch }: StepProps) {
               {Object.keys(resolved.by_group).length ? <> · {Object.entries(resolved.by_group).map(([g, n]) => `${n} ${g}`).join(", ")}</> : null}
               {" "}· tier 0 first, then by traffic</>
           ) : "…"}</dd>
+          {doubtful.length ? (
+            <>
+              <dt>Timezones</dt>
+              <dd data-testid="vg-sel-tz-suspect">
+                <span className="vg-err">{doubtful.length} region{doubtful.length === 1 ? "" : "s"} may have the wrong timezone:</span>
+                <div className="vg-col" style={{ gap: 2, marginTop: 4 }}>
+                  {doubtful.slice(0, 5).map(({ r, d }) => <span key={r.key} className="vg-s"><span className="vg-mono">{r.key}</span> ({r.timezone || "UTC"}): {d?.text}</span>)}
+                  {doubtful.length > 5 ? <span className="vg-s">and {doubtful.length - 5} more</span> : null}
+                  <a className="text-link" href={here({ area: "tasks", view: "regions", new: null })}>Fix in Regions</a>
+                </div>
+              </dd>
+            </>
+          ) : null}
           <dt>At once</dt><dd>Auto: free CPU cores − {reserve}, the metrics source's rate limit, at most <span className="vg-mono">{cap}</span></dd>
           <dt>If one fails</dt><dd>Retry twice, then mark it "not collected"; the report still goes out</dd>
           <dt>Peer check</dt><dd>Each region against its group's median (Settings › Detection)</dd>

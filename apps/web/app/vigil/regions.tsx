@@ -21,7 +21,7 @@ import {
 
 import { Drawer, DrawerSection, Empty, FindBox, Sheet, Skeleton } from "../infra/kit";
 import {
-  REGION_STATUSES, STATUS_TONE, STATUS_WORD, TIER_WORDS, groupsUrl, parseRegionInput, pct, validRegionKey,
+  REGION_STATUSES, STATUS_TONE, STATUS_WORD, TIER_WORDS, groupsUrl, parseRegionInput, pct, timezoneSuspect, validRegionKey,
   regionsUrl, ruleMatches, ruleText, tierLabel, trafficShares,
   type DiscoverResult, type GroupRule, type RegionStatus, type VigilGroup, type VigilRegion,
 } from "../../lib/vigil";
@@ -82,7 +82,7 @@ export function RegionsTab() {
           ) : (
             <div className="vg-table-wrap">
               <table className="vg-table" data-testid="vg-regions-table">
-                <thead><tr><th>Region</th><th>Groups</th><th>Tier</th><th title="Share of the catalogue's request volume, last 4 weeks">Traffic share</th><th>Status</th></tr></thead>
+                <thead><tr><th>Region</th><th>Groups</th><th>Tier</th><th title="Days and hours of week are counted in this zone">Timezone</th><th title="Share of the catalogue's request volume, last 4 weeks">Traffic share</th><th>Status</th></tr></thead>
                 <tbody>
                   {shown.map((r) => (
                     <tr key={r.key} data-clickable="true" tabIndex={0} data-testid={`vg-region-${r.key}`}
@@ -91,11 +91,12 @@ export function RegionsTab() {
                       <td className="vg-nowrap"><span className="vg-mono">{r.key}</span>{r.display_name !== r.key ? <div className="vg-s">{r.display_name}</div> : null}</td>
                       <td><span className="vg-tags">{r.groups.length ? r.groups.map((g) => <span key={g} className="vg-tag">{g}</span>) : <span className="vg-s">—</span>}</span></td>
                       <td className="vg-nowrap">{tierLabel(r.tier)}{r.manual_fields.includes("tier") ? <span className="vg-s" title="Set by hand: rules leave it alone"> ✎</span> : null}</td>
+                      <td className="vg-nowrap"><TimezoneCell region={r} /></td>
                       <td className="vg-mono">{r.status === "retired" ? "—" : pct(shares[r.key] ?? 0)}</td>
                       <td><Pill tone={STATUS_TONE[r.status]}>{STATUS_WORD[r.status]}</Pill></td>
                     </tr>
                   ))}
-                  {!shown.length ? <tr><td colSpan={5} className="vg-s">No region matches “{query}”.</td></tr> : null}
+                  {!shown.length ? <tr><td colSpan={6} className="vg-s">No region matches “{query}”.</td></tr> : null}
                 </tbody>
               </table>
             </div>
@@ -108,6 +109,17 @@ export function RegionsTab() {
       {adding ? <AddRegionsSheet mode={adding} known={all} onClose={() => setAdding(null)} onDone={refresh} /> : null}
       {rule ? <GroupRuleSheet group={rule.group} regions={all} existing={gs} onClose={() => setRule(null)} onDone={refresh} /> : null}
     </div>
+  );
+}
+
+/** A region's timezone, and the engine's doubt about it when it has one. */
+export function TimezoneCell({ region }: { region: Pick<VigilRegion, "key" | "timezone" | "timezone_suspect" | "manual_fields"> }) {
+  const doubt = timezoneSuspect(region);
+  return (
+    <span className="vg-tags" style={{ alignItems: "center" }}>
+      <span className="vg-mono vg-s">{region.timezone || "UTC"}{region.manual_fields.includes("timezone") ? " ✎" : ""}</span>
+      {doubt ? <Pill tone="warn" title={doubt.text} testId={`vg-tz-suspect-${region.key}`}>{doubt.suggest ? `Timezone? ${doubt.suggest}` : "Timezone?"}</Pill> : null}
+    </span>
   );
 }
 
@@ -143,6 +155,7 @@ function GroupRules({ groups, loading, error, onRetry, onOpen, onApplied }: {
                 <b>{g.name}</b>
                 {g.tier !== null ? <span className="vg-s">tier {g.tier}</span> : null}
                 {g.restricted ? <Pill tone="info" title="Only people allowed to see restricted regions see this group">Restricted view</Pill> : null}
+                {g.timezone ? <span className="vg-s vg-mono" title="Its members' timezone, unless set by hand">{g.timezone}</span> : null}
                 <span className="vg-spacer" /><PencilSimple size={13} aria-hidden />
               </span>
               <span className="vg-mono vg-s">{ruleText(g.rule)}</span>
@@ -164,8 +177,11 @@ function RegionDrawer({ region, groups, onClose, onSaved }: {
   const [tier, setTier] = useState(region.tier);
   const [status, setStatus] = useState<RegionStatus>(region.status);
   const [picked, setPicked] = useState<string[]>(region.groups);
+  const [zone, setZone] = useState(region.timezone || "UTC");
   const [busy, setBusy] = useState(false);
+  const doubt = timezoneSuspect(region);
   const body: Record<string, unknown> = {};
+  if (zone.trim() && zone.trim() !== (region.timezone || "UTC")) body.timezone = zone.trim();
   if (display !== region.display_name) body.display_name = display;
   if (tier !== region.tier) body.tier = tier;
   if (status !== region.status) body.status = status;
@@ -205,6 +221,9 @@ function RegionDrawer({ region, groups, onClose, onSaved }: {
               {TIER_WORDS.map((w, i) => <option key={w} value={i}>{i} {w}</option>)}
             </select>
           </label>
+          <label className="field" title="An IANA name such as Europe/Dublin: the region's days and hours of week are counted in it"><span>Timezone</span>
+            <input className="input vg-mono" value={zone} list="vg-tz-list" data-testid="vg-region-timezone" onChange={(e) => setZone(e.target.value)} />
+          </label>
           <label className="field" title="A retired region is never collected"><span>Status</span>
             <select className="input" value={status} onChange={(e) => setStatus(e.target.value as RegionStatus)} data-testid="vg-region-status">
               {REGION_STATUSES.map((s) => <option key={s} value={s}>{STATUS_WORD[s]}</option>)}
@@ -212,6 +231,15 @@ function RegionDrawer({ region, groups, onClose, onSaved }: {
           </label>
         </div>
       </DrawerSection>
+      <datalist id="vg-tz-list">{TZ_NAMES.map((z) => <option key={z} value={z} />)}</datalist>
+      {doubt ? (
+        <div className="vg-card vg-pad vg-col" style={{ borderColor: "var(--amber)", marginTop: 8 }} role="note" data-testid="vg-region-tz-suspect">
+          <span><b>Timezone?</b> {doubt.text}</span>
+          {doubt.suggest && doubt.suggest !== zone ? (
+            <div className="vg-acts"><Btn icon={ArrowsClockwise} testId="vg-region-tz-use" onClick={() => setZone(doubt.suggest as string)}>Use {doubt.suggest}</Btn></div>
+          ) : null}
+        </div>
+      ) : null}
       <DrawerSection label="Groups" testId="vg-region-groups">
         {groups.length ? (
           <div className="vg-chips">
@@ -342,6 +370,7 @@ function GroupRuleSheet({ group, regions, existing, onClose, onDone }: {
   const [name, setName] = useState(group?.name ?? "");
   const [tier, setTier] = useState<string>(group?.tier === null || group?.tier === undefined ? "" : String(group.tier));
   const [restricted, setRestricted] = useState(group?.restricted ?? false);
+  const [zone, setZone] = useState(group?.timezone ?? "");
   const [kind, setKind] = useState<RuleKind>(r0?.kind ?? "regex");
   const [pattern, setPattern] = useState(r0?.kind === "regex" ? r0.pattern : "");
   const [label, setLabel] = useState(r0?.kind === "label" ? r0.label : "");
@@ -358,7 +387,7 @@ function GroupRuleSheet({ group, regions, existing, onClose, onDone }: {
   const nameTaken = !group && existing.some((g) => g.name === name.trim());
   const save = async () => {
     setBusy(true);
-    const body = { tier: tier === "" ? null : Number(tier), restricted, rule };
+    const body = { tier: tier === "" ? null : Number(tier), restricted, rule, timezone: zone.trim() || null };
     const got = group
       ? await vgWrite(`/v1/vigil/groups/${encodeURIComponent(group.name)}`, body, `Save group ${group.name}`, "PATCH")
       : await vgWrite("/v1/vigil/groups", { name: name.trim(), sort: existing.length, ...body }, `Add group ${name.trim()}`, "POST");
@@ -386,6 +415,10 @@ function GroupRuleSheet({ group, regions, existing, onClose, onDone }: {
               <option value="">No tier</option>
               {TIER_WORDS.map((w, i) => <option key={w} value={i}>{i} {w}</option>)}
             </select>
+          </label>
+          <label className="field" title="Optional: members take this IANA timezone unless set by hand"><span>Timezone</span>
+            <input className="input vg-mono" value={zone} placeholder="none" list="vg-tz-list-g" data-testid="vg-rule-timezone" onChange={(e) => setZone(e.target.value)} />
+            <datalist id="vg-tz-list-g">{TZ_NAMES.map((z) => <option key={z} value={z} />)}</datalist>
           </label>
           <label className="field" title="Fills the group"><span>Rule</span>
             <select className="input" value={kind} onChange={(e) => setKind(e.target.value as RuleKind)} data-testid="vg-rule-kind">
@@ -444,5 +477,13 @@ function GroupRuleSheet({ group, regions, existing, onClose, onDone }: {
     </Sheet>
   );
 }
+
+/** The browser's own IANA list (every zone it knows), for the timezone pickers' suggestions. */
+const TZ_NAMES: string[] = (() => {
+  try {
+    const f = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf;
+    return f ? ["UTC", ...f("timeZone")] : ["UTC"];
+  } catch { return ["UTC"]; }
+})();
 
 export const _test = { GroupRuleSheet, AddRegionsSheet, RegionDrawer };
