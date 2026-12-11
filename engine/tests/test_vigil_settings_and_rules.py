@@ -33,7 +33,7 @@ def test_the_stored_json_round_trips_through_the_dataclasses():
     org = {"sensitivity": 6, "detectors": {"latency": {"pattern": {"enabled": False}}},
            "tiers": {"0": {"sensitivity": 7.5}}, "root_cause": {"engine": "codex",
                                                                "model": "gpt-5-codex"},
-           "sources": {"allowed_hosts": ["prom.example.com", "10.0.0.0/8"]}}
+           "sources": {"allowed_hosts": ["prom.example.com", "93.184.216.0/24"]}}
     stored = json.loads(json.dumps(ss.validate(org)))
     a = VigilSettings().merged(stored)
     full = json.loads(json.dumps(a.to_dict()))
@@ -43,7 +43,7 @@ def test_the_stored_json_round_trips_through_the_dataclasses():
     assert b.root_cause.engine == "codex" and b.root_cause.model == "gpt-5-codex"
     assert b.tiers[0]["sensitivity"] == 7.5
     assert not b.detectors["latency"]["pattern"].enabled
-    assert b.sources.allowed_hosts == ["prom.example.com", "10.0.0.0/8"]
+    assert b.sources.allowed_hosts == ["prom.example.com", "93.184.216.0/24"]
 
 
 def test_merge_is_deep_and_lists_replace():

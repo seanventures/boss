@@ -93,3 +93,47 @@ def test_a_restricted_run_is_hidden_from_a_task_s_runs_and_reports(engine, world
     assert run_ids(world.owner, "runs") == {shown, hidden}
     assert run_ids(world.owner, "reports") == {shown, hidden}
     assert _get(world, world.owner, client, f"/v1/vigil/reports/{hidden}/html").status_code == 200
+
+
+def test_a_group_marked_restricted_later_hides_its_older_runs(engine, world, client, store):
+    """Restricted is decided when a run is READ: the groups its scope covered against the
+    groups restricted NOW (#542 review)."""
+    tid = f"vt_{uuid.uuid4().hex[:16]}"
+    group = f"Sov-{uuid.uuid4().hex[:6]}"
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO vigil_region_groups (org_id, name, restricted) "
+                       "VALUES (:o, :n, false)"), {"o": world.org, "n": group})
+        c.execute(text("INSERT INTO vigil_tasks (org_id, id, project_id, name, created_by) "
+                       "VALUES (:o, :i, :p, 'Later', 'test')"),
+                  {"o": world.org, "i": tid, "p": world.project_a})
+        folder = runs.open_run(c, store, org_id=world.org, project_id=world.project_a,
+                               task_id=tid, period_start=NOW - timedelta(days=7),
+                               period_end=NOW)
+        folder.put("report/v1.html", b"<h1>Weekly</h1>")
+        runs.record_groups(c, folder.manifest.run_id, [group])
+        runs.complete(c, folder, counts={"findings": 1})
+    rid = folder.manifest.run_id
+    assert _get(world, world.operator, client, f"/v1/vigil/runs/{rid}").status_code == 200
+    assert _get(world, world.operator, client, f"/v1/vigil/reports/{rid}/html").status_code \
+        == 200
+    with engine.begin() as c:
+        c.execute(text("UPDATE vigil_region_groups SET restricted = true WHERE org_id = :o "
+                       "AND name = :n"), {"o": world.org, "n": group})
+    assert _get(world, world.operator, client, f"/v1/vigil/runs/{rid}").status_code == 404
+    assert _get(world, world.operator, client, f"/v1/vigil/reports/{rid}/html").status_code \
+        == 404
+    listed = _get(world, world.operator, client, f"/v1/vigil/tasks/{tid}/reports").json()
+    assert listed["reports"] == []
+    assert _get(world, world.owner, client, f"/v1/vigil/runs/{rid}").json()["run"]["restricted"]
+
+
+def test_reading_tasks_and_runs_writes_nothing(engine, world, client, store, monkeypatch):
+    """GETs are read-only: closing ended runs happens under the retention lease."""
+    from boss_engine.vigil import tasks
+
+    def boom(*_a, **_k):
+        raise AssertionError("a GET tried to reconcile (write)")
+
+    monkeypatch.setattr(tasks, "reconcile", boom)
+    monkeypatch.setattr(tasks, "reconcile_all", boom)
+    assert _get(world, world.owner, client, "/v1/vigil/tasks").status_code == 200

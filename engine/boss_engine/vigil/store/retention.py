@@ -180,7 +180,18 @@ def tick(engine: Any, settings: Any, *, lease_s: float,
 
     if not holds(engine, LEASE, ttl_seconds=lease_s):
         return None
-    return sweep(engine, settings, store=store)
+    out = sweep(engine, settings, store=store)
+    # Under the same lease (S4): close the runs whose workflow ended without finishing them,
+    # so no GET has to write (vigil.tasks.reconcile_all).
+    try:
+        from ..tasks import reconcile_all
+
+        closed = reconcile_all(engine, settings)
+        if isinstance(out, dict):
+            out["runs_closed"] = closed
+    except Exception:  # noqa: BLE001 — the next pass tries again
+        _log.warning("vigil: closing ended runs failed", exc_info=True)
+    return out
 
 
 def start(engine: Any, settings: Any) -> bool:

@@ -768,7 +768,6 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
     def list_tasks(request: Request, include_archived: bool = False) -> dict[str, Any]:
         org = _org(request)
         with begin(engine) as c:
-            tasks.reconcile(c, settings(), org)
             return {"tasks": tasks.list_tasks(c, org, include_archived=include_archived,
                                               may_see_restricted=_restricted_ok(request, c, org))}
 
@@ -882,7 +881,6 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         org = _org(request)
         with begin(engine) as c:
             _task_or_404(c, org, task_id)
-            tasks.reconcile(c, settings(), org)
             return {"runs": tasks.task_runs(c, org, task_id, limit=limit,
                                             may_see_restricted=_restricted_ok(request, c, org))}
 
@@ -896,7 +894,8 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         org = _org(request)
         with begin(engine) as c:
             got = tasks.pipeline_view(c, org, task_id, workflow_run_id,
-                                      may_see_restricted=_restricted_ok(request, c, org))
+                                      may_see_restricted=_restricted_ok(request, c, org),
+                                      app_settings=settings())
         if got is None:
             raise HTTPException(status_code=404, detail="no such run of this task")
         return {"pipeline": got}
@@ -1128,6 +1127,22 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
                                         now=_as_of(body.as_of))
         return {"ok": not problems and (live is None or bool(live.get("ok"))),
                 "problems": problems, "live": live}
+
+    @router.get("/runs/{run_id}/confluence/{consent_id}")
+    @permit(P.RUN_CONTENT_READ, scope=Scope.of("vigil_run", path="run_id"))
+    def confluence_publish_view(request: Request, run_id: str, consent_id: str
+                                ) -> dict[str, Any]:
+        """The approver's view of a pending Confluence publish of this run's report: the diff,
+        rendered now from the store against the page as it is, or ``report_expired``. The
+        consent and the decision hold a reference only (vigil/publish.py)."""
+        from boss_engine.vigil import publish
+
+        _content_row(request, run_id)
+        with begin(engine) as c:
+            got = publish.view(c, settings(), consent_id, run_id=run_id)
+        if got is None:
+            raise HTTPException(status_code=404, detail="no such publish of this run")
+        return {"publish": got}
 
     # ── the store and the Operations project ────────────────────────────────────────────────
     @router.get("/store/health")

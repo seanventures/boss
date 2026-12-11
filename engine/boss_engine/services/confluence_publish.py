@@ -41,6 +41,10 @@ CLAIM_TTL = "10 minutes"
 DISPATCH = "thread"
 
 
+class _Skip(Exception):
+    """Nothing to write (a Vigil report that can no longer be read)."""
+
+
 class ConfluencePublishError(Exception):
     """A refusal in words: the proposal is malformed, or the connection is gone."""
 
@@ -253,7 +257,21 @@ def _publish_one(engine: Any, app_settings: Any, consent: dict[str, Any], token:
     failure: Optional[str] = None
     page = None
     client = None
+    if proposed.get("markdown_ref") and "markdown" not in proposed:
+        # A Vigil report (vigil/publish.py): the consent holds a reference, never the text.
+        # The Markdown is read from the run's folder now, checked against its sha256; a report
+        # retention deleted can no longer be published.
+        from ..vigil.publish import EXPIRED, resolve_markdown
+
+        markdown, why = resolve_markdown(engine, app_settings, proposed["markdown_ref"])
+        if markdown is None:
+            failure = ("the report expired (retention deleted its run); propose it again from a "
+                       "newer run" if why == EXPIRED else str(why))
+        else:
+            proposed["markdown"] = markdown
     try:
+        if failure is not None:
+            raise _Skip()
         with engine.begin() as db:
             _row, client = docs_connections.client_for(db, app_settings, project_id)
         who = consent.get("decided_by") or "a person"
@@ -266,11 +284,13 @@ def _publish_one(engine: Any, app_settings: Any, consent: dict[str, Any], token:
             page = client.create_page(space=proposed["space"], title=proposed["title"],
                                       markdown=proposed["markdown"],
                                       parent_id=proposed.get("parent_id") or None)
+    except _Skip:
+        pass
     except VersionConflict as stale:
         failure = f"{stale} Ask for a new proposal."
     except TicketSystemError as refused:
         failure = str(refused)
-    if failure is not None and client is not None:
+    if failure is not None and client is not None and "markdown" in proposed:
         # A timeout, a 5xx, a 409 or a duplicate title may follow a write that DID land (the
         # write is never re-sent). Read the page back before calling it a failure.
         landed = client.written_page(
