@@ -150,14 +150,19 @@ def build_peers(n: int = 6):
 
 
 def replay(n: int = 6):
+    import time
+
     series, base, labels, types, tzs = build(n)
+    t0 = time.perf_counter()
     findings = detect(series, baseline=base, timezones=tzs)
     pgroups, tzmap, groups = build_peers(n)
     for s, b, lab, ty in pgroups:
         findings += detect(s, baseline=b, peers=groups, timezones=tzmap)
         labels += lab
         types.update(ty)
-    return score(findings, labels, types)
+    res = score(findings, labels, types)
+    res.seconds = time.perf_counter() - t0
+    return res
 
 
 if __name__ == "__main__":
