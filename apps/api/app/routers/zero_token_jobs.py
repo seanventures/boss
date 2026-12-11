@@ -29,6 +29,12 @@ class ZeroTokenRunBody(BaseModel):
     actor: Optional[str] = None
 
 
+class ZeroTokenTickBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    actor: Optional[str] = None
+    limit: int = Field(default=10, ge=1, le=50)
+
+
 class LearnedSkillsDetectBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     project_id: str = Field(min_length=1, max_length=200)
@@ -48,6 +54,7 @@ def build_zero_token_and_learned_skills_router(
     engine,
     require_reader: Callable[..., None],
     require_write_actor: Callable[..., str],
+    operable: Optional[Callable[..., list[str]]] = None,
 ) -> APIRouter:
     from boss_engine.services import learned_skills, zero_token_jobs
 
@@ -93,6 +100,23 @@ def build_zero_token_and_learned_skills_router(
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             except zero_token_jobs.ZeroTokenJobError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/v1/zero-token-jobs/tick")
+    @permit(P.SYSTEM_OPERATE, scope=Scope.org())
+    def tick_zero_token_jobs(payload: ZeroTokenTickBody) -> dict:
+        """Run every zero-token job whose cadence has come round (BOSSAPP-1672). Called by the
+        worker once a minute. Install-wide; the caller's authority is checked project by
+        project (`operable`), and each due run is claimed once across every worker and API
+        process (zero_token_jobs.claim), so nothing is held here."""
+        from boss_engine.db import background
+
+        with background():
+            with begin(engine) as c:
+                due = zero_token_jobs.due_project_ids(c)
+                allowed = operable(c, due, payload.actor) if operable is not None else due
+            if not allowed:
+                return {"due": 0, "ran": []}
+            return zero_token_jobs.run_due(engine, project_ids=allowed, limit=payload.limit)
 
     @router.get("/v1/zero-token-jobs/{job_id}/runs")
     @permit(P.WORKFLOW_READ, scope=Scope.project(query="project_id"))

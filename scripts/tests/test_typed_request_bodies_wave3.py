@@ -25,7 +25,7 @@ WAVE3_OPERATIONS = {('post', '/v1/agent-runs/{run_id}/resume'): ['worker_id', 'j
  ('post', '/v1/console/v2/autonomy'): ['project_id', 'actor'],
  ('post', '/v1/console/v2/autonomy/apply'): ['project_id'],
  ('post', '/v1/delivery-workflows/run-capabilities'): ['project_id'],
- ('post', '/v1/delivery-workflows/schedules/tick'): ['project_id'],
+ ('post', '/v1/delivery-workflows/schedules/tick'): [],
  ('post', '/v1/discoveries'): [],
  ('post', '/v1/discoveries/{run_id}/promote'): [],
  ('post', '/v1/elastic/capacity'): ['project_id', 'desired_workers'],

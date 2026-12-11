@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import text
@@ -902,10 +902,25 @@ def _activity(connection: Connection, project_id: str, row: Any, gate: dict[str,
         {"p": project_id, "since": since, "kinds": kinds, "s": row["id"]}).scalar() or 0)
 
 
+def due_project_ids(connection: Connection, *, now: Optional[datetime] = None) -> list[str]:
+    """The live projects that have a schedule due (or a coalesced firing held). What the
+    install-wide tick asks first, so it can check the caller's authority project by project
+    before it claims anything."""
+    from . import projects_archive
+
+    now = now or datetime.now(timezone.utc)
+    return [str(r[0]) for r in connection.execute(text(
+        "SELECT DISTINCT project_id FROM workflow_schedules "
+        "WHERE enabled AND (next_run_at <= :now OR coalesced_pending) AND "
+        + projects_archive.live_sql("workflow_schedules.project_id")
+        + " ORDER BY project_id"), {"now": now}).all()]
+
+
 def run_due(
     connection: Connection,
     *,
-    project_id: str,
+    project_id: Optional[str] = None,
+    project_ids: Optional[Sequence[str]] = None,
     now: Optional[datetime] = None,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
@@ -932,57 +947,76 @@ def run_due(
     """
     from . import projects_archive
 
+    # ONE PROJECT (`project_id`) OR SEVERAL (`project_ids`, the install-wide tick: every live
+    # project the caller may operate in, BOSSAPP-1671). Schedules used to fire only in the
+    # worker's default project; one in any other project silently never ran.
+    if project_id is not None:
+        scope = [project_id]
+    elif project_ids is not None:
+        scope = sorted({str(p) for p in project_ids if p})
+    else:
+        raise ValueError("run_due needs project_id or project_ids")
+    if not scope:
+        return []
     # AN ARCHIVED PROJECT'S SCHEDULES DO NOT FIRE, and are not advanced either: on restore each
     # one fires once (next_occurrence is computed from now), never once per missed slot.
-    if projects_archive.is_archived(connection, project_id):
+    if project_id is not None and projects_archive.is_archived(connection, project_id):
         return []
     now = now or datetime.now(timezone.utc)
     due_rows = connection.execute(
         text(
-            """
-            SELECT * FROM workflow_schedules
-            WHERE project_id = :p AND enabled AND (next_run_at <= :now OR coalesced_pending)
-            ORDER BY next_run_at
-            LIMIT :limit
-            FOR UPDATE SKIP LOCKED
-            """
+            "SELECT * FROM workflow_schedules "
+            "WHERE project_id = ANY(:ps) AND enabled AND (next_run_at <= :now OR coalesced_pending) "
+            "AND " + projects_archive.live_sql("workflow_schedules.project_id") + " "
+            "ORDER BY next_run_at LIMIT :limit FOR UPDATE OF workflow_schedules SKIP LOCKED"
         ),
-        {"p": project_id, "now": now, "limit": int(limit)},
+        {"ps": scope, "now": now, "limit": int(limit)},
     ).mappings().all()
 
     started: list[dict[str, Any]] = []
     for row in due_rows:
-        try:
-            fires, skipped, following = plan_firings(row, now)
-        except ScheduleError as error:
-            # A cron expression that can no longer come round: stop it, saying why.
-            connection.execute(text(
-                "UPDATE workflow_schedules SET enabled = FALSE, last_error = :e, updated_at = now() "
-                "WHERE id = :i"), {"e": str(error)[:500], "i": row["id"]})
-            started.append({"schedule_id": row["id"], "name": row["name"], "error": str(error),
-                            "disabled": True})
-            continue
-        pending = bool(row.get("coalesced_pending"))
-        if not fires and not skipped and pending:
-            # Not due: only the firing held back for a run that was still going.
-            fires, following = [now], row["next_run_at"]
-        for at, why in skipped:
-            _record(connection, project_id, row, at, "suppressed", reason=why)
-        if not fires:
-            connection.execute(text(
-                "UPDATE workflow_schedules SET next_run_at = :due, updated_at = now() WHERE id = :i"),
-                {"due": following, "i": row["id"]})
-            started.append({"schedule_id": row["id"], "name": row["name"], "skipped": len(skipped),
-                            "reason": skipped[-1][1] if skipped else None,
-                            "next_run_at": following.isoformat()})
-            continue
-        held = _hold_back(connection, project_id, row, fires, following, now, pending)
-        if held is not None:
-            started.append(held)
-            continue
-        for at in fires:
-            started.append(_fire(connection, project_id, row, at, following, now))
+        project_id = str(row["project_id"])
+        # Every entry names its project: the install-wide tick reports firings from several.
+        mark = len(started)
+        _run_one(connection, project_id, row, now, started)
+        for entry in started[mark:]:
+            entry.setdefault("project_id", project_id)
     return started
+
+
+def _run_one(connection: Connection, project_id: str, row: Any, now: datetime,
+             started: list[dict[str, Any]]) -> None:
+    """One claimed schedule: plan its firings, then skip, hold back or start them."""
+    try:
+        fires, skipped, following = plan_firings(row, now)
+    except ScheduleError as error:
+        # A cron expression that can no longer come round: stop it, saying why.
+        connection.execute(text(
+            "UPDATE workflow_schedules SET enabled = FALSE, last_error = :e, updated_at = now() "
+            "WHERE id = :i"), {"e": str(error)[:500], "i": row["id"]})
+        started.append({"schedule_id": row["id"], "name": row["name"], "error": str(error),
+                        "disabled": True})
+        return
+    pending = bool(row.get("coalesced_pending"))
+    if not fires and not skipped and pending:
+        # Not due: only the firing held back for a run that was still going.
+        fires, following = [now], row["next_run_at"]
+    for at, why in skipped:
+        _record(connection, project_id, row, at, "suppressed", reason=why)
+    if not fires:
+        connection.execute(text(
+            "UPDATE workflow_schedules SET next_run_at = :due, updated_at = now() WHERE id = :i"),
+            {"due": following, "i": row["id"]})
+        started.append({"schedule_id": row["id"], "name": row["name"], "skipped": len(skipped),
+                        "reason": skipped[-1][1] if skipped else None,
+                        "next_run_at": following.isoformat()})
+        return
+    held = _hold_back(connection, project_id, row, fires, following, now, pending)
+    if held is not None:
+        started.append(held)
+        return
+    for at in fires:
+        started.append(_fire(connection, project_id, row, at, following, now))
 
 
 def _hold_back(connection: Connection, project_id: str, row: Any, fires: list[datetime],
