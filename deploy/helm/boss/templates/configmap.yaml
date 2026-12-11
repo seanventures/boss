@@ -43,3 +43,14 @@ data:
   {{- if .Values.objectStorage.endpoint }}
   BOSS_OBJECT_STORAGE_ENDPOINT: {{ .Values.objectStorage.endpoint | quote }}
   {{- end }}
+  # Operation Vigil's store (BOSSAPP-1675): several API replicas share one bucket, never a pod disk.
+  BOSS_VIGIL_STORE: {{ ternary "s3" "local" .Values.objectStorage.enabled | quote }}
+  {{- if .Values.objectStorage.enabled }}
+  # The engine's S3_* store settings (services/object_store.py). Credentials come from the pod's
+  # identity (IRSA / workload identity) or S3_ACCESS_KEY_ID/S3_SECRET_ACCESS_KEY in a secret.
+  S3_BUCKET: {{ .Values.objectStorage.bucket | quote }}
+  S3_REGION: {{ .Values.objectStorage.region | quote }}
+  {{- if .Values.objectStorage.endpoint }}
+  S3_ENDPOINT: {{ .Values.objectStorage.endpoint | quote }}
+  {{- end }}
+  {{- end }}

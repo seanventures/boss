@@ -458,7 +458,11 @@ RUN --mount=type=secret,id=boss_build_ca \
     # The run data keyring's mount point (BOSSAPP-1522): owned by boss and 0700, so a fresh named
     # volume takes this ownership and the keyring refuses nothing looser.
     && mkdir -p /var/lib/boss/run-data-keys && chown boss:boss /var/lib/boss/run-data-keys \
-    && chmod 700 /var/lib/boss/run-data-keys
+    && chmod 700 /var/lib/boss/run-data-keys \
+    # Operation Vigil's store (BOSSAPP-1675): same, so the fresh boss_community_vigil volume is
+    # boss's and owner-only (customer metrics, findings and reports live here).
+    && mkdir -p /var/lib/boss/vigil && chown boss:boss /var/lib/boss/vigil \
+    && chmod 700 /var/lib/boss/vigil
 
 # The install's build toolchains (java,go by default; empty with BOSS_TOOLCHAINS=none), on every
 # process's PATH, and the per-project dependency cache the build sandbox keeps between runs

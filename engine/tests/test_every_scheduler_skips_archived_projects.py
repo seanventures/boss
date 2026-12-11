@@ -229,6 +229,10 @@ EXEMPT: dict[str, str] = {
                                        "work",
     "services/metatron_turns.py::sweep_orphaned_turns": "ends console turns whose process is gone; "
                                                         "starts no work",
+    # Operation Vigil (BOSSAPP-1675): retention deletes expired run folders, an archived project's
+    # too (its data must not outlive retention); it starts no work.
+    "vigil/store/retention.py::sweep": _CLEANUP + " (expired Vigil run folders, retention)",
+    "vigil/store/retention.py::tick": "vigil retention sweep under its lease; starts no work",
     # Records or mirrors; the work it may lead to goes through a guarded door.
     "services/event_intake.py::poll_due": "records polled events in the inbox; only "
                                           "event_intake.claim (guarded) hands them to work",

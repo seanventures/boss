@@ -243,6 +243,8 @@ API_DOMAINS: dict[str, dict[str, Any]] = {
 # as /v1/agent matching /v1/agent-processes.
 RESOURCE_DOMAINS = {
     "ai-sre": "ops",
+    # Operation Vigil (BOSSAPP-1675): fleet health and anomaly reviews.
+    "vigil": "ops",
     "agent-processes": "agents",
     "preview-sandboxes": "delivery",
     "captain": "agents",

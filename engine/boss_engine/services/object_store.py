@@ -153,6 +153,11 @@ class S3ObjectStore:
             )
         return self._client
 
+    def client(self):
+        """The boto3 client this store built from the S3_* settings (Vigil's store, BOSSAPP-1675,
+        speaks to the same bucket with the same credentials and addressing)."""
+        return self._s3()
+
     @staticmethod
     def _missing(exc: Exception) -> bool:
         response = getattr(exc, "response", None) or {}

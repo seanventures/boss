@@ -149,8 +149,13 @@ def collect(c: Any, settings: Any, project_id: str) -> dict[str, Any]:
                 mirrors.append(f"{owner}/{name}")
             except local_repo.LocalRepoError:
                 pass
+    # Operation Vigil's run folders (BOSSAPP-1675): on the Vigil store, which may be a bucket; their
+    # index rows go with the project, so the folders are listed here and removed through the store.
+    vigil = [str(u) for (u,) in _rows(c, "SELECT store_uri FROM vigil_runs WHERE project_id = :p "
+                                         "AND deleted_at IS NULL", {"p": project_id})]
     return {"project_id": project_id, "exact": [str(p) for p in exact],
-            "patterns": [(str(r), g) for r, g in patterns], "mirrors": mirrors}
+            "patterns": [(str(r), g) for r, g in patterns], "mirrors": mirrors,
+            "vigil_folders": vigil}
 
 
 def _inside(path: Path, roots: Iterable[Path]) -> bool:
@@ -211,6 +216,15 @@ def remove(settings: Any, plan: dict[str, Any]) -> dict[str, Any]:
         forget(settings, plan["project_id"])
     except Exception as error:  # noqa: BLE001
         out["failed"].append({"path": "sample gateway", "error": str(error)[:200]})
+    for uri in plan.get("vigil_folders") or []:
+        try:
+            from ..vigil.store import store_for_uri
+
+            store, prefix = store_for_uri(settings, uri)
+            store.delete_folder(prefix)
+            out["removed"].append(uri)
+        except Exception as error:  # noqa: BLE001
+            out["failed"].append({"path": uri, "error": str(error)[:200]})
     candidates: list[Path] = [Path(p) for p in plan.get("exact") or []]
     for root, pattern in plan.get("patterns") or []:
         base = Path(root)

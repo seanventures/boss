@@ -62608,6 +62608,574 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/regions:
+    get:
+      tags:
+      - vigil
+      summary: List Regions
+      operationId: get_v1_vigil_regions_424ad3a7
+      parameters:
+      - name: include_retired
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: true
+          title: Include Retired
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response List Regions V1 Vigil Regions Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - vigil
+      summary: Create Region
+      operationId: post_v1_vigil_regions_9d39bb9b
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegionBody'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Create Region V1 Vigil Regions Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/regions/{key}:
+    delete:
+      tags:
+      - vigil
+      summary: Delete Region
+      operationId: delete_v1_vigil_regions_key_634f6fc8
+      parameters:
+      - name: key
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Key
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Delete Region V1 Vigil Regions  Key  Delete
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - vigil
+      summary: Update Region
+      operationId: patch_v1_vigil_regions_key_b6c9b224
+      parameters:
+      - name: key
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegionPatch'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Update Region V1 Vigil Regions  Key  Patch
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/regions/discover:
+    post:
+      tags:
+      - vigil
+      summary: Discover Regions
+      operationId: post_v1_vigil_regions_discover_85b7397e
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DiscoverBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Discover Regions V1 Vigil Regions Discover Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/regions/resolve:
+    post:
+      tags:
+      - vigil
+      summary: Resolve Regions
+      operationId: post_v1_vigil_regions_resolve_f6f17883
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SelectorBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Resolve Regions V1 Vigil Regions Resolve Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/groups:
+    get:
+      tags:
+      - vigil
+      summary: List Groups
+      operationId: get_v1_vigil_groups_3bb51ea2
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response List Groups V1 Vigil Groups Get
+    post:
+      tags:
+      - vigil
+      summary: Create Group
+      operationId: post_v1_vigil_groups_9dcbf49a
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupBody'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Create Group V1 Vigil Groups Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/groups/{name}:
+    delete:
+      tags:
+      - vigil
+      summary: Delete Group
+      operationId: delete_v1_vigil_groups_name_1fc7266b
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Delete Group V1 Vigil Groups  Name  Delete
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - vigil
+      summary: Update Group
+      operationId: patch_v1_vigil_groups_name_fa0a0850
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/apps__api__app__routers__vigil__GroupPatch'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Update Group V1 Vigil Groups  Name  Patch
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/groups/apply-rules:
+    post:
+      tags:
+      - vigil
+      summary: Apply Rules
+      operationId: post_v1_vigil_groups_apply_rules_47080b8f
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Apply Rules V1 Vigil Groups Apply Rules Post
+  /v1/vigil/settings:
+    get:
+      tags:
+      - vigil
+      summary: 'Get Settings '
+      operationId: get_v1_vigil_settings_07f90036
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Get Settings  V1 Vigil Settings Get
+    put:
+      tags:
+      - vigil
+      summary: Put Settings
+      operationId: put_v1_vigil_settings_419bfc76
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/apps__api__app__routers__vigil__SettingsBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Put Settings V1 Vigil Settings Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/settings/history:
+    get:
+      tags:
+      - vigil
+      summary: Settings History
+      operationId: get_v1_vigil_settings_history_b8ec1de8
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Settings History V1 Vigil Settings History Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/runs:
+    get:
+      tags:
+      - vigil
+      summary: List Runs
+      operationId: get_v1_vigil_runs_c7f07f21
+      parameters:
+      - name: project_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Project Id
+      - name: task_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Task Id
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+      - name: include_deleted
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: true
+          title: Include Deleted
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 100
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response List Runs V1 Vigil Runs Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/runs/{run_id}:
+    get:
+      tags:
+      - vigil
+      summary: Get Run
+      operationId: get_v1_vigil_runs_run_id_91fa86c0
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Get Run V1 Vigil Runs  Run Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/runs/{run_id}/manifest:
+    get:
+      tags:
+      - vigil
+      summary: Get Manifest
+      operationId: get_v1_vigil_runs_run_id_manifest_e0e6a2df
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Get Manifest V1 Vigil Runs  Run Id  Manifest Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/runs/{run_id}/files/{path}:
+    get:
+      tags:
+      - vigil
+      summary: Get File
+      operationId: get_v1_vigil_runs_run_id_files_path_6593481a
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      - name: path
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Path
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/runs/{run_id}/legal-hold:
+    put:
+      tags:
+      - vigil
+      summary: Legal Hold
+      operationId: put_v1_vigil_runs_run_id_legal_hold_be945dff
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LegalHoldBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Legal Hold V1 Vigil Runs  Run Id  Legal Hold Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/store/health:
+    get:
+      tags:
+      - vigil
+      summary: Store Health
+      operationId: get_v1_vigil_store_health_06cfef3d
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Store Health V1 Vigil Store Health Get
+  /v1/vigil/operations-project:
+    post:
+      tags:
+      - vigil
+      summary: Operations Project
+      operationId: post_v1_vigil_operations_project_c0c17179
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Operations Project V1 Vigil Operations Project Post
   /v1/work-items/{work_item_id}/ticket-sync:
     get:
       tags:
@@ -80177,7 +80745,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/GroupPatch'
+              $ref: '#/components/schemas/apps__api__app__routers__identity_access__GroupPatch'
       responses:
         '200':
           description: Successful Response
@@ -98855,6 +99423,14 @@ components:
       - project_id
       - disclosure_id
       title: DisclosureBody
+    DiscoverBody:
+      properties:
+        values:
+          items: {}
+          type: array
+          title: Values
+      type: object
+      title: DiscoverBody
     DiscoveryExecuteBody:
       properties:
         job_id:
@@ -99223,6 +99799,10 @@ components:
       title: DossierBody
     DraftChatBody:
       properties:
+        project_id:
+          type: string
+          minLength: 1
+          title: Project Id
         app_id:
           type: string
           title: App Id
@@ -99235,6 +99815,7 @@ components:
           default: ''
       type: object
       required:
+      - project_id
       - app_id
       - name
       title: DraftChatBody
@@ -105920,6 +106501,34 @@ components:
       required:
       - project_id
       title: GraphSeedRequest
+    GroupBody:
+      properties:
+        name:
+          type: string
+          title: Name
+        tier:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Tier
+        restricted:
+          type: boolean
+          title: Restricted
+          default: false
+        rule:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Rule
+        sort:
+          type: integer
+          title: Sort
+          default: 0
+      type: object
+      required:
+      - name
+      title: GroupBody
     GroupCreate:
       properties:
         key:
@@ -105955,24 +106564,6 @@ components:
       required:
       - principal_id
       title: GroupMember
-    GroupPatch:
-      properties:
-        name:
-          anyOf:
-          - type: string
-            maxLength: 120
-            minLength: 1
-          - type: 'null'
-          title: Name
-        description:
-          anyOf:
-          - type: string
-            maxLength: 2000
-          - type: 'null'
-          title: Description
-      additionalProperties: false
-      type: object
-      title: GroupPatch
     GuestCallsBody:
       properties:
         calls:
@@ -110248,6 +110839,20 @@ components:
       - original_estimate_usd_micros
       - message
       title: LegacyProviderHold
+    LegalHoldBody:
+      properties:
+        'on':
+          type: boolean
+          title: 'On'
+        reason:
+          type: string
+          maxLength: 500
+          title: Reason
+          default: ''
+      type: object
+      required:
+      - 'on'
+      title: LegalHoldBody
     LevelBody:
       properties:
         project_id:
@@ -114067,6 +114672,10 @@ components:
       title: OpenBoard
     OpenDraftBody:
       properties:
+        project_id:
+          type: string
+          minLength: 1
+          title: Project Id
         app_id:
           type: string
           title: App Id
@@ -114084,6 +114693,7 @@ components:
           title: Commits
       type: object
       required:
+      - project_id
       - app_id
       - name
       title: OpenDraftBody
@@ -119813,6 +120423,92 @@ components:
       - to_kind
       - to_ref
       title: RefBody
+    RegionBody:
+      properties:
+        key:
+          type: string
+          title: Key
+        display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Display Name
+        tier:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Tier
+        status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+        traffic_weight:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Traffic Weight
+        groups:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Groups
+        labels:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Labels
+      type: object
+      required:
+      - key
+      title: RegionBody
+    RegionPatch:
+      properties:
+        display_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Display Name
+        tier:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Tier
+        status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+        traffic_weight:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Traffic Weight
+        groups:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Groups
+        labels:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Labels
+        manual_fields:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Manual Fields
+      type: object
+      title: RegionPatch
     RegisterExternalAgentRequest:
       properties:
         project_id:
@@ -125685,6 +126381,14 @@ components:
       description: 'A person''s choice at the review''s decide step: the recommendations to fix, and findings
 
         they will not fix, accepted with a reason.'
+    SelectorBody:
+      properties:
+        selector:
+          additionalProperties: true
+          type: object
+          title: Selector
+      type: object
+      title: SelectorBody
     SelfImprovementAdvanceRolloutRequest:
       properties:
         actor:
@@ -137035,6 +137739,24 @@ components:
       additionalProperties: false
       type: object
       title: AllowlistBody
+    apps__api__app__routers__identity_access__GroupPatch:
+      properties:
+        name:
+          anyOf:
+          - type: string
+            maxLength: 120
+            minLength: 1
+          - type: 'null'
+          title: Name
+        description:
+          anyOf:
+          - type: string
+            maxLength: 2000
+          - type: 'null'
+          title: Description
+      additionalProperties: false
+      type: object
+      title: GroupPatch
     apps__api__app__routers__identity_auth__AcceptBody:
       properties:
         token:
@@ -139115,6 +139837,44 @@ components:
       additionalProperties: false
       type: object
       title: RerunBody
+    apps__api__app__routers__vigil__GroupPatch:
+      properties:
+        tier:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Tier
+        restricted:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Restricted
+        rule:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Rule
+        sort:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Sort
+      type: object
+      title: GroupPatch
+    apps__api__app__routers__vigil__SettingsBody:
+      properties:
+        settings:
+          additionalProperties: true
+          type: object
+          title: Settings
+        expected_version:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Expected Version
+      type: object
+      title: SettingsBody
     apps__api__app__routers__watch_app__CodeBody:
       properties:
         project_id:

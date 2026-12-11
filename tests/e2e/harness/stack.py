@@ -242,6 +242,8 @@ def service_env(state: StackState, *, extra: Optional[dict[str, str]] = None) ->
                                else f"http://127.0.0.1:{state.api_port}/v1/telemetry/ingest"),
         "BOSS_INSTALL_METHOD": "e2e",
         "BOSS_ARTIFACTS_DIR": str(Path(state.run_dir) / "boss-artifacts"),
+        # Operation Vigil's store (BOSSAPP-1675), the stack's own, beside its artifacts.
+        "BOSS_VIGIL_ROOT": str(Path(state.run_dir) / "boss-vigil"),
         "BOSS_ENABLE_CODE_TASK": "true",
         # An operator who wants `deploy` to work turns this on; the stack plays that operator.
         # NOTE scripts/install/community-compose.yml does not forward this variable, so on a

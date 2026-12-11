@@ -1,0 +1,468 @@
+"""Operation Vigil's API, /v1/vigil (BOSSAPP-1675, S1 foundation; epic BOSSAPP-1670).
+
+  regions     GET/POST /regions, PATCH/DELETE /regions/{key}, POST /regions/discover,
+              POST /regions/resolve (a task's selector → regions in run order, with counts)
+  groups      GET/POST /groups, PATCH/DELETE /groups/{name}, POST /groups/apply-rules
+  settings    GET /settings (effective + the org's own), PUT /settings, GET /settings/history
+  runs        GET /runs (the index), GET /runs/{run_id}, GET /runs/{run_id}/manifest,
+              GET /runs/{run_id}/files/{path} (streamed by the API after the permission check:
+              no store path, no presigned URL ever reaches the browser),
+              PUT /runs/{run_id}/legal-hold (admin, audited)
+  store       GET /store/health (write, read back and delete a probe)
+  operations  POST /operations-project (the org's repo-less Operations project)
+
+What the runs hold (metric aggregates, findings, reports, root-cause notes) is read from the
+Vigil store, never from Postgres. Every route declares its permission (vigil:read, vigil:manage,
+vigil:legal_hold); restricted region groups also need vigil:restricted_read, checked in the
+handler so the same list answers both audiences. Stateless: every worker process reads the same
+database and the same store.
+"""
+from __future__ import annotations
+
+import mimetypes
+from typing import Any, Callable, Optional
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from boss_engine.db import begin
+from boss_engine.identity import P, Scope, permit
+
+
+class RegionBody(BaseModel):
+    key: str
+    display_name: Optional[str] = None
+    tier: Optional[int] = None
+    status: Optional[str] = None
+    traffic_weight: Optional[float] = None
+    groups: Optional[list[str]] = None
+    labels: Optional[dict[str, Any]] = None
+
+
+class RegionPatch(BaseModel):
+    display_name: Optional[str] = None
+    tier: Optional[int] = None
+    status: Optional[str] = None
+    traffic_weight: Optional[float] = None
+    groups: Optional[list[str]] = None
+    labels: Optional[dict[str, Any]] = None
+    manual_fields: Optional[list[str]] = None
+
+
+class DiscoverBody(BaseModel):
+    #: The label's values: strings, or {key, display_name?, labels?}. The sources slice adds
+    #: server-side sources (Prometheus/Grafana label_values) behind the same call.
+    values: list[Any] = Field(default_factory=list)
+
+
+class SelectorBody(BaseModel):
+    selector: dict[str, Any] = Field(default_factory=dict)
+
+
+class GroupBody(BaseModel):
+    name: str
+    tier: Optional[int] = None
+    restricted: bool = False
+    rule: Optional[dict[str, Any]] = None
+    sort: int = 0
+
+
+class GroupPatch(BaseModel):
+    tier: Optional[int] = None
+    restricted: Optional[bool] = None
+    rule: Optional[dict[str, Any]] = None
+    sort: Optional[int] = None
+
+
+class SettingsBody(BaseModel):
+    settings: dict[str, Any] = Field(default_factory=dict)
+    #: The version the editor read; a save over a newer one is refused (409).
+    expected_version: Optional[int] = None
+
+
+class LegalHoldBody(BaseModel):
+    on: bool
+    reason: str = Field(default="", max_length=500)
+
+
+#: Content types the file route answers with; anything else is a download.
+_TYPES = {".json": "application/json", ".jsonl": "application/x-ndjson",
+          ".html": "text/html; charset=utf-8", ".md": "text/markdown; charset=utf-8",
+          ".xml": "application/xml", ".parquet": "application/vnd.apache.parquet",
+          ".svg": "image/svg+xml", ".csv": "text/csv; charset=utf-8"}
+
+
+def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
+    from boss_engine.vigil import operations, regions, runs, settings_store
+    from boss_engine.vigil.store import (BadKey, NotFound, StoreError, read_manifest,
+                                         store_from_settings)
+    from boss_engine.vigil.store import join as store_join
+
+    router = APIRouter(prefix="/v1/vigil", tags=["vigil"])
+
+    # ── who is asking ───────────────────────────────────────────────────────────────────────
+    def _ctx(request: Request) -> Any:
+        from boss_engine.identity import authn
+
+        from ..identity_guard import request_auth
+
+        try:
+            return request_auth(request)
+        except authn.AuthnError as exc:
+            raise HTTPException(status_code=exc.status, detail={
+                "error": exc.code, "message": "authentication refused"}) from exc
+
+    def _org(request: Request) -> str:
+        ctx = _ctx(request)
+        if ctx is not None:
+            return str(ctx.principal.org_id)
+        return str(settings().default_org_id)
+
+    def _who(request: Request) -> str:
+        ctx = _ctx(request)
+        return str(ctx.principal.id) if ctx is not None else "operator"
+
+    def _restricted_ok(request: Request, connection: Any, org_id: str) -> bool:
+        """May this caller see restricted region groups? Same rule as run content: no verified
+        caller (identity off) means the route's own permit decided; shadow mode never refuses."""
+        ctx = _ctx(request)
+        if ctx is None:
+            return True
+        from boss_engine.identity import authz
+        from boss_engine.identity.scope import ResolvedScope
+
+        if authz.check(ctx, P.VIGIL_RESTRICTED_READ.value, ResolvedScope.org_level(org_id),
+                       db=connection).allowed:
+            return True
+        return str(getattr(settings(), "authz_mode", "") or "").strip().lower() == "shadow"
+
+    def _fail(error: Exception):
+        if isinstance(error, settings_store.VersionConflict):
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        if isinstance(error, (regions.RegionError, runs.RunError)):
+            raise HTTPException(status_code=error.status, detail=str(error)) from error
+        if isinstance(error, settings_store.SettingsError):
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        if isinstance(error, BadKey):
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        if isinstance(error, NotFound):
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        if isinstance(error, StoreError):
+            raise HTTPException(status_code=503, detail=str(error)) from error
+        raise error
+
+    # ── regions ─────────────────────────────────────────────────────────────────────────────
+    @router.get("/regions")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def list_regions(request: Request, include_retired: bool = True) -> dict[str, Any]:
+        org = _org(request)
+        with begin(engine) as c:
+            see = _restricted_ok(request, c, org)
+            return {"regions": regions.list_regions(c, org, may_see_restricted=see,
+                                                    include_retired=include_retired)}
+
+    @router.post("/regions", status_code=201)
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def create_region(request: Request, body: RegionBody) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                if body.groups and not _restricted_ok(request, c, org):
+                    hidden = {g["name"] for g in regions.list_groups(c, org,
+                                                                     may_see_restricted=True)
+                              if g["restricted"]}
+                    if hidden & set(body.groups):
+                        raise regions.RegionError("no such group", 404)
+                return {"region": regions.create_region(c, org, body.model_dump(
+                    exclude_none=True))}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.patch("/regions/{key}")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def update_region(request: Request, key: str, body: RegionPatch) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                see = _restricted_ok(request, c, org)
+                if body.groups and not see:
+                    hidden = {g["name"] for g in regions.list_groups(c, org,
+                                                                     may_see_restricted=True)
+                              if g["restricted"]}
+                    if hidden & set(body.groups):
+                        raise regions.RegionError("no such group", 404)
+                done = regions.update_region(c, org, key, body.model_dump(exclude_unset=True),
+                                             may_see_restricted=see)
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+        if done is None:
+            raise HTTPException(status_code=404, detail="no such region")
+        return {"region": done}
+
+    @router.delete("/regions/{key}")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def delete_region(request: Request, key: str) -> dict[str, Any]:
+        org = _org(request)
+        with begin(engine) as c:
+            gone = regions.delete_region(c, org, key,
+                                         may_see_restricted=_restricted_ok(request, c, org))
+        if not gone:
+            raise HTTPException(status_code=404, detail="no such region")
+        return {"deleted": key}
+
+    @router.post("/regions/discover")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def discover_regions(request: Request, body: DiscoverBody) -> dict[str, Any]:
+        org = _org(request)
+        if not body.values:
+            raise HTTPException(status_code=422, detail="give the label's values to discover")
+        try:
+            with begin(engine) as c:
+                return regions.discover(c, org, lambda: body.values)
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.post("/regions/resolve")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def resolve_regions(request: Request, body: SelectorBody) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return regions.resolve_selector(c, org, body.selector,
+                                                may_see_restricted=_restricted_ok(request, c, org))
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    # ── groups and rules ────────────────────────────────────────────────────────────────────
+    @router.get("/groups")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def list_groups(request: Request) -> dict[str, Any]:
+        org = _org(request)
+        with begin(engine) as c:
+            return {"groups": regions.list_groups(
+                c, org, may_see_restricted=_restricted_ok(request, c, org))}
+
+    @router.post("/groups", status_code=201)
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def create_group(request: Request, body: GroupBody) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                if body.restricted and not _restricted_ok(request, c, org):
+                    raise HTTPException(status_code=403, detail="making a restricted group "
+                                        "needs vigil:restricted_read")
+                return {"group": regions.create_group(c, org, body.model_dump())}
+        except HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.patch("/groups/{name}")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def update_group(request: Request, name: str, body: GroupPatch) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                see = _restricted_ok(request, c, org)
+                if body.restricted and not see:
+                    raise HTTPException(status_code=403, detail="making a restricted group "
+                                        "needs vigil:restricted_read")
+                done = regions.update_group(c, org, name, body.model_dump(exclude_unset=True),
+                                            may_see_restricted=see)
+        except HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+        if done is None:
+            raise HTTPException(status_code=404, detail="no such group")
+        return {"group": done}
+
+    @router.delete("/groups/{name}")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def delete_group(request: Request, name: str) -> dict[str, Any]:
+        org = _org(request)
+        with begin(engine) as c:
+            gone = regions.delete_group(c, org, name,
+                                        may_see_restricted=_restricted_ok(request, c, org))
+        if not gone:
+            raise HTTPException(status_code=404, detail="no such group")
+        return {"deleted": name}
+
+    @router.post("/groups/apply-rules")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def apply_rules(request: Request) -> dict[str, Any]:
+        org = _org(request)
+        with begin(engine) as c:
+            done = regions.apply_rules(c, org)
+            if not _restricted_ok(request, c, org):
+                visible = {r["key"] for r in regions.list_regions(c, org,
+                                                                  may_see_restricted=False)}
+                done = {"changed": len([k for k in done["regions"] if k in visible]),
+                        "regions": [k for k in done["regions"] if k in visible]}
+            return done
+
+    # ── settings ────────────────────────────────────────────────────────────────────────────
+    @router.get("/settings")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def get_settings_(request: Request) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                own = settings_store.get_org(c, org)
+                return {"effective": settings_store.effective(c, org), "org": own,
+                        "defaults": settings_store.defaults()}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.put("/settings")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def put_settings(request: Request, body: SettingsBody) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                saved = settings_store.put_org(c, org, body.settings, actor=_who(request),
+                                               expected_version=body.expected_version)
+                return {"org": saved, "effective": settings_store.effective(c, org)}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.get("/settings/history")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def settings_history(request: Request, limit: int = 50) -> dict[str, Any]:
+        org = _org(request)
+        with begin(engine) as c:
+            return {"history": settings_store.history(c, org, limit=limit)}
+
+    # ── runs (the index) and their files (the store) ────────────────────────────────────────
+    @router.get("/runs")
+    @permit(P.VIGIL_READ, scope=Scope.project_or_org(query="project_id"))
+    def list_runs(request: Request, project_id: Optional[str] = None,
+                  task_id: Optional[str] = None, status: Optional[str] = None,
+                  include_deleted: bool = True, limit: int = 100) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"runs": runs.list_runs(c, org, project_id=project_id, task_id=task_id,
+                                               status=status, include_deleted=include_deleted,
+                                               limit=limit)}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    def _run_row(run_id: str) -> dict[str, Any]:
+        with begin(engine) as c:
+            row = runs.row(c, run_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="no such run")
+        return row
+
+    @router.get("/runs/{run_id}")
+    @permit(P.VIGIL_READ, scope=Scope.of("vigil_run", path="run_id"))
+    def get_run(run_id: str) -> dict[str, Any]:
+        with begin(engine) as c:
+            found = runs.get(c, run_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="no such run")
+        return {"run": found}
+
+    def _manifest(row: dict[str, Any]):
+        store, prefix = runs.folder_of(settings(), row)
+        return store, prefix, read_manifest(store, prefix)
+
+    @router.get("/runs/{run_id}/manifest")
+    @permit(P.VIGIL_READ, scope=Scope.of("vigil_run", path="run_id"))
+    def get_manifest(run_id: str) -> dict[str, Any]:
+        row = _run_row(run_id)
+        try:
+            _store, _prefix, manifest = _manifest(row)
+        except NotFound:
+            raise HTTPException(status_code=409, detail="the run's folder is not sealed yet "
+                                "(no manifest)") from None
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+        return {"manifest": manifest.as_dict()}
+
+    @router.get("/runs/{run_id}/files/{path:path}")
+    @permit(P.VIGIL_READ, scope=Scope.of("vigil_run", path="run_id"))
+    def get_file(run_id: str, path: str):
+        row = _run_row(run_id)
+        try:
+            store, prefix, manifest = _manifest(row)
+            entry = manifest.entry(path)
+            if entry is None:
+                raise HTTPException(status_code=404, detail="no such file in this run")
+            stream = store.get(store_join(prefix, entry["path"]))
+        except HTTPException:
+            raise
+        except NotFound:
+            raise HTTPException(status_code=404, detail="no such file in this run") from None
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+        name = entry["path"].rsplit("/", 1)[-1]
+        ext = "." + name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        media = _TYPES.get(ext) or mimetypes.types_map.get(ext) or "application/octet-stream"
+        headers = {
+            "Content-Length": str(entry["bytes"]),
+            "X-Vigil-Sha256": entry["sha256"],
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+            # A report opened from the API's origin runs nothing: sandboxed, no scripts.
+            "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; "
+                                       "img-src data:",
+            "Content-Disposition": f'inline; filename="{name}"',
+        }
+        return StreamingResponse(stream, media_type=media, headers=headers)
+
+    @router.put("/runs/{run_id}/legal-hold")
+    @permit(P.VIGIL_LEGAL_HOLD, scope=Scope.org())
+    def legal_hold(request: Request, run_id: str, body: LegalHoldBody) -> dict[str, Any]:
+        from boss_engine.services.core import emit_event
+
+        org = _org(request)
+        ctx = _ctx(request)
+        actor = _who(request)
+        try:
+            with begin(engine) as c:
+                done = runs.set_legal_hold(c, run_id, org_id=org, on=body.on)
+                if done is None:
+                    raise HTTPException(status_code=404, detail="no such run")
+                what = {"run_id": run_id, "task_id": done["task_id"], "on": body.on,
+                        "reason": body.reason[:500], "expires_at": done["expires_at"]}
+                emit_event(c, done["project_id"],
+                           "vigil.legal_hold.set" if body.on else "vigil.legal_hold.released",
+                           actor, "vigil_run", run_id, what)
+                if ctx is not None:
+                    from boss_engine.identity import audit
+
+                    audit.record(audit.SecurityEvent.from_context(
+                        ctx, "vigil.legal_hold.set" if body.on else "vigil.legal_hold.released",
+                        audit.Outcome.SUCCESS, target_type="vigil_run", target_id=run_id,
+                        permission=P.VIGIL_LEGAL_HOLD.value, scope=f"org:{org}",
+                        details={"task_id": done["task_id"], "on": body.on}), db=c)
+                return {"run": done}
+        except HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    # ── the store and the Operations project ────────────────────────────────────────────────
+    @router.get("/store/health")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def store_health() -> dict[str, Any]:
+        try:
+            store = store_from_settings(settings())
+        except StoreError as error:
+            return {"ok": False, "error": str(error)}
+        return store.health()
+
+    @router.post("/operations-project")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def operations_project(request: Request) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"project": operations.ensure(c, settings(), org, actor=_who(request))}
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    return router

@@ -1452,6 +1452,30 @@ categories:
         roles: [owner, admin]
         scope: project
         flags: [step_up]
+      - key: vigil:read
+        title: "View Operation Vigil"
+        description: "See the region catalogue, Vigil settings and the run index, and open a run's files (reports, findings) through the API. Restricted region groups need vigil:restricted_read too."
+        roles: [owner, admin, operator, viewer, auditor]
+        scope: project
+        flags: [delegable]
+      - key: vigil:manage
+        title: "Manage Operation Vigil"
+        description: "Change regions, region groups and their rules, discover regions, set the org's Vigil settings (detection, retention, models) and set up the Operations project."
+        roles: [owner, admin]
+        scope: org
+        flags: []
+      - key: vigil:restricted_read
+        title: "See restricted regions"
+        description: "See region groups marked restricted (e.g. sovereign regions) and the regions in them, in the catalogue and in region selectors."
+        roles: [owner, admin]
+        scope: org
+        flags: []
+      - key: vigil:legal_hold
+        title: "Hold Vigil data"
+        description: "Put a run's files on legal hold, or release it: held files are never deleted by retention. Every change is audited."
+        roles: [owner, admin]
+        scope: org
+        flags: [step_up]
       - key: assurance:read
         title: "View assurance"
         description: "See assurance cases, gates and security scans."
