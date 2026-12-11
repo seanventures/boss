@@ -22,7 +22,7 @@ import {
   type SettingsView, type StepKey, type VigilGroup, type VigilRegion, type VigilRun,
 } from "../../lib/vigil";
 import { Btn, Card, Lanes, Pill, Pipeline, ReadError, StoreLine, useVigilRead } from "./kit";
-import { HIDDEN_RUN, RunState, countsText, useRunJson, useRunManifest } from "./health-home";
+import { HIDDEN_RUN, RunState, countsText, useRunJson, useRunManifest, useTaskNames } from "./health-home";
 
 export function RunView({ runId, onBack }: { runId: string; projectId: string; onBack: () => void }) {
   const run = useVigilRead<{ run: VigilRun }>(runUrl(runId), 10_000);
@@ -34,6 +34,7 @@ export function RunView({ runId, onBack }: { runId: string; projectId: string; o
   const groups = useVigilRead<{ groups: VigilGroup[] }>(groupsUrl(), 300_000);
   const settings = useVigilRead<SettingsView>(settingsUrl(), 300_000);
   const [step, setStep] = useState<StepKey | null>(null);
+  const names = useTaskNames();
   if (run.loading) return <Skeleton testId="vg-run-loading" />;
   if (!r) {
     return (
@@ -59,7 +60,7 @@ export function RunView({ runId, onBack }: { runId: string; projectId: string; o
     <div className="vg-col" data-testid="vg-run">
       <div className="vg-head">
         <Btn icon={ArrowLeft} onClick={onBack} testId="vg-run-back" title="Back">Tasks</Btn>
-        <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}><span className="vg-mono">{r.task_id}</span> · {periodText(r.period_start, r.period_end)}</h2>
+        <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>{names[r.task_id] ?? "Run"} · {periodText(r.period_start, r.period_end)}</h2>
         <RunState run={r} />
         {r.status === "running" ? <Pill tone="info">up to {atOnce} at once</Pill> : null}
         <span className="vg-sub">v{r.version} · {countsText(r.counts)}</span>

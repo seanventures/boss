@@ -88,6 +88,9 @@ export function HealthHome({ incidents, sre }: {
   const focus = url.run ? all.find((r) => r.run_id === url.run) ?? null : latest;
   const report = useReport(focus?.available && focus.status === "complete" ? focus.run_id : null);
   const doc = report.data;
+  // ONE WAITING STATE for a deep link: the run index comes first (no run yet is not "no
+  // report"), then the run's report. Either still on its way shows the skeleton, never an empty.
+  const waiting = runs.loading || Boolean(focus && focus.status === "complete" && focus.available && !doc && !report.error);
   const problems = openProblems(doc);
   const go = (patch: Record<string, string | null>) => { writeUrl(patch, "push"); reread(); };
   const setTab = (key: string) => {
@@ -122,9 +125,9 @@ export function HealthHome({ incidents, sre }: {
       </div>
       <AreaHead area="vg" title="Health & Reports" tabs={tabs} active={url.view} onTab={setTab} />
       <ReadError error={runs.error} onRetry={runs.refresh} what="The run index" />
-      {url.run && !focus && !runs.loading ? <p className="vg-note" role="status" data-testid="vg-run-hidden">{HIDDEN_RUN}</p> : null}
+      {url.run && !focus && !waiting ? <p className="vg-note" role="status" data-testid="vg-run-hidden">{HIDDEN_RUN}</p> : null}
       {url.view === "health" ? (
-        runs.loading || report.loading ? <Skeleton testId="vg-health-loading" />
+        waiting ? <Skeleton testId="vg-health-loading" />
           : focus && doc ? (
             <FleetOverview run={focus} doc={doc} onOpenReport={() => go({ view: "reports", run: focus.run_id })}
                            onOpenProblem={(id) => go({ view: "problems", problem: id, run: focus.run_id })} />
@@ -136,7 +139,7 @@ export function HealthHome({ incidents, sre }: {
           : <ReportsList runs={all} loading={runs.loading} onOpen={(id) => go({ run: id })} onChanged={runs.refresh} />
       ) : null}
       {url.view === "problems" ? (
-        !focus ? <NoReportsYet /> : report.loading ? <Skeleton testId="vg-problems-loading" />
+        waiting ? <Skeleton testId="vg-problems-loading" /> : !focus ? <NoReportsYet />
           : <ProblemsView run={focus} doc={doc} error={report.error} selected={url.problem} onSelect={(id) => go({ problem: id })} />
       ) : null}
     </div>
@@ -572,12 +575,14 @@ function ReportView({ run, doc, versions, onBack, onVersion, onChanged }: {
       <div className="vg-head">
         <Btn icon={ArrowLeft} onClick={onBack} testId="vg-report-back" title="Back">Reports</Btn>
         {f ? <GradeTile score={f.score} grade={f.grade} testId="vg-report-grade" /> : null}
-        <div className="vg-col" style={{ gap: 2, flex: "1 1 260px" }}>
-          <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>{doc?.task.name ?? run.task_id} · {periodText(run.period_start, run.period_end)}</h2>
+        <div className="vg-col" style={{ gap: 2, flex: "1 1 320px" }}>
+          <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>{doc?.task.name ?? "Report"} · {periodText(run.period_start, run.period_end)}</h2>
           <span className="vg-note">
             {f && doc ? <>Availability {availText(f.availability)} · {openProblems(doc).length} problems · {f.regions_collected}/{f.regions_total} regions · </> : null}
             <b>{keptText(run)}</b></span>
         </div>
+      </div>
+      <div className="vg-acts" data-testid="vg-report-actions">
         {sorted.length > 1 ? (
           <label className="vg-sub">Version{" "}
             <select className="input" value={run.run_id} onChange={(e) => onVersion(e.target.value)} data-testid="vg-report-version"

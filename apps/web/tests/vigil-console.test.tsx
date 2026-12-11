@@ -571,3 +571,20 @@ describe("restricted runs", () => {
     expect(host.querySelector('[data-testid="vg-run-hidden"]')?.textContent).toMatch(/restricted regions you are not allowed to see/);
   });
 });
+
+describe("a deep link to a problem", () => {
+  it("waits for the run and its report instead of saying there is none, then opens the problem", async () => {
+    routes["/v1/vigil/runs"] = { runs: [RUN] };
+    routes["/v1/vigil/reports/vr_1/json"] = reportDoc();
+    window.history.replaceState(null, "", "/?area=health&view=problems&run=vr_1&problem=P1");
+    const { HealthHome } = await import("../app/vigil/health-home");
+    root = createRoot(host);
+    await act(async () => { root!.render(<HealthHome projectId="p1" actor="ceo" />); });
+    // First paint: nothing answered yet. Never the empty state.
+    expect(host.querySelector('[data-testid="vg-health-empty"]')).toBeNull();
+    for (let i = 0; i < 8; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    expect(host.querySelector('[data-testid="vg-health-empty"]')).toBeNull();
+    expect(host.querySelector('[data-testid="vg-problem"]')?.textContent).toContain("nginx-edge");
+    expect(host.querySelector('[data-testid="vg-finding-learning-f1"]')).not.toBeNull();
+  });
+});

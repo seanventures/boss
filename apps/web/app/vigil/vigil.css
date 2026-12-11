@@ -23,6 +23,7 @@
 /* (unscoped by .vg on purpose: sheets and drawers render in a portal outside the area) */
 .vg .button, .button.vg-sm { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .button.vg-sm { min-height: 30px; padding: 5px 11px; }
+a.button.vg-sm, a.button.vg-sm:hover { text-decoration: none; }
 .vg .button svg, .button.vg-sm svg { flex: none; }
 .vg-acts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
