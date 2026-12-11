@@ -258,11 +258,16 @@ class SqlTableSource:
             raise SourceBadQuery(f"{name}: only Postgres sources are read for now (read-only is "
                                  f"enforced there); this engine is {dialect or 'unknown'}",
                                  source=name)
+        # An early, cheap refusal by URL; the authoritative check runs on the connection.
         if is_boss_database(engine, settings):
             raise SourceBadQuery(f"{name}: BOSS's own database is never a metric source",
                                  source=name)
         self.engine, self.sql, self.mapping = engine, text, mapping
         self.params, self.name, self.meta, self.row_cap = dict(params or {}), name, meta, row_cap
+        self.settings = settings
+
+    def _own_fingerprint(self) -> tuple:
+        return boss_fingerprint(self.settings)
 
     def _stream(self, start: int, end: int, signal: str, consume):
         """Run the query read-only with a statement timeout and feed the rows to ``consume``
@@ -289,6 +294,11 @@ class SqlTableSource:
             with self.engine.connect() as c, c.begin():
                 c.execute(sql_text("SET TRANSACTION READ ONLY"))
                 c.execute(sql_text(f"SET LOCAL statement_timeout = '{int(self.TIMEOUT_S)}s'"))
+                # Connected: is this BOSS's own database under another name (localhost,
+                # 127.0.0.1, a socket, a DNS alias)? Judged on the server, not the URL.
+                if server_fingerprint(c) == self._own_fingerprint():
+                    raise SourceBadQuery(f"{self.name}: BOSS's own database is never a metric "
+                                         "source", source=self.name)
                 res = c.execution_options(stream_results=True, max_row_buffer=5000).execute(
                     sql_text(self.sql), binds)
                 return consume(capped(res.mappings()))
@@ -316,6 +326,38 @@ class SqlTableSource:
     def label_values(self, label: str, match: Optional[str] = None) -> list[str]:
         return self._stream(0, 2**31, match or "",
                             lambda rows: label_values_of(rows, self.mapping, label, match))
+
+
+def server_fingerprint(connection: Any) -> tuple:
+    """Which Postgres database a connection reached, judged by the server: the postmaster's
+    start time (unique per server instance, to the microsecond) and the database name. Any
+    alias of BOSS's own database (localhost, 127.0.0.1, a unix socket, a DNS name in any
+    case) gives the same fingerprint."""
+    from sqlalchemy import text as sql_text
+
+    started, db = connection.execute(sql_text(
+        "SELECT pg_postmaster_start_time(), current_database()")).one()
+    return (started.isoformat() if hasattr(started, "isoformat") else str(started), str(db))
+
+
+_BOSS_FINGERPRINTS: dict[str, tuple] = {}
+
+
+def boss_fingerprint(settings: Any = None) -> tuple:
+    """BOSS's own database's fingerprint, read once per process from BOSS's own engine."""
+    if settings is None:
+        from ...config import get_settings
+
+        settings = get_settings()
+    url = str(getattr(settings, "database_url", "") or "")
+    got = _BOSS_FINGERPRINTS.get(url)
+    if got is None:
+        from ...db import get_engine
+
+        with get_engine(settings).connect() as c:
+            got = server_fingerprint(c)
+        _BOSS_FINGERPRINTS[url] = got
+    return got
 
 
 def _db_identity(url: Any) -> tuple[str, int, str]:

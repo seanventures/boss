@@ -137,58 +137,83 @@ def test_label_names_are_validated(bad):
         pushdown.recorded_selector("anomaly:level", "sig", {bad: "v"})
 
 
-@pytest.mark.parametrize("url", ["http://169.254.169.254/latest/meta-data",
-                                 "http://metadata.google.internal/x", "http://[fe80::1]/x"])
-def test_metadata_addresses_are_never_sources(url):
-    with pytest.raises(SourceUnreachable, match="metadata or link-local"):
-        base.http_json(url)
+@pytest.mark.parametrize("host", [
+    "169.254.169.254", "2852039166", "0xA9FEA9FE", "0xa9.0xfe.0xa9.0xfe",
+    "0251.0376.0251.0376", "169.254.43518", "metadata.google.internal",
+    "[fe80::1]", "[::ffff:169.254.169.254]", "[::ffff:a9fe:a9fe]", "[fd00:ec2::254]",
+])
+def test_metadata_addresses_in_any_form_are_never_sources(host, monkeypatch):
+    def no_dns(*a, **k):
+        raise AssertionError("a literal must be refused without asking DNS")
+    monkeypatch.setattr(base, "_resolve", no_dns)
+    with pytest.raises(SourceUnreachable, match="metadata"):
+        base.http_json(f"http://{host}/latest/meta-data")
 
 
-class _Conn:
-    def __init__(self, meta):
-        self.meta = meta
+def _stub_resolver(table):
+    def resolve(host, port, *a, **k):
+        import socket as s
 
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        return False
-
-    def execute(self, *a, **k):
-        meta = self.meta
-
-        class R:
-            def scalar(self_inner):
-                return meta
-        return R()
+        out = []
+        for ip in table[host]:
+            fam = s.AF_INET6 if ":" in ip else s.AF_INET
+            sa = (ip, port, 0, 0) if fam == s.AF_INET6 else (ip, port)
+            out.append((fam, s.SOCK_STREAM, 6, "", sa))
+        return out
+    return resolve
 
 
-def test_a_secret_ref_is_bound_to_its_host(monkeypatch):
-    from boss_engine.services import env_refs, secret_backends
-    from boss_engine.services.telemetry_connectors import ConnectorCredentialRefused
+def test_a_name_that_resolves_to_metadata_is_refused_on_every_address(monkeypatch):
+    monkeypatch.setattr(base, "_resolve", _stub_resolver({
+        "169.254.169.254.nip.io": ["169.254.169.254"],
+        "x.a9fea9fe.nip.io": ["192.0.2.10", "169.254.169.254"],   # one bad address is enough
+        "v6.example.com": ["fe80::1"],
+        "ok.example.com": ["192.0.2.10", "2001:db8::1"],
+    }))
+    for host in ("169.254.169.254.nip.io", "x.a9fea9fe.nip.io", "v6.example.com"):
+        with pytest.raises(base.BlockedAddress):
+            base.checked_addresses(host, 80)
+        with pytest.raises(SourceUnreachable, match="metadata"):
+            base.http_json(f"http://{host}/x")        # refused on the connection itself
+    ok = base.checked_addresses("ok.example.com", 443)
+    assert [sa[0] for *_x, sa in ok] == ["192.0.2.10", "2001:db8::1"]
 
-    monkeypatch.delenv(env_refs.HOSTS_VAR, raising=False)
-    resolved = []
-    monkeypatch.setattr(secret_backends, "resolve_secret_ref",
-                        lambda c, i, s, p: resolved.append(i) or "tok")
-    # not listed anywhere: refused at construction, nothing resolved
-    with pytest.raises(ConnectorCredentialRefused):
-        base.secret_ref_auth(lambda: _Conn({}), None, "p1", "sr_1",
-                             base_url="https://grafana.example.com", connector="grafana")
-    # the reference's own allowed_hosts binds it
-    meta = {"allowed_hosts": ["grafana.example.com"]}
-    conn = _Conn(meta)
-    auth = base.secret_ref_auth(lambda: conn, None, "p1", "sr_1",
-                                base_url="https://grafana.example.com", connector="grafana")
-    assert auth() == {"Authorization": "Bearer tok"} and resolved == ["sr_1"]
-    # an operator entry under the connector binds it too; another host stays refused
-    monkeypatch.setenv(env_refs.HOSTS_VAR, "grafana=grafana.example.com")
-    with pytest.raises(ConnectorCredentialRefused):
-        base.secret_ref_auth(lambda: _Conn({}), None, "p1", "sr_1",
-                             base_url="https://evil.example.net", connector="grafana")
-    # allowed_hosts withdrawn after construction: refused before the next resolution
-    monkeypatch.delenv(env_refs.HOSTS_VAR, raising=False)
-    conn.meta = {}
-    with pytest.raises(ConnectorCredentialRefused):
-        auth()
-    assert resolved == ["sr_1"]
+
+def test_the_connection_connects_to_the_checked_address(monkeypatch):
+    """DNS rebinding: the socket connects to the address that was checked, never re-resolves."""
+    monkeypatch.setattr(base, "_resolve", _stub_resolver({"rebind.example.com": ["192.0.2.10"]}))
+    seen = []
+
+    class FakeSock:
+        def __init__(self, *a):
+            pass
+
+        def settimeout(self, t):
+            pass
+
+        def connect(self, sa):
+            seen.append(sa)
+
+        def close(self):
+            pass
+    monkeypatch.setattr(base.socket, "socket", FakeSock)
+    base._guarded_create_connection(("rebind.example.com", 80), 5)
+    assert seen == [("192.0.2.10", 80)]
+
+
+def test_operator_origin_override_checks_the_full_origin(monkeypatch):
+    from boss_engine.services import env_refs
+
+    monkeypatch.setenv(env_refs.HOSTS_VAR, "grafana=grafana.example.com|metrics.example.com:8443;"
+                                           "sr_9=http://grafana.lan:3000")
+    allows = base.operator_origin_allows
+    assert allows("https://grafana.example.com/api", ("grafana",))
+    assert not allows("http://grafana.example.com/api", ("grafana",))        # https unless written
+    assert not allows("https://grafana.example.com:8443/", ("grafana",))      # another port
+    assert allows("https://metrics.example.com:8443/x", ("grafana",))
+    assert not allows("https://evil.example.net/", ("grafana",))
+    assert allows("http://grafana.lan:3000/", ("sr_9",))                      # explicit http origin
+    assert not allows("http://grafana.lan:3000/", ("grafana",))
+    # with an operator entry the reference's own metadata is never consulted
+    assert base.secret_ref_destination_problem(None, "sr_1", "https://grafana.example.com",
+                                               project_id="p", connector="grafana") is None

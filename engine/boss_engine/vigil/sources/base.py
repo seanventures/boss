@@ -178,10 +178,128 @@ class RateLimiter:
 # --------------------------------------------------------------------------- #
 
 
-def _opener():
-    from ...services.telemetry_connectors import _OPENER
+class BlockedAddress(OSError):
+    """A source request would reach a metadata, link-local or unspecified address."""
 
-    return _OPENER
+
+#: Resolution (tests stub it). Every address a name resolves to is checked, and the connection
+#: is made to the checked address itself, so a second lookup cannot rebind it.
+_resolve = socket.getaddrinfo
+_EXTRA_BLOCKED = {"100.100.100.200", "fd00:ec2::254"}   # Alibaba / AWS IPv6 metadata
+
+
+def _ip_blocked(ip: str) -> bool:
+    import ipaddress
+
+    try:
+        addr = ipaddress.ip_address(ip.split("%", 1)[0])
+    except ValueError:
+        return True                      # not an address we can judge: refuse
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        addr = mapped
+    return (str(addr) in _EXTRA_BLOCKED or addr.is_link_local or addr.is_multicast
+            or addr.is_unspecified)
+
+
+def _numeric_ipv4(host: str) -> Optional[str]:
+    """inet_aton's reading of a numeric host (2852039166, 0xA9FEA9FE, 0251.0376.0251.0376,
+    169.254.43518): what a resolver would connect to, without asking DNS."""
+    if not re.fullmatch(r"[0-9a-fA-Fx.]+", host or "") or not re.search(r"\d", host):
+        return None
+    try:
+        return socket.inet_ntoa(socket.inet_aton(host))
+    except OSError:
+        return None
+
+
+def _static_check(host: str) -> str:
+    """The checks that need no DNS: a metadata name, or an address literal in any form."""
+    import ipaddress
+
+    from ...services.env_refs import _BLOCKED_HTTP_HOSTS
+
+    h = (host or "").strip("[]").lower().rstrip(".")
+    if h in _BLOCKED_HTTP_HOSTS:
+        raise BlockedAddress(f"{h}: a metadata address is never a metric source")
+    literal = _numeric_ipv4(h)
+    if literal is None:
+        try:
+            literal = str(ipaddress.ip_address(h.split("%", 1)[0]))
+        except ValueError:
+            literal = None
+    if literal is not None and _ip_blocked(literal):
+        raise BlockedAddress(f"{h} ({literal}): a metadata or link-local address is never a "
+                             "metric source")
+    return h
+
+
+def checked_addresses(host: str, port: int) -> list[tuple]:
+    """The (family, type, proto, sockaddr) a request to host:port may connect to; raises
+    BlockedAddress when the name, or ANY address it resolves to, is a metadata, link-local or
+    unspecified address (IPv4, IPv6 and IPv4-mapped IPv6)."""
+    h = _static_check(host)
+    infos = _resolve(h, port, 0, socket.SOCK_STREAM)
+    if not infos:
+        raise BlockedAddress(f"{h}: resolves to no address")
+    for family, _type, _proto, _canon, sockaddr in infos:
+        if _ip_blocked(str(sockaddr[0])):
+            raise BlockedAddress(f"{h} resolves to {sockaddr[0]}: a metadata or link-local "
+                                 "address is never a metric source")
+    return [(f, t, p, sa) for f, t, p, _c, sa in infos]
+
+
+def _guarded_create_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT,
+                               source_address=None, *args, **kwargs):
+    host, port = address[0], address[1]
+    err: Optional[OSError] = None
+    for family, type_, proto, sockaddr in checked_addresses(host, port):
+        sock = socket.socket(family, type_, proto)
+        try:
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sockaddr)       # the checked address itself: no second lookup
+            return sock
+        except OSError as exc:
+            err = exc
+            sock.close()
+    raise err or OSError(f"cannot connect to {host}")
+
+
+def _opener():
+    """The telemetry adapters' no-redirect rule, with connections that check every resolved
+    address (BlockedAddress) and connect only to the checked one."""
+    global _OPENER_CACHE
+    if _OPENER_CACHE is None:
+        import http.client
+
+        from ...identity.key_providers import _NoRedirect
+
+        class _HTTPConn(http.client.HTTPConnection):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                self._create_connection = _guarded_create_connection
+
+        class _HTTPSConn(http.client.HTTPSConnection):
+            def __init__(self, *a, **k):
+                super().__init__(*a, **k)
+                self._create_connection = _guarded_create_connection
+
+        class _HTTP(urllib.request.HTTPHandler):
+            def http_open(self, req):
+                return self.do_open(_HTTPConn, req)
+
+        class _HTTPS(urllib.request.HTTPSHandler):
+            def https_open(self, req):
+                return self.do_open(_HTTPSConn, req, context=self._context)
+
+        _OPENER_CACHE = urllib.request.build_opener(_NoRedirect, _HTTP, _HTTPS)
+    return _OPENER_CACHE
+
+
+_OPENER_CACHE = None
 
 
 def http_json(url: str, *, method: str = "GET", body: Optional[dict[str, Any]] = None,
@@ -217,6 +335,8 @@ def http_json(url: str, *, method: str = "GET", body: Optional[dict[str, Any]] =
     except (socket.timeout, TimeoutError):
         raise SourceTimeout(f"{where}: no answer in {timeout_s:.0f}s", source=source) from None
     except urllib.error.URLError as exc:
+        if isinstance(exc.reason, BlockedAddress):
+            raise SourceUnreachable(f"{where}: {exc.reason}", source=source) from None
         if isinstance(exc.reason, (socket.timeout, TimeoutError)):
             raise SourceTimeout(f"{where}: no answer in {timeout_s:.0f}s", source=source) from None
         raise SourceUnreachable(f"{where}: {exc.reason}", source=source) from None
@@ -229,22 +349,14 @@ def http_json(url: str, *, method: str = "GET", body: Optional[dict[str, Any]] =
 
 
 def refuse_metadata_host(url: str, *, source: str = "") -> None:
-    """Never send a source request to a cloud metadata or link-local address."""
-    import ipaddress
+    """Refuse a metadata name or address literal (any numeric form) before building the
+    request; the connection itself checks every RESOLVED address (checked_addresses)."""
     from urllib.parse import urlsplit
 
-    from ...services.env_refs import _BLOCKED_HTTP_HOSTS
-
-    host = (urlsplit(url).hostname or "").lower().rstrip(".")
-    bad = host in _BLOCKED_HTTP_HOSTS
     try:
-        addr = ipaddress.ip_address(host)
-        bad = bad or addr.is_link_local or addr.is_multicast or addr.is_unspecified
-    except ValueError:
-        pass
-    if bad:
-        raise SourceUnreachable(f"{host}: a metadata or link-local address is never a metric "
-                                "source", source=source)
+        _static_check(urlsplit(url).hostname or "")
+    except BlockedAddress as exc:
+        raise SourceUnreachable(str(exc), source=source) from None
 
 
 def _error_detail(exc: urllib.error.HTTPError) -> str:
@@ -260,67 +372,74 @@ def _error_detail(exc: urllib.error.HTTPError) -> str:
 AuthProvider = Callable[[], dict[str, str]]
 
 
-def secret_ref_destination_problem(secret_ref_id: str, base_url: str, *, connector: str,
-                                   allowed_hosts: Sequence[str] = ()) -> Optional[str]:
-    """Why a stored secret_ref may not be sent to ``base_url``, or None. The same rule as a
-    ``bearer_env`` (telemetry_connectors._require_destination): the operator lists the host in
-    BOSS_CREDENTIAL_HOSTS, under the connector (``grafana=host``) or the reference id
-    (``sr_123=host``), or the reference's own metadata names it (``allowed_hosts``). A
-    reference is never sendable to an arbitrary base_url."""
-    from urllib.parse import urlsplit
+def _origin(url: str) -> Optional[tuple[str, str, int]]:
+    from ...services.contract_tests import origin_of
 
+    return origin_of(url)
+
+
+def operator_origin_allows(base_url: str, keys: Sequence[str]) -> bool:
+    """Has the operator listed ``base_url``'s full origin in BOSS_CREDENTIAL_HOSTS under one of
+    ``keys`` (a connector name or a secret reference id)? A bare host entry means
+    ``https://host:443`` (or ``https://host:<port>`` when written ``host:port``); plain http is
+    allowed only for an entry written ``http://...``."""
     from ...services import env_refs
 
-    host = (urlsplit(base_url or "").hostname or "").lower().rstrip(".")
-    if not host:
-        return f"{connector}: {base_url!r} names no host"
+    want = _origin(base_url)
+    if want is None:
+        return False
     listed = env_refs._operator_host_overrides()
-    hosts = [*listed.get(connector.lower(), ()), *listed.get(secret_ref_id.lower(), ()),
-             *[str(h).lower() for h in allowed_hosts]]
-    if any(env_refs._host_matches(host, h) for h in hosts):
+    for key in keys:
+        for entry in listed.get(str(key).lower(), ()):
+            got = _origin(entry if "://" in entry else f"https://{entry}")
+            if got is not None and got == want:
+                return True
+    return False
+
+
+def secret_ref_destination_problem(connection: Any, secret_ref_id: str, base_url: str, *,
+                                   project_id: str, connector: str) -> Optional[str]:
+    """Why a stored secret_ref may not be sent to ``base_url``, or None.
+
+    The reference must be marked for HTTP auth with its one server recorded WITH ITS VALUE
+    (``metadata.http_auth`` / ``http_auth_origin``: reserved keys, never settable by a
+    metadata edit; contract_tests.http_auth_problem), and ``base_url``'s full origin (scheme,
+    host, port) must be that server. The operator may instead list the full origin in
+    BOSS_CREDENTIAL_HOSTS under the connector or the reference id (https unless an http
+    origin is written out). Nothing else in a reference's metadata binds it."""
+    from ...services.contract_tests import http_auth_problem
+
+    if _origin(base_url) is None:
+        return f"{connector}: {base_url!r} is not an http(s) address"
+    if operator_origin_allows(base_url, (connector, secret_ref_id)):
         return None
-    return (f"{connector}: secret {secret_ref_id} is not bound to {host}; the operator lists it "
-            f"in {env_refs.HOSTS_VAR} ({connector}=<host> or {secret_ref_id}=<host>) or in the "
-            "secret's allowed_hosts")
+    return http_auth_problem(connection, secret_ref_id, project_id, [base_url])
 
 
 def secret_ref_auth(connect: Callable[[], Any], settings: Any, project_id: str,
                     secret_ref_id: str, *, base_url: str, connector: str,
                     scheme: str = "Bearer") -> AuthProvider:
-    """An auth-header provider for one source: refuses at construction (and again before every
-    resolution, against the reference's current ``allowed_hosts``) unless the reference is bound
-    to ``base_url``'s host; then resolves it at the moment of each request
-    (services.secret_backends.resolve_secret_ref: access-logged, scope-checked) and keeps
-    nothing. ``connect`` opens a DB connection context (``engine.begin``)."""
+    """An auth-header provider for one source. Refuses at construction, and again before
+    every resolution (a binding withdrawn takes effect at once), unless the reference is bound
+    to ``base_url``'s origin (:func:`secret_ref_destination_problem`); then resolves it at the
+    moment of each request (services.secret_backends.resolve_secret_ref: access-logged,
+    scope-checked) and keeps nothing. ``connect`` opens a DB connection context."""
     from ...services.telemetry_connectors import ConnectorCredentialRefused
 
-    def _bound(allowed: Sequence[str] = ()) -> None:
-        problem = secret_ref_destination_problem(secret_ref_id, base_url, connector=connector,
-                                                 allowed_hosts=allowed)
+    def _bound(c) -> None:
+        problem = secret_ref_destination_problem(c, secret_ref_id, base_url,
+                                                 project_id=project_id, connector=connector)
         if problem:
             raise ConnectorCredentialRefused(problem)
 
-    def _allowed(c) -> list[str]:
-        from sqlalchemy import text as sql
-
-        meta = c.execute(sql("SELECT metadata FROM secret_refs WHERE id = :i"),
-                         {"i": secret_ref_id}).scalar()
-        if isinstance(meta, str):
-            try:
-                meta = json.loads(meta)
-            except ValueError:
-                meta = {}
-        hosts = (meta or {}).get("allowed_hosts") if isinstance(meta, dict) else None
-        return [str(h) for h in hosts] if isinstance(hosts, (list, tuple)) else []
-
     with connect() as c:
-        _bound(_allowed(c))
+        _bound(c)
 
     def headers() -> dict[str, str]:
         from ...services.secret_backends import resolve_secret_ref
 
         with connect() as c:
-            _bound(_allowed(c))
+            _bound(c)
             value = resolve_secret_ref(c, secret_ref_id, settings, project_id)
         return {"Authorization": f"{scheme} {value}"} if value else {}
 
@@ -597,8 +716,9 @@ def chunk_ranges(start: int, end: int, step_s: int, max_points: int) -> list[tup
 __all__ = [
     "AuthProvider", "Capabilities", "Dims", "MetricSource", "RateLimiter", "SignalQuery",
     "SourceAuthError", "SourceBadQuery", "SourceError", "SourceTimeout", "SourceUnreachable",
-    "apply_dims_promql", "as_signal_query", "check_label_name", "refuse_metadata_host",
-    "secret_ref_destination_problem", "chunk_ranges", "dim_matchers", "expand_variables",
-    "fmt_duration", "grid", "http_json", "matches_dims", "merge_chunks", "points_to_series",
-    "rate_interval_s", "secret_ref_auth", "series_key", "to_float", "unresolved_variables",
+    "apply_dims_promql", "as_signal_query", "check_label_name", "chunk_ranges", "dim_matchers",
+    "expand_variables", "fmt_duration", "grid", "http_json", "matches_dims", "merge_chunks",
+    "operator_origin_allows", "points_to_series", "rate_interval_s", "refuse_metadata_host",
+    "secret_ref_auth", "secret_ref_destination_problem", "series_key", "to_float",
+    "unresolved_variables",
 ]
