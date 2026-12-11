@@ -1,0 +1,154 @@
+"""The Vigil pipeline's steps on a local run folder, without a database: the demo fleet served
+from memory (the same promql_lite evaluation as the BOSS floor), collected per region, detected,
+grouped, graded, validated and rendered."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+
+from boss_engine.vigil import grafana_import as gi
+from boss_engine.vigil import pipeline as pl
+from boss_engine.vigil.demo import demo_dashboard, plan, regions_catalogue
+from boss_engine.vigil.demo.score import score_run
+from boss_engine.vigil.regions import order
+from boss_engine.vigil.settings import VigilSettings
+from boss_engine.vigil.store import LocalStore, RunFolder, run_prefix
+
+from ._demo_memory import MemorySource, demo_store
+
+END = 1_765_411_200
+REGIONS = ("na-east-1", "eu-west-1", "ap-south-1", "sa-east-1", "na-west-1")
+
+
+@pytest.fixture(scope="module")
+def demo():
+    p = plan(END, regions=REGIONS, services=("nginx-edge",))
+    return p, demo_store(p)
+
+
+def _scope(p, regions=None):
+    imp = gi.import_dashboard(demo_dashboard())
+    regs = order([r for r in regions_catalogue() if r["key"] in (regions or p.regions)])
+    start, end = pl.period_ending(END, 7 * 86400)
+    return {"task": {"id": "vt_demo", "name": "Demo weekly", "version": 1},
+            "period": {"start": start, "end": end}, "step_s": 300, "baseline_weeks": 4,
+            "signals": [s.as_dict() for s in imp.signals],
+            "variables": {v.name: "$__all" for v in imp.variables},
+            "region_variable": imp.region_variable, "region_label": "region",
+            "service_label": "service", "regions": regs, "groups": pl.groups_of(regs),
+            "topology": {}, "health_model": {"skills": []}, "report_version": 1}
+
+
+def _folder(tmp_path, name="vr_1"):
+    now = datetime(2026, 12, 11, tzinfo=timezone.utc)
+    return RunFolder(LocalStore(tmp_path), run_prefix("org", "vt_demo", "p1", name), run_id=name,
+                     org_id="org", task_id="vt_demo", period="p1", created_at=now,
+                     expires_at=now)
+
+
+def _run(folder, scope, source, settings):
+    folder.put("scope.json", pl.dumps(scope))
+    covs = []
+    for r in scope["regions"]:
+        got = pl.collect_region(r, scope, source, sleep=lambda _s: None)
+        if got["coverage"]["status"] != "collected":
+            covs.append(pl.not_collected(folder, r, got["coverage"]["reason"] or "no data"))
+            continue
+        f, prof = pl.detect_region(r, got["series"], got["baseline"], settings)
+        covs.append(pl.write_region(folder, r["key"], got, f, prof))
+    fan = pl.fan_in(folder, scope, settings)
+    val = pl.validate(folder, scope, settings)
+    pl.impact(folder, scope)
+    out = pl.render(folder, scope, version=1, expires_at="2026-12-31T00:00:00Z",
+                    generated_at=END + 3600)
+    return covs, fan, val, out
+
+
+def test_the_pipeline_finds_the_leak_as_one_problem_and_not_the_scrape_gap(tmp_path, demo):
+    p, store = demo
+    scope = _scope(p)
+    settings = VigilSettings()
+    folder = _folder(tmp_path)
+    covs, fan, val, out = _run(folder, scope, MemorySource(store), settings)
+    assert all(c["status"] == "collected" for c in covs)
+    assert all(c["series"] == 7 for c in covs)          # 7 signals, one service
+    findings = pl.read_jsonl(folder, "findings.jsonl")
+    verdicts = {v["finding_id"]: v for v in pl.read_jsonl(folder, "validation.jsonl")}
+    sc = score_run(findings, verdicts, [lab.as_dict() for lab in p.labels])
+    by = {lab["id"]: lab for lab in sc["labels"]}
+    for reg in ("na-east-1", "eu-west-1", "ap-south-1", "sa-east-1"):
+        assert by[f"leak-{reg}"]["findings"], reg
+    gap = by["edge-scrape-gap-na-west-1"]
+    assert all(f["verdict"] in ("rejected", "inconclusive") for f in gap["findings"])
+    doc = pl.read_json(folder, "report/v1.json")
+    leak_ids = {f["id"] for lab in sc["labels"] if lab["type"] == "memory_leak"
+                for f in lab["findings"]}
+    cards = [c for k in ("new", "ongoing", "recurring") for c in doc["problems"][k]]
+    holding = [c for c in cards if leak_ids & {f["id"] for f in c["findings"]}]
+    assert len(holding) == 1 and {"na-east-1", "eu-west-1", "ap-south-1", "sa-east-1"} <= \
+        set(holding[0]["regions"])
+    assert holding[0]["sparkline"]["t"] and holding[0]["sparkline"]["window"]
+    # grades for the fleet, the groups and each region; the heatmap is regions x days
+    assert doc["fleet"]["grade"] in ("Healthy", "Watch", "At risk", "Unhealthy", "Unknown")
+    assert {g["name"] for g in doc["groups"]} >= {"Big-6"}
+    assert len(doc["heatmap"]["days"]) == 7 and len(doc["heatmap"]["rows"]) == len(REGIONS)
+    html = folder.store.read(f"{folder.prefix}/report/v1.html").decode()
+    assert html.startswith("<!doctype html>") and "<svg" in html and "<script" not in html
+    assert "prefers-color-scheme:dark" in html and "kept until" in html
+    md = folder.store.read(f"{folder.prefix}/report/v1.md").decode()
+    assert md.startswith("# Demo weekly · v1") and "## Fleet health" in md
+    xml = folder.store.read(f"{folder.prefix}/report/v1.confluence.xml").decode()
+    assert 'ac:name="status"' in xml and "<script" not in xml
+
+
+def test_the_same_input_renders_the_same_report(tmp_path, demo):
+    p, store = demo
+    scope = _scope(p, regions=("na-east-1", "eu-west-1"))
+    a, b = _folder(tmp_path / "a"), _folder(tmp_path / "b")
+    _run(a, scope, MemorySource(store), VigilSettings())
+    _run(b, scope, MemorySource(store), VigilSettings())
+    for path in ("report/v1.json", "report/v1.html", "report/v1.md", "findings.jsonl",
+                 "problems.json", "health.json"):
+        assert a.store.read(f"{a.prefix}/{path}") == b.store.read(f"{b.prefix}/{path}"), path
+
+
+def test_a_region_whose_source_fails_is_not_collected_and_the_run_goes_on(tmp_path, demo):
+    p, store = demo
+    scope = _scope(p, regions=("na-east-1", "eu-west-1", "na-west-1"))
+    src = MemorySource(store, fail_regions={"eu-west-1"})
+    folder = _folder(tmp_path)
+    covs, fan, _val, _out = _run(folder, scope, src, VigilSettings())
+    bad = next(c for c in covs if c["region"] == "eu-west-1")
+    assert bad["status"] == "not_collected" and "down" in bad["reason"]
+    doc = pl.read_json(folder, "report/v1.json")
+    assert [n["region"] for n in doc["fleet"]["not_collected"]] == ["eu-west-1"]
+    row = next(r for r in doc["regions"] if r["region"] == "eu-west-1")
+    assert row["grade"] == "Unknown"                 # never "healthy" when not collected
+    assert fan["regions_collected"] == 2
+    # each signal was tried three times for the failing region (the first try + two retries)
+    assert src.calls >= 3 * len(scope["signals"])
+
+
+def test_concurrency_is_the_smallest_of_cap_free_cores_and_rate_limit():
+    class Host:
+        cores, load_per_core = 8.0, 0.0
+
+    got = pl.plan_concurrency(cap=12, cpu_reserve=1, rate_limit_per_s=50, host=Host())
+    assert got["n"] == 7 and got["limited_by"] == "free_cores"
+    got = pl.plan_concurrency(cap=3, cpu_reserve=1, rate_limit_per_s=50, host=Host())
+    assert got["n"] == 3 and got["limited_by"] == "cap"
+    got = pl.plan_concurrency(cap=12, cpu_reserve=1, rate_limit_per_s=2.5, host=Host())
+    assert got["n"] == 2 and got["limited_by"] == "source_rate_limit"
+
+    class Busy:
+        cores, load_per_core = 4.0, 1.5
+
+    assert pl.plan_concurrency(cap=12, cpu_reserve=1, rate_limit_per_s=50, host=Busy())["n"] == 1
+
+
+def test_store_names_are_safe_and_distinct():
+    assert pl.fs_name("eu-west-1") == "eu-west-1"
+    a, b = pl.fs_name("dc:1/a"), pl.fs_name("dc_1_a")
+    assert a != b and "/" not in a and ":" not in a
+    assert not pl.fs_name("..x").startswith(".")

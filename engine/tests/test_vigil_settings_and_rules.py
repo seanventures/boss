@@ -2,49 +2,75 @@
 (BOSSAPP-1675). The database paths are in apps/api/tests/test_vigil_api.py."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from boss_engine.vigil import regions, settings_store as ss
+from boss_engine.vigil.settings import VigilSettings
 
 
-# ── settings ────────────────────────────────────────────────────────────────────────────────
+# ── settings: one shape, the S2 dataclasses ────────────────────────────────────────────────
 
 def test_the_defaults_are_valid_and_carry_the_spec_values():
     d = ss.defaults()
     assert ss.validate(d, partial=False) == d
     assert d["retention"] == {"default_days": 21, "ceiling_days": 90}
-    assert d["sensitivity"] == 4.0 and d["false_positives"]["fdr_q"] == 0.02
+    assert d["sensitivity"] == 4.0 and d["fdr_q"] == 0.02 and d["ensemble"] == "primary+1"
     assert d["root_cause"]["auto_severity"] == 80 and d["root_cause"]["max_per_run"] == 3
+    assert d["root_cause"]["engine"] == "claude_code" and d["root_cause"]["model"] == ""
+    assert d["validator"]["engine"] == "claude_code"
     assert d["parallelism"] == {"cap": 12, "cpu_reserve": 1}
-    bh = d["detectors"]["latency"]["params"]["baseline_how"]
+    bh = d["detectors"]["latency"]["baseline_how"]["params"]
     assert (bh["weeks"], bh["z_open"], bh["z_hold"], bh["spread_floor_rel"]) == (4, 4, 2, 0.05)
     assert d["health"]["availability_cap"] == 69
+    assert d["sources"] == {"allowed_hosts": []}
     assert ss.defaults() is not d and ss.defaults()["detectors"] == d["detectors"]
+
+
+def test_the_stored_json_round_trips_through_the_dataclasses():
+    """What the store saves is VigilSettings.to_dict(): JSON in, the same settings out."""
+    org = {"sensitivity": 6, "detectors": {"latency": {"pattern": {"enabled": False}}},
+           "tiers": {"0": {"sensitivity": 7.5}}, "root_cause": {"engine": "codex",
+                                                               "model": "gpt-5-codex"},
+           "sources": {"allowed_hosts": ["prom.example.com", "10.0.0.0/8"]}}
+    stored = json.loads(json.dumps(ss.validate(org)))
+    a = VigilSettings().merged(stored)
+    full = json.loads(json.dumps(a.to_dict()))
+    assert ss.validate(full, partial=False) == full
+    b = VigilSettings.from_dict(full)
+    assert b.to_dict() == a.to_dict()
+    assert b.root_cause.engine == "codex" and b.root_cause.model == "gpt-5-codex"
+    assert b.tiers[0]["sensitivity"] == 7.5
+    assert not b.detectors["latency"]["pattern"].enabled
+    assert b.sources.allowed_hosts == ["prom.example.com", "10.0.0.0/8"]
 
 
 def test_merge_is_deep_and_lists_replace():
     base = ss.defaults()
     out = ss.merge(base, {"retention": {"default_days": 7},
-                          "detectors": {"traffic": {"enabled": ["counts"]}}})
+                          "sources": {"allowed_hosts": ["a.example.com"]}})
     assert out["retention"] == {"default_days": 7, "ceiling_days": 90}
-    assert out["detectors"]["traffic"]["enabled"] == ["counts"]
-    assert out["detectors"]["traffic"]["params"] == base["detectors"]["traffic"]["params"]
+    assert out["sources"]["allowed_hosts"] == ["a.example.com"]
     assert base["retention"]["default_days"] == 21          # the input is untouched
 
 
 @pytest.mark.parametrize("bad, field", [
     ({"sensitivity": 11}, "sensitivity"),
     ({"sensitivity": True}, "sensitivity"),
-    ({"false_positives": {"ensemble": "two"}}, "ensemble"),
-    ({"false_positives": {"fdr_q": 0.9}}, "fdr_q"),
-    ({"retention": {"default_days": 120}}, "default_days"),
+    ({"ensemble": "two"}, "ensemble"),
+    ({"fdr_q": 0.9}, "fdr_q"),
+    ({"retention": {"default_days": 120}}, "retention"),
     ({"retention": {"ceiling_days": 91}}, "ceiling_days"),
-    ({"detectors": {"latency": {"enabled": ["magic"]}}}, "detectors.latency.enabled"),
+    ({"detectors": {"latency": {"magic": {"enabled": True}}}}, "detectors.latency.magic"),
     ({"detectors": {"weird_kind": {}}}, "weird_kind"),
-    ({"tier_overrides": {"4": {}}}, "tier_overrides"),
-    ({"root_cause": {"max_per_run": 3.5}}, "max_per_run"),
+    ({"detectors": {"latency": {"latency": {"params": {"min_rel": 99}}}}}, "min_rel"),
+    ({"root_cause": {"max_per_run": 99}}, "max_per_run"),
     ({"root_cause": {"engine": ""}}, "root_cause.engine"),
-    ({"parallelism": {"cap": 0}}, "parallelism.cap"),
+    ({"validator": {"model": "bad model name"}}, "validator.model"),
+    ({"parallelism": {"cap": 0}}, "parallelism"),
+    ({"parallelism": {"cap": 21}}, "parallelism"),
+    ({"sources": {"allowed_hosts": ["http://x/"]}}, "sources.allowed_hosts"),
     ({"surprise": 1}, "surprise"),
 ])
 def test_a_bad_setting_is_refused_naming_its_field(bad, field):
@@ -53,16 +79,54 @@ def test_a_bad_setting_is_refused_naming_its_field(bad, field):
     assert field in str(caught.value)
 
 
-def test_cross_field_rules_hold_on_the_merged_settings():
+def test_a_whole_document_must_be_complete_and_cross_field_rules_hold():
+    with pytest.raises(ss.SettingsError):
+        ss.validate({"sensitivity": 4}, partial=False)
     with pytest.raises(ss.SettingsError):
         ss.validate(ss.merge(ss.defaults(), {"retention": {"default_days": 30,
                                                            "ceiling_days": 14}}), partial=False)
     with pytest.raises(ss.SettingsError):
-        ss.validate(ss.merge(ss.defaults(), {"health": {"grade_cutoffs": {"watch": 95}}}),
+        ss.validate(ss.merge(ss.defaults(), {"health": {"grades": {"watch": 95}}}),
                     partial=False)
-    ok = ss.merge(ss.defaults(), {"root_cause": {"engine": "codex", "model": "gpt-5-codex"},
-                                  "validator": {"engine": "claude", "adjudicate": False}})
-    assert ss.validate(ok, partial=False)["root_cause"]["engine"] == "codex"
+
+
+def _fake_engines(listing):
+    return dict(registered=lambda e: e in listing, offered=lambda e: listing.get(e, ()),
+                compatible=lambda m, e: True)
+
+
+def test_codex_with_a_model_it_lists_is_a_valid_root_cause_engine():
+    kw = _fake_engines({"codex": ("gpt-5-codex", "gpt-5.1-codex-max"), "claude_code": ("opus",)})
+    ok = ss.validate({"root_cause": {"engine": "codex", "model": "gpt-5.1-codex-max"},
+                      "validator": {"engine": "claude_code", "model": "opus"}},
+                     check_engines=True, **kw)
+    assert ok["root_cause"]["engine"] == "codex"
+    with pytest.raises(ss.SettingsError) as caught:
+        ss.validate({"root_cause": {"engine": "codex", "model": "opus"}}, check_engines=True, **kw)
+    assert "root_cause" in str(caught.value) and "codex lists" in str(caught.value)
+    with pytest.raises(ss.SettingsError) as caught:
+        ss.validate({"validator": {"engine": "nosuch"}}, check_engines=True, **kw)
+    assert "validator" in str(caught.value) and "not an engine" in str(caught.value)
+    # The engine's default (no model) is always a valid choice.
+    assert ss.validate({"root_cause": {"engine": "codex", "model": ""}}, check_engines=True, **kw)
+
+
+def test_an_engine_that_cannot_list_its_models_is_accepted_unverified():
+    from boss_engine.vigil import engines
+
+    got = engines.check("codex", "gpt-9", registered=lambda e: True, offered=lambda e: (),
+                        compatible=lambda m, e: True)
+    assert got["ok"] and not got["verified"]
+    other = engines.check("codex", "opus", registered=lambda e: True, offered=lambda e: (),
+                          compatible=lambda m, e: m != "opus")
+    assert not other["ok"]
+
+
+def test_the_real_registry_knows_codex():
+    from boss_engine.vigil import engines
+
+    got = engines.check("codex", "", offered=lambda e: ())
+    assert got["ok"], got
 
 
 # ── rules and order ─────────────────────────────────────────────────────────────────────────

@@ -1,0 +1,106 @@
+"""Which engine and model Vigil's agents run on (BUILD decision 8).
+
+The validator and the root-cause agent each name an ``engine`` and a ``model`` in Vigil settings,
+set apart from BOSS's global routing: a customer that runs Codex picks ``codex`` and one of the
+models Codex lists, and Vigil uses exactly that for root cause.
+
+An engine is a harness BOSS can drive (``services.harness_registry``: ``claude_code``, ``codex``,
+``gemini_cli``, the provider lanes, a ``remote:<profile>``). A model is checked against what that
+engine lists for the signed-in account (``services.cli_harness.offered_models``, the same list the
+Setup model pickers show), and a model another engine lists but this one does not (``opus`` on
+``codex``) is refused (``project_settings.model_is_compatible_with_harness``). When the engine
+cannot list its models (its CLI is not installed here, or it has no catalogue command) the name
+is accepted and marked ``unverified``: it is checked again when the agent runs.
+
+Nothing here calls a model.
+"""
+from __future__ import annotations
+
+from typing import Any, Callable, Mapping, Optional, Sequence
+
+ROLES = ("validator", "root_cause")
+
+
+def _registered(engine: str) -> bool:
+    from ..services.harness_registry import is_registered_harness
+
+    return is_registered_harness(engine)
+
+
+def _offered(engine: str) -> tuple[str, ...]:
+    from ..services.cli_harness import offered_models
+    from ..services.harness_registry import resolve_name
+
+    return tuple(offered_models(resolve_name(engine)))
+
+
+def _compatible(model: str, engine: str) -> bool:
+    from ..services.harness_registry import resolve_name
+    from ..services.project_settings import model_is_compatible_with_harness
+
+    return model_is_compatible_with_harness(model, resolve_name(engine))
+
+
+def check(engine: str, model: str, *, registered: Optional[Callable[[str], bool]] = None,
+          offered: Optional[Callable[[str], Sequence[str]]] = None,
+          compatible: Optional[Callable[[str, str], bool]] = None) -> dict[str, Any]:
+    """{ok, engine, model, verified, problems, offered} for one engine and model."""
+    registered = registered or _registered
+    offered = offered or _offered
+    compatible = compatible or _compatible
+    engine = str(engine or "").strip().lower()
+    model = str(model or "").strip()
+    problems: list[str] = []
+    listed: tuple[str, ...] = ()
+    if not engine:
+        problems.append("name an engine")
+    elif not registered(engine):
+        problems.append(f"{engine!r} is not an engine this install can run (see "
+                        "GET /v1/vigil/engines)")
+    else:
+        try:
+            listed = tuple(offered(engine))
+        except Exception:  # noqa: BLE001 — a listing that fails is an unverified model, not a refusal
+            listed = ()
+        if model:
+            if listed and model.lower() not in {m.lower() for m in listed}:
+                problems.append(f"{engine} lists {', '.join(listed[:12])}"
+                                f"{'…' if len(listed) > 12 else ''}; {model!r} is not one of them")
+            elif not listed and not compatible(model, engine):
+                problems.append(f"{model!r} is another engine's model; {engine} cannot run it")
+    return {"ok": not problems, "engine": engine, "model": model,
+            "verified": bool(model and listed and not problems), "offered": list(listed),
+            "problems": problems}
+
+
+def problems_in(settings: Mapping[str, Any], **kw: Any) -> list[str]:
+    """Every engine/model problem in a (partial or whole) settings dict, as ``role.field: why``."""
+    out: list[str] = []
+    for role in ROLES:
+        cfg = settings.get(role) if isinstance(settings, Mapping) else None
+        if not isinstance(cfg, Mapping) or ("engine" not in cfg and "model" not in cfg):
+            continue
+        engine = cfg.get("engine")
+        if engine is None:
+            continue
+        got = check(str(engine), str(cfg.get("model") or ""), **kw)
+        out += [f"{role}: {p}" for p in got["problems"]]
+    return out
+
+
+def catalogue(*, names: Optional[Sequence[str]] = None) -> list[dict[str, Any]]:
+    """The engines a person can pick for Vigil's agents, each with the models it lists."""
+    from ..services.harness_registry import available_harnesses
+
+    rows = []
+    for h in available_harnesses():
+        if names is not None and h["name"] not in names:
+            continue
+        try:
+            models = list(_offered(h["name"]))
+        except Exception:  # noqa: BLE001
+            models = []
+        rows.append({"engine": h["name"], "kind": h["kind"], "verified": h["verified"],
+                     "description": h["description"], "models": models,
+                     "models_listed": bool(models)})
+    return rows

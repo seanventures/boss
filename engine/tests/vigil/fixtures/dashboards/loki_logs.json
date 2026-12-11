@@ -1,0 +1,124 @@
+{
+  "uid": "logs-errors",
+  "title": "Log error rates",
+  "schemaVersion": 39,
+  "templating": {
+    "list": [
+      {
+        "name": "region",
+        "type": "custom",
+        "query": "eu-west-1,na-east-1,ap-south-1",
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": []
+      },
+      {
+        "name": "app",
+        "type": "query",
+        "datasource": {
+          "type": "loki",
+          "uid": "loki-main"
+        },
+        "query": "label_values(app)"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Error log lines per second",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-main"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (region) (rate({app=\"$app\", region=~\"$region\"} |= \"level=error\" [5m]))",
+          "legendFormat": "",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-main"
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Log volume",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-main"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (region) (count_over_time({app=\"$app\", region=~\"$region\"} [5m]))",
+          "legendFormat": "",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-main"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Timeouts in logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-main"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (region) (count_over_time({app=\"$app\"} |~ \"timeout|deadline exceeded\" [5m]))",
+          "legendFormat": "",
+          "datasource": {
+            "type": "loki",
+            "uid": "loki-main"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "logs",
+      "title": "Raw logs",
+      "datasource": {
+        "type": "loki",
+        "uid": "loki-main"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{app=\"$app\"}"
+        }
+      ]
+    }
+  ]
+}

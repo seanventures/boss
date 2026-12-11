@@ -26858,27 +26858,77 @@ def delete_workflow_schedule(schedule_id: str, project_id: str,
     return {"deleted": schedule_id}
 
 
+def operable_projects(connection, project_ids: list[str], actor: str, permission,
+                      legacy_permission: str) -> list[str]:
+    """Of `project_ids`, the live projects this request may operate in — what an install-wide
+    tick (no project named; the guard decided `permission` at the org) may touch, project by
+    project. Under identity: the caller's own org's projects where it holds `permission` (a
+    question, not audited: skipping a project is not a denial anyone asked for). Without it:
+    projects where `actor` is a member holding `legacy_permission`, and the request may act as
+    it. Never raises and records no denial: a tick asks this every minute."""
+    ids = sorted({str(p) for p in project_ids if p})
+    if not ids:
+        return []
+    from boss_engine.services import projects_archive
+
+    rows = connection.execute(text(
+        "SELECT p.id, w.org_id FROM projects p LEFT JOIN workspaces w ON w.id = p.workspace_id "
+        "WHERE p.id = ANY(:ids) AND " + projects_archive.live_sql("p.id")),
+        {"ids": ids}).mappings().all()
+    if identity_guard.identity_enforced():
+        ctx = identity_guard.REQUEST_IDENTITY.get()
+        if ctx is None:
+            return []
+        from boss_engine.identity import authz
+        from boss_engine.identity.scope import ResolvedScope
+
+        org = ctx.principal.org_id
+        return [str(r["id"]) for r in rows if str(r["org_id"] or "") == str(org)
+                and authz.check(ctx, permission, ResolvedScope.in_project(org, str(r["id"])),
+                                question=True).allowed]
+    allowed = []
+    for r in rows:
+        pid = str(r["id"])
+        if not _may_act_as(connection, pid, actor):
+            continue
+        try:
+            members.require_member(connection, pid, actor, permission=legacy_permission)
+        except (ProjectMemberNotFoundError, ProjectMemberPermissionError):
+            continue
+        allowed.append(pid)
+    return allowed
+
+
 @app.post("/v1/delivery-workflows/schedules/tick")
-@permit(P.SYSTEM_OPERATE, scope=Scope.project(body="project_id"))
+@permit(P.SYSTEM_OPERATE, scope=Scope.project_or_org(body="project_id"))
 def tick_workflow_schedules(payload: open_bodies.WorkflowSchedulesTickBody) -> dict:
     """Start whatever is due. Called by the worker on its ordinary poll.
 
-    Idempotent by construction: the dedupe key is the SCHEDULED moment, so a tick that runs
-    twice — two workers, or one retried after a crash — produces one run.
+    INSTALL-WIDE WHEN NO PROJECT IS NAMED (BOSSAPP-1671): every live project the caller may
+    operate in, checked project by project. The worker ticked only its default project, so a
+    schedule anywhere else silently never fired.
+
+    Idempotent by construction: due rows are claimed FOR UPDATE SKIP LOCKED and the dedupe key
+    is the SCHEDULED moment, so a tick that runs twice — two workers, N API processes, or one
+    retried after a crash — produces one run. Nothing is held in this process.
     """
     payload = payload.payload()
     from boss_engine.services import workflow_schedules as schedules
 
     project_id = str(payload.get("project_id") or "").strip()
-    if not project_id:
-        raise HTTPException(status_code=400, detail="project_id is required")
     # The worker may share a principal-bound API key with an operator in a local install.
     # Use that authenticated identity for authorization rather than trusting a claimed actor.
     actor = current_api_principal.get() or str(payload.get("actor") or "system").strip()
     with background():
         with begin(engine) as connection:
-            require_project_actor(connection, project_id, actor, "workflow_execute")
-            started = schedules.run_due(connection, project_id=project_id)
+            if project_id:
+                require_project_actor(connection, project_id, actor, "workflow_execute")
+                started = schedules.run_due(connection, project_id=project_id)
+            else:
+                allowed = operable_projects(
+                    connection, schedules.due_project_ids(connection), actor,
+                    P.SYSTEM_OPERATE, "workflow_execute")
+                started = schedules.run_due(connection, project_ids=allowed) if allowed else []
     return {"started": started, "count": len(started)}
 
 
@@ -34070,7 +34120,11 @@ from .routers.zero_token_jobs import build_zero_token_and_learned_skills_router
 
 app.include_router(build_zero_token_and_learned_skills_router(
     engine=engine, require_reader=require_project_reader,
-    require_write_actor=require_project_write_actor))
+    require_write_actor=require_project_write_actor,
+    operable=lambda connection, project_ids, claimed: operable_projects(
+        connection, project_ids,
+        current_api_principal.get() or str(claimed or "system").strip() or "system",
+        P.SYSTEM_OPERATE, "workflow_execute")))
 # DOCUMENTS (routers/documents.py, services/documents.py; BOSSAPP-874): PRDs, plans, minutes and
 # architectures with append-only revisions, base-revision conflict checks and anchored comments.
 from .routers.documents import build_documents_router

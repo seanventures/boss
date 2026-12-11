@@ -4535,6 +4535,12 @@ def _perform_toolless(
     # Each is work the runner does itself (no tool); a raise here is a failed step like any
     # other, which is why each names a function in test_a_failed_step_stops_the_run.py's
     # INTERNAL class.
+    # OPERATION VIGIL (vigil/capabilities.py): the scheduled health and anomaly review's steps,
+    # each BOSS's own code on the run's folder in the Vigil store.
+    if key.startswith("vigil."):
+        from ..vigil import capabilities as vigil_capabilities
+
+        return vigil_capabilities.run(key, connection, ctx, project_id, step, context, inputs)
     if key in _BANKING_ROLE_CAPABILITIES:
         # Resolve by name through the module so a test monkeypatching the function (its INTERNAL
         # failure path) is honoured rather than a reference captured at import time.

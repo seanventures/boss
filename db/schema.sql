@@ -17874,7 +17874,7 @@ CREATE TABLE IF NOT EXISTS zero_token_jobs (
   name TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('script', 'command', 'change_monitor')),
   enabled BOOLEAN NOT NULL DEFAULT true,
-  cadence TEXT NOT NULL DEFAULT 'interval' CHECK (cadence IN ('interval', 'hourly', 'daily', 'weekly')),
+  cadence TEXT NOT NULL DEFAULT 'manual' CHECK (cadence IN ('manual', 'interval', 'hourly', 'daily', 'weekly')),
   interval_minutes INTEGER NOT NULL DEFAULT 15 CHECK (interval_minutes >= 1),
   command_spec JSONB NOT NULL DEFAULT '{}'::jsonb,
   watch_target JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -17978,6 +17978,42 @@ CREATE TABLE IF NOT EXISTS zero_token_job_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_zero_token_job_runs_job
   ON zero_token_job_runs (job_id, created_at DESC);
+
+-- ZERO-TOKEN JOBS RUN ON THEIR CADENCE (BOSSAPP-1672): a worker tick now runs due jobs, where
+-- before a job ran only when somebody pressed Run. Two things keep the upgrade from running
+-- every existing job at once:
+--   * a 'manual' cadence (never runs by itself), the default for a job created without one;
+--   * ONE-TIME (schema_backfills): every existing job's clock starts now, so its first
+--     automatic run waits one cadence instead of firing on the first tick after the upgrade.
+DO $$ BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'zero_token_jobs'::regclass AND contype = 'c'
+      AND pg_get_constraintdef(oid) LIKE '%cadence%'
+      AND pg_get_constraintdef(oid) NOT LIKE '%manual%'
+  ) THEN
+    EXECUTE (
+      SELECT 'ALTER TABLE zero_token_jobs DROP CONSTRAINT ' || quote_ident(conname)
+      FROM pg_constraint
+      WHERE conrelid = 'zero_token_jobs'::regclass AND contype = 'c'
+        AND pg_get_constraintdef(oid) LIKE '%cadence%'
+      LIMIT 1
+    );
+    ALTER TABLE zero_token_jobs ADD CONSTRAINT zero_token_jobs_cadence_check
+      CHECK (cadence IN ('manual', 'interval', 'hourly', 'daily', 'weekly'));
+  END IF;
+END $$;
+ALTER TABLE zero_token_jobs ALTER COLUMN cadence SET DEFAULT 'manual';
+DO $$
+DECLARE changed INTEGER;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM schema_backfills WHERE key = 'zero_token_jobs_clock_starts_at_upgrade') THEN
+    UPDATE zero_token_jobs SET last_checked_at = now() WHERE last_checked_at IS NULL;
+    GET DIAGNOSTICS changed = ROW_COUNT;
+    INSERT INTO schema_backfills (key, rows_changed)
+    VALUES ('zero_token_jobs_clock_starts_at_upgrade', changed) ON CONFLICT (key) DO NOTHING;
+  END IF;
+END $$;
 
 -- BOSSAPP-1489: record material owner_scope on secret_material at write time (system | project:<id>
 -- | org:<id> | workspace:<id>) so a project ref can never read another project's or the install's
@@ -19375,6 +19411,96 @@ CREATE TABLE IF NOT EXISTS vigil_settings (
   PRIMARY KEY (org_id, version)
 );
 -- END Operation Vigil S1 -----------------------------------------------------------------------
+
+-- BEGIN Operation Vigil S4 (BOSSAPP-1676; engine/boss_engine/vigil/tasks.py) ----------------------
+-- CONFIGURATION ONLY. Tasks, their versions, metric sources and imported signal sets are what a
+-- person configured; run content stays on the Vigil store (THE DATA RULE above).
+
+-- Metric sources an org's tasks read (vigil/sources_config.py): a Prometheus-compatible API, a
+-- Grafana datasource, or a project's own BOSS metric floor. Credentials are secret_refs, never
+-- stored here; base URLs are checked against the source allowlist (settings.sources).
+CREATE TABLE IF NOT EXISTS vigil_sources (
+  org_id TEXT NOT NULL REFERENCES orgs(id),
+  id TEXT NOT NULL CHECK (id ~ '^vs_[a-z0-9]{8,40}$'),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 120),
+  kind TEXT NOT NULL CHECK (kind IN ('prometheus', 'mimir', 'victoriametrics', 'thanos',
+                                     'grafana', 'boss_floor')),
+  config JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(config) = 'object'),
+  secret_ref TEXT,
+  created_by TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, id),
+  UNIQUE (org_id, name)
+);
+
+-- Signal sets: an imported Grafana dashboard's signals (vigil/grafana_import.py), as config.
+CREATE TABLE IF NOT EXISTS vigil_signal_sets (
+  org_id TEXT NOT NULL REFERENCES orgs(id),
+  id TEXT NOT NULL CHECK (id ~ '^vss_[a-z0-9]{8,40}$'),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
+  source_id TEXT,
+  dashboard_uid TEXT,
+  imported_from TEXT NOT NULL DEFAULT 'upload' CHECK (imported_from IN ('upload', 'grafana', 'mcp')),
+  signals JSONB NOT NULL CHECK (jsonb_typeof(signals) = 'array'),
+  variables JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(variables) = 'array'),
+  region_variable TEXT,
+  region_label TEXT,
+  version INT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_by TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, id)
+);
+
+-- A Vigil task: what it covers and when it runs. Its definition is versioned
+-- (vigil_task_versions); its schedule is a workflow_schedules row in the org's Operations project.
+CREATE TABLE IF NOT EXISTS vigil_tasks (
+  org_id TEXT NOT NULL REFERENCES orgs(id),
+  id TEXT NOT NULL CHECK (id ~ '^vt_[a-z0-9]{8,40}$'),
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 120),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'archived')),
+  current_version INT NOT NULL DEFAULT 1 CHECK (current_version >= 1),
+  schedule_id TEXT,
+  created_by TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_vigil_tasks_id ON vigil_tasks (id);
+CREATE INDEX IF NOT EXISTS idx_vigil_tasks_project ON vigil_tasks (project_id);
+
+CREATE TABLE IF NOT EXISTS vigil_task_versions (
+  task_id TEXT NOT NULL REFERENCES vigil_tasks(id) ON DELETE CASCADE,
+  version INT NOT NULL CHECK (version >= 1),
+  definition JSONB NOT NULL CHECK (jsonb_typeof(definition) = 'object'),
+  created_by TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (task_id, version)
+);
+
+-- Which workflow run serves which task run, and the idempotency of "rerun this period"
+-- (task + period + definition version -> one run, which takes the next report version).
+-- Ids, times and flags only.
+CREATE TABLE IF NOT EXISTS vigil_task_runs (
+  workflow_run_id TEXT PRIMARY KEY,
+  org_id TEXT NOT NULL REFERENCES orgs(id),
+  task_id TEXT NOT NULL REFERENCES vigil_tasks(id) ON DELETE CASCADE,
+  task_version INT NOT NULL CHECK (task_version >= 1),
+  vigil_run_id TEXT,
+  trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'run_now', 'rerun', 'dry_run')),
+  period_start TIMESTAMPTZ,
+  period_end TIMESTAMPTZ,
+  rerun_key TEXT,
+  dry_run BOOLEAN NOT NULL DEFAULT false,
+  actor TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_vigil_task_runs_rerun ON vigil_task_runs (org_id, rerun_key)
+  WHERE rerun_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_vigil_task_runs_task ON vigil_task_runs (task_id, created_at DESC);
+-- END Operation Vigil S4 -----------------------------------------------------------------------
 
 -- ── THE BACKUP ROLE RUNS NO SECURITY DEFINER FUNCTION (keep this block LAST) ─────────────────────
 -- boss_backup (engine/boss_engine/db_roles.py) dumps the database: it reads every row (BYPASSRLS,

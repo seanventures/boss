@@ -5,7 +5,7 @@ and root-cause notes are customer data and NEVER go into Postgres. They are file
 store (`vigil.store`), kept 21 days by default. Postgres holds configuration (regions, groups,
 settings) and an index of runs: ids, status, counts, the folder URI, checksums and expiry.
 
-This package is the statistical heart of Vigil. Everything in it is pure computation on numpy,
+The detection modules below are pure computation on numpy,
 scipy, statsmodels, ruptures and pyarrow: no database, no network, no model calls. The same
 input and the same settings always give the same output.
 

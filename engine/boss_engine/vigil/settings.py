@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
 
@@ -253,16 +254,30 @@ class HealthSettings:
     latency_share_target: float = 0.99
 
 
+#: The engine Vigil's agents run on when the org chose none: a registered harness name
+#: (services.harness_registry). Set on its own, apart from BOSS's global model routing.
+DEFAULT_AGENT_ENGINE = "claude_code"
+#: Retention can never be set above this, by any org (BUILD decision 5).
+RETENTION_HARD_MAX_DAYS = 90
+#: for_each runs at most this many items at once (services.workflows.FOR_EACH_MAX_CONCURRENCY).
+PARALLELISM_HARD_MAX = 20
+
+
 @dataclass
 class ValidatorSettings:
-    engine: str = "claude"
+    """The validator agent: which engine and model adjudicate disagreements (BUILD decision 8).
+    An empty model means the engine's own default. ``adjudicate`` off marks disagreements
+    inconclusive with no model call."""
+    engine: str = DEFAULT_AGENT_ENGINE
     model: str = ""
     adjudicate: bool = True
 
 
 @dataclass
 class RootCauseSettings:
-    engine: str = "claude"
+    """The root-cause agent, set separately from the validator and from BOSS's routing (the
+    customer may run root cause on Codex with a chosen model, BUILD decision 8)."""
+    engine: str = DEFAULT_AGENT_ENGINE
     model: str = ""
     auto_severity: float = 80
     max_per_run: int = 3
@@ -279,6 +294,14 @@ class RetentionSettings:
 class ParallelismSettings:
     cap: int = 12
     cpu_reserve: int = 1
+
+
+@dataclass
+class SourceSettings:
+    """Where metric sources may point (BOSSAPP-1676). Hosts (``prometheus.example.com``,
+    ``*.metrics.example.com``) or IP networks (``10.20.0.0/16``) the org allows, on top of the
+    operator's BOSS_CREDENTIAL_HOSTS. A source URL whose host is on neither is refused."""
+    allowed_hosts: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -329,6 +352,7 @@ class VigilSettings:
     retention: RetentionSettings = field(default_factory=RetentionSettings)
     parallelism: ParallelismSettings = field(default_factory=ParallelismSettings)
     group: GroupSettings = field(default_factory=GroupSettings)
+    sources: SourceSettings = field(default_factory=SourceSettings)
     # [{"match": {"signal":..,"region":..,"service":..,"labels":{..}},
     #   "detectors": {name: {"enabled": bool, "params": {..}}}, "sensitivity": float}]
     series_overrides: list[dict] = field(default_factory=list)
@@ -351,6 +375,7 @@ class VigilSettings:
             "retention": vars(self.retention).copy(),
             "parallelism": vars(self.parallelism).copy(),
             "group": vars(self.group).copy(),
+            "sources": {"allowed_hosts": list(self.sources.allowed_hosts)},
             "series_overrides": copy.deepcopy(self.series_overrides),
         }
 
@@ -424,10 +449,15 @@ class VigilSettings:
             p.append("root_cause.max_per_run: must be 0-50")
         if self.root_cause.budget_usd < 0:
             p.append("root_cause.budget_usd: must not be negative")
-        if not 1 <= self.retention.default_days <= self.retention.ceiling_days <= 3650:
+        if not 1 <= self.retention.default_days <= self.retention.ceiling_days:
             p.append("retention: need 1 <= default_days <= ceiling_days")
-        if self.parallelism.cap < 1 or self.parallelism.cpu_reserve < 0:
-            p.append("parallelism: cap must be >= 1 and cpu_reserve >= 0")
+        if self.retention.ceiling_days > RETENTION_HARD_MAX_DAYS:
+            p.append(f"retention.ceiling_days: at most {RETENTION_HARD_MAX_DAYS} days")
+        if not 1 <= self.parallelism.cap <= PARALLELISM_HARD_MAX or self.parallelism.cpu_reserve < 0:
+            p.append(f"parallelism: cap must be 1-{PARALLELISM_HARD_MAX} and cpu_reserve >= 0")
+        for role in ("validator", "root_cause"):
+            _check_agent(role, getattr(self, role), p)
+        _check_hosts(self.sources.allowed_hosts, p)
         if self.group.tau_s < 0 or not 0 < self.group.match_jaccard <= 1:
             p.append("group: tau_s must be >= 0 and match_jaccard in (0, 1]")
         for i, ov in enumerate(self.series_overrides):
@@ -475,6 +505,41 @@ class VigilSettings:
 
 
 # ---------------------------------------------------------------------------------------------
+
+_ENGINE_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,63}$")
+_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,119}$")
+_HOST_RE = re.compile(r"^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
+
+
+def _check_agent(role: str, cfg: Any, p: list[str]) -> None:
+    """The shape of an engine and model name. Whether the engine exists and lists the model is
+    checked against the install (``vigil.engines``) when the settings are saved."""
+    engine, model = getattr(cfg, "engine", ""), getattr(cfg, "model", "")
+    if not isinstance(engine, str) or not _ENGINE_RE.fullmatch(engine):
+        p.append(f"{role}.engine: name a registered engine (e.g. claude_code, codex), got "
+                 f"{engine!r}")
+    if not isinstance(model, str) or (model and not _MODEL_RE.fullmatch(model)):
+        p.append(f"{role}.model: a model name (letters, digits, . _ : / @ + -), or empty for the "
+                 "engine's default")
+
+
+def _check_hosts(hosts: Any, p: list[str]) -> None:
+    import ipaddress
+
+    if not isinstance(hosts, list) or len(hosts) > 200:
+        p.append("sources.allowed_hosts: a list of at most 200 hosts or networks")
+        return
+    for h in hosts:
+        text = str(h).strip().lower() if isinstance(h, str) else ""
+        try:
+            ipaddress.ip_network(text, strict=False)
+            continue
+        except ValueError:
+            pass
+        if not text or len(text) > 253 or not _HOST_RE.fullmatch(text):
+            p.append(f"sources.allowed_hosts: {str(h)[:60]!r} is not a host name, *.domain or "
+                     "IP network")
+
 
 def _check_detector(path: str, name: str, params: Mapping[str, Any], p: list[str]) -> None:
     if name not in PARAMS:
@@ -599,6 +664,9 @@ def _from_full_dict(d: dict) -> VigilSettings:
             retention=RetentionSettings(**d["retention"]),
             parallelism=ParallelismSettings(**d["parallelism"]),
             group=GroupSettings(**d["group"]),
+            sources=SourceSettings(allowed_hosts=[str(h).strip().lower() for h in
+                                                  (d.get("sources") or {}).get("allowed_hosts")
+                                                  or []]),
             series_overrides=list(d.get("series_overrides") or []),
         )
     except (TypeError, ValueError) as e:

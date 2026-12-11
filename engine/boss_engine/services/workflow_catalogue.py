@@ -1706,6 +1706,12 @@ CATALOGUE: list[dict[str, Any]] = [
 # (`requires`: the banking-dq pack and the DQ sample's connectors).
 CATALOGUE.extend(dq_catalogue.entries(_step, _in))
 
+# OPERATION VIGIL (vigil/catalogue.py): the scheduled Health & Anomaly Report, installed only in an
+# org's repo-less Operations project (`requires: project_type operations`).
+from ..vigil import catalogue as vigil_catalogue  # noqa: E402
+
+CATALOGUE.append(vigil_catalogue.entry(_step, _in))
+
 #: What the build of "Onboard a config file" is told. Generic on purpose: the checker, its rules
 #: and the guides the fixing agent reads come from the REPOSITORY (`.boss/validators.yaml`,
 #: `.boss/rulesets/`), and the remediation contract (input_fidelity) holds the build to them.
@@ -2286,6 +2292,8 @@ BRIEFS: dict[str, dict[str, Any]] = {
     **dq_catalogue.BRIEFS,
 }
 _FIELD_TEXT.update(dq_catalogue.FIELD_TEXT)
+_FIELD_TEXT.update(vigil_catalogue.FIELD_TEXT)
+BRIEFS[vigil_catalogue.KEY] = vigil_catalogue.BRIEF
 
 
 def _fields_read(steps: list[dict[str, Any]]) -> tuple[list[str], set[str]]:
@@ -2835,6 +2843,11 @@ def unmet_requirements(connection: Connection, project_id: str,
         return None
     from .mcp_registry import find_mcp_server
 
+    if requires.get("project_type"):
+        kind = connection.execute(text("SELECT project_type FROM projects WHERE id = :p"),
+                                  {"p": project_id}).scalar()
+        if kind != requires["project_type"]:
+            return f"runs only in a project of type '{requires['project_type']}'"
     pack_id = requires.get("ontology_pack")
     if pack_id and not _has_pack(connection, project_id, pack_id):
         return f"needs the {pack_id} ontology pack"

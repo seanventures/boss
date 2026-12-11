@@ -60,6 +60,10 @@ STAGE_OF_CAPABILITY: dict[str, Optional[str]] = {
     "monitoring_pack": "live", "monitor": "live",
     "verify_recovery": "live", "incident_report": "live", "compliance_closure": "live",
     "dq_incident_closure": "live", "dq_escalation": "live",
+    # Operation Vigil: a review of the fleet in production
+    **{k: "live" for k in ("vigil.scope", "vigil.collect_region", "vigil.fan_in",
+                           "vigil.validate", "vigil.impact", "vigil.render", "vigil.publish",
+                           "vigil.root_cause", "vigil.learn")},
     # says something about its neighbours
     "notify": None, "report": None,
 }

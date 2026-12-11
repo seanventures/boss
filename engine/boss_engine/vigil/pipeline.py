@@ -1,0 +1,696 @@
+"""The Vigil pipeline's work, step by step, on a run folder (DESIGN §7).
+
+    scope ─► [ per region: collect ─► profile ─► detect ] ─► fan-in (peers, group, health)
+          ─► validate ─► impact ─► render
+
+Each function reads and writes the run's folder on the Vigil store (``store.RunFolder``) and
+nothing else: metric aggregates, findings, problems, health, validation and reports are files,
+never rows (THE DATA RULE, ``vigil/__init__``). The workflow capabilities (``vigil.capabilities``)
+call these; tests call them directly on a local store.
+
+Run folder layout (DESIGN §4.2):
+
+    scope.json
+    collect/<region>/<signal>.parquet             report-period 5-minute aggregates
+    collect/<region>/<signal>.baseline.parquet    the baseline weeks, re-pulled every run
+    coverage/<region>.json                        what was collected, gaps, push-down, failures
+    findings/<region>.jsonl                       per-region findings (collect step)
+    findings.jsonl                                every finding after peers (fan-in)
+    problems.json  health.json                    grouped problems; health and the heatmap
+    validation.jsonl  impact.json                 verdicts per finding; matched tickets
+    report/v<N>.json .html .md .confluence.xml    the report, version N
+
+The period is ``(start, end]``: the grid's points are ``start + step .. end``. The baseline is the
+``baseline_weeks`` weeks before ``start``, pulled from the source on every run (nothing older
+than the retention period is kept in BOSS).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import time
+from dataclasses import replace
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+
+import numpy as np
+
+STEP_S = 300
+WEEK_S = 7 * 86400
+DAY_S = 86400
+COLLECT_ATTEMPTS = 3          # the first try and two retries (DESIGN §3.3)
+SPARK_PAD_S = 6 * 3600
+SPARK_POINTS = 240
+DRY_RUN_SAMPLE = 3
+SLOW_S = 12 * 3600            # a finding this long is a slow problem (leak, drift), grouped apart
+
+_RATE_FN = re.compile(r"\b(rate|irate|increase)\s*\(", re.I)
+_SAFE = re.compile(r"[^A-Za-z0-9._-]")
+
+
+class PipelineError(RuntimeError):
+    """The step cannot do its work, in words for the operator."""
+
+
+# ── names and JSON ────────────────────────────────────────────────────────────────────────────
+
+def fs_name(name: str) -> str:
+    """A region or signal id as one store path part (``[A-Za-z0-9_][A-Za-z0-9._-]*``): ids that
+    are not already safe get a short hash so two never collide."""
+    text = str(name or "")
+    clean = _SAFE.sub("_", text).strip(".") or "x"
+    if clean[0] in "-.":
+        clean = "_" + clean
+    clean = clean.replace("..", "_")
+    if clean != text:
+        clean = f"{clean[:100]}_{hashlib.sha256(text.encode()).hexdigest()[:8]}"
+    return clean[:120]
+
+
+def dumps(value: Any) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=_json_default).encode()
+
+
+def _json_default(x: Any) -> Any:
+    if isinstance(x, (np.integer,)):
+        return int(x)
+    if isinstance(x, (np.floating,)):
+        f = float(x)
+        return f if math.isfinite(f) else None
+    if isinstance(x, np.ndarray):
+        return x.tolist()
+    raise TypeError(f"not JSON: {type(x).__name__}")
+
+
+def read_json(folder: Any, path: str, default: Any = None) -> Any:
+    from .store import NotFound, join
+
+    try:
+        return json.loads(folder.store.read(join(folder.prefix, path)))
+    except NotFound:
+        return default
+
+
+def read_jsonl(folder: Any, path: str) -> list[dict]:
+    from .store import NotFound, join
+
+    try:
+        raw = folder.store.read(join(folder.prefix, path))
+    except NotFound:
+        return []
+    return [json.loads(line) for line in raw.decode().splitlines() if line.strip()]
+
+
+def jsonl(rows: Iterable[Mapping[str, Any]]) -> bytes:
+    return b"".join(dumps(r) + b"\n" for r in rows)
+
+
+# ── period and concurrency ────────────────────────────────────────────────────────────────────
+
+def period_ending(end_ts: int, length_s: int, step_s: int = STEP_S) -> tuple[int, int]:
+    """The period of ``length_s`` ending at ``end_ts`` (floored to the step)."""
+    end = int(end_ts) - int(end_ts) % step_s
+    return end - int(length_s), end
+
+
+def plan_concurrency(*, cap: int, cpu_reserve: int, rate_limit_per_s: float,
+                     host: Any = None, hard_max: int = 20) -> dict[str, Any]:
+    """How many regions run at once: ``min(task cap, free cores - reserve, source rate limit)``
+    (DESIGN §3.3). ``host`` is ``services.build_streams.read_host()`` (cores, load per core)."""
+    if host is None:
+        from ..services.build_streams import read_host
+
+        host = read_host()
+    cores = float(getattr(host, "cores", 1) or 1)
+    busy = float(getattr(host, "load_per_core", 0.0) or 0.0) * cores
+    free = int(math.floor(max(0.0, cores - busy))) - int(cpu_reserve)
+    by_rate = max(1, int(math.floor(float(rate_limit_per_s or 1))))
+    limits = {"cap": int(cap), "free_cores": max(1, free), "source_rate_limit": by_rate,
+              "hard_max": int(hard_max)}
+    n = max(1, min(limits.values()))
+    why = min(limits, key=lambda k: (limits[k], k))
+    return {"n": n, "limited_by": why, "cores": round(cores, 2), "busy_cores": round(busy, 2),
+            "cpu_reserve": int(cpu_reserve), **limits}
+
+
+# ── scope ─────────────────────────────────────────────────────────────────────────────────────
+
+def scope_regions(resolved: Mapping[str, Any], *, dry_run: bool = False,
+                  sample: int = DRY_RUN_SAMPLE) -> list[dict[str, Any]]:
+    """The regions in run order (S1's selector already ordered them by tier, then traffic). A
+    dry run takes the first ``sample`` (the most important ones)."""
+    regions = list(resolved.get("regions") or [])
+    return regions[:max(1, int(sample))] if dry_run else regions
+
+
+def groups_of(regions: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for r in regions:
+        for g in r.get("groups") or []:
+            out.setdefault(g, []).append(r["key"])
+    return {g: sorted(v) for g, v in sorted(out.items())}
+
+
+def topology_of(skills: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """Service dependencies from the health skills (``dependencies: {svc: [deps]}``). Empty when
+    no skill declares any: grouping then links findings by service label and signal."""
+    topo: dict[str, set[str]] = {}
+    for sk in skills or ():
+        for svc, deps in (sk.get("dependencies") or {}).items():
+            for d in deps or ():
+                topo.setdefault(str(svc), set()).add(str(d))
+                topo.setdefault(str(d), set()).add(str(svc))
+    return {k: sorted(v) for k, v in sorted(topo.items())}
+
+
+# ── collect, profile, detect (one region) ─────────────────────────────────────────────────────
+
+def _meta_of(sig: Mapping[str, Any]):
+    from .grafana_import import SignalDraft
+
+    draft = SignalDraft.from_dict(dict(sig))
+    meta = draft.to_meta()
+    # A PromQL query that already applies rate() returns rates, not a counter: the profile must
+    # not take the rate again (a 5xx RATIO read as a counter is noise).
+    if meta.counter and _RATE_FN.search(draft.query or ""):
+        meta = replace(meta, counter=False)
+    return draft, meta
+
+
+def signal_query(sig: Mapping[str, Any], region: str, scope: Mapping[str, Any]):
+    from .sources.base import SignalQuery
+
+    draft, meta = _meta_of(sig)
+    variables: dict[str, Any] = {k: "$__all" for k in scope.get("variables") or {}}
+    variables.update({k: v for k, v in (scope.get("variables") or {}).items()
+                      if isinstance(v, (str, list)) and v not in ("", [])})
+    region_var = scope.get("region_variable") or "region"
+    variables[region_var] = region
+    for name in scope.get("service_variables") or ("service",):
+        variables.setdefault(name, "$__all")
+    return SignalQuery(id=draft.id, query=draft.query, meta=meta,
+                       datasource=dict(draft.datasource or {}) or None,
+                       target=getattr(draft, "target", None), variables=variables,
+                       region_label=scope.get("region_label") or "region",
+                       service_label=scope.get("service_label") or "service",
+                       drop_labels=tuple(scope.get("drop_labels") or ("vigil_demo", "project")))
+
+
+def _split(series: Sequence[Any], start: int) -> tuple[list[Any], list[Any]]:
+    from .series import Series
+
+    rep, base = [], []
+    for s in series:
+        m = s.t > start
+        vol = s.volume
+        rep.append(Series(s.key, s.meta, s.step_s, s.t[m].copy(), s.v[m].copy(),
+                          None if vol is None else vol[m].copy()))
+        if (~m).any():
+            base.append(Series(s.key, s.meta, s.step_s, s.t[~m].copy(), s.v[~m].copy(),
+                               None if vol is None else vol[~m].copy()))
+    return rep, base
+
+
+def attach_volume(series: Sequence[Any], step_s: int) -> list[Any]:
+    """Give error, latency and availability series the request count per bucket from the
+    traffic series of the same region, service and plane, so the detectors' count tests and
+    volume floors apply (a 5xx ratio over three requests is not an incident)."""
+    traffic: dict[tuple, Any] = {}
+    for s in series:
+        if s.meta.kind == "traffic":
+            traffic[(s.key.region, s.key.service, s.meta.plane)] = s
+    out = []
+    for s in series:
+        if s.volume is None and s.meta.kind in ("errors", "latency", "availability"):
+            tr = traffic.get((s.key.region, s.key.service, s.meta.plane))
+            if tr is not None and len(tr.t) == len(s.t) and np.array_equal(tr.t, s.t):
+                s = s.copy(volume=np.clip(tr.v, 0, None) * float(step_s))
+        out.append(s)
+    return out
+
+
+def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: Any,
+                   *, sleep: Callable[[float], None] = time.sleep,
+                   attempts: int = COLLECT_ATTEMPTS) -> dict[str, Any]:
+    """Pull every signal for one region: the report period plus the baseline weeks, at the
+    step, through push-down when the source supports it. Each signal is tried ``attempts``
+    times; a signal that still fails is listed, and a region where every signal failed is
+    ``not_collected``. Returns {series, baseline, coverage}."""
+    from .sources.base import SourceError
+    from .sources.pushdown import query_pushdown
+
+    key = region["key"]
+    step = int(scope.get("step_s") or STEP_S)
+    p_start, p_end = int(scope["period"]["start"]), int(scope["period"]["end"])
+    weeks = int(scope.get("baseline_weeks") or 4)
+    q_start = p_start - weeks * WEEK_S + step
+    dims = {scope.get("region_label") or "region": key}
+    got: list[Any] = []
+    failed: list[dict[str, str]] = []
+    pushed = 0
+    t0 = time.monotonic()
+    for sig in scope.get("signals") or []:
+        sq = signal_query(sig, key, scope)
+        last: Optional[BaseException] = None
+        for attempt in range(max(1, attempts)):
+            try:
+                res = query_pushdown(source, sq, q_start, p_end, step, dims, weekly=False)
+                got += [s.copy(meta=sq.meta) for s in res.level
+                        if (s.key.region in (None, key))]
+                pushed += int(res.pushed_down)
+                last = None
+                break
+            except SourceError as error:
+                last = error
+                if error.reason in ("auth", "bad_query"):
+                    break               # retrying cannot fix a refused credential or a bad query
+            except Exception as error:  # noqa: BLE001 — one signal never stops the region
+                last = error
+            if attempt + 1 < attempts:
+                sleep(min(2.0 ** attempt, 8.0))
+        if last is not None:
+            reason = getattr(last, "reason", "error")
+            failed.append({"signal": sq.id, "reason": reason,
+                           "detail": str(getattr(last, "message", last))[:300]})
+    # Pin the region on every series (a source that does not label it still answered for it).
+    got = [s if s.key.region == key else replace_key(s, region=key) for s in got]
+    got = attach_volume(got, step)
+    rep, base = _split(got, p_start)
+    gap_buckets = int(sum(int(np.isnan(s.v).sum()) for s in rep))
+    status = "collected" if rep else "not_collected"
+    reason = None
+    if not rep:
+        reason = (failed[0]["detail"] if failed else "the source returned no series for this "
+                  "region")
+    coverage = {"region": key, "status": status, "reason": reason, "series": len(rep),
+                "baseline_series": len(base), "signals": len(scope.get("signals") or []),
+                "signals_failed": failed, "gap_buckets": gap_buckets,
+                "pushed_down": pushed > 0, "pushed_down_signals": pushed,
+                "seconds": round(time.monotonic() - t0, 2), "tier": region.get("tier"),
+                "groups": list(region.get("groups") or [])}
+    return {"series": rep, "baseline": base, "coverage": coverage}
+
+
+def replace_key(s: Any, **changes: Any) -> Any:
+    return s.copy(key=replace(s.key, **changes))
+
+
+def detect_region(region: Mapping[str, Any], series: Sequence[Any], baseline: Sequence[Any],
+                  settings: Any) -> tuple[list[Any], list[dict]]:
+    """Profile and detect one region's series (FDR within the region; peers come at fan-in)."""
+    from .detect.suite import detect
+    from .profile import profile_series
+
+    import inspect
+
+    tier = region.get("tier")
+    tiers = {region["key"]: int(tier)} if tier is not None else {}
+    kw: dict[str, Any] = {}
+    tz = region.get("timezone")
+    if tz and "timezones" in inspect.signature(detect).parameters:
+        kw["timezones"] = {region["key"]: tz}
+    findings = detect(list(series), settings, baseline=list(baseline), tiers=tiers, **kw)
+    bmap = {b.key: b for b in baseline}
+    profiles = []
+    for s in sorted(series, key=lambda s: s.key.sort_tuple()):
+        rs = settings.resolve(s.key, s.meta.kind, tiers.get(s.key.region))
+        prof = profile_series(s, bmap.get(s.key), rs)
+        profiles.append({"key": s.key.to_dict(), "kind": s.meta.kind, **prof.to_dict()})
+    return findings, profiles
+
+
+def write_region(folder: Any, region_key: str, collected: Mapping[str, Any],
+                 findings: Sequence[Any], profiles: Sequence[Mapping]) -> dict[str, Any]:
+    """Parquet per (region, signal) for the period and the baseline, coverage, profiles and
+    the region's findings."""
+    from .series import to_parquet_bytes
+
+    rdir = f"collect/{fs_name(region_key)}"
+    by_sig: dict[str, list[Any]] = {}
+    for s in collected["series"]:
+        by_sig.setdefault(s.key.signal, []).append(s)
+    base_sig: dict[str, list[Any]] = {}
+    for s in collected["baseline"]:
+        base_sig.setdefault(s.key.signal, []).append(s)
+    for sig, ss in sorted(by_sig.items()):
+        folder.put(f"{rdir}/{fs_name(sig)}.parquet", to_parquet_bytes(ss))
+    for sig, ss in sorted(base_sig.items()):
+        folder.put(f"{rdir}/{fs_name(sig)}.baseline.parquet", to_parquet_bytes(ss))
+    folder.put(f"{rdir}/profile.json", dumps(list(profiles)))
+    cov = dict(collected["coverage"])
+    cov["findings"] = len(findings)
+    folder.put(f"coverage/{fs_name(region_key)}.json", dumps(cov))
+    folder.put(f"findings/{fs_name(region_key)}.jsonl", jsonl(f.to_dict() for f in findings))
+    return cov
+
+
+def not_collected(folder: Any, region: Mapping[str, Any], reason: str) -> dict[str, Any]:
+    cov = {"region": region["key"], "status": "not_collected", "reason": reason[:500],
+           "series": 0, "baseline_series": 0, "signals_failed": [], "gap_buckets": 0,
+           "pushed_down": False, "tier": region.get("tier"),
+           "groups": list(region.get("groups") or []), "findings": 0}
+    folder.put(f"coverage/{fs_name(region['key'])}.json", dumps(cov))
+    return cov
+
+
+def read_region_series(folder: Any, region_key: str) -> tuple[list[Any], list[Any]]:
+    from .series import from_parquet_bytes
+    from .store import join
+
+    rdir = f"{folder.prefix}/collect/{fs_name(region_key)}/"
+    rep, base = [], []
+    for item in folder.store.list(folder.prefix):
+        if not item.key.startswith(rdir) or not item.key.endswith(".parquet"):
+            continue
+        rel = item.key[len(folder.prefix) + 1:]
+        data = folder.store.read(join(folder.prefix, rel))
+        (base if rel.endswith(".baseline.parquet") else rep).extend(from_parquet_bytes(data))
+    key = lambda s: s.key.sort_tuple()  # noqa: E731
+    return sorted(rep, key=key), sorted(base, key=key)
+
+
+# ── fan-in: peers, group, health ──────────────────────────────────────────────────────────────
+
+def peer_findings(series: Sequence[Any], baseline: Sequence[Any], settings: Any,
+                  groups: Mapping[str, Sequence[str]], tiers: Mapping[str, int]) -> list[Any]:
+    """Peer comparison across every region of each group, once, at fan-in (DESIGN §3.4), with
+    its own Benjamini-Hochberg pass at the settings' q."""
+    from .detect import fdr
+    from .detect import suite
+    from .detect.windows import sort_findings
+    from .profile import prepare
+
+    if not groups:
+        return []
+    bmap = {b.key: b for b in baseline}
+    prepared = []
+    for s in sorted(series, key=lambda s: s.key.sort_tuple()):
+        tier = tiers.get(s.key.region) if s.key.region is not None else None
+        rs = settings.resolve(s.key, s.meta.kind, tier)
+        if not rs.on("peers"):
+            continue
+        prepared.append((prepare(s, bmap.get(s.key), rs), rs))
+    pending = suite._peer_pending(prepared, dict(groups), settings, dict(tiers))
+    if not pending:
+        return []
+    keep = fdr.benjamini_hochberg([p.p for p in pending], settings.fdr_q)
+    return sort_findings([suite._finding(p) for p, k in zip(pending, keep) if k])
+
+
+def _health_regions(regions: Sequence[Mapping[str, Any]]):
+    from .health import RegionInfo
+
+    return {r["key"]: RegionInfo(tier=int(r.get("tier", 2)), groups=tuple(r.get("groups") or ()),
+                                 traffic_weight=float(r.get("traffic_weight") or 0) or None)
+            for r in regions}
+
+
+def slice_series(series: Sequence[Any], start: int, end: int) -> list[Any]:
+    """Each series cut to ``(start, end]``."""
+    from .series import Series
+
+    out = []
+    for s in series:
+        m = (s.t > start) & (s.t <= end)
+        if not m.any():
+            continue
+        out.append(Series(s.key, s.meta, s.step_s, s.t[m].copy(), s.v[m].copy(),
+                          None if s.volume is None else s.volume[m].copy()))
+    return out
+
+
+def health_for(series: Sequence[Any], findings: Sequence[Any], settings: Any,
+               regions: Sequence[Mapping[str, Any]], skills: Sequence[Mapping],
+               period: tuple[int, int]) -> dict[str, Any]:
+    from .health import compute_health
+
+    return compute_health(list(series), list(findings), settings,
+                          regions=_health_regions(regions), skills=list(skills or ()),
+                          period=period).to_dict()
+
+
+def heatmap(series: Sequence[Any], findings: Sequence[Any], settings: Any,
+            regions: Sequence[Mapping[str, Any]], skills: Sequence[Mapping],
+            period: tuple[int, int]) -> dict[str, Any]:
+    """Regions x days: each day of the period scored with the same health model."""
+    from .report import iso
+
+    start, end = period
+    days = []
+    d0 = start
+    while d0 < end:
+        days.append((d0, min(d0 + DAY_S, end)))
+        d0 += DAY_S
+    cells: dict[str, list[dict]] = {r["key"]: [] for r in regions}
+    for a, b in days:
+        day_series = slice_series(series, a, b)
+        day_findings = [f for f in findings if f.start < b and f.end > a]
+        h = health_for(day_series, day_findings, settings, regions, skills, (a, b)) \
+            if day_series else {"regions": []}
+        by = {r["name"]: r for r in h.get("regions") or []}
+        for r in regions:
+            got = by.get(r["key"])
+            cells[r["key"]].append({"day": (iso(a) or "")[:10], "grade": got["grade"] if got
+                                    else "Unknown", "score": got.get("score") if got else None})
+    rows = [{"region": r["key"], "tier": r.get("tier"), "groups": list(r.get("groups") or []),
+             "cells": cells[r["key"]]} for r in regions]
+    return {"days": [(iso(a) or "")[:10] for a, _b in days], "rows": rows}
+
+
+def availability_history(baseline: Sequence[Any], settings: Any,
+                         regions: Sequence[Mapping[str, Any]], skills: Sequence[Mapping],
+                         period_start: int, weeks: int) -> dict[str, Any]:
+    """Fleet availability in each baseline week (the same model, no findings): last week and the
+    4-week average the report compares against."""
+    per_week = []
+    for k in range(1, int(weeks) + 1):
+        a, b = period_start - k * WEEK_S, period_start - (k - 1) * WEEK_S
+        part = slice_series(baseline, a, b)
+        if not part:
+            continue
+        h = health_for(part, [], settings, regions, skills, (a, b))
+        av = (h.get("fleet") or {}).get("availability")
+        if av is not None:
+            per_week.append({"week": k, "availability": av})
+    vals = [w["availability"] for w in per_week]
+    return {"weeks": per_week, "last_week": vals[0] if per_week and per_week[0]["week"] == 1
+            else None, "avg_4w": float(np.mean(vals[:4])) if vals else None}
+
+
+def band_for(s: Any, base: Optional[Any], z: float = 3.0) -> tuple[list, list]:
+    """The normal range at each point: the same 5 minutes of the week in the baseline weeks,
+    median +/- z robust spreads."""
+    if base is None or not len(base.t):
+        return [None] * len(s.t), [None] * len(s.t)
+    idx = {int(t): i for i, t in enumerate(base.t)}
+    lo, hi = [], []
+    for t in s.t:
+        vals = [base.v[idx[int(t) - k * WEEK_S]] for k in range(1, 9)
+                if int(t) - k * WEEK_S in idx]
+        vals = [v for v in vals if math.isfinite(v)]
+        if not vals:
+            lo.append(None)
+            hi.append(None)
+            continue
+        med = float(np.median(vals))
+        spread = max(float(np.median(np.abs(np.array(vals) - med))) * 1.4826, abs(med) * 0.02)
+        lo.append(med - z * spread)
+        hi.append(med + z * spread)
+    return lo, hi
+
+
+def sparkline_for(f: Any, series: Mapping[Any, Any], baseline: Mapping[Any, Any],
+                  period: tuple[int, int]) -> Optional[dict[str, Any]]:
+    from .render.sparkline import downsample
+    from .series import Series
+
+    s = series.get(f.key)
+    if s is None:
+        return None
+    a, b = max(period[0], f.start - SPARK_PAD_S), min(period[1], f.end + SPARK_PAD_S)
+    if f.kind in ("leak", "pattern_shift") or f.end - f.start > 2 * DAY_S:
+        a, b = period
+    m = (s.t > a) & (s.t <= b)
+    part = Series(s.key, s.meta, s.step_s, s.t[m], s.v[m])
+    lo, hi = band_for(part, baseline.get(f.key))
+    t, v = downsample(part.t.tolist(), part.v.tolist(), SPARK_POINTS)
+    _t, lo_d = downsample(part.t.tolist(), lo, SPARK_POINTS)
+    _t, hi_d = downsample(part.t.tolist(), hi, SPARK_POINTS)
+    return {"finding_id": f.id, "t": t, "v": _rounded(v), "band_lo": _rounded(lo_d),
+            "band_hi": _rounded(hi_d), "window": [int(f.start), int(f.end)],
+            "unit": s.meta.unit, "signal": s.key.signal}
+
+
+def _rounded(xs: Sequence[Optional[float]]) -> list[Optional[float]]:
+    return [None if x is None or not math.isfinite(x) else float(f"{x:.6g}") for x in xs]
+
+
+def fan_in(folder: Any, scope: Mapping[str, Any], settings: Any, *,
+           previous: Optional[Sequence[Mapping]] = None) -> dict[str, Any]:
+    """Peers across each group, every finding into problems, health with its heatmap and
+    history. Writes findings.jsonl, problems.json and health.json."""
+    from .detect.windows import Finding, sort_findings
+    from .group import group
+
+    regions = list(scope.get("regions") or [])
+    collected = [r for r in regions
+                 if (read_json(folder, f"coverage/{fs_name(r['key'])}.json") or {})
+                 .get("status") == "collected"]
+    series, baseline, findings = [], [], []
+    for r in collected:
+        rep, base = read_region_series(folder, r["key"])
+        series += rep
+        baseline += base
+        findings += [Finding.from_dict(d)
+                     for d in read_jsonl(folder, f"findings/{fs_name(r['key'])}.jsonl")]
+    tiers = {r["key"]: int(r.get("tier", 2)) for r in regions}
+    groups = {g: [k for k in ks if k in {r["key"] for r in collected}]
+              for g, ks in (scope.get("groups") or {}).items()}
+    groups = {g: ks for g, ks in groups.items() if len(ks) >= 2}
+    peers = peer_findings(series, baseline, settings, groups, tiers)
+    findings = sort_findings(findings + peers)
+    folder.put("findings.jsonl", jsonl(f.to_dict() for f in findings))
+
+    smap = {s.key: s for s in series}
+    gs = settings.group
+    # SLOW AND ACUTE APART. A window that lasts days (a leak, a drift) overlaps every short
+    # incident of the same service in its time, so grouping them together chains unrelated
+    # incidents into one problem. Slow findings are grouped among themselves (a leak rolled out
+    # to four regions is one problem), acute ones among themselves.
+    slow = [f for f in findings if f.end - f.start >= SLOW_S]
+    fast = [f for f in findings if f.end - f.start < SLOW_S]
+    prev = list(previous or [])
+    parts = [group(part, scope.get("topology") or None, tau_s=gs.tau_s, series=smap,
+                   previous=prev, ongoing_gap_s=gs.ongoing_gap_s, match_jaccard=gs.match_jaccard)
+             for part in (slow, fast)]
+    problems = sorted((p.to_dict() for g in parts for p in g.problems),
+                      key=lambda p: (-p["severity"], p["start"], p["id"]))
+    matched = {p.get("previous_id") for p in problems if p.get("previous_id")}
+    resolved = [{"id": q.get("id"), "signature": q.get("signature"), "end": q.get("end"),
+                 "status": "resolved"} for q in prev if q.get("id") not in matched]
+    folder.put("problems.json", dumps({"problems": problems, "resolved": resolved}))
+
+    period = (int(scope["period"]["start"]), int(scope["period"]["end"]))
+    skills = list((scope.get("health_model") or {}).get("skills") or [])
+    health = health_for(series, findings, settings, regions, skills, period) if series else {
+        "fleet": {"name": "fleet", "grade": "Unknown", "score": None, "availability": None},
+        "groups": [], "regions": [], "units": [], "models": []}
+    health["heatmap"] = heatmap(series, findings, settings, regions, skills, period)
+    health["history"] = availability_history(baseline, settings, regions, skills, period[0],
+                                             int(scope.get("baseline_weeks") or 4))
+    folder.put("health.json", dumps(health))
+    return {"findings": len(findings), "peer_findings": len(peers), "problems": len(problems),
+            "resolved": len(resolved), "regions_collected": len(collected),
+            "fleet_grade": (health.get("fleet") or {}).get("grade"),
+            "fleet_score": (health.get("fleet") or {}).get("score")}
+
+
+# ── validate, impact, render ──────────────────────────────────────────────────────────────────
+
+def load_all(folder: Any, scope: Mapping[str, Any]) -> tuple[list, list, list]:
+    from .detect.windows import Finding
+
+    series, baseline = [], []
+    for r in scope.get("regions") or []:
+        cov = read_json(folder, f"coverage/{fs_name(r['key'])}.json") or {}
+        if cov.get("status") != "collected":
+            continue
+        rep, base = read_region_series(folder, r["key"])
+        series += rep
+        baseline += base
+    findings = [Finding.from_dict(d) for d in read_jsonl(folder, "findings.jsonl")]
+    return series, baseline, findings
+
+
+def validate(folder: Any, scope: Mapping[str, Any], settings: Any, *,
+             requery: Optional[Callable] = None, alternate: Optional[Callable] = None,
+             adjudicate: Optional[Callable] = None) -> dict[str, Any]:
+    """The deterministic checks on every finding (``verify``); disagreements go to the validator
+    agent when S5 provides ``adjudicate`` and the org has it on, else stay inconclusive."""
+    from . import verify as vf
+
+    series, baseline, findings = load_all(folder, scope)
+    ctx = vf.Context(series={s.key: s for s in series}, baseline={b.key: b for b in baseline},
+                     settings=settings,
+                     tiers={r["key"]: int(r.get("tier", 2)) for r in scope.get("regions") or []},
+                     groups=scope.get("groups") or {}, requery=requery, alternate=alternate,
+                     baseline_weeks_pulled=int(scope.get("baseline_weeks") or 4))
+    verdicts = vf.verify(findings, ctx)
+    open_ = vf.disagreements(verdicts)
+    adjudicated = 0
+    if open_ and adjudicate is not None and settings.validator.adjudicate:
+        for v in adjudicate(open_, findings, scope):
+            for i, cur in enumerate(verdicts):
+                if cur.finding_id == v.finding_id:
+                    verdicts[i] = v
+                    adjudicated += 1
+    else:
+        for v in open_:
+            v.note = ("checks disagree; adjudication by the validator agent is "
+                      + ("off in Vigil settings" if not settings.validator.adjudicate
+                         else "not available yet (S5)"))
+    folder.put("validation.jsonl", jsonl(v.as_dict() for v in verdicts))
+    tally = {k: sum(1 for v in verdicts if v.verdict == k)
+             for k in ("confirmed", "inconclusive", "rejected")}
+    return {"validated": len(verdicts), "adjudicated": adjudicated, **tally}
+
+
+def impact(folder: Any, scope: Mapping[str, Any]) -> dict[str, Any]:
+    from . import impact as im
+
+    problems = (read_json(folder, "problems.json") or {}).get("problems") or []
+    got = im.match(problems, (int(scope["period"]["start"]), int(scope["period"]["end"])))
+    folder.put("impact.json", dumps(got))
+    return {"tickets": len(got.get("tickets") or [])}
+
+
+def render(folder: Any, scope: Mapping[str, Any], *, version: int, expires_at: str,
+           generated_at: Optional[int] = None, run: Optional[Mapping[str, Any]] = None
+           ) -> dict[str, Any]:
+    """report/v<N>.json from the folder, then .html, .md and .confluence.xml from that JSON."""
+    from . import report as rp
+    from .render import confluence, html, markdown
+
+    series, baseline, findings = load_all(folder, scope)
+    smap, bmap = {s.key: s for s in series}, {b.key: b for b in baseline}
+    period = (int(scope["period"]["start"]), int(scope["period"]["end"]))
+    grouped = read_json(folder, "problems.json") or {}
+    health = read_json(folder, "health.json") or {}
+    verdicts = {v["finding_id"]: v for v in read_jsonl(folder, "validation.jsonl")}
+    coverage = [read_json(folder, f"coverage/{fs_name(r['key'])}.json")
+                or {"region": r["key"], "status": "not_collected", "reason": "no coverage"}
+                for r in scope.get("regions") or []]
+    sparks = {}
+    for f in findings:
+        sp = sparkline_for(f, smap, bmap, period)
+        if sp:
+            sparks[f.id] = sp
+    rcas = {}
+    for name in _rca_files(folder):
+        got = read_json(folder, name)
+        if isinstance(got, dict) and got.get("problem_id"):
+            rcas[got["problem_id"]] = got
+    doc = rp.build(task=scope.get("task") or {}, period=period, version=version,
+                   generated_at=int(generated_at or time.time()), expires_at=expires_at,
+                   scope=scope, coverage=coverage, health=health,
+                   heatmap=health.get("heatmap") or {}, availability_history=health.get("history")
+                   or {}, problems=grouped.get("problems") or [],
+                   resolved=grouped.get("resolved") or [],
+                   findings=[f.to_dict() for f in findings], verdicts=verdicts,
+                   sparklines=sparks, impact=read_json(folder, "impact.json") or {},
+                   root_causes=rcas, dry_run=bool(scope.get("dry_run")), run=run)
+    base = f"report/v{int(version)}"
+    folder.put(f"{base}.json", dumps(doc))
+    folder.put(f"{base}.html", html.render(doc).encode())
+    folder.put(f"{base}.md", markdown.render(doc).encode())
+    folder.put(f"{base}.confluence.xml", confluence.render(doc).encode())
+    return {"report": f"{base}.json", "html": f"{base}.html", "markdown": f"{base}.md",
+            "confluence": f"{base}.confluence.xml", "counts": rp.counts(doc),
+            "fleet_grade": doc["fleet"]["grade"]}
+
+
+def _rca_files(folder: Any) -> list[str]:
+    base = f"{folder.prefix}/rca/"
+    return [i.key[len(folder.prefix) + 1:] for i in folder.store.list(folder.prefix)
+            if i.key.startswith(base) and i.key.endswith(".json")]

@@ -1,0 +1,346 @@
+"""Vigil's workflow capabilities (``vigil.*``), registered in the workflow capabilities registry
+(``services.workflow_capabilities``) and run in-process by the capability runner.
+
+    vigil.scope           task -> regions (run order), signals, health model, period, baseline;
+                          opens the run folder; the for_each items and its concurrency
+    vigil.collect_region  the for_each body: collect, profile, detect for ONE region; two retries;
+                          a region that still fails is "not collected" and the run goes on
+    vigil.fan_in          peers across groups, problems (topology from health skills, else by
+                          service label), health with heatmap and history, lifecycle vs the
+                          previous report of the same task
+    vigil.validate        the deterministic checks (verify.py); the validator agent (S5)
+                          adjudicates disagreements, else they stay inconclusive
+    vigil.impact          ticket matching (S5); a pass-through until then
+    vigil.render          report/vN.json -> .html, .md, .confluence.xml
+    vigil.publish         internal: automatic; Confluence: the existing approve-a-diff proposal
+    vigil.root_cause      the root-cause agent (S5): picks the problems it would take, no model yet
+    vigil.learn           feedback and learning (S5); seals the run folder and ends the run
+
+THE DATA RULE. Every step reads and writes the run folder through the Vigil store, never
+Postgres; the run index (vigil_runs) gets counts (numbers) only. The deterministic steps are
+tier 0 (no model, no person) and run unattended; ``vigil.publish`` is tier 1 because what it
+proposes may leave the team, which a person approves.
+
+Declarations are plain dicts so the registry can import them without importing numpy.
+"""
+from __future__ import annotations
+
+import time
+from datetime import datetime, timezone
+from typing import Any, Mapping, Optional
+
+KEYS = ("vigil.scope", "vigil.collect_region", "vigil.fan_in", "vigil.validate", "vigil.impact",
+        "vigil.render", "vigil.publish", "vigil.root_cause", "vigil.learn")
+
+_COMMON = dict(family="monitor", captain="sre", tool=None, is_code=True)
+
+DECLARATIONS: tuple[dict[str, Any], ...] = (
+    dict(key="vigil.scope", label="Scope the review",
+         summary="Resolve the task's regions, signals, health model and period, and open the "
+                 "run's folder on the Vigil store.",
+         risk_tier=0, optional_inputs=("task_id", "period_start", "period_end", "fired_at",
+                                       "dry_run", "sample"),
+         produces=("vigil_run_id", "regions", "region_count", "concurrency", "period",
+                   "report_version", "dry_run", "status"),
+         typical_minutes=1, **_COMMON),
+    dict(key="vigil.collect_region", label="Collect, profile and detect one region",
+         summary="Pull the region's 5-minute aggregates and baseline weeks, profile each series "
+                 "and run the detectors. A region that fails twice more is marked not collected.",
+         risk_tier=0, optional_inputs=("region", "vigil_run_id"),
+         produces=("region", "status", "series", "findings", "reason"),
+         typical_minutes=2, **_COMMON),
+    dict(key="vigil.fan_in", label="Group problems and rate health",
+         summary="Compare regions with their peers, group findings into problems and score "
+                 "health per service, region, group and fleet.",
+         risk_tier=0, optional_inputs=("vigil_run_id",),
+         produces=("findings", "problems", "fleet_grade", "fleet_score"),
+         typical_minutes=1, **_COMMON),
+    dict(key="vigil.validate", label="Validate the findings",
+         summary="Deterministic checks on every finding: re-query, coverage, alternate source, "
+                 "baseline sensitivity and peers. Disagreements are marked inconclusive.",
+         risk_tier=0, optional_inputs=("vigil_run_id",),
+         produces=("validated", "confirmed", "inconclusive", "rejected"),
+         typical_minutes=2, **_COMMON),
+    dict(key="vigil.impact", label="Match customer impact",
+         summary="Tickets that share a problem's window, service or region.",
+         risk_tier=0, optional_inputs=("vigil_run_id",), produces=("tickets",),
+         typical_minutes=1, **_COMMON),
+    dict(key="vigil.render", label="Render the report",
+         summary="The report as JSON, a self-contained HTML page, Confluence storage format and "
+                 "Markdown, as version N of the period.",
+         risk_tier=0, optional_inputs=("vigil_run_id",),
+         produces=("report", "html", "report_version", "fleet_grade"),
+         typical_minutes=1, **_COMMON),
+    dict(key="vigil.publish", label="Publish the report",
+         summary="Internal publishing is automatic; a Confluence page is proposed as a diff a "
+                 "person approves.",
+         risk_tier=1, optional_inputs=("vigil_run_id",),
+         produces=("published", "confluence"), typical_minutes=1, **_COMMON),
+    dict(key="vigil.root_cause", label="Find root causes",
+         summary="Pick the validated problems that get a root-cause investigation (critical "
+                 "ones automatically, at most three per run).",
+         risk_tier=0, optional_inputs=("vigil_run_id",), produces=("candidates", "status"),
+         typical_minutes=1, **_COMMON),
+    dict(key="vigil.learn", label="Learn and close the run",
+         summary="Record feedback for tuning, seal the run folder and close the run.",
+         risk_tier=0, optional_inputs=("vigil_run_id",),
+         produces=("status", "files", "expires_at"), typical_minutes=1, **_COMMON),
+)
+
+
+class NothingToReview(Exception):
+    """The run was started without a Vigil task: every step records that and moves on."""
+
+
+# ── runner entry ──────────────────────────────────────────────────────────────────────────────
+
+def run(key: str, connection: Any, ctx: Any, project_id: str, step: Mapping[str, Any],
+        context: Mapping[str, Any], inputs: Mapping[str, Any]) -> dict[str, Any]:
+    """Dispatch one ``vigil.*`` step (workflow_capability_runner._perform_toolless)."""
+    app_settings = getattr(ctx, "settings", None)
+    if app_settings is None:
+        from ..config import get_settings
+
+        app_settings = get_settings()
+    fn = _HANDLERS[key]
+    try:
+        out = fn(connection, app_settings, project_id, dict(context), dict(inputs))
+    except NothingToReview as why:
+        # No task: an empty review (the for_each goes through no regions), said on every step.
+        empty = {"regions": [], "region_count": 0, "concurrency": 1} if key == "vigil.scope" else {}
+        return {"capability": key, "tool": None, "status": "not_applicable", "note": str(why),
+                **empty}
+    return {"capability": key, "tool": None, "status": out.pop("status", "succeeded"), **out}
+
+
+def _vigil_run_id(context: Mapping[str, Any], inputs: Mapping[str, Any]) -> str:
+    rid = inputs.get("vigil_run_id") or ((context.get("steps") or {}).get("scope") or {}).get(
+        "vigil_run_id")
+    if not rid:
+        raise NothingToReview("This run has no Vigil task to review (it was started without "
+                              "task_id), so there is nothing to do.")
+    return str(rid)
+
+
+def _folder(connection: Any, app_settings: Any, run_id: str):
+    from . import runs
+
+    return runs.reopen(connection, app_settings, run_id)
+
+
+def _scope(folder: Any) -> dict[str, Any]:
+    from . import pipeline as pl
+
+    scope = pl.read_json(folder, "scope.json")
+    if not isinstance(scope, dict):
+        from .pipeline import PipelineError
+
+        raise PipelineError("the run folder has no scope.json (the scope step did not finish)")
+    return scope
+
+
+def _settings_of(scope: Mapping[str, Any]):
+    from .settings import VigilSettings
+
+    return VigilSettings.from_dict(scope.get("settings") or {})
+
+
+# ── handlers ──────────────────────────────────────────────────────────────────────────────────
+
+def _scope_step(connection, app_settings, project_id, context, inputs) -> dict[str, Any]:
+    from . import tasks
+
+    task_id = str(inputs.get("task_id") or (context.get("input") or {}).get("task_id") or "")
+    if not task_id:
+        raise NothingToReview("This run was started without a Vigil task (task_id), so there "
+                              "is nothing to review.")
+    return tasks.open_scope(connection, app_settings, project_id=project_id, task_id=task_id,
+                            workflow_run_id=str(context.get("run_id") or ""), inputs=inputs,
+                            run_input=context.get("input") or {})
+
+
+def _collect_step(connection, app_settings, project_id, context, inputs) -> dict[str, Any]:
+    from . import pipeline as pl
+    from . import runs, tasks
+
+    run_id = _vigil_run_id(context, inputs)
+    region = inputs.get("region") or context.get("item")
+    if not isinstance(region, Mapping) or not region.get("key"):
+        raise ValueError("collect_region runs once per region: start it from the for_each")
+    folder = _folder(connection, app_settings, run_id)
+    scope = _scope(folder)
+    t0 = time.monotonic()
+    try:
+        source = tasks.source_for_scope(connection, app_settings, scope)
+        got = pl.collect_region(region, scope, source)
+        if got["coverage"]["status"] != "collected":
+            cov = pl.not_collected(folder, region, got["coverage"].get("reason") or "no data")
+            cov["signals_failed"] = got["coverage"].get("signals_failed") or []
+            folder.put(f"coverage/{pl.fs_name(region['key'])}.json", pl.dumps(cov))
+            findings = []
+        else:
+            findings, profiles = pl.detect_region(region, got["series"], got["baseline"],
+                                                  _settings_of(scope))
+            cov = pl.write_region(folder, region["key"], got, findings, profiles)
+    except Exception as error:  # noqa: BLE001 — a region never fails the run (DESIGN §3.3)
+        cov = pl.not_collected(folder, region, f"{type(error).__name__}: {error}")
+        findings = []
+    collected = cov["status"] == "collected"
+    runs.increment_counts(connection, run_id, {
+        "regions_collected" if collected else "regions_not_collected": 1,
+        "series": int(cov.get("series") or 0), "region_findings": len(findings)})
+    return {"region": region["key"], "status": "succeeded", "collected": collected,
+            "series": int(cov.get("series") or 0), "findings": len(findings),
+            "reason": cov.get("reason"), "seconds": round(time.monotonic() - t0, 2)}
+
+
+def _fan_in_step(connection, app_settings, project_id, context, inputs) -> dict[str, Any]:
+    from . import pipeline as pl
+    from . import runs, tasks
+
+    run_id = _vigil_run_id(context, inputs)
+    folder = _folder(connection, app_settings, run_id)
+    scope = _scope(folder)
+    previous = tasks.previous_problems(connection, app_settings, scope)
+    got = pl.fan_in(folder, scope, _settings_of(scope), previous=previous)
+    runs.add_counts(connection, run_id, {k: v for k, v in got.items()
+                                         if isinstance(v, (int, float)) and v is not None
+                                         and not isinstance(v, bool)})
+    return got
+
+
+def _validate_step(connection, app_settings, project_id, context, inputs) -> dict[str, Any]:
+    from . import pipeline as pl
+    from . import runs, tasks
+
+    run_id = _vigil_run_id(context, inputs)
+    folder = _folder(connection, app_settings, run_id)
+    scope = _scope(folder)
+    requery = tasks.requery_for_scope(connection, app_settings, scope)
+    got = pl.validate(folder, scope, _settings_of(scope), requery=requery,
+                      adjudicate=ADJUDICATOR)
+    runs.add_counts(connection, run_id, got)
+    return got
+
+
+def _impact_step(connection, app_settings, project_id, context, inputs) -> dict[str, Any]:
+    from . import pipeline as pl
+    from . import runs
+
+    run_id = _vigil_run_id(context, inputs)
+    folder = _folder(connection, app_settings, run_id)
+    got = pl.impact(folder, _scope(folder))
+    runs.add_counts(connection, run_id, got)
+    return got
+
+
+def _render_step(connection, app_settings, project_id, context, inputs) -> dict[str, Any]:
+    from . import pipeline as pl
+    from . import runs
+
+    run_id = _vigil_run_id(context, inputs)
+    folder = _folder(connection, app_settings, run_id)
+    scope = _scope(folder)
+    row = runs.row(connection, run_id) or {}
+    got = pl.render(folder, scope, version=int(row.get("version") or 1),
+                    expires_at=folder.manifest.expires_at,
+                    run={"vigil_run_id": run_id,
+                         "workflow_run_id": str(context.get("run_id") or "")})
+    runs.add_counts(connection, run_id, got["counts"])
+    return {"report": got["report"], "html": got["html"], "markdown": got["markdown"],
+            "confluence": got["confluence"], "report_version": int(row.get("version") or 1),
+            "fleet_grade": got["fleet_grade"],
+            "problems_new": got["counts"]["problems_new"]}
+
+
+def _publish_step(connection, app_settings, project_id, context, inputs) -> dict[str, Any]:
+    from . import pipeline as pl
+
+    run_id = _vigil_run_id(context, inputs)
+    folder = _folder(connection, app_settings, run_id)
+    scope = _scope(folder)
+    outputs = scope.get("outputs") or {}
+    out: dict[str, Any] = {"published": ["internal"], "confluence": None}
+    if scope.get("dry_run"):
+        return {**out, "published": [], "note": "dry run: nothing is published"}
+    conf = outputs.get("confluence") or None
+    if conf:
+        from ..services import confluence_publish
+
+        version = int(scope.get("report_version") or 1)
+        md = folder.store.read(pl_join(folder, f"report/v{version}.md")).decode()
+        title = str(conf.get("title") or f"{(scope.get('task') or {}).get('name')} "
+                    f"{(scope.get('period_label') or '')}").strip()
+        try:
+            filed = confluence_publish.propose(
+                connection, app_settings, project_id=project_id, actor="vigil",
+                space=str(conf.get("space") or ""), title=title, markdown=md,
+                page_id=str(conf.get("page_id") or ""), parent_id=str(conf.get("parent_id") or ""),
+                note=f"Vigil report v{version} for {title}.")
+            out["confluence"] = {k: filed.get(k) for k in ("status", "decision_id",
+                                                           "consent_id", "operation")}
+        except Exception as error:  # noqa: BLE001 — the internal report stands; say why
+            out["confluence"] = {"status": "failed", "error": str(error)[:300]}
+    return out
+
+
+def pl_join(folder: Any, path: str) -> str:
+    from .store import join
+
+    return join(folder.prefix, path)
+
+
+def _root_cause_step(connection, app_settings, project_id, context, inputs) -> dict[str, Any]:
+    from . import pipeline as pl
+
+    run_id = _vigil_run_id(context, inputs)
+    folder = _folder(connection, app_settings, run_id)
+    scope = _scope(folder)
+    settings = _settings_of(scope)
+    version = int(scope.get("report_version") or 1)
+    doc = pl.read_json(folder, f"report/v{version}.json") or {}
+    cards = [c for k in ("new", "ongoing", "recurring")
+             for c in (doc.get("problems") or {}).get(k) or []
+             if c.get("verdict") in ("confirmed", "inconclusive")]
+    cards.sort(key=lambda c: (-int(c["severity"]), c["region_tier"], c["id"]))
+    auto = [c["id"] for c in cards if c["severity"] >= settings.root_cause.auto_severity]
+    auto = auto[:settings.root_cause.max_per_run]
+    if scope.get("dry_run"):
+        auto = []
+    if ROOT_CAUSE is not None and auto:
+        return ROOT_CAUSE(connection, app_settings, folder, scope, auto)
+    return {"candidates": auto, "engine": settings.root_cause.engine,
+            "model": settings.root_cause.model, "status": "succeeded",
+            "note": ("root cause runs with S5 (the root-cause agent); these problems would be "
+                     "investigated automatically") if auto else "no critical problem"}
+
+
+def _learn_step(connection, app_settings, project_id, context, inputs) -> dict[str, Any]:
+    from . import runs, tasks
+
+    run_id = _vigil_run_id(context, inputs)
+    folder = _folder(connection, app_settings, run_id)
+    runs.seal_listing(folder)
+    done = runs.complete(connection, folder)
+    tasks.note_finished(connection, run_id)
+    return {"status": "succeeded", "files": done["file_count"], "bytes": done["bytes"],
+            "expires_at": done["expires_at"], "vigil_status": done["status"],
+            "note": "feedback tuning and learning arrive with S5"}
+
+
+_HANDLERS = {
+    "vigil.scope": _scope_step, "vigil.collect_region": _collect_step,
+    "vigil.fan_in": _fan_in_step, "vigil.validate": _validate_step,
+    "vigil.impact": _impact_step, "vigil.render": _render_step,
+    "vigil.publish": _publish_step, "vigil.root_cause": _root_cause_step,
+    "vigil.learn": _learn_step,
+}
+
+#: S5 sets these: the validator agent's adjudication of disagreements, and the root-cause agent
+#: (with the engine and model from Vigil settings).
+ADJUDICATOR = None
+ROOT_CAUSE = None
+
+
+def now_ts() -> int:
+    return int(datetime.now(timezone.utc).timestamp())

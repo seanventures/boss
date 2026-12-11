@@ -299,26 +299,51 @@ def _tick_workflow_schedules(client: ControlPlaneClient, settings) -> None:
     now = time.monotonic()
     if now - _last_workflow_schedule_monotonic < WORKFLOW_SCHEDULE_INTERVAL_SECONDS:
         return
-    project_id = (
-        getattr(settings, "default_project_id", None)
-        or getattr(settings, "project_id", None)
-        or "boss-dogfood"
-    )
     try:
-        result = client.tick_workflow_schedules(str(project_id))
+        # "" ticks every live project (BOSSAPP-1671), like the agent wakeups: a schedule made in
+        # any project but the worker's default one used to never fire. The API checks the
+        # worker's authority project by project and claims each due row once.
+        result = client.tick_workflow_schedules("")
         _last_workflow_schedule_monotonic = now
         started = (result or {}).get("started") or []
         # Logged only when something happened. A line every minute saying "nothing was due"
         # is how a log stops being read.
         for entry in started:
             if entry.get("error"):
-                LOGGER.warning("workflow_schedule_failed name=%s error=%s disabled=%s",
-                               entry.get("name"), entry.get("error"), entry.get("disabled"))
+                LOGGER.warning("workflow_schedule_failed project=%s name=%s error=%s disabled=%s",
+                               entry.get("project_id"), entry.get("name"), entry.get("error"),
+                               entry.get("disabled"))
             else:
-                LOGGER.info("workflow_schedule_started name=%s workflow=%s run=%s",
-                            entry.get("name"), entry.get("workflow_key"), entry.get("run_id"))
+                LOGGER.info("workflow_schedule_started project=%s name=%s workflow=%s run=%s",
+                            entry.get("project_id"), entry.get("name"),
+                            entry.get("workflow_key"), entry.get("run_id"))
     except Exception:  # noqa: BLE001
         LOGGER.debug("workflow_schedules_failed", exc_info=True)
+
+
+#: Zero-token jobs (BOSSAPP-1672): the finest cadence is one minute, so asked once a minute.
+ZERO_TOKEN_JOBS_INTERVAL_SECONDS = 60
+_last_zero_token_jobs_monotonic = 0.0
+
+
+def _tick_zero_token_jobs(client: ControlPlaneClient) -> None:
+    """Run zero-token jobs whose cadence has come round. Never kill the worker."""
+    global _last_zero_token_jobs_monotonic
+    now = time.monotonic()
+    if now - _last_zero_token_jobs_monotonic < ZERO_TOKEN_JOBS_INTERVAL_SECONDS:
+        return
+    _last_zero_token_jobs_monotonic = now
+    try:
+        result = client.tick_zero_token_jobs() or {}
+        for entry in result.get("ran") or []:
+            if entry.get("error"):
+                LOGGER.warning("zero_token_job_failed project=%s job=%s error=%s",
+                               entry.get("project_id"), entry.get("job_id"), entry.get("error"))
+            else:
+                LOGGER.info("zero_token_job_ran project=%s job=%s status=%s",
+                            entry.get("project_id"), entry.get("job_id"), entry.get("status"))
+    except Exception:  # noqa: BLE001
+        LOGGER.debug("zero_token_jobs_failed", exc_info=True)
 
 
 #: Setup's daily re-check. Asked hourly; only rows whose last check is over a day old
@@ -1024,6 +1049,7 @@ def main() -> None:
             _tick_metatron_watch(client, settings)
             _tick_focused_agents(client, settings)
             _tick_workflow_schedules(client, settings)
+            _tick_zero_token_jobs(client)
             _tick_setup_checks(client, settings)
             _tick_subscription_keepalive(client, settings)
             _tick_knowledge_ingest(client)
