@@ -110,10 +110,15 @@ def test_sql_source_streams_read_only_with_a_timeout_and_cap():
     if u.drivername == "postgresql":
         u = u.set(drivername="postgresql+psycopg")
     eng = create_engine(u, future=True)
+    boss = make_url(url).set(drivername="postgresql+psycopg")
     with pytest.raises(SourceBadQuery, match="own database"):
-        boss = make_url(url)
-        SqlTableSource(create_engine(boss.set(drivername="postgresql+psycopg"), future=True),
-                       "SELECT 1", ColumnMapping())
+        SqlTableSource(create_engine(boss, future=True), "SELECT 1", ColumnMapping())
+    # aliases the URL check cannot see: refused on the connection, before the query runs
+    for host in ("localhost", "LOCALHOST", "127.0.0.1", "localhost."):
+        with pytest.raises(SourceBadQuery, match="own database"):
+            src = SqlTableSource(create_engine(boss.set(host=host), future=True),
+                                 "SELECT 0 AS timestamp, 1.0 AS value", ColumnMapping())
+            src.query_range(SignalQuery(id="s"), 0, 10, 10)
     sql = ("SELECT ts, region, v FROM (VALUES (:t0, 'r1', 1.0), (:t1, 'r1', 3.0), (:t0, 'r2', 5.0)) "
            "AS m(ts, region, v) WHERE ts >= :start AND ts <= :end")
     src = SqlTableSource(eng, sql, ColumnMapping(timestamp="ts", value="v",
