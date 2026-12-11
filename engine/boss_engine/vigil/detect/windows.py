@@ -20,15 +20,22 @@ import numpy as np
 
 from ..series import SeriesKey
 
-FindingKind = Literal["anomaly", "pattern_shift", "leak", "saturation", "peer_outlier"]
-FINDING_KINDS: tuple[str, ...] = ("anomaly", "pattern_shift", "leak", "saturation", "peer_outlier")
+FindingKind = Literal["anomaly", "pattern_shift", "leak", "saturation", "peer_outlier",
+                      "chronic_burn"]
+FINDING_KINDS: tuple[str, ...] = ("anomaly", "pattern_shift", "leak", "saturation", "peer_outlier",
+                                  "chronic_burn")
+# Kinds that describe a standing condition, not an incident: never grouped into problems and
+# never counted as lost availability or anomaly load (they belong under SLO risk and alert
+# hygiene in the report).
+NOT_INCIDENTS = frozenset({"pattern_shift", "chronic_burn"})
 
 
 @dataclass
 class Finding:
     id: str                 # stable hash of key+start+detector set
     key: SeriesKey
-    kind: Literal["anomaly", "pattern_shift", "leak", "saturation", "peer_outlier"]
+    kind: Literal["anomaly", "pattern_shift", "leak", "saturation", "peer_outlier",
+                  "chronic_burn"]
     direction: Literal["up", "down"]
     start: int; end: int; peak_ts: int     # epoch s  # noqa: E702
     observed: float; expected: float; band_lo: float; band_hi: float  # noqa: E702
@@ -39,6 +46,9 @@ class Finding:
     # True when the series had fewer baseline weeks than configured (or under 3 days): the
     # finding came from stricter, short-history rules and the report should say so.
     learning_baseline: bool = False
+    # True when the window only traces a weekly pattern shift (a reshaped week at a normal
+    # level): reported, but not lost traffic or availability and not an incident.
+    explained: bool = False
 
     def sort_key(self) -> tuple:
         """Most severe first, then earliest, then by series and kind; ids break any tie."""
@@ -53,7 +63,7 @@ class Finding:
                 "magnitude_rel": _f(self.magnitude_rel), "duration_s": self.duration_s,
                 "detectors": {k: _f(v) for k, v in sorted(self.detectors.items())},
                 "severity": self.severity, "notes": list(self.notes),
-                "learning_baseline": self.learning_baseline}
+                "learning_baseline": self.learning_baseline, "explained": self.explained}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Finding":
@@ -67,7 +77,8 @@ class Finding:
                    magnitude_rel=g("magnitude_rel"), duration_s=int(d["duration_s"]),
                    detectors={k: float(v) for k, v in d.get("detectors", {}).items()},
                    severity=int(d["severity"]), notes=list(d.get("notes", [])),
-                   learning_baseline=bool(d.get("learning_baseline", False)))
+                   learning_baseline=bool(d.get("learning_baseline", False)),
+                   explained=bool(d.get("explained", False)))
 
 
 def _f(x: float) -> Optional[float]:
