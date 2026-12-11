@@ -52,12 +52,19 @@ def vigil_store(tmp_path, monkeypatch):
 
 
 @pytest.fixture()
-def org(pg):
+def org(pg, monkeypatch):
+    from boss_engine.vigil import settings_store
+
+    # The validator and root-cause agents (S5) run on the scripted conformance engine: no model.
+    monkeypatch.setenv("BOSS_SCRIPTED_ENGINE", "1")
     oid = f"org_vigil_{uuid.uuid4().hex[:8]}"
     with pg.begin() as c:
         c.execute(text("INSERT INTO orgs (id, name) VALUES (:o, 'Vigil e2e')"), {"o": oid})
         c.execute(text("INSERT INTO workspaces (id, org_id, name) VALUES (:w, :o, 'Vigil e2e')"),
                   {"w": f"ws_{oid}", "o": oid})
+        settings_store.put_org(c, oid, {"validator": {"engine": "scripted", "model": ""},
+                                        "root_cause": {"engine": "scripted", "model": ""}},
+                               actor="e2e", check_engines=False)
     yield oid
 
 
@@ -141,8 +148,12 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
         vrid = steps["scope"]["output"]["vigil_run_id"]
         row = runs.row(c, vrid)
         listed = tasks.reports(c, org, task["id"])
-    assert row["status"] == "complete" and row["version"] == 1, row
-    assert listed and listed[0]["files"]["html"] == "report/v1.html"
+    # v1 is the report; when the root-cause agent investigated a critical problem (S5) the
+    # period's report is re-rendered with the root causes as v2.
+    rc = steps["root_cause"]["output"]
+    want = 2 if rc.get("investigated") else 1
+    assert row["status"] == "complete" and row["version"] == want, (row, rc)
+    assert listed and listed[0]["files"]["html"] == f"report/v{want}.html"
     store, prefix = runs.folder_of(settings, row)
     folder = RunFolder(store, prefix, run_id=vrid, org_id=org, task_id=task["id"],
                        period=prefix.split("/")[2], created_at=row["created_at"],
