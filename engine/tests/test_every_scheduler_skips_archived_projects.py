@@ -233,6 +233,8 @@ EXEMPT: dict[str, str] = {
     # too (its data must not outlive retention); it starts no work.
     "vigil/store/retention.py::sweep": _CLEANUP + " (expired Vigil run folders, retention)",
     "vigil/store/retention.py::tick": "vigil retention sweep under its lease; starts no work",
+    "vigil/store/retention.py::sweep_orphans": _CLEANUP + " (Vigil run folders with no index row "
+                                                          "past the 90-day ceiling)",
     # Records or mirrors; the work it may lead to goes through a guarded door.
     "services/event_intake.py::poll_due": "records polled events in the inbox; only "
                                           "event_intake.claim (guarded) hands them to work",

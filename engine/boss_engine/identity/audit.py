@@ -94,6 +94,9 @@ EVENT_TYPES: frozenset[str] = frozenset({
     # Operation Vigil (BOSSAPP-1675): a run's files put on legal hold (never deleted by retention)
     # or released
     "vigil.legal_hold.set", "vigil.legal_hold.released",
+    # ... and a run folder deleted (retention, an orphan, or its project deleted): org-level, so
+    # the record outlives the project (vigil/store/retention.py audit_deletion)
+    "vigil.run.deleted",
    
     # authorization
     "authz.denied", "authz.shadow_deny", "authz.allowed_critical", "authz.mode_changed",

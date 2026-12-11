@@ -149,13 +149,12 @@ def collect(c: Any, settings: Any, project_id: str) -> dict[str, Any]:
                 mirrors.append(f"{owner}/{name}")
             except local_repo.LocalRepoError:
                 pass
-    # Operation Vigil's run folders (BOSSAPP-1675): on the Vigil store, which may be a bucket; their
-    # index rows go with the project, so the folders are listed here and removed through the store.
-    vigil = [str(u) for (u,) in _rows(c, "SELECT store_uri FROM vigil_runs WHERE project_id = :p "
-                                         "AND deleted_at IS NULL", {"p": project_id})]
+    # Operation Vigil's run folders (BOSSAPP-1675) are not listed here: projects_delete.purge locks
+    # and audits them in the delete's own transaction (refusing runs on legal hold) and hands
+    # them to `remove` as plan["vigil_folders"].
     return {"project_id": project_id, "exact": [str(p) for p in exact],
             "patterns": [(str(r), g) for r, g in patterns], "mirrors": mirrors,
-            "vigil_folders": vigil}
+            "vigil_folders": []}
 
 
 def _inside(path: Path, roots: Iterable[Path]) -> bool:

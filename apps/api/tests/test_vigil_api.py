@@ -273,6 +273,15 @@ def test_retention_deletes_expired_folders_audited_skips_held_ones_and_is_idempo
         "vigil+local:")
     assert by_run[gone.manifest.run_id]["already_gone"] is True
     assert "Weekly" not in json.dumps(by_run)              # never content
+    # The same deletion in the org's security audit log, which outlives the project.
+    with engine.connect() as c:
+        org_rows = c.execute(text(
+            "SELECT target_id, details FROM identity_security_events WHERE org_id = :o "
+            "AND event_type = 'vigil.run.deleted' AND target_id = ANY(:ids)"),
+            {"o": org, "ids": [expired.manifest.run_id, gone.manifest.run_id]}).all()
+    assert sorted(r[0] for r in org_rows) == sorted([expired.manifest.run_id,
+                                                     gone.manifest.run_id])
+    assert all(r[1]["reason"] == "retention" and r[1]["project_id"] == PROJECT for r in org_rows)
     # The tombstone: counts and period stay, files answer 410.
     row = client.get(f"/v1/vigil/runs/{expired.manifest.run_id}").json()["run"]
     assert row["status"] == "deleted" and row["tombstone"]["by"] == "retention"
@@ -331,14 +340,65 @@ def test_the_operations_project_is_made_once_per_org_and_has_no_repository(clien
         project_type_for("operations")
 
 
-def test_deleting_a_project_lists_its_vigil_folders_for_removal(engine, org, store):
-    from boss_engine.services import project_files
+def test_orphan_folders_past_the_ceiling_are_deleted_and_audited(engine, org, store):
+    """A run whose transaction rolled back after its files were written leaves a folder with no
+    index row: retention removes it once it is older than the 90-day ceiling plus the margin."""
+    import os
 
-    run = _run(engine, store, org)
+    from boss_engine.vigil.store import join, run_prefix
+
+    ancient = (NOW - timedelta(days=120)).timestamp()
+
+    def age(prefix):
+        for f in [*(store.root / prefix).rglob("*"), store.root / prefix]:
+            os.utime(f, (ancient, ancient))
+
+    orphan = run_prefix(org, "vt_weekly", "20260101T0000Z-20260108T0000Z", "vr_orphan_old")
+    store.put(join(orphan, "findings.jsonl"), b"{}\n")
+    store.put(join(orphan, "report/v1.html"), b"<p>x</p>")
+    age(orphan)
+    young = run_prefix(org, "vt_weekly", "20261201T0000Z-20261208T0000Z", "vr_orphan_young")
+    store.put(join(young, "findings.jsonl"), b"{}\n")             # a run being written now
+    # An old folder that still has a live index row (a held run) is never an orphan.
+    held = _run(engine, store, org, created=NOW - timedelta(days=120))
+    with engine.begin() as c:
+        runs.set_legal_hold(c, held.manifest.run_id, org_id=org, on=True)
+    age(held.prefix)
+
+    out = retention.sweep(engine, get_settings())
+    assert out["orphans"] == ["vr_orphan_old"] and out["deleted"] == []
+    assert store.list(orphan) == [] and store.list(young) != [] and store.list(held.prefix) != []
     with engine.connect() as c:
-        plan = project_files.collect(c, get_settings(), PROJECT)
-    assert f"vigil+local:{run.prefix}" in plan["vigil_folders"]
-    out = project_files.remove(get_settings(), {"project_id": "zz-not-a-project",
-                                                 "vigil_folders": plan["vigil_folders"]})
-    assert f"vigil+local:{run.prefix}" in out["removed"]
-    assert store.list(run.prefix) == []
+        rows = c.execute(text(
+            "SELECT details FROM identity_security_events WHERE org_id = :o "
+            "AND event_type = 'vigil.run.deleted' AND target_id = 'vr_orphan_old'"),
+            {"o": org}).scalars().all()
+    assert len(rows) == 1 and rows[0]["reason"] == "orphan" and rows[0]["files_deleted"] == 2
+    assert retention.sweep(engine, get_settings())["orphans"] == []      # idempotent
+
+
+def test_a_region_has_a_timezone_rules_set_it_and_the_selector_returns_it(client, org):
+    """Detection needs each region's local time for weekly seasonality and DST (#539 review)."""
+    assert client.post("/v1/vigil/groups", json={
+        "name": "EU", "tier": 2, "timezone": "Europe/Dublin",
+        "rule": {"kind": "regex", "pattern": "^eu-"}}).status_code == 201
+    assert client.post("/v1/vigil/groups", json={"name": "Bad", "timezone": "Mars/Base"}
+                       ).status_code == 422
+    made = client.post("/v1/vigil/regions", json={"key": "us-east-1"})
+    assert made.json()["region"]["timezone"] == "UTC"
+    assert client.post("/v1/vigil/regions", json={"key": "x-1", "timezone": "Nowhere/City"}
+                       ).status_code == 422
+    client.post("/v1/vigil/regions/discover", json={"values": ["eu-west-1", "eu-north-1"]})
+    pinned = client.patch("/v1/vigil/regions/eu-north-1", json={"timezone": "Europe/Stockholm"})
+    assert pinned.status_code == 200 and "timezone" in pinned.json()["region"]["manual_fields"]
+    assert client.post("/v1/vigil/groups/apply-rules").status_code == 200
+    zones = {r["key"]: r["timezone"] for r in client.get("/v1/vigil/regions").json()["regions"]}
+    assert zones == {"us-east-1": "UTC", "eu-west-1": "Europe/Dublin",
+                     "eu-north-1": "Europe/Stockholm"}
+    sel = client.post("/v1/vigil/regions/resolve", json={"selector": {"all": True}}).json()
+    assert {r["key"]: r["timezone"] for r in sel["regions"]} == zones
+    # Changing the group's timezone moves its members on the next apply, never the pinned one.
+    assert client.patch("/v1/vigil/groups/EU", json={"timezone": "Europe/London"}).status_code == 200
+    client.post("/v1/vigil/groups/apply-rules")
+    zones = {r["key"]: r["timezone"] for r in client.get("/v1/vigil/regions").json()["regions"]}
+    assert zones["eu-west-1"] == "Europe/London" and zones["eu-north-1"] == "Europe/Stockholm"

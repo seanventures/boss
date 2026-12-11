@@ -19317,6 +19317,9 @@ CREATE TABLE IF NOT EXISTS vigil_runs (
   expires_at TIMESTAMPTZ NOT NULL,
   deleted_at TIMESTAMPTZ,
   legal_hold BOOLEAN NOT NULL DEFAULT false,
+  -- The run's scope includes a restricted region group (set by the pipeline): its manifest and
+  -- files then also need vigil:restricted_read.
+  restricted BOOLEAN NOT NULL DEFAULT false,
   counts JSONB NOT NULL DEFAULT '{}'::jsonb
     CHECK (jsonb_typeof(counts) = 'object'
            AND NOT jsonb_path_exists(counts, '$.* ? (@.type() != "number")')),
@@ -19342,6 +19345,9 @@ CREATE TABLE IF NOT EXISTS vigil_regions (
   groups TEXT[] NOT NULL DEFAULT '{}',
   manual_fields TEXT[] NOT NULL DEFAULT '{}',
   labels JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(labels) = 'object'),
+  -- The region's local time (an IANA name, checked with zoneinfo in vigil/regions.py): weekly
+  -- seasonality and DST shifts are modelled in it.
+  timezone TEXT NOT NULL DEFAULT 'UTC',
   source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'discovered', 'import')),
   last_seen_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -19357,6 +19363,8 @@ CREATE TABLE IF NOT EXISTS vigil_region_groups (
   name TEXT NOT NULL CHECK (name ~ '^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,63}$'),
   tier SMALLINT CHECK (tier IS NULL OR tier BETWEEN 0 AND 3),
   restricted BOOLEAN NOT NULL DEFAULT false,
+  -- A timezone the group's rule gives its members (NULL: none); a region's own manual value wins.
+  timezone TEXT,
   rule JSONB CHECK (rule IS NULL OR jsonb_typeof(rule) = 'object'),
   sort INT NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
