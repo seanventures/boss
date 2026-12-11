@@ -25,7 +25,12 @@ from .core import emit_event, make_id
 from .receipts import ReceiptService
 
 VALID_KINDS = frozenset({"script", "command", "change_monitor"})
-VALID_CADENCES = frozenset({"interval", "hourly", "daily", "weekly"})
+#: WHEN A JOB RUNS BY ITSELF (the worker's tick, BOSSAPP-1672). Every cadence counts from the
+#: job's LAST RUN, not from a fixed time of day: ``hourly`` is every 60 minutes, ``daily`` every 24
+#: hours and ``weekly`` every 7 days after the last run (so a daily job drifts with its runs; it is
+#: not "at 09:00"), ``interval`` every ``interval_minutes``. ``manual`` never runs by itself, only
+#: when somebody presses Run; it is the default for a job created without a cadence.
+VALID_CADENCES = frozenset({"manual", "interval", "hourly", "daily", "weekly"})
 
 #: Safe baseline executables allowed for zero-token command jobs when no project override is set.
 DEFAULT_ALLOWED_EXECUTABLES = frozenset(
@@ -97,7 +102,7 @@ def create_job(
     *,
     name: str,
     kind: str,
-    cadence: str = "interval",
+    cadence: str = "manual",
     interval_minutes: int = 15,
     command_spec: Optional[Mapping[str, Any]] = None,
     watch_target: Optional[Mapping[str, Any]] = None,
@@ -105,11 +110,13 @@ def create_job(
     created_by: str = "boss",
 ) -> dict[str, Any]:
     """Create a zero-token recurring job or change-only monitor (on by default; agents or
-    people may create them for the project they work on)."""
+    people may create them for the project they work on). `cadence` defaults to ``manual``:
+    a job runs by itself only when it is given one (see VALID_CADENCES: counted from the last
+    run, so ``daily`` means every 24 hours, not a fixed time of day)."""
     norm_kind = str(kind or "").strip().lower()
     if norm_kind not in VALID_KINDS:
         raise ZeroTokenJobError(f"kind must be one of {sorted(VALID_KINDS)}")
-    norm_cadence = str(cadence or "interval").strip().lower()
+    norm_cadence = str(cadence or "manual").strip().lower()
     if norm_cadence not in VALID_CADENCES:
         raise ZeroTokenJobError(f"cadence must be one of {sorted(VALID_CADENCES)}")
     interval = max(1, min(int(interval_minutes), 24 * 60 * 7))
@@ -468,13 +475,31 @@ def run_job(
     }
 
 
+#: Minutes between runs for each cadence; ``interval`` uses the job's own interval_minutes.
+CADENCE_MINUTES = {"hourly": 60, "daily": 24 * 60, "weekly": 7 * 24 * 60}
+
+#: The SQL twin of `cadence_minutes`, so a claim decides due-ness in the same statement.
+_CADENCE_SQL = ("CASE cadence WHEN 'hourly' THEN 60 WHEN 'daily' THEN 1440 "
+                "WHEN 'weekly' THEN 10080 ELSE GREATEST(COALESCE(interval_minutes, 15), 1) END")
+
+
+def cadence_minutes(job: Mapping[str, Any]) -> int:
+    """How many minutes apart this job runs."""
+    fixed = CADENCE_MINUTES.get(str(job.get("cadence") or "interval"))
+    return fixed if fixed else max(1, int(job.get("interval_minutes") or 15))
+
+
 def due_jobs(connection: Connection, project_id: Optional[str] = None) -> list[dict[str, Any]]:
-    """Return enabled zero-token jobs whose interval has elapsed."""
+    """Return enabled zero-token jobs whose cadence has elapsed since their last run, in live
+    projects only. ``manual`` jobs are never due."""
+    from . import projects_archive
+
     rows = connection.execute(
         text(
-            "SELECT * FROM zero_token_jobs WHERE enabled = true "
-            "AND (CAST(:p AS TEXT) IS NULL OR project_id = :p) "
-            "ORDER BY created_at"
+            "SELECT * FROM zero_token_jobs WHERE enabled = true AND cadence <> 'manual' "
+            "AND (CAST(:p AS TEXT) IS NULL OR project_id = :p) AND "
+            + projects_archive.live_sql("zero_token_jobs.project_id")
+            + " ORDER BY created_at"
         ),
         {"p": project_id},
     ).mappings().all()
@@ -487,9 +512,83 @@ def due_jobs(connection: Connection, project_id: Optional[str] = None) -> list[d
             continue
         if last.tzinfo is None:
             last = last.replace(tzinfo=timezone.utc)
-        if cutoff_now >= last + timedelta(minutes=int(r["interval_minutes"] or 15)):
+        if cutoff_now >= last + timedelta(minutes=cadence_minutes(r)):
             due.append(_serialize(r))
     return due
+
+
+def due_project_ids(connection: Connection) -> list[str]:
+    """The live projects with a zero-token job due — what the install-wide tick checks the
+    caller's authority over before it claims anything."""
+    return sorted({str(j["project_id"]) for j in due_jobs(connection)})
+
+
+def claim(connection: Connection, job_id: str, *, now: Optional[datetime] = None) -> bool:
+    """Take one due run of `job_id`: move its clock to `now` only if it is still due.
+
+    The UPDATE re-checks due-ness on the row it locks, so of two callers racing for the same
+    job (two workers, N API processes) the second waits, sees the moved clock and claims
+    nothing. That is what makes a cadence run once, not once per process.
+    """
+    from . import projects_archive
+
+    now = now or _now()
+    return connection.execute(
+        text(
+            "UPDATE zero_token_jobs SET last_checked_at = :now, updated_at = now() "
+            "WHERE id = :j AND enabled AND cadence <> 'manual' "
+            "AND (last_checked_at IS NULL OR last_checked_at <= "
+            "CAST(:now AS TIMESTAMPTZ) - make_interval(mins => " + _CADENCE_SQL + ")) AND "
+            + projects_archive.live_sql("zero_token_jobs.project_id") + " RETURNING id"
+        ),
+        {"j": job_id, "now": now},
+    ).first() is not None
+
+
+def run_due(
+    engine: Any,
+    *,
+    project_ids: Optional[list[str]] = None,
+    limit: int = 10,
+    actor: str = "system",
+    command_runner: Optional[Callable[[list[str]], tuple[int, str]]] = None,
+    revision_fetcher: Optional[Callable[[Mapping[str, Any]], str]] = None,
+) -> dict[str, Any]:
+    """Run every zero-token job whose cadence has come round (BOSSAPP-1672), each exactly once.
+
+    `due_jobs` had no caller: jobs ran only when somebody pressed Run. Each due job is CLAIMED in
+    its own short transaction (`claim`: its clock moves first, so a failing job costs one run,
+    not a loop), then run in another, so a slow command never holds the claim's lock. An
+    archived project's jobs are not picked (projects_archive.live_sql) nor claimed. `project_ids`
+    limits the sweep to the projects the caller may operate in; None means every live project.
+    """
+    from . import projects_archive
+
+    with engine.begin() as connection:
+        pending = [j for j in due_jobs(connection)
+                   if project_ids is None or str(j["project_id"]) in set(project_ids)]
+        pending = projects_archive.drop_archived(connection, pending)[: max(1, int(limit))]
+    ran: list[dict[str, Any]] = []
+    for job in pending:
+        with engine.begin() as connection:
+            if not claim(connection, str(job["id"])):
+                continue      # another worker or API process took this run
+        entry: dict[str, Any] = {"project_id": job["project_id"], "job_id": job["id"],
+                                 "name": job["name"]}
+        try:
+            with engine.begin() as connection:
+                out = run_job(connection, str(job["project_id"]), str(job["id"]), actor=actor,
+                              command_runner=command_runner, revision_fetcher=revision_fetcher)
+            entry.update(run_id=out.get("run_id"), status=out.get("status"))
+        except Exception as error:  # noqa: BLE001 — recorded against the job; the sweep goes on
+            message = f"{type(error).__name__}: {str(error)[:400]}"
+            entry.update(status="error", error=message)
+            with engine.begin() as connection:
+                connection.execute(text(
+                    "UPDATE zero_token_jobs SET last_status = 'error', last_output = :o, "
+                    "updated_at = now() WHERE id = :j"), {"o": message, "j": job["id"]})
+        ran.append(entry)
+    return {"due": len(pending), "ran": ran}
 
 
 __all__ = [
@@ -504,4 +603,8 @@ __all__ = [
     "list_runs",
     "run_job",
     "due_jobs",
+    "due_project_ids",
+    "claim",
+    "run_due",
+    "cadence_minutes",
 ]

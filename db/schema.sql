@@ -17874,7 +17874,7 @@ CREATE TABLE IF NOT EXISTS zero_token_jobs (
   name TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('script', 'command', 'change_monitor')),
   enabled BOOLEAN NOT NULL DEFAULT true,
-  cadence TEXT NOT NULL DEFAULT 'interval' CHECK (cadence IN ('interval', 'hourly', 'daily', 'weekly')),
+  cadence TEXT NOT NULL DEFAULT 'manual' CHECK (cadence IN ('manual', 'interval', 'hourly', 'daily', 'weekly')),
   interval_minutes INTEGER NOT NULL DEFAULT 15 CHECK (interval_minutes >= 1),
   command_spec JSONB NOT NULL DEFAULT '{}'::jsonb,
   watch_target JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -17978,6 +17978,42 @@ CREATE TABLE IF NOT EXISTS zero_token_job_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_zero_token_job_runs_job
   ON zero_token_job_runs (job_id, created_at DESC);
+
+-- ZERO-TOKEN JOBS RUN ON THEIR CADENCE (BOSSAPP-1672): a worker tick now runs due jobs, where
+-- before a job ran only when somebody pressed Run. Two things keep the upgrade from running
+-- every existing job at once:
+--   * a 'manual' cadence (never runs by itself), the default for a job created without one;
+--   * ONE-TIME (schema_backfills): every existing job's clock starts now, so its first
+--     automatic run waits one cadence instead of firing on the first tick after the upgrade.
+DO $$ BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'zero_token_jobs'::regclass AND contype = 'c'
+      AND pg_get_constraintdef(oid) LIKE '%cadence%'
+      AND pg_get_constraintdef(oid) NOT LIKE '%manual%'
+  ) THEN
+    EXECUTE (
+      SELECT 'ALTER TABLE zero_token_jobs DROP CONSTRAINT ' || quote_ident(conname)
+      FROM pg_constraint
+      WHERE conrelid = 'zero_token_jobs'::regclass AND contype = 'c'
+        AND pg_get_constraintdef(oid) LIKE '%cadence%'
+      LIMIT 1
+    );
+    ALTER TABLE zero_token_jobs ADD CONSTRAINT zero_token_jobs_cadence_check
+      CHECK (cadence IN ('manual', 'interval', 'hourly', 'daily', 'weekly'));
+  END IF;
+END $$;
+ALTER TABLE zero_token_jobs ALTER COLUMN cadence SET DEFAULT 'manual';
+DO $$
+DECLARE changed INTEGER;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM schema_backfills WHERE key = 'zero_token_jobs_clock_starts_at_upgrade') THEN
+    UPDATE zero_token_jobs SET last_checked_at = now() WHERE last_checked_at IS NULL;
+    GET DIAGNOSTICS changed = ROW_COUNT;
+    INSERT INTO schema_backfills (key, rows_changed)
+    VALUES ('zero_token_jobs_clock_starts_at_upgrade', changed) ON CONFLICT (key) DO NOTHING;
+  END IF;
+END $$;
 
 -- BOSSAPP-1489: record material owner_scope on secret_material at write time (system | project:<id>
 -- | org:<id> | workspace:<id>) so a project ref can never read another project's or the install's

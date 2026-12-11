@@ -505,12 +505,20 @@ class ControlPlaneClient:
         response.raise_for_status()
         return response.json()
 
-    def tick_workflow_schedules(self, project_id: str) -> dict[str, Any]:
-        """Start any workflow whose schedule has come round."""
-        response = self._client.post(
-            "/v1/delivery-workflows/schedules/tick",
-            json={"project_id": project_id, "actor": "system"},
-        )
+    def tick_workflow_schedules(self, project_id: str = "") -> dict[str, Any]:
+        """Start any workflow whose schedule has come round. "" ticks every live project the
+        worker may operate in (BOSSAPP-1671); a project id ticks that one only."""
+        body: dict[str, Any] = {"actor": "system"}
+        if project_id:
+            body["project_id"] = project_id
+        response = self._client.post("/v1/delivery-workflows/schedules/tick", json=body)
+        response.raise_for_status()
+        return response.json()
+
+    def tick_zero_token_jobs(self) -> dict[str, Any]:
+        """Run the zero-token jobs whose cadence has come round, in every live project
+        (BOSSAPP-1672). Each due job is claimed once, whichever worker or API process asks."""
+        response = self._client.post("/v1/zero-token-jobs/tick", json={"actor": "system"})
         response.raise_for_status()
         return response.json()
 

@@ -23004,9 +23004,18 @@ paths:
       description: 'Start whatever is due. Called by the worker on its ordinary poll.
 
 
-        Idempotent by construction: the dedupe key is the SCHEDULED moment, so a tick that runs
+        INSTALL-WIDE WHEN NO PROJECT IS NAMED (BOSSAPP-1671): every live project the caller may
 
-        twice — two workers, or one retried after a crash — produces one run.'
+        operate in, checked project by project. The worker ticked only its default project, so a
+
+        schedule anywhere else silently never fired.
+
+
+        Idempotent by construction: due rows are claimed FOR UPDATE SKIP LOCKED and the dedupe key
+
+        is the SCHEDULED moment, so a tick that runs twice — two workers, N API processes, or one
+
+        retried after a crash — produces one run. Nothing is held in this process.'
       operationId: post_v1_delivery_workflows_schedules_tick_eb278814
       requestBody:
         content:
@@ -70725,6 +70734,11 @@ paths:
       - zero-token-jobs
       - learned-skills
       summary: Create Zero Token Job
+      description: 'Create a zero-token job or change-only monitor. Its `cadence` says when it runs by
+
+        itself, counted from its last run: ''manual'' (the default) only when Run is pressed;
+
+        ''daily'' is every 24 hours after the last run, so it drifts, not a fixed time of day.'
       operationId: post_v1_zero_token_jobs_cc5048b4
       requestBody:
         required: true
@@ -70776,6 +70790,41 @@ paths:
                 type: object
                 additionalProperties: true
                 title: Response Run Zero Token Job V1 Zero Token Jobs  Job Id  Run Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/zero-token-jobs/tick:
+    post:
+      tags:
+      - zero-token-jobs
+      - learned-skills
+      summary: Tick Zero Token Jobs
+      description: 'Run every zero-token job whose cadence has come round (BOSSAPP-1672). Called by the
+
+        worker once a minute. Install-wide; the caller''s authority is checked project by
+
+        project (`operable`), and each due run is claimed once across every worker and API
+
+        process (zero_token_jobs.claim), so nothing is held here.'
+      operationId: post_v1_zero_token_jobs_tick_b99a818c
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ZeroTokenTickBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Tick Zero Token Jobs V1 Zero Token Jobs Tick Post
         '422':
           description: Validation Error
           content:
@@ -106503,6 +106552,11 @@ components:
       title: GraphSeedRequest
     GroupBody:
       properties:
+        timezone:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Timezone
         name:
           type: string
           title: Name
@@ -120425,6 +120479,11 @@ components:
       title: RefBody
     RegionBody:
       properties:
+        timezone:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Timezone
         key:
           type: string
           title: Key
@@ -120467,6 +120526,11 @@ components:
       title: RegionBody
     RegionPatch:
       properties:
+        timezone:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Timezone
         display_name:
           anyOf:
           - type: string
@@ -135109,8 +135173,6 @@ components:
           title: Actor
       additionalProperties: true
       type: object
-      required:
-      - project_id
       title: WorkflowSchedulesTickBody
     WorkflowSkipStepBody:
       properties:
@@ -135726,9 +135788,13 @@ components:
           title: Kind
         cadence:
           type: string
-          pattern: ^(interval|hourly|daily|weekly)$
+          pattern: ^(manual|interval|hourly|daily|weekly)$
           title: Cadence
-          default: interval
+          description: 'When the job runs by itself, counted from its last run: ''manual'' (default) only
+            when Run is pressed; ''interval'' every interval_minutes; ''hourly'' every 60 minutes; ''daily''
+            every 24 hours after the last run (it drifts with the runs, not a fixed time of day); ''weekly''
+            every 7 days after the last run.'
+          default: manual
         interval_minutes:
           type: integer
           maximum: 10080.0
@@ -135776,6 +135842,22 @@ components:
       required:
       - project_id
       title: ZeroTokenRunBody
+    ZeroTokenTickBody:
+      properties:
+        actor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor
+        limit:
+          type: integer
+          maximum: 50.0
+          minimum: 1.0
+          title: Limit
+          default: 10
+      additionalProperties: false
+      type: object
+      title: ZeroTokenTickBody
     _AgentIn:
       properties:
         role_key:
@@ -139839,6 +139921,11 @@ components:
       title: RerunBody
     apps__api__app__routers__vigil__GroupPatch:
       properties:
+        timezone:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Timezone
         tier:
           anyOf:
           - type: integer
