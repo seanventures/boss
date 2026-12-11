@@ -8,6 +8,10 @@ Vigil task would, at the given settings, and scores the findings:
   anomaly on the same series; otherwise it is a false positive. Labels with ``expect: null``
   (a data gap, a counter reset, a holiday baseline week, a quiet series) mark places that must
   stay quiet, so any finding there is a false positive.
+- **Per-label precision** counts events, not windows: a label matched by several fragments
+  counts once, and unmatched findings on one series that overlap or come within
+  ``tolerance_s`` of each other count as one false event. A fragmented detector cannot
+  inflate it.
 - A **label** is recalled when an overlapping finding of the expected kind exists
   (``anomaly`` is met by anomaly, peer_outlier or saturation findings; ``leak`` by a leak or
   an anomaly; ``pattern_shift`` only by a pattern shift).
@@ -62,11 +66,20 @@ class TypeScore:
     recalled: int = 0
     tp: int = 0
     fp: int = 0
+    label_tp: int = 0       # labels matched by at least one finding (fragments merged)
+    fp_events: int = 0      # unmatched findings, merged when they touch on the same series
 
     @property
     def precision(self) -> Optional[float]:
         n = self.tp + self.fp
         return self.tp / n if n else None
+
+    @property
+    def label_precision(self) -> Optional[float]:
+        """Precision per event: each label counts once however many windows matched it, and
+        unmatched findings that touch on the same series count as one false event."""
+        n = self.label_tp + self.fp_events
+        return self.label_tp / n if n else None
 
     @property
     def recall(self) -> Optional[float]:
@@ -119,6 +132,29 @@ def score(findings: Sequence[Finding], labels: Sequence[ReplayLabel], series_typ
     fmap: dict[SeriesKey, list[Finding]] = {}
     for f in findings:
         fmap.setdefault(f.key, []).append(f)
+    # false events: unmatched findings merged per series
+    fp_by_key: dict[SeriesKey, list[Finding]] = {}
+    for f in fps:
+        fp_by_key.setdefault(f.key, []).append(f)
+    for key, fl in fp_by_key.items():
+        fl.sort(key=lambda f: f.start)
+        events, end = 0, None
+        for f in fl:
+            if end is None or f.start > end + tolerance_s:
+                events += 1
+                end = f.end
+            else:
+                end = max(end, f.end)
+        typ = series_types.get(key, "unlabelled")
+        ts(typ).fp_events += events
+        overall.fp_events += events
+    for lb in labels:
+        if lb.expect is None:
+            continue
+        if any(f.start <= lb.end + tolerance_s and lb.start - tolerance_s <= f.end
+               for f in fmap.get(lb.key, [])):
+            ts(lb.type).label_tp += 1
+            overall.label_tp += 1
     for lb in labels:
         if lb.expect is None:
             continue
@@ -160,12 +196,13 @@ def _fmt(x: Optional[float]) -> str:
 def format_table(res: ReplayResult) -> str:
     """A fixed-width table of precision, recall and F1 per type and overall."""
     lines = [f"{'type':<20} {'labels':>6} {'found':>6} {'TP':>5} {'FP':>5} "
-             f"{'precision':>9} {'recall':>7} {'F1':>6}"]
+             f"{'precision':>9} {'P/label':>7} {'FPev':>4} {'recall':>7} {'F1':>6}"]
     for s in list(res.per_type.values()) + [res.overall]:
         if s is res.overall:
             lines.append("-" * len(lines[0]))
         lines.append(f"{s.type:<20} {s.labels:>6} {s.recalled:>6} {s.tp:>5} {s.fp:>5} "
-                     f"{_fmt(s.precision):>9} {_fmt(s.recall):>7} {_fmt(s.f1):>6}")
+                     f"{_fmt(s.precision):>9} {_fmt(s.label_precision):>7} {s.fp_events:>4} "
+                     f"{_fmt(s.recall):>7} {_fmt(s.f1):>6}")
     lines.append(f"{res.series} series, {len(res.findings)} findings, detect took "
                  f"{res.seconds:.1f}s")
     return "\n".join(lines)

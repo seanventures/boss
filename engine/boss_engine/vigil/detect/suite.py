@@ -2,47 +2,65 @@
 
 For every series, in a fixed order:
 
-1. **Resolve settings** (org defaults <- task <- region tier <- per-series overrides).
+1. **Resolve settings** (org defaults <- task <- region tier <- per-series overrides) and the
+   region's **timezone** (``timezones`` map, else the task's, else UTC).
 2. **Prepare and profile** (``profile.prepare``): join the baseline weeks, convert counters to
    rates, measure seasonality, sparsity and gaps, and plan which detectors can run.
 3. **Run the planned detectors** for the signal kind and its bad direction:
-   latency (log, upward), errors (binomial + burn rate, upward), counts (traffic, both ways,
-   plus the traffic-stopped rule), the same-time-of-week baseline, CUSUM, saturation rules, and
-   MSTL as a second opinion where another detector proposed a window.
+   latency (log, upward), errors (binomial + burn rate, upward), counts and the
+   same-time-of-week baseline as co-primaries for traffic (plus the traffic-stopped rule),
+   CUSUM, saturation rules, and MSTL as a second opinion where another detector proposed a
+   window. With under three baseline weeks thresholds are stricter; with under three days only
+   hard rules run ("learning baseline").
 4. **Ensemble**: overlapping candidates become one window; the ensemble rule decides.
 5. **Boundaries**: PELT snaps each window's start and end to the nearest change point.
-6. **Calibrate**: an empirical p-value per window from the series' own baseline weeks.
+6. **Calibrate**: a p-value per window from windows formed the same way on the series' own
+   baseline weeks.
 
 Across all series:
 
-7. **Peers** (when region groups are given): each region against its group.
+7. **Peers** (when region groups are given): each region's deviation from its own expectation
+   against its group's.
 8. **Benjamini-Hochberg** at ``fdr_q`` over every statistical window; hard rules bypass it.
 9. **Severity** 0-100, stable ids, and a deterministic sort (most severe first).
 
 Leaks and weekly pattern shifts are reported as their own finding kinds; pattern shifts are
-never incidents. The function is pure: same input, same settings, same output.
+never incidents. One bad series never aborts the batch: it is skipped with a reason (pass a
+list as ``skipped`` to receive them). The function is pure: same input, same output.
+
+Memory: one series at a time is expanded (about 10k points x a dozen float arrays, ~1-2 MB);
+what is kept across series is the pending findings and, when peers are on, a
+:class:`~.peers.PeerSummary` per series (~48 KB per series-week at 5-minute steps). For large
+fleets, run ``detect`` per region shard with ``summaries=[]`` and call :func:`peers_fan_in`
+once on the collected summaries.
 """
 from __future__ import annotations
 
+import logging
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Mapping, Optional, Sequence, Union
 
 import numpy as np
 
 from ..profile import Prepared, prepare
-from ..series import Series, SeriesKey, SignalMeta
+from ..series import Series, SeriesKey, SignalMeta, resample
 from ..settings import ResolvedSettings, VigilSettings
+from ..tz import utc_offsets
 from . import baseline_how as bh
 from . import changepoint, counts, cusum, ensemble, errors, fdr, latency, leak, mstl, pattern
 from . import peers as peers_mod
 from . import saturation, severity
 from .windows import Candidate, Finding, finding_id, sort_findings
 
-LEVEL_DETECTORS = ("baseline_how", "latency", "errors", "counts", "mstl", "cusum")
-HARD_P = 1e-12
+log = logging.getLogger(__name__)
 
+HARD_P = fdr.P_MIN
 BaselineArg = Union[None, Mapping[SeriesKey, Series], Sequence[Series]]
+# kind -> the direction in which a window means lost availability or traffic: never explained
+# away by a weekly pattern shift
+LOSS_DIRECTION = {"traffic": "down", "availability": "down", "errors": "up", "latency": "up"}
+PATTERN_LEVEL_BAND = (0.8, 1.25)
 
 
 @dataclass
@@ -65,6 +83,7 @@ class _Pending:
     hard: tuple[str, ...] = ()
     fdr: bool = True
     budget: float = 0.0
+    traffic_share: float = 0.0
     step_s: int = 300
     notes: list[str] = field(default_factory=list)
     explained: bool = False      # explained by a weekly pattern shift on the same series
@@ -89,15 +108,44 @@ def _baseline_map(baseline: BaselineArg) -> dict[SeriesKey, Series]:
         return {}
     if isinstance(baseline, Mapping):
         return dict(baseline)
-    return {s.key: s for s in baseline}
+    return {s.key: s for s in baseline if s is not None}
 
 
 def _f(x) -> float:
     try:
-        v = float(x)
+        return float(x)
     except (TypeError, ValueError):
         return float("nan")
-    return v
+
+
+class SeriesRejected(ValueError):
+    """A series that cannot be scored; the batch carries on without it."""
+
+
+def _check_inputs(s: Series, b: Optional[Series]) -> Optional[Series]:
+    """Validate a series and its baseline; returns the baseline on the report's step."""
+    try:
+        s.validate()
+    except ValueError as e:
+        raise SeriesRejected(str(e)) from None
+    if np.isinf(s.v).any() or (s.volume is not None and np.isinf(s.volume).any()):
+        raise SeriesRejected("contains infinite values")
+    if len(s) == 0:
+        raise SeriesRejected("empty report period")
+    if b is None or len(b) == 0:
+        return None
+    try:
+        b.validate()
+    except ValueError as e:
+        raise SeriesRejected(f"baseline: {e}") from None
+    if np.isinf(b.v).any():
+        raise SeriesRejected("baseline contains infinite values")
+    if b.step_s != s.step_s:
+        if s.step_s % b.step_s == 0:
+            return resample(b, s.step_s)
+        raise SeriesRejected(f"baseline step {b.step_s}s is coarser than (or does not divide) "
+                             f"the report step {s.step_s}s; re-pull it at {s.step_s}s")
+    return b
 
 
 # ---------------------------------------------------------------------------------------------
@@ -105,7 +153,8 @@ def _f(x) -> float:
 class _SeriesRun:
     """Detection for one prepared series."""
 
-    def __init__(self, prep: Prepared, rs: ResolvedSettings):
+    def __init__(self, prep: Prepared, rs: ResolvedSettings, tz_name: Optional[str],
+                 traffic_share: float = 0.0):
         self.prep, self.rs = prep, rs
         s = prep.series
         self.key, self.meta, self.step = s.key, s.meta, s.step_s
@@ -121,13 +170,20 @@ class _SeriesRun:
         # bad direction: latency and errors only count upward
         self.direction = "up_bad" if self.kind in ("latency", "errors") else s.meta.direction
         self.notes: list[str] = list(prep.profile.notes)
+        self.offsets = utc_offsets(tz_name, prep.t)
+        self.tz_name = tz_name
+        self.traffic_share = traffic_share
+        self.rejected = 0
+        self.budget_ratio = None
+        self.summary: Optional[peers_mod.PeerSummary] = None
+        self._nulls: dict[str, fdr.NullWindows] = {}
 
     # -- the transformed signal and its baseline -----------------------------------------------
     def _baseline(self) -> None:
         p, rs = self.prep, self.rs
         bhp = lambda k: rs.p("baseline_how", k)  # noqa: E731
         common = dict(weeks=int(bhp("weeks")), smooth_s=bhp("smooth_s"),
-                      spread_floor_rel=bhp("spread_floor_rel"))
+                      spread_floor_rel=bhp("spread_floor_rel"), t=p.t, offsets=self.offsets)
         if self.kind == "latency":
             mv = latency.min_volume(self.meta.quantile, self.meta.min_volume,
                                     rs.p("latency", "min_volume_p95"),
@@ -146,9 +202,14 @@ class _SeriesRun:
                                            abs_floor=bhp("abs_floor"), **common)
         self.cal_z = self.bl.z
         self.cal_null = self.bl.null_z
+        self.min_len_eff = self.min_len * self.bl.len_mult
 
     def _expected(self) -> np.ndarray:
-        return np.exp(self.bl.b) if self.kind == "latency" else self.bl.b
+        if self.kind == "latency":
+            return np.exp(self.bl.b)
+        if self.kind == "errors" and hasattr(self, "base_rate"):
+            return errors.expected_ratio(self.bl, self.base_rate)
+        return self.bl.b
 
     def _band(self, i: int) -> tuple[float, float]:
         b, sp = self.bl.b[i], self.bl.spread[i]
@@ -161,7 +222,6 @@ class _SeriesRun:
     def run(self) -> list[_Pending]:
         prof = self.prep.profile
         out: list[_Pending] = []
-        self.rejected = 0
         if prof.coverage < 0.5 or not self.plan:
             return out
         self._baseline()
@@ -170,33 +230,32 @@ class _SeriesRun:
         applicable = 0
         x_rep = p.report
         nh = p.n_hist
-        self.budget_ratio = None
+        learning = self.bl.mode == "none"
+        L = self.min_len_eff
 
-        if "baseline_how" in self.plan:
+        if not learning and "baseline_how" in self.plan:
             applicable += 1
             if self.kind == "errors":
-                cands += [dataclass_replace(c, detector="baseline_how") for c in
+                cands += [replace(c, detector="baseline_how") for c in
                           errors.detect(self.bl.z, self.xt[nh:], self._p0(),
                                         min_pp=rs.p("errors", "min_pp"),
                                         min_ratio=rs.p("errors", "min_ratio"),
                                         z_open=self.z_open * self.bl.strict,
                                         z_hold=self.z_hold * self.bl.strict,
-                                        merge_gap=self.merge_gap, min_len=self.min_len)]
+                                        merge_gap=self.merge_gap, min_len=L)]
             elif self.kind == "latency":
-                cands += [dataclass_replace(c, detector="baseline_how") for c in
-                          self._latency_cands()]
+                cands += [replace(c, detector="baseline_how") for c in self._latency_cands()]
             else:
                 cands += bh.detect(self.bl, direction=self.direction, z_open=self.z_open,
                                    z_hold=self.z_hold, merge_gap=self.merge_gap,
                                    min_len=self.min_len)
-        if "latency" in self.plan and self.kind == "latency":
+        if not learning and "latency" in self.plan and self.kind == "latency":
             applicable += 1
             cands += self._latency_cands()
         if "errors" in self.plan and self.kind == "errors":
             applicable += 1
-            cands += self._error_cands()
-        if "counts" in self.plan and self.kind in ("traffic", "business") \
-                and self.bl.mode != "none":
+            cands += self._error_cands(learning)
+        if not learning and "counts" in self.plan and self.kind in ("traffic", "business"):
             applicable += 1
             cands += self._count_cands()
         if "saturation" in self.plan:
@@ -206,19 +265,20 @@ class _SeriesRun:
                                        min_len=max(1, _ceil_pts(rs.p("saturation", "min_dur_s"),
                                                                 self.step)),
                                        merge_gap=self.merge_gap)
-        if "cusum" in self.plan and self.bl.mode != "none":
+        if not learning and "cusum" in self.plan:
             applicable += 1
             cands += cusum.detect(self.cal_z, direction=self.direction, k=rs.p("cusum", "k"),
-                                  h=rs.p("cusum", "h") * self.scale, min_len=self.min_len,
+                                  h=rs.p("cusum", "h") * self.scale * self.bl.strict,
+                                  min_len=L,
                                   drift_min_len=_ceil_pts(rs.p("cusum", "drift_min_dur_s"),
                                                           self.step))
-        if "mstl" in self.plan:
+        if not learning and "mstl" in self.plan:
             applicable += 1
-            if any(c.detector != "cusum" or c.note == "drift" for c in cands):
+            if any(c.detector != "cusum" for c in cands):
                 cands += self._mstl_cands()
 
         out += self._windows(cands, applicable)
-        if "leak" in self.plan:
+        if not learning and "leak" in self.plan:
             lr = leak.detect(x_rep, self.step, expected=self._expected() if self.bl.mode
                              == "weekly" else None, unit=self.meta.unit,
                              ttl_days=rs.p("leak", "ttl_days"),
@@ -227,29 +287,57 @@ class _SeriesRun:
             if lr is not None:
                 out.append(self._single(lr.candidate, "leak", fdr_on=False,
                                         notes=[lr.candidate.note or ""]))
-        if "pattern" in self.plan:
-            pr = pattern.detect(p.x, nh, self.step, int(self.t_rep[0]),
+        if not learning and "pattern" in self.plan:
+            pr = pattern.detect(p.x, p.t, nh, self.step, offsets=self.offsets,
                                 weeks=int(rs.p("baseline_how", "weeks")),
                                 corr=rs.p("pattern", "corr"), shift=rs.p("pattern", "shift"))
             if pr is not None:
                 out.append(self._single(pr.candidate, "pattern_shift", fdr_on=False,
                                         notes=[pr.candidate.note or ""], z=pr.candidate.score,
                                         p=float("nan")))
-                # Daily windows that merely trace the new weekly shape are explained by it:
-                # keep them (they are real deviations) but out of the headline.
-                daily = [q for q in out if q.kind == "anomaly" and not q.hard]
-                if len(daily) >= 3:
-                    for q in daily:
-                        q.notes.append("part of the weekly pattern shift")
-                        q.explained = True
+                self._explain(out, pr)
+        if not learning and rs.on("peers"):
+            self.summary = peers_mod.PeerSummary(
+                key=self.key, meta=self.meta, step_s=self.step, t=self.t_rep.copy(),
+                observed=np.asarray(self.xt[nh:] if self.kind == "errors" else x_rep,
+                                    dtype=float).copy(),
+                expected=np.asarray(self._expected(), dtype=float).copy())
         return out
+
+    def _explain(self, out: list[_Pending], pr) -> None:
+        """Daily windows that merely trace a reshaped week are explained by the pattern shift:
+        kept (they are real deviations) but out of the headline. Never when the level moved out
+        of its normal range, and never for windows that mean lost availability or traffic."""
+        lo, hi = PATTERN_LEVEL_BAND
+        if not (math.isfinite(pr.level_ratio) and lo <= pr.level_ratio <= hi):
+            return
+        loss = LOSS_DIRECTION.get(self.kind)
+        if self.meta.direction == "down_bad":
+            loss = "down"
+        ratio = self.rs.p("counts", "ratio")
+
+        def is_loss(q: _Pending) -> bool:
+            if q.direction != loss:
+                return False
+            if self.kind != "traffic":
+                return True            # errors, latency, availability: always a loss
+            # traffic: lost when it fell beyond the count-test ratio
+            return not (math.isfinite(q.observed) and math.isfinite(q.expected)
+                        and q.expected > 0 and q.observed / q.expected >= ratio)
+
+        daily = [q for q in out if q.kind == "anomaly" and not q.hard and not is_loss(q)]
+        if len(daily) >= 3:
+            for q in daily:
+                q.notes.append("part of the weekly pattern shift")
+                q.explained = True
 
     def _latency_cands(self) -> list[Candidate]:
         rs = self.rs
         return latency.detect(self.bl, self.prep.report, unit=self.meta.unit,
                               quantile=self.meta.quantile, min_rel=rs.p("latency", "min_rel"),
                               abs_floor_ms=rs.p("latency", "abs_floor_ms"), z_open=self.z_open,
-                              z_hold=self.z_hold, merge_gap=self.merge_gap, min_len=self.min_len)
+                              z_hold=self.z_hold, merge_gap=self.merge_gap,
+                              min_len=self.min_len_eff)
 
     def _p0(self) -> np.ndarray:
         nh = self.prep.n_hist
@@ -259,33 +347,38 @@ class _SeriesRun:
         self.base_rate = base
         return errors.expected_ratio(self.bl, base)
 
-    def _error_cands(self) -> list[Candidate]:
+    def _error_cands(self, learning: bool) -> list[Candidate]:
         rs, p = self.rs, self.prep
         nh = p.n_hist
         ratio = self.xt[nh:]
-        p0 = self._p0()
-        vol = p.volume
-        z_open = _norm_isf(rs.p("errors", "p_max")) * self.scale * self.bl.strict
-        z_hold = self.z_hold * self.bl.strict
-        if vol is not None and np.any(~np.isnan(vol[nh:])):
-            phi = 1.0
-            zh = None
-            if nh and self.bl.null_b is not None:
-                p0h = np.maximum(np.nan_to_num(self.bl.null_b, nan=self.base_rate), self.base_rate)
-                zh = errors.binomial_z(self.xt[:nh], vol[:nh], p0h, 1.0)
-                phi = errors.estimate_phi(zh)
-                zh = zh / math.sqrt(phi)
-            z = errors.binomial_z(ratio, vol[nh:], p0, phi)
-            self.cal_z, self.cal_null = z, zh
-        else:
-            z = self.bl.z
-        cands = errors.detect(z, ratio, p0, min_pp=rs.p("errors", "min_pp"),
-                              min_ratio=rs.p("errors", "min_ratio"), z_open=z_open,
-                              z_hold=z_hold, merge_gap=self.merge_gap, min_len=self.min_len)
+        cands: list[Candidate] = []
+        if not learning:
+            p0 = self._p0()
+            vol = p.volume
+            z_open = _norm_isf(rs.p("errors", "p_max")) * self.scale * self.bl.strict
+            z_hold = self.z_hold * self.bl.strict
+            if vol is not None and np.any(~np.isnan(vol[nh:])):
+                phi = 1.0
+                zh = None
+                if nh and self.bl.null_b is not None:
+                    p0h = np.maximum(np.nan_to_num(self.bl.null_b, nan=self.base_rate),
+                                     self.base_rate)
+                    zh = errors.binomial_z(self.xt[:nh], vol[:nh], p0h, 1.0)
+                    phi = errors.estimate_phi(zh)
+                    zh = zh / math.sqrt(phi)
+                z = errors.binomial_z(ratio, vol[nh:], p0, phi)
+                self.cal_z, self.cal_null = z, zh
+            else:
+                z = self.bl.z
+            cands += errors.detect(z, ratio, p0, min_pp=rs.p("errors", "min_pp"),
+                                   min_ratio=rs.p("errors", "min_ratio"), z_open=z_open,
+                                   z_hold=z_hold, merge_gap=self.merge_gap,
+                                   min_len=self.min_len_eff)
         slo = rs.p("errors", "slo")
         if rs.hard_rules:
             page = errors.burn_rate_page(self.xt, nh, self.step, slo)
             cands += errors.burn_windows(page, ratio, self.merge_gap)
+        vol = p.volume
         self.budget_ratio = (ratio, None if vol is None else vol[nh:], slo)
         return cands
 
@@ -300,7 +393,7 @@ class _SeriesRun:
         out = counts.detect(c, lam, phi=phi, direction=self.direction,
                             ratio=rs.p("counts", "ratio"), p_eff=p_eff,
                             min_expected=rs.p("counts", "min_expected"),
-                            merge_gap=self.merge_gap, min_len=self.min_len)
+                            merge_gap=self.merge_gap, min_len=self.min_len_eff)
         if self.direction in ("down_bad", "both"):
             n = c.shape[0]
             gi = nh + np.arange(n)
@@ -328,20 +421,28 @@ class _SeriesRun:
                              clean_at=self.z_hold, spread_floor=floor)
         if z is None:
             return []
-        zo = self.rs.p("mstl", "z") * self.scale
-        return mstl.detect(z, direction=self.direction, z_open=zo, z_hold=self.z_hold,
-                           merge_gap=self.merge_gap, min_len=self.min_len)
+        zo = self.rs.p("mstl", "z") * self.scale * self.bl.strict
+        return mstl.detect(z, direction=self.direction, z_open=zo,
+                           z_hold=self.z_hold * self.bl.strict, merge_gap=self.merge_gap,
+                           min_len=self.min_len_eff)
 
     # -- windows -------------------------------------------------------------------------------
+    def _null(self, direction: str) -> fdr.NullWindows:
+        if direction not in self._nulls:
+            self._nulls[direction] = fdr.null_windows(
+                self.cal_null, direction, z_hold=self.z_hold * self.bl.strict,
+                merge_gap=self.merge_gap, min_len=self.min_len_eff)
+        return self._nulls[direction]
+
     def _windows(self, cands: list[Candidate], applicable: int) -> list[_Pending]:
         rs = self.rs
         out = []
         strong = 1.5 * self.z_open * self.bl.strict
-        self.rejected = 0
+        n_rep = len(self.t_rep)
         for cl in ensemble.cluster(cands, self.merge_gap):
-            ensemble.decide(cl, rule=rs.ensemble, primary=rs.primary,
+            ensemble.decide(cl, rule=rs.ensemble, primary=rs.primaries,
                             applicable=max(1, applicable), hard_rules=rs.hard_rules,
-                            strong_z=strong, strong_len=2 * self.min_len)
+                            strong_z=strong, strong_len=2 * self.min_len_eff)
             if not cl.accepted:
                 self.rejected += 1   # still a test: counts towards the FDR's m
                 continue
@@ -358,12 +459,17 @@ class _SeriesRun:
             pk = s + int(np.argmax(seg)) if np.isfinite(seg).any() else \
                 max(cl.members, key=lambda c: c.score).peak
             hard = tuple(cl.hard) if rs.hard_rules else ()
-            det_p = [c.p_value for c in cl.members if c.p_value is not None]
-            fallback = min(det_p) if det_p else None
             if hard:
-                pval = min([HARD_P] + det_p)
+                pval = HARD_P
             else:
-                pval = fdr.calibrate(self.cal_z, self.cal_null, s, e, cl.direction, fallback)
+                seg_z = self.cal_z[s:e + 1]
+                seg_z = seg_z[~np.isnan(seg_z)]
+                mean_z = float(np.mean(sign * seg_z)) if seg_z.size else 0.0
+                nw = self._null(cl.direction)
+                pval = fdr.window_p(fdr.window_area(self.cal_z, s, e, cl.direction), nw, n_rep,
+                                    mean_z=mean_z, length=e - s + 1,
+                                    intensity=fdr.window_intensity(self.cal_z, s, e,
+                                                                   cl.direction, nw.k))
             notes = [cl.reason] + [c.note for c in cl.members if c.note and c.note != "drift"]
             if any(c.note == "drift" for c in cl.members):
                 notes.append("sustained drift (CUSUM)")
@@ -393,27 +499,38 @@ class _SeriesRun:
         if self.bl.growth != 1.0:
             notes.append(f"baseline scaled by weekly growth x{self.bl.growth:.2f}")
         if self.bl.mode == "daily":
-            notes.append("short history: compared with previous days, stricter thresholds")
+            notes.append("short history: compared with previous days of the same kind "
+                         "(weekday/weekend), stricter thresholds")
+        elif self.bl.strict > 1:
+            notes.append("short history: two baseline weeks, stricter thresholds")
         return notes
 
     def _pending(self, direction, s, e, pk, votes, applicable, pval, kind, *, hard=(),
                  fdr_on=True, notes=(), budget=0.0, z=None) -> _Pending:
         x = self.prep.report
-        exp = self._expected()
-        if self.kind == "errors" and hasattr(self, "base_rate"):
-            exp = errors.expected_ratio(self.bl, self.base_rate)
+        if self.bl.mode == "none":
+            exp = np.full(len(x), np.nan)
+            lo = hi = float("nan")
+        else:
+            exp = self._expected()
+            lo, hi = self._band(pk)
         observed = _f(self.xt[self.prep.n_hist + pk]) if self.kind == "errors" else _f(x[pk])
         expected = _f(exp[pk])
-        lo, hi = self._band(pk) if self.bl.mode != "none" else (float("nan"), float("nan"))
         zz = _f(self.cal_z[pk]) if z is None else z
         if not math.isfinite(zz):
             zz = max([v for v in votes.values()] + [0.0]) * (1 if direction == "up" else -1)
+        if pval is None or not math.isfinite(pval):
+            pv = float("nan") if kind == "pattern_shift" else 1.0
+        else:
+            pv = max(float(pval), fdr.P_MIN)
+        share = self.traffic_share if self.kind == "traffic" else 0.0
         return _Pending(key=self.key, meta=self.meta, kind=kind, direction=direction,
                         start=int(self.t_rep[s]), end=int(self.t_rep[e]) + self.step,
                         peak_ts=int(self.t_rep[pk]), observed=observed, expected=expected,
-                        band_lo=lo, band_hi=hi, z=zz, p=float(pval), votes=dict(votes),
+                        band_lo=lo, band_hi=hi, z=zz, p=pv, votes=dict(votes),
                         applicable=applicable, hard=tuple(hard), fdr=fdr_on, budget=budget,
-                        step_s=self.step, notes=[n for n in notes if n])
+                        traffic_share=share, step_s=self.step,
+                        notes=[n for n in notes if n] + list(self.notes))
 
     def _single(self, c: Candidate, kind: str, *, fdr_on: bool, notes, z=None, p=None):
         return self._pending(c.direction, c.s, c.e, c.peak, {c.detector: c.score}, 1,
@@ -421,95 +538,156 @@ class _SeriesRun:
                              z=z if z is not None else c.score)
 
 
-def dataclass_replace(c: Candidate, **kw) -> Candidate:
-    from dataclasses import replace
-    return replace(c, **kw)
-
-
 # ---------------------------------------------------------------------------------------------
+
+def _traffic_shares(series_list: Sequence[Series]) -> dict[SeriesKey, float]:
+    """Each traffic series' share of its region's traffic in this call (severity impact)."""
+    tot: dict[Optional[str], float] = {}
+    own: dict[SeriesKey, float] = {}
+    for s in series_list:
+        if s.meta.kind != "traffic":
+            continue
+        v = s.v[np.isfinite(s.v)]
+        own[s.key] = float(v.sum()) if v.size else 0.0
+        tot[s.key.region] = tot.get(s.key.region, 0.0) + own[s.key]
+    return {k: (v / tot[k.region] if tot.get(k.region) else 0.0) for k, v in own.items()}
+
+
+def _tz_for(region: Optional[str], timezones: Mapping[str, str], settings: VigilSettings):
+    if region is not None and timezones.get(region):
+        return timezones[region]
+    return settings.timezone
+
 
 def detect(series_list: Sequence[Series], settings: Optional[VigilSettings] = None,
            baseline: BaselineArg = None, peers: Optional[Mapping[str, Sequence[str]]] = None,
-           *, tiers: Optional[Mapping[str, int]] = None) -> list[Finding]:
+           *, tiers: Optional[Mapping[str, int]] = None,
+           timezones: Optional[Mapping[str, str]] = None,
+           skipped: Optional[list] = None,
+           summaries: Optional[list] = None) -> list[Finding]:
     """Detect anomalies in ``series_list`` and return sorted, deterministic findings.
 
     ``baseline``: the re-pulled baseline weeks, as series with the same keys (a mapping or a
     list), covering the weeks before the report period. ``peers``: region groups
-    (group -> regions) for peer comparison; pass all regions' series in one call to use it.
-    ``tiers``: region -> tier (0 critical .. 3 low) for tier thresholds.
+    (group -> regions) for peer comparison; pass all regions' series in one call to use it,
+    or use ``summaries`` + :func:`peers_fan_in`. ``tiers``: region -> tier (0 critical .. 3 low).
+    ``timezones``: region -> IANA timezone (default: the task's ``settings.timezone``, else
+    UTC). ``skipped``: a list that receives ``{"key", "reason"}`` for every series that could
+    not be scored, or was only partly scored. ``summaries``: a list that receives a
+    :class:`~.peers.PeerSummary` per scored series with peers enabled.
     """
     settings = settings or VigilSettings()
     bmap = _baseline_map(baseline)
     tiers = tiers or {}
+    timezones = timezones or {}
+    shares = _traffic_shares(series_list)
     pending: list[_Pending] = []
-    prepared: list[tuple[Prepared, ResolvedSettings]] = []
+    summ: list[peers_mod.PeerSummary] = []
     rejected = 0
     for s in sorted(series_list, key=lambda s: s.key.sort_tuple()):
-        s.validate()
-        tier = tiers.get(s.key.region) if s.key.region is not None else None
-        rs = settings.resolve(s.key, s.meta.kind, tier)
-        prep = prepare(s, bmap.get(s.key), rs)
-        prepared.append((prep, rs))
-        run = _SeriesRun(prep, rs)
-        pending += run.run()
-        rejected += run.rejected
-
+        try:
+            b = _check_inputs(s, bmap.get(s.key))
+            tier = tiers.get(s.key.region) if s.key.region is not None else None
+            rs = settings.resolve(s.key, s.meta.kind, tier)
+            prep = prepare(s, b, rs)
+            run = _SeriesRun(prep, rs, _tz_for(s.key.region, timezones, settings),
+                             shares.get(s.key, 0.0))
+            pending += run.run()
+            rejected += run.rejected
+            if run.summary is not None:
+                summ.append(run.summary)
+            if skipped is not None:
+                why = next((n for n in prep.profile.notes if n.startswith(("learning",
+                                                                             "not scored"))),
+                           None)
+                if why:
+                    skipped.append({"key": s.key, "reason": why})
+        except Exception as e:  # one bad series never aborts the batch
+            reason = str(e) if isinstance(e, SeriesRejected) else \
+                f"internal error: {type(e).__name__}: {e}"
+            if not isinstance(e, SeriesRejected):
+                log.exception("vigil: series %s failed", s.key)
+            if skipped is not None:
+                skipped.append({"key": s.key, "reason": reason})
+    if summaries is not None:
+        summaries.extend(summ)
     if peers:
-        pending += _peer_pending(prepared, peers, settings, tiers)
+        pending += _peer_pending(summ, peers, settings, tiers)
+    return _finish(pending, rejected, settings.fdr_q)
 
+
+def peers_fan_in(summaries: Sequence[peers_mod.PeerSummary],
+                 groups: Mapping[str, Sequence[str]], settings: Optional[VigilSettings] = None,
+                 *, tiers: Optional[Mapping[str, int]] = None) -> list[Finding]:
+    """Peer outliers from per-region summaries (written by each region shard's ``detect``).
+
+    The fan-in step never needs the raw series: each summary is the report-period timestamps,
+    observed values and the region's own seasonal expectation. False-discovery control runs
+    across the peer windows of this call.
+    """
+    settings = settings or VigilSettings()
+    return _finish(_peer_pending(list(summaries), groups, settings, tiers or {}), 0,
+                   settings.fdr_q)
+
+
+def _finish(pending: list[_Pending], rejected: int, q: float) -> list[Finding]:
     # Benjamini-Hochberg across every statistical window of this run. Windows the ensemble
     # turned down were tests too: they count towards m (as p = 1), which keeps BH honest.
     stat_idx = [i for i, p in enumerate(pending) if p.fdr]
     keep = fdr.benjamini_hochberg([pending[i].p for i in stat_idx] + [1.0] * rejected,
-                                  settings.fdr_q)[:len(stat_idx)]
+                                  q)[:len(stat_idx)]
     dropped = {stat_idx[j] for j, k in enumerate(keep) if not k}
-    findings = []
-    for i, p in enumerate(pending):
-        if i in dropped:
-            continue
-        findings.append(_finding(p))
-    return sort_findings(findings)
+    return sort_findings([_finding(p) for i, p in enumerate(pending) if i not in dropped])
 
 
-def _peer_pending(prepared, groups, settings: VigilSettings, tiers) -> list[_Pending]:
-    items, rs_by_key = [], {}
-    for prep, rs in prepared:
-        if not rs.on("peers") or prep.profile.coverage < 0.5:
-            continue
-        s = prep.series
-        x = errors.to_ratio(prep.x, s.meta.unit) if s.meta.kind == "errors" else prep.x
-        items.append(peers_mod.PeerInput(key=s.key, meta=s.meta, step_s=s.step_s, t=prep.t,
-                                         x=x, n_hist=prep.n_hist))
-        rs_by_key[s.key] = rs
+def _peer_pending(summ: list, groups, settings: VigilSettings, tiers) -> list[_Pending]:
+    rs_by_key = {}
+    items = []
+    for it in summ:
+        tier = tiers.get(it.key.region) if it.key.region is not None else None
+        rs = settings.resolve(it.key, it.meta.kind, tier)
+        if rs.on("peers"):
+            rs_by_key[it.key] = rs
+            items.append(it)
     if not items:
         return []
-    out = []
-    # thresholds per series can differ by tier; run with the most sensitive and filter after
-    scales = {k: rs.z_scale for k, rs in rs_by_key.items()}
     z_base = min(rs.p("peers", "z") * rs.z_scale for rs in rs_by_key.values())
     any_rs = next(iter(rs_by_key.values()))
     step = items[0].step_s
+    merge_gap = _ceil_pts(any_rs.p("baseline_how", "merge_gap_s"), step)
+    min_len = max(1, _ceil_pts(any_rs.min_dur_s, step))
     results = peers_mod.detect(items, groups, z_open=z_base,
                                min_peers=int(any_rs.p("peers", "min_peers")),
-                               merge_gap=_ceil_pts(any_rs.p("baseline_how", "merge_gap_s"), step),
-                               min_len=max(1, _ceil_pts(any_rs.min_dur_s, step)))
+                               merge_gap=merge_gap, min_len=min_len)
+    out = []
+    nulls: dict[tuple, fdr.NullWindows] = {}
     for r in results:
         rs = rs_by_key[r.item.key]
         c = r.candidate
-        if c.score < rs.p("peers", "z") * scales[r.item.key]:
+        if c.score < rs.p("peers", "z") * rs.z_scale:
             continue
         it = r.item
         st = it.step_s
-        t_rep = it.t[it.n_hist:]
-        pval = fdr.calibrate(r.z_report, r.z_hist, c.s, c.e, c.direction)
-        x = it.x[it.n_hist:]
-        exp = r.expected_at(c.peak)
-        zp = float(r.z_report[c.peak])
+        nk = (id(r.null_z), c.direction)
+        if nk not in nulls:
+            nulls[nk] = fdr.null_windows(r.null_z, c.direction, z_hold=z_base / 2.0,
+                                         merge_gap=merge_gap, min_len=min_len)
+        seg = r.z_report[c.s:c.e + 1]
+        seg = seg[~np.isnan(seg)]
+        sign = 1.0 if c.direction == "up" else -1.0
+        nw = nulls[nk]
+        pval = fdr.window_p(fdr.window_area(r.z_report, c.s, c.e, c.direction), nw,
+                            len(it.t), mean_z=float(np.mean(sign * seg)) if seg.size else 0.0,
+                            length=c.e - c.s + 1,
+                            intensity=fdr.window_intensity(r.z_report, c.s, c.e, c.direction,
+                                                           nw.k))
         out.append(_Pending(key=it.key, meta=it.meta, kind="peer_outlier", direction=c.direction,
-                            start=int(t_rep[c.s]), end=int(t_rep[c.e]) + st,
-                            peak_ts=int(t_rep[c.peak]), observed=_f(x[c.peak]), expected=exp,
-                            band_lo=float("nan"), band_hi=float("nan"), z=zp, p=pval,
-                            votes={"peers": c.score}, applicable=1, step_s=st,
+                            start=int(it.t[c.s]), end=int(it.t[c.e]) + st,
+                            peak_ts=int(it.t[c.peak]), observed=_f(it.observed[c.peak]),
+                            expected=r.expected_at(c.peak), band_lo=float("nan"),
+                            band_hi=float("nan"), z=float(r.z_report[c.peak]),
+                            p=max(pval, fdr.P_MIN), votes={"peers": c.score}, applicable=1,
+                            step_s=st,
                             notes=[f"against {r.n_peers - 1} other regions in {r.group}"]))
     return out
 
@@ -519,7 +697,7 @@ def _finding(p: _Pending) -> Finding:
     sev = severity.score(z=p.z, observed=p.observed, expected=p.expected, duration_s=dur,
                          voted=len(p.votes), applicable=p.applicable, kind=p.meta.kind,
                          direction=p.direction, plane=p.meta.plane, budget_consumed=p.budget,
-                         hard=p.hard)
+                         traffic_share=p.traffic_share, hard=p.hard)
     if p.kind == "pattern_shift" or p.explained:
         sev = min(sev, 44)   # a pattern shift is worth knowing, never critical
     if math.isfinite(p.observed) and math.isfinite(p.expected):

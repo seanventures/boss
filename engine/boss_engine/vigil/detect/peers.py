@@ -4,24 +4,34 @@ How it works, in plain words: a bad regional deploy can make eu-west-3 three tim
 the other EU regions while eu-west-3's own history looks normal (because it is compared with
 itself). So for every region group and every timestamp:
 
-1. Collect the same signal (same service and labels) from every region in the group.
-2. Put them on a comparable scale. Ratios and latencies are already comparable. Volumes
-   (traffic, business counts, queues) are divided by each region's own typical level, so a big
-   region and a small one compare by shape, not size. Latency is compared on a log scale.
-3. Take the **median across regions** and the spread across regions (1.4826 x MAD, floored at
-   5% of the median, at a quarter of the typical spread, and at a minimum per scale: 5% of
-   the level for volumes and latency, 0.125 percentage points for error and success ratios).
-4. A region's **peer z** is its distance from the median in spreads. A window opens at ``z``
+1. Take each region's **deviation from its own expectation** (its same-time-of-week baseline,
+   in its own local time): a ratio for volumes and gauges (observed / expected - 1), a log
+   ratio for latency, and a difference for error and success ratios. Regions of different
+   size, in different timezones, or with different daily shapes all become comparable: a
+   healthy region sits near 0 whatever its size or local hour.
+2. Take the **median deviation across regions** and the spread across regions (1.4826 x MAD),
+   floored at a quarter of its typical value, at a minimum per scale (5% for volumes and
+   latency, 0.125 percentage points for ratios), and at the region's own usual wobble around
+   its expectation over the period (a region whose days routinely run 10% off its baseline is
+   not an outlier for doing so again).
+3. A region's **peer z** is its distance from the median in spreads. A window opens at ``z``
    (4, scaled by sensitivity), stays open at half that, and must last the minimum duration.
+   With only 3 regions present the threshold is 1.5x higher, with 4 it is 1.25x higher: the
+   spread of so few is itself uncertain.
+4. Days when **every** region moves together (a holiday, a global event) move the median, not
+   the peer z, so they are not peer outliers.
 
-Groups need at least ``min_peers`` regions with data. A region in several groups is judged in
-each; the strongest result is kept. Findings are ``peer_outlier``.
+Groups need ``min_peers`` (3) regions with data. A region in several groups is judged in each;
+the strongest result is kept. Findings are ``peer_outlier``.
+
+The fan-in works from slim per-region summaries (:class:`PeerSummary`: the report-period
+timestamps, observed and expected values), which each region shard writes. It never needs the
+raw baseline weeks, so memory is about 48 KB per series-week at 5-minute steps.
 """
 from __future__ import annotations
 
-import warnings
 from dataclasses import dataclass
-from typing import Mapping, Optional, Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
 
@@ -29,131 +39,138 @@ from ..series import SeriesKey, SignalMeta
 from .baseline_how import MAD_K, directions, nanmedian_rows, score_windows
 from .windows import Candidate
 
-RELATIVE_KINDS = frozenset({"traffic", "business", "queue", "other"})
-# Smallest spread across peers, per comparable scale: 5% of the level for volumes and on the log
-# scale; an eighth of a percentage point for ratios (errors, availability), so near-zero
-# ratios that differ by one request do not look like outliers.
-SCALE_FLOORS = {"relative": 0.05, "log": 0.0488, "ratio": 0.00125}
 RATIO_KINDS = frozenset({"errors", "availability"})
+SCALE_FLOORS = {"relative": 0.05, "log": 0.0488, "ratio": 0.00125}
+SMALL_GROUP = {3: 1.5, 4: 1.25}
 
 
 @dataclass
-class PeerInput:
-    """One region's series for peer comparison, on the joined grid (history then report)."""
+class PeerSummary:
+    """What a region shard hands to the fan-in for one series (report period only)."""
     key: SeriesKey
     meta: SignalMeta
     step_s: int
-    t: np.ndarray        # joined grid timestamps
-    x: np.ndarray        # joined values (original units)
-    n_hist: int
+    t: np.ndarray            # int64 report timestamps
+    observed: np.ndarray     # report values (error kinds as ratios)
+    expected: np.ndarray     # the series' own seasonal expectation, same units
+
+    @property
+    def scale(self) -> str:
+        if self.meta.kind == "latency":
+            return "log"
+        if self.meta.kind in RATIO_KINDS:
+            return "ratio"
+        return "relative"
+
+    def deviation(self) -> np.ndarray:
+        o, e = self.observed, self.expected
+        with np.errstate(invalid="ignore", divide="ignore"):
+            if self.scale == "log":
+                return np.log(np.where(o > 0, o, np.nan)) - np.log(np.where(e > 0, e, np.nan))
+            if self.scale == "ratio":
+                return o - e
+            return np.where(np.abs(e) > 0, o / e - 1.0, np.nan)
+
+    def to_dict(self) -> dict:
+        return {"key": self.key.to_dict(), "meta": self.meta.to_dict(), "step_s": self.step_s,
+                "t": self.t.tolist(), "observed": _nan_list(self.observed),
+                "expected": _nan_list(self.expected)}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "PeerSummary":
+        def arr(k):
+            return np.array([np.nan if v is None else v for v in d[k]], dtype=float)
+        return cls(key=SeriesKey.from_dict(d["key"]), meta=SignalMeta.from_dict(d["meta"]),
+                   step_s=int(d["step_s"]), t=np.asarray(d["t"], dtype=np.int64),
+                   observed=arr("observed"), expected=arr("expected"))
+
+
+def _nan_list(a: np.ndarray) -> list:
+    return [None if not np.isfinite(v) else float(v) for v in a.tolist()]
 
 
 @dataclass
 class PeerResult:
-    item: PeerInput
+    item: PeerSummary
     group: str
     candidate: Candidate
-    z_report: np.ndarray       # peer z over the report (on the item's report grid)
-    z_hist: Optional[np.ndarray]
-    peer_median: np.ndarray    # median across peers (comparable scale) over the report
+    z_report: np.ndarray       # peer z over the report (on the item's grid)
+    null_z: np.ndarray         # the other members' peer z in this group (calibration)
+    peer_dev: np.ndarray       # median deviation across peers over the item's report
     n_peers: int
-    scale: str = "raw"         # "raw" | "log" | "relative": how peer_median maps back
-    level: float = 1.0         # the item's own typical level for "relative"
 
     def expected_at(self, i: int) -> float:
-        """The peers' median at report index ``i`` in this item's original units."""
-        m = float(self.peer_median[i])
-        if self.scale == "log":
-            return float(np.exp(m))
-        if self.scale == "relative":
-            return m * self.level
-        return m
+        """What the item would be at report index ``i`` if it behaved like its peers."""
+        e, m = float(self.item.expected[i]), float(self.peer_dev[i])
+        sc = self.item.scale
+        if sc == "log":
+            return float(e * np.exp(m))
+        if sc == "ratio":
+            return e + m
+        return e * (1.0 + m)
 
 
 def _family(key: SeriesKey) -> tuple:
     return (key.signal, key.service or "", key.labels)
 
 
-def _comparable(item: PeerInput) -> tuple[np.ndarray, str, float]:
-    """Values on the comparable scale, the scale's name and the item's own level."""
-    x = item.x
-    if item.meta.kind == "latency":
-        with np.errstate(invalid="ignore", divide="ignore"):
-            return np.log(np.where(x > 0, x, np.nan)), "log", 1.0
-    if item.meta.kind in RELATIVE_KINDS:
-        ref = x[:item.n_hist] if item.n_hist else x
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            lvl = float(np.nanmedian(np.abs(ref))) if ref.size else float("nan")
-        if not np.isfinite(lvl) or lvl == 0:
-            return np.full_like(x, np.nan), "relative", 1.0
-        return x / lvl, "relative", lvl
-    if item.meta.kind in RATIO_KINDS:
-        u = (item.meta.unit or "").strip().lower()
-        return (x / 100.0 if u in ("%", "percent", "pct") else x.copy()), "ratio", 1.0
-    return x.copy(), "raw", 1.0
-
-
-def detect(items: Sequence[PeerInput], groups: Mapping[str, Sequence[str]], *, z_open: float,
+def detect(items: Sequence[PeerSummary], groups: Mapping[str, Sequence[str]], *, z_open: float,
            min_peers: int, merge_gap: int, min_len: int) -> list[PeerResult]:
     """Peer outliers across regions. ``z_open`` is already sensitivity-scaled."""
-    fams: dict[tuple, list[PeerInput]] = {}
+    fams: dict[tuple, list[PeerSummary]] = {}
     for it in items:
-        if it.key.region is None:
-            continue
-        fams.setdefault(_family(it.key), []).append(it)
+        if it.key.region is not None:
+            fams.setdefault(_family(it.key), []).append(it)
     best: dict[tuple, PeerResult] = {}
-    for fam in sorted(fams, key=lambda f: (f[0], f[1], f[2])):
+    need = max(3, int(min_peers))
+    for fam in sorted(fams):
         members = fams[fam]
         step = members[0].step_s
-        members = [m for m in members if m.step_s == step]
+        members = [m for m in members if m.step_s == step and len(m.t)]
         for gname in sorted(groups):
             regions = set(groups[gname])
             mem = sorted([m for m in members if m.key.region in regions],
                          key=lambda m: m.key.region or "")
-            if len(mem) < min_peers:
+            if len(mem) < need:
                 continue
             t0 = min(int(m.t[0]) for m in mem)
             t1 = max(int(m.t[-1]) for m in mem) + step
             n = (t1 - t0) // step
             mat = np.full((len(mem), n), np.nan)
-            rep_start = max(int(m.t[m.n_hist]) if m.n_hist < len(m.t) else t1 for m in mem)
-            scales = []
             for i, m in enumerate(mem):
-                idx = (m.t - t0) // step
-                vals, sc, lvl = _comparable(m)
-                mat[i, idx] = vals
-                scales.append((sc, lvl))
+                mat[i, (m.t - t0) // step] = m.deviation()
             present = np.sum(~np.isnan(mat), axis=0)
             med = nanmedian_rows(mat.T)
             spread = MAD_K * nanmedian_rows(np.abs(mat - med[None, :]).T)
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", RuntimeWarning)
-                typical = float(np.nanmedian(spread))
-            sc0 = scales[0][0]
-            rel = 0.0 if sc0 == "log" else 0.05      # on a log scale the level means nothing
-            floor = np.fmax(rel * np.abs(med), 0.25 * typical if np.isfinite(typical) else 0.0)
-            floor = np.fmax(floor, SCALE_FLOORS.get(sc0, 0.0))
+            with np.errstate(all="ignore"):
+                typical = float(np.nanmedian(spread)) if np.any(~np.isnan(spread)) else 0.0
+            floor = max(SCALE_FLOORS[mem[0].scale], 0.25 * typical)
             spread = np.fmax(spread, floor)
-            spread[spread <= 0] = np.nan
-            z = (mat - med[None, :]) / spread[None, :]
-            z[:, present < min_peers] = np.nan
-            r0 = (rep_start - t0) // step
+            # each region's own normal wobble around its expectation (a region whose days
+            # routinely run 10% off its baseline is not an outlier for doing so again)
+            own = np.array([MAD_K * float(np.nanmedian(np.abs(r - np.nanmedian(r))))
+                            if np.any(~np.isnan(r)) else 0.0 for r in mat])
+            denom = np.fmax(spread[None, :], np.nan_to_num(own, nan=0.0)[:, None])
+            z = (mat - med[None, :]) / denom
+            mult = np.ones(n)
+            for k, f in SMALL_GROUP.items():
+                mult[present == k] = f
+            z = z / mult[None, :]
+            z[:, present < need] = np.nan
             for i, m in enumerate(mem):
-                # map back to this item's report grid
-                m_r0 = int(m.t[m.n_hist]) if m.n_hist < len(m.t) else t1
-                a = (m_r0 - t0) // step
-                n_rep = len(m.t) - m.n_hist
-                zr = z[i, a:a + n_rep]
-                zh = z[i, :r0] if r0 > 0 else None
-                cands = score_windows(zr, detector="peers", dirs=directions(m.meta.direction),
+                others = np.delete(z, i, axis=0).ravel()   # calibration: the other regions
+                a = (int(m.t[0]) - t0) // step
+                zr = z[i, a:a + len(m.t)]
+                dirs = ["up"] if m.meta.kind in ("latency", "errors") else \
+                    directions(m.meta.direction)
+                cands = score_windows(zr, detector="peers", dirs=dirs,
                                       z_open=z_open, z_hold=z_open / 2.0, merge_gap=merge_gap,
                                       min_len=min_len)
                 for c in cands:
                     k = (m.key.sort_tuple(), c.s, c.direction)
-                    res = PeerResult(item=m, group=gname, candidate=c, z_report=zr, z_hist=zh,
-                                     peer_median=med[a:a + n_rep], n_peers=len(mem),
-                                     scale=scales[i][0], level=scales[i][1])
+                    res = PeerResult(item=m, group=gname, candidate=c, z_report=zr,
+                                     null_z=others, peer_dev=med[a:a + len(m.t)],
+                                     n_peers=int(present[a + c.peak]))
                     if k not in best or c.score > best[k].candidate.score:
                         best[k] = res
-    return [best[k] for k in sorted(best, key=lambda k: (k[0], k[1], k[2]))]
+    return [best[k] for k in sorted(best)]
