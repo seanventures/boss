@@ -350,7 +350,8 @@ def validate_live(connection: Any, app_settings: Any, org_id: str, doc: Mapping[
         if not isinstance(sli, Mapping):
             continue
         sig_id = str(sli.get("signal") or "")
-        sig = dict(sigs.get(sig_id) or {"id": sig_id, "kind": comp, "query": sli.get("query")})
+        sig = dict(sigs.get(sig_id) or {"id": sig_id, "title": sig_id, "datasource": None,
+                                        "kind": comp, "query": sli.get("query")})
         if sli.get("query"):
             sig["query"] = sli["query"]
         if not sig.get("query"):
