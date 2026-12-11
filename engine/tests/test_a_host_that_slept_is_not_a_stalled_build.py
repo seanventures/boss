@@ -56,7 +56,7 @@ def test_run_liveness_lists_what_it_executes_and_the_join_reads_the_watch():
     import threading
 
     gate = threading.Event()
-    t = threading.Thread(target=lambda: run_liveness.run_once("crun_x", gate.wait))
+    t = threading.Thread(target=lambda: run_liveness.run_once(_no_row(), "crun_x", gate.wait))
     t.start()
     try:
         for _ in range(100):
@@ -75,3 +75,22 @@ def test_the_api_starts_the_watch():
     from boss_engine.services import system_threads
 
     assert "host_suspend.start(engine)" in inspect.getsource(system_threads)
+
+
+def _no_row():
+    """An engine with no row for the run: the claim is this process's (run_liveness._claim)."""
+    import contextlib
+
+    class _R:
+        def first(self):
+            return None
+
+    class _Conn:
+        def execute(self, *_a, **_k):
+            return _R()
+
+    class _Eng:
+        def begin(self):
+            return contextlib.nullcontext(_Conn())
+
+    return _Eng()

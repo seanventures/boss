@@ -9383,7 +9383,7 @@ def code_task_redelivered_endpoint(run_id: str, payload: open_bodies.CodeTaskRed
                        "code_task_run", run_id,
                        {"worker_id": worker_id, "job_id": job_id, "attempt": attempt,
                         "redelivered": True,
-                        "still_executing": run_liveness.executing_here(run_id)})
+                        "still_executing": run_liveness.executing(connection, run_id)})
     return {"run_id": run_id, "attempt": attempt, "recorded": True}
 
 
