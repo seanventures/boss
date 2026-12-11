@@ -295,7 +295,10 @@ def _opener():
             def https_open(self, req):
                 return self.do_open(_HTTPSConn, req, context=self._context)
 
-        _OPENER_CACHE = urllib.request.build_opener(_NoRedirect, _HTTP, _HTTPS)
+        # An empty ProxyHandler: HTTP(S)_PROXY in the environment must never route a source
+        # request through a proxy, or the address guard would check the proxy, not the target.
+        _OPENER_CACHE = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect,
+                                                    _HTTP, _HTTPS)
     return _OPENER_CACHE
 
 

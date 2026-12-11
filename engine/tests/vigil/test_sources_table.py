@@ -146,3 +146,56 @@ def test_sql_source_streams_read_only_with_a_timeout_and_cap():
     from boss_engine.vigil.sources.base import SourceTimeout
     with pytest.raises(SourceTimeout):
         slow.query_range(SignalQuery(id="s"), 0, 10, 10)
+
+
+def test_a_stale_cached_fingerprint_is_rechecked_against_the_live_one(monkeypatch):
+    """BOSS's Postgres restarted: the cache holds the old start time; the target matches the
+    new one. The target is re-checked against BOSS's live fingerprint and refused."""
+    from types import SimpleNamespace
+
+    from boss_engine.vigil.sources import table
+
+    settings = SimpleNamespace(database_url="postgresql://boss@boss-db.example.com/boss")
+    live = ("2026-12-11T09:00:00.000001+00:00", "boss")
+    reads = []
+
+    def fake_read(c):
+        reads.append(1)
+        return live
+    monkeypatch.setattr(table, "server_fingerprint", fake_read)
+
+    class _Eng:
+        def connect(self):
+            class _C:
+                def __enter__(s):
+                    return s
+
+                def __exit__(s, *a):
+                    return False
+            return _C()
+    import boss_engine.db as db
+    monkeypatch.setattr(db, "get_engine", lambda s: _Eng())
+    monkeypatch.setitem(table._BOSS_FINGERPRINTS, settings.database_url,
+                        ("2026-12-10T08:00:00.000001+00:00", "boss"))     # before the restart
+    assert table.is_boss_fingerprint(live, settings) is True
+    assert reads == [1]                                                  # one live re-read
+    assert table._BOSS_FINGERPRINTS[settings.database_url] == live       # cache refreshed
+    assert table.is_boss_fingerprint(("2026-12-11T09:00:00.000001+00:00", "warehouse"),
+                                     settings) is False
+
+
+def test_the_source_opener_ignores_proxy_environment(monkeypatch):
+    import urllib.request
+
+    from boss_engine.vigil.sources import base
+
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example.com:3128")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
+    monkeypatch.setattr(base, "_OPENER_CACHE", None)
+    opener = base._opener()
+    # without the empty ProxyHandler, build_opener adds a default one that reads these vars
+    assert not any(isinstance(h, urllib.request.ProxyHandler) and h.proxies
+                   for h in opener.handlers)
+    assert urllib.request.build_opener().handlers and any(
+        isinstance(h, urllib.request.ProxyHandler) and h.proxies
+        for h in urllib.request.build_opener().handlers)       # the default would proxy
