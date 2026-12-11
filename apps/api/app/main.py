@@ -1505,7 +1505,21 @@ def announce_claim_link_once() -> bool:
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(app: FastAPI):
+    """The API's start-up and shutdown (_lifespan). The boot lock it takes is released before it
+    serves; this finally releases it on every other way out too (a boot step raising, the boot
+    cancelled), so a failed boot never leaves the next worker waiting (boot_lock.py)."""
+    held: list = []
+    try:
+        async with _lifespan(app, held):
+            yield
+    finally:
+        for lock in held:
+            lock.release()
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI, held: list):
     settings.artifact_root.mkdir(parents=True, exist_ok=True)
     # THE PREVIEW ORIGIN (apps/api/app/preview_origin.py): previews on their own port, never the
     # console's origin. Only when apps/api/serve.py asked (one server process); the task ends
@@ -1596,6 +1610,18 @@ async def lifespan(_: FastAPI):
                   flush=True)
     except Exception as exc:  # noqa: BLE001 — never stops the API booting
         print(f"[lifespan] database wait failed: {exc}")
+    # ONE BOOT AT A TIME (BOSSAPP-1642): with several API worker processes every one of them runs
+    # the steps below (the schema, seeds, backfills, catalogue syncs, repairs). They take the
+    # install's boot lock in turn, so no two run them at once, and a process serves only after its
+    # own boot: the first serves once the seed has run, the others after re-checking it (each
+    # step is idempotent, so theirs is quick). Bounded: past BOOT_LOCK_WAIT_S a process boots
+    # anyway, and says so loudly.
+    import asyncio as _asyncio
+
+    from .boot_lock import take_boot_lock as _take_boot_lock
+
+    _boot_lock = await _asyncio.to_thread(_take_boot_lock, engine)
+    held.append(_boot_lock)
     try:
         if ensure_schema(engine, settings) is not False:
             print("[lifespan] ensure_schema applied (idempotent schema sync)")
@@ -1999,6 +2025,8 @@ async def lifespan(_: FastAPI):
         _claim_link_task = _asyncio.create_task(_keep_claim_link_announced())
     except Exception as exc:  # noqa: BLE001
         print(f"[identity] claim link not scheduled: {type(exc).__name__}")
+    # The boot is done: the next API worker process may run its own.
+    _boot_lock.release()
     try:
         yield
     finally:

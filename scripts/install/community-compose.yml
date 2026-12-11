@@ -614,11 +614,12 @@ services:
       # The API container's ONE connection budget, divided among its worker processes
       # (engine/boss_engine/db_sizing.py; empty: 48 for one process, 96 for several).
       BOSS_API_DB_CONNECTIONS: ${BOSS_API_DB_CONNECTIONS:-}
-      # API WORKER PROCESSES (apps/api/serve.py): `auto` is this container's cores, or a number.
-      # Served with ONE until every piece of state the API keeps in memory has moved to the
-      # database (BOSSAPP-1640); serve.py says so at start. Each process holds its own pool above
-      # (~45 connections at peak with the advancer's), and its memory is inside the container's
-      # BOSS_API_MEM_LIMIT envelope.
+      # API WORKER PROCESSES (apps/api/serve.py): `auto` is this container's cores, held to what
+      # the connection budget above fits and to ~2 GB of memory per worker (the container's limit,
+      # else the host's available memory); or a number. Since BOSSAPP-1642 the API runs several
+      # workers; set BOSS_API_WORKERS=1 to go back to one. serve.py says at start what it serves
+      # and why. Each process holds its own pool above (~45 connections at peak with the
+      # advancer's), and its memory is inside the container's BOSS_API_MEM_LIMIT envelope.
       BOSS_API_WORKERS: ${BOSS_API_WORKERS:-auto}
       BOSS_PREVIEW_IDLE_MINUTES: ${BOSS_PREVIEW_IDLE_MINUTES:-20}
       # PREVIEWS ON THEIR OWN ORIGIN (apps/api/app/preview_origin.py): a preview-only listener on

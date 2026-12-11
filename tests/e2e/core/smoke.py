@@ -996,16 +996,22 @@ def measure_statements(u: Under, session: Optional["SessionApi"]) -> dict[str, d
         else:
             headers["Authorization"] = f"Bearer {u.target.owner_key}"
         got: dict[str, Any] = {}
+        # ONE CONNECTION for the warm-up and the measured read: with several API worker processes
+        # (BOSSAPP-1642) a new connection may land on a worker whose caches are still cold, and
+        # the measured read would count that worker's first fill, not the page.
+        import http.client
+        from urllib.parse import urlsplit
+
+        base = urlsplit(u.target.api_url)
+        conn_cls = http.client.HTTPSConnection if base.scheme == "https" else http.client.HTTPConnection
+        conn = conn_cls(base.hostname, base.port, timeout=120)
         for _ in range(2):                       # the first warms caches; the second is measured
             t0 = time.perf_counter()
-            req = urllib.request.Request(u.target.api_url + path, headers=headers)
-            try:
-                with urllib.request.urlopen(req, timeout=120) as res:
-                    body = res.read()
-                    timing = res.headers.get("server-timing") or ""
-                    status = res.status
-            except urllib.error.HTTPError as exc:
-                body, timing, status = exc.read(), exc.headers.get("server-timing") or "", exc.code
+            conn.request("GET", (base.path.rstrip("/") + path), headers=headers)
+            res = conn.getresponse()
+            body = res.read()
+            timing = res.getheader("server-timing") or ""
+            status = res.status
             ms = (time.perf_counter() - t0) * 1000
             found = re.search(r'db;dur=[\d.]+;desc="(\d+) queries"', timing)
             rows = None
@@ -1021,6 +1027,7 @@ def measure_statements(u: Under, session: Optional["SessionApi"]) -> dict[str, d
                 pass
             got = {"status": status, "ms": round(ms), "rows": rows,
                    "queries": int(found.group(1)) if found else None}
+        conn.close()
         out[name] = got
     return out
 

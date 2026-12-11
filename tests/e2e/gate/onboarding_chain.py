@@ -207,7 +207,9 @@ class Stack:
         w = self.work
         keep = {k: v for k, v in os.environ.items()
                 if k in ("PATH", "LANG", "LC_ALL", "BOSS_SANDBOX_ISOLATION", "BOSS_SANDBOX_NETWORK",
-                         "BOSS_SANDBOX_ROOT_PATH", "GOTOOLCHAIN", "GOPROXY", "GOSUMDB")}
+                         "BOSS_SANDBOX_ROOT_PATH", "GOTOOLCHAIN", "GOPROXY", "GOSUMDB",
+                         # the API's worker count (BOSSAPP-1642): the chain runs on N workers
+                         "BOSS_API_WORKERS")}
         keep.update({
             "HOME": str(w / "home"),
             "PYTHONPATH": f"{BOSS}:{BOSS / 'engine'}",

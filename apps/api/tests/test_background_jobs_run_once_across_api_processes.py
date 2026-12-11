@@ -410,3 +410,29 @@ def test_the_heartbeat_has_a_connection_of_its_own():
     source = inspect.getsource(api_processes.start)
     assert "_own_engine(engine)" in source and "beat(own)" in source
     assert "max_overflow=0" in inspect.getsource(api_processes._own_engine)  # noqa: SLF001
+
+
+# ── the skill-source sync runs on one process per cycle (BOSSAPP-1642 #536 review) ──────────────
+
+def skill_tick_in_sibling(engine, marker_dir: str) -> bool:
+    """Runs IN THE SIBLING: one sync cycle; the sync itself only records that it ran."""
+    import os
+    from pathlib import Path
+
+    from boss_engine.services import skill_sources
+
+    skill_sources.sync_due = lambda *_a, **_k: Path(marker_dir, f"synced-{os.getpid()}").write_text("1")
+    return skill_sources.tick(engine, None, minutes=360, lease_s=30)
+
+
+def test_one_process_syncs_the_skill_sources_per_cycle(engine, tmp_path):
+    from boss_engine.services import skill_sources
+
+    with engine.begin() as c:                       # nobody holds the sync's lease yet
+        c.execute(text("DELETE FROM ha_scheduler_leases WHERE family = :f"),
+                  {"f": skill_sources.SYNC_LEASE})
+    with api_workers(3) as workers:
+        ran = [ask(w, "call", f"{__name__}:skill_tick_in_sibling", str(tmp_path)) for w in workers]
+        again = [ask(w, "call", f"{__name__}:skill_tick_in_sibling", str(tmp_path)) for w in workers]
+    assert sum(ran) == 1 and sum(again) == 1, (ran, again)
+    assert len(list(tmp_path.glob("synced-*"))) == 1, "the same holder syncs each cycle"

@@ -575,6 +575,22 @@ def sync_due(engine: Any, settings: Any, *, every_minutes: int = 360, limit: int
 _STARTED = threading.Event()
 
 
+#: The sync's lease (api_processes.holds): with several API worker processes ONE fetches and syncs
+#: the sources each cycle; another takes over within the lease's ttl when it stops (BOSSAPP-1642).
+SYNC_LEASE = "skill_sources.sync"
+
+
+def tick(engine: Any, settings: Any, *, minutes: int, lease_s: float) -> bool:
+    """One cycle: sync the due sources when this process holds the sync's lease. True when it
+    synced."""
+    from .api_processes import holds
+
+    if not holds(engine, SYNC_LEASE, ttl_seconds=lease_s):
+        return False
+    sync_due(engine, settings, every_minutes=minutes)
+    return True
+
+
 def start(engine: Any, settings: Any) -> None:
     """The sync worker: one daemon thread, every BOSS_SKILL_SYNC_MINUTES (default 360; 0 = off)."""
     import os
@@ -584,14 +600,16 @@ def start(engine: Any, settings: Any) -> None:
         return
     _STARTED.set()
 
+    pause = max(60, minutes * 60 // 6)
+
     def loop() -> None:
         time.sleep(60)  # let the API finish booting first
         while True:
             try:
-                sync_due(engine, settings, every_minutes=minutes)
+                tick(engine, settings, minutes=minutes, lease_s=pause * 3)
             except Exception:  # noqa: BLE001 — the loop must outlive one bad tick
                 _log.warning("skill source sync tick failed", exc_info=True)
-            time.sleep(max(60, minutes * 60 // 6))
+            time.sleep(pause)
 
     threading.Thread(target=loop, name="boss-skill-sources", daemon=True).start()
 

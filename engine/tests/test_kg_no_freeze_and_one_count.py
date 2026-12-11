@@ -140,7 +140,7 @@ def test_boot_waits_for_a_database_that_is_starting_up(monkeypatch):
     monkeypatch.setattr(boss_db, "database_is_reachable", lambda _e: False)
     assert boss_db.wait_for_database(object(), timeout_s=0, interval_s=1, sleep=slept.append) is False
     main = (ENGINE_ROOT.parents[1] / "apps" / "api" / "app" / "main.py").read_text(encoding="utf-8")
-    lifespan = main[main.index("async def lifespan"):]
+    lifespan = main[main.index("async def _lifespan"):]
     assert lifespan.index("wait_for_database") < lifespan.index("ensure_schema(engine, settings)")
 
 
