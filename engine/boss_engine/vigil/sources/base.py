@@ -535,6 +535,14 @@ def check_source_url(url: str, allowed: Sequence[str], *, source: str = "",
     if parts.scheme not in ("http", "https") or not host:
         raise SourceUnreachable(f"{url[:80]!r} is not an http(s) URL with a host", source=source)
     policy = SourcePolicy.of(allowed)
+    from ...services import env_refs
+
+    if not policy.nets and not policy.private_nets and \
+            not any(env_refs._host_matches(host, n) for n in policy.names):
+        # Decided before any lookup: a host on no list is refused whatever it resolves to.
+        raise SourceUnreachable(
+            f"{host} is not on the source allowlist: add it to Vigil settings "
+            f"(sources.allowed_hosts) or the operator's {env_refs.HOSTS_VAR}", source=source)
     ips = _resolved_ips(host, resolve)
     if not ips:
         raise SourceUnreachable(f"{host} does not resolve", source=source)
