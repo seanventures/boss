@@ -65,22 +65,20 @@ def learning_text(text: str, *, names: tuple[str, ...] = (), name_hashes: tuple 
     return re.sub(r"\s+", " ", out).strip()[:400]
 
 
-def run_vocabulary(folder: Any) -> dict[str, tuple]:
-    """What ``learning_text`` strips for one run: its ticket/owner name hashes and its metric
-    names (signal ids and the metrics their queries read)."""
+def run_vocabulary(connection: Any, app_settings: Any, folder: Any) -> dict[str, tuple]:
+    """What ``learning_text`` strips for one run: the name hashes of its ticket requesters,
+    customers and skill owners (recomputed in memory, ``vigil.redact.run_name_hashes``) and
+    its metric names (signal ids and the metrics their queries read)."""
     from . import pipeline as pl
-    from .redact import name_hashes, skill_names
+    from .redact import run_name_hashes
 
     scope = pl.read_json(folder, "scope.json") or {}
-    impact = pl.read_json(folder, "impact.json") or {}
-    skills = list((scope.get("health_model") or {}).get("skills") or [])
     metrics: set[str] = set()
     for sig in scope.get("signals") or []:
         metrics.add(str(sig.get("id") or ""))
         metrics |= set(re.findall(r"\b([a-zA-Z_:][a-zA-Z0-9_:]*)\s*(?:\{|\[)",
                                   str(sig.get("query") or "")))
-    return {"name_hashes": tuple(impact.get("name_hashes") or ())
-            + tuple(name_hashes(skill_names(skills))),
+    return {"name_hashes": tuple(run_name_hashes(connection, app_settings, scope)),
             "metric_names": tuple(sorted(m for m in metrics if m))}
 
 
@@ -205,7 +203,7 @@ def give(connection: Any, app_settings: Any, org_id: str, run_id: str, *, actor:
                                           f"{run_id}")
     rca_path = f"rca/{pl.fs_name(target_id)}.json"
     card = pl.read_json(folder, rca_path) if target == "problem" else None
-    vocab = run_vocabulary(folder)
+    vocab = run_vocabulary(connection, app_settings, folder)
     if target == "problem" and verdict in ("confirm", "wrong_cause"):
         if not isinstance(card, dict) or card.get("status") in (None, "failed"):
             if verdict == "wrong_cause" or correction:

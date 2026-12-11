@@ -315,9 +315,6 @@ def match_problems(problems: Sequence[Mapping[str, Any]], period: tuple[int, int
             "seen": len(tickets), "unmatched_spikes": spikes,
             "sources": [getattr(s, "__name__", "source") for s in srcs],
             "embedding_similarity": bool(im.embedding_similarity and sims),
-            # Salted hashes of the requester/customer/owner names seen (never the names): what
-            # the learning text and later redaction strip (vigil.redact).
-            "name_hashes": hashes,
             **({"notes": notes} if notes else {})}
 
 

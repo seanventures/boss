@@ -10,14 +10,16 @@ On top of it:
 - people and organisations: the names a run saw on tickets (requesters, customers) and the
   health skill's own names (owners, teams, on-call rotations), replaced by a neutral word.
 
-Names are carried between steps only as salted hashes of their words (``name_hashes``), never as
-text: ``impact.json`` keeps ticket keys, titles and reasons, not who filed them.
+Names are never persisted, in clear or hashed: a step that needs them (impact, root cause,
+feedback) re-reads the run's tickets and health skills into memory (``run_name_hashes``) and
+hashes their words with a salt that lives only in this process.
 """
 from __future__ import annotations
 
 import hashlib
 import re
-from typing import Iterable, Mapping, Sequence
+import secrets
+from typing import Any, Iterable, Mapping, Sequence
 
 _IPV6_CAND = re.compile(r"(?<![0-9A-Za-z:])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}"
                         r"(?:%\w+)?(?![0-9A-Za-z:])")
@@ -44,7 +46,9 @@ _WORD = re.compile(r"[A-Za-z][A-Za-z'.&-]+")
 _METRIC = re.compile(r"\b[A-Za-z_:][\w:]*\{[^}]*\}|\b[a-z][a-z0-9]*(?:_[a-z0-9]+){2,}\b|"
                      r"\b[a-z][a-z0-9]*_(?:total|seconds|bytes|count|sum|bucket|ratio|rate|"
                      r"percent|ms)\b")
-_SALT = "vigil.redact.v1:"
+#: Per-process and never written anywhere: a hash computed here cannot be reversed by anyone
+#: reading a run folder, because no hash is kept there.
+_SALT = secrets.token_hex(16) + ":"
 
 
 def name_hash(word: str) -> str:
@@ -110,3 +114,24 @@ def metric_free(text: str, metric_names: Iterable[str] = ()) -> str:
     for m in sorted({str(x) for x in metric_names or () if x}, key=len, reverse=True):
         out = re.sub(rf"(?<![\w-]){re.escape(m)}(?![\w-])", "a metric", out, flags=re.I)
     return _METRIC.sub("a metric", out)
+
+
+def run_name_hashes(connection: Any, app_settings: Any, scope: Mapping[str, Any]) -> list[str]:
+    """The name hashes for one run, recomputed in memory: the requesters and customers of the
+    tickets in the run's window (re-read from its ticket sources) and the health skills' owners.
+    Nothing is read from or written to the run folder."""
+    from . import impact as im
+    from .settings import VigilSettings
+
+    skills = list((scope.get("health_model") or {}).get("skills") or [])
+    names = skill_names(skills)
+    try:
+        follow = int(VigilSettings.from_dict(scope.get("settings") or {}).impact.follow_s)
+        ctx = {"connection": connection, "app_settings": app_settings, "scope": scope}
+        lo = int(scope["period"]["start"])
+        hi = int(scope["period"]["end"]) + follow
+        tickets, _notes = im.fetch(ctx, im.sources_for(ctx), lo, hi)
+        names += [n for t in tickets for n in t.names()]
+    except Exception:  # noqa: BLE001 — no tickets readable: the skill's names still apply
+        pass
+    return name_hashes(names)

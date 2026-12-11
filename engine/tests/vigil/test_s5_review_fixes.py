@@ -109,9 +109,10 @@ def test_the_kernel_checkpoint_store_carries_no_pin():
 
 # ── no real model in tests ────────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("engine", ["claude_code", "codex", "gemini_cli", "openai", "azure",
-                                    "claude_agent_sdk", "ollama", "bedrock"])
-def test_any_real_engine_is_refused_in_tests_whatever_keys_are_set(engine, monkeypatch):
+@pytest.mark.parametrize("engine_name", ["claude_code", "codex", "gemini_cli", "openai", "azure",
+                                         "claude_agent_sdk", "ollama", "bedrock"])
+def test_any_real_engine_is_refused_in_tests_whatever_keys_are_set(engine_name, monkeypatch):
+    engine = engine_name
     monkeypatch.delenv(engines.REAL_ENGINE_OPT_IN, raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-a-real-key")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-not-a-real-key")
@@ -211,3 +212,24 @@ def test_the_validator_agent_is_asked_only_about_disagreements(tmp_path):
     pl.validate(folder, {"regions": [], "groups": {}}, off, changes=changes,
                 adjudicate=adjudicate)
     assert asked == []
+
+
+def test_root_cause_card_prose_is_redacted_and_no_name_hash_is_kept():
+    from boss_engine.vigil import impact as im
+    from boss_engine.vigil import rootcause
+
+    hashes = redact.name_hashes(["Ann Lee"])
+    ans = agents.Answer(fields={"cause": "Ann Lee pushed config from 2001:db8::1 session=abc123",
+                                "first_failure": "5xx at 10.0.0.12", "impact": "Ann's shoppers",
+                                "evidence": [{"kind": "ticket", "ref": "SUP-1",
+                                              "title": "Ann Lee reports"}]},
+                        outcome="completed", reason="", engine="scripted", model="", agent_run_id="")
+    card = rootcause.card_from(ans, {"id": "p"}, {"problem": {}}, hashes)
+    blob = str(card)
+    for gone in ("Ann", "Lee", "2001:db8", "abc123", "10.0.0.12"):
+        assert gone not in blob, (gone, blob)
+    t = im.Ticket("SUP-1", "x", 10, requester="Ann Lee")
+    got = im.match_problems([{"id": "p", "start": 0, "end": 100, "services": ["x"],
+                              "regions": []}], (0, 100),
+                            {"scope": {}, "sources": [lambda *a: [t]]})
+    assert "name_hashes" not in got

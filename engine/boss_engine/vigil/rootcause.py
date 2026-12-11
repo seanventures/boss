@@ -130,7 +130,8 @@ def _hypotheses(connection: Any, project_id: str, service: str,
 
 
 def context_for(connection: Any, folder: Any, scope: Mapping[str, Any],
-                problem: Mapping[str, Any], card: Mapping[str, Any]) -> dict[str, Any]:
+                problem: Mapping[str, Any], card: Mapping[str, Any],
+                hashes: Sequence[str] = ()) -> dict[str, Any]:
     """Everything the root-cause agent is given for one problem (facts, no raw dumps)."""
     from . import logs as lg
     from . import pipeline as pl
@@ -145,7 +146,7 @@ def context_for(connection: Any, folder: Any, scope: Mapping[str, Any],
     if logs is None and connection is not None:
         try:
             logs = lg.for_problem(connection, str(scope.get("project_id") or ""), skills, problem,
-                                  name_hashes=impact.get("name_hashes") or ())
+                                  name_hashes=hashes)
         except Exception as error:  # noqa: BLE001
             logs = {"errors": [str(error)[:200]], "templates": [], "samples": []}
         if logs is not None:
@@ -196,9 +197,22 @@ def _clean_evidence(raw: Any) -> list[dict[str, str]]:
     return out[:20]
 
 
-def card_from(answer: Any, problem: Mapping[str, Any], facts: Mapping[str, Any]
-              ) -> dict[str, Any]:
-    f = answer.fields
+def card_from(answer: Any, problem: Mapping[str, Any], facts: Mapping[str, Any],
+              hashes: Sequence[str] = ()) -> dict[str, Any]:
+    """The card from the agent's answer. Every piece of prose is passed through
+    ``vigil.redact.line`` (credentials, personal data, IPs, session ids, long ids, and the names
+    of the run's ticket requesters and the skill's owners) before it is written."""
+    from .redact import line, skill_names
+
+    names = skill_names([{"investigate": {"owners": (facts.get("investigate") or {}).get(
+        "owners") or []}}])
+
+    def clean(x: Any) -> str:
+        return line(str(x or ""), hashes=hashes, names=names)
+
+    f = {k: (clean(v) if isinstance(v, str) else v) for k, v in answer.fields.items()}
+    f["evidence"] = [{**e, **{k: clean(e.get(k)) for k in ("title",)}}
+                     if isinstance(e, Mapping) else e for e in answer.fields.get("evidence") or []]
     try:
         confidence = max(0.0, min(1.0, float(f.get("confidence"))))
     except (TypeError, ValueError):
@@ -265,6 +279,10 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
     cards = {c["id"]: c for c in cards_of(doc)}
     problems = {p["id"]: p for p in (pl.read_json(folder, "problems.json") or {}).get(
         "problems") or []}
+    from .redact import run_name_hashes
+
+    # The run's requester/owner names, recomputed in memory (never kept in the folder).
+    hashes = run_name_hashes(connection, app_settings, scope) if connection is not None else []
     spent, tokens, done, skipped = 0.0, 0, [], []
     out_cards = {}
     for pid in problem_ids:
@@ -277,7 +295,7 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
                             "why": f"the root-cause budget (${rc.budget_usd:.2f}) would be "
                                    "exceeded; investigate it on demand"})
             continue
-        facts = context_for(connection, folder, scope, problems[pid], cards[pid])
+        facts = context_for(connection, folder, scope, problems[pid], cards[pid], hashes)
         try:
             ans = agents.run_agent(
                 connection, app_settings, str(scope.get("project_id") or ""),
@@ -286,7 +304,7 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
                 ref={"workflow_run_id": scope.get("workflow_run_id"),
                      "step_id": "root_cause" if not on_demand else f"investigate:{pid}"},
                 actor=actor, max_steps=16)
-            card = card_from(ans, problems[pid], facts)
+            card = card_from(ans, problems[pid], facts, hashes)
         except Exception as error:  # noqa: BLE001 — the card says why; the run goes on
             card = _failed_card(pid, str(error), settings)
         folder.put(f"rca/{pl.fs_name(pid)}.json", pl.dumps(card))
