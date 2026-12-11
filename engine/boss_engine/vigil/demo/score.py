@@ -12,7 +12,8 @@ there is a true positive, but recall is measured on the primary labels only.
 
 Per problem: a reported problem (not every member rejected) is a true positive when one of its
 reported findings matches a label; a primary label is recalled when a reported problem holds a
-finding that matches it.
+finding that matches it, or, for a weekly pattern shift (never an incident, reported in its own
+section), when a reported pattern-shift finding does.
 """
 from __future__ import annotations
 
@@ -114,6 +115,14 @@ def score_problems(findings: Sequence[Mapping[str, Any]],
                           "services": p.get("services"), "signals": p.get("signals"),
                           "severity": p.get("severity"), "start": p.get("start"),
                           "findings": len(members)})
+    # A weekly pattern shift is never an incident: the report shows it in its own section
+    # (pattern_shifts), not as a problem. Its label is recalled by a reported pattern-shift finding.
+    for f in findings:
+        if f.get("kind") != "pattern_shift" or verdicts.get(f["id"], {}).get("verdict") == \
+                "rejected":
+            continue
+        recalled |= {lab["id"] for lab in labels if lab.get("finding_kind") == "pattern_shift"
+                     and _matches(f, lab, tolerance_s)}
     need = [lab["id"] for lab in labels if lab.get("expected") != "reject"]
     got = [i for i in need if i in recalled]
     return {"reported": tp + fp, "tp": tp, "fp": fp,
