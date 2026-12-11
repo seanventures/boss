@@ -12,11 +12,16 @@ GROUP RULES assign groups so hundreds of regions need no hand-tagging:
     {"kind": "status",      "in": ["building"]}               by status
 A group without a rule is assigned by hand only. MANUAL EDITS WIN: a field a person set
 (`manual_fields`: groups, tier, display_name, status) is never changed by a rule or discovery.
-A region's tier follows its groups (the lowest group tier) unless set by hand.
+A region's tier follows its groups (the lowest group tier) unless set by hand. Its TIMEZONE (an
+IANA name, default UTC; detection models weekly seasonality and DST in local time) follows the
+first ruled group, by sort then name, that names one, unless set by hand.
 
 RESTRICTED GROUPS (DESIGN §10): a region in a restricted group, and the group itself, is visible
 only to a caller holding vigil:restricted_read; `may_see_restricted=False` hides them from every
-read here, the selector included.
+read here, the selector included. A run whose scope includes a restricted group is flagged
+(vigil_runs.restricted) and its manifest and files need the same permission. ENFORCED ONLY WITH
+IDENTITY ON: the API decides `may_see_restricted` from the verified caller; with identity off there
+is no caller to check and every reader sees every region (routers/vigil.py).
 
 Configuration, not customer data: it lives in Postgres (vigil_regions, vigil_region_groups).
 """
@@ -29,7 +34,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 from sqlalchemy import text
 
 STATUSES = ("active", "building", "draining", "retired")
-MANUAL_FIELDS = ("groups", "tier", "display_name", "status")
+MANUAL_FIELDS = ("groups", "tier", "display_name", "status", "timezone")
 RULE_KINDS = ("regex", "label", "top_traffic", "status")
 KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 GROUP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,63}$")
@@ -66,6 +71,22 @@ def _tier(value: Any, *, nullable: bool = False) -> Optional[int]:
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 3:
         raise RegionError("tier is 0 (critical), 1 (high), 2 (standard) or 3 (low/build-out)")
     return value
+
+
+def _timezone(value: Any, *, nullable: bool = False) -> Optional[str]:
+    """An IANA timezone name, checked with zoneinfo (`Europe/Dublin`, `UTC`)."""
+    if value is None and nullable:
+        return None
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    name = str(value or "").strip()
+    if not name or len(name) > 64 or ".." in name or name.startswith("/"):
+        raise RegionError(f"timezone {name[:60]!r} is not an IANA timezone name")
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        raise RegionError(f"timezone {name[:60]!r} is not an IANA timezone name") from None
+    return name
 
 
 def _status(value: Any) -> str:
@@ -144,7 +165,7 @@ def _region(r: Mapping[str, Any]) -> dict[str, Any]:
     return {"key": r["key"], "display_name": r["display_name"], "tier": int(r["tier"]),
             "status": r["status"], "traffic_weight": float(r["traffic_weight"]),
             "groups": list(r["groups"] or []), "manual_fields": list(r["manual_fields"] or []),
-            "labels": dict(r["labels"] or {}), "source": r["source"],
+            "labels": dict(r["labels"] or {}), "timezone": r["timezone"], "source": r["source"],
             "last_seen_at": r["last_seen_at"].isoformat() if r["last_seen_at"] else None,
             "updated_at": r["updated_at"].isoformat() if r["updated_at"] else None}
 
@@ -152,7 +173,7 @@ def _region(r: Mapping[str, Any]) -> dict[str, Any]:
 def _all_regions(connection: Any, org_id: str) -> list[dict[str, Any]]:
     rows = connection.execute(text(
         "SELECT key, display_name, tier, status, traffic_weight, groups, manual_fields, labels, "
-        "source, last_seen_at, updated_at FROM vigil_regions WHERE org_id = :o ORDER BY key"),
+        "timezone, source, last_seen_at, updated_at FROM vigil_regions WHERE org_id = :o ORDER BY key"),
         {"o": org_id}).mappings().all()
     return [_region(r) for r in rows]
 
@@ -187,12 +208,13 @@ def get_region(connection: Any, org_id: str, key: str, *, may_see_restricted: bo
 def _group(r: Mapping[str, Any]) -> dict[str, Any]:
     return {"name": r["name"], "tier": None if r["tier"] is None else int(r["tier"]),
             "restricted": bool(r["restricted"]), "rule": r["rule"], "sort": int(r["sort"]),
+            "timezone": r["timezone"],
             "updated_at": r["updated_at"].isoformat() if r["updated_at"] else None}
 
 
 def list_groups(connection: Any, org_id: str, *, may_see_restricted: bool) -> list[dict]:
     rows = connection.execute(text(
-        "SELECT name, tier, restricted, rule, sort, updated_at FROM vigil_region_groups "
+        "SELECT name, tier, restricted, rule, sort, timezone, updated_at FROM vigil_region_groups "
         "WHERE org_id = :o ORDER BY sort, name"), {"o": org_id}).mappings().all()
     return [_group(r) for r in rows if may_see_restricted or not r["restricted"]]
 
@@ -232,21 +254,22 @@ def create_region(connection: Any, org_id: str, body: Mapping[str, Any], *,
     tier = _tier(body.get("tier", 2))
     display = str(body.get("display_name") or key).strip()[:200] or key
     status = _status(body.get("status", "active"))
+    zone = _timezone(body.get("timezone", "UTC"))
     weight = body.get("traffic_weight", 0)
     if isinstance(weight, bool) or not isinstance(weight, (int, float)) or weight < 0:
         raise RegionError("traffic_weight is a number of at least 0")
     made = connection.execute(text(
         "INSERT INTO vigil_regions (org_id, key, display_name, tier, status, traffic_weight, "
-        "groups, manual_fields, labels, source) VALUES (:o, :k, :d, :t, :s, :w, :g, :m, "
-        "CAST(:l AS jsonb), :src) ON CONFLICT (org_id, key) DO NOTHING RETURNING key"),
+        "groups, manual_fields, labels, timezone, source) VALUES (:o, :k, :d, :t, :s, :w, :g, "
+        ":m, CAST(:l AS jsonb), :z, :src) ON CONFLICT (org_id, key) DO NOTHING RETURNING key"),
         {"o": org_id, "k": key, "d": display, "t": tier, "s": status, "w": float(weight),
-         "g": groups, "m": manual, "l": json.dumps(_labels(body.get("labels"))),
+         "g": groups, "m": manual, "l": json.dumps(_labels(body.get("labels"))), "z": zone,
          "src": source}).first()
     if made is None:
         raise RegionError(f"region {key} already exists", 409)
     return _region(connection.execute(text(
         "SELECT key, display_name, tier, status, traffic_weight, groups, manual_fields, labels, "
-        "source, last_seen_at, updated_at FROM vigil_regions WHERE org_id = :o AND key = :k"),
+        "timezone, source, last_seen_at, updated_at FROM vigil_regions WHERE org_id = :o AND key = :k"),
         {"o": org_id, "k": key}).mappings().one())
 
 
@@ -275,6 +298,10 @@ def update_region(connection: Any, org_id: str, key: str, body: Mapping[str, Any
         sets.append("groups = :g")
         args["g"] = _check_groups(connection, org_id, body["groups"])
         manual.add("groups")
+    if "timezone" in body:
+        sets.append("timezone = :z")
+        args["z"] = _timezone(body["timezone"])
+        manual.add("timezone")
     if "labels" in body:
         sets.append("labels = CAST(:l AS jsonb)")
         args["l"] = json.dumps(_labels(body["labels"]))
@@ -329,9 +356,11 @@ def create_group(connection: Any, org_id: str, body: Mapping[str, Any]) -> dict[
     if isinstance(sort, bool) or not isinstance(sort, int):
         raise RegionError("sort is a whole number")
     made = connection.execute(text(
-        "INSERT INTO vigil_region_groups (org_id, name, tier, restricted, rule, sort) "
-        "VALUES (:o, :n, :t, :r, CAST(:rule AS jsonb), :s) ON CONFLICT DO NOTHING RETURNING name"),
+        "INSERT INTO vigil_region_groups (org_id, name, tier, restricted, rule, sort, timezone) "
+        "VALUES (:o, :n, :t, :r, CAST(:rule AS jsonb), :s, :z) ON CONFLICT DO NOTHING "
+        "RETURNING name"),
         {"o": org_id, "n": name, "t": _tier(body.get("tier"), nullable=True), "r": restricted,
+         "z": _timezone(body.get("timezone"), nullable=True),
          "rule": _rule_json(body.get("rule")), "s": sort}).first()
     if made is None:
         raise RegionError(f"group {name} already exists", 409)
@@ -340,7 +369,7 @@ def create_group(connection: Any, org_id: str, body: Mapping[str, Any]) -> dict[
 
 def _get_group(connection: Any, org_id: str, name: str) -> Optional[dict[str, Any]]:
     r = connection.execute(text(
-        "SELECT name, tier, restricted, rule, sort, updated_at FROM vigil_region_groups "
+        "SELECT name, tier, restricted, rule, sort, timezone, updated_at FROM vigil_region_groups "
         "WHERE org_id = :o AND name = :n"), {"o": org_id, "n": name}).mappings().first()
     return _group(r) if r else None
 
@@ -362,6 +391,9 @@ def update_group(connection: Any, org_id: str, name: str, body: Mapping[str, Any
     if "rule" in body:
         sets.append("rule = CAST(:rule AS jsonb)")
         args["rule"] = _rule_json(body["rule"])
+    if "timezone" in body:
+        sets.append("timezone = :z")
+        args["z"] = _timezone(body["timezone"], nullable=True)
     if "sort" in body:
         if isinstance(body["sort"], bool) or not isinstance(body["sort"], int):
             raise RegionError("sort is a whole number")
@@ -408,6 +440,7 @@ def plan_rules(regions: list[Mapping[str, Any]], groups: list[Mapping[str, Any]]
     Groups without a rule keep their hand-made members."""
     ruled = [g for g in groups if g.get("rule")]
     ruled_names = {g["name"] for g in ruled}
+    ruled_sorted = sorted(ruled, key=lambda g: (int(g.get("sort") or 0), g["name"]))
     tiers = {g["name"]: g.get("tier") for g in groups}
     live = order([r for r in regions if r["status"] != "retired"])
     top_sets: dict[str, set[str]] = {}
@@ -429,10 +462,18 @@ def plan_rules(regions: list[Mapping[str, Any]], groups: list[Mapping[str, Any]]
             group_tiers = [tiers[n] for n in member_of if tiers.get(n) is not None]
             if group_tiers:
                 change["tier"] = min(group_tiers)
+        if "timezone" not in manual:
+            member_of = set(change.get("groups", r["groups"]))
+            zoned = [g for g in ruled_sorted if g["name"] in member_of and g.get("timezone")]
+            if zoned:
+                change["timezone"] = zoned[0]["timezone"]
+        current_zone = r.get("timezone") or "UTC"
         if change and (change.get("groups", r["groups"]) != list(r["groups"])
-                       or change.get("tier", r["tier"]) != r["tier"]):
+                       or change.get("tier", r["tier"]) != r["tier"]
+                       or change.get("timezone", current_zone) != current_zone):
             out[r["key"]] = {"groups": change.get("groups", list(r["groups"])),
-                             "tier": change.get("tier", r["tier"])}
+                             "tier": change.get("tier", r["tier"]),
+                             "timezone": change.get("timezone", current_zone)}
     return out
 
 
@@ -445,9 +486,10 @@ def apply_rules(connection: Any, org_id: str) -> dict[str, Any]:
     plan = plan_rules(regions, groups)
     for key, change in plan.items():
         connection.execute(text(
-            "UPDATE vigil_regions SET groups = :g, tier = :t, updated_at = now() "
+            "UPDATE vigil_regions SET groups = :g, tier = :t, timezone = :z, updated_at = now() "
             "WHERE org_id = :o AND key = :k"),
-            {"o": org_id, "k": key, "g": change["groups"], "t": change["tier"]})
+            {"o": org_id, "k": key, "g": change["groups"], "t": change["tier"],
+             "z": change["timezone"]})
     return {"changed": len(plan), "regions": sorted(plan)}
 
 
@@ -556,6 +598,6 @@ def resolve_selector(connection: Any, org_id: str, selector: Mapping[str, Any], 
         by_tier[str(r["tier"])] = by_tier.get(str(r["tier"]), 0) + 1
     visible_keys = {r["key"] for r in pool}
     return {"regions": [{k: r[k] for k in ("key", "display_name", "tier", "traffic_weight",
-                                             "groups", "status")} for r in chosen],
+                                             "groups", "status", "timezone")} for r in chosen],
             "count": len(chosen), "by_group": by_group, "by_tier": by_tier,
             "unknown": sorted(include - visible_keys)}

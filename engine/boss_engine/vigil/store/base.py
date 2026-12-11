@@ -132,6 +132,12 @@ class VigilStore(Protocol):
         """Delete a run folder and everything in it. Returns how many objects went; 0 when it
         was already gone (idempotent)."""
 
+    def size(self, key: str) -> int:
+        """The stored object's size in bytes. Raises NotFound."""
+
+    def folders(self) -> list[tuple[str, float]]:
+        """Every run folder on the store and its newest file's time (epoch seconds)."""
+
     def uri(self, prefix: str) -> str:
         """The folder's URI for the index (`vigil+local:<prefix>`, `s3://bucket/<key>`), never
         a host path and never a credential."""

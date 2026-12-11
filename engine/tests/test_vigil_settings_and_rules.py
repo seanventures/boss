@@ -177,14 +177,43 @@ def test_rules_assign_groups_and_tiers_and_manual_fields_win():
         _r("eu-central-1", tier=1, weight=3, manual=["tier"]),
     ]
     plan = regions.plan_rules(regs, groups)
-    assert plan["eu-west-1"] == {"groups": ["Big-2", "EU", "Hand"], "tier": 0}
-    assert plan["us-east-1"] == {"groups": ["Big-2"], "tier": 0}
-    assert plan["eu-north-9"] == {"groups": ["Build-out", "EU"], "tier": 2}
-    assert plan["gov-1"] == {"groups": ["Sovereign"], "tier": 1}
+    assert plan["eu-west-1"] == {"groups": ["Big-2", "EU", "Hand"], "tier": 0, "timezone": "UTC"}
+    assert plan["us-east-1"] == {"groups": ["Big-2"], "tier": 0, "timezone": "UTC"}
+    assert plan["eu-north-9"] == {"groups": ["Build-out", "EU"], "tier": 2, "timezone": "UTC"}
+    assert plan["gov-1"] == {"groups": ["Sovereign"], "tier": 1, "timezone": "UTC"}
     # Manual groups: untouched (though it matches ^eu-).
     assert "eu-south-1" not in plan
     # Manual tier: its groups change, its tier does not.
-    assert plan["eu-central-1"] == {"groups": ["EU"], "tier": 1}
+    assert plan["eu-central-1"] == {"groups": ["EU"], "tier": 1, "timezone": "UTC"}
     # Applying the plan again changes nothing (idempotent).
     applied = [dict(r, **plan.get(r["key"], {})) for r in regs]
     assert regions.plan_rules(applied, groups) == {}
+
+
+def test_group_rules_set_the_timezone_and_a_manual_one_wins():
+    groups = [
+        {"name": "EU", "tier": 2, "sort": 1, "timezone": "Europe/Dublin",
+         "rule": {"kind": "regex", "pattern": "^eu-"}},
+        {"name": "Frankfurt", "tier": 1, "sort": 0, "timezone": "Europe/Berlin",
+         "rule": {"kind": "regex", "pattern": "^eu-central-"}},
+        {"name": "Any", "tier": None, "sort": 0, "timezone": None,
+         "rule": {"kind": "regex", "pattern": "."}},
+    ]
+    regs = [_r("eu-west-1"), _r("eu-central-1"), _r("us-east-1"),
+            dict(_r("eu-north-1", manual=["timezone"]), timezone="Europe/Stockholm")]
+    plan = regions.plan_rules(regs, groups)
+    assert plan["eu-west-1"]["timezone"] == "Europe/Dublin"
+    assert plan["eu-central-1"]["timezone"] == "Europe/Berlin"       # the first by sort
+    assert plan["us-east-1"]["timezone"] == "UTC"                    # no group names one
+    assert plan["eu-north-1"]["timezone"] == "Europe/Stockholm"      # a person's value wins
+
+
+@pytest.mark.parametrize("name", ["Europe/Dublin", "UTC", "America/Los_Angeles"])
+def test_valid_timezones(name):
+    assert regions._timezone(name) == name
+
+
+@pytest.mark.parametrize("name", ["Mars/Olympus", "", "../etc/passwd", "/etc/localtime", "x" * 80])
+def test_invalid_timezones(name):
+    with pytest.raises(regions.RegionError):
+        regions._timezone(name)

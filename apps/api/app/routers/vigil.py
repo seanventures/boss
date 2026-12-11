@@ -13,10 +13,15 @@
   operations  POST /operations-project (the org's repo-less Operations project)
 
 What the runs hold (metric aggregates, findings, reports, root-cause notes) is read from the
-Vigil store, never from Postgres. Every route declares its permission (vigil:read, vigil:manage,
-vigil:legal_hold); restricted region groups also need vigil:restricted_read, checked in the
-handler so the same list answers both audiences. Stateless: every worker process reads the same
-database and the same store.
+Vigil store, never from Postgres. Every route declares its permission:
+  vigil:read         the catalogue, settings and the run INDEX (ids, status, counts, expiry);
+  run_content:read   a run's manifest and files (owner, admin, operator; never viewer or auditor);
+  vigil:manage       catalogue and settings changes;  vigil:legal_hold  holds (step-up, audited).
+Restricted region groups, and a run whose scope includes one (vigil_runs.restricted), also need
+vigil:restricted_read, checked in the handler. THAT CHECK HOLDS ONLY WITH IDENTITY ON: a request
+with no verified caller (an install running with identity off) is answered as the route's own
+permit decided, like every other in-handler permission check (identity/run_content.py).
+Stateless: every worker process reads the same database and the same store.
 """
 from __future__ import annotations
 
@@ -32,6 +37,8 @@ from boss_engine.identity import P, Scope, permit
 
 
 class RegionBody(BaseModel):
+    #: An IANA timezone name (e.g. Europe/Dublin): detection's local time for seasonality/DST.
+    timezone: Optional[str] = None
     key: str
     display_name: Optional[str] = None
     tier: Optional[int] = None
@@ -42,6 +49,8 @@ class RegionBody(BaseModel):
 
 
 class RegionPatch(BaseModel):
+    #: An IANA timezone name (e.g. Europe/Dublin): detection's local time for seasonality/DST.
+    timezone: Optional[str] = None
     display_name: Optional[str] = None
     tier: Optional[int] = None
     status: Optional[str] = None
@@ -62,6 +71,8 @@ class SelectorBody(BaseModel):
 
 
 class GroupBody(BaseModel):
+    #: An IANA timezone name (e.g. Europe/Dublin): detection's local time for seasonality/DST.
+    timezone: Optional[str] = None
     name: str
     tier: Optional[int] = None
     restricted: bool = False
@@ -70,6 +81,8 @@ class GroupBody(BaseModel):
 
 
 class GroupPatch(BaseModel):
+    #: An IANA timezone name (e.g. Europe/Dublin): detection's local time for seasonality/DST.
+    timezone: Optional[str] = None
     tier: Optional[int] = None
     restricted: Optional[bool] = None
     rule: Optional[dict[str, Any]] = None
@@ -395,9 +408,10 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         org = _org(request)
         try:
             with begin(engine) as c:
+                see = _restricted_ok(request, c, org)
                 return {"runs": runs.list_runs(c, org, project_id=project_id, task_id=task_id,
                                                status=status, include_deleted=include_deleted,
-                                               limit=limit)}
+                                               include_restricted=see, limit=limit)}
         except Exception as error:  # noqa: BLE001
             _fail(error)
 
@@ -410,9 +424,12 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
 
     @router.get("/runs/{run_id}")
     @permit(P.VIGIL_READ, scope=Scope.of("vigil_run", path="run_id"))
-    def get_run(run_id: str) -> dict[str, Any]:
+    def get_run(request: Request, run_id: str) -> dict[str, Any]:
         with begin(engine) as c:
             found = runs.get(c, run_id)
+            if found is not None and found["restricted"] and not _restricted_ok(
+                    request, c, str(found["org_id"])):
+                found = None          # as for the manifest: a restricted run is not there
         if found is None:
             raise HTTPException(status_code=404, detail="no such run")
         return {"run": found}
@@ -421,10 +438,45 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         store, prefix = runs.folder_of(settings(), row)
         return store, prefix, read_manifest(store, prefix)
 
-    @router.get("/runs/{run_id}/manifest")
-    @permit(P.VIGIL_READ, scope=Scope.of("vigil_run", path="run_id"))
-    def get_manifest(run_id: str) -> dict[str, Any]:
+    def _content_row(request: Request, run_id: str) -> dict[str, Any]:
+        """The run's index row, when this caller may open its content: a run whose scope
+        includes a restricted region group also needs vigil:restricted_read (404 otherwise, as
+        for a restricted region)."""
         row = _run_row(run_id)
+        if row.get("restricted"):
+            with begin(engine) as c:
+                if not _restricted_ok(request, c, str(row["org_id"])):
+                    raise HTTPException(status_code=404, detail="no such run")
+        return row
+
+    def _audit_read(request: Request, row: dict[str, Any], path: str, size: int) -> None:
+        """Every opening of a run's content is audited (run_content:read's promise):
+        `vigil.content.read` in the org's security log with the run, the path and the size,
+        never the content. Written before anything is sent: a read that cannot be audited is
+        refused (the transaction fails with it)."""
+        from boss_engine.identity import audit
+
+        ctx = _ctx(request)
+        fields = dict(target_type="vigil_run", target_id=str(row["run_id"]),
+                      permission=P.RUN_CONTENT_READ.value,
+                      scope=f"project:{row['project_id']}",
+                      details={"run_id": str(row["run_id"]), "path": path, "bytes": int(size),
+                               "task_id": row["task_id"], "project_id": row["project_id"],
+                               "restricted": bool(row.get("restricted"))})
+        with begin(engine) as c:
+            if ctx is not None:
+                event = audit.SecurityEvent.from_context(ctx, "vigil.content.read",
+                                                         audit.Outcome.SUCCESS, **fields)
+            else:
+                event = audit.SecurityEvent(org_id=str(row["org_id"]),
+                                            event_type="vigil.content.read",
+                                            outcome=audit.Outcome.SUCCESS, **fields)
+            audit.record(event, db=c)
+
+    @router.get("/runs/{run_id}/manifest")
+    @permit(P.RUN_CONTENT_READ, scope=Scope.of("vigil_run", path="run_id"))
+    def get_manifest(request: Request, run_id: str) -> dict[str, Any]:
+        row = _content_row(request, run_id)
         try:
             _store, _prefix, manifest = _manifest(row)
         except NotFound:
@@ -432,22 +484,32 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
                                 "(no manifest)") from None
         except Exception as error:  # noqa: BLE001
             _fail(error)
+        _audit_read(request, row, "manifest.json", manifest.bytes)
         return {"manifest": manifest.as_dict()}
 
     @router.get("/runs/{run_id}/files/{path:path}")
-    @permit(P.VIGIL_READ, scope=Scope.of("vigil_run", path="run_id"))
-    def get_file(run_id: str, path: str):
-        return _stream(run_id, path)
+    @permit(P.RUN_CONTENT_READ, scope=Scope.of("vigil_run", path="run_id"))
+    def get_file(request: Request, run_id: str, path: str):
+        return _stream(request, _content_row(request, run_id), path)
 
-    def _stream(run_id: str, path: str):
-        """One file of a sealed run folder, streamed after the route's permission check."""
-        row = _run_row(run_id)
+    def _stream(request: Request, row: dict[str, Any], path: str):
+        """One file of a sealed run folder, streamed after the route's permission check and the
+        restricted-run check (`_content_row`), audited, and only when it matches the manifest.
+        The file route and the report route both stream through here."""
         try:
             store, prefix, manifest = _manifest(row)
             entry = manifest.entry(path)
             if entry is None:
                 raise HTTPException(status_code=404, detail="no such file in this run")
-            stream = store.get(store_join(prefix, entry["path"]))
+            key = store_join(prefix, entry["path"])
+            if store.size(key) != int(entry["bytes"]):
+                # Truncated or replaced since the run sealed it: refuse, never stream it.
+                raise HTTPException(status_code=409, detail={
+                    "error": "vigil_file_damaged",
+                    "message": "the stored file does not match the run's manifest (size); it "
+                               "was truncated or changed and is not served"})
+            _audit_read(request, row, entry["path"], int(entry["bytes"]))
+            stream = _exact(store.get(key), int(entry["bytes"]))
         except HTTPException:
             raise
         except NotFound:
@@ -468,6 +530,18 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             "Content-Disposition": f'inline; filename="{name}"',
         }
         return StreamingResponse(stream, media_type=media, headers=headers)
+
+    def _exact(chunks, expected: int):
+        """Stream exactly `expected` bytes: a file that changes while it streams ends the response
+        with an error (the client sees a short body against Content-Length), never extra bytes."""
+        sent = 0
+        for block in chunks:
+            if sent + len(block) > expected:
+                raise StoreError("the stored file grew while it was read")
+            sent += len(block)
+            yield block
+        if sent != expected:
+            raise StoreError("the stored file was truncated while it was read")
 
     @router.put("/runs/{run_id}/legal-hold")
     @permit(P.VIGIL_LEGAL_HOLD, scope=Scope.org())
@@ -750,16 +824,16 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
                        "confluence": "confluence.xml"}
 
     @router.get("/reports/{run_id}/{fmt}")
-    @permit(P.VIGIL_READ, scope=Scope.of("vigil_run", path="run_id"))
-    def get_report(run_id: str, fmt: str):
+    @permit(P.RUN_CONTENT_READ, scope=Scope.of("vigil_run", path="run_id"))
+    def get_report(request: Request, run_id: str, fmt: str):
         """The run's report (version N of its period) in one format, streamed from the store
         after the permission check, exactly as the run's file route streams it."""
         ext = _REPORT_FORMATS.get(fmt)
         if ext is None:
             raise HTTPException(status_code=404, detail="a report is json, html, markdown or "
                                 "confluence")
-        row = _run_row(run_id)
-        return _stream(run_id, f"report/v{int(row['version'])}.{ext}")
+        row = _content_row(request, run_id)
+        return _stream(request, row, f"report/v{int(row['version'])}.{ext}")
 
     # ── the store and the Operations project ────────────────────────────────────────────────
     @router.get("/store/health")

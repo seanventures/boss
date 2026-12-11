@@ -33,6 +33,7 @@ ALLOWED: dict[str, tuple[str, str]] = {
     "expires_at": ("TIMESTAMPTZ", "a time"),
     "deleted_at": ("TIMESTAMPTZ", "a time"),
     "legal_hold": ("BOOLEAN", "a flag"),
+    "restricted": ("BOOLEAN", "a flag: the scope includes a restricted region group"),
     "counts": ("JSONB", "numbers only: CHECK jsonb_path_exists(counts, '$.* ? (@.type() != \"number\")') is false"),
 }
 CONTENT_TYPES = ("TEXT", "VARCHAR", "CHAR", "JSON", "JSONB", "BYTEA", "XML", "[]", "CITEXT")

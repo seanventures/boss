@@ -164,6 +164,8 @@ class FakeS3:
     def put_object(self, Bucket, Key, Body, **extra):
         self.objects[Key] = bytes(Body)
         self.puts.append({"Key": Key, **extra})
+        self.when = getattr(self, "when", {})
+        self.when[Key] = datetime(2026, 1, 1, tzinfo=timezone.utc) if "old" in Key else T0
 
     def get_object(self, Bucket, Key):
         if Key not in self.objects:
@@ -175,14 +177,15 @@ class FakeS3:
     def head_object(self, Bucket, Key):
         if Key not in self.objects:
             raise _ClientError("404")
-        return {}
+        return {"ContentLength": len(self.objects[Key])}
 
     def list_objects_v2(self, Bucket, Prefix, ContinuationToken=None):
         keys = sorted(k for k in self.objects if k.startswith(Prefix))
         start = int(ContinuationToken or 0)
         page = keys[start:start + 2]                    # tiny pages: pagination is exercised
         more = start + 2 < len(keys)
-        return {"Contents": [{"Key": k, "Size": len(self.objects[k])} for k in page],
+        return {"Contents": [{"Key": k, "Size": len(self.objects[k]),
+                              "LastModified": self.when[k]} for k in page],
                 "IsTruncated": more, "NextContinuationToken": str(start + 2) if more else None}
 
     def delete_objects(self, Bucket, Delete):
@@ -263,3 +266,32 @@ def test_the_default_root_is_beside_the_artifacts_and_not_in_them():
     assert s.artifact_root not in [s.vigil_root_path, *s.vigil_root_path.parents]
     assert Settings(BOSS_VIGIL_ROOT="/var/lib/boss/vigil").vigil_root_path == Path(
         "/var/lib/boss/vigil").resolve()
+
+
+def test_folders_and_sizes_for_the_orphan_sweep(tmp_path):
+    store = LocalStore(tmp_path)
+    other = run_prefix("org_boss", "vt_task1", "20261201T0000Z-20261208T0000Z", "vr_old")
+    store.put(join(PREFIX, "a.json"), b"12345")
+    store.put(join(other, "report/v1.md"), b"x")
+    old = (T0 - timedelta(days=200)).timestamp()
+    for f in (tmp_path / other).rglob("*"):
+        os.utime(f, (old, old))
+    os.utime(tmp_path / other, (old, old))
+    store.health()                                       # _health/ is never a run folder
+    found = dict(store.folders())
+    assert set(found) == {PREFIX, other}
+    assert found[other] == pytest.approx(old) and found[PREFIX] > old
+    assert store.size(join(PREFIX, "a.json")) == 5
+    with pytest.raises(NotFound):
+        store.size(join(PREFIX, "nope.json"))
+
+    fake = FakeS3()
+    s3 = S3Store(bucket="boss-data", client=fake, prefix="vigil")
+    old_prefix = run_prefix("org_boss", "vt_task1", "p1", "vr_old1")
+    for key in (join(PREFIX, "a.json"), join(PREFIX, "b/c.json"), join(old_prefix, "x.json")):
+        s3.put(key, b"abc")
+    s3.put("_health/probe-1", b"x")
+    got = dict(s3.folders())
+    assert set(got) == {PREFIX, old_prefix}
+    assert got[old_prefix] < got[PREFIX]
+    assert s3.size(join(PREFIX, "a.json")) == 3

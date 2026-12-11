@@ -23,7 +23,7 @@ from .store import RunFolder, StoreError, VigilStore, part, run_prefix, store_fo
 STATUSES = ("running", "complete", "failed", "deleted")
 _COLUMNS = ("run_id, org_id, project_id, task_id, period_start, period_end, version, status, "
             "store_uri, file_count, bytes, checksum, created_at, expires_at, deleted_at, "
-            "legal_hold, counts")
+            "legal_hold, restricted, counts")
 
 
 class RunError(ValueError):
@@ -58,9 +58,10 @@ def clean_counts(counts: Optional[Mapping[str, Any]]) -> dict[str, float]:
 def open_run(connection: Any, store: VigilStore, *, org_id: str, project_id: str, task_id: str,
              period_start: datetime, period_end: datetime, version: int = 1,
              retention_days: Optional[int] = None, run_id: Optional[str] = None,
-             now: Optional[datetime] = None) -> RunFolder:
+             restricted: bool = False, now: Optional[datetime] = None) -> RunFolder:
     """Index a new run (status running) and hand back its folder to write into. The expiry is
-    fixed now, from the org's retention (a task's ask, at most the ceiling)."""
+    fixed now, from the org's retention (a task's ask, at most the ceiling). `restricted`: the
+    run's scope includes a restricted region group, so its content needs vigil:restricted_read."""
     if _utc(period_end) < _utc(period_start):
         raise RunError("the period ends before it starts")
     days = settings_store.retention_days(connection, org_id, retention_days)
@@ -70,11 +71,11 @@ def open_run(connection: Any, store: VigilStore, *, org_id: str, project_id: str
     prefix = run_prefix(org_id, task_id, period_key(period_start, period_end), rid)
     connection.execute(text(
         "INSERT INTO vigil_runs (run_id, org_id, project_id, task_id, period_start, period_end, "
-        "version, status, store_uri, created_at, expires_at) VALUES (:r, :o, :p, :t, :ps, :pe, "
-        ":v, 'running', :u, :c, :e)"),
+        "version, status, store_uri, created_at, expires_at, restricted) VALUES (:r, :o, :p, :t, "
+        ":ps, :pe, :v, 'running', :u, :c, :e, :x)"),
         {"r": rid, "o": org_id, "p": project_id, "t": task_id, "ps": _utc(period_start),
          "pe": _utc(period_end), "v": int(version), "u": store.uri(prefix), "c": created,
-         "e": expires})
+         "e": expires, "x": bool(restricted)})
     return RunFolder(store, prefix, run_id=rid, org_id=org_id, task_id=task_id,
                      period=period_key(period_start, period_end), created_at=created,
                      expires_at=expires)
@@ -101,7 +102,8 @@ def _shape(r: Mapping[str, Any]) -> dict[str, Any]:
         return v.isoformat() if v is not None else None
 
     out = {k: r[k] for k in ("run_id", "org_id", "project_id", "task_id", "version", "status",
-                             "store_uri", "file_count", "bytes", "checksum", "legal_hold")}
+                             "store_uri", "file_count", "bytes", "checksum", "legal_hold",
+                             "restricted")}
     out.update({k: iso(r[k]) for k in ("period_start", "period_end", "created_at", "expires_at",
                                         "deleted_at")})
     out["bytes"] = int(out["bytes"])
@@ -137,8 +139,13 @@ def row(connection: Any, run_id: str, *, org_id: Optional[str] = None) -> Option
 
 def list_runs(connection: Any, org_id: str, *, project_id: Optional[str] = None,
               task_id: Optional[str] = None, status: Optional[str] = None,
-              include_deleted: bool = True, limit: int = 100) -> list[dict]:
+              include_deleted: bool = True, include_restricted: bool = True,
+              limit: int = 100) -> list[dict]:
+    """The index, newest period first. `include_restricted=False` leaves out runs whose scope
+    includes a restricted region group (a caller without vigil:restricted_read)."""
     where, args = ["org_id = :o"], {"o": org_id, "l": max(1, min(int(limit), 500))}
+    if not include_restricted:
+        where.append("NOT restricted")
     if project_id:
         where.append("project_id = :p")
         args["p"] = project_id
@@ -256,3 +263,11 @@ def increment_counts(connection: Any, run_id: str, deltas: Mapping[str, Any]) ->
             "UPDATE vigil_runs SET counts = counts || jsonb_build_object(CAST(:k AS text), "
             "COALESCE((counts->>CAST(:k AS text))::numeric, 0) + :d) "
             "WHERE run_id = :r AND status = 'running'"), {"k": name, "d": delta, "r": run_id})
+
+
+def held_in_project(connection: Any, project_id: str) -> list[str]:
+    """The project's runs on legal hold whose files still exist (a project delete must not take
+    them)."""
+    return [str(r) for r in connection.execute(text(
+        "SELECT run_id FROM vigil_runs WHERE project_id = :p AND legal_hold "
+        "AND deleted_at IS NULL ORDER BY created_at"), {"p": project_id}).scalars()]

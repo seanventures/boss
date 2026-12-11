@@ -591,7 +591,7 @@ categories:
         flags: [delegable]
       - key: run_content:read
         title: "Read run content"
-        description: "Open what a run produced, sealed at rest: a build's saved files and diff, step outputs, run inputs and trace payloads. Seeing a run, its status and its metadata needs only the run's own read permission; every opening is audited (run_data.decrypted)."
+        description: "Open what a run produced, sealed at rest: a build's saved files and diff, step outputs, run inputs and trace payloads, and an Operation Vigil run's manifest and files (reports, findings, metric aggregates). Seeing a run, its status and its metadata needs only the run's own read permission; every opening is audited (run_data.decrypted)."
         roles: [owner, admin, operator]
         scope: project
         flags: [delegable]
@@ -1454,7 +1454,7 @@ categories:
         flags: [step_up]
       - key: vigil:read
         title: "View Operation Vigil"
-        description: "See the region catalogue, Vigil settings and the run index, and open a run's files (reports, findings) through the API. Restricted region groups need vigil:restricted_read too."
+        description: "See the region catalogue, Vigil settings and the run index (ids, status, counts, expiry). Opening a run's manifest and files needs run_content:read; restricted region groups need vigil:restricted_read too."
         roles: [owner, admin, operator, viewer, auditor]
         scope: project
         flags: [delegable]
