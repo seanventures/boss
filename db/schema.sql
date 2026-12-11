@@ -19320,17 +19320,25 @@ UPDATE code_task_runs
 
 -- An "Operations" project per org (vigil/operations.py): repo-less, it holds the Vigil tasks
 -- (workflows need a project). Its own type, so no app onboarding or repository flow runs for it.
-DO $$ BEGIN
-  IF EXISTS (
-    SELECT 1 FROM pg_constraint
-    WHERE conname = 'projects_project_type_check'
-      AND pg_get_constraintdef(oid) NOT LIKE '%operations%'
-  ) THEN
-    ALTER TABLE projects DROP CONSTRAINT projects_project_type_check;
+-- Scoped to THIS schema's projects table (pg_constraint names are not unique across the schemas
+-- one database holds), and safe whatever the existing check is called or when there is none:
+-- every project_type check without 'operations' is dropped by its own name, then the widened one
+-- is added unless a check that already allows 'operations' is there.
+DO $vigil_project_type$ DECLARE r RECORD; t regclass := to_regclass('projects'); BEGIN
+  IF t IS NULL THEN RETURN; END IF;
+  FOR r IN SELECT conname FROM pg_constraint
+            WHERE conrelid = t AND contype = 'c'
+              AND pg_get_constraintdef(oid) LIKE '%project_type%'
+              AND pg_get_constraintdef(oid) NOT LIKE '%operations%' LOOP
+    EXECUTE format('ALTER TABLE projects DROP CONSTRAINT IF EXISTS %I', r.conname);
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                  WHERE conrelid = t AND contype = 'c'
+                    AND pg_get_constraintdef(oid) LIKE '%project_type%') THEN
     ALTER TABLE projects ADD CONSTRAINT projects_project_type_check
       CHECK (project_type IN ('app', 'knowledge_graph', 'operations'));
   END IF;
-END $$;
+END $vigil_project_type$;
 
 -- The run index: one row per run folder. NO CONTENT COLUMNS: every text column is an id, a status
 -- or the folder's URI/checksum, and `counts` holds numbers only (the CHECK below);
