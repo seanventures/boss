@@ -179,6 +179,8 @@ PW="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
 umask 077
 printf 'POSTGRES_PASSWORD=%s\n' "$PW" > "$WORK/pg.env"
 printf 'BOSS_E2E_GATE_PG_URL=postgresql://postgres:%s@%s:5432/postgres\n' "$PW" "$PG" > "$WORK/gate.env"
+# BOSS_API_WORKERS (BOSSAPP-1642): the API the tiers start runs this many worker processes.
+[ -n "${BOSS_API_WORKERS:-}" ] && printf 'BOSS_API_WORKERS=%s\n' "$BOSS_API_WORKERS" >> "$WORK/gate.env"
 umask 022
 unset PW
 
