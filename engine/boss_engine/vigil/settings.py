@@ -562,6 +562,23 @@ def _check_agent(role: str, cfg: Any, p: list[str]) -> None:
                  "engine's default")
 
 
+_INTERNAL_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa", ".svc",
+                      ".cluster.local")
+
+
+def _non_public() -> list:
+    import ipaddress
+
+    return [ipaddress.ip_network(n) for n in (
+        "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+        "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4",
+        "240.0.0.0/4", "::/128", "::1/128", "::ffff:0:0/96", "64:ff9b::/96", "fc00::/7",
+        "fe80::/10", "ff00::/8")]
+
+
+_NON_PUBLIC = _non_public()
+
+
 def _check_hosts(hosts: Any, p: list[str]) -> None:
     import ipaddress
 
@@ -571,13 +588,25 @@ def _check_hosts(hosts: Any, p: list[str]) -> None:
     for h in hosts:
         text = str(h).strip().lower() if isinstance(h, str) else ""
         try:
-            ipaddress.ip_network(text, strict=False)
-            continue
+            net = ipaddress.ip_network(text, strict=False)
         except ValueError:
-            pass
+            net = None
+        if net is not None:
+            # An org may allow PUBLIC networks only. Loopback, private (RFC 1918), ULA, CGNAT,
+            # link-local and the like are the operator's to allow (BOSS_VIGIL_PRIVATE_SOURCES).
+            if not net.is_global or any(net.overlaps(x) for x in _NON_PUBLIC
+                                        if x.version == net.version):
+                p.append(f"sources.allowed_hosts: {text} includes private, loopback or internal "
+                         "addresses; only the operator can allow those "
+                         "(BOSS_VIGIL_PRIVATE_SOURCES)")
+            continue
         if not text or len(text) > 253 or not _HOST_RE.fullmatch(text):
             p.append(f"sources.allowed_hosts: {str(h)[:60]!r} is not a host name, *.domain or "
                      "IP network")
+        elif "." not in text.lstrip("*.") or text.endswith(_INTERNAL_SUFFIXES) or \
+                text.lstrip("*.") in ("localhost",):
+            p.append(f"sources.allowed_hosts: {text} is an internal name; only the operator can "
+                     "allow internal sources (BOSS_VIGIL_PRIVATE_SOURCES)")
 
 
 def _check_detector(path: str, name: str, params: Mapping[str, Any], p: list[str]) -> None:

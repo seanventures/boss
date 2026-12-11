@@ -14,9 +14,10 @@ The report must:
 - group the nginx-edge memory leak, rolled out to four regions over a day, into ONE problem;
 - grade the fleet, every group and every region.
 
-``VIGIL_E2E_FLEET=full`` (the default) runs all 12 regions and 4 services (5 weeks, about 6
-million points: a heavy run, take ~/boss-ops/heavy.lock); ``small`` runs the leak's regions and
-the scrape gap's on nginx-edge only.
+``VIGIL_E2E_FLEET=small`` (the default, and what CI runs) covers the leak's regions and the
+scrape gap's on nginx-edge; ``full`` runs all 12 regions and 4 services (5 weeks, about 6 million
+points: a heavy run, take ~/boss-ops/heavy.lock). Either way the driven run must finish within
+RUN_BUDGET_S.
 """
 from __future__ import annotations
 
@@ -34,7 +35,11 @@ from boss_engine.vigil.demo import fleet, plan
 from boss_engine.vigil.demo.score import score_run
 
 END = 1_765_411_200          # a Thursday 00:00 UTC, step-aligned (as test_demo_fleet)
-FLEET = os.environ.get("VIGIL_E2E_FLEET", "full").strip().lower()
+#: CI runs the SMALL fleet (six regions, nginx-edge: the leak's four regions and the scrape gap's,
+#: a couple of minutes). The full fleet (12 regions x 4 services, 6.3 M points) is opt-in.
+FLEET = os.environ.get("VIGIL_E2E_FLEET", "small").strip().lower()
+#: The driven run (after the load) must finish within this, full fleet included.
+RUN_BUDGET_S = 600
 
 
 @pytest.fixture()
@@ -139,8 +144,9 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
                             period={"end": END})
         assert again["duplicate"] and again["workflow_run_id"] == started["workflow_run_id"]
     t1 = time.monotonic()
-    status = _drive(pg, ops, started["workflow_run_id"])
+    status = _drive(pg, ops, started["workflow_run_id"], budget_s=RUN_BUDGET_S)
     run_s = time.monotonic() - t1
+    assert run_s < RUN_BUDGET_S, f"the run took {run_s:.0f}s (budget {RUN_BUDGET_S}s)"
     with pg.begin() as c:
         steps = {r["step_id"]: dict(r) for r in c.execute(text(
             "SELECT step_id, status, last_error, output FROM workflow_step_runs "
@@ -149,9 +155,18 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
         assert status == "completed", (status, {k: (v["status"], v["last_error"])
                                                 for k, v in steps.items()})
         vrid = steps["scope"]["output"]["vigil_run_id"]
+        # Step rows hold ids and counts only: no region key or name, no grade (#542 review).
+        scoped = json.dumps(steps["scope"]["output"])
+        collects = [json.dumps(r[0]) for r in c.execute(text(
+            "SELECT output FROM workflow_step_runs WHERE workflow_run_id = :r "
+            "AND step_id = 'collect_region'"), {"r": started["workflow_run_id"]}).all()]
+        for region in p.regions:
+            assert f'"{region}"' not in scoped and all(f'"{region}"' not in x for x in collects)
+        assert "grade" not in json.dumps({k: v["output"] for k, v in steps.items()})
         row = runs.row(c, vrid)
         listed = tasks.reports(c, org, task["id"])
     assert row["status"] == "complete" and row["version"] == 1, row
+    assert not any("grade" in k or "score" in k for k in row["counts"]), row["counts"]
     assert listed and listed[0]["files"]["html"] == "report/v1.html"
     store, prefix = runs.folder_of(settings, row)
     folder = RunFolder(store, prefix, run_id=vrid, org_id=org, task_id=task["id"],

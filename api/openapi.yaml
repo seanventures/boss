@@ -63911,6 +63911,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/runs/{run_id}/confluence/{consent_id}:
+    get:
+      tags:
+      - vigil
+      summary: Confluence Publish View
+      description: 'The approver''s view of a pending Confluence publish of this run''s report: the diff,
+
+        rendered now from the store against the page as it is, or ``report_expired``. The
+
+        consent and the decision hold a reference only (vigil/publish.py).'
+      operationId: get_v1_vigil_runs_run_id_confluence_consent_id_c90c41a8
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      - name: consent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Consent Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Confluence Publish View V1 Vigil Runs  Run Id  Confluence  Consent Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/vigil/store/health:
     get:
       tags:

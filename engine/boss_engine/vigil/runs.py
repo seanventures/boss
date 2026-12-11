@@ -21,9 +21,16 @@ from . import settings_store
 from .store import RunFolder, StoreError, VigilStore, part, run_prefix, store_for_uri
 
 STATUSES = ("running", "complete", "failed", "deleted")
+#: RESTRICTED AT READ TIME (#542 review): the flag written when the run was scoped, OR any region
+#: group its scope covered (vigil_run_groups) being restricted NOW, so a group marked restricted
+#: later hides its older runs too.
+RESTRICTED_SQL = ("(vigil_runs.restricted OR EXISTS (SELECT 1 FROM vigil_run_groups rg_ "
+                  "JOIN vigil_region_groups g_ ON g_.org_id = vigil_runs.org_id "
+                  "AND g_.name = rg_.group_name WHERE rg_.run_id = vigil_runs.run_id "
+                  "AND g_.restricted))")
 _COLUMNS = ("run_id, org_id, project_id, task_id, period_start, period_end, version, status, "
             "store_uri, file_count, bytes, checksum, created_at, expires_at, deleted_at, "
-            "legal_hold, restricted, counts")
+            f"legal_hold, {RESTRICTED_SQL} AS restricted, counts")
 
 
 class RunError(ValueError):
@@ -148,7 +155,7 @@ def list_runs(connection: Any, org_id: str, *, project_id: Optional[str] = None,
     includes a restricted region group (a caller without vigil:restricted_read)."""
     where, args = ["org_id = :o"], {"o": org_id, "l": max(1, min(int(limit), 500))}
     if not include_restricted:
-        where.append("NOT restricted")
+        where.append(f"NOT {RESTRICTED_SQL}")
     if project_id:
         where.append("project_id = :p")
         args["p"] = project_id
@@ -274,3 +281,11 @@ def held_in_project(connection: Any, project_id: str) -> list[str]:
     return [str(r) for r in connection.execute(text(
         "SELECT run_id FROM vigil_runs WHERE project_id = :p AND legal_hold "
         "AND deleted_at IS NULL ORDER BY created_at"), {"p": project_id}).scalars()]
+
+
+def record_groups(connection: Any, run_id: str, groups: Any) -> None:
+    """The region groups a run's scope covers (names), for the read-time restricted check."""
+    for g in sorted({str(x) for x in groups or () if x}):
+        connection.execute(text(
+            "INSERT INTO vigil_run_groups (run_id, group_name) VALUES (:r, :g) "
+            "ON CONFLICT DO NOTHING"), {"r": run_id, "g": g})

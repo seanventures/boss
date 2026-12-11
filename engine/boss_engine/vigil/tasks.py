@@ -42,6 +42,15 @@ MAX_PERIOD_DAYS = 31
 DEMO_DASHBOARD_UID = "vigil-demo-fleet"
 
 
+def _restricted_sql() -> str:
+    from .runs import RESTRICTED_SQL
+
+    return RESTRICTED_SQL
+
+
+RESTRICTED = _restricted_sql()
+
+
 class TaskError(ValueError):
     def __init__(self, message: str, status: int = 422) -> None:
         super().__init__(message)
@@ -416,7 +425,7 @@ def list_tasks(connection: Any, org_id: str, *, include_archived: bool = False,
         t["schedule"] = _schedule_view(connection, r["project_id"], r["schedule_id"])
         last = connection.execute(text(
             "SELECT run_id, status, counts, period_end, version FROM vigil_runs "
-            "WHERE org_id = :o AND task_id = :t AND (:see OR NOT restricted) "
+            "WHERE org_id = :o AND task_id = :t AND (:see OR NOT " + RESTRICTED + ") "
             "ORDER BY created_at DESC LIMIT 1"),
             {"o": org_id, "t": r["id"], "see": bool(may_see_restricted)}).mappings().first()
         t["last_run"] = None if last is None else {
@@ -722,6 +731,8 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
                 raise
     if folder is None:
         raise TaskError("could not take a report version for this period", 409)
+    runs.record_groups(connection, folder.manifest.run_id,
+                       [g for reg in regions for g in reg.get("groups") or []])
     scope["vigil_run_id"] = folder.manifest.run_id
     scope["report_version"] = rv
     scope["expires_at"] = folder.manifest.expires_at
@@ -742,9 +753,9 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
             "UPDATE vigil_task_runs SET vigil_run_id = :r, period_start = :ps, period_end = :pe "
             "WHERE workflow_run_id = :w"),
             {"r": folder.manifest.run_id, "ps": _dt(ps), "pe": _dt(pe), "w": workflow_run_id})
-    items = [{k: reg.get(k) for k in ("key", "display_name", "tier", "groups", "traffic_weight",
-                                      "timezone") if k in reg or k != "timezone"}
-             for reg in regions]
+    # STEP OUTPUTS HOLD IDS AND COUNTS ONLY (#542 review): the for_each goes through region
+    # INDEXES; each body reads its region from scope.json in the run's folder.
+    items = [{"index": i} for i in range(len(regions))]
     return {"vigil_run_id": folder.manifest.run_id, "regions": items, "region_count": len(items),
             "concurrency": scope["concurrency"]["n"], "concurrency_plan": scope["concurrency"],
             "period": {"start": ps, "end": pe}, "report_version": rv, "dry_run": dry,
@@ -856,6 +867,18 @@ def reconcile(connection: Any, app_settings: Any, org_id: str) -> int:
     return closed
 
 
+def reconcile_all(engine: Any, app_settings: Any) -> int:
+    """Every org's runs whose workflow ended unfinished, closed (the retention lease's pass)."""
+    with engine.begin() as c:
+        orgs = c.execute(text(
+            "SELECT DISTINCT org_id FROM vigil_runs WHERE status = 'running'")).scalars().all()
+    closed = 0
+    for org in orgs:
+        with engine.begin() as c:
+            closed += reconcile(c, app_settings, org)
+    return closed
+
+
 def task_runs(connection: Any, org_id: str, task_id: str, *, limit: int = 50,
               may_see_restricted: bool = True) -> list[dict]:
     """A task's runs, newest first. A run whose scope includes a restricted region group is left
@@ -863,10 +886,12 @@ def task_runs(connection: Any, org_id: str, task_id: str, *, limit: int = 50,
     rows = connection.execute(text(
         "SELECT t.workflow_run_id, t.task_version, t.vigil_run_id, t.trigger, t.period_start, "
         "t.period_end, t.dry_run, t.actor, t.created_at, w.status AS workflow_status, "
-        "v.status AS vigil_status, v.version AS report_version, v.counts "
+        "vigil_runs.status AS vigil_status, vigil_runs.version AS report_version, "
+        "vigil_runs.counts "
         "FROM vigil_task_runs t LEFT JOIN workflow_runs w ON w.id = t.workflow_run_id "
-        "LEFT JOIN vigil_runs v ON v.run_id = t.vigil_run_id "
-        "WHERE t.org_id = :o AND t.task_id = :t AND (:see OR v.restricted IS NOT TRUE) "
+        "LEFT JOIN vigil_runs ON vigil_runs.run_id = t.vigil_run_id "
+        "WHERE t.org_id = :o AND t.task_id = :t AND (:see OR vigil_runs.run_id IS NULL OR NOT "
+        + RESTRICTED + ") "
         "ORDER BY t.created_at DESC LIMIT :l"),
         {"o": org_id, "t": task_id, "l": max(1, min(int(limit), 500)),
          "see": bool(may_see_restricted)}).mappings().all()
@@ -893,15 +918,17 @@ def _step_tokens(connection: Any, output: Mapping[str, Any]) -> tuple[int, float
 
 
 def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: str, *,
-                  may_see_restricted: bool = True) -> Optional[dict[str, Any]]:
+                  may_see_restricted: bool = True,
+                  app_settings: Any = None) -> Optional[dict[str, Any]]:
     """The run view's data while the run is still writing: each step's status, duration,
     tokens and cost, and one lane per region (queued, running, collected, not collected,
     failed) read from the workflow's own step rows and the run index's counts, never from the
     unsealed folder."""
     link = connection.execute(text(
-        "SELECT t.*, w.status AS workflow_status, v.restricted, v.status AS vigil_status, "
-        "v.counts, v.version FROM vigil_task_runs t JOIN workflow_runs w ON w.id = "
-        "t.workflow_run_id LEFT JOIN vigil_runs v ON v.run_id = t.vigil_run_id "
+        "SELECT t.*, w.status AS workflow_status, " + RESTRICTED + " AS restricted, "
+        "vigil_runs.status AS vigil_status, vigil_runs.counts, vigil_runs.version "
+        "FROM vigil_task_runs t JOIN workflow_runs w ON w.id = t.workflow_run_id "
+        "LEFT JOIN vigil_runs ON vigil_runs.run_id = t.vigil_run_id "
         "WHERE t.org_id = :o AND t.task_id = :t AND t.workflow_run_id = :w"),
         {"o": org_id, "t": task_id, "w": workflow_run_id}).mappings().first()
     if link is None or (link["restricted"] and not may_see_restricted):
@@ -913,15 +940,34 @@ def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: s
     steps: dict[str, dict[str, Any]] = {}
     lanes: list[dict[str, Any]] = []
     regions: list[dict] = []
+    # Region names come from the run's scope.json (the region catalogue's own keys; the step
+    # rows hold indexes only).
+    names: dict[int, dict] = {}
+    if link["vigil_run_id"] and app_settings is not None:
+        try:
+            from . import pipeline as pl
+            from . import runs as _runs
+            from .store import RunFolder
+
+            row = _runs.row(connection, link["vigil_run_id"])
+            store, prefix = _runs.folder_of(app_settings, row)
+            folder = RunFolder(store, prefix, run_id=row["run_id"], org_id=row["org_id"],
+                               task_id=row["task_id"], period=prefix.split("/")[2],
+                               created_at=row["created_at"], expires_at=row["expires_at"])
+            names = {i: {"key": reg.get("key"), "tier": reg.get("tier")} for i, reg in
+                     enumerate((pl.read_json(folder, "scope.json") or {}).get("regions") or [])}
+        except Exception:  # noqa: BLE001 — lanes show indexes when the folder is gone
+            names = {}
     for r in rows:
         out = dict(r["output"] or {})
         dur = (r["completed_at"] - r["started_at"]).total_seconds() \
             if r["started_at"] and r["completed_at"] else None
         tokens, cost = _step_tokens(connection, out)
         if r["step_id"] == "scope" and isinstance(out.get("regions"), list):
-            regions = out["regions"]
+            regions = [{} for _ in out["regions"]]
         if r["step_id"] == "collect_region":
             item = ((r["input"] or {}).get("item") or {}) if isinstance(r["input"], dict) else {}
+            item = names.get(int(item.get("index", r["iteration"])), {}) or item
             state = {"pending": "queued", "ready": "queued", "leased": "running",
                      "running": "running", "waiting": "running"}.get(r["status"])
             if state is None:
@@ -947,8 +993,9 @@ def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: s
                                   default=None)
         agg["last_error"] = r["last_error"] or agg["last_error"]
     seen = {lane["index"] for lane in lanes}
-    for i, reg in enumerate(regions):
+    for i, _reg in enumerate(regions):
         if i not in seen:
+            reg = names.get(i, {})
             lanes.append({"region": reg.get("key"), "tier": reg.get("tier"), "index": i,
                           "status": "queued", "series": None, "findings": None, "reason": None,
                           "seconds": None})
