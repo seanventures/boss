@@ -130,8 +130,10 @@ def detect(items: Sequence[PeerInput], groups: Mapping[str, Sequence[str]], *, z
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", RuntimeWarning)
                 typical = float(np.nanmedian(spread))
-            floor = np.fmax(0.05 * np.abs(med), 0.25 * typical if np.isfinite(typical) else 0.0)
-            floor = np.fmax(floor, SCALE_FLOORS.get(scales[0][0], 0.0))
+            sc0 = scales[0][0]
+            rel = 0.0 if sc0 == "log" else 0.05      # on a log scale the level means nothing
+            floor = np.fmax(rel * np.abs(med), 0.25 * typical if np.isfinite(typical) else 0.0)
+            floor = np.fmax(floor, SCALE_FLOORS.get(sc0, 0.0))
             spread = np.fmax(spread, floor)
             spread[spread <= 0] = np.nan
             z = (mat - med[None, :]) / spread[None, :]

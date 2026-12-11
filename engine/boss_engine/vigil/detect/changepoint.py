@@ -4,8 +4,8 @@ How it works, in plain words: hysteresis gives a first estimate of when a window
 ended. Around each boundary (``pad_s`` either side, searched separately) we look for the
 points where the level of the standardized residual changes most clearly. PELT finds the best
 set of change points under a penalty of ``penalty_mult x log(n)`` per change point (higher
-means fewer, surer points), using the ``l2`` cost (a change in mean). The start and end then snap to the nearest change point, but
-never by more than ``max_shift_s``.
+means fewer, surer points), using the ``l2`` cost (a change in mean). The start and end then
+snap to the nearest change point, but never by more than ``max_shift_s``.
 
 It is run on the deseasonalized z, never on the raw series, or the daily cycle itself would
 produce change points. The validator re-runs it on 1-minute data for finer boundaries.

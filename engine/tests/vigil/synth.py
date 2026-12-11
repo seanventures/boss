@@ -106,18 +106,16 @@ def make(seed: int, kind: str = "traffic", *, signal: Optional[str] = None,
     else:
         eps = rng.standard_t(5, n) * 0.8 if heavy_tails else rng.normal(0, 1, n)
         v = level * (1.0 + p["noise"] * eps)
-    if missing > 0:
-        v = np.where(rng.random(n) < missing, np.nan, v)
+    miss = rng.random(n) < missing if missing > 0 else np.zeros(n, dtype=bool)
     meta = SignalMeta(kind=kind, direction=p["direction"], unit=p["unit"], counter=counter,
                       quantile=p.get("quantile"), plane=p.get("plane"))
     key = SeriesKey(signal=signal or f"{kind}_{seed}", region=region, service=service)
     split = hist_weeks * WEEK // STEP
     vol_h = None if volume is None else volume[:split].astype(float)
     vol_r = None if volume is None else volume[split:].astype(float)
-    if counter:   # a cumulative counter; a missed scrape is still missing, not flat
-        miss = np.isnan(v)
+    if counter:   # a cumulative counter: events keep counting while a scrape is missed
         v = np.cumsum(np.nan_to_num(v) * STEP)
-        v[miss] = np.nan
+    v = np.where(miss, np.nan, v)
     bl = Series(key=key, meta=meta, step_s=STEP, t=t[:split].copy(), v=v[:split].astype(float),
                 volume=vol_h)
     cur = Series(key=key, meta=meta, step_s=STEP, t=t[split:].copy(), v=v[split:].astype(float),
@@ -266,6 +264,19 @@ RANGES: dict[str, dict[str, tuple[float, float]]] = {
     "data_gap": {"dur_h": (0.5, 6.0)},
     "holiday_baseline": {"factor": (0.3, 0.7)},
 }
+# Subtle variants: at or under the default floors and thresholds. Recall is expected to drop
+# here; precision must not.
+SUBTLE: dict[str, dict[str, tuple[float, float]]] = {
+    "spike": {"mag": (0.08, 0.3), "dur_min": (10, 30)},
+    "dip": {"mag": (0.08, 0.3), "dur_min": (10, 40)},
+    "level_shift": {"mag": (0.05, 0.2), "dur_h": (1, 8)},
+    "leak": {"per_day": (0.5, 2.5)},
+    "drop_to_zero": {"dur_min": (10, 25)},
+    "gradual_decline": {"floor": (0.5, 0.8), "ramp_h": (4, 16), "hold_h": (2, 8)},
+    "pattern_change": {"shift_h": (1.5, 4.0)},
+    "latency_regression": {"factor": (1.08, 1.35), "dur_h": (0.25, 2.0)},
+    "error_burst": {"ratio": (0.002, 0.008), "dur_min": (10, 30)},
+}
 _INT_PARAMS = {"dur_min", "dur_h", "ramp_h", "hold_h"}
 
 INJECTIONS: dict[str, tuple[str, Callable]] = {
@@ -284,13 +295,14 @@ INJECTIONS: dict[str, tuple[str, Callable]] = {
 }
 
 
-def injected(typ: str, seed: int, *, region: str = "r1", **kw) -> Case:
+def injected(typ: str, seed: int, *, region: str = "r1", subtle: bool = False, **kw) -> Case:
     """A series with one injection of ``typ`` (see INJECTIONS, plus counter_reset, sparse).
 
     The signal is named ``<type>_<seed>`` so cases of different types never share a key.
+    Magnitudes are drawn from ``RANGES`` (or ``SUBTLE`` with ``subtle=True``) unless given.
     """
     rng = np.random.default_rng(10_000 + seed)
-    sig = f"{typ}_{seed}"
+    sig = f"{typ}_{'subtle_' if subtle else ''}{seed}"
     if typ == "sparse":
         c = make(seed, "traffic", signal=sig, region=region, base=0.3, unit="count", noise=0.0)
         return _label(c, "sparse", 0, len(c.series) - 1, None)
@@ -300,7 +312,7 @@ def injected(typ: str, seed: int, *, region: str = "r1", **kw) -> Case:
     kind, fn = INJECTIONS[typ]
     c = make(seed, kind, signal=sig, region=region)
     params = {}
-    for name, (lo, hi) in RANGES.get(typ, {}).items():
+    for name, (lo, hi) in (SUBTLE if subtle else RANGES).get(typ, {}).items():
         val = float(rng.uniform(lo, hi))
         params[name] = int(round(val)) if name in _INT_PARAMS and typ != "data_gap" \
             and name != "dur_h" else val
