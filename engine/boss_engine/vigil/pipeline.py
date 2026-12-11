@@ -309,9 +309,10 @@ def detect_region(region: Mapping[str, Any], series: Sequence[Any], baseline: Se
     tz = region.get("timezone")
     summaries: list[Any] = []
     skipped: list[dict] = []
+    notices: list[dict] = []
     findings = detect(list(series), settings, baseline=list(baseline), tiers=tiers,
                       timezones={region["key"]: tz} if tz else None, skipped=skipped,
-                      summaries=summaries)
+                      summaries=summaries, notices=notices)
     bmap = {b.key: b for b in baseline}
     profiles = []
     for s in sorted(series, key=lambda s: s.key.sort_tuple()):
@@ -324,8 +325,19 @@ def detect_region(region: Mapping[str, Any], series: Sequence[Any], baseline: Se
             continue
         profiles.append({"key": s.key.to_dict(), "kind": s.meta.kind, **prof.to_dict()})
     return {"findings": findings, "profiles": profiles, "summaries": summaries,
+            "notices": [_notice(n) for n in notices],
             "skipped": [{"key": k["key"].to_dict() if hasattr(k["key"], "to_dict") else k["key"],
                          "reason": str(k["reason"])[:300]} for k in skipped]}
+
+
+def _notice(n: Mapping[str, Any]) -> dict[str, Any]:
+    """A region-level notice as structured fields (the console never parses note text)."""
+    out = {"kind": str(n.get("kind") or "notice"), "region": n.get("region")}
+    for k in ("suggested_timezone", "suggested_offset_h", "gain"):
+        if k in n:
+            v = n[k]
+            out[k] = round(float(v), 4) if isinstance(v, float) else v
+    return out
 
 
 def write_region(folder: Any, region_key: str, collected: Mapping[str, Any],
@@ -355,6 +367,7 @@ def write_region(folder: Any, region_key: str, collected: Mapping[str, Any],
     cov = dict(collected["coverage"])
     cov["findings"] = len(findings)
     cov["skipped"] = list(detected.get("skipped") or [])
+    cov["notices"] = list(detected.get("notices") or [])
     folder.put(f"coverage/{fs_name(region_key)}.json", dumps(cov))
     folder.put(f"findings/{fs_name(region_key)}.jsonl", jsonl(f.to_dict() for f in findings))
     return cov
@@ -607,8 +620,17 @@ def fan_in(folder: Any, scope: Mapping[str, Any], settings: Any, *,
     # incident of the same service in its time, so grouping them together chains unrelated
     # incidents into one problem. Slow findings are grouped among themselves (a leak rolled out
     # to four regions is one problem), acute ones among themselves.
-    slow = [f for f in findings if f.end - f.start >= SLOW_S]
-    fast = [f for f in findings if f.end - f.start < SLOW_S]
+    # A short finding on the very series a slow one sits on (same signal, service and region,
+    # inside its window: a peer outlier during a leak) is part of that slow problem.
+    long_ = [f for f in findings if f.end - f.start >= SLOW_S]
+    slow_keys = [((f.key.signal, f.key.service, f.key.region), f.start, f.end) for f in long_]
+
+    def on_slow(f: Any) -> bool:
+        k = (f.key.signal, f.key.service, f.key.region)
+        return any(k == sk and f.start < e and s < f.end for sk, s, e in slow_keys)
+
+    slow = [f for f in findings if f.end - f.start >= SLOW_S or on_slow(f)]
+    fast = [f for f in findings if f.end - f.start < SLOW_S and not on_slow(f)]
     prev = list(previous or [])
     parts = [group(part, scope.get("topology") or None, tau_s=gs.tau_s, series=smap,
                    previous=prev, ongoing_gap_s=gs.ongoing_gap_s, match_jaccard=gs.match_jaccard)

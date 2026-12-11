@@ -229,11 +229,16 @@ def _validate_step(connection, app_settings, project_id, context, inputs) -> dic
     requery = tasks.requery_for_scope(connection, app_settings, scope)
     cov = tasks.coverage_for_scope(connection, app_settings, scope)
     feed = changes.collect(connection, app_settings, scope)
+    settings = _settings_of(scope)
     adjudicate = None
-    if ADJUDICATOR is not None:
+    if ADJUDICATOR is not None and settings.validator.adjudicate:
+        from . import engines
+
+        engines.agent_engine("validator", settings)       # refuses a real model in tests
+
         def adjudicate(open_, findings, sc):  # noqa: E306 — binds this step's connection
             return ADJUDICATOR(connection, app_settings, project_id, folder, open_, findings, sc)
-    got = pl.validate(folder, scope, _settings_of(scope), requery=requery,
+    got = pl.validate(folder, scope, settings, requery=requery,
                       alternate=cov["alternate"], up=cov["up"], resets=cov["resets"],
                       changes=feed, adjudicate=adjudicate)
     runs.add_counts(connection, run_id, got)
@@ -323,11 +328,12 @@ def _root_cause_step(connection, app_settings, project_id, context, inputs) -> d
     if scope.get("dry_run"):
         auto = []
     if ROOT_CAUSE is not None and auto:
+        from . import engines, runs
+
+        engines.agent_engine("root_cause", settings)       # refuses a real model in tests
         got = ROOT_CAUSE(connection, app_settings, folder, scope, auto,
                          run={"vigil_run_id": run_id,
                               "workflow_run_id": str(context.get("run_id") or "")})
-        from . import runs
-
         runs.add_counts(connection, run_id, {k: got[k] for k in
                                              ("root_cause_usd", "root_cause_tokens")
                                              if k in got})

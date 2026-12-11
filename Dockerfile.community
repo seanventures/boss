@@ -543,6 +543,9 @@ FROM python-runtime AS python-app
 COPY --from=pydeps /opt/pydeps/usr/local /usr/local
 COPY --from=pydeps-agent /opt/pydeps-agent/usr/local /usr/local
 RUN pip check
+# Operation Vigil's statistics run in the api and worker (vigil.* steps): fail the build if they
+# are not importable here (engine/tests/vigil/test_images_carry_the_stats_libraries.py).
+RUN python -c "import numpy, scipy, statsmodels, ruptures, pyarrow, pandas, patsy"
 COPY --from=app-src /app /app
 # THE DATABASE OWNER'S MIGRATION RUNS FROM THIS COPY (BOSSAPP-1535, scripts/sandbox/entrypoint.sh):
 # root-owned, so the boss uid, which owns /app, cannot plant code the owner's credentials would run.

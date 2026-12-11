@@ -87,6 +87,53 @@ def problem_title(p: Mapping[str, Any], findings: Mapping[str, Mapping[str, Any]
     return " ".join(x for x in (what + ":", how, where) if x).strip()
 
 
+_COMPONENT_WORDS = {"availability": "availability", "latency": "latency", "errors": "errors",
+                    "saturation": "saturation", "anomaly": "anomaly load"}
+
+
+def rollup_why(r: Mapping[str, Any]) -> list[str]:
+    """Why a group or the fleet has its grade: the roll-up's own reasons, else its worst member."""
+    why = [str(w) for w in r.get("why") or [] if w]
+    if not why:
+        score = _num(r.get("score"))
+        if r.get("grade") == "Unknown" or score is None:
+            why = ["not enough data to grade"]
+        else:
+            why = [f"score {score:.0f}: traffic-weighted over its members"
+                   + (f"; worst member {r['worst']}" if r.get("worst") else "")]
+    return why
+
+
+def grade_why(r: Mapping[str, Any], units: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Why a region has its grade, always said: the roll-up's reasons, then the services that
+    pulled it down and which components did (each component scores 0-100: 100 with none of its
+    budget used, 75 with exactly the budget used, 0 at twice the budget)."""
+    why = [str(w) for w in r.get("why") or [] if w]
+    worst = sorted((u for u in units if u.get("score") is not None),
+                   key=lambda u: float(u["score"]))[:2]
+    for u in worst:
+        if float(u["score"]) >= 90 and why:
+            continue
+        low = sorted(((k, v) for k, v in (u.get("components") or {}).items()
+                      if v is not None and float(v) < 75), key=lambda kv: float(kv[1]))
+        parts = [f"{_COMPONENT_WORDS.get(k, k)} {float(v):.0f}/100" for k, v in low]
+        av = _num(u.get("availability"))
+        if av is not None:
+            parts.insert(0, f"availability {av * 100:.2f}%"
+                         + (" missed its objective (score capped)" if u.get("availability_missed")
+                            else ""))
+        line = f"{u.get('service') or 'unit'}: score {float(u['score']):.0f}"
+        if parts:
+            line += " (" + "; ".join(parts) + ")"
+        why.append(line)
+        why += [str(w) for w in (u.get("why") or [])[:2] if w]
+    if not why:
+        score = _num(r.get("score"))
+        why = ["not enough data to grade"] if score is None else \
+            [f"score {score:.0f}: every service within its objectives"]
+    return list(dict.fromkeys(why))
+
+
 def _finding_row(f: Mapping[str, Any], verdict: Mapping[str, Any]) -> dict[str, Any]:
     key = f.get("key") or {}
     return {"id": f["id"], "kind": f["kind"], "direction": f["direction"],
@@ -134,7 +181,7 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
         "availability": _num(fleet.get("availability")),
         "availability_last_week": _num(hist.get("last_week")),
         "availability_4w_avg": _num(hist.get("avg_4w")),
-        "why": list(fleet.get("why") or []),
+        "why": rollup_why(fleet),
         "regions_total": len(scope.get("regions") or []),
         "regions_collected": sum(1 for c in coverage if c.get("status") == "collected"),
         "not_collected": not_collected, "partial": bool(fleet.get("partial")),
@@ -167,17 +214,20 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
             "availability": _num(g.get("availability")), "worst_region": g.get("worst"),
             "availability_data": avail(members, "data"),
             "availability_control": avail(members, "control"),
-            "regions": members, "why": list(g.get("why") or []), "partial": bool(g.get("partial")),
+            "regions": members, "why": rollup_why(g), "partial": bool(g.get("partial")),
             "tier": min((tiers.get(m, 3) for m in members), default=3)})
     group_rows.sort(key=lambda g: (g["tier"], g["name"]))
 
+    units_by_region: dict[str, list[Mapping[str, Any]]] = {}
+    for u in health.get("units") or []:
+        units_by_region.setdefault(u.get("region") or "", []).append(u)
     region_rows = []
     for r in health.get("regions") or []:
         region_rows.append({"region": r["name"], "grade": r.get("grade", "Unknown"),
                             "score": _num(r.get("score")),
                             "availability": _num(r.get("availability")),
                             "tier": tiers.get(r["name"], 2), "groups": groups_of.get(r["name"], []),
-                            "why": list(r.get("why") or [])})
+                            "why": grade_why(r, units_by_region.get(r["name"], []))})
     for c in not_collected:
         if not any(x["region"] == c["region"] for x in region_rows):
             region_rows.append({"region": c["region"], "grade": "Unknown", "score": None,
@@ -257,6 +307,7 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
         "run": dict(run or {}), "summary": summary,
         "fleet": fleet_out, "groups": group_rows, "regions": region_rows,
         "heatmap": dict(heatmap),
+        "notices": [dict(n) for c in coverage for n in c.get("notices") or []],
         "problems": {**cards, "resolved": [dict(r) for r in resolved],
                      "counts": {k: len(v) for k, v in cards.items()}},
         "pattern_shifts": shifts,
