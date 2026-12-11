@@ -100,9 +100,36 @@ def test_a_restricted_run_needs_restricted_read_too(engine, world, client, store
     assert _get(world, world.owner, client, f"/v1/vigil/runs/{rid}/manifest").status_code == 200
     got = _get(world, world.owner, client, f"/v1/vigil/runs/{rid}/files/report/v1.html")
     assert got.status_code == 200 and got.content == b"<h1>Weekly</h1>"
-    # The index row (counts, status) stays visible to vigil:read, flagged.
-    row = _get(world, world.operator, client, f"/v1/vigil/runs/{rid}").json()["run"]
+    # The index leaves it out too, for the same caller: the list omits it, the row is 404.
+    listed = _get(world, world.operator, client, "/v1/vigil/runs").json()["runs"]
+    assert rid not in [r["run_id"] for r in listed]
+    assert _get(world, world.operator, client, f"/v1/vigil/runs/{rid}").status_code == 404
+    assert _get(world, world.viewer, client, f"/v1/vigil/runs/{rid}").status_code == 404
+    # The owner (vigil:restricted_read) sees it, flagged.
+    listed = _get(world, world.owner, client, "/v1/vigil/runs").json()["runs"]
+    assert rid in [r["run_id"] for r in listed]
+    row = _get(world, world.owner, client, f"/v1/vigil/runs/{rid}").json()["run"]
     assert row["restricted"] is True
+
+
+def test_every_opening_of_run_content_is_audited_without_content(engine, world, client, store):
+    run = _run(engine, store, world, world.project_a)
+    rid = run.manifest.run_id
+    assert _get(world, world.operator, client, f"/v1/vigil/runs/{rid}/manifest").status_code == 200
+    for _ in range(2):                          # every opening, not one per window
+        got = _get(world, world.operator, client, f"/v1/vigil/runs/{rid}/files/report/v1.html")
+        assert got.status_code == 200
+    # Reading the index is not content: no event for it.
+    assert _get(world, world.operator, client, f"/v1/vigil/runs/{rid}").status_code == 200
+    with engine.connect() as c:
+        rows = c.execute(text(
+            "SELECT actor_principal_id, permission, details FROM identity_security_events "
+            "WHERE org_id = :o AND event_type = 'vigil.content.read' AND target_id = :r "
+            "ORDER BY seq"), {"o": world.org, "r": rid}).all()
+    assert [r[2]["path"] for r in rows] == ["manifest.json", "report/v1.html", "report/v1.html"]
+    assert all(r[0] == world.operator.id and r[1] == "run_content:read" for r in rows)
+    assert all(r[2]["run_id"] == rid and r[2]["bytes"] > 0 for r in rows)
+    assert "Weekly" not in str([r[2] for r in rows])          # never the content
 
 
 def test_a_truncated_file_is_refused_not_streamed(engine, world, client, store):
