@@ -80,7 +80,8 @@ def test_web_concurrency_cannot_start_more_workers_than_were_served(monkeypatch)
     the preview port) while start-up says one."""
     monkeypatch.setenv("WEB_CONCURRENCY", "4")
     assert _uvicorn_workers([]) == 4, "the mechanism: with no --workers uvicorn takes it"
-    argv = serve.with_workers(["--host", "0.0.0.0", "--port", "8000"], "auto")
+    # BOSS_API_WORKERS=1 (the rollback setting): WEB_CONCURRENCY never raises it.
+    argv = serve.with_workers(["--host", "0.0.0.0", "--port", "8000"], "1")
     assert argv[-2:] == ["--workers", "1"]
     assert _uvicorn_workers(argv) == 1
     assert serve.preview_listen_env(argv), "one process: it listens on the preview origin"
@@ -95,7 +96,7 @@ def test_main_runs_uvicorn_with_the_served_count(monkeypatch):
     command = importlib.import_module("uvicorn.main").main   # what serve.main calls .main on
     seen: list[list[str]] = []
     monkeypatch.setenv("WEB_CONCURRENCY", "4")
-    monkeypatch.setenv("BOSS_API_WORKERS", "auto")
+    monkeypatch.setenv("BOSS_API_WORKERS", "1")          # the served count, whatever WEB_CONCURRENCY says
     monkeypatch.delenv("BOSS_PREVIEW_LISTEN", raising=False)
     monkeypatch.setattr(command, "main", lambda args, prog_name: seen.append(args))
     serve.main(["--host", "127.0.0.1", "--port", "8000"])
@@ -235,3 +236,36 @@ def test_no_limiter_keeps_its_count_in_this_process():
     source = inspect.getsource(main.DbRateLimiter)
     assert "deque" not in source and "_hits" not in source
     assert not hasattr(main, "InMemoryRateLimiter")
+
+
+
+# ── auto is held to the memory (BOSSAPP-1642 #536 review) ────────────────────────────────────────
+
+def test_auto_is_held_to_the_memory_and_says_why(monkeypatch, capsys):
+    """On upgrade every install goes from one worker to `auto`: never more workers than the
+    memory holds at WORKER_MEMORY_BYTES each (the container's limit, else the host's available),
+    whatever the cores and connections allow. An explicit count is the operator's word."""
+    gb = 1024 ** 3
+    monkeypatch.setenv("BOSS_API_DB_CONNECTIONS", "400")       # connections never the limit here
+    assert serve.capped_workers(8, auto=True, memory=5 * gb, memory_from="the container's limit") == 2
+    said = capsys.readouterr().out
+    assert "serving with 2 worker(s)" in said and "the container's limit holds 2" in said
+    assert serve.capped_workers(8, auto=True, memory=1 * gb, memory_from="x") == 1, "at least one"
+    assert serve.capped_workers(3, auto=True, memory=64 * gb, memory_from="x") == 3, "cores first"
+    assert serve.capped_workers(8, auto=False, memory=1 * gb, memory_from="x") == 8, \
+        "a number set by the operator is not second-guessed on memory"
+    assert serve.workers_by_memory(None) is None
+
+
+def test_the_memory_figure_is_read_from_somewhere():
+    memory, source = serve.memory_for_workers()
+    assert memory is None or memory > 0
+    assert source
+
+
+def test_with_workers_applies_the_memory_cap_to_auto(monkeypatch, capsys):
+    monkeypatch.setattr(serve, "available_cores", lambda: 8)
+    monkeypatch.setattr(serve, "memory_for_workers", lambda: (4 * 1024 ** 3, "the test's memory"))
+    monkeypatch.setenv("BOSS_API_DB_CONNECTIONS", "400")
+    assert serve.with_workers(["--port", "8000"], "auto")[-2:] == ["--workers", "2"]
+    assert "the test's memory holds 2" in capsys.readouterr().out

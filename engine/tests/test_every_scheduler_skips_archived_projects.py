@@ -225,6 +225,10 @@ EXEMPT: dict[str, str] = {
                                               "and clears the ones that cleared; starts no work",
     "services/skill_sources.py::sync_due": "refreshes the skill catalog from its sources (an "
                                            "org source serves every project); starts no work",
+    "services/skill_sources.py::tick": "skill_sources.sync_due under the sync's lease; starts no "
+                                       "work",
+    "services/metatron_turns.py::sweep_orphaned_turns": "ends console turns whose process is gone; "
+                                                        "starts no work",
     # Records or mirrors; the work it may lead to goes through a guarded door.
     "services/event_intake.py::poll_due": "records polled events in the inbox; only "
                                           "event_intake.claim (guarded) hands them to work",

@@ -133,6 +133,46 @@ def available_cores() -> int:
     return max(1, cores)
 
 
+#: The memory one API worker process may use at its busiest (measured ~640 MB RSS idle, more
+#: under load): `auto` never starts more workers than this much memory per worker allows.
+WORKER_MEMORY_BYTES = 2 * 1024 ** 3
+
+
+def memory_for_workers() -> tuple[int | None, str]:
+    """(bytes the API may use for its worker processes, where that number came from): the
+    container's cgroup memory limit when one is set (v2 memory.max, v1 limit_in_bytes), else the
+    host's available memory (/proc/meminfo MemAvailable), else its physical memory; (None, ...)
+    when none can be read (then memory caps nothing)."""
+    import os
+
+    for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            raw = open(path, encoding="ascii").read().strip()
+        except OSError:
+            continue
+        if raw and raw != "max" and int(raw) < (1 << 60):
+            return int(raw), f"the container's memory limit ({int(raw) // 1024 ** 2} MB)"
+    try:
+        for line in open("/proc/meminfo", encoding="ascii"):
+            if line.startswith("MemAvailable:"):
+                kb = int(line.split()[1])
+                return kb * 1024, f"the host's available memory ({kb // 1024} MB)"
+    except (OSError, ValueError):
+        pass
+    try:
+        total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        return int(total), f"the host's memory ({int(total) // 1024 ** 2} MB)"
+    except (ValueError, OSError, AttributeError):
+        return None, "no memory figure"
+
+
+def workers_by_memory(memory: int | None) -> int | None:
+    """How many workers that memory holds at WORKER_MEMORY_BYTES each, at least 1; None: no cap."""
+    if memory is None:
+        return None
+    return max(1, int(memory // WORKER_MEMORY_BYTES))
+
+
 def resolve_workers(value: str | None, *, cores: int | None = None,
                     ready: bool | None = None) -> tuple[int, int, str]:
     """(requested, served, why) for BOSS_API_WORKERS: `auto` (the default, also empty or junk) is
@@ -178,22 +218,42 @@ def with_workers(argv: list[str], configured: str | None) -> list[str]:
         if arg.startswith("--workers="):
             continue
         out.append(arg)
-    _requested, served, why = resolve_workers(given if given is not None else configured)
+    asked = given if given is not None else configured
+    _requested, served, why = resolve_workers(asked)
     print(f"[serve] {why}", flush=True)
     if served > 1:
-        import os
-
-        from boss_engine import db_sizing
-
-        fit = db_sizing.workers_that_fit(os.environ, served)
-        if fit < served:
-            print(f"[serve] {served} worker(s) do not fit the database connection budget "
-                  f"(BOSS_API_DB_CONNECTIONS, {db_sizing.budget(os.environ, served)}); serving "
-                  f"with {fit}", flush=True)
-            served = fit
+        served = capped_workers(served, auto=str(asked or "auto").strip().lower() in ("", "auto"))
     # ALWAYS explicit, 1 included: with no --workers uvicorn falls back to WEB_CONCURRENCY (a base
     # image's or a platform's), and would start that many while this line says one.
     return [*out, "--workers", str(served)]
+
+
+def capped_workers(served: int, *, auto: bool, memory: int | None = None,
+                   memory_from: str | None = None) -> int:
+    """`served` held to what the database connection budget fits and, for `auto`, to what the
+    memory holds (an explicit number is the operator's word on memory). One line says each reason
+    that lowered it, and the count it serves."""
+    import os
+
+    from boss_engine import db_sizing
+
+    reasons = []
+    fit = db_sizing.workers_that_fit(os.environ, served)
+    if fit < served:
+        reasons.append(f"the database connection budget (BOSS_API_DB_CONNECTIONS, "
+                       f"{db_sizing.budget(os.environ, served)}) fits {fit}")
+        served = fit
+    if auto:
+        if memory is None and memory_from is None:
+            memory, memory_from = memory_for_workers()
+        by_memory = workers_by_memory(memory)
+        if by_memory is not None and by_memory < served:
+            reasons.append(f"{memory_from} holds {by_memory} at "
+                           f"{WORKER_MEMORY_BYTES // 1024 ** 3} GB each")
+            served = by_memory
+    if reasons:
+        print(f"[serve] serving with {served} worker(s): " + "; ".join(reasons), flush=True)
+    return served
 
 
 #: Environment uvicorn would read a worker count from instead of the command line.

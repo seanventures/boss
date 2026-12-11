@@ -79,7 +79,7 @@ STATE: dict[str, tuple[str, str, str, str]] = {
         ''),
     'engine/boss_engine/identity/github_urls.py:_INSTALL_DIGESTS': ('registry', '', "digests of the install's own GitHub credentials from env/.env at startup",
         ''),
-    'engine/boss_engine/identity/grants.py:_GUARD_CACHE': ('cache', '', 'user repo-access guard verdicts, TTL 15min; clear only in writing process: stale across processes up to 15min',
+    'engine/boss_engine/identity/grants.py:_GUARD_CACHE': ('cache', '', "GitHub's answer to 'may this person reach this repo', per process for GUARD_TTL (15 min); keyed by the person's GitHub link version read from the database on every check, so connecting, reconnecting or revoking in any process is seen by every process at once; only a change made at GitHub itself waits out the TTL",
         ''),
     'engine/boss_engine/identity/legacy.py:_cache': ('cache', '', 'legacy credential path resolutions, TTL 5s',
         ''),
