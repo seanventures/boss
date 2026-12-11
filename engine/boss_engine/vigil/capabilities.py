@@ -179,10 +179,11 @@ def _collect_step(connection, app_settings, project_id, context, inputs) -> dict
             folder.put(f"coverage/{pl.fs_name(region['key'])}.json", pl.dumps(cov))
             findings = []
         else:
-            detected = pl.detect_region(region, got["series"], got["baseline"],
-                                        _settings_of(scope))
+            settings = _settings_of(scope)
+            detected = pl.detect_region(region, got["series"], got["baseline"], settings)
             findings = detected["findings"]
-            cov = pl.write_region(folder, region["key"], got, detected)
+            health = pl.region_health(got["series"], got["baseline"], findings, settings, scope)
+            cov = pl.write_region(folder, region["key"], got, detected, health)
     except Exception as error:  # noqa: BLE001 — a region never fails the run (DESIGN §3.3)
         cov = pl.not_collected(folder, region, f"{type(error).__name__}: {error}")
         findings = []

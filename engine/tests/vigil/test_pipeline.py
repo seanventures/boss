@@ -56,7 +56,8 @@ def _run(folder, scope, source, settings):
             covs.append(pl.not_collected(folder, r, got["coverage"]["reason"] or "no data"))
             continue
         det = pl.detect_region(r, got["series"], got["baseline"], settings)
-        covs.append(pl.write_region(folder, r["key"], got, det))
+        hl = pl.region_health(got["series"], got["baseline"], det["findings"], settings, scope)
+        covs.append(pl.write_region(folder, r["key"], got, det, hl))
     fan = pl.fan_in(folder, scope, settings)
     val = pl.validate(folder, scope, settings)
     pl.impact(folder, scope)
@@ -152,3 +153,21 @@ def test_store_names_are_safe_and_distinct():
     a, b = pl.fs_name("dc:1/a"), pl.fs_name("dc_1_a")
     assert a != b and "/" not in a and ":" not in a
     assert not pl.fs_name("..x").startswith(".")
+
+
+def test_fan_in_health_from_shard_summaries_matches_scoring_all_series(tmp_path, demo):
+    """The fan-in rolls up what each region shard wrote (health/<region>.json); it must say what
+    scoring every series at once says."""
+    p, store = demo
+    scope = _scope(p, regions=("na-east-1", "eu-west-1", "na-west-1"))
+    settings = VigilSettings()
+    folder = _folder(tmp_path)
+    _run(folder, scope, MemorySource(store), settings)
+    got = pl.read_json(folder, "health.json")
+    series, _b, findings = pl.load_all(folder, scope)
+    regional = [f for f in findings if f.kind != "peer_outlier"]
+    want = pl.health_for(series, regional, settings, scope["regions"], [], (0, 0))
+    assert got["fleet"]["grade"] == want["fleet"]["grade"]
+    assert got["fleet"]["score"] == pytest.approx(want["fleet"]["score"], abs=1e-3)
+    assert {r["name"]: r["grade"] for r in got["regions"]} == \
+        {r["name"]: r["grade"] for r in want["regions"]}

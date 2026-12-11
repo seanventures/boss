@@ -329,7 +329,8 @@ def detect_region(region: Mapping[str, Any], series: Sequence[Any], baseline: Se
 
 
 def write_region(folder: Any, region_key: str, collected: Mapping[str, Any],
-                 detected: Mapping[str, Any]) -> dict[str, Any]:
+                 detected: Mapping[str, Any],
+                 health: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """Parquet per (region, signal) for the period and the baseline, coverage, profiles, the
     region's findings and its peer summaries."""
     findings, profiles = detected["findings"], detected["profiles"]
@@ -347,6 +348,8 @@ def write_region(folder: Any, region_key: str, collected: Mapping[str, Any],
     for sig, ss in sorted(base_sig.items()):
         folder.put(f"{rdir}/{fs_name(sig)}.baseline.parquet", to_parquet_bytes(ss))
     folder.put(f"{rdir}/profile.json", dumps(list(profiles)))
+    if health is not None:
+        folder.put(f"health/{fs_name(region_key)}.json", dumps(health))
     folder.put(f"peers/{fs_name(region_key)}.json",
                dumps([x.to_dict() for x in detected.get("summaries") or []]))
     cov = dict(collected["coverage"])
@@ -383,6 +386,85 @@ def read_region_series(folder: Any, region_key: str) -> tuple[list[Any], list[An
 
 
 # ── fan-in: peers, group, health ──────────────────────────────────────────────────────────────
+
+def region_health(series: Sequence[Any], baseline: Sequence[Any], findings: Sequence[Any],
+                  settings: Any, scope: Mapping[str, Any]) -> dict[str, Any]:
+    """What a region shard hands the fan-in for health, so the fan-in never reads raw series:
+    the region's scored units for the period, for each day of it (the heatmap), and for each
+    baseline week (availability history), plus the models that scored them."""
+    from .health import compute_units
+
+    skills = list((scope.get("health_model") or {}).get("skills") or [])
+    start, end = int(scope["period"]["start"]), int(scope["period"]["end"])
+
+    def units(part: Sequence[Any], fs: Sequence[Any]) -> list[dict]:
+        if not part:
+            return []
+        got, _m = compute_units(list(part), list(fs), settings, skills=skills)
+        return [_round_unit(u) for u in got]
+
+    whole, models = compute_units(list(series), list(findings), settings, skills=skills) \
+        if series else ([], [])
+    days = []
+    d0 = start
+    while d0 < end:
+        d1 = min(d0 + DAY_S, end)
+        days.append({"start": d0, "end": d1,
+                     "units": units(slice_series(series, d0, d1),
+                                    [f for f in findings if f.start < d1 and f.end > d0])})
+        d0 += DAY_S
+    weeks = []
+    for k in range(1, int(scope.get("baseline_weeks") or 4) + 1):
+        a, b = start - k * WEEK_S, start - (k - 1) * WEEK_S
+        weeks.append({"week": k, "units": units(slice_series(baseline, a, b), [])})
+    return {"units": [_round_unit(u) for u in whole], "models": models, "days": days,
+            "weeks": weeks}
+
+
+def _round_unit(u: Any) -> dict:
+    from .health import _round
+
+    return _round(dict(u.__dict__))
+
+
+def load_keys(folder: Any, keys: Iterable[Any], *, baseline: bool = True
+              ) -> tuple[dict, dict]:
+    """The report and baseline series of just these keys, reading only the (region, signal)
+    files they live in."""
+    from .series import from_parquet_bytes
+    from .store import NotFound, join
+
+    want: dict[tuple[str, str], set] = {}
+    for k in keys:
+        if k.region:
+            want.setdefault((k.region, k.signal), set()).add(k)
+    smap, bmap = {}, {}
+    for (region, signal), ks in sorted(want.items()):
+        base = f"collect/{fs_name(region)}/{fs_name(signal)}"
+        for path, target in ((f"{base}.parquet", smap),
+                             *(((f"{base}.baseline.parquet", bmap),) if baseline else ())):
+            try:
+                data = folder.store.read(join(folder.prefix, path))
+            except NotFound:
+                continue
+            for s in from_parquet_bytes(data):
+                if s.key in ks:
+                    target[s.key] = s
+    return smap, bmap
+
+
+def _peer_keys(findings: Sequence[Any], groups: Mapping[str, Sequence[str]]) -> set:
+    """Each finding's series and the same series in every region of the finding's groups."""
+    from .series import SeriesKey
+
+    out = set()
+    for f in findings:
+        out.add(f.key)
+        for rs in groups.values():
+            if f.key.region in rs:
+                out |= {SeriesKey(f.key.signal, r, f.key.service, f.key.labels) for r in rs}
+    return out
+
 
 def peers_from_summaries(folder: Any, regions: Sequence[Mapping[str, Any]], settings: Any,
                          groups: Mapping[str, Sequence[str]], tiers: Mapping[str, int]
@@ -540,11 +622,8 @@ def fan_in(folder: Any, scope: Mapping[str, Any], settings: Any, *,
     collected = [r for r in regions
                  if (read_json(folder, f"coverage/{fs_name(r['key'])}.json") or {})
                  .get("status") == "collected"]
-    series, baseline, findings = [], [], []
+    findings = []
     for r in collected:
-        rep, base = read_region_series(folder, r["key"])
-        series += rep
-        baseline += base
         findings += [Finding.from_dict(d)
                      for d in read_jsonl(folder, f"findings/{fs_name(r['key'])}.jsonl")]
     tiers = {r["key"]: int(r.get("tier", 2)) for r in regions}
@@ -555,7 +634,8 @@ def fan_in(folder: Any, scope: Mapping[str, Any], settings: Any, *,
     findings = sort_findings(findings + peers)
     folder.put("findings.jsonl", jsonl(f.to_dict() for f in findings))
 
-    smap = {s.key: s for s in series}
+    # Only the series findings sit on are read (for who-moved-first), never the whole fleet.
+    smap, _b = load_keys(folder, {f.key for f in findings}, baseline=False)
     gs = settings.group
     # SLOW AND ACUTE APART. A window that lasts days (a leak, a drift) overlaps every short
     # incident of the same service in its time, so grouping them together chains unrelated
@@ -574,19 +654,64 @@ def fan_in(folder: Any, scope: Mapping[str, Any], settings: Any, *,
                  "status": "resolved"} for q in prev if q.get("id") not in matched]
     folder.put("problems.json", dumps({"problems": problems, "resolved": resolved}))
 
-    period = (int(scope["period"]["start"]), int(scope["period"]["end"]))
-    skills = list((scope.get("health_model") or {}).get("skills") or [])
-    health = health_for(series, findings, settings, regions, skills, period) if series else {
-        "fleet": {"name": "fleet", "grade": "Unknown", "score": None, "availability": None},
-        "groups": [], "regions": [], "units": [], "models": []}
-    health["heatmap"] = heatmap(series, findings, settings, regions, skills, period)
-    health["history"] = availability_history(baseline, settings, regions, skills, period[0],
-                                             int(scope.get("baseline_weeks") or 4))
+    health = health_from_summaries(folder, scope, collected, regions, settings)
     folder.put("health.json", dumps(health))
     return {"findings": len(findings), "peer_findings": len(peers), "problems": len(problems),
             "resolved": len(resolved), "regions_collected": len(collected),
             "fleet_grade": (health.get("fleet") or {}).get("grade"),
             "fleet_score": (health.get("fleet") or {}).get("score")}
+
+
+def health_from_summaries(folder: Any, scope: Mapping[str, Any],
+                          collected: Sequence[Mapping[str, Any]],
+                          regions: Sequence[Mapping[str, Any]], settings: Any) -> dict[str, Any]:
+    """Fleet health, the heatmap and the history, rolled up from the shards' health summaries
+    (health.rollup), with no raw series."""
+    from .health import rollup, unit_from_dict
+    from .report import iso
+
+    info = _health_regions(regions)
+    sums = [read_json(folder, f"health/{fs_name(r['key'])}.json") or {} for r in collected]
+    units = [unit_from_dict(u) for s in sums for u in s.get("units") or []]
+    models = [m for s in sums for m in s.get("models") or []]
+    if units:
+        health = rollup(units, models, settings, regions=info).to_dict()
+    else:
+        health = {"fleet": {"name": "fleet", "grade": "Unknown", "score": None,
+                            "availability": None}, "groups": [], "regions": [], "units": [],
+                  "models": []}
+    start, end = int(scope["period"]["start"]), int(scope["period"]["end"])
+    day_starts = list(range(start, end, DAY_S))
+    cells: dict[str, list[dict]] = {r["key"]: [] for r in regions}
+    for i, d0 in enumerate(day_starts):
+        day_units = [unit_from_dict(u) for s in sums
+                     for u in ((s.get("days") or [])[i:i + 1] or [{}])[0].get("units") or []]
+        by = {r.name: r for r in rollup(day_units, models, settings, regions=info).regions} \
+            if day_units else {}
+        for r in regions:
+            got = by.get(r["key"])
+            cells[r["key"]].append({"day": (iso(d0) or "")[:10],
+                                    "grade": got.grade if got else "Unknown",
+                                    "score": None if got is None or got.score is None
+                                    else round(float(got.score), 6)})
+    health["heatmap"] = {"days": [(iso(d) or "")[:10] for d in day_starts],
+                         "rows": [{"region": r["key"], "tier": r.get("tier"),
+                                   "groups": list(r.get("groups") or []),
+                                   "cells": cells[r["key"]]} for r in regions]}
+    per_week = []
+    for k in range(1, int(scope.get("baseline_weeks") or 4) + 1):
+        wk = [unit_from_dict(u) for s in sums for w in s.get("weeks") or []
+              if w.get("week") == k for u in w.get("units") or []]
+        if not wk:
+            continue
+        av = rollup(wk, models, settings, regions=info).fleet.availability
+        if av is not None:
+            per_week.append({"week": k, "availability": float(av)})
+    vals = [w["availability"] for w in per_week]
+    health["history"] = {"weeks": per_week,
+                         "last_week": vals[0] if per_week and per_week[0]["week"] == 1 else None,
+                         "avg_4w": float(np.mean(vals[:4])) if vals else None}
+    return health
 
 
 # ── validate, impact, render ──────────────────────────────────────────────────────────────────
@@ -613,8 +738,11 @@ def validate(folder: Any, scope: Mapping[str, Any], settings: Any, *,
     agent when S5 provides ``adjudicate`` and the org has it on, else stay inconclusive."""
     from . import verify as vf
 
-    series, baseline, findings = load_all(folder, scope)
-    ctx = vf.Context(series={s.key: s for s in series}, baseline={b.key: b for b in baseline},
+    from .detect.windows import Finding
+
+    findings = [Finding.from_dict(d) for d in read_jsonl(folder, "findings.jsonl")]
+    smap, bmap = load_keys(folder, _peer_keys(findings, scope.get("groups") or {}))
+    ctx = vf.Context(series=smap, baseline=bmap,
                      settings=settings,
                      tiers={r["key"]: int(r.get("tier", 2)) for r in scope.get("regions") or []},
                      groups=scope.get("groups") or {}, requery=requery, alternate=alternate,
@@ -655,8 +783,10 @@ def render(folder: Any, scope: Mapping[str, Any], *, version: int, expires_at: s
     from . import report as rp
     from .render import confluence, html, markdown
 
-    series, baseline, findings = load_all(folder, scope)
-    smap, bmap = {s.key: s for s in series}, {b.key: b for b in baseline}
+    from .detect.windows import Finding
+
+    findings = [Finding.from_dict(d) for d in read_jsonl(folder, "findings.jsonl")]
+    smap, bmap = load_keys(folder, {f.key for f in findings})
     period = (int(scope["period"]["start"]), int(scope["period"]["end"]))
     grouped = read_json(folder, "problems.json") or {}
     health = read_json(folder, "health.json") or {}

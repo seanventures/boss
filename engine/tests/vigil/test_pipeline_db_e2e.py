@@ -91,6 +91,7 @@ def _drive(eng, project_id: str, run_id: str, *, budget_s: float = 3600) -> str:
 def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
     from boss_engine.vigil import operations, regions, runs, sources_config, tasks
     from boss_engine.vigil.demo import demo_dashboard, load_demo, regions_catalogue
+    from boss_engine.vigil.demo.health_model import demo_health_model
     from boss_engine.vigil.store import RunFolder, read_manifest
 
     settings = get_settings()
@@ -117,6 +118,7 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
         task = tasks.create_task(c, settings, org, {
             "name": "Weekly fleet health", "signal_set_id": sset["id"], "source_id": src["id"],
             "region_selector": {"groups": ["Big-6", "Frontier", "Standard"]},
+            "health_model": {"standard": True, "skills": [demo_health_model()]},
             "schedule": {"cadence": "weekly", "weekday": 0, "hour": 6, "minute": 0}},
             actor="e2e")
         assert task["schedule"] and task["schedule"]["enabled"], task
