@@ -141,9 +141,7 @@ def test_rate_limits_and_throttles_are_never_in_memory():
 
 
 #: Limits still counted in memory, each a BOSSAPP-1640 follow-up. Shrink only.
-LIMITS_STILL_IN_MEMORY: set[str] = {
-    'engine/boss_engine/services/model_rate_limiter.py:_singleton',
-}
+LIMITS_STILL_IN_MEMORY: set[str] = set()
 
 
 def test_the_inventory_summary():

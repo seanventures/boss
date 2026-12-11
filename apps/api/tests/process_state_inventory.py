@@ -438,8 +438,8 @@ SINGLETONS: dict[str, tuple[str, str, str, str]] = {
         ''),
     'apps/api/app/routers/itsm_connectors.py:_RECEIPT_STORE': ('registry', '', 'a handle to the ITSM receipts and audit tables (DbReceiptStore); the same in every process',
         ''),
-    'engine/boss_engine/services/model_rate_limiter.py:_singleton': ('truth', 'M', 'ModelRateLimiter: per-provider concurrency, pacing and AIMD backoff lanes in memory; shared Postgres slots only cover concurrency',
-        'move pacing/backoff into model_call_slots (SharedModelSlots already has AIMD cap + backoff); local lane only as process floor'),
+    'engine/boss_engine/services/model_rate_limiter.py:_singleton': ('process', '', "the limiter handle; with the install-wide lanes its own lane is only a conservative floor used when the database cannot be reached (concurrency, AIMD cap, backoff and pacing are model_call_lanes / model_call_slots)",
+        ''),
     'engine/boss_engine/services/provider_terms.py:_TERMS': ('registry', '', 'a handle to provider_terms_facts / provider_terms_disclosures; the same in every process',
         ''),
 }

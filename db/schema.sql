@@ -4334,6 +4334,9 @@ CREATE TABLE IF NOT EXISTS model_call_lanes (
   successes INTEGER NOT NULL DEFAULT 0,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- PACING, SHARED (BOSSAPP-1642, model_call_slots.pace_of): the earliest the lane's next call may
+-- start, moved in the transaction that grants a slot, so N worker processes pace as one.
+ALTER TABLE model_call_lanes ADD COLUMN IF NOT EXISTS next_start_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS workload_profiles (
   kind TEXT PRIMARY KEY,
