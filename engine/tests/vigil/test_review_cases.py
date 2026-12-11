@@ -6,7 +6,7 @@ import math
 import numpy as np
 import pytest
 
-from boss_engine.vigil.detect import detect, severity
+from boss_engine.vigil.detect import Finding, detect, severity
 from boss_engine.vigil.detect.suite import peers_fan_in
 from boss_engine.vigil.health import RegionInfo, compute_health, validate_skill
 from boss_engine.vigil.series import SeriesKey, SignalMeta, make_series
@@ -328,25 +328,46 @@ def test_r2_utc_data_is_not_flagged():
     assert notices == []
 
 
-@pytest.mark.parametrize("frac", [0.05, 0.15])
-def test_r2_an_hour_long_gap_costs_availability_and_is_named(frac):
+def test_r2_an_hour_long_gap_is_excluded_named_and_caps_at_watch():
     v = np.full(N, 0.9999)
-    v[1000:1000 + int(frac * N)] = np.nan
+    v[1000:1000 + int(0.15 * N)] = np.nan            # one 15% gap (25 h)
     u = compute_health([_av("r1", "s", v)], []).units[0]
-    assert u.grade != "Healthy"
-    assert any("h without data" in w for w in u.why)
+    assert u.grade == "Watch" and not u.availability_missed
+    assert u.availability == pytest.approx(0.9999)   # excluded, not counted as down
+    assert any("25.2 h without data, excluded" in w for w in u.why)
+    big = np.full(N, 0.9999)
+    big[1000:1000 + int(0.30 * N)] = np.nan          # 30%: below min_coverage
+    assert compute_health([_av("r1", "s", big)], []).units[0].grade == "Unknown"
     short = np.full(N, 0.9999)
-    short[1000:1006] = np.nan                       # 30 minutes: below gap_min_s
+    short[1000:1006] = np.nan                        # 30 minutes: below gap_min_s
     assert compute_health([_av("r1", "s", short)], []).units[0].grade == "Healthy"
 
 
-def test_r2_a_gap_in_data_plane_traffic_is_named():
+def test_r2_a_real_outage_next_to_a_gap_still_counts():
+    v = np.full(N, 0.9999)
+    v[1000:1000 + int(0.10 * N)] = np.nan
+    v[200:260] = 0.0                                 # 5 h down while data is present
+    u = compute_health([_av("r1", "s", v)], []).units[0]
+    assert u.availability_missed and u.score <= 69
+
+
+def test_r2_a_gap_in_data_plane_traffic_is_named_and_drops_still_count():
     tr = np.full(N, 60.0)
     tr[1000:1000 + int(0.15 * N)] = np.nan
     s = [_av("r1", "s", np.full(N, 0.9999)),
          _av("r1", "s", tr, sig="rps", kind="traffic", plane="data", unit="req/s")]
     u = compute_health(s, []).units[0]
-    assert u.grade != "Healthy" and any("rps" in w and "without data" in w for w in u.why)
+    assert u.grade == "Watch" and any("rps" in w and "excluded" in w for w in u.why)
+    tr2 = tr.copy()
+    tr2[200:236] = 0.0                               # a drop with data present
+    drop = Finding(id="d", key=s[1].key, kind="anomaly", direction="down",
+                   start=int(s[1].t[200]), end=int(s[1].t[235]) + STEP, peak_ts=int(s[1].t[200]),
+                   observed=0.0, expected=60.0, band_lo=50.0, band_hi=70.0, z=-20.0,
+                   p_value=1e-12, magnitude_rel=-1.0, duration_s=36 * STEP,
+                   detectors={"counts": 20.0}, severity=80)
+    s2 = [s[0], _av("r1", "s", tr2, sig="rps", kind="traffic", plane="data", unit="req/s")]
+    u2 = compute_health(s2, [drop]).units[0]
+    assert u2.availability < u.availability and any("below expected" in w for w in u2.why)
 
 
 def test_r2_peer_fan_in_matches_one_process_over_many_groups():

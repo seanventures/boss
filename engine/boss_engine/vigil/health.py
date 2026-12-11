@@ -29,8 +29,11 @@ the weighted mean (availability 0.5, latency 0.2, errors 0.15, saturation 0.1, a
 
 - a **missed availability objective caps the score at 69**;
 - a stretch of an hour or more (``gap_min_s``) with no data in an availability SLI or a
-  data-plane traffic series is **unknown time**: it is not counted as good time, and the
-  grade's "why" names it with its length;
+  data-plane traffic series is a **monitoring gap, not an outage**: it is left out of both the
+  good and the total time, the grade's "why" names it with its length, and the grade is
+  capped at **Watch** (the period is uncertain, not bad). Real outages are unaffected: an SLI
+  below target in the data that exists, or a traffic drop while data is present, still
+  counts;
 - **unknown availability** makes the unit **Unknown**, never good: no SLI at all, or an SLI
   (or a data-plane traffic series) with less than ``min_coverage`` (80%) of the period
   present. A gap is never read as "up" or as "nothing lost".
@@ -350,7 +353,6 @@ def long_gaps(s: Series, min_s: int) -> tuple[float, float]:
 def _availability(series: list[Series], findings: list[Finding], model: Model,
                   ) -> tuple[Optional[float], Optional[str], list[str]]:
     why: list[str] = []
-    gap_cost = 0.0   # share of the period an availability or data-plane series went dark
     pin = model.slis.get("availability")
     cands = []
     for s in series:
@@ -377,10 +379,9 @@ def _availability(series: list[Series], findings: list[Finding], model: Model,
             a = _wmean(np.clip(v, 0, 1), s.volume if src == "request" else None)
             share, hours = long_gaps(s, model.gap_min_s)
             if a is not None and share > 0:
-                # an hour or more without data is unknown time: never counted as good time
-                a *= 1.0 - share
-                why.append(f"{s.key.signal}: {hours:.1f} h without data, counted as not "
-                           "available")
+                # a monitoring gap is not an outage: left out of good and total time alike,
+                # named, and the grade is capped at Watch (see _unit)
+                why.append(f"{s.key.signal}: {hours:.1f} h without data, excluded")
             vals.append(a)
         vals = [v for v in vals if v is not None]
         if vals:
@@ -398,9 +399,8 @@ def _availability(series: list[Series], findings: list[Finding], model: Model,
             return None, None, why
         share, hours = long_gaps(s, model.gap_min_s)
         if share > 0:
-            gap_cost = max(gap_cost, share)
-            why.append(f"data-plane traffic {s.key.signal}: {hours:.1f} h without data, counted "
-                       "as not served")
+            why.append(f"data-plane traffic {s.key.signal}: {hours:.1f} h without data, "
+                       "excluded")
         served = _nansum(s.v)
         lost = 0.0
         for f in findings:
@@ -415,7 +415,7 @@ def _availability(series: list[Series], findings: list[Finding], model: Model,
     if lost_share is not None:
         if lost_share > 0:
             why.append(f"traffic {lost_share:.2%} below expected (data plane)")
-        keep = (1.0 - lost_share) * (1.0 - gap_cost)
+        keep = 1.0 - lost_share
         if a_sli is None:
             return keep, "traffic", why
         return a_sli * keep, src_name, why
@@ -524,6 +524,9 @@ def _unit(region, service, series: list[Series], findings: list[Finding],
     score = num / den if den > 0 else comp["availability"]
     if missed:
         score = min(score, model.cap)
+    if any(w.endswith("without data, excluded") for w in why):
+        # a monitoring gap makes the period uncertain: at best Watch, never Healthy
+        score = min(score, model.grades["healthy"] - 1.0)
     return UnitHealth(region=region, service=service, score=float(score),
                       grade=grade(score, model.grades), availability=a,
                       availability_source=src, availability_missed=missed, components=comp,
