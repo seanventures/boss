@@ -15,7 +15,14 @@ class ZeroTokenJobCreateBody(BaseModel):
     project_id: str = Field(min_length=1, max_length=200)
     name: str = Field(min_length=1, max_length=200)
     kind: str = Field(pattern="^(script|command|change_monitor)$")
-    cadence: str = Field(default="interval", pattern="^(interval|hourly|daily|weekly)$")
+    # When the job runs by itself, counted from its LAST RUN: "daily" is every 24h after the last
+    # run (it drifts; not a fixed time of day). "manual" (the default) runs only on Run.
+    cadence: str = Field(
+        default="manual", pattern="^(manual|interval|hourly|daily|weekly)$",
+        description="When the job runs by itself, counted from its last run: 'manual' (default) "
+                    "only when Run is pressed; 'interval' every interval_minutes; 'hourly' every "
+                    "60 minutes; 'daily' every 24 hours after the last run (it drifts with the "
+                    "runs, not a fixed time of day); 'weekly' every 7 days after the last run.")
     interval_minutes: int = Field(default=15, ge=1, le=10080)
     command_spec: dict[str, Any] = Field(default_factory=dict)
     watch_target: dict[str, Any] = Field(default_factory=dict)
@@ -27,6 +34,12 @@ class ZeroTokenRunBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     project_id: str = Field(min_length=1, max_length=200)
     actor: Optional[str] = None
+
+
+class ZeroTokenTickBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    actor: Optional[str] = None
+    limit: int = Field(default=10, ge=1, le=50)
 
 
 class LearnedSkillsDetectBody(BaseModel):
@@ -48,6 +61,7 @@ def build_zero_token_and_learned_skills_router(
     engine,
     require_reader: Callable[..., None],
     require_write_actor: Callable[..., str],
+    operable: Optional[Callable[..., list[str]]] = None,
 ) -> APIRouter:
     from boss_engine.services import learned_skills, zero_token_jobs
 
@@ -63,6 +77,9 @@ def build_zero_token_and_learned_skills_router(
     @router.post("/v1/zero-token-jobs", status_code=201)
     @permit(P.WORKFLOW_SCHEDULE_MANAGE, scope=Scope.project(body="project_id"))
     def create_zero_token_job(payload: ZeroTokenJobCreateBody) -> dict:
+        """Create a zero-token job or change-only monitor. Its `cadence` says when it runs by
+        itself, counted from its last run: 'manual' (the default) only when Run is pressed;
+        'daily' is every 24 hours after the last run, so it drifts, not a fixed time of day."""
         with begin(engine) as c:
             actor = require_write_actor(c, payload.project_id, payload.actor, "workflow_manage")
             try:
@@ -93,6 +110,23 @@ def build_zero_token_and_learned_skills_router(
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             except zero_token_jobs.ZeroTokenJobError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/v1/zero-token-jobs/tick")
+    @permit(P.SYSTEM_OPERATE, scope=Scope.org())
+    def tick_zero_token_jobs(payload: ZeroTokenTickBody) -> dict:
+        """Run every zero-token job whose cadence has come round (BOSSAPP-1672). Called by the
+        worker once a minute. Install-wide; the caller's authority is checked project by
+        project (`operable`), and each due run is claimed once across every worker and API
+        process (zero_token_jobs.claim), so nothing is held here."""
+        from boss_engine.db import background
+
+        with background():
+            with begin(engine) as c:
+                due = zero_token_jobs.due_project_ids(c)
+                allowed = operable(c, due, payload.actor) if operable is not None else due
+            if not allowed:
+                return {"due": 0, "ran": []}
+            return zero_token_jobs.run_due(engine, project_ids=allowed, limit=payload.limit)
 
     @router.get("/v1/zero-token-jobs/{job_id}/runs")
     @permit(P.WORKFLOW_READ, scope=Scope.project(query="project_id"))
