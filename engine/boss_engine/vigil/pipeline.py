@@ -515,54 +515,6 @@ def health_for(series: Sequence[Any], findings: Sequence[Any], settings: Any,
                           skills=list(skills or ())).to_dict()
 
 
-def heatmap(series: Sequence[Any], findings: Sequence[Any], settings: Any,
-            regions: Sequence[Mapping[str, Any]], skills: Sequence[Mapping],
-            period: tuple[int, int]) -> dict[str, Any]:
-    """Regions x days: each day of the period scored with the same health model."""
-    from .report import iso
-
-    start, end = period
-    days = []
-    d0 = start
-    while d0 < end:
-        days.append((d0, min(d0 + DAY_S, end)))
-        d0 += DAY_S
-    cells: dict[str, list[dict]] = {r["key"]: [] for r in regions}
-    for a, b in days:
-        day_series = slice_series(series, a, b)
-        day_findings = [f for f in findings if f.start < b and f.end > a]
-        h = health_for(day_series, day_findings, settings, regions, skills, (a, b)) \
-            if day_series else {"regions": []}
-        by = {r["name"]: r for r in h.get("regions") or []}
-        for r in regions:
-            got = by.get(r["key"])
-            cells[r["key"]].append({"day": (iso(a) or "")[:10], "grade": got["grade"] if got
-                                    else "Unknown", "score": got.get("score") if got else None})
-    rows = [{"region": r["key"], "tier": r.get("tier"), "groups": list(r.get("groups") or []),
-             "cells": cells[r["key"]]} for r in regions]
-    return {"days": [(iso(a) or "")[:10] for a, _b in days], "rows": rows}
-
-
-def availability_history(baseline: Sequence[Any], settings: Any,
-                         regions: Sequence[Mapping[str, Any]], skills: Sequence[Mapping],
-                         period_start: int, weeks: int) -> dict[str, Any]:
-    """Fleet availability in each baseline week (the same model, no findings): last week and the
-    4-week average the report compares against."""
-    per_week = []
-    for k in range(1, int(weeks) + 1):
-        a, b = period_start - k * WEEK_S, period_start - (k - 1) * WEEK_S
-        part = slice_series(baseline, a, b)
-        if not part:
-            continue
-        h = health_for(part, [], settings, regions, skills, (a, b))
-        av = (h.get("fleet") or {}).get("availability")
-        if av is not None:
-            per_week.append({"week": k, "availability": av})
-    vals = [w["availability"] for w in per_week]
-    return {"weeks": per_week, "last_week": vals[0] if per_week and per_week[0]["week"] == 1
-            else None, "avg_4w": float(np.mean(vals[:4])) if vals else None}
-
-
 def band_for(s: Any, base: Optional[Any], z: float = 3.0) -> tuple[list, list]:
     """The normal range at each point: the same 5 minutes of the week in the baseline weeks,
     median +/- z robust spreads."""
