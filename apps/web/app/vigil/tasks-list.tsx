@@ -12,7 +12,7 @@
  * period (idempotent: one run per period and definition version), Dry run, Pause / Resume.
  */
 import React, { useState } from "react";
-import { ArrowCounterClockwise, ArrowRight, Flask, Pause, Play, Plus, Repeat } from "@phosphor-icons/react";
+import { ArrowLeft, ArrowCounterClockwise, ArrowRight, Flask, FlowArrow, Pause, Play, Plus, Repeat } from "@phosphor-icons/react";
 
 import { Empty, Skeleton } from "../infra/kit";
 import {
@@ -21,6 +21,8 @@ import {
 } from "../../lib/vigil";
 import { Btn, Card, GradePill, Pill, ReadError, useHere, useVigilRead } from "./kit";
 import { countsText, useReport } from "./health-home";
+import { actorWords } from "../../lib/actor-words";
+import { useIdentity } from "../../components/identity/identity-provider";
 import { vgWrite } from "./write";
 
 export function TasksTab({ selected, onRun, onNew, onSelect }: {
@@ -111,6 +113,8 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
   const runs = useVigilRead<{ runs: TaskRun[] }>(taskRunsUrl(taskId), 10_000);
   const versions = useVigilRead<{ versions: { version: number; created_by: string; created_at: string | null }[] }>(taskVersionsUrl(taskId), 120_000);
   const [busy, setBusy] = useState<string | null>(null);
+  const viewer = useIdentity().me?.principal_id ?? null;
+  const who = (actor: string | null | undefined) => actorWords(actor, null, viewer);
   const t = task.data?.task;
   if (task.loading) return <Skeleton testId="vg-task-loading" />;
   if (!t) return <><ReadError error={task.error} onRetry={task.refresh} what="This task" /><Empty testId="vg-task-missing">No such task.</Empty></>;
@@ -135,7 +139,7 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
   return (
     <div className="vg-col" data-testid="vg-task-detail">
       <div className="vg-head">
-        <button type="button" className="text-link" onClick={onBack} data-testid="vg-task-back">← Tasks</button>
+        <Btn icon={ArrowLeft} onClick={onBack} testId="vg-task-back" title="Back">Tasks</Btn>
         <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>{t.name}</h2>
         <Pill tone={t.status === "active" ? "ok" : "mut"}>{t.status === "active" ? "Active" : t.status === "paused" ? "Paused" : "Archived"}</Pill>
         <span className="vg-sub">v{t.version} · {t.schedule ? t.schedule.describes : "on demand"}</span>
@@ -169,7 +173,7 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
           <ReadError error={versions.error} onRetry={versions.refresh} what="Versions" />
           {(versions.data?.versions ?? []).map((v) => (
             <div key={v.version} className="vg-head" style={{ gap: 8 }} data-testid={`vg-task-v${v.version}`}>
-              <span className="vg-mono">v{v.version}</span><span className="vg-s">{v.created_by} · {shortDate(v.created_at)}</span>
+              <span className="vg-mono">v{v.version}</span><span className="vg-s">by {who(v.created_by)} · {shortDate(v.created_at)}</span>
               <span className="vg-spacer" />
               {v.version !== t.version ? (
                 <Btn icon={ArrowCounterClockwise} permission="vigil:manage" busy={busy === `v${v.version}`}
@@ -192,14 +196,15 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
                       onClick={() => { if (r.vigil_run_id) onRun(r.vigil_run_id); }}>
                     <td className="vg-mono vg-nowrap">{r.created_at?.replace("T", " ").slice(0, 16) ?? "—"}</td>
                     <td>{{ schedule: "Schedule", run_now: "Run now", rerun: "Rerun", dry_run: "Dry run" }[r.trigger] ?? r.trigger}
-                      <div className="vg-s">{r.actor} · v{r.task_version}</div></td>
+                      <div className="vg-s">{r.trigger === "schedule" ? "on schedule" : `by ${who(r.actor)}`} · v{r.task_version}</div></td>
                     <td className="vg-nowrap">{periodText(r.period_start, r.period_end)}{r.report_version ? <div className="vg-s">report v{r.report_version}</div> : null}</td>
                     <td><Pill tone={r.vigil_status === "complete" ? "ok" : r.vigil_status === "failed" || r.workflow_status === "failed" ? "bad" : "info"}>
                       {r.vigil_status ?? r.workflow_status ?? "starting"}</Pill></td>
-                    <td className="vg-s">{countsText(r.counts)}</td>
+                    <td className="vg-s">{r.vigil_status === "complete" ? countsText(r.counts) : "—"}</td>
                     <td onClick={(e) => e.stopPropagation()}>
                       {r.vigil_run_id ? <Btn icon={ArrowRight} testId={`vg-task-run-open-${r.workflow_run_id}`} onClick={() => onRun(r.vigil_run_id as string)}>Open</Btn>
-                        : <a className="text-link" href={here({ area: "delivery_workflows", wfr: r.workflow_run_id, view: null, task: null })}>Workflow run</a>}
+                        : <a className="button secondary vg-sm" href={here({ area: "delivery_workflows", wfr: r.workflow_run_id, view: null, task: null })}
+                             title="Every step of this run, its time and tokens, in Workflows"><FlowArrow size={15} aria-hidden />Workflow run</a>}
                     </td>
                   </tr>
                 ))}

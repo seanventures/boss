@@ -20,7 +20,7 @@
 import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  ArrowSquareOut, ChatCircleDots, FileText, Heartbeat, ListChecks, Lock, LockOpen, Plus,
+  ArrowLeft, ArrowSquareOut, ChatCircleDots, FileText, Heartbeat, ListChecks, Lock, LockOpen, Plus,
 } from "@phosphor-icons/react";
 
 import { AreaHead, Empty, Skeleton, useUrlState, writeUrl, type HeadTab } from "../infra/kit";
@@ -377,7 +377,7 @@ function ProblemDetail({ run, p, onBack }: { run: VigilRun; p: ReportProblem; on
   return (
     <div className="vg-col" data-testid="vg-problem">
       <div className="vg-head">
-        <button type="button" className="text-link" onClick={onBack} data-testid="vg-problem-back">← Problems</button>
+        <Btn icon={ArrowLeft} onClick={onBack} testId="vg-problem-back" title="Back">Problems</Btn>
         <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>{p.title}</h2>
         <Pill tone={sev.tone}>{sev.word} · {p.severity}</Pill>
         <Pill tone={v.tone}>{v.word}</Pill>
@@ -542,7 +542,7 @@ function ReportView({ run, doc, versions, onBack, onVersion, onChanged }: {
   return (
     <div className="vg-col" data-testid="vg-report-view">
       <div className="vg-head">
-        <button type="button" className="text-link" onClick={onBack} data-testid="vg-report-back">← Reports</button>
+        <Btn icon={ArrowLeft} onClick={onBack} testId="vg-report-back" title="Back">Reports</Btn>
         {f ? <GradeTile score={f.score} grade={f.grade} testId="vg-report-grade" /> : null}
         <div className="vg-col" style={{ gap: 2, flex: "1 1 260px" }}>
           <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>{doc?.task.name ?? run.task_id} · {periodText(run.period_start, run.period_end)}</h2>

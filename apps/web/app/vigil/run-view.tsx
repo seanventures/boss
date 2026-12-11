@@ -14,13 +14,14 @@
  * Pressing a step shows its evidence: the files it wrote, each opened through the API.
  */
 import React, { useState } from "react";
+import { ArrowLeft } from "@phosphor-icons/react";
 
 import { Empty, Skeleton } from "../infra/kit";
 import {
   contentReadError, fmtBytes, groupsUrl, lanesFor, periodText, regionsInScope, regionsUrl, runFileUrl, runUrl, settingsUrl, stepsFromFiles,
   type SettingsView, type StepKey, type VigilGroup, type VigilRegion, type VigilRun,
 } from "../../lib/vigil";
-import { Card, Lanes, Pill, Pipeline, ReadError, StoreLine, useVigilRead } from "./kit";
+import { Btn, Card, Lanes, Pill, Pipeline, ReadError, StoreLine, useVigilRead } from "./kit";
 import { HIDDEN_RUN, RunState, countsText, useRunJson, useRunManifest } from "./health-home";
 
 export function RunView({ runId, onBack }: { runId: string; projectId: string; onBack: () => void }) {
@@ -37,7 +38,7 @@ export function RunView({ runId, onBack }: { runId: string; projectId: string; o
   if (!r) {
     return (
       <>
-        <button type="button" className="text-link" onClick={onBack} data-testid="vg-run-back">← Tasks</button>
+        <Btn icon={ArrowLeft} onClick={onBack} testId="vg-run-back" title="Back">Tasks</Btn>
         {run.errorStatus === 404 || !run.error ? <Empty testId="vg-run-missing">{HIDDEN_RUN}</Empty>
           : <ReadError error={run.error} onRetry={run.refresh} what="This run" />}
       </>
@@ -57,7 +58,7 @@ export function RunView({ runId, onBack }: { runId: string; projectId: string; o
   return (
     <div className="vg-col" data-testid="vg-run">
       <div className="vg-head">
-        <button type="button" className="text-link" onClick={onBack} data-testid="vg-run-back">← Tasks</button>
+        <Btn icon={ArrowLeft} onClick={onBack} testId="vg-run-back" title="Back">Tasks</Btn>
         <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}><span className="vg-mono">{r.task_id}</span> · {periodText(r.period_start, r.period_end)}</h2>
         <RunState run={r} />
         {r.status === "running" ? <Pill tone="info">up to {atOnce} at once</Pill> : null}

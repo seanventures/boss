@@ -33,6 +33,8 @@ import {
 } from "../../lib/vigil";
 import { Btn, Card, Chip, ReadError, useVigilRead } from "./kit";
 import { vgWrite } from "./write";
+import { actorWords } from "../../lib/actor-words";
+import { useIdentity } from "../../components/identity/identity-provider";
 
 const KINDS = ["availability", "latency", "errors", "traffic", "saturation", "queue", "business", "other"];
 
@@ -49,6 +51,7 @@ export function SettingsTab({ projectId }: { projectId: string }) {
   const reg = useVigilRead<SettingsRegistry>(registryUrl(), 600_000);
   const engineList = useVigilRead<unknown>(enginesUrl(), 600_000);
   const gate = useGate("vigil:manage");
+  const viewer = useIdentity().me?.principal_id ?? null;
   const [edited, setEdited] = useState<SettingsObject | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -92,7 +95,7 @@ export function SettingsTab({ projectId }: { projectId: string }) {
       <div className="vg-head">
         <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>Vigil settings</h2>
         <span className="vg-sub" data-testid="vg-settings-version">
-          {org && org.version ? `version ${org.version} · ${org.updated_by ?? "someone"} · ${org.updated_at?.slice(0, 10) ?? ""}` : "the shipped defaults"}
+          {org && org.version ? `version ${org.version} · saved by ${actorWords(org.updated_by, null, viewer)} · ${org.updated_at?.slice(0, 10) ?? ""}` : "the shipped defaults"}
           {" · "}{countLeaves(view.data?.org.settings ?? {})} changed from the defaults
         </span>
         <span className="vg-spacer" />
@@ -523,6 +526,7 @@ function DataCard(ctx: Ctx) {
 // ── history ──────────────────────────────────────────────────────────────────────────────────
 
 function HistoryCard({ onRestore }: { onRestore: (settings: SettingsObject) => void }) {
+  const viewer = useIdentity().me?.principal_id ?? null;
   const h = useVigilRead<SettingsHistory>(settingsHistoryUrl(20), 300_000);
   return (
     <Card title={<><ClockCounterClockwise size={15} aria-hidden /> History</>} sub="newest first; restoring fills the form, Save keeps it" testId="vg-settings-history-card">
@@ -535,7 +539,7 @@ function HistoryCard({ onRestore }: { onRestore: (settings: SettingsObject) => v
               {h.data.history.map((v) => (
                 <tr key={v.version} data-testid={`vg-settings-v${v.version}`}>
                   <td className="vg-mono">v{v.version}</td>
-                  <td>{v.updated_by ?? "—"}</td>
+                  <td>{actorWords(v.updated_by, null, viewer)}</td>
                   <td className="vg-mono">{v.updated_at?.replace("T", " ").slice(0, 16) ?? "—"}</td>
                   <td>{countLeaves(v.settings)} knob{countLeaves(v.settings) === 1 ? "" : "s"}</td>
                   <td><Btn icon={ArrowCounterClockwise} testId={`vg-settings-restore-${v.version}`} onClick={() => onRestore(v.settings)}>Restore</Btn></td>

@@ -107,7 +107,7 @@ export function NewTask({ projectId, onClose, onCreated }: {
   return (
     <div className="vg-col" data-testid="vg-new-task">
       <div className="vg-head">
-        <button type="button" className="text-link" onClick={onClose} data-testid="vg-new-close">← Tasks</button>
+        <Btn icon={ArrowLeft} onClick={onClose} testId="vg-new-close" title="Back">Tasks</Btn>
         <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>New task</h2>
         <span className="vg-sub">{d.name}</span>
       </div>
