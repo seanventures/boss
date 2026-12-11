@@ -72,9 +72,13 @@ def test_the_built_in_roles_are_the_reviewed_sizes():
     # names a person or a service account. Owner, admin, operator; project scope; delegable.
     # +1 run_content:read (BOSSAPP-1522): open a run's sealed content (build files, step outputs,
     # run inputs, trace payloads). Owner, admin, operator; never viewer or auditor; delegable.
-    assert len(Permission) == 216
+    # +4 Operation Vigil (BOSSAPP-1675): vigil:read (every human role, delegable: regions,
+    # settings, the run index and a run's files through the API), vigil:manage (owner and admin,
+    # org: regions, groups, rules, settings), vigil:restricted_read (owner and admin, org:
+    # restricted region groups) and vigil:legal_hold (owner and admin, org, step-up, audited).
+    assert len(Permission) == 220
     sizes = {role: len(perms) for role, perms in ROLE_PERMISSIONS.items()}
-    assert sizes == {"owner": 208, "admin": 199, "operator": 104, "viewer": 52, "auditor": 66,
+    assert sizes == {"owner": 212, "admin": 203, "operator": 105, "viewer": 53, "auditor": 67,
                      "system_worker": 3, "system_collector": 1, "system_scim": 1,
                      "system_self_installer": 2, "system_host": 1}
 
@@ -139,4 +143,4 @@ def test_a_catalogue_that_breaks_a_rule_is_refused(mutate, message):
 
 
 def test_the_source_loads():
-    assert len(load().permissions) == 216
+    assert len(load().permissions) == 220

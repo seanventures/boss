@@ -1,0 +1,184 @@
+"""The run index (vigil_runs): ids, status, counts, the folder URI, checksum and expiry; never
+content (BOSSAPP-1675; DESIGN §4.1).
+
+    folder = runs.open_run(c, store, org_id=…, project_id=…, task_id=…, period_start=…, …)
+    folder.put("findings.jsonl", …)          # files go to the store, not here
+    runs.complete(c, folder, counts={"findings": 9, "problems": 2})
+
+`counts` is numbers only (also a CHECK on the table). A run's period is its folder's `<period>`
+level: `YYYYMMDDTHHMMZ-YYYYMMDDTHHMMZ`, so reruns of the same period sit side by side.
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Mapping, Optional
+
+from sqlalchemy import text
+
+from . import settings_store
+from .store import RunFolder, StoreError, VigilStore, part, run_prefix, store_for_uri
+
+STATUSES = ("running", "complete", "failed", "deleted")
+_COLUMNS = ("run_id, org_id, project_id, task_id, period_start, period_end, version, status, "
+            "store_uri, file_count, bytes, checksum, created_at, expires_at, deleted_at, "
+            "legal_hold, counts")
+
+
+class RunError(ValueError):
+    def __init__(self, message: str, status: int = 422) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(
+        timezone.utc)
+
+
+def period_key(start: datetime, end: datetime) -> str:
+    fmt = "%Y%m%dT%H%MZ"
+    return f"{_utc(start).strftime(fmt)}-{_utc(end).strftime(fmt)}"
+
+
+def clean_counts(counts: Optional[Mapping[str, Any]]) -> dict[str, float]:
+    """Numbers only, under short id-like names: never a finding's text."""
+    out: dict[str, float] = {}
+    for name, value in (counts or {}).items():
+        part(name, "count name")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise RunError(f"count {name!r} must be a number")
+        out[str(name)] = value
+    if len(out) > 64:
+        raise RunError("at most 64 counts per run")
+    return out
+
+
+def open_run(connection: Any, store: VigilStore, *, org_id: str, project_id: str, task_id: str,
+             period_start: datetime, period_end: datetime, version: int = 1,
+             retention_days: Optional[int] = None, run_id: Optional[str] = None,
+             now: Optional[datetime] = None) -> RunFolder:
+    """Index a new run (status running) and hand back its folder to write into. The expiry is
+    fixed now, from the org's retention (a task's ask, at most the ceiling)."""
+    if _utc(period_end) < _utc(period_start):
+        raise RunError("the period ends before it starts")
+    days = settings_store.retention_days(connection, org_id, retention_days)
+    created = _utc(now or datetime.now(timezone.utc))
+    expires = created + timedelta(days=days)
+    rid = run_id or f"vr_{uuid.uuid4().hex[:20]}"
+    prefix = run_prefix(org_id, task_id, period_key(period_start, period_end), rid)
+    connection.execute(text(
+        "INSERT INTO vigil_runs (run_id, org_id, project_id, task_id, period_start, period_end, "
+        "version, status, store_uri, created_at, expires_at) VALUES (:r, :o, :p, :t, :ps, :pe, "
+        ":v, 'running', :u, :c, :e)"),
+        {"r": rid, "o": org_id, "p": project_id, "t": task_id, "ps": _utc(period_start),
+         "pe": _utc(period_end), "v": int(version), "u": store.uri(prefix), "c": created,
+         "e": expires})
+    return RunFolder(store, prefix, run_id=rid, org_id=org_id, task_id=task_id,
+                     period=period_key(period_start, period_end), created_at=created,
+                     expires_at=expires)
+
+
+def complete(connection: Any, folder: RunFolder, *, counts: Optional[Mapping[str, Any]] = None,
+             status: str = "complete") -> dict[str, Any]:
+    """Seal the folder (manifest.json) and record its file count, bytes, checksum and counts."""
+    if status not in ("complete", "failed"):
+        raise RunError("a run ends complete or failed")
+    manifest = folder.manifest if folder.sealed else folder.seal()
+    done = connection.execute(text(
+        "UPDATE vigil_runs SET status = :s, file_count = :n, bytes = :b, checksum = :k, "
+        "counts = CAST(:c AS jsonb) WHERE run_id = :r AND status = 'running' RETURNING run_id"),
+        {"s": status, "n": len(manifest.files), "b": manifest.bytes, "k": manifest.checksum,
+         "c": json.dumps(clean_counts(counts)), "r": manifest.run_id}).first()
+    if done is None:
+        raise RunError("the run is not running (already ended or deleted)", 409)
+    return get(connection, manifest.run_id)
+
+
+def _shape(r: Mapping[str, Any]) -> dict[str, Any]:
+    def iso(v: Any) -> Optional[str]:
+        return v.isoformat() if v is not None else None
+
+    out = {k: r[k] for k in ("run_id", "org_id", "project_id", "task_id", "version", "status",
+                             "store_uri", "file_count", "bytes", "checksum", "legal_hold")}
+    out.update({k: iso(r[k]) for k in ("period_start", "period_end", "created_at", "expires_at",
+                                        "deleted_at")})
+    out["bytes"] = int(out["bytes"])
+    out["counts"] = dict(r["counts"] or {})
+    out["available"] = r["deleted_at"] is None
+    out["tombstone"] = None if r["deleted_at"] is None else {
+        "deleted_at": iso(r["deleted_at"]), "by": "retention"}
+    # Never hand the browser a store location: the console reads files through the API.
+    out.pop("store_uri")
+    return out
+
+
+def get(connection: Any, run_id: str, *, org_id: Optional[str] = None) -> Optional[dict]:
+    sql = f"SELECT {_COLUMNS} FROM vigil_runs WHERE run_id = :r"
+    args: dict[str, Any] = {"r": run_id}
+    if org_id is not None:
+        sql += " AND org_id = :o"
+        args["o"] = org_id
+    r = connection.execute(text(sql), args).mappings().first()
+    return _shape(r) if r else None
+
+
+def row(connection: Any, run_id: str, *, org_id: Optional[str] = None) -> Optional[dict]:
+    """The raw index row (with store_uri), for the engine only."""
+    sql = f"SELECT {_COLUMNS} FROM vigil_runs WHERE run_id = :r"
+    args: dict[str, Any] = {"r": run_id}
+    if org_id is not None:
+        sql += " AND org_id = :o"
+        args["o"] = org_id
+    r = connection.execute(text(sql), args).mappings().first()
+    return dict(r) if r else None
+
+
+def list_runs(connection: Any, org_id: str, *, project_id: Optional[str] = None,
+              task_id: Optional[str] = None, status: Optional[str] = None,
+              include_deleted: bool = True, limit: int = 100) -> list[dict]:
+    where, args = ["org_id = :o"], {"o": org_id, "l": max(1, min(int(limit), 500))}
+    if project_id:
+        where.append("project_id = :p")
+        args["p"] = project_id
+    if task_id:
+        where.append("task_id = :t")
+        args["t"] = task_id
+    if status:
+        if status not in STATUSES:
+            raise RunError(f"status is one of {', '.join(STATUSES)}")
+        where.append("status = :s")
+        args["s"] = status
+    if not include_deleted:
+        where.append("deleted_at IS NULL")
+    rows = connection.execute(text(
+        f"SELECT {_COLUMNS} FROM vigil_runs WHERE {' AND '.join(where)} "
+        "ORDER BY period_start DESC, version DESC, created_at DESC LIMIT :l"), args).mappings()
+    return [_shape(r) for r in rows]
+
+
+def folder_of(settings: Any, run: Mapping[str, Any], *, store: Optional[VigilStore] = None
+              ) -> tuple[VigilStore, str]:
+    """The store and folder prefix of an index row (refuses a deleted run)."""
+    if run.get("deleted_at") is not None:
+        raise RunError("the run's files were deleted by retention", 410)
+    try:
+        return store_for_uri(settings, str(run["store_uri"]), store=store)
+    except StoreError as error:
+        raise RunError(str(error), 409) from None
+
+
+def set_legal_hold(connection: Any, run_id: str, *, org_id: str, on: bool) -> Optional[dict]:
+    """Hold (or release) a run's folder from retention. Row-locked: a sweep deleting this run
+    waits for the change, and a held run is never deleted (retention.sweep re-reads it locked)."""
+    r = connection.execute(text(
+        "SELECT run_id, deleted_at FROM vigil_runs WHERE run_id = :r AND org_id = :o FOR UPDATE"),
+        {"r": run_id, "o": org_id}).first()
+    if r is None:
+        return None
+    if r[1] is not None:
+        raise RunError("the run's files were already deleted by retention", 410)
+    connection.execute(text("UPDATE vigil_runs SET legal_hold = :h WHERE run_id = :r"),
+                       {"h": bool(on), "r": run_id})
+    return get(connection, run_id)

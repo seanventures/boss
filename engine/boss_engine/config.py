@@ -88,6 +88,20 @@ class Settings(BaseSettings):
     # remote = only when the sandbox is not on this box (local sandboxes already
     # keep a warm checkout via lineage_sandbox).
     workspace_snapshots: str = Field(default="off", alias="BOSS_WORKSPACE_SNAPSHOTS")
+    # OPERATION VIGIL'S FILE STORE (BOSSAPP-1675, boss_engine/vigil/store). Metric aggregates,
+    # findings, validation evidence, reports and root-cause notes live in files here, NEVER in
+    # Postgres. `local` (default): a directory, on an install the boss_community_vigil volume the
+    # api and worker both mount; `s3`: the S3_* store above, for installs with several API hosts.
+    vigil_store: str = Field(default="local", alias="BOSS_VIGIL_STORE")
+    # The local store's root. Unset: `vigil` beside the artifacts directory.
+    vigil_root: Optional[str] = Field(default=None, alias="BOSS_VIGIL_ROOT")
+    # The key prefix inside S3_BUCKET, and the server-side encryption asked for ('' = none).
+    vigil_s3_prefix: str = Field(default="vigil", alias="BOSS_VIGIL_S3_PREFIX")
+    vigil_s3_sse: str = Field(default="AES256", alias="BOSS_VIGIL_S3_SSE")
+    # How often the retention sweeper looks for expired run folders (0 = off). One API process
+    # sweeps per pass (lease `vigil.retention`); a folder outlives its expiry by at most this.
+    vigil_retention_minutes: int = Field(default=60, alias="BOSS_VIGIL_RETENTION_MINUTES",
+                                         ge=0, le=24 * 60)
     # A run lineage's full snapshots, and the lockfile-keyed dependency seeds, are
     # reaped after these TTLs (resource_reaper.tick). Hard ceilings, like the warm
     # lineage TTL: a snapshot can carry a build's .env-shaped leftovers.
@@ -2058,6 +2072,13 @@ class Settings(BaseSettings):
     @property
     def artifact_root(self) -> Path:
         return (self.repo_root / self.artifact_dir).resolve()
+
+    @property
+    def vigil_root_path(self) -> Path:
+        """The Vigil local store's root (BOSS_VIGIL_ROOT, else `vigil` beside the artifacts)."""
+        if self.vigil_root:
+            return Path(self.vigil_root).resolve()
+        return (self.artifact_root.parent / "vigil").resolve()
 
     @property
     def specpack_root(self) -> Path:

@@ -13,6 +13,8 @@ a job and is blind while one runs, which is exactly when the host needs watching
 * the Claude login refresher: the ONE owner that refreshes the Claude CLI's own login, well
   before it expires, so no `claude` process ever refreshes (and wipes) it (claude_login);
 * the skill-source sync (skill_sources): upstream skill changes become versions or consents;
+* Operation Vigil's retention (vigil/store/retention.py): expired run folders deleted, audited,
+  one sweeper by lease (BOSSAPP-1675);
 * the system doctor: signals → findings → safe automatic fixes, choices on a card, the
   degradation rung admission and Metatron obey (system_doctor);
 * the backup scheduler: hourly verified pg_dumps with tiered retention, one holder by DB lease
@@ -181,6 +183,15 @@ def start_all(engine: Any, settings: Any) -> dict[str, bool]:
     except Exception:  # noqa: BLE001
         _log.warning("skill source sync not started", exc_info=True)
         started["skill_sources"] = False
+    try:
+        # Operation Vigil's retention (BOSSAPP-1675): expired run folders deleted and audited;
+        # every API process runs the loop, the lease `vigil.retention` lets one of them sweep.
+        from ..vigil.store import retention as vigil_retention
+
+        started["vigil_retention"] = vigil_retention.start(engine, settings)
+    except Exception:  # noqa: BLE001
+        _log.warning("vigil retention not started", exc_info=True)
+        started["vigil_retention"] = False
     try:
         # Extensions (BOSSAPP-861): scheduled jobs and event feeds; every API process ticks, the
         # DB lease lets exactly one of them fire each.

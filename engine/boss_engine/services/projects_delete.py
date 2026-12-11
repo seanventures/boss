@@ -162,6 +162,12 @@ KEPT_TABLES: dict[str, str] = {
     "run_data_master_keys": "install run-data encryption master keys",
     "worker_ephemeral_credentials": "org worker credentials",
     "workflow_advancers": "install workflow-advancer process registry",
+    # Operation Vigil (BOSSAPP-1675): the org's region catalogue, groups and settings are
+    # configuration shared by every Vigil task in the org (vigil_runs has a project_id and goes
+    # with the project; project_files removes its run folders from the Vigil store).
+    "vigil_regions": "the organization's Vigil region catalogue",
+    "vigil_region_groups": "the organization's Vigil region groups and rules",
+    "vigil_settings": "the organization's Vigil settings and their history",
 }
 #: Kept by prefix: identity (people, roles, keys, the security audit log), BOSS as an OIDC
 #: provider, and the install's telemetry.

@@ -227,6 +227,8 @@ KINDS: tuple[ObjectKind, ...] = (
     ObjectKind("deployment_promotion", "deployment_promotions"),
     ObjectKind("deployment_run", "deployment_runs"),
     ObjectKind("deployment_target", "deployment_targets"),
+    # Operation Vigil's run index (BOSSAPP-1675): a run's manifest and files.
+    ObjectKind("vigil_run", "vigil_runs", id_column="run_id"),
     ObjectKind("discovery_run", "discovery_runs"),
     ObjectKind("feedback_thread", "feedback_threads"),
     ObjectKind("improvement_program", "improvement_programs"),
