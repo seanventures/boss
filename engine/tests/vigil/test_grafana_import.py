@@ -171,3 +171,63 @@ def test_region_variable_names_are_configurable():
     res = gi.import_dashboard(load("prometheus_service.json"), region_variables=("stamp",))
     assert res.region_variable is None
     assert next(v for v in res.variables if v.name == "cluster").dimension is None
+
+
+# --------------------------------------------------------------------------- #
+# Hostile dashboards
+# --------------------------------------------------------------------------- #
+
+
+def _panel(i, title="Same title"):
+    return {"id": i, "type": "timeseries", "title": title,
+            "datasource": {"type": "prometheus", "uid": "p"},
+            "targets": [{"refId": "A", "expr": "sum(rate(http_requests_total[5m]))"}]}
+
+
+def test_many_panels_with_one_title_get_unique_ids_in_linear_time():
+    import time
+
+    dash = {"title": "t", "panels": [_panel(i) for i in range(2000)]}
+    t0 = time.perf_counter()
+    res = gi.import_dashboard(dash)
+    assert time.perf_counter() - t0 < 5
+    ids = [s.id for s in res.signals]
+    assert len(set(ids)) == 2000 and ids[:3] == ["same-title", "same-title-2", "same-title-3"]
+    # a literal "same-title-2" panel elsewhere still gets its own id
+    mixed = gi.import_dashboard({"title": "t", "panels": [_panel(1), _panel(2, "Same title 2"),
+                                                          _panel(3)]})
+    assert [s.id for s in mixed.signals] == ["same-title", "same-title-2", "same-title-3"]
+
+
+def test_panel_cap_is_named():
+    dash = {"title": "t", "panels": [_panel(i) for i in range(gi.MAX_PANELS + 1)]}
+    with pytest.raises(ValueError, match=f"more than {gi.MAX_PANELS} panels"):
+        gi.import_dashboard(dash)
+    nested = {"title": "t", "panels": [{"type": "row", "title": "r",
+                                        "panels": [_panel(i) for i in range(30)]}]}
+    with pytest.raises(ValueError, match="more than 20 panels"):
+        gi.import_dashboard(nested, max_panels=20)
+
+
+def test_library_lookup_cap_is_named():
+    calls = []
+    lib = [{"id": i, "title": f"l{i}", "libraryPanel": {"uid": f"u{i}"}}
+           for i in range(gi.MAX_LIBRARY_LOOKUPS + 5)]
+    with pytest.raises(ValueError, match=f"more than {gi.MAX_LIBRARY_LOOKUPS} library-panel"):
+        gi.import_dashboard({"title": "t", "panels": lib},
+                            library_resolver=lambda uid: calls.append(uid) or None)
+    assert len(calls) == gi.MAX_LIBRARY_LOOKUPS
+
+
+def test_deep_nesting_is_a_value_error():
+    deep: dict = {"type": "row", "title": "r", "panels": []}
+    cur = deep
+    for _ in range(5000):
+        nxt = {"type": "row", "title": "r", "panels": []}
+        cur["panels"].append(nxt)
+        cur = nxt
+    with pytest.raises(ValueError, match="nested too deeply"):
+        gi.import_dashboard({"title": "t", "panels": [deep]}, max_panels=10**6)
+    text = '{"title": "t", "panels": ' + "[" * 100_000 + "]" * 100_000 + "}"
+    with pytest.raises(ValueError):
+        gi.import_dashboard(text)

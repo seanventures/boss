@@ -32,6 +32,7 @@ from .base import (
     SourceBadQuery,
     apply_dims_promql,
     as_signal_query,
+    check_label_name,
     chunk_ranges,
     expand_variables,
     fmt_duration,
@@ -166,6 +167,7 @@ class PrometheusMetricSource:
 
     def label_values(self, label: str, match: Optional[str] = None, *,
                      start: Optional[int] = None, end: Optional[int] = None) -> list[str]:
+        check_label_name(label)
         params: list[tuple[str, Any]] = []
         if match:
             params.append(("match[]", match))

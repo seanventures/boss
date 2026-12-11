@@ -62,6 +62,8 @@ def unwrap_tool_output(delivered: Any) -> Any:
                         return json.loads(c.get("text") or "")
                     except json.JSONDecodeError:
                         raise SourceBadQuery("the MCP tool answered text that is not JSON") from None
+                    except RecursionError:
+                        raise SourceBadQuery("the MCP tool answered JSON nested too deeply") from None
             raise SourceBadQuery("the MCP tool answered no JSON content")
         if out.get("isError"):
             raise SourceBadQuery("the MCP tool reported an error")

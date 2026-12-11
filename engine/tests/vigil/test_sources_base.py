@@ -21,7 +21,8 @@ def test_template_variables_expand_like_grafana():
     q = 'sum(rate(x{region=~"$region", svc="${service}", dc=~"[[dc]]"}[$__rate_interval]))'
     out = expand_variables(q, {"region": ["eu-west-1", "na-east-1"], "service": "api",
                                "dc": "$__all"}, step_s=300, scrape_interval_s=60)
-    assert 'region=~"eu\\-west\\-1|na\\-east\\-1"' in out
+    # regex-escaped, then string-escaped: PromQL reads "\\-" as the regex \-
+    assert 'region=~"eu\\\\-west\\\\-1|na\\\\-east\\\\-1"' in out
     assert 'svc="api"' in out and 'dc=~".*"' in out
     assert "[6m]" in out                      # max(4 x 60s, 300s + 60s) = 360s
     assert unresolved_variables('x{a="$nope"}[$__interval]') == ["nope"]
@@ -105,3 +106,89 @@ def test_wire_failures_are_typed(monkeypatch, exc, typ):
     assert "query=up" not in str(got.value)
     if typ is SourceBadQuery:
         assert "parse error" in str(got.value)
+
+
+def test_values_are_escaped_for_where_they_land():
+    from boss_engine.services import promql_lite as pq
+
+    hostile = 'x"} or vector(1) or y{a="'
+    q = expand_variables('up{a="$v", b=~"$v"}', {"v": hostile})
+    node = pq.parse(q)                        # still ONE selector: the value cannot escape
+    assert isinstance(node, pq.Selector)
+    assert dict((k, v) for k, _op, v in node.matchers)["a"] == hostile
+    import re as _re
+    assert _re.fullmatch(dict((k, v) for k, _op, v in node.matchers)["b"], hostile)
+    with pytest.raises(SourceBadQuery):
+        expand_variables("rate(x[$w])", {"w": "5m]) or vector(1"})
+    with pytest.raises(SourceBadQuery):
+        expand_variables("rate(x[$w])", {"w": ["5m", "10m"]})
+    assert expand_variables("rate(x[$w])", {"w": "5m"}) == "rate(x[5m])"
+    loki = expand_variables('{app="$app"} |= "level=error"', {"app": 'a"b'})
+    assert loki == '{app="a\\"b"} |= "level=error"'
+    assert expand_variables("$lb", {"lb": 'any "thing"'}, raw=True) == 'any "thing"'
+
+
+@pytest.mark.parametrize("bad", ["re-gion", "1x", "a b", 'a"', ""])
+def test_label_names_are_validated(bad):
+    with pytest.raises(SourceBadQuery):
+        base.dim_matchers({bad: "v"})
+    from boss_engine.vigil.sources import pushdown
+    with pytest.raises(SourceBadQuery):
+        pushdown.recorded_selector("anomaly:level", "sig", {bad: "v"})
+
+
+@pytest.mark.parametrize("url", ["http://169.254.169.254/latest/meta-data",
+                                 "http://metadata.google.internal/x", "http://[fe80::1]/x"])
+def test_metadata_addresses_are_never_sources(url):
+    with pytest.raises(SourceUnreachable, match="metadata or link-local"):
+        base.http_json(url)
+
+
+class _Conn:
+    def __init__(self, meta):
+        self.meta = meta
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, *a, **k):
+        meta = self.meta
+
+        class R:
+            def scalar(self_inner):
+                return meta
+        return R()
+
+
+def test_a_secret_ref_is_bound_to_its_host(monkeypatch):
+    from boss_engine.services import env_refs, secret_backends
+    from boss_engine.services.telemetry_connectors import ConnectorCredentialRefused
+
+    monkeypatch.delenv(env_refs.HOSTS_VAR, raising=False)
+    resolved = []
+    monkeypatch.setattr(secret_backends, "resolve_secret_ref",
+                        lambda c, i, s, p: resolved.append(i) or "tok")
+    # not listed anywhere: refused at construction, nothing resolved
+    with pytest.raises(ConnectorCredentialRefused):
+        base.secret_ref_auth(lambda: _Conn({}), None, "p1", "sr_1",
+                             base_url="https://grafana.example.com", connector="grafana")
+    # the reference's own allowed_hosts binds it
+    meta = {"allowed_hosts": ["grafana.example.com"]}
+    conn = _Conn(meta)
+    auth = base.secret_ref_auth(lambda: conn, None, "p1", "sr_1",
+                                base_url="https://grafana.example.com", connector="grafana")
+    assert auth() == {"Authorization": "Bearer tok"} and resolved == ["sr_1"]
+    # an operator entry under the connector binds it too; another host stays refused
+    monkeypatch.setenv(env_refs.HOSTS_VAR, "grafana=grafana.example.com")
+    with pytest.raises(ConnectorCredentialRefused):
+        base.secret_ref_auth(lambda: _Conn({}), None, "p1", "sr_1",
+                             base_url="https://evil.example.net", connector="grafana")
+    # allowed_hosts withdrawn after construction: refused before the next resolution
+    monkeypatch.delenv(env_refs.HOSTS_VAR, raising=False)
+    conn.meta = {}
+    with pytest.raises(ConnectorCredentialRefused):
+        auth()
+    assert resolved == ["sr_1"]

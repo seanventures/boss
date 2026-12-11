@@ -195,8 +195,11 @@ def http_json(url: str, *, method: str = "GET", body: Optional[dict[str, Any]] =
     if body is not None:
         data = json.dumps(body).encode()
         hdrs.setdefault("Content-Type", "application/json")
-    req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
     where = url.split("?", 1)[0]
+    refuse_metadata_host(url, source=source)
+    # TODO(BOSSAPP-1676): an operator allowlist for source URLs (private ranges included) when
+    # sources become user-configurable in S4; the telemetry adapters have no such hook today.
+    req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
     try:
         with _opener().open(req, timeout=timeout_s) as r:  # noqa: S310 — operator-configured URL
             raw = r.read().decode()
@@ -225,6 +228,25 @@ def http_json(url: str, *, method: str = "GET", body: Optional[dict[str, Any]] =
         raise SourceBadQuery(f"{where}: the answer was not JSON", source=source) from None
 
 
+def refuse_metadata_host(url: str, *, source: str = "") -> None:
+    """Never send a source request to a cloud metadata or link-local address."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    from ...services.env_refs import _BLOCKED_HTTP_HOSTS
+
+    host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    bad = host in _BLOCKED_HTTP_HOSTS
+    try:
+        addr = ipaddress.ip_address(host)
+        bad = bad or addr.is_link_local or addr.is_multicast or addr.is_unspecified
+    except ValueError:
+        pass
+    if bad:
+        raise SourceUnreachable(f"{host}: a metadata or link-local address is never a metric "
+                                "source", source=source)
+
+
 def _error_detail(exc: urllib.error.HTTPError) -> str:
     try:
         body = json.loads(exc.read().decode() or "{}")
@@ -238,16 +260,67 @@ def _error_detail(exc: urllib.error.HTTPError) -> str:
 AuthProvider = Callable[[], dict[str, str]]
 
 
+def secret_ref_destination_problem(secret_ref_id: str, base_url: str, *, connector: str,
+                                   allowed_hosts: Sequence[str] = ()) -> Optional[str]:
+    """Why a stored secret_ref may not be sent to ``base_url``, or None. The same rule as a
+    ``bearer_env`` (telemetry_connectors._require_destination): the operator lists the host in
+    BOSS_CREDENTIAL_HOSTS, under the connector (``grafana=host``) or the reference id
+    (``sr_123=host``), or the reference's own metadata names it (``allowed_hosts``). A
+    reference is never sendable to an arbitrary base_url."""
+    from urllib.parse import urlsplit
+
+    from ...services import env_refs
+
+    host = (urlsplit(base_url or "").hostname or "").lower().rstrip(".")
+    if not host:
+        return f"{connector}: {base_url!r} names no host"
+    listed = env_refs._operator_host_overrides()
+    hosts = [*listed.get(connector.lower(), ()), *listed.get(secret_ref_id.lower(), ()),
+             *[str(h).lower() for h in allowed_hosts]]
+    if any(env_refs._host_matches(host, h) for h in hosts):
+        return None
+    return (f"{connector}: secret {secret_ref_id} is not bound to {host}; the operator lists it "
+            f"in {env_refs.HOSTS_VAR} ({connector}=<host> or {secret_ref_id}=<host>) or in the "
+            "secret's allowed_hosts")
+
+
 def secret_ref_auth(connect: Callable[[], Any], settings: Any, project_id: str,
-                    secret_ref_id: str, *, scheme: str = "Bearer") -> AuthProvider:
-    """An auth-header provider that resolves a stored secret_ref at the moment of each request
+                    secret_ref_id: str, *, base_url: str, connector: str,
+                    scheme: str = "Bearer") -> AuthProvider:
+    """An auth-header provider for one source: refuses at construction (and again before every
+    resolution, against the reference's current ``allowed_hosts``) unless the reference is bound
+    to ``base_url``'s host; then resolves it at the moment of each request
     (services.secret_backends.resolve_secret_ref: access-logged, scope-checked) and keeps
     nothing. ``connect`` opens a DB connection context (``engine.begin``)."""
+    from ...services.telemetry_connectors import ConnectorCredentialRefused
+
+    def _bound(allowed: Sequence[str] = ()) -> None:
+        problem = secret_ref_destination_problem(secret_ref_id, base_url, connector=connector,
+                                                 allowed_hosts=allowed)
+        if problem:
+            raise ConnectorCredentialRefused(problem)
+
+    def _allowed(c) -> list[str]:
+        from sqlalchemy import text as sql
+
+        meta = c.execute(sql("SELECT metadata FROM secret_refs WHERE id = :i"),
+                         {"i": secret_ref_id}).scalar()
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except ValueError:
+                meta = {}
+        hosts = (meta or {}).get("allowed_hosts") if isinstance(meta, dict) else None
+        return [str(h) for h in hosts] if isinstance(hosts, (list, tuple)) else []
+
+    with connect() as c:
+        _bound(_allowed(c))
 
     def headers() -> dict[str, str]:
         from ...services.secret_backends import resolve_secret_ref
 
         with connect() as c:
+            _bound(_allowed(c))
             value = resolve_secret_ref(c, secret_ref_id, settings, project_id)
         return {"Authorization": f"{scheme} {value}"} if value else {}
 
@@ -275,12 +348,38 @@ def fmt_duration(seconds: int) -> str:
     return f"{s}s"
 
 
+_SAFE_BARE = re.compile(r"[A-Za-z0-9_.:/\-]*")
+
+
+def _string_escape(v: str) -> str:
+    """A value inside a PromQL/LogQL double- or single-quoted string."""
+    return v.replace("\\", "\\\\").replace('"', '\\"').replace("'", "\\'").replace("\n", "\\n")
+
+
+def _context(text: str, pos: int) -> str:
+    """Where a variable at ``pos`` sits: "regex" (right after ``=~"`` / ``!~"``), "string"
+    (inside quotes) or "bare" (query syntax)."""
+    before = text[:pos]
+    if re.search(r"[=!]~\s*[\"']$", before):
+        return "regex"
+    quotes = len(re.findall(r'(?<!\\)"', before))
+    if quotes % 2 == 1 or re.search(r"[=!]=?\s*'$", before):
+        return "string"
+    return "bare"
+
+
 def expand_variables(expr: str, variables: Mapping[str, Union[str, Sequence[str]]], *,
-                     step_s: int = 300, scrape_interval_s: int = 60, range_s: int = 0) -> str:
+                     step_s: int = 300, scrape_interval_s: int = 60, range_s: int = 0,
+                     raw: bool = False) -> str:
     """Fill Grafana template variables: ``$x``, ``${x}``, ``${x:regex}``, ``[[x]]`` and the
-    built-ins ``$__rate_interval``, ``$__interval``, ``$__range``. A multi-value variable
-    becomes a regex alternation (Prometheus' ``=~"a|b"`` form); "All" / ``$__all`` becomes
-    ``.*``. Unknown variables are left as written (the import marks them for review)."""
+    built-ins ``$__rate_interval``, ``$__interval``, ``$__range``.
+
+    Values are ESCAPED for where they land, so a value can never change the query's shape:
+    after ``=~"`` a value is regex-escaped (several become an alternation; "All" ``.*``) and
+    then string-escaped; inside quotes it is string-escaped; in bare query syntax only a plain
+    token (letters, digits, ``_.:/-``) is accepted, anything else is a SourceBadQuery.
+    ``raw=True`` (a structured target's JSON fields, never parsed as a query) inserts values
+    as they are. Unknown variables are left as written (the import marks them for review)."""
     builtins = {
         "__rate_interval": fmt_duration(rate_interval_s(step_s, scrape_interval_s)),
         "__interval": fmt_duration(step_s),
@@ -288,27 +387,42 @@ def expand_variables(expr: str, variables: Mapping[str, Union[str, Sequence[str]
         "__range": fmt_duration(range_s or step_s),
         "__range_s": str(range_s or step_s),
     }
+    text = expr or ""
 
-    def value_of(name: str, fmt: Optional[str]) -> Optional[str]:
+    def value_of(name: str, fmt: Optional[str], where: str) -> Optional[str]:
         if name in builtins:
             return builtins[name]
         if name not in variables:
             return None
         v = variables[name]
-        vals = [v] if isinstance(v, str) else list(v)
-        if not vals or any(x in ("$__all", "All", "*") for x in vals):
+        vals = [str(v)] if isinstance(v, str) else [str(x) for x in v]
+        is_all = not vals or any(x in ("$__all", "All", "*") for x in vals)
+        if raw:
+            return ",".join(vals)
+        if where == "regex" or fmt == "regex" or (len(vals) > 1 and where != "bare"):
+            pattern = ".*" if is_all else "|".join(re.escape(x) for x in vals)
+            return _string_escape(pattern) if where != "bare" else pattern
+        if is_all:
             return ".*"
-        if len(vals) == 1 and fmt not in ("regex",):
-            return str(vals[0])
-        return "|".join(re.escape(str(x)) for x in vals) if len(vals) > 1 else re.escape(str(vals[0]))
+        if len(vals) > 1:
+            raise SourceBadQuery(f"${name} has several values but is not inside a regex matcher")
+        if where == "string":
+            return _string_escape(vals[0])
+        if not _SAFE_BARE.fullmatch(vals[0]):
+            raise SourceBadQuery(f"${name}: the value {vals[0][:40]!r} cannot be placed in the "
+                                 "query outside quotes")
+        return vals[0]
 
-    def sub(m: re.Match) -> str:
+    out, last = [], 0
+    for m in _VAR.finditer(text):
         name = m.group(1) or m.group(3) or m.group(5)
         fmt = m.group(2) or m.group(4)
-        got = value_of(name, fmt)
-        return m.group(0) if got is None else got
-
-    return _VAR.sub(sub, expr or "")
+        got = value_of(name, fmt, _context(text, m.start()))
+        out.append(text[last:m.start()])
+        out.append(m.group(0) if got is None else got)
+        last = m.end()
+    out.append(text[last:])
+    return "".join(out)
 
 
 def unresolved_variables(expr: str) -> list[str]:
@@ -320,10 +434,21 @@ def unresolved_variables(expr: str) -> list[str]:
     return sorted(set(out))
 
 
+LABEL_NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
+
+
+def check_label_name(name: str) -> str:
+    """A Prometheus label name, or SourceBadQuery: label names reach query text and URLs."""
+    if not isinstance(name, str) or not LABEL_NAME.fullmatch(name):
+        raise SourceBadQuery(f"not a label name: {name!r}")
+    return name
+
+
 def dim_matchers(dims: Dims) -> list[tuple[str, str, str]]:
     """{"region": "eu-west-1"} -> [("region", "=", "eu-west-1")]; a list -> a ``=~`` alternation."""
     out: list[tuple[str, str, str]] = []
     for k, v in sorted((dims or {}).items()):
+        check_label_name(k)
         if v is None:
             continue
         if isinstance(v, str):
@@ -472,7 +597,8 @@ def chunk_ranges(start: int, end: int, step_s: int, max_points: int) -> list[tup
 __all__ = [
     "AuthProvider", "Capabilities", "Dims", "MetricSource", "RateLimiter", "SignalQuery",
     "SourceAuthError", "SourceBadQuery", "SourceError", "SourceTimeout", "SourceUnreachable",
-    "apply_dims_promql", "as_signal_query", "chunk_ranges", "dim_matchers", "expand_variables",
+    "apply_dims_promql", "as_signal_query", "check_label_name", "refuse_metadata_host",
+    "secret_ref_destination_problem", "chunk_ranges", "dim_matchers", "expand_variables",
     "fmt_duration", "grid", "http_json", "matches_dims", "merge_chunks", "points_to_series",
     "rate_interval_s", "secret_ref_auth", "series_key", "to_float", "unresolved_variables",
 ]

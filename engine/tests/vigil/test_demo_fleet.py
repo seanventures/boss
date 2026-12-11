@@ -171,3 +171,77 @@ def test_load_demo_through_the_floor_and_read_back_with_promql(pg):
         left = c.execute(text("SELECT count(*) FROM metric_points p JOIN metric_series s "
                               "ON s.id = p.series_id WHERE s.project_id = :p"), {"p": pid}).scalar()
     assert left == m["points"]
+
+
+def test_weeks_are_bounded():
+    from boss_engine.vigil.demo import load_demo
+
+    with pytest.raises(ValueError, match="1..8"):
+        load_demo(lambda: None, "p", weeks=9)
+    with pytest.raises(ValueError):
+        load_demo(lambda: None, "p", weeks=0)
+
+
+def test_stamp_drops_the_demo_label():
+    from boss_engine.services import monitoring as mon
+
+    svc = {"id": "svc_1", "name": "api", "environment": "production"}
+    out = mon.stamp({"__name__": "up", "vigil_demo": "1", "x": "y"}, project_id="p", svc=svc)
+    assert "vigil_demo" not in out and out["x"] == "y"
+
+
+def test_an_ingest_carrying_the_demo_label_is_pruned_like_any_other(pg):
+    """A sender cannot keep data forever by labelling it vigil_demo: remote write strips the
+    label, and even a series on the demo's own service name without the loader's flag is
+    pruned at 7 days."""
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import text
+
+    from boss_engine.config import get_settings
+    from boss_engine.services import metric_ingest as mi
+    from boss_engine.services import monitoring as mon
+
+    eng, pid = pg
+    old = datetime.fromtimestamp(END, tz=timezone.utc) - timedelta(days=20)
+    t_ms = int(old.timestamp() * 1000)
+    raw = mi.encode_remote_write([
+        ({"__name__": "http_requests_total", "service": "nginx-edge", "environment": "vigil-demo",
+          "vigil_demo": "1", "region": "na-east-1"}, [(t_ms, 1.0), (t_ms + 60_000, 2.0)])])
+    with eng.begin() as c:
+        made = mon.create_source(c, pid, kind="remote_write", name="rw", actor="usr_t")
+        src = mon.authenticate(c, headers={"Authorization": f"Bearer {made['token']}"}, raw=b"x",
+                               kinds=("remote_write",))
+        mi.ingest_remote_write(c, get_settings(), src, raw, content_encoding="snappy", now=old)
+        labels = c.execute(text("SELECT labels FROM metric_series WHERE project_id = :p"),
+                           {"p": pid}).scalars().all()
+        assert labels and all("vigil_demo" not in (lab if isinstance(lab, dict) else json.loads(lab))
+                              for lab in labels)
+        # even written straight to the floor with the label, an unflagged service is pruned
+        svc = mon.find_or_create_service(c, pid, "auth-api", "vigil-demo")
+        mon.write_points(c, pid, svc, [({"__name__": "up", "vigil_demo": "1"}, old, 1.0)], now=old)
+        mon.prune(c, old + timedelta(days=8))
+        left = c.execute(text("SELECT count(*) FROM metric_points p JOIN metric_series s "
+                              "ON s.id = p.series_id WHERE s.project_id = :p"), {"p": pid}).scalar()
+    assert left == 0
+
+
+def test_a_reload_replaces_the_previous_demo(pg):
+    from sqlalchemy import text
+
+    from boss_engine.vigil.demo import load_demo, loaded_end
+
+    eng, pid = pg
+    first = load_demo(eng, pid, end=END, weeks=1, regions=("af-south-1", "me-central-1"),
+                      services=("auth-api",))
+    second = load_demo(eng, pid, end=END + 86400, weeks=1, regions=("af-south-1",),
+                       services=("auth-api",))
+    assert second["removed_series"] == first["series"]
+    with eng.begin() as c:
+        regions = c.execute(text("SELECT DISTINCT labels->>'region' FROM metric_series "
+                                 "WHERE project_id = :p"), {"p": pid}).scalars().all()
+        oldest = c.execute(text("SELECT min(p.t) FROM metric_points p JOIN metric_series s "
+                                "ON s.id = p.series_id WHERE s.project_id = :p"), {"p": pid}).scalar()
+    assert regions == ["af-south-1"]
+    assert int(oldest.timestamp()) == second["start"]
+    assert loaded_end(eng, pid) == END + 86400

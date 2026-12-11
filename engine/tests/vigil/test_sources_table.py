@@ -70,24 +70,74 @@ def test_timestamps_in_any_unit():
     assert np.isnan(parse_ts("yesterday"))
 
 
-def test_sql_source_reads_one_select_with_binds():
-    from sqlalchemy import create_engine, text
+def test_sql_source_refuses_other_dialects_and_non_selects():
+    from sqlalchemy import create_engine
 
-    eng = create_engine("sqlite://", future=True)
-    with eng.begin() as c:
-        c.execute(text("CREATE TABLE m (ts INTEGER, region TEXT, v REAL)"))
-        c.execute(text("INSERT INTO m VALUES (:t, 'r1', 1.0), (:t2, 'r1', 3.0), (:t, 'r2', 5.0)"),
-                  {"t": T0, "t2": T0 + 300})
-    src = SqlTableSource(eng, "SELECT ts, region, v FROM m WHERE ts >= :start AND ts <= :end",
-                         ColumnMapping(timestamp="ts", value="v", dimensions={"region": "region"}))
+    lite = create_engine("sqlite://", future=True)
+    with pytest.raises(SourceBadQuery, match="only Postgres"):
+        SqlTableSource(lite, "SELECT 1", ColumnMapping())
+    pg = create_engine("postgresql+psycopg://u@db.example.com/warehouse", future=True)
+    with pytest.raises(SourceBadQuery):
+        SqlTableSource(pg, "DELETE FROM m", ColumnMapping())
+    with pytest.raises(SourceBadQuery):
+        SqlTableSource(pg, "SELECT 1; DROP TABLE m", ColumnMapping())
+
+
+def test_sql_source_refuses_bosss_own_database():
+    from types import SimpleNamespace
+
+    from sqlalchemy import create_engine
+
+    own = SimpleNamespace(database_url="postgresql://boss@db.example.com:5432/boss")
+    same = create_engine("postgresql+psycopg://reader@DB.example.com/boss", future=True)
+    with pytest.raises(SourceBadQuery, match="own database"):
+        SqlTableSource(same, "SELECT 1", ColumnMapping(), settings=own)
+    other = create_engine("postgresql+psycopg://reader@db.example.com/warehouse", future=True)
+    SqlTableSource(other, "SELECT 1", ColumnMapping(), settings=own)
+
+
+def test_sql_source_streams_read_only_with_a_timeout_and_cap():
+    """Against a real Postgres (the test server's maintenance database, not BOSS's own)."""
+    import os
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.engine import make_url
+
+    url = os.environ.get("BOSS_TEST_DATABASE_URL", "")
+    if not url.startswith("postgres"):
+        pytest.skip("needs BOSS_TEST_DATABASE_URL")
+    u = make_url(url).set(database="postgres")
+    if u.drivername == "postgresql":
+        u = u.set(drivername="postgresql+psycopg")
+    eng = create_engine(u, future=True)
+    with pytest.raises(SourceBadQuery, match="own database"):
+        boss = make_url(url)
+        SqlTableSource(create_engine(boss.set(drivername="postgresql+psycopg"), future=True),
+                       "SELECT 1", ColumnMapping())
+    sql = ("SELECT ts, region, v FROM (VALUES (:t0, 'r1', 1.0), (:t1, 'r1', 3.0), (:t0, 'r2', 5.0)) "
+           "AS m(ts, region, v) WHERE ts >= :start AND ts <= :end")
+    src = SqlTableSource(eng, sql, ColumnMapping(timestamp="ts", value="v",
+                                                 dimensions={"region": "region"}),
+                         params={"t0": T0, "t1": T0 + 300})
     got = src.query_range(SignalQuery(id="s"), T0, T0 + 300, 300)
     assert [s.key.region for s in got] == ["r1", "r2"]
     assert got[0].v.tolist() == [1.0, 3.0] and got[1].v[0] == 5.0 and np.isnan(got[1].v[1])
     assert src.label_values("region") == ["r1", "r2"]
-    with pytest.raises(SourceBadQuery):
-        SqlTableSource(eng, "DELETE FROM m", ColumnMapping())
-    with pytest.raises(SourceBadQuery):
-        SqlTableSource(eng, "SELECT 1; DROP TABLE m", ColumnMapping())
-    bad = SqlTableSource(eng, "SELECT nope FROM m", ColumnMapping())
-    with pytest.raises(SourceBadQuery):
-        bad.query_range(SignalQuery(id="s"), T0, T0 + 300, 300)
+    probe = SqlTableSource(eng, "SELECT 0 AS timestamp, "
+                           "(current_setting('transaction_read_only') = 'on')::int AS ro, "
+                           "(current_setting('statement_timeout') = '2min')::int AS value",
+                           ColumnMapping(), )
+    assert probe.query_range(SignalQuery(id="s"), 0, 0, 10)[0].v[0] == 1.0   # 120 s timeout
+    ro = SqlTableSource(eng, "SELECT 0 AS timestamp, "
+                        "(current_setting('transaction_read_only') = 'on')::int AS value",
+                        ColumnMapping())
+    assert ro.query_range(SignalQuery(id="s"), 0, 0, 10)[0].v[0] == 1.0      # read-only
+    capped = SqlTableSource(eng, "SELECT g AS timestamp, 1.0 AS value FROM generate_series(1, 50) g",
+                            ColumnMapping(), row_cap=10)
+    with pytest.raises(SourceBadQuery, match="more than 10 rows"):
+        capped.query_range(SignalQuery(id="s"), 0, 100, 10)
+    slow = SqlTableSource(eng, "SELECT pg_sleep(2) AS timestamp, 1 AS value", ColumnMapping())
+    slow.TIMEOUT_S = 1
+    from boss_engine.vigil.sources.base import SourceTimeout
+    with pytest.raises(SourceTimeout):
+        slow.query_range(SignalQuery(id="s"), 0, 10, 10)

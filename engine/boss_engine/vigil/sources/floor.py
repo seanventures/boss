@@ -26,6 +26,7 @@ from .base import (
     SourceBadQuery,
     apply_dims_promql,
     as_signal_query,
+    check_label_name,
     expand_variables,
     grid,
     points_to_series,
@@ -179,6 +180,7 @@ class BossFloorSource:
         ``name{k="v",...}`` selector (equality matchers only)."""
         from sqlalchemy import text as sql
 
+        check_label_name(label)
         name, eq = None, {}
         if match:
             try:

@@ -45,6 +45,8 @@ MAX_OTLP_BYTES = 4 * 1024 * 1024
 #: Active series a project may hold on the floor (spec §9.3).
 SERIES_BUDGET = 50_000
 FLOOR_RETENTION = timedelta(days=7)
+#: The label (and service flag) of the Vigil demo fleet; see stamp() and prune().
+DEMO_LABEL = "vigil_demo"
 ACK_TTL = timedelta(hours=4)
 #: A source that stops talking about an alert without resolving it: resolved after this.
 QUIET_RESOLVE = timedelta(hours=24)
@@ -458,10 +460,14 @@ def prune(connection, now: Optional[datetime] = None) -> None:
                        {"c": now - timedelta(days=2)})
     connection.execute(sql("DELETE FROM signal_source_counts WHERE hour < :c"),
                        {"c": now - timedelta(days=8)})
-    # The Vigil demo fleet (vigil.demo, labelled vigil_demo) holds 5 weeks for its baselines.
+    # The Vigil demo fleet holds 5 weeks for its baselines. Spared only when BOTH the series
+    # carries the label (which stamp() strips from every ingest) AND its service row is one the
+    # demo loader flagged (onboarding.vigil_demo, which no ingest path writes).
     connection.execute(sql("DELETE FROM metric_points p WHERE p.t < :c AND NOT EXISTS ("
-                           "SELECT 1 FROM metric_series s WHERE s.id = p.series_id "
-                           "AND s.labels ? 'vigil_demo')"),
+                           "SELECT 1 FROM metric_series s JOIN monitored_services m "
+                           " ON m.id = s.service_id WHERE s.id = p.series_id "
+                           " AND s.labels ? 'vigil_demo' "
+                           " AND m.onboarding->>'vigil_demo' = 'true')"),
                        {"c": now - FLOOR_RETENTION})
 
 
@@ -474,7 +480,9 @@ def labels_hash(labels: Mapping[str, str]) -> str:
 
 def stamp(labels: Mapping[str, Any], *, project_id: str, svc: Mapping[str, Any]) -> dict[str, str]:
     """BOSS's labels win: a client-sent `project` (or service id) is overwritten (spec §5.2)."""
-    out = {str(k): str(v) for k, v in labels.items() if v is not None}
+    # `vigil_demo` marks the Vigil demo fleet, which the 7-day prune spares; only the demo
+    # loader (vigil.demo.load) sets it, after stamping, so no sender can keep data forever.
+    out = {str(k): str(v) for k, v in labels.items() if v is not None and k != DEMO_LABEL}
     out.update({"project": project_id, "service_id": svc["id"], "service": svc["name"],
                 "app": svc["name"], "environment": svc["environment"]})
     return out

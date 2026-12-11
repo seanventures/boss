@@ -21,6 +21,7 @@ from . import fleet
 
 DEMO_ENVIRONMENT = "vigil-demo"
 DEMO_LABEL = "vigil_demo"
+MAX_WEEKS = 8
 DASHBOARD_PATH = Path(__file__).with_name("dashboard.json")
 
 
@@ -42,12 +43,16 @@ def load_demo(db: Any, project_id: str, *, end: Optional[int] = None, weeks: int
     it goes and a re-run overwrites the same points (idempotent for the same ``end``)."""
     from ...services import monitoring as mon
 
+    if not 1 <= int(weeks) <= MAX_WEEKS:
+        raise ValueError(f"weeks must be 1..{MAX_WEEKS}, not {weeks}")
     connect = _connect_of(db)
     p = fleet.plan(end, weeks=weeks, regions=regions, services=services)
     svc_rows: dict[str, dict[str, Any]] = {}
     with connect() as c:
+        removed = clear_demo(c, project_id)
         for s in p.services:
             svc_rows[s] = mon.find_or_create_service(c, project_id, s, DEMO_ENVIRONMENT, actor=actor)
+            _flag_demo_service(c, svc_rows[s]["id"])
     totals = {"series": 0, "points": 0}
     now = datetime.fromtimestamp(p.end, tz=timezone.utc)
     stamps = {int(x): datetime.fromtimestamp(int(x), tz=timezone.utc) for x in p.grid()}
@@ -55,8 +60,9 @@ def load_demo(db: Any, project_id: str, *, end: Optional[int] = None, weeks: int
         svc = svc_rows[service]
         points = []
         for raw in raws:
-            labels = mon.stamp({**raw.labels, "__name__": raw.name, DEMO_LABEL: "1"},
-                               project_id=project_id, svc=svc)
+            # stamp() strips the demo label from every sender; only this loader adds it back.
+            labels = {**mon.stamp({**raw.labels, "__name__": raw.name}, project_id=project_id,
+                                  svc=svc), DEMO_LABEL: "1"}
             ok = ~np.isnan(raw.v)
             for ts, v in zip(raw.t[ok].tolist(), raw.v[ok].tolist()):
                 points.append((labels, stamps[ts], float(v)))
@@ -68,9 +74,32 @@ def load_demo(db: Any, project_id: str, *, end: Optional[int] = None, weeks: int
             progress(f"{region}/{service}: {got['points']:,} points")
     return {"project_id": project_id, "start": p.start, "end": p.end, "step_s": fleet.STEP_S,
             "weeks": p.weeks, "regions": list(p.regions), "services": list(p.services),
-            "environment": DEMO_ENVIRONMENT, **totals,
+            "environment": DEMO_ENVIRONMENT, "removed_series": removed, **totals,
             "regions_catalogue": [r for r in fleet.regions_catalogue() if r["key"] in p.regions],
             "labels": [lab.as_dict() for lab in p.labels]}
+
+
+def _flag_demo_service(connection: Any, service_id: str) -> None:
+    """Mark a service row as the demo loader's own: the floor's prune spares a demo series only
+    on a flagged service (no ingest path writes this key)."""
+    from sqlalchemy import text as sql
+
+    connection.execute(sql(
+        "UPDATE monitored_services SET onboarding = onboarding || "
+        "jsonb_build_object('vigil_demo', true), updated_at = now() WHERE id = :s"),
+        {"s": service_id})
+
+
+def clear_demo(connection: Any, project_id: str) -> int:
+    """Delete the project's previous demo series (their points cascade), so a reload with a new
+    ``end`` or a smaller fleet leaves no orphans. Only flagged demo services' labelled series."""
+    from sqlalchemy import text as sql
+
+    gone = connection.execute(sql(
+        "DELETE FROM metric_series s USING monitored_services m WHERE m.id = s.service_id "
+        " AND s.project_id = :p AND m.project_id = :p AND s.labels ? 'vigil_demo' "
+        " AND m.onboarding->>'vigil_demo' = 'true' RETURNING s.id"), {"p": project_id}).all()
+    return len(gone)
 
 
 def loaded_end(db: Any, project_id: str) -> Optional[int]:
@@ -78,8 +107,10 @@ def loaded_end(db: Any, project_id: str) -> Optional[int]:
     from sqlalchemy import text as sql
 
     with _connect_of(db)() as c:
-        t = c.execute(sql("SELECT max(last_at) FROM metric_series WHERE project_id = :p "
-                          "AND labels->>'vigil_demo' = '1'"), {"p": project_id}).scalar()
+        t = c.execute(sql("SELECT max(s.last_at) FROM metric_series s JOIN monitored_services m "
+                          " ON m.id = s.service_id WHERE s.project_id = :p "
+                          " AND s.labels->>'vigil_demo' = '1' "
+                          " AND m.onboarding->>'vigil_demo' = 'true'"), {"p": project_id}).scalar()
     return int(t.timestamp()) if t else None
 
 

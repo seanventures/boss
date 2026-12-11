@@ -33,6 +33,9 @@ SERVICE_VARIABLES = ("service", "app", "application", "job", "component")
 NO_QUERY_PANELS = {"row", "text", "news", "dashlist", "alertlist", "annolist", "welcome",
                    "gettingstarted", "nodeGraph", "traces", "logs"}
 MIXED = "-- Mixed --"
+#: A hostile or broken dashboard must not cost minutes: refuse past these, naming the cap.
+MAX_PANELS = 2000
+MAX_LIBRARY_LOOKUPS = 200
 
 TIME_UNITS = {"ns": 1e-9, "µs": 1e-6, "us": 1e-6, "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0,
               "dtdurationms": 1e-3, "dtdurations": 1.0, "clockms": 1e-3, "clocks": 1.0}
@@ -146,6 +149,8 @@ def unwrap(doc: Any) -> dict[str, Any]:
             doc = json.loads(doc)
         except json.JSONDecodeError as exc:
             raise ValueError(f"not dashboard JSON: {exc}") from None
+        except RecursionError:
+            raise ValueError("the dashboard JSON is nested too deeply to read") from None
     if not isinstance(doc, dict):
         raise ValueError("a dashboard must be a JSON object")
     if isinstance(doc.get("dashboard"), dict):
@@ -278,12 +283,22 @@ def parse_variables(dash: dict[str, Any], region_names: Sequence[str] = REGION_V
 
 
 def iter_panels(dash: dict[str, Any], resolver: Optional[Callable[[str], Optional[dict]]] = None,
-                unresolved: Optional[list[str]] = None) -> Iterable[tuple[dict[str, Any], str]]:
-    """Every query-bearing panel with the title of the row it sits in."""
+                unresolved: Optional[list[str]] = None, *, max_panels: int = MAX_PANELS,
+                max_library_lookups: int = MAX_LIBRARY_LOOKUPS
+                ) -> Iterable[tuple[dict[str, Any], str]]:
+    """Every query-bearing panel with the title of the row it sits in. Refuses (ValueError) a
+    dashboard with more than ``max_panels`` panels or needing more than ``max_library_lookups``
+    library-panel fetches."""
+    seen = [0, 0]   # panels, library lookups
+
     def walk(panels: list[Any], row: str):
         for p in panels or []:
             if not isinstance(p, dict):
                 continue
+            seen[0] += 1
+            if seen[0] > max_panels:
+                raise ValueError(f"the dashboard has more than {max_panels} panels (the import "
+                                 "cap); split it or import the rows you need")
             if p.get("type") == "row":
                 yield from walk(p.get("panels") or [], str(p.get("title") or ""))
                 continue
@@ -291,6 +306,10 @@ def iter_panels(dash: dict[str, Any], resolver: Optional[Callable[[str], Optiona
             if isinstance(lib, dict) and not p.get("targets"):
                 model = None
                 if resolver and lib.get("uid"):
+                    seen[1] += 1
+                    if seen[1] > max_library_lookups:
+                        raise ValueError(f"the dashboard needs more than {max_library_lookups} "
+                                         "library-panel lookups (the import cap)")
                     try:
                         model = resolver(str(lib["uid"]))
                     except Exception:  # noqa: BLE001 — an unreachable library panel is flagged
@@ -493,10 +512,20 @@ SUPPORTED_TYPES = {"prometheus", "loki", "cloudwatch", "mimir", "victoriametrics
                    "grafana-azure-monitor-datasource", "stackdriver", "datadog"}
 
 
-def import_dashboard(doc: Any, *, region_variables: Sequence[str] = REGION_VARIABLES,
+def import_dashboard(doc: Any, **kw: Any) -> ImportResult:
+    """Import a dashboard (see :func:`_import`). A dashboard nested deeper than Python can walk
+    is refused as a ValueError, like any other unreadable dashboard."""
+    try:
+        return _import(doc, **kw)
+    except RecursionError:
+        raise ValueError("the dashboard is nested too deeply to read") from None
+
+
+def _import(doc: Any, *, region_variables: Sequence[str] = REGION_VARIABLES,
                      service_variables: Sequence[str] = SERVICE_VARIABLES,
                      library_resolver: Optional[Callable[[str], Optional[dict]]] = None,
-                     review_below: float = 0.6) -> ImportResult:
+                     review_below: float = 0.6, max_panels: int = MAX_PANELS,
+                     max_library_lookups: int = MAX_LIBRARY_LOOKUPS) -> ImportResult:
     dash = unwrap(doc)
     variables = parse_variables(dash, region_variables, service_variables)
     known_vars = {v.name for v in variables}
@@ -504,14 +533,15 @@ def import_dashboard(doc: Any, *, region_variables: Sequence[str] = REGION_VARIA
     unresolved: list[str] = []
     signals: list[SignalDraft] = []
     skipped: list[dict[str, Any]] = []
-    used_ids: set[str] = set()
+    ids = _Ids()
     default_ds = None
     for v in variables:
         if v.type == "datasource":
             default_ds = {"type": v.query, "uid": "${" + v.name + "}"}
             break
 
-    for panel, row in iter_panels(dash, library_resolver, unresolved):
+    for panel, row in iter_panels(dash, library_resolver, unresolved, max_panels=max_panels,
+                                  max_library_lookups=max_library_lookups):
         ptype = str(panel.get("type") or "")
         title = str(panel.get("title") or "").strip()
         if ptype in NO_QUERY_PANELS:
@@ -521,7 +551,7 @@ def import_dashboard(doc: Any, *, region_variables: Sequence[str] = REGION_VARIA
         thresholds = _thresholds(panel)
         if panel.get("_unresolved_library"):
             lib = panel.get("libraryPanel") or {}
-            sid = _unique(_slug(title or lib.get("name") or "library-panel"), used_ids)
+            sid = ids.take(_slug(title or lib.get("name") or "library-panel"))
             signals.append(SignalDraft(
                 id=sid, title=title or str(lib.get("name") or "Library panel"), query="",
                 datasource={"type": "", "uid": ""}, needs_review=True, confidence=0.0,
@@ -547,7 +577,7 @@ def import_dashboard(doc: Any, *, region_variables: Sequence[str] = REGION_VARIA
             ref = str(tgt.get("refId") or "A")
             name = title + (f" {legend}" if multi and legend and "{{" not in legend else "")
             base_id = _slug(title) + (f"-{ref.lower()}" if multi else "")
-            sid = _unique(base_id, used_ids)
+            sid = ids.take(base_id)
             reasons: list[str] = []
             clean_legend = legend if legend and "{{" not in legend else ""
             cls = classify(clean_legend, query, unit, ds_type, tgt) if multi and clean_legend else None
@@ -595,13 +625,24 @@ def import_dashboard(doc: Any, *, region_variables: Sequence[str] = REGION_VARIA
         unresolved_library_panels=unresolved, skipped=skipped)
 
 
-def _unique(base: str, used: set[str]) -> str:
-    sid, n = base, 2
-    while sid in used:
-        sid = f"{base}-{n}"
-        n += 1
-    used.add(sid)
-    return sid
+class _Ids:
+    """Unique ids in O(1) each: a counter per base name (a dashboard of thousands of panels
+    with one title must not cost a quadratic scan)."""
+
+    def __init__(self) -> None:
+        self.used: set[str] = set()
+        self.next: dict[str, int] = {}
+
+    def take(self, base: str) -> str:
+        sid = base
+        if sid in self.used:
+            n = self.next.get(base, 2)
+            while f"{base}-{n}" in self.used:
+                n += 1
+            sid = f"{base}-{n}"
+            self.next[base] = n + 1
+        self.used.add(sid)
+        return sid
 
 
 # --------------------------------------------------------------------------- #

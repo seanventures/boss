@@ -29,6 +29,7 @@ from .base import (
     SignalQuery,
     SourceBadQuery,
     apply_dims_promql,
+    check_label_name,
     as_signal_query,
     chunk_ranges,
     expand_variables,
@@ -190,6 +191,7 @@ class GrafanaMetricSource:
         return merge_chunks(parts, start, end, step_s)
 
     def label_values(self, label: str, match: Optional[str] = None) -> list[str]:
+        check_label_name(label)
         if self.ds_type not in PROM_TYPES:
             raise SourceBadQuery(f"{self.name}: label values need a Prometheus-type datasource "
                                  f"(this one is {self.ds_type})", source=self.name)
@@ -203,7 +205,7 @@ class GrafanaMetricSource:
 
 def _expand_obj(obj: Any, variables: dict, step_s: int) -> Any:
     if isinstance(obj, str):
-        return expand_variables(obj, variables, step_s=step_s)
+        return expand_variables(obj, variables, step_s=step_s, raw=True)
     if isinstance(obj, list):
         return [_expand_obj(x, variables, step_s) for x in obj]
     if isinstance(obj, dict):

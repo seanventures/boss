@@ -8,9 +8,9 @@ Rows are bucketed onto the run's grid (``agg``: mean, sum, max, min or last per 
 
 SQL: BOSS has no read-only connector to a customer warehouse today, so :class:`SqlTableSource`
 takes a SQLAlchemy engine the CALLER built (with whatever credential handling that caller
-owns) and runs the query in its own transaction under ``SET TRANSACTION READ ONLY`` (Postgres)
-with bound parameters, the same discipline as the ``query_project_data`` tool. It never holds a
-credential itself.
+owns): Postgres only, never BOSS's own database, in its own transaction under ``SET TRANSACTION
+READ ONLY`` and a statement timeout, bound parameters, streamed with a row cap; the same
+discipline as the ``query_project_data`` tool. It never holds a credential itself.
 """
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ from .base import (
     Dims,
     SignalQuery,
     SourceBadQuery,
+    SourceTimeout,
     as_signal_query,
     grid,
     matches_dims,
@@ -76,6 +77,86 @@ def parse_ts(raw: Any, unit: str = "auto") -> float:
     except ValueError:
         return math.nan
     return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def aggregate_rows(rows: Iterable[Mapping[str, Any]], m: ColumnMapping, sq: SignalQuery,
+                   start: int, end: int, step_s: int, dims: Dims = None) -> list[Series]:
+    """Rows -> Series on the grid, in one pass with running per-cell accumulators (no row is
+    kept, so a streamed SQL result is never materialised)."""
+    want = (sq.query or "").strip()
+    t = grid(start, end, step_s)
+    if not len(t):
+        return []
+    n = len(t)
+    groups: dict[tuple, dict[str, Any]] = {}
+    for row in rows:
+        if m.signal and want not in ("", "*") and str(row.get(m.signal)) != want:
+            continue
+        ts = parse_ts(row.get(m.timestamp), m.timestamp_unit)
+        if not math.isfinite(ts) or ts < t[0] or ts >= t[-1] + step_s:
+            continue
+        labels = {d: str(row.get(c, "") or "") for d, c in m.dimensions.items()}
+        if not matches_dims(labels, dims):
+            continue
+        try:
+            val = float(row.get(m.value))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(val):
+            continue
+        key = tuple(sorted(labels.items()))
+        g = groups.get(key)
+        if g is None:
+            g = groups[key] = {"labels": labels, "sum": np.zeros(n), "cnt": np.zeros(n),
+                               "min": np.full(n, np.inf), "max": np.full(n, -np.inf),
+                               "last_t": np.full(n, -np.inf), "last": np.full(n, np.nan),
+                               "vol": np.zeros(n), "has_vol": np.zeros(n, dtype=bool)}
+        i = int((ts - t[0]) // step_s)
+        g["sum"][i] += val
+        g["cnt"][i] += 1
+        g["min"][i] = min(g["min"][i], val)
+        g["max"][i] = max(g["max"][i], val)
+        if ts >= g["last_t"][i]:
+            g["last_t"][i], g["last"][i] = ts, val
+        if m.volume:
+            try:
+                g["vol"][i] += float(row.get(m.volume) or 0)
+                g["has_vol"][i] = True
+            except (TypeError, ValueError):
+                pass
+    out = []
+    for g in groups.values():
+        has = g["cnt"] > 0
+        v = np.full(n, np.nan)
+        if m.agg == "mean":
+            v[has] = g["sum"][has] / g["cnt"][has]
+        elif m.agg == "sum":
+            v[has] = g["sum"][has]
+        elif m.agg == "max":
+            v[has] = g["max"][has]
+        elif m.agg == "min":
+            v[has] = g["min"][has]
+        else:
+            v[has] = g["last"][has]
+        vol = None
+        if m.volume:
+            vol = np.where(g["has_vol"], g["vol"], np.nan)
+        out.append(Series(key=series_key(sq, g["labels"]), meta=sq.meta, step_s=int(step_s),
+                          t=t.copy(), v=v, volume=vol))
+    return sorted(out, key=lambda s: (s.key.region or "", s.key.service or "", s.key.labels))
+
+
+def label_values_of(rows: Iterable[Mapping[str, Any]], m: ColumnMapping, label: str,
+                    match: Optional[str] = None) -> list[str]:
+    col = m.dimensions.get(label, label)
+    out = set()
+    for row in rows:
+        if match and m.signal and str(row.get(m.signal)) != match:
+            continue
+        v = row.get(col)
+        if v not in (None, ""):
+            out.add(str(v))
+    return sorted(out)
 
 
 class TableSource:
@@ -135,77 +216,16 @@ class TableSource:
                             min_step_s=1, max_points_per_query=10**9, rate_limit_per_s=1000.0,
                             timeout_s=60.0, scrape_interval_s=0, label_values=True)
 
-    def _dim_labels(self, row: Mapping[str, Any]) -> dict[str, str]:
-        return {d: str(row.get(c, "") or "") for d, c in self.mapping.dimensions.items()}
-
     def query_range(self, signal_query: Union[SignalQuery, str], start: int, end: int,
                     step_s: int, dims: Dims = None) -> list[Series]:
         """``signal_query.query`` names the signal value to select when the mapping has a
         signal column (empty or ``*`` = all rows)."""
         sq = as_signal_query(signal_query, meta=self.meta)
-        m = self.mapping
-        want = (sq.query or "").strip()
-        t = grid(start, end, step_s)
-        groups: dict[tuple, dict[str, Any]] = {}
-        for row in self._rows:
-            if m.signal and want not in ("", "*") and str(row.get(m.signal)) != want:
-                continue
-            ts = parse_ts(row.get(m.timestamp), m.timestamp_unit)
-            if not math.isfinite(ts) or not len(t) or ts < t[0] or ts >= t[-1] + step_s:
-                continue
-            labels = self._dim_labels(row)
-            if not matches_dims(labels, dims):
-                continue
-            key = tuple(sorted(labels.items()))
-            g = groups.setdefault(key, {"labels": labels, "cells": {}, "vol": {}})
-            i = int((ts - t[0]) // step_s)
-            try:
-                val = float(row.get(m.value))
-            except (TypeError, ValueError):
-                continue
-            g["cells"].setdefault(i, []).append((ts, val))
-            if m.volume:
-                try:
-                    g["vol"][i] = g["vol"].get(i, 0.0) + float(row.get(m.volume) or 0)
-                except (TypeError, ValueError):
-                    pass
-        out = []
-        for g in groups.values():
-            v = np.full(t.shape, np.nan)
-            for i, cells in g["cells"].items():
-                vals = [x for _ts, x in cells if math.isfinite(x)]
-                if not vals:
-                    continue
-                if m.agg == "mean":
-                    v[i] = sum(vals) / len(vals)
-                elif m.agg == "sum":
-                    v[i] = sum(vals)
-                elif m.agg == "max":
-                    v[i] = max(vals)
-                elif m.agg == "min":
-                    v[i] = min(vals)
-                else:
-                    v[i] = max(cells, key=lambda c: c[0])[1]
-            vol = None
-            if m.volume:
-                vol = np.full(t.shape, np.nan)
-                for i, x in g["vol"].items():
-                    vol[i] = x
-            out.append(Series(key=series_key(sq, g["labels"]), meta=sq.meta, step_s=int(step_s),
-                              t=t.copy(), v=v, volume=vol))
-        return sorted(out, key=lambda s: (s.key.region or "", s.key.service or "", s.key.labels))
+        return aggregate_rows(self._rows, self.mapping, sq, start, end, step_s, dims)
 
     def label_values(self, label: str, match: Optional[str] = None) -> list[str]:
         """``label`` is a dimension name (or a raw column name); ``match`` a signal value."""
-        col = self.mapping.dimensions.get(label, label)
-        out = set()
-        for row in self._rows:
-            if match and self.mapping.signal and str(row.get(self.mapping.signal)) != match:
-                continue
-            v = row.get(col)
-            if v not in (None, ""):
-                out.add(str(v))
-        return sorted(out)
+        return label_values_of(self._rows, self.mapping, label, match)
 
     def signals(self) -> list[str]:
         if not self.mapping.signal:
@@ -215,23 +235,38 @@ class TableSource:
 
 
 class SqlTableSource:
-    """A SQL query over a caller-supplied engine, read-only, bound parameters.
+    """A SQL query over a caller-supplied engine: Postgres only, read-only, bound parameters,
+    a statement timeout, streamed and capped.
 
     ``sql`` must be one SELECT and may use ``:start`` / ``:end`` (epoch seconds) and
-    ``:signal`` binds; the result is mapped like a table upload."""
+    ``:signal`` binds; the result is mapped like a table upload. BOSS's own database is refused
+    (a metric source never reads BOSS's tables). Other dialects are refused until a read-only
+    mode is enforced for them."""
 
     kind = "sql"
+    TIMEOUT_S = 120
 
     def __init__(self, engine: Any, sql: str, mapping: ColumnMapping, *,
                  params: Optional[dict[str, Any]] = None, name: str = "sql",
-                 meta: Optional[SignalMeta] = None, row_cap: int = 2_000_000):
+                 meta: Optional[SignalMeta] = None, row_cap: int = 2_000_000,
+                 settings: Any = None):
         text = (sql or "").strip().rstrip(";")
         if not text.lower().startswith(("select", "with")) or ";" in text:
             raise SourceBadQuery("a SQL source runs exactly one SELECT", source=name)
+        dialect = getattr(getattr(engine, "dialect", None), "name", "")
+        if dialect != "postgresql":
+            raise SourceBadQuery(f"{name}: only Postgres sources are read for now (read-only is "
+                                 f"enforced there); this engine is {dialect or 'unknown'}",
+                                 source=name)
+        if is_boss_database(engine, settings):
+            raise SourceBadQuery(f"{name}: BOSS's own database is never a metric source",
+                                 source=name)
         self.engine, self.sql, self.mapping = engine, text, mapping
         self.params, self.name, self.meta, self.row_cap = dict(params or {}), name, meta, row_cap
 
-    def _rows(self, start: int, end: int, signal: str = "") -> list[dict[str, Any]]:
+    def _stream(self, start: int, end: int, signal: str, consume):
+        """Run the query read-only with a statement timeout and feed the rows to ``consume``
+        as a stream (server-side cursor); refuses past ``row_cap`` rows."""
         from sqlalchemy import text as sql_text
 
         binds = {**self.params}
@@ -241,34 +276,65 @@ class SqlTableSource:
             binds["end"] = int(end)
         if ":signal" in self.sql:
             binds["signal"] = signal
+        cap, name = self.row_cap, self.name
+
+        def capped(result):
+            for i, row in enumerate(result):
+                if i >= cap:
+                    raise SourceBadQuery(f"{name}: more than {cap:,} rows; aggregate in SQL",
+                                         source=name)
+                yield row
+
         try:
             with self.engine.connect() as c, c.begin():
-                if c.dialect.name == "postgresql":
-                    c.execute(sql_text("SET TRANSACTION READ ONLY"))
-                res = c.execute(sql_text(self.sql), binds)
-                rows = [dict(r) for r in res.mappings().fetchmany(self.row_cap + 1)]
+                c.execute(sql_text("SET TRANSACTION READ ONLY"))
+                c.execute(sql_text(f"SET LOCAL statement_timeout = '{int(self.TIMEOUT_S)}s'"))
+                res = c.execution_options(stream_results=True, max_row_buffer=5000).execute(
+                    sql_text(self.sql), binds)
+                return consume(capped(res.mappings()))
         except SourceBadQuery:
             raise
         except Exception as exc:  # noqa: BLE001 — the database's words, as a bad query
-            raise SourceBadQuery(f"{self.name}: {str(exc).splitlines()[0][:300]}",
-                                 source=self.name) from None
-        if len(rows) > self.row_cap:
-            raise SourceBadQuery(f"{self.name}: more than {self.row_cap:,} rows; aggregate in SQL",
-                                 source=self.name)
-        return rows
+            first = str(exc).splitlines()[0][:300]
+            if "statement timeout" in first or "canceling statement" in first:
+                raise SourceTimeout(f"{self.name}: the query ran past {self.TIMEOUT_S}s",
+                                    source=self.name) from None
+            raise SourceBadQuery(f"{self.name}: {first}", source=self.name) from None
 
     def capabilities(self) -> Capabilities:
         return Capabilities(promql_pushdown=False, promql=False, max_step_s=86400 * 7,
                             min_step_s=1, max_points_per_query=self.row_cap,
-                            rate_limit_per_s=2.0, timeout_s=120.0, scrape_interval_s=0)
+                            rate_limit_per_s=2.0, timeout_s=float(self.TIMEOUT_S),
+                            scrape_interval_s=0)
 
     def query_range(self, signal_query: Union[SignalQuery, str], start: int, end: int,
                     step_s: int, dims: Dims = None) -> list[Series]:
         sq = as_signal_query(signal_query, meta=self.meta)
-        rows = self._rows(start, end, sq.query)
-        return TableSource(rows, self.mapping, name=self.name, meta=self.meta).query_range(
-            sq, start, end, step_s, dims)
+        return self._stream(start, end, sq.query, lambda rows: aggregate_rows(
+            rows, self.mapping, sq, start, end, step_s, dims))
 
     def label_values(self, label: str, match: Optional[str] = None) -> list[str]:
-        rows = self._rows(0, 2**31, match or "")
-        return TableSource(rows, self.mapping, name=self.name).label_values(label, match)
+        return self._stream(0, 2**31, match or "",
+                            lambda rows: label_values_of(rows, self.mapping, label, match))
+
+
+def _db_identity(url: Any) -> tuple[str, int, str]:
+    from sqlalchemy.engine import make_url
+
+    u = make_url(str(url)) if not hasattr(url, "host") else url
+    return ((u.host or "localhost").lower(), int(u.port or 5432), (u.database or "").lower())
+
+
+def is_boss_database(engine: Any, settings: Any = None) -> bool:
+    """Is ``engine`` pointed at BOSS's own database (same host, port and database name)?"""
+    if settings is None:
+        from ...config import get_settings
+
+        settings = get_settings()
+    own = str(getattr(settings, "database_url", "") or "")
+    if not own:
+        return False
+    try:
+        return _db_identity(engine.url) == _db_identity(own)
+    except Exception:  # noqa: BLE001 — an unreadable URL is not proof of a different database
+        return True
