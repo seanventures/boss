@@ -203,6 +203,28 @@ def test_runs_start_rerun_is_idempotent_and_a_dry_run_is_flagged(client, org, st
     assert pv["trigger"] == "run_now" and pv["totals"] == {"tokens": 0, "cost_usd": 0.0}
     assert all({"duration_s", "tokens", "cost_usd", "status"} <= set(s) for s in pv["steps"])
     assert client.get(f"/v1/vigil/tasks/{tid}/runs/wfr_nope/pipeline").status_code == 404
+    # STATUS AT READ TIME: the workflow ended, so the run reads "failed" at once, no write.
+    from datetime import datetime, timedelta, timezone
+
+    from boss_engine.db import begin
+    from boss_engine.vigil import runs as vruns
+    from boss_engine.vigil.store import store_from_settings
+
+    t_end = datetime.now(timezone.utc).replace(microsecond=0)
+    with begin() as c:
+        folder = vruns.open_run(c, store_from_settings(get_settings()), org_id=org,
+                                project_id=_ops, task_id=tid,
+                                period_start=t_end - timedelta(days=7), period_end=t_end)
+        c.execute(text("UPDATE vigil_task_runs SET vigil_run_id = :r WHERE workflow_run_id = :w"),
+                  {"r": folder.manifest.run_id, "w": now["workflow_run_id"]})
+        c.execute(text("UPDATE workflow_runs SET status = 'cancelled' WHERE id = :w"),
+                  {"w": now["workflow_run_id"]})
+    got = client.get(f"/v1/vigil/runs/{folder.manifest.run_id}").json()["run"]
+    assert got["status"] == "failed"
+    with begin() as c:
+        stored = c.execute(text("SELECT status FROM vigil_runs WHERE run_id = :r"),
+                           {"r": folder.manifest.run_id}).scalar()
+    assert stored == "running"                       # nothing was written by the read
     assert client.get("/v1/vigil/tasks/vt_nosuchtask000/reports").status_code == 404
     assert client.get("/v1/vigil/reports/vr_nosuch/html").status_code in (403, 404)
 
