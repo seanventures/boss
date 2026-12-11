@@ -12,8 +12,8 @@ How it works, in plain words:
    their services are neighbours in the **topology** you pass in (an adjacency dict, e.g. from a
    health skill's dependencies or the knowledge graph). Without a topology, time alone is used,
    but stricter: half of ``tau_s`` and the windows must overlap by at least 30%.
-3. **Problems are connected components** of that graph. Weekly pattern shifts never join a
-   problem: they are not incidents.
+3. **Problems are connected components** of that graph. Weekly pattern shifts, windows they
+   explain, and chronic burns never join a problem: they are not incidents.
 4. **Candidate origin.** Within a problem, members are ordered by start. When series data is
    given, the cross-correlation between neighbours at lags up to +/-15 minutes says which one
    moves first (kept when |correlation| >= 0.5). The origin is the member that leads most,
@@ -36,7 +36,7 @@ from typing import Iterable, Mapping, Optional, Sequence
 
 import numpy as np
 
-from .detect.windows import Finding
+from .detect.windows import NOT_INCIDENTS, Finding
 from .series import Series, SeriesKey
 
 RESOURCE_KINDS = frozenset({"saturation", "queue"})
@@ -177,7 +177,7 @@ def group(findings: Sequence[Finding], topology: Optional[Mapping[str, Iterable[
           previous: Optional[Sequence[Mapping]] = None, ongoing_gap_s: int = 3600,
           match_jaccard: float = 0.5) -> GroupResult:
     """Group findings into problems (see module doc). Deterministic for the same input."""
-    fs = sorted([f for f in findings if f.kind != "pattern_shift"],
+    fs = sorted([f for f in findings if f.kind not in NOT_INCIDENTS and not f.explained],
                 key=lambda f: (f.start, f.key.sort_tuple(), f.id))
     n = len(fs)
     dsu = _DSU(n)

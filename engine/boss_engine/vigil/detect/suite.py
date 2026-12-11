@@ -58,9 +58,6 @@ log = logging.getLogger(__name__)
 
 HARD_P = fdr.P_MIN
 BaselineArg = Union[None, Mapping[SeriesKey, Series], Sequence[Series]]
-# kind -> the direction in which a window means lost availability or traffic: never explained
-# away by a weekly pattern shift
-LOSS_DIRECTION = {"traffic": "down", "availability": "down", "errors": "up", "latency": "up"}
 PATTERN_LEVEL_BAND = (0.8, 1.25)
 
 
@@ -308,29 +305,22 @@ class _SeriesRun:
 
     def _explain(self, out: list[_Pending], pr) -> None:
         """Daily windows that merely trace a reshaped week are explained by the pattern shift:
-        kept (they are real deviations) but out of the headline. Never when the level moved out
-        of its normal range, and never for windows that mean lost availability or traffic."""
+        kept as findings, but out of the headline, out of problems and out of health.
+
+        Only when the week's level stayed in its normal range (0.8-1.25x): then traffic that
+        moved from one hour to another was not lost, so traffic and availability windows are
+        explained too. A level outside that range (a daytime outage repeated every day) is
+        never explained, and error or latency windows never are: those hurt users whatever
+        the shape of the week."""
         lo, hi = PATTERN_LEVEL_BAND
         if not (math.isfinite(pr.level_ratio) and lo <= pr.level_ratio <= hi):
             return
-        loss = LOSS_DIRECTION.get(self.kind)
-        if self.meta.direction == "down_bad":
-            loss = "down"
-        ratio = self.rs.p("counts", "ratio")
-
-        def is_loss(q: _Pending) -> bool:
-            if q.direction != loss:
-                return False
-            if self.kind != "traffic":
-                return True            # errors, latency, availability: always a loss
-            # traffic: lost when it fell beyond the count-test ratio
-            return not (math.isfinite(q.observed) and math.isfinite(q.expected)
-                        and q.expected > 0 and q.observed / q.expected >= ratio)
-
-        daily = [q for q in out if q.kind == "anomaly" and not q.hard and not is_loss(q)]
+        quality = self.kind in ("errors", "latency")
+        daily = [q for q in out if q.kind == "anomaly" and not q.hard and not quality]
         if len(daily) >= 3:
             for q in daily:
-                q.notes.append("part of the weekly pattern shift")
+                q.notes.append("part of the weekly pattern shift: the week's level is normal, "
+                               "so this is moved traffic, not lost traffic")
                 q.explained = True
 
     def _latency_cands(self) -> list[Candidate]:
@@ -462,7 +452,19 @@ class _SeriesRun:
             pk = s + int(np.argmax(seg)) if np.isfinite(seg).any() else \
                 max(cl.members, key=lambda c: c.score).peak
             hard = tuple(cl.hard) if rs.hard_rules else ()
-            if hard:
+            kind = "anomaly"
+            chronic = None
+            if hard == ("burn_rate_page",) and self.budget_ratio is not None and not any(
+                    c.hard is None and c.detector != "cusum" for c in cl.members):
+                if not hasattr(self, "_chronic"):
+                    self._chronic = errors.chronic_burn(self.xt, self.prep.n_hist, self.step,
+                                                        self.budget_ratio[2])
+                chronic = self._chronic
+            if chronic:
+                # the same burn every baseline week: SLO risk and alert hygiene, not an incident
+                kind, hard = "chronic_burn", ()
+                pval = HARD_P
+            elif hard:
                 pval = HARD_P
             else:
                 seg_z = self.cal_z[s:e + 1]
@@ -483,9 +485,11 @@ class _SeriesRun:
                 budget = errors.budget_consumed(r, v, s, e, self.step, slo)
                 if budget > 0:
                     notes.append(f"used {budget:.1%} of the 30-day error budget")
+            if chronic:
+                notes.append(chronic)
             out.append(self._pending(cl.direction, s, e, pk, cl.votes, applicable, pval,
-                                     "anomaly", hard=hard, fdr_on=not hard, notes=notes,
-                                     budget=budget))
+                                     kind, hard=hard, fdr_on=not hard and not chronic,
+                                     notes=notes, budget=budget))
         return out
 
     def _window_notes(self, s: int, e: int) -> list[str]:
@@ -734,8 +738,8 @@ def _finding(p: _Pending) -> Finding:
                          voted=len(p.votes), applicable=p.applicable, kind=p.meta.kind,
                          direction=p.direction, plane=p.meta.plane, budget_consumed=p.budget,
                          traffic_share=p.traffic_share, hard=p.hard)
-    if p.kind == "pattern_shift" or p.explained:
-        sev = min(sev, 44)   # a pattern shift is worth knowing, never critical
+    if p.kind in ("pattern_shift", "chronic_burn") or p.explained:
+        sev = min(sev, 44)   # a standing condition is worth knowing, never critical
     if math.isfinite(p.observed) and math.isfinite(p.expected):
         mag = (p.observed - p.expected) / max(abs(p.expected), 1e-12)
     else:
@@ -749,4 +753,4 @@ def _finding(p: _Pending) -> Finding:
                    band_lo=p.band_lo, band_hi=p.band_hi, z=float(p.z), p_value=float(p.p),
                    magnitude_rel=float(mag), duration_s=int(dur),
                    detectors={k: float(v) for k, v in sorted(p.votes.items())}, severity=sev,
-                   notes=notes, learning_baseline=p.learning)
+                   notes=notes, learning_baseline=p.learning, explained=p.explained)

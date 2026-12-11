@@ -96,16 +96,48 @@ def _rolling_mean(x: np.ndarray, w: int) -> np.ndarray:
         return np.where(c > 0, s / c, np.nan)
 
 
-def burn_rate_page(ratio_full: np.ndarray, n_hist: int, step_s: int, slo: float) -> np.ndarray:
-    """Boolean per report bucket: a page-level multiwindow burn is in progress."""
+def page_mask(ratio_full: np.ndarray, step_s: int, slo: float) -> np.ndarray:
+    """Boolean per bucket over the whole series: a page-level multiwindow burn is on."""
     budget = 1.0 - slo
     burn = ratio_full / budget
-    out = np.zeros(ratio_full.shape[0] - n_hist, dtype=bool)
+    out = np.zeros(ratio_full.shape[0], dtype=bool)
     for long_s, short_s, rate in PAGE_RULES:
         lw, sw = max(1, long_s // step_s), max(1, short_s // step_s)
         cond = (_rolling_mean(burn, lw) >= rate) & (_rolling_mean(burn, sw) >= rate)
-        out |= np.nan_to_num(cond[n_hist:], nan=False).astype(bool)
+        out |= np.nan_to_num(cond, nan=False).astype(bool)
     return out
+
+
+def burn_rate_page(ratio_full: np.ndarray, n_hist: int, step_s: int, slo: float) -> np.ndarray:
+    """Boolean per report bucket: a page-level multiwindow burn is in progress."""
+    return page_mask(ratio_full, step_s, slo)[n_hist:]
+
+
+CHRONIC_RISE = 2.0
+
+
+def chronic_burn(ratio_full: np.ndarray, n_hist: int, step_s: int, slo: float) -> Optional[str]:
+    """Why a report's page-level burn is chronic, or None when it is new or rising.
+
+    Chronic means: every full baseline week burned at page level too, and the report period
+    burns for no more than ``CHRONIC_RISE`` (2x) the median baseline week's share of time. A
+    standing burn belongs under SLO risk and alert hygiene, not among new incidents.
+    """
+    week = 7 * 86400 // step_s
+    n_weeks = n_hist // week
+    if n_weeks < 1:
+        return None
+    mask = page_mask(ratio_full, step_s, slo)
+    shares = [float(np.mean(mask[n_hist - (k + 1) * week:n_hist - k * week]))
+              for k in range(n_weeks)]
+    rep = float(np.mean(mask[n_hist:])) if mask.shape[0] > n_hist else 0.0
+    if min(shares) <= 0 or rep <= 0:
+        return None
+    med = float(np.median(shares))
+    if rep > CHRONIC_RISE * med:
+        return None
+    return (f"chronic burn: page-level burn {rep:.0%} of the period, and {min(shares):.0%}-"
+            f"{max(shares):.0%} of each of the {n_weeks} baseline weeks")
 
 
 def burn_windows(page: np.ndarray, ratio: np.ndarray, merge_gap: int) -> list[Candidate]:
