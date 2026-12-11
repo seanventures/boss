@@ -120,7 +120,8 @@ def export_labels(end: int, path: Optional[str] = None, **plan_kw: Any) -> dict[
     doc = {"schema": "vigil_demo_labels.v1", "start": p.start, "end": p.end,
            "step_s": fleet.STEP_S, "regions": list(p.regions), "services": list(p.services),
            "dashboard_uid": demo_dashboard().get("uid"),
-           "labels": [lab.as_dict() for lab in p.labels]}
+           "labels": [lab.as_dict() for lab in p.labels],
+           "secondary": [lab.as_dict() for lab in fleet.secondary_labels(p.labels)]}
     if path:
         Path(path).write_text(json.dumps(doc, indent=2) + "\n")
     return doc

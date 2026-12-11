@@ -62,6 +62,7 @@ SERVICES: dict[str, dict[str, float]] = {
     "auth-api": {"share": 0.45, "control": 0.03, "median": 0.045, "sigma": 0.4, "err": 0.001,
                  "mem": 650e6},
 }
+CONTROL_FLOOR_RPS = 2.0
 BUCKETS = (0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, math.inf)
 
 # The demo dashboard's signal ids (vigil/demo/dashboard.json), which the labels refer to.
@@ -180,6 +181,36 @@ def incident_labels(end: int, regions: tuple[str, ...] = tuple(r[0] for r in REG
     return [lab for lab in out if lab.region in regions and lab.service in services]
 
 
+def secondary_labels(labels: list[IncidentLabel]) -> list[IncidentLabel]:
+    """What each injected incident ALSO moves, by how the generator builds the series: real
+    consequences a good report may show, folded into the incident's problem. A finding there is
+    a true positive; none is required (recall counts the primary labels only).
+
+    - a data-plane traffic drop or a pattern shift moves the control plane's traffic too (it is
+      a share of the same traffic);
+    - a 5xx burst is an availability drop (availability = 1 - the 5xx ratio);
+    - a scrape gap empties every series of the service in that region, so every finding there
+      must be rejected, like the primary one.
+    """
+    out: list[IncidentLabel] = []
+    for lab in labels:
+        also: list[tuple[str, str]] = []
+        if lab.type in ("traffic_drop", "pattern_shift"):
+            also = [(SIG_CTRL_TRAFFIC, lab.finding_kind)]
+        elif lab.type == "error_burst":
+            also = [(SIG_AVAIL, "anomaly")]
+        elif lab.type == "scrape_gap":
+            also = [(sig, "none") for sig in (SIG_DATA_ERRORS, SIG_DATA_P99, SIG_AVAIL,
+                                               SIG_CTRL_TRAFFIC, SIG_CTRL_ERRORS, SIG_MEMORY)]
+        for sig, kind in also:
+            out.append(IncidentLabel(
+                id=f"{lab.id}:{sig}", type=lab.type, finding_kind=kind, expected=lab.expected,
+                signal=sig, service=lab.service, region=lab.region, start=lab.start, end=lab.end,
+                direction="down" if sig == SIG_AVAIL else lab.direction,
+                note=f"secondary effect of {lab.id}"))
+    return out
+
+
 def plan(end: Optional[int] = None, *, weeks: int = 5, regions: Optional[tuple[str, ...]] = None,
          services: Optional[tuple[str, ...]] = None, seed: int = SEED) -> DemoPlan:
     end = default_end() if end is None else int(end) - int(end) % STEP_S
@@ -259,13 +290,20 @@ def generate(p: DemoPlan, region: str, service: str) -> list[RawSeries]:
         if lab.type == "traffic_drop":
             rps[_window(t, lab.start, lab.end)] *= 0.35
     rps = np.clip(rps, 0.01, None)
-    ctrl_rps = np.clip(rps * cfg["control"] * (1 + rng.normal(0, 0.08, n)), 0.001, None)
+    # The control plane (management API) is a small share of traffic, but never a trickle: a
+    # real one serves at least a few requests a second (health checks, config reads, operators),
+    # so its 5xx ratio is a rate over hundreds of requests, not over a handful.
+    ctrl_rps = np.clip(rps * cfg["control"], CONTROL_FLOOR_RPS, None) * \
+        (1 + rng.normal(0, 0.08, n))
+    ctrl_rps = np.clip(ctrl_rps, 0.001, None)
 
     err = np.full(n, cfg["err"]) * (1 + rng.normal(0, 0.25, n)).clip(0.2)
     for lab in labs:
         if lab.type == "error_burst":
             err[_window(t, lab.start, lab.end)] = 0.08
-    ctrl_err = np.full(n, cfg["err"] * 2) * (1 + rng.normal(0, 0.3, n)).clip(0.2)
+    # Its normal error rate is the service's own, within its objective: a control plane that
+    # burned its error budget five-fold all the time would page every hour of every week.
+    ctrl_err = np.full(n, cfg["err"]) * (1 + rng.normal(0, 0.3, n)).clip(0.2)
 
     # Per-5-minute counts (Poisson), then cumulative counters with a restart reset on release.
     def counts(rate: np.ndarray) -> np.ndarray:

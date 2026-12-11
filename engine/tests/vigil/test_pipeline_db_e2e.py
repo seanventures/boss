@@ -91,7 +91,7 @@ def _drive(eng, project_id: str, run_id: str, *, budget_s: float = 3600) -> str:
 def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
     from boss_engine.vigil import operations, regions, runs, sources_config, tasks
     from boss_engine.vigil.demo import demo_dashboard, load_demo, regions_catalogue
-    from boss_engine.vigil.demo.health_model import demo_health_model
+    from boss_engine.vigil.demo.health_model import demo_health_model, demo_task_settings
     from boss_engine.vigil.store import RunFolder, read_manifest
 
     settings = get_settings()
@@ -119,6 +119,7 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
             "name": "Weekly fleet health", "signal_set_id": sset["id"], "source_id": src["id"],
             "region_selector": {"groups": ["Big-6", "Frontier", "Standard"]},
             "health_model": {"standard": True, "skills": [demo_health_model()]},
+            "settings": demo_task_settings(),
             "schedule": {"cadence": "weekly", "weekday": 0, "hour": 6, "minute": 0}},
             actor="e2e")
         assert task["schedule"] and task["schedule"]["enabled"], task
@@ -154,10 +155,13 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
     findings = pl.read_jsonl(folder, "findings.jsonl")
     verdicts = {v["finding_id"]: v for v in pl.read_jsonl(folder, "validation.jsonl")}
     labels = [lab.as_dict() for lab in p.labels]
-    score = score_run(findings, verdicts, labels)
+    secondary = [lab.as_dict() for lab in fleet.secondary_labels(p.labels)]
+    problems = (pl.read_json(folder, "problems.json") or {}).get("problems") or []
+    score = score_run(findings, verdicts, labels, secondary=secondary, problems=problems)
     out = {"fleet": FLEET, "regions": len(p.regions), "services": len(p.services),
            "points": manifest["points"], "load_s": round(loaded_s, 1), "run_s": round(run_s, 1),
            "findings": len(findings), "score": score,
+           "regions_graded": {r["region"]: r["grade"] for r in doc["regions"]},
            "fleet_grade": doc["fleet"]["grade"],
            "groups": {g["name"]: g["grade"] for g in doc["groups"]},
            "problems": {k: len(doc["problems"][k]) for k in ("new", "ongoing", "recurring")},
@@ -194,3 +198,7 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
     assert "kept until" in doc["appendix"]["retention"]
     print(json.dumps({k: v for k, v in out.items() if k != "score"}, default=str))
     print(json.dumps(score["overall"]), json.dumps(score["per_type"]))
+    print(json.dumps({k: v for k, v in score["problems"].items() if k != "false_problems"}))
+    # Every injected incident is in a reported problem, and nine in ten problems are real.
+    assert score["problems"]["recall"] == 1.0, score["problems"]["missed"]
+    assert score["problems"]["precision"] >= 0.9, score["problems"]["false_problems"]
