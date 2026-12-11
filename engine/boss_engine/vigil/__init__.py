@@ -13,6 +13,7 @@ Modules:
 
 - ``series``: the canonical time-series contract every source produces, and Parquet bytes.
 - ``settings``: detector settings with org defaults, task overrides and per-series overrides.
+- ``tz``: local time per region (IANA timezones, daylight saving) for seasonal slots.
 - ``profile``: a cheap look at each series (counter or gauge, seasonality, sparsity, gaps)
   that picks the detectors to run.
 - ``detect``: the detectors, false-discovery control, the ensemble, severity and the

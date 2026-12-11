@@ -13,12 +13,14 @@ from typing import Callable, Optional
 import numpy as np
 
 from boss_engine.vigil.series import Series, SeriesKey, SignalMeta
+from boss_engine.vigil.tz import local_seconds, local_weekday, utc_offsets
 
 STEP = 300
 DAY = 86400
 WEEK = 7 * DAY
-# Monday 2026-11-30 00:00 UTC: report periods start on a Monday
-REPORT_START = 1_764_460_800
+# Monday 2026-11-30 00:00 UTC: report periods start on a Monday (real calendar, so weekday and
+# weekend classes in local time line up with the detectors' own).
+REPORT_START = 1_795_996_800
 DAY_PTS = DAY // STEP
 
 
@@ -57,24 +59,53 @@ KIND_DEFAULTS = {
 }
 
 
-def _shape(t: np.ndarray, daily_amp: float, weekly_amp: float) -> np.ndarray:
-    hour = (t % DAY) / 3600.0
-    dow = ((t - REPORT_START) // DAY) % 7          # 0 = Monday
+def _shape(t: np.ndarray, daily_amp: float, weekly_amp: float,
+           tz: Optional[str] = None) -> np.ndarray:
+    """Busiest at 14:00 local time, quieter at weekends (local calendar)."""
+    off = utc_offsets(tz, t)
+    hour = (local_seconds(t, off) % DAY) / 3600.0
+    dow = local_weekday(t, off)                     # 0 = Monday
     daily = 1.0 + daily_amp * np.cos(2 * np.pi * (hour - 14.0) / 24.0)
     weekend = np.where(dow >= 5, 1.0 - weekly_amp, 1.0)
     return daily * weekend
+
+
+def _noise(rng: np.random.Generator, model: str, n: int, sd: float) -> np.ndarray:
+    if model == "iid":
+        return rng.normal(0, sd, n)
+    if model == "ar1":
+        e = rng.normal(0, sd * np.sqrt(1 - 0.9 ** 2), n)
+        out = np.zeros(n)
+        for i in range(1, n):
+            out[i] = 0.9 * out[i - 1] + e[i]
+        return out
+    if model == "t2":
+        return np.clip(rng.standard_t(2, n) * sd * 0.7, -2, 2)
+    if model == "bursty":
+        day_eff = np.repeat(rng.normal(0, 0.08, n // DAY_PTS + 1), DAY_PTS)[:n]
+        h = rng.normal(0, 0.06 * np.sqrt(1 - 0.8 ** 2), n // 12 + 1)
+        hh = np.zeros_like(h)
+        for i in range(1, len(h)):
+            hh[i] = 0.8 * hh[i - 1] + h[i]
+        return day_eff + np.repeat(hh, 12)[:n] + rng.normal(0, sd / 2, n)
+    raise ValueError(f"unknown noise model {model!r}")
 
 
 def make(seed: int, kind: str = "traffic", *, signal: Optional[str] = None,
          region: str = "r1", service: str = "svc", hist_weeks: int = 4, report_days: int = 7,
          trend_per_week: float = 0.0, base: Optional[float] = None, volume_base: float = 4000.0,
          counter: bool = False, jitter: bool = True, heavy_tails: bool = True,
-         missing: float = 0.005, **over) -> Case:
+         missing: float = 0.005, tz: Optional[str] = None, noise_model: str = "default",
+         report_start: int = REPORT_START, **over) -> Case:
     """A clean series of ``kind`` with ``hist_weeks`` of baseline before a report period.
 
     With ``jitter`` the daily amplitude and noise level vary by series (+/-30%, 0.6-1.6x);
     ``heavy_tails`` draws gauge noise from a Student t (5 degrees of freedom) instead of a
     normal, so natural outliers occur; ``missing`` drops that share of points at random.
+    ``tz`` puts the daily and weekly shape in that local time (daylight saving included).
+    ``noise_model`` replaces the kind's noise with ``iid`` (normal), ``ar1`` (autocorrelated,
+    phi 0.9), ``t2`` (Student t, 2 degrees of freedom, clipped) or ``bursty`` (a level effect
+    per day of 8%, hour-scale AR bursts, and white noise), as multiplicative noise.
     """
     rng = np.random.default_rng(seed)
     p = dict(KIND_DEFAULTS[kind])
@@ -84,13 +115,16 @@ def make(seed: int, kind: str = "traffic", *, signal: Optional[str] = None,
     p.update(over)
     if base is not None:
         p["base"] = base
-    start = REPORT_START - hist_weeks * WEEK
+    start = report_start - hist_weeks * WEEK
     n = (hist_weeks * WEEK + report_days * DAY) // STEP
     t = start + STEP * np.arange(n, dtype=np.int64)
-    weeks_from_report = (t - REPORT_START) / WEEK
+    weeks_from_report = (t - report_start) / WEEK
     growth = (1.0 + trend_per_week) ** weeks_from_report
-    shape = _shape(t, p["daily_amp"], p["weekly_amp"])
+    shape = _shape(t, p["daily_amp"], p["weekly_amp"], tz)
     level = p["base"] * shape * growth
+    if noise_model != "default":
+        level = level * np.exp(_noise(rng, noise_model, n, p["noise"]))
+        p["noise"] = 0.0
     volume = None
     if kind == "traffic":
         lam = level * STEP
@@ -98,9 +132,9 @@ def make(seed: int, kind: str = "traffic", *, signal: Optional[str] = None,
     elif kind == "latency":
         eps = rng.standard_t(5, n) * 0.8 if heavy_tails else rng.normal(0, 1, n)
         v = level * np.exp(p["noise"] * eps)
-        volume = np.round(volume_base * _shape(t, 0.5, 0.3))
+        volume = np.round(volume_base * _shape(t, 0.5, 0.3, tz))
     elif kind == "errors":
-        volume = rng.poisson(volume_base * _shape(t, 0.5, 0.3)).astype(float)
+        volume = rng.poisson(volume_base * _shape(t, 0.5, 0.3, tz)).astype(float)
         e = rng.binomial(volume.astype(np.int64), np.clip(level, 0, 1))
         v = np.where(volume > 0, e / np.maximum(volume, 1), np.nan)
     else:
@@ -144,7 +178,7 @@ def _at(case: Case, rng: np.random.Generator, dur_pts: int, *, busy: bool = True
     for _ in range(200):
         a = int(rng.integers(DAY_PTS // 2, n - dur_pts - DAY_PTS // 4))
         hour = (int(case.series.t[a]) % DAY) / 3600
-        dow = ((int(case.series.t[a]) - REPORT_START) // DAY) % 7
+        dow = ((int(case.series.t[a]) // DAY) + 3) % 7
         if not busy or (9 <= hour <= 18 and dow < 5):
             return a
     return n // 2

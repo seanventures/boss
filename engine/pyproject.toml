@@ -46,6 +46,8 @@ dependencies = [
     "numpy>=2.3,<3",
     "scipy>=1.15,<2",
     "statsmodels>=0.14.2,<0.16",
+    "pandas>=2.2,<4",
+    "patsy>=0.5.6,<2",
     "ruptures>=1.1.9,<2",
     "pyarrow>=19,<27",
 ]

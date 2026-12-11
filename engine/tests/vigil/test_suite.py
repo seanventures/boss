@@ -61,12 +61,28 @@ def test_direction_and_kind_of_the_headline_findings():
     assert "latency" in lat[0].detectors
 
 
-def test_pattern_shift_is_never_an_incident_and_explains_daily_windows():
+def test_pattern_shift_is_never_an_incident_and_explains_only_reshaping_windows():
     f = run(synth.injected("pattern_change", 5, shift_h=10.0))
     ps = [x for x in f if x.kind == "pattern_shift"]
     assert len(ps) == 1 and ps[0].severity < 45
-    assert all(x.severity < 45 for x in f)
-    assert any("part of the weekly pattern shift" in x.notes for x in f if x.kind == "anomaly")
+    up = [x for x in f if x.kind == "anomaly" and x.direction == "up"]
+    assert up and all("part of the weekly pattern shift" in x.notes and x.severity < 45
+                      for x in up)
+    # traffic missing at the old busy hours is lost traffic: never explained away
+    lost = [x for x in f if x.kind == "anomaly" and x.direction == "down"
+            and x.observed < 0.8 * x.expected]
+    assert lost and all("part of the weekly pattern shift" not in x.notes for x in lost)
+
+
+def test_a_daytime_outage_is_not_relabelled_as_a_pattern_shift():
+    """Review B3: traffic at x0.4 for 16 busy hours every day keeps its severity."""
+    from . import review_cases as R
+    for kind in ("traffic", "other"):
+        o = R.batch(5, kind, inject=R.daytime(0.4))
+        assert o.detected == 5
+        an = [x for x in o.findings if x.kind == "anomaly"]
+        assert not any("part of the weekly pattern shift" in x.notes for x in an)
+        assert max(x.severity for x in an) >= 70
 
 
 def test_findings_carry_the_contract_fields():
@@ -161,10 +177,14 @@ def test_peer_outliers_across_a_region_group():
     assert all(x.key.region == "eu-3" for x in f)
 
 
-def test_no_history_still_works_but_stricter():
+def test_no_history_is_a_learning_baseline_with_hard_rules_only():
     case = synth.injected("drop_to_zero", 13, dur_min=60)
-    f = detect([case.series])
-    assert f and any("short history" in n for n in f[0].notes)
+    skipped = []
+    assert detect([case.series], skipped=skipped) == []
+    assert "learning baseline" in skipped[0]["reason"]
+    sat = synth.make(13, "saturation", base=95.0, daily_amp=0.01, noise=0.005, hist_weeks=0)
+    f = detect([sat.series])
+    assert f and all(x.notes and "saturation_limit" in " ".join(x.notes) for x in f)
 
 
 def test_profile_reports_counter_seasonality_sparsity_and_gaps():

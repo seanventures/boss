@@ -17,8 +17,21 @@ How it works, in plain words:
    ``z_open`` (4) and **stays open** at ``z_hold`` (2); windows closer than ``merge_gap_s``
    merge and windows shorter than ``min_dur_s`` are dropped (see ``windows.hysteresis``).
 
-With fewer than two baseline weeks the detector falls back to the same time of **day** over
-the previous days, with thresholds 25% stricter.
+Slots are taken in the region's **local time** (``vigil.tz``), so a daylight-saving change
+does not shift "the same time last week" by an hour.
+
+With little history the detector is more careful:
+
+- the configured number of weeks (or 4+): as above;
+- 3 weeks: thresholds 25% higher;
+- 2 weeks: thresholds 40% higher and twice the minimum duration;
+- 1 week (or at least 3 days): the same time of **day** over the previous days, comparing
+  weekdays with weekdays and weekends with weekends, thresholds 60% higher and twice the
+  minimum duration;
+- with fewer weeks than configured, the spread is also floored by the day-to-day variation
+  measured in the history itself (each point against the same slot one period earlier), so a
+  normal busier or quieter day is not mistaken for an anomaly;
+- under 3 days: no statistical findings at all ("learning baseline"); hard rules still apply.
 
 For calibration (``fdr.py``) the same computation is replayed on the baseline weeks, each week
 scored against the others (leave one week out), giving the series' own null distribution.
@@ -37,6 +50,10 @@ from .windows import Candidate, hysteresis
 WEEK_S = 7 * 86400
 DAY_S = 86400
 MAD_K = 1.4826
+# Short history: the pooled day-to-day spread is per observation; the expected value is itself
+# a median of only 2-3 values and the day-to-day spread is estimated from few days, so the
+# floor is widened by half.
+POOLED_ALLOWANCE = 1.5
 
 
 def nanmedian_rows(a: np.ndarray) -> np.ndarray:
@@ -84,17 +101,34 @@ class Baseline:
     mode: str                  # "weekly" | "daily" | "none"
     weeks_used: int
     growth: float
-    strict: float              # threshold multiplier (1.25 when falling back to daily)
+    strict: float              # threshold multiplier: 1 with 3+ baseline weeks, stricter below
+    len_mult: int = 1          # minimum-duration multiplier: 2 with under 3 baseline weeks
 
 
 def _ref_matrix(src: np.ndarray, gi: np.ndarray, period: int, ks, offsets,
-                lo: int, hi: int) -> np.ndarray:
-    """Values of ``src`` at ``gi + k*period + o`` (NaN outside ``[lo, hi)``)."""
+                lo: int, hi: int, *, off: Optional[np.ndarray] = None,
+                cls: Optional[np.ndarray] = None, step_s: int = 300) -> np.ndarray:
+    """Values of ``src`` at the same local time ``k`` periods away (NaN outside ``[lo, hi)``).
+
+    ``off`` (UTC offset per point, seconds) moves each reference so it lands on the same
+    local wall-clock time across a daylight-saving change; ``cls`` (a class per point, e.g.
+    weekend or not) keeps only references of the same class.
+    """
     cols = []
+    n_src = src.shape[0]
     for k in ks:
+        base = gi + k * period
+        if off is not None:
+            okb = (base >= 0) & (base < n_src)
+            d = np.zeros_like(gi)
+            d[okb] = (off[gi[okb]] - off[base[okb]]) // step_s
+            base = base + d
         for o in offsets:
-            ref = gi + k * period + o
+            ref = base + o
             ok = (ref >= lo) & (ref < hi)
+            if cls is not None and ok.any():
+                same = cls[ref[ok]] == cls[gi[ok]]
+                ok[ok] = same
             col = np.full(gi.shape, np.nan)
             col[ok] = src[ref[ok]]
             cols.append(col)
@@ -134,11 +168,16 @@ def _growth(xs: np.ndarray, n_hist: int, period: int, weeks: int) -> float:
 def seasonal_baseline(x: np.ndarray, n_hist: int, step_s: int, *, weeks: int = 4,
                       smooth_s: float = 900, spread_floor_rel: float = 0.05,
                       abs_floor: float = 0.0, log_space: bool = False, use_growth: bool = True,
-                      with_null: bool = True, neighbours: int = 1) -> Baseline:
+                      with_null: bool = True, neighbours: int = 1,
+                      t: Optional[np.ndarray] = None,
+                      offsets: Optional[np.ndarray] = None) -> Baseline:
     """Compute the expected value, spread and robust z for ``x[n_hist:]`` (see module doc).
 
-    ``x`` is the joined series (history then report). In ``log_space`` the relative spread
-    floor becomes ``log(1 + spread_floor_rel)`` and growth is not applied.
+    ``x`` is the joined series (history then report), ``t`` its timestamps and ``offsets`` the
+    UTC offset of each point in the region's timezone (None = UTC), so slots are local time.
+    In ``log_space`` the relative spread floor becomes ``log(1 + spread_floor_rel)`` and growth
+    is not applied. Both the observed and the baseline values are smoothed the same way, so the
+    z compares like with like.
     """
     x = np.asarray(x, dtype=np.float64)
     n = x.shape[0]
@@ -148,21 +187,43 @@ def seasonal_baseline(x: np.ndarray, n_hist: int, step_s: int, *, weeks: int = 4
     week = WEEK_S // step_s
     day = DAY_S // step_s
     hist_weeks = n_hist // week
-    if hist_weeks >= 2:
-        mode, period, kmax, strict = "weekly", week, int(weeks), 1.0
-    elif n >= 3 * day:
-        mode, period, kmax, strict = "daily", day, 7, 1.25
+    cls = None
+    if hist_weeks >= min(int(weeks), 4):
+        mode, period, kmax, strict, len_mult = "weekly", week, int(weeks), 1.0, 1
+    elif hist_weeks == 3:
+        mode, period, kmax, strict, len_mult = "weekly", week, int(weeks), 1.25, 1
+    elif hist_weeks == 2:
+        mode, period, kmax, strict, len_mult = "weekly", week, int(weeks), 1.4, 2
+    elif n_hist >= 3 * day:
+        mode, period, kmax, strict, len_mult = "daily", day, 14, 1.6, 2
+        if t is not None:
+            from ..tz import is_weekend
+            cls = is_weekend(t, offsets).astype(np.int8)
     else:
         nan = np.full(r_len, np.nan)
-        return Baseline(nan, nan.copy(), nan.copy(), None, None, "none", 0, 1.0, 1.25)
+        return Baseline(nan, nan.copy(), nan.copy(), None, None, "none", 0, 1.0, 1.5, 2)
     offs = range(-neighbours, neighbours + 1)
     gi = n_hist + np.arange(r_len)
-    centre = _ref_matrix(xs, gi, period, [-k for k in range(1, kmax + 1)], [0], 0, n)
-    full = _ref_matrix(xs, gi, period, [-k for k in range(1, kmax + 1)], offs, 0, n)
+    kw = dict(off=offsets, cls=cls, step_s=step_s)
+    back = [-k for k in range(1, kmax + 1)]
+    centre = _ref_matrix(xs, gi, period, back, [0], 0, n, **kw)
+    if mode == "daily":   # the nearest 7 same-class days are enough
+        centre = _nearest(centre, 7)
+    full = _ref_matrix(xs, gi, period, back, offs, 0, n, **kw)
     enough = np.sum(~np.isnan(centre), axis=1) >= 2
     b = nanmedian_rows(centre)
     spread = MAD_K * nanmedian_rows(np.abs(full - b[:, None]))
     b[~enough] = np.nan
+    short = hist_weeks < min(int(weeks), 4)
+    pooled = None
+    if short:
+        # Few reference values cannot see day-to-day variation (a whole day 8% busier than the
+        # same day last week is normal for many services). Measure it directly: how far each
+        # history point is from its own reference one period earlier, pooled over the history,
+        # as a share of the level (absolute on a log scale).
+        pooled = _pooled_scale(xs, n_hist, period, log_space, kw)
+        if pooled is not None:
+            spread = np.fmax(spread, pooled * (1.0 if log_space else np.abs(b)))
     g = 1.0
     if use_growth and not log_space and mode == "weekly" and np.nanmin(x[:n_hist], initial=0) >= 0:
         g = _growth(xs, n_hist, period, min(int(weeks), hist_weeks))
@@ -171,15 +232,19 @@ def seasonal_baseline(x: np.ndarray, n_hist: int, step_s: int, *, weeks: int = 4
 
     null_z = null_b = None
     null_spread = None
-    if with_null and mode == "weekly" and n_hist >= 2 * week:
+    if with_null and n_hist >= 2 * period:
         hi = np.arange(n_hist)
-        ks = [k for k in range(-hist_weeks, hist_weeks + 1) if k != 0]
-        nc = _ref_matrix(xs, hi, period, ks, [0], 0, n_hist)
-        nf = _ref_matrix(xs, hi, period, ks, offs, 0, n_hist)
+        span = hist_weeks if mode == "weekly" else 14
+        ks = [k for k in range(-span, span + 1) if k != 0]
+        nc = _ref_matrix(xs, hi, period, ks, [0], 0, n_hist, **kw)
+        nf = _ref_matrix(xs, hi, period, ks, offs, 0, n_hist, **kw)
         nb = nanmedian_rows(nc)
-        nb[np.sum(~np.isnan(nc), axis=1) < 2] = np.nan
-        null_spread = MAD_K * nanmedian_rows(np.abs(nf - nb[:, None]))
-        null_b = nb
+        nb[np.sum(~np.isnan(nc), axis=1) < (1 if short else 2)] = np.nan
+        if np.any(~np.isnan(nb)):
+            null_spread = MAD_K * nanmedian_rows(np.abs(nf - nb[:, None]))
+            if pooled is not None:
+                null_spread = np.fmax(null_spread, pooled * (1.0 if log_space else np.abs(nb)))
+            null_b = nb
 
     typical = _quiet_nanmedian(spread if null_spread is None
                                else np.concatenate([spread, null_spread]))
@@ -194,12 +259,39 @@ def seasonal_baseline(x: np.ndarray, n_hist: int, step_s: int, *, weeks: int = 4
         return np.where(f > 0, f, np.nan)
 
     spread_f = floor(b, spread)
-    z = (x[n_hist:] - b) / spread_f
+    z = (xs[n_hist:] - b) / spread_f
     if null_b is not None:
-        null_z = (x[:n_hist] - null_b) / floor(null_b, null_spread)
-    used = int(min(kmax, hist_weeks)) if mode == "weekly" else int(min(kmax, n_hist // period))
+        null_z = (xs[:n_hist] - null_b) / floor(null_b, null_spread)
+    used = int(min(kmax, hist_weeks)) if mode == "weekly" else int(n_hist // day)
     return Baseline(b=b, spread=spread_f, z=z, null_z=null_z, null_b=null_b, mode=mode,
-                    weeks_used=used, growth=g, strict=strict)
+                    weeks_used=used, growth=g, strict=strict, len_mult=len_mult)
+
+
+def _pooled_scale(xs: np.ndarray, n_hist: int, period: int, log_space: bool,
+                  kw: dict) -> Optional[float]:
+    """Robust spread of a history point against its reference one period (week or same-kind
+    day) earlier, per observation (difference / sqrt 2), widened by ``POOLED_ALLOWANCE``
+    because the reference is a median of few values; relative unless ``log_space``."""
+    hi = np.arange(n_hist)
+    ref = _ref_matrix(xs, hi, period, [-1], [0], 0, n_hist, **kw)[:, 0]
+    cur = xs[:n_hist]
+    ok = ~np.isnan(ref) & ~np.isnan(cur)
+    if log_space:
+        d = cur[ok] - ref[ok]
+    else:
+        ok &= np.abs(np.nan_to_num(ref)) > 0
+        d = (cur[ok] - ref[ok]) / np.abs(ref[ok])
+    if d.size < 100:
+        return None
+    mad = MAD_K * float(np.median(np.abs(d - np.median(d))))
+    return POOLED_ALLOWANCE * mad / math.sqrt(2.0) if mad > 0 else None
+
+
+def _nearest(m: np.ndarray, k: int) -> np.ndarray:
+    """Keep the first ``k`` present values in each row (columns are ordered nearest first)."""
+    present = ~np.isnan(m)
+    rank = np.cumsum(present, axis=1)
+    return np.where(present & (rank <= k), m, np.nan)
 
 
 def directions(direction: str) -> list[str]:
@@ -223,9 +315,10 @@ def score_windows(z: np.ndarray, *, detector: str, dirs, z_open: float, z_hold: 
 
 def detect(bl: Baseline, *, direction: str, z_open: float, z_hold: float, merge_gap: int,
            min_len: int, detector: str = "baseline_how") -> list[Candidate]:
-    """Candidate windows from a computed baseline (thresholds already sensitivity-scaled)."""
+    """Candidate windows from a computed baseline (thresholds already sensitivity-scaled;
+    the short-history strictness of ``bl`` is applied here)."""
     if bl.mode == "none":
         return []
     return score_windows(bl.z, detector=detector, dirs=directions(direction),
                          z_open=z_open * bl.strict, z_hold=z_hold * bl.strict,
-                         merge_gap=merge_gap, min_len=min_len)
+                         merge_gap=merge_gap, min_len=min_len * bl.len_mult)

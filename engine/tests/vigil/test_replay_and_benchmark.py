@@ -1,6 +1,7 @@
 """The replay harness on the labelled synthetic fixture set, and the speed bound."""
 from __future__ import annotations
 
+import sys
 import time
 
 import pytest
@@ -8,7 +9,7 @@ import pytest
 from boss_engine.vigil.detect import detect
 from boss_engine.vigil.replay import format_table, main
 
-from . import replay_fixtures, synth
+from . import heldout, replay_fixtures, synth
 
 
 @pytest.fixture(scope="module")
@@ -19,7 +20,7 @@ def replay_result():
 def test_replay_meets_the_precision_target(replay_result):
     r = replay_result
     print("\n" + format_table(r))
-    assert r.overall.precision >= 0.8
+    assert r.overall.precision >= 0.8 and r.overall.label_precision >= 0.8
     assert r.overall.recall >= 0.8
     for t, s in r.per_type.items():
         if s.labels and not t.endswith("~"):          # subtle cases may be missed by design
@@ -29,6 +30,16 @@ def test_replay_meets_the_precision_target(replay_result):
 def test_replay_must_stay_quiet_types_are_quiet(replay_result):
     for t in ("data_gap", "counter_reset", "holiday_baseline", "sparse"):
         assert replay_result.per_type[t].fp <= 1, t
+
+
+def test_heldout_family_meets_the_precision_target():
+    """The held-out family (heldout.py) was written after the review fixes and not tuned on;
+    this guards the precision target, recall is reported as measured."""
+    r = heldout.replay()
+    print("\n" + format_table(r))
+    assert r.overall.precision >= 0.8 and r.overall.label_precision >= 0.8
+    for t in ("dst_clean", "short_clean", "mixed_clean"):
+        assert r.per_type[t].fp_events <= 1, t
 
 
 def test_replay_cli_reads_a_fixture_directory(tmp_path, capsys):
@@ -51,9 +62,16 @@ def test_benchmark_500_series_week_with_4_baseline_weeks_on_one_core():
         series.append(c.series)
         base.append(c.baseline)
     assert len(series[0]) == 2016 and len(base[0]) == 4 * 2016
+    import resource
+
     detect(series[:5], baseline=base[:5])           # warm imports
+    rss0 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     t0 = time.process_time()
-    detect(series, baseline=base)
+    detect(series, baseline=base, peers={"all": ["r1"]})
     cpu = time.process_time() - t0
-    print(f"\nbenchmark: 500 series x (7 + 28) days at 5 min: {cpu:.1f}s CPU")
+    grew = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - rss0
+    grew_mb = grew / (1024 * 1024 if sys.platform == "darwin" else 1024)
+    print(f"\nbenchmark: 500 series x (7 + 28) days at 5 min: {cpu:.1f}s CPU, "
+          f"peak RSS grew {grew_mb:.0f} MB")
     assert cpu < 45.0
+    assert grew_mb < 400

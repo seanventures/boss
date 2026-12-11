@@ -126,9 +126,40 @@ def test_growth_is_projected_only_when_every_week_grew_steadily():
 
 def test_short_history_falls_back_to_daily_slots_with_stricter_thresholds():
     c = synth.make(6, "other", hist_weeks=1)
-    x, nh = joined(c)
-    bl = bh.seasonal_baseline(x, nh, STEP)
-    assert bl.mode == "daily" and bl.strict > 1 and bl.null_z is None
+    j, nh = join_history(c.baseline, c.series)
+    bl = bh.seasonal_baseline(j.v, nh, STEP, t=j.t)
+    assert bl.mode == "daily" and bl.strict == 1.6 and bl.len_mult == 2
+    assert bl.null_z is not None            # same-kind days of the baseline week calibrate
+    two = synth.make(6, "other", hist_weeks=2)
+    j, nh = join_history(two.baseline, two.series)
+    bl2 = bh.seasonal_baseline(j.v, nh, STEP, t=j.t)
+    assert bl2.mode == "weekly" and bl2.strict == 1.4 and bl2.len_mult == 2
+    none = synth.make(6, "other", hist_weeks=0)
+    bl0 = bh.seasonal_baseline(none.series.v, 0, STEP, t=none.series.t)
+    assert bl0.mode == "none"                # learning baseline: no statistical windows
+
+
+def test_daily_fallback_compares_weekdays_with_weekdays():
+    c = synth.make(6, "other", hist_weeks=1, weekly_amp=0.5, heavy_tails=False)
+    j, nh = join_history(c.baseline, c.series)
+    with_cls = bh.seasonal_baseline(j.v, nh, STEP, t=j.t)
+    sat = 5 * 288 + 14 * 12                    # Saturday 14:00 of the report week
+    assert abs(with_cls.z[sat]) < 3            # compared with last Saturday and Sunday
+    blind = bh.seasonal_baseline(j.v, nh, STEP)  # no calendar: weekdays dominate
+    assert blind.z[sat] < -4
+
+
+def test_same_time_last_week_follows_local_time_across_dst():
+    from boss_engine.vigil.tz import utc_offsets
+    # report week right after the US autumn change (Sunday 2026-11-01)
+    start = synth.REPORT_START - 4 * synth.WEEK
+    c = synth.make(8, "other", tz="America/New_York", report_start=start, heavy_tails=False,
+                   daily_amp=0.8, noise=0.01, missing=0.0, jitter=False)
+    j, nh = join_history(c.baseline, c.series)
+    off = utc_offsets("America/New_York", j.t)
+    local = bh.seasonal_baseline(j.v, nh, STEP, t=j.t, offsets=off)
+    utc = bh.seasonal_baseline(j.v, nh, STEP, t=j.t)
+    assert np.nanmax(np.abs(local.z)) < 4 < np.nanmax(np.abs(utc.z))
 
 
 def test_leave_one_week_out_null_is_centred_on_clean_history():
@@ -405,13 +436,14 @@ def test_a_step_up_is_not_a_leak():
 # --- pattern -------------------------------------------------------------------------------
 
 def _pattern(case):
-    x, nh = joined(case)
-    return pattern.detect(x, nh, STEP, case.series.start, weeks=4, corr=0.8, shift=0.25)
+    j, nh = join_history(case.baseline, case.series)
+    return pattern.detect(j.v, j.t, nh, STEP, weeks=4, corr=0.8, shift=0.25)
 
 
 def test_weekly_pattern_change_is_found():
     r = _pattern(synth.pattern_change(synth.make(20, "traffic"), rng(20), shift_h=10))
     assert r is not None and r.corr < 0.8 and r.shift >= 0.25
+    assert 0.8 < r.level_ratio < 1.25            # same volume, new shape
 
 
 def test_pattern_ignores_clean_weeks_level_shifts_and_short_incidents():
@@ -424,32 +456,49 @@ def test_pattern_ignores_clean_weeks_level_shifts_and_short_incidents():
 
 # --- peers ---------------------------------------------------------------------------------
 
-def _peer_items(bad_region=None, factor=3.0):
+def _peer_items(bad_region=None, factor=3.0, n=5):
+    """Error ratios in n regions, as the summaries a shard writes (observed vs expected)."""
     items = []
-    for i, r in enumerate(["eu-1", "eu-2", "eu-3", "eu-4", "eu-5"]):
+    for i, r in enumerate(["eu-1", "eu-2", "eu-3", "eu-4", "eu-5"][:n]):
         c = synth.make(30 + i, "errors", signal="err", region=r, service="api")
         if r == bad_region:
-            s = c.series
-            s.v[700:760] = np.clip(s.v[700:760] * 0 + 0.0004 * factor * 10, 0, 1)
+            c.series.v[700:760] = 0.0004 * factor * 10
         j, nh = join_history(c.baseline, c.series)
-        items.append(peers.PeerInput(key=c.series.key, meta=c.series.meta, step_s=STEP,
-                                     t=j.t, x=j.v, n_hist=nh))
+        bl = bh.seasonal_baseline(j.v, nh, STEP, t=j.t, abs_floor=0.00125)
+        exp = np.maximum(np.nan_to_num(bl.b, nan=0.0004), 0.0004)
+        items.append(peers.PeerSummary(key=c.series.key, meta=c.series.meta, step_s=STEP,
+                                       t=c.series.t, observed=c.series.v, expected=exp))
     return items
 
 
 def test_peer_outlier_is_found_against_its_group():
     res = peers.detect(_peer_items("eu-3"), {"EU": ["eu-1", "eu-2", "eu-3", "eu-4", "eu-5"]},
-                       z_open=4, min_peers=4, merge_gap=2, min_len=3)
+                       z_open=4, min_peers=3, merge_gap=2, min_len=3)
     assert res and {r.item.key.region for r in res} == {"eu-3"}
     assert res[0].candidate.s <= 760 and res[0].candidate.e >= 700
+    assert res[0].expected_at(res[0].candidate.peak) < 0.005
 
 
-def test_peers_quiet_when_all_regions_are_alike_or_the_group_is_small():
+def test_peers_quiet_when_all_regions_are_alike_or_the_group_is_too_small():
     groups = {"EU": ["eu-1", "eu-2", "eu-3", "eu-4", "eu-5"]}
-    assert peers.detect(_peer_items(), groups, z_open=4, min_peers=4, merge_gap=2,
+    assert peers.detect(_peer_items(), groups, z_open=4, min_peers=3, merge_gap=2,
                         min_len=3) == []
-    assert peers.detect(_peer_items("eu-3"), {"EU": ["eu-1", "eu-3", "eu-4"]}, z_open=4,
-                        min_peers=4, merge_gap=2, min_len=3) == []
+    assert peers.detect(_peer_items("eu-3", n=2), groups, z_open=4, min_peers=3, merge_gap=2,
+                        min_len=3) == []
+
+
+def test_three_peers_need_a_stronger_deviation():
+    groups = {"EU": ["eu-1", "eu-2", "eu-3"]}
+    big = peers.detect(_peer_items("eu-3", n=3), groups, z_open=4, min_peers=3, merge_gap=2,
+                       min_len=3)
+    assert big and big[0].n_peers == 3
+
+
+def test_peer_summary_round_trips_through_json():
+    import json
+    it = _peer_items(n=1)[0]
+    back = peers.PeerSummary.from_dict(json.loads(json.dumps(it.to_dict())))
+    assert np.array_equal(back.observed, it.observed, equal_nan=True) and back.key == it.key
 
 
 # --- fdr -----------------------------------------------------------------------------------
@@ -464,20 +513,41 @@ def test_benjamini_hochberg_matches_the_textbook_example():
     assert np.allclose(fdr.bh_adjusted(p), stats.false_discovery_control(p))
 
 
-def test_empirical_p_counts_baseline_blocks_and_extrapolates_the_tail():
-    null = rng(5).normal(0, 1, 1000)
-    assert fdr.empirical_p(0.0, null) == pytest.approx(0.5, abs=0.05)
-    p_big = fdr.empirical_p(8.0, null)
-    assert 0 < p_big < 1 / 1001
-    assert fdr.empirical_p(12.0, null) < p_big
+def test_null_windows_use_the_same_windowing_and_rank_by_area():
+    null_z = rng(5).normal(0, 1, 8064)
+    nw = fdr.null_windows(null_z, "up", z_hold=2, merge_gap=2, min_len=3)
+    assert nw.usable and nw.span == 8064
+    small = fdr.window_p(float(np.median(nw.areas)), nw, 2016)
+    big = fdr.window_p(10 * float(nw.areas[-1]), nw, 2016)
+    huge = fdr.window_p(100 * float(nw.areas[-1]), nw, 2016)
+    assert small > 0.5 and big < 0.01 and fdr.P_MIN <= huge <= big
 
 
 def test_calibration_penalises_a_series_that_is_often_this_unusual():
-    z = np.zeros(100)
+    z = np.zeros(2016)
     z[10:13] = 5.0
-    quiet = rng(6).normal(0, 0.5, 8000)
-    noisy = rng(6).standard_t(2, 8000) * 2
-    assert fdr.calibrate(z, quiet, 10, 12, "up") < fdr.calibrate(z, noisy, 10, 12, "up")
+    area = fdr.window_area(z, 10, 12, "up")
+    quiet = fdr.null_windows(rng(6).normal(0, 0.5, 8064), "up", z_hold=2, merge_gap=2,
+                             min_len=3)
+    noisy = fdr.null_windows(rng(6).standard_t(2, 8064) * 2, "up", z_hold=2, merge_gap=2,
+                             min_len=3)
+    assert fdr.window_p(area, quiet, 2016, mean_z=5, length=3) < \
+        fdr.window_p(area, noisy, 2016, mean_z=5, length=3)
+
+
+def test_a_long_window_is_calibrated_not_skipped():
+    null_z = rng(7).normal(0, 1, 8064)
+    nw = fdr.null_windows(null_z, "down", z_hold=2, merge_gap=2, min_len=3)
+    z = np.full(2016, -3.0)                         # the whole week 3 spreads low
+    p = fdr.window_p(fdr.window_area(z, 0, 2015, "down"), nw, 2016, mean_z=3, length=2016)
+    assert p < 1e-6
+
+
+def test_without_a_null_the_normal_tail_is_used_with_a_floor():
+    empty = fdr.null_windows(None, "up", z_hold=2, merge_gap=2, min_len=3)
+    assert not empty.usable
+    assert fdr.window_p(100.0, empty, 2016, mean_z=50, length=30) == fdr.P_MIN
+    assert fdr.window_p(3.0, empty, 2016, mean_z=1.0, length=3) == 1.0
 
 
 # --- ensemble ------------------------------------------------------------------------------
@@ -501,6 +571,21 @@ def test_ensemble_primary_plus_one():
     ensemble.decide(strong, rule="primary+1", primary="baseline_how", applicable=3,
                     hard_rules=True, strong_z=6, strong_len=6)
     assert strong.accepted
+
+
+def test_cusum_alone_is_never_enough_in_any_mode():
+    for rule in ("any", "majority", "primary+1"):
+        cl = ensemble.cluster([C("cusum", 10, 40, note="drift")], merge_gap=2)[0]
+        assert not ensemble.decide(cl, rule=rule, primary="baseline_how", applicable=2,
+                                   hard_rules=True, strong_z=6, strong_len=6).accepted
+
+
+def test_co_primaries_either_can_lead():
+    for lead in ("counts", "baseline_how"):
+        cl = ensemble.cluster([C(lead, 10, 20), C("mstl", 10, 20)], merge_gap=2)[0]
+        assert ensemble.decide(cl, rule="primary+1", primary=("counts", "baseline_how"),
+                               applicable=4, hard_rules=True, strong_z=6,
+                               strong_len=6).accepted
 
 
 def test_ensemble_any_majority_and_hard_rules():
