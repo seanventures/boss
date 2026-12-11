@@ -490,12 +490,12 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
     @router.get("/runs/{run_id}/files/{path:path}")
     @permit(P.RUN_CONTENT_READ, scope=Scope.of("vigil_run", path="run_id"))
     def get_file(request: Request, run_id: str, path: str):
-        return _stream(request, _content_row(request, run_id), path)
+        return _stream(request, run_id, path)
 
-    def _stream(request: Request, row: dict[str, Any], path: str):
-        """One file of a sealed run folder, streamed after the route's permission check and the
-        restricted-run check (`_content_row`), audited, and only when it matches the manifest.
-        The file route and the report route both stream through here."""
+    def _stream(request: Request, run_id: str, path: str):
+        """One file of a sealed run folder, streamed after the route's permission check (and the
+        restricted-content check of _content_row)."""
+        row = _content_row(request, run_id)
         try:
             store, prefix, manifest = _manifest(row)
             entry = manifest.entry(path)
@@ -832,8 +832,8 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         if ext is None:
             raise HTTPException(status_code=404, detail="a report is json, html, markdown or "
                                 "confluence")
-        row = _content_row(request, run_id)
-        return _stream(request, row, f"report/v{int(row['version'])}.{ext}")
+        row = _run_row(run_id)
+        return _stream(request, run_id, f"report/v{int(row['version'])}.{ext}")
 
     # ── the store and the Operations project ────────────────────────────────────────────────
     @router.get("/store/health")

@@ -23,13 +23,13 @@ def test_defaults_match_the_build_spec():
     assert p("mstl", "min_history_days") == 14
     assert (p("cusum", "k"), p("cusum", "h")) == (0.5, 5)
     assert p("pelt", "penalty_mult") == 3
-    assert p("counts", "ratio") == 0.5
+    assert p("counts", "ratio") == 0.8                 # review B1: moderate drops count
     assert p("latency", "min_rel") == 0.2 and p("latency", "abs_floor_ms") > 0
     assert (p("errors", "min_pp"), p("errors", "min_ratio")) == (0.5, 2)
     assert (p("saturation", "limit"), p("saturation", "throttle")) == (0.9, 0.25)
     assert p("leak", "ttl_days") == 7
     assert (p("pattern", "corr"), p("pattern", "shift")) == (0.8, 0.25)
-    assert p("peers", "z") == 4
+    assert p("peers", "z") == 4 and p("peers", "min_peers") == 3
     assert (s.sensitivity, s.fdr_q, s.ensemble, s.hard_rules) == (4, 0.02, "primary+1", True)
     assert s.health.weights == {"availability": 0.5, "latency": 0.2, "errors": 0.15,
                                 "saturation": 0.1, "anomaly": 0.05}

@@ -36,6 +36,14 @@ import { vgWrite } from "./write";
 import { actorWords } from "../../lib/actor-words";
 import { useIdentity } from "../../components/identity/identity-provider";
 
+/** The browser's own IANA list, for the timezone picker's suggestions. */
+const TZ_NAMES: string[] = (() => {
+  try {
+    const f = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf;
+    return f ? ["UTC", ...f("timeZone")] : ["UTC"];
+  } catch { return ["UTC"]; }
+})();
+
 const KINDS = ["availability", "latency", "errors", "traffic", "saturation", "queue", "business", "other"];
 
 type Ctx = {
@@ -240,6 +248,11 @@ function DetectionCard(ctx: Ctx) {
         </div>
       </Knob>
       <Knob path="hard_rules" ctx={ctx}><Toggle path="hard_rules" ctx={ctx} on="On" off="Off" /></Knob>
+      <Knob path="timezone" ctx={ctx}>
+        <input className="input vg-mono" list="vg-set-tz" disabled={!ctx.canEdit} data-testid="vg-in-timezone" aria-label="Default timezone"
+               value={String(getIn(ctx.edited, "timezone") ?? "UTC")} onChange={(e) => ctx.set("timezone", e.target.value.trim() || "UTC")} />
+        <datalist id="vg-set-tz">{TZ_NAMES.map((z) => <option key={z} value={z} />)}</datalist>
+      </Knob>
       <div className="vg-knob" data-testid="vg-knob-baseline_weeks">
         <div className="vg-knob-l">{weeksDoc?.label ?? "Baseline weeks"}<small>detectors.*.baseline_how.params.weeks</small></div>
         <div className="vg-knob-c">
@@ -407,7 +420,7 @@ function HealthCard(ctx: Ctx) {
       <p className="vg-note">{knobDoc(ctx.reg, "health.grades")?.doc}</p>
       {CUTOFFS.map((k) => <Knob key={k} path={`health.grades.${k}`} ctx={ctx}><NumberIn path={`health.grades.${k}`} ctx={ctx} /></Knob>)}
       <Knob path="health.availability_cap" ctx={ctx}><NumberIn path="health.availability_cap" ctx={ctx} /></Knob>
-      {["availability_target", "error_slo", "latency_share_target"].map((k) => (
+      {["availability_target", "error_slo", "latency_share_target", "min_coverage", "gap_min_s"].map((k) => (
         <Knob key={k} path={`health.${k}`} ctx={ctx}><NumberIn path={`health.${k}`} ctx={ctx} /></Knob>
       ))}
     </Card>

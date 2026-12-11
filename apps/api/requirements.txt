@@ -58,5 +58,8 @@ opentelemetry-exporter-otlp-proto-http==1.45.2
 numpy==2.4.4
 scipy==1.17.1
 statsmodels==0.15.0
+# statsmodels' own dependencies, pinned so an image rebuild cannot drift.
+pandas==3.1.2
+patsy==1.0.3
 ruptures==1.1.10
 pyarrow==26.0.1

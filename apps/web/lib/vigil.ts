@@ -9,6 +9,8 @@
  * location ever reaches the browser.
  */
 
+import { apiWrite } from "./api-write";
+
 // ── shapes (S1: apps/api/app/routers/vigil.py) ─────────────────────────────────────────────────
 
 export type RegionStatus = "active" | "building" | "draining" | "retired";
@@ -37,6 +39,8 @@ export type TimezoneSuspect = {
   suggested_timezone?: string | null;
   /** Hours from the configured zone (+5, -3.5), or an offset string ("+05:00"). */
   suggested_offset?: number | string | null;
+  /** S2's notice field (detect/suite.py: {kind, region, suggested_timezone, suggested_offset_h, gain}). */
+  suggested_offset_h?: number | null;
   offset_h?: number | null;
   reason?: string | null;
 };
@@ -798,7 +802,7 @@ export function timezoneSuspect(r: Pick<VigilRegion, "timezone" | "timezone_susp
   if (!s) return null;
   const zone = r.timezone || "UTC";
   if (s === true) return { text: `Its traffic does not peak when ${zone} says it should: check the timezone.`, suggest: null };
-  const off = offsetText(s.suggested_offset ?? s.offset_h);
+  const off = offsetText(s.suggested_offset ?? s.suggested_offset_h ?? s.offset_h);
   const suggest = s.suggested_timezone || null;
   const what = suggest && off ? `${suggest} (${off} from ${zone})` : suggest ? suggest : off ? `${off} from ${zone}` : null;
   const text = what ? `Its traffic peaks look shifted: suggested ${what}.` : `Its traffic does not peak when ${zone} says it should: check the timezone.`;
@@ -819,4 +823,68 @@ export function contentReadError(status: number | null | undefined, error: strin
   if (status === 403) return "Opening a run's reports and files needs run content access (owners, admins and operators have it).";
   if (status === 404) return null;
   return error;
+}
+
+// ── legal hold (S1, BOSSAPP-1675) ───────────────────────────────────────────────────────────
+
+/**
+ * Operation Vigil (BOSSAPP-1675). A run's legal hold: PUT /v1/vigil/runs/{id}/legal-hold, which
+ * needs vigil:legal_hold (owner, admin) and a fresh second factor. The press goes through apiWrite,
+ * so the step-up sheet opens on the press (and only then) when the API answers step_up_required.
+ * Held files are never deleted by retention; every change is audited.
+ */
+export type LegalHoldResult = { ok: true; legalHold: boolean } | { ok: false; error: string };
+
+export async function setLegalHold(runId: string, on: boolean, reason = ""): Promise<LegalHoldResult> {
+  try {
+    const r = await apiWrite(`/v1/vigil/runs/${encodeURIComponent(runId)}/legal-hold`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ on, reason }),
+    }, { press: { scope: "vigil-legal-hold", label: on ? "Hold" : "Release hold" } });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const detail = (body as { detail?: unknown; message?: string }).detail;
+      return { ok: false, error: String((body as { message?: string }).message ?? (typeof detail === "string" ? detail : `BOSS answered ${r.status}`)) };
+    }
+    return { ok: true, legalHold: Boolean((body as { run?: { legal_hold?: boolean } }).run?.legal_hold) };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+
+/** S2 writes a suspect timezone into the region's findings ("timezone suspect: this region is read
+ *  in UTC but its busy hours and weekends fit Asia/Kolkata much better; set the region's
+ *  timezone"). The suggestion from that note, or null when a note is not one. */
+export function timezoneNote(note: string): TimezoneSuspect | null {
+  if (!/^timezone suspect:/i.test(note.trim())) return null;
+  const where = note.match(/fit\s+(\S+)\s+much better/i)?.[1] ?? null;
+  if (!where) return { reason: null };
+  const off = where.match(/^UTC([+-]\d+(?:\.\d+)?)$/i);
+  return off ? { suggested_offset_h: Number(off[1]) } : { suggested_timezone: where };
+}
+
+/** Every region the latest report says may have the wrong timezone, from its findings' notes. */
+export function suspectsFromReport(doc: ReportDoc | null | undefined): Record<string, TimezoneSuspect> {
+  const out: Record<string, TimezoneSuspect> = {};
+  if (!doc) return out;
+  const findings = [...openProblems(doc).flatMap((p) => p.findings), ...doc.pattern_shifts,
+                    ...(doc.appendix?.rejected ?? []), ...(doc.appendix?.inconclusive ?? [])];
+  for (const f of findings) {
+    if (!f.region || out[f.region]) continue;
+    for (const n of f.notes ?? []) {
+      const got = timezoneNote(n);
+      if (got) { out[f.region] = got; break; }
+    }
+  }
+  return out;
+}
+
+/** A region with the suspicion the latest report raised about it, unless its timezone was set
+ *  since (a region already on a named zone other than UTC is not second-guessed by an old run). */
+export function withSuspect<R extends Pick<VigilRegion, "key" | "timezone" | "timezone_suspect">>(r: R, suspects: Record<string, TimezoneSuspect>): R {
+  if (r.timezone_suspect) return r;
+  const zone = r.timezone || "UTC";
+  const s = suspects[r.key];
+  return s && /^(UTC|Etc\/UTC|GMT)$/i.test(zone) ? { ...r, timezone_suspect: s } : r;
 }

@@ -87,11 +87,14 @@ def complete(connection: Any, folder: RunFolder, *, counts: Optional[Mapping[str
     if status not in ("complete", "failed"):
         raise RunError("a run ends complete or failed")
     manifest = folder.manifest if folder.sealed else folder.seal()
+    # No counts given: keep what the run's steps recorded while it ran (add_counts).
     done = connection.execute(text(
         "UPDATE vigil_runs SET status = :s, file_count = :n, bytes = :b, checksum = :k, "
-        "counts = CAST(:c AS jsonb) WHERE run_id = :r AND status = 'running' RETURNING run_id"),
+        "counts = COALESCE(CAST(:c AS jsonb), counts) WHERE run_id = :r AND status = 'running' "
+        "RETURNING run_id"),
         {"s": status, "n": len(manifest.files), "b": manifest.bytes, "k": manifest.checksum,
-         "c": json.dumps(clean_counts(counts)), "r": manifest.run_id}).first()
+         "c": None if counts is None else json.dumps(clean_counts(counts)),
+         "r": manifest.run_id}).first()
     if done is None:
         raise RunError("the run is not running (already ended or deleted)", 409)
     return get(connection, manifest.run_id)

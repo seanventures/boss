@@ -7,11 +7,14 @@ chain unrelated windows together.
 
 Rules (``ensemble`` setting):
 
-- ``"primary+1"`` (default): keep a window when the **primary** detector for the signal kind
-  fired **and** at least one other detector agrees; or the primary alone is very strong (z at
-  least 1.5x its opening threshold and at least twice the minimum duration).
-- ``"any"``: keep a window any detector proposed.
+- ``"primary+1"`` (default): keep a window when a **primary** detector for the signal kind
+  fired **and** at least one other detector agrees; or a primary alone is very strong (z at
+  least 1.5x its opening threshold and at least twice the minimum duration). Traffic has two
+  co-primaries (count test and same-time-of-week baseline), so either can lead.
+- ``"any"``: keep a window any level detector proposed.
 - ``"majority"``: keep a window when more than half of the detectors that ran agree.
+
+In every mode CUSUM only confirms: a window only CUSUM saw is never reported.
 
 With ``hard_rules`` on, a hard rule (traffic stopped, saturation, throttling, page-level burn)
 keeps a window whatever the vote.
@@ -76,15 +79,21 @@ def cluster(cands: list[Candidate], merge_gap: int) -> list[Cluster]:
     return out
 
 
-def decide(cl: Cluster, *, rule: str, primary: Optional[str], applicable: int,
-           hard_rules: bool, strong_z: float, strong_len: int) -> Cluster:
+def decide(cl: Cluster, *, rule: str, primary=None, applicable: int, hard_rules: bool,
+           strong_z: float, strong_len: int) -> Cluster:
+    """Accept or reject a window. ``primary`` is one detector name or a tuple of co-primaries."""
+    prim = set((primary,) if isinstance(primary, str) else (primary or ()))
     votes = cl.votes
     if hard_rules and cl.hard:
         cl.accepted, cl.reason = True, "hard rule: " + ", ".join(cl.hard)
         return cl
     level_votes = {d for d in votes if not _hard_only(cl, d)}
+    # CUSUM only ever confirms: a window it alone proposed is never enough, in any mode.
+    if not (level_votes - VOTE_ONLY):
+        cl.accepted, cl.reason = False, "only an accumulation vote"
+        return cl
     if rule == "any":
-        cl.accepted, cl.reason = bool(level_votes), "any detector"
+        cl.accepted, cl.reason = True, "any detector"
         return cl
     if rule == "majority":
         need = applicable // 2 + 1
@@ -92,11 +101,13 @@ def decide(cl: Cluster, *, rule: str, primary: Optional[str], applicable: int,
         cl.reason = f"{len(level_votes)} of {applicable} detectors agree"
         return cl
     # primary+1
-    if primary and primary in level_votes:
+    hit = sorted(prim & level_votes)
+    if hit:
         if len(level_votes) >= 2:
-            cl.accepted, cl.reason = True, "primary + " + ", ".join(sorted(level_votes - {primary}))
+            others = sorted(level_votes - {hit[0]})
+            cl.accepted, cl.reason = True, f"{hit[0]} + " + ", ".join(others)
             return cl
-        best = cl.best(primary)
+        best = cl.best(hit[0])
         if best and best.score >= strong_z and (best.e - best.s + 1) >= strong_len:
             cl.accepted, cl.reason = True, "primary alone, strong and sustained"
             return cl

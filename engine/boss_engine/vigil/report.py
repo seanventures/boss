@@ -97,7 +97,9 @@ def _finding_row(f: Mapping[str, Any], verdict: Mapping[str, Any]) -> dict[str, 
             "magnitude_rel": _num(f.get("magnitude_rel")), "z": _num(f.get("z")),
             "severity": int(f.get("severity") or 0), "detectors": sorted(f.get("detectors") or {}),
             "verdict": verdict.get("verdict", "unvalidated"),
-            "checks": verdict.get("checks", []), "notes": list(f.get("notes") or [])}
+            "checks": verdict.get("checks", []), "notes": list(f.get("notes") or []),
+            # S2: judged against a baseline still being learned (less history than asked).
+            "learning_baseline": bool(f.get("learning_baseline"))}
 
 
 def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,

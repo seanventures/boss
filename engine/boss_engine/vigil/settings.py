@@ -8,6 +8,13 @@ Three layers merge, most specific last:
    ``series_overrides`` and applied by :meth:`VigilSettings.resolve`.
 
 Region tiers then adjust sensitivity and minimum duration (tier 0 is watched more closely).
+Precedence for the minimum duration: a per-series ``min_dur_s`` wins; then an explicitly set
+``min_dur_s`` (org or task, anything other than the 15-minute default); then the region tier's
+default; then 15 minutes. Tier sensitivity multiplies the knob (relative to 4); a per-series
+sensitivity replaces it. On/off switches must be real booleans: the string ``"false"`` is
+rejected rather than read as true.
+
+``timezone`` is the task's default timezone for regions that do not set their own.
 
 Nothing here touches a database: settings go in and out as plain JSON-able dicts
 (:meth:`VigilSettings.to_dict` / :meth:`VigilSettings.from_dict`). Every parameter carries a
@@ -100,9 +107,10 @@ PARAMS: dict[str, dict[str, ParamSpec]] = {
                                  "most this far from the first estimate."),
     },
     "counts": {
-        "ratio": ParamSpec(0.5, 0.01, 0.99, "fraction", "Counts are flagged when they fall "
+        "ratio": ParamSpec(0.8, 0.01, 0.99, "fraction", "Counts are flagged when they fall "
                            "below this share of the expected count (or rise above its "
-                           "inverse, e.g. 2x for 0.5)."),
+                           "inverse, e.g. 1.25x for 0.8), and the shortfall is also "
+                           "statistically clear (p_max)."),
         "p_max": ParamSpec(1e-4, 1e-12, 0.05, "probability", "How unlikely the observed count "
                            "must be under the expected rate (Poisson / negative binomial). "
                            "Scaled by sensitivity."),
@@ -159,8 +167,10 @@ PARAMS: dict[str, dict[str, ParamSpec]] = {
         "z": ParamSpec(4, 1, 20, "robust z", "A region is an outlier when it is this many robust "
                        "standard deviations away from the other regions in its group at the "
                        "same moment. Scaled by sensitivity."),
-        "min_peers": ParamSpec(4, 3, 1000, "regions", "Peer comparison needs at least this many "
-                               "regions in the group.", True),
+        "min_peers": ParamSpec(3, 3, 1000, "regions", "Peer comparison needs at least this many "
+                               "regions with data in the group. With only 3 or 4 the z threshold "
+                               "is raised (x1.5 and x1.25), because the spread of so few is "
+                               "itself uncertain.", True),
     },
 }
 
@@ -187,7 +197,9 @@ DETECTOR_DOCS: dict[str, str] = {
              "moment.",
 }
 
-# Which detectors run for each signal kind by default, and which is the primary.
+# Which detectors run for each signal kind by default, and which are primary. Traffic has two
+# co-primaries: the count test (clear for big drops and quiet series) and the same-time-of-week
+# baseline (clear for moderate, sustained changes such as x0.7 after a deploy).
 KIND_DETECTORS: dict[str, tuple[str, ...]] = {
     "latency": ("latency", "mstl", "cusum", "pelt", "pattern", "peers"),
     "errors": ("errors", "baseline_how", "cusum", "pelt", "peers"),
@@ -198,7 +210,8 @@ KIND_DETECTORS: dict[str, tuple[str, ...]] = {
     "business": ("baseline_how", "counts", "mstl", "cusum", "pelt", "pattern", "peers"),
     "other": ("baseline_how", "cusum", "pelt", "peers"),
 }
-KIND_PRIMARY: dict[str, str] = {"latency": "latency", "errors": "errors", "traffic": "counts"}
+KIND_PRIMARY: dict[str, tuple[str, ...]] = {"latency": ("latency",), "errors": ("errors",),
+                                            "traffic": ("counts", "baseline_how")}
 
 DEFAULT_TIERS: dict[int, dict[str, float]] = {
     0: {"sensitivity": 5.0, "min_dur_s": 600},
@@ -252,6 +265,12 @@ class HealthSettings:
     availability_target: float = 0.999
     error_slo: float = 0.999
     latency_share_target: float = 0.99
+    # Below this share of the period present, an availability SLI (or a data-plane traffic
+    # series) is not trusted and availability, and so the grade, is Unknown.
+    min_coverage: float = 0.8
+    # A run of missing data at least this long in an availability or data-plane series is
+    # unknown time and is not counted as available.
+    gap_min_s: int = 3600
 
 
 #: The engine Vigil's agents run on when the org chose none: a registered harness name
@@ -317,7 +336,7 @@ class ResolvedSettings:
     """Everything one series' detection needs, with all layers applied."""
     kind: str
     detectors: dict[str, dict[str, float]]   # enabled detectors only -> params
-    primary: Optional[str]
+    primaries: tuple[str, ...]
     sensitivity: float
     z_scale: float
     min_dur_s: int
@@ -325,6 +344,11 @@ class ResolvedSettings:
     ensemble: str
     hard_rules: bool
     params: dict[str, dict[str, float]] = field(default_factory=dict)  # every detector, on or off
+    timezone: str = "UTC"
+
+    @property
+    def primary(self) -> Optional[str]:
+        return self.primaries[0] if self.primaries else None
 
     def on(self, name: str) -> bool:
         return name in self.detectors
@@ -345,6 +369,8 @@ class VigilSettings:
     fdr_q: float = 0.02
     ensemble: str = "primary+1"
     hard_rules: bool = True
+    # The task's timezone (IANA name): the default for regions that do not set their own.
+    timezone: str = "UTC"
     tiers: dict[int, dict[str, float]] = field(default_factory=lambda: copy.deepcopy(DEFAULT_TIERS))
     health: HealthSettings = field(default_factory=HealthSettings)
     validator: ValidatorSettings = field(default_factory=ValidatorSettings)
@@ -363,13 +389,15 @@ class VigilSettings:
             "detectors": {k: {d: c.to_dict() for d, c in sorted(v.items())}
                           for k, v in sorted(self.detectors.items())},
             "sensitivity": self.sensitivity, "fdr_q": self.fdr_q, "ensemble": self.ensemble,
-            "hard_rules": self.hard_rules,
+            "hard_rules": self.hard_rules, "timezone": self.timezone,
             "tiers": {str(k): dict(v) for k, v in sorted(self.tiers.items())},
             "health": {"weights": dict(self.health.weights), "grades": dict(self.health.grades),
                        "availability_cap": self.health.availability_cap,
                        "availability_target": self.health.availability_target,
                        "error_slo": self.health.error_slo,
-                       "latency_share_target": self.health.latency_share_target},
+                       "latency_share_target": self.health.latency_share_target,
+                       "min_coverage": self.health.min_coverage,
+                       "gap_min_s": self.health.gap_min_s},
             "validator": vars(self.validator).copy(),
             "root_cause": vars(self.root_cause).copy(),
             "retention": vars(self.retention).copy(),
@@ -407,6 +435,14 @@ class VigilSettings:
                      f"got {self.sensitivity}")
         if not 0 < self.fdr_q <= 0.5:
             p.append(f"fdr_q: must be in (0, 0.5], got {self.fdr_q}")
+        from .tz import check_timezone
+        tzp = check_timezone(self.timezone)
+        if tzp:
+            p.append(f"timezone: {tzp}")
+        if not 0 < self.health.min_coverage <= 1:
+            p.append("health.min_coverage: must be in (0, 1]")
+        if not 300 <= self.health.gap_min_s <= 86400:
+            p.append("health.gap_min_s: must be 300-86400 seconds")
         if self.ensemble not in ENSEMBLE_RULES:
             p.append(f"ensemble: must be one of {', '.join(ENSEMBLE_RULES)}, got {self.ensemble!r}")
         for kind, dets in self.detectors.items():
@@ -473,11 +509,12 @@ class VigilSettings:
         dets = {n: (c.enabled, dict(c.params)) for n, c in self.detectors[kind].items()}
         sens = self.sensitivity
         min_dur = dets["baseline_how"][1].get("min_dur_s", 900)
+        explicit = min_dur != PARAMS["baseline_how"]["min_dur_s"].default
         if tier is not None and tier in self.tiers:
             t = self.tiers[tier]
             if "sensitivity" in t:  # relative to the default, so the org knob still matters
                 sens = sens * t["sensitivity"] / DEFAULT_SENSITIVITY
-            if "min_dur_s" in t:
+            if "min_dur_s" in t and not explicit:   # an explicit min_dur_s beats the tier's
                 min_dur = t["min_dur_s"]
         for ov in self.series_overrides:
             if not _matches(ov.get("match") or {}, key):
@@ -494,14 +531,16 @@ class VigilSettings:
                 sens = float(ov["sensitivity"])
         sens = min(max(sens, SENSITIVITY_MIN), SENSITIVITY_MAX)
         enabled = {n: p for n, (en, p) in dets.items() if en}
-        primary = KIND_PRIMARY.get(kind, "baseline_how")
-        if primary not in enabled:
-            primary = next((d for d in ("baseline_how", "latency", "errors", "counts", "mstl")
-                            if d in enabled), None)
-        return ResolvedSettings(kind=kind, detectors=enabled, primary=primary, sensitivity=sens,
-                                z_scale=z_scale(sens), min_dur_s=int(min_dur), fdr_q=self.fdr_q,
-                                ensemble=self.ensemble, hard_rules=self.hard_rules,
-                                params={n: p for n, (_, p) in dets.items()})
+        primaries = tuple(d for d in KIND_PRIMARY.get(kind, ("baseline_how",)) if d in enabled)
+        if not primaries:
+            primaries = tuple(d for d in ("baseline_how", "latency", "errors", "counts", "mstl")
+                              if d in enabled)[:1]
+        return ResolvedSettings(kind=kind, detectors=enabled, primaries=primaries,
+                                sensitivity=sens, z_scale=z_scale(sens), min_dur_s=int(min_dur),
+                                fdr_q=self.fdr_q, ensemble=self.ensemble,
+                                hard_rules=self.hard_rules,
+                                params={n: p for n, (_, p) in dets.items()},
+                                timezone=self.timezone)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -640,9 +679,24 @@ def _from_full_dict(d: dict) -> VigilSettings:
             if name not in PARAMS:
                 problems.append(f"detectors.{kind}.{name}: unknown detector")
                 continue
-            dets[kind][name] = DetectorConfig(enabled=bool(c.get("enabled", True)),
+            en = c.get("enabled", True)
+            if not isinstance(en, bool):
+                problems.append(f"detectors.{kind}.{name}.enabled: must be true or false, "
+                                f"got {en!r}")
+                continue
+            dets[kind][name] = DetectorConfig(enabled=en,
                                               params={**default_params(name),
                                                       **dict(c.get("params") or {})})
+    for path, v in (("hard_rules", d.get("hard_rules")),
+                    ("validator.adjudicate", (d.get("validator") or {}).get("adjudicate"))):
+        if not isinstance(v, bool):
+            problems.append(f"{path}: must be true or false, got {v!r}")
+    for i, ov in enumerate(d.get("series_overrides") or []):
+        for name, dd in ((ov or {}).get("detectors") or {}).items() if isinstance(ov, Mapping) \
+                else ():
+            if isinstance(dd, Mapping) and "enabled" in dd and not isinstance(dd["enabled"], bool):
+                problems.append(f"series_overrides[{i}].detectors.{name}.enabled: must be true "
+                                f"or false, got {dd['enabled']!r}")
     if problems:
         raise SettingsError(problems)
     try:
@@ -653,12 +707,15 @@ def _from_full_dict(d: dict) -> VigilSettings:
     try:
         return VigilSettings(
             detectors=dets, sensitivity=float(d["sensitivity"]), fdr_q=float(d["fdr_q"]),
-            ensemble=str(d["ensemble"]), hard_rules=bool(d["hard_rules"]), tiers=tiers,
+            ensemble=str(d["ensemble"]), hard_rules=d["hard_rules"], tiers=tiers,
+            timezone=str(d.get("timezone") or "UTC"),
             health=HealthSettings(weights=dict(h["weights"]), grades=dict(h["grades"]),
                                   availability_cap=float(h["availability_cap"]),
                                   availability_target=float(h["availability_target"]),
                                   error_slo=float(h["error_slo"]),
-                                  latency_share_target=float(h["latency_share_target"])),
+                                  latency_share_target=float(h["latency_share_target"]),
+                                  min_coverage=float(h.get("min_coverage", 0.8)),
+                                  gap_min_s=int(h.get("gap_min_s", 3600))),
             validator=ValidatorSettings(**d["validator"]),
             root_cause=RootCauseSettings(**d["root_cause"]),
             retention=RetentionSettings(**d["retention"]),

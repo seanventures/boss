@@ -18,7 +18,7 @@ import { isCommunityPrimaryNavVisible } from "../lib/edition";
 import {
   availText, enginesFrom, gradeOf, gradeText, keptText, lanesFor, overridesFrom, paramDoc, parseRegionInput,
   periodText, regionsInScope, reportFiles, ruleMatches, ruleText, setIn, stepsFromFiles, trafficShares,
-  contentReadError, isLearningBaseline, timezoneSuspect,
+  contentReadError, isLearningBaseline, suspectsFromReport, timezoneNote, timezoneSuspect, withSuspect,
   type SettingsRegistry, type VigilRegion,
 } from "../lib/vigil";
 import { definitionOf, draftProblems, scheduleCron, scheduleText, type Draft } from "../app/vigil/new-task";
@@ -193,6 +193,22 @@ describe("what the engine doubts", () => {
     expect(both).toEqual({ text: "Its traffic peaks look shifted: suggested Asia/Kolkata (+5:30h from UTC).", suggest: "Asia/Kolkata" });
     expect(timezoneSuspect({ timezone: "Europe/Dublin", timezone_suspect: { offset_h: -3 } })?.text).toContain("-3h from Europe/Dublin");
     expect(timezoneSuspect({ timezone: null, timezone_suspect: { suggested_offset: "+05:00" } })?.suggest).toBeNull();
+  });
+
+  it("reads S2's suspect-timezone note into the region it is about, and stops once the region has a zone", () => {
+    // detect/suite.py _suspect_text, verbatim.
+    const note = "timezone suspect: this region is read in UTC but its busy hours and weekends fit Asia/Kolkata much better; set the region's timezone";
+    expect(timezoneNote(note)).toEqual({ suggested_timezone: "Asia/Kolkata" });
+    expect(timezoneNote("timezone suspect: this region is read in UTC but its busy hours and weekends fit UTC+8 much better; set the region's timezone"))
+      .toEqual({ suggested_offset_h: 8 });
+    expect(timezoneNote("counter reset handled")).toBeNull();
+    const doc = { problems: { new: [{ findings: [{ region: "ap-south-1", notes: [note] }] }], ongoing: [], recurring: [] },
+                  pattern_shifts: [], appendix: { rejected: [], inconclusive: [] } } as never;
+    const suspects = suspectsFromReport(doc);
+    expect(suspects).toEqual({ "ap-south-1": { suggested_timezone: "Asia/Kolkata" } });
+    expect(timezoneSuspect(withSuspect({ key: "ap-south-1", timezone: "UTC", timezone_suspect: null }, suspects))?.suggest).toBe("Asia/Kolkata");
+    expect(withSuspect({ key: "ap-south-1", timezone: "Asia/Kolkata", timezone_suspect: null }, suspects).timezone_suspect).toBeNull();
+    expect(timezoneSuspect({ timezone: "UTC", timezone_suspect: { suggested_offset_h: -3 } })?.text).toContain("-3h from UTC");
   });
 
   it("marks a finding from a series still learning its baseline", () => {

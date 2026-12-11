@@ -103,6 +103,20 @@ KNOBS: dict[str, dict[str, Any]] = {
         "label": "Missed availability caps at", "lo": 0, "hi": 100, "step": 1,
         "doc": "A service that missed its availability objective scores at most this, however "
                "good everything else was."},
+    "timezone": {
+        "label": "Default timezone",
+        "doc": "The local time used for hour-of-week baselines and daily cycles when a region "
+               "or task names none (an IANA name such as Europe/Dublin). A region's own timezone "
+               "wins; Vigil flags a region whose busy hours fit another zone much better."},
+    "health.min_coverage": {
+        "label": "Least data to grade", "unit": "share", "lo": 0.01, "hi": 1, "step": 0.05,
+        "doc": "Below this share of the period present, an availability signal (or data-plane "
+               "traffic) is not trusted: availability, and so the grade, is Unknown."},
+    "health.gap_min_s": {
+        "label": "A data gap counts from", "unit": "seconds", "lo": 300, "hi": 86400, "step": 300,
+        "doc": "A stretch at least this long with no data in an availability or data-plane "
+               "signal is unknown time: it is not counted as available, and it caps the grade "
+               "at Watch rather than reading as an outage."},
     "health.availability_target": {
         "label": "Availability objective", "unit": "share", "lo": 0.5, "hi": 0.99999, "step": 0.0001,
         "doc": "The availability a service must reach in the period (0.999 = 99.9%). Missing it "

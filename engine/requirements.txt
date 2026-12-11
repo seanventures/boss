@@ -48,10 +48,13 @@ claude-agent-sdk==0.2.166
 anthropic==0.125.0
 # Operation Vigil detection (engine/boss_engine/vigil/; BOSSAPP-1673): robust baselines, MSTL,
 # count tests, PELT change points and Parquet aggregates. All BSD-licensed; cp311 wheels for
-# manylinux x86_64 and aarch64. statsmodels pulls pandas and patsy. Keep in step with
+# manylinux x86_64 and aarch64. Keep in step with
 # apps/api/requirements.txt (the images install from that file).
 numpy==2.4.4
 scipy==1.17.1
 statsmodels==0.15.0
+# statsmodels' own dependencies, pinned so an image rebuild cannot drift.
+pandas==3.1.2
+patsy==1.0.3
 ruptures==1.1.10
 pyarrow==26.0.1

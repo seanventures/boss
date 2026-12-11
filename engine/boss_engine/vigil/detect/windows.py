@@ -36,6 +36,9 @@ class Finding:
     detectors: dict[str, float]            # detector -> score; which voted
     severity: int                          # 0..100
     notes: list[str] = field(default_factory=list)
+    # True when the series had fewer baseline weeks than configured (or under 3 days): the
+    # finding came from stricter, short-history rules and the report should say so.
+    learning_baseline: bool = False
 
     def sort_key(self) -> tuple:
         """Most severe first, then earliest, then by series and kind; ids break any tie."""
@@ -49,7 +52,8 @@ class Finding:
                 "band_hi": _f(self.band_hi), "z": _f(self.z), "p_value": _f(self.p_value),
                 "magnitude_rel": _f(self.magnitude_rel), "duration_s": self.duration_s,
                 "detectors": {k: _f(v) for k, v in sorted(self.detectors.items())},
-                "severity": self.severity, "notes": list(self.notes)}
+                "severity": self.severity, "notes": list(self.notes),
+                "learning_baseline": self.learning_baseline}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Finding":
@@ -62,7 +66,8 @@ class Finding:
                    band_lo=g("band_lo"), band_hi=g("band_hi"), z=g("z"), p_value=g("p_value"),
                    magnitude_rel=g("magnitude_rel"), duration_s=int(d["duration_s"]),
                    detectors={k: float(v) for k, v in d.get("detectors", {}).items()},
-                   severity=int(d["severity"]), notes=list(d.get("notes", [])))
+                   severity=int(d["severity"]), notes=list(d.get("notes", [])),
+                   learning_baseline=bool(d.get("learning_baseline", False)))
 
 
 def _f(x: float) -> Optional[float]:

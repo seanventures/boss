@@ -176,16 +176,16 @@ def prepare(series: Series, baseline: Optional[Series], rs: ResolvedSettings) ->
             why = "low counts: tested with the count test instead of z-scores"
         elif d == "leak" and len(series) * step < 2 * DAY_S:
             why = "needs at least two days"
-        elif d == "pelt":
-            why = None
         if why:
             skipped[d] = why
         else:
             plan.append(d)
     if prof.coverage < MIN_COVERAGE:
         prof.notes.append("not scored: too little data in the period")
-    if n_hist == 0:
-        prof.notes.append("no baseline weeks: compared with earlier days of the period, stricter")
+    if n_hist * step < 3 * DAY_S:
+        prof.notes.append("learning baseline: under 3 days of history, so only hard rules "
+                          "(saturation, burn rate) are checked")
+
     prof.plan = tuple(plan)
     prof.skipped = skipped
     return Prepared(series=series, x=x, volume=joined.volume, t=joined.t, n_hist=n_hist,

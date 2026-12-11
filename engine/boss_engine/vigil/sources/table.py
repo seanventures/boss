@@ -266,8 +266,6 @@ class SqlTableSource:
         self.params, self.name, self.meta, self.row_cap = dict(params or {}), name, meta, row_cap
         self.settings = settings
 
-    def _own_fingerprint(self) -> tuple:
-        return boss_fingerprint(self.settings)
 
     def _stream(self, start: int, end: int, signal: str, consume):
         """Run the query read-only with a statement timeout and feed the rows to ``consume``
@@ -296,7 +294,7 @@ class SqlTableSource:
                 c.execute(sql_text(f"SET LOCAL statement_timeout = '{int(self.TIMEOUT_S)}s'"))
                 # Connected: is this BOSS's own database under another name (localhost,
                 # 127.0.0.1, a socket, a DNS alias)? Judged on the server, not the URL.
-                if server_fingerprint(c) == self._own_fingerprint():
+                if is_boss_fingerprint(server_fingerprint(c), self.settings):
                     raise SourceBadQuery(f"{self.name}: BOSS's own database is never a metric "
                                          "source", source=self.name)
                 res = c.execution_options(stream_results=True, max_row_buffer=5000).execute(
@@ -343,14 +341,15 @@ def server_fingerprint(connection: Any) -> tuple:
 _BOSS_FINGERPRINTS: dict[str, tuple] = {}
 
 
-def boss_fingerprint(settings: Any = None) -> tuple:
-    """BOSS's own database's fingerprint, read once per process from BOSS's own engine."""
+def boss_fingerprint(settings: Any = None, *, fresh: bool = False) -> tuple:
+    """BOSS's own database's fingerprint, read from BOSS's own engine and cached per process
+    (``fresh`` re-reads it: a restart of BOSS's Postgres changes the start time)."""
     if settings is None:
         from ...config import get_settings
 
         settings = get_settings()
     url = str(getattr(settings, "database_url", "") or "")
-    got = _BOSS_FINGERPRINTS.get(url)
+    got = None if fresh else _BOSS_FINGERPRINTS.get(url)
     if got is None:
         from ...db import get_engine
 
@@ -358,6 +357,15 @@ def boss_fingerprint(settings: Any = None) -> tuple:
             got = server_fingerprint(c)
         _BOSS_FINGERPRINTS[url] = got
     return got
+
+
+def is_boss_fingerprint(target: tuple, settings: Any = None) -> bool:
+    """Is ``target`` BOSS's own database? A mismatch with the cached fingerprint is confirmed
+    against BOSS's live one before the query may run, so a restart of BOSS's Postgres (a new
+    start time) never lets an alias through on a stale cache."""
+    if target == boss_fingerprint(settings):
+        return True
+    return target == boss_fingerprint(settings, fresh=True)
 
 
 def _db_identity(url: Any) -> tuple[str, int, str]:

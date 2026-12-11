@@ -205,15 +205,15 @@ def _peer_history(f: Finding, ctx: Context) -> Check:
         mat[i, ((b.t - t0) // step).astype(int)] = b.v
     import warnings
 
-    from .detect.peers import RELATIVE_KINDS
+    from .detect.peers import RATIO_KINDS
 
     kind = base[region].meta.kind
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        if kind in RELATIVE_KINDS:          # compare by shape, as the peer detector does
-            mat = mat / np.nanmedian(np.abs(mat), axis=1, keepdims=True)
-        elif kind == "latency":
+        if kind == "latency":                # compare as the peer detector does
             mat = np.log(np.where(mat > 0, mat, np.nan))
+        elif kind not in RATIO_KINDS:        # volumes compare by shape, not size
+            mat = mat / np.nanmedian(np.abs(mat), axis=1, keepdims=True)
         med = np.nanmedian(mat, axis=0)
         spread = 1.4826 * np.nanmedian(np.abs(mat - med), axis=0)
     spread = np.where(spread > 0, spread, np.nan)

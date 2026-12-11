@@ -27,14 +27,15 @@ import { AreaHead, Empty, Skeleton, useUrlState, writeUrl, type HeadTab } from "
 import { openDockAbout } from "../../lib/dock-subject";
 import {
   GRADE_TONE, LEARNING_BASELINE_TIP, availText, contentReadError, dayLabel, isLearningBaseline, keptText, manifestUrl,
-  openProblems, periodText, reportUrl, runFileUrl, runsUrl, severityOf, shortDate,
-  type ReportDoc, type ReportProblem, type Sparkline, type VigilManifest, type VigilRun,
+  openProblems, periodText, reportUrl, runFileUrl, runsUrl, setLegalHold, severityOf, shortDate,
+  suspectsFromReport, timezoneNote,
+  type ReportDoc, type ReportProblem, type Sparkline, type TimezoneSuspect, type VigilManifest, type VigilRun,
 } from "../../lib/vigil";
 import {
   Btn, Card, GradeLegend, GradeTile, Heatmap, Pill, ReadError, Spark, StoreLine, gradeOfAny, here, useHere, useVigilRead,
   type HeatRow,
 } from "./kit";
-import { vgWrite } from "./write";
+import { showToast } from "../client-forms";
 import "../infra/infra.css";
 import "./vigil.css";
 
@@ -61,6 +62,14 @@ export function latestReadable(runs: VigilRun[]): VigilRun | null {
 export function useReport(runId: string | null) {
   const got = useVigilRead<ReportDoc>(runId ? reportUrl(runId, "json") : null, 300_000);
   return { ...got, error: contentReadError(got.errorStatus, got.error) };
+}
+
+/** What the latest real report suspects about region timezones (S2's finding notes). */
+export function useTimezoneSuspects(): Record<string, TimezoneSuspect> {
+  const runs = useVigilRead<{ runs: VigilRun[] }>(runsUrl({ limit: 20 }), 300_000);
+  const latest = latestReadable(runs.data?.runs ?? []);
+  const report = useReport(latest ? latest.run_id : null);
+  return useMemo(() => suspectsFromReport(report.data), [report.data]);
 }
 
 /** A run named in the link that the index does not hold: gone, or restricted to people who may
@@ -395,6 +404,9 @@ function ProblemDetail({ run, p, onBack }: { run: VigilRun; p: ReportProblem; on
                   {f.z !== null ? <Pill tone={f.severity >= 60 ? "bad" : "warn"}>z {f.z.toFixed(1)}</Pill> : null}
                   <Pill tone={(VERDICT[f.verdict] ?? VERDICT.unvalidated).tone}>{(VERDICT[f.verdict] ?? VERDICT.unvalidated).word}</Pill>
                   {isLearningBaseline(f) ? <LearningPill testId={`vg-finding-learning-${f.id}`} /> : null}
+                  {f.notes.some((n) => timezoneNote(n)) ? (
+                    <Pill tone="warn" title={f.notes.find((n) => timezoneNote(n))} testId={`vg-finding-tz-${f.id}`}>Timezone?</Pill>
+                  ) : null}
                 </span>
               </div>
             ))}
@@ -521,10 +533,12 @@ function HoldButton({ run, onChanged }: { run: VigilRun; onChanged: () => void }
     const reason = run.legal_hold ? "" : window.prompt("Why hold this run's data past retention? (recorded in the audit log)") ?? null;
     if (reason === null) return;
     setBusy(true);
-    const got = await vgWrite(`/v1/vigil/runs/${encodeURIComponent(run.run_id)}/legal-hold`, { on: !run.legal_hold, reason },
-                              run.legal_hold ? "Release legal hold" : "Put on legal hold", "PUT");
+    // Through apiWrite with a press (lib/vigil.ts setLegalHold): the step-up sheet opens on this
+    // press when the API asks for a fresh second factor; the change is audited.
+    const got = await setLegalHold(run.run_id, !run.legal_hold, reason);
     setBusy(false);
-    if (got.ok) onChanged();
+    if (got.ok) { showToast("success", got.legalHold ? "Held: retention will not delete it" : "Hold released"); onChanged(); }
+    else showToast("error", got.error);
   };
   return (
     <Btn icon={run.legal_hold ? LockOpen : Lock} permission="vigil:legal_hold" busy={busy} testId={`vg-hold-${run.run_id}`}

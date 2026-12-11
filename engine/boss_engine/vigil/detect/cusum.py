@@ -26,6 +26,10 @@ from .baseline_how import directions
 from .windows import Candidate
 
 Z_CLIP = 6.0
+# The vote's score is z-like: 4 when the sum just reaches h, at most 10 (2.5 x h). The raw sum
+# grows with duration without bound and is not a strength a customer can read.
+SCORE_AT_H = 4.0
+SCORE_CAP = 2.5
 
 
 def cusum_path(y: np.ndarray) -> np.ndarray:
@@ -65,6 +69,6 @@ def detect(z: np.ndarray, *, direction: str, k: float, h: float, min_len: int,
             if above < min_len:   # the sum must stay past h for the minimum duration
                 continue
             out.append(Candidate(detector="cusum", s=a, e=pk, direction=d,
-                                 score=mx / max(h, 1e-9) * 4.0, peak=pk,
+                                 score=SCORE_AT_H * min(mx / max(h, 1e-9), SCORE_CAP), peak=pk,
                                  note="drift" if above >= drift_min_len else None))
     return out

@@ -132,6 +132,9 @@ const STEP_UP_ACTIONS = [
   // (BOSSAPP-872): deploying an agent, managing agent hosts and running the instance ask,
   // like their peers agent:publish, host:manage and deployment:production. Stricter on purpose.
   "agent:deploy", "fleet:manage", "instance:manage",
+  // Operation Vigil (BOSSAPP-1675): a run's legal hold keeps customer data past its retention,
+  // so it asks like reliability:manage (lib/vigil.ts#setLegalHold, through apiWrite's press).
+  "vigil:legal_hold",
 ].sort();
 
 describe("the step-up list", () => {

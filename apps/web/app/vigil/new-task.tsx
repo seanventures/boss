@@ -18,13 +18,14 @@ import {
 
 import {
   SOURCE_KINDS, getIn, groupsUrl, regionsUrl, scheduleOf, selectorText, settingsUrl, signalSetsUrl, sourcesUrl, storeHealthUrl,
-  taskRunsUrl, taskUrl, tasksUrl, timezoneSuspect,
+  taskRunsUrl, taskUrl, tasksUrl, timezoneSuspect, withSuspect,
   type RegionSelector, type ResolvedSelector, type SettingsView, type SignalDraft, type SignalSet, type SourceKind, type TaskDefinition,
   type TaskRun, type VigilGroup, type VigilRegion, type VigilSource, type VigilTask,
 } from "../../lib/vigil";
 import { Btn, Card, Chip, Pill, useHere, useVigilRead } from "./kit";
 import { HEALTH_SKILL_KIND, draftWithBoss } from "./health-models";
 import { vgWrite } from "./write";
+import { useTimezoneSuspects } from "./health-home";
 
 export const STEP_NAMES = ["What it does", "Signals", "Regions", "Health model", "Try it", "When", "Where it goes", "Data & retention", "Review"] as const;
 
@@ -308,6 +309,7 @@ export function AddSource({ onDone }: { onDone: (sourceId: string | null) => voi
 
 function RegionsStep({ d, patch }: StepProps) {
   const here = useHere();
+  const suspects = useTimezoneSuspects();
   const groups = useVigilRead<{ groups: VigilGroup[] }>(groupsUrl(), 300_000);
   const regions = useVigilRead<{ regions: VigilRegion[] }>(regionsUrl(), 300_000);
   const settings = useVigilRead<SettingsView>(settingsUrl(), 300_000);
@@ -342,7 +344,8 @@ function RegionsStep({ d, patch }: StepProps) {
   // Regions in this selection whose timezone the engine doubts: a wrong zone shifts every
   // hour-of-week baseline, so it is said before the task is made, with what it suggests.
   const picked = new Set((resolved?.regions ?? []).map((r) => r.key));
-  const doubtful = all.filter((r) => picked.has(r.key)).map((r) => ({ r, d: timezoneSuspect(r) })).filter((x) => x.d);
+  const doubtful = all.filter((r) => picked.has(r.key)).map((r) => withSuspect(r, suspects))
+    .map((r) => ({ r, d: timezoneSuspect(r) })).filter((x) => x.d);
   return (
     <div className="vg-row">
       <Card title="3 · Regions" testId="vg-new-regions">

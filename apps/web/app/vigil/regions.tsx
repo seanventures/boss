@@ -21,12 +21,13 @@ import {
 
 import { Drawer, DrawerSection, Empty, FindBox, Sheet, Skeleton } from "../infra/kit";
 import {
-  REGION_STATUSES, STATUS_TONE, STATUS_WORD, TIER_WORDS, groupsUrl, parseRegionInput, pct, sourcesUrl, timezoneSuspect, validRegionKey,
+  REGION_STATUSES, STATUS_TONE, STATUS_WORD, TIER_WORDS, groupsUrl, parseRegionInput, pct, sourcesUrl, timezoneSuspect, validRegionKey, withSuspect,
   regionsUrl, ruleMatches, ruleText, tierLabel, trafficShares,
   type DiscoverResult, type GroupRule, type RegionStatus, type VigilGroup, type VigilRegion, type VigilSource,
 } from "../../lib/vigil";
 import { Btn, Card, Chip, Pill, ReadError, useVigilRead } from "./kit";
 import { vgWrite } from "./write";
+import { useTimezoneSuspects } from "./health-home";
 import { showToast } from "../client-forms";
 
 type RegionsAnswer = { regions: VigilRegion[] };
@@ -44,7 +45,9 @@ export function RegionsTab() {
   const [editing, setEditing] = useState<string | null>(null);
   const [adding, setAdding] = useState<null | "discover" | "csv">(null);
   const [rule, setRule] = useState<null | { group: VigilGroup | null }>(null);
-  const all = regions.data?.regions ?? [];
+  // The latest report's suspicions join the catalogue rows (S2 writes them into findings).
+  const suspects = useTimezoneSuspects();
+  const all = useMemo(() => (regions.data?.regions ?? []).map((r) => withSuspect(r, suspects)), [regions.data, suspects]);
   const gs = groups.data?.groups ?? [];
   const shares = useMemo(() => trafficShares(all), [all]);
   const q = query.trim().toLowerCase();

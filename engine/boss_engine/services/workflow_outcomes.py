@@ -400,6 +400,12 @@ VERDICTS: dict[str, Callable[[Mapping[str, Any], Mapping[str, Any]], Verdict]] =
         "dq_monitoring", "dq_context_enrichment", "dq_historical_pattern", "dq_rca",
         "dq_orchestration", "dq_lane", "dq_rule_drafting", "dq_remediation_package",
         "dq_remediation_fix", "dq_incident_closure", "dq_escalation", "dq_monitor_intake")},
+    # Operation Vigil (vigil/capabilities.py): BOSS's own code on the run folder. A step returns
+    # what it did (succeeded, or not_applicable for a run started without a task) or raises; a
+    # region that cannot be collected is recorded as such inside a succeeded step, by design.
+    **{key: role_agent for key in (
+        "vigil.scope", "vigil.collect_region", "vigil.fan_in", "vigil.validate", "vigil.impact",
+        "vigil.render", "vigil.publish", "vigil.root_cause", "vigil.learn")},
 }
 
 
