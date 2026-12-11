@@ -121,7 +121,7 @@ export function TimezoneCell({ region }: { region: Pick<VigilRegion, "key" | "ti
   return (
     <span className="vg-tags" style={{ alignItems: "center" }}>
       <span className="vg-mono vg-s">{region.timezone || "UTC"}{region.manual_fields.includes("timezone") ? " ✎" : ""}</span>
-      {doubt ? <Pill tone="warn" title={doubt.text} testId={`vg-tz-suspect-${region.key}`}>{doubt.suggest ? `Timezone? ${doubt.suggest}` : "Timezone?"}</Pill> : null}
+      {doubt ? <Pill tone="warn" title={doubt.text} testId={`vg-tz-suspect-${region.key}`}>{doubt.short ? `Timezone? ${doubt.short}` : "Timezone?"}</Pill> : null}
     </span>
   );
 }

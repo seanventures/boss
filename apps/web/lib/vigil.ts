@@ -797,7 +797,7 @@ function offsetText(v: number | string | null | undefined): string | null {
  * What the engine doubts about a region's timezone, in words, or null when it has no doubt. The
  * suggestion is the zone it would use instead, or the offset its traffic peaks sit at.
  */
-export function timezoneSuspect(r: Pick<VigilRegion, "timezone" | "timezone_suspect">): { text: string; suggest: string | null } | null {
+export function timezoneSuspect(r: Pick<VigilRegion, "timezone" | "timezone_suspect">): { text: string; suggest: string | null; short?: string | null } | null {
   const s = r.timezone_suspect;
   if (!s) return null;
   const zone = r.timezone || "UTC";
@@ -806,7 +806,7 @@ export function timezoneSuspect(r: Pick<VigilRegion, "timezone" | "timezone_susp
   const suggest = s.suggested_timezone || null;
   const what = suggest && off ? `${suggest} (${off} from ${zone})` : suggest ? suggest : off ? `${off} from ${zone}` : null;
   const text = what ? `Its traffic peaks look shifted: suggested ${what}.` : `Its traffic does not peak when ${zone} says it should: check the timezone.`;
-  return { text: s.reason ? `${text} ${s.reason}` : text, suggest };
+  return { text: s.reason ? `${text} ${s.reason}` : text, suggest, short: suggest ?? (off ? `UTC${off.replace(/h$/, "")}` : null) };
 }
 
 /** S2 profiling: a series with under 3 days of history runs hard rules only ("learning baseline").

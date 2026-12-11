@@ -20,14 +20,14 @@
 import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  ArrowLeft, ArrowSquareOut, ChatCircleDots, FileText, Heartbeat, ListChecks, Lock, LockOpen, Plus,
+  ArrowLeft, ArrowRight, ArrowSquareOut, ChatCircleDots, FileText, Heartbeat, ListChecks, Lock, LockOpen, Plus,
 } from "@phosphor-icons/react";
 
 import { AreaHead, Empty, Skeleton, useUrlState, writeUrl, type HeadTab } from "../infra/kit";
 import { openDockAbout } from "../../lib/dock-subject";
 import {
   GRADE_TONE, LEARNING_BASELINE_TIP, availText, contentReadError, dayLabel, isLearningBaseline, keptText, manifestUrl,
-  openProblems, periodText, reportUrl, runFileUrl, runsUrl, setLegalHold, severityOf, shortDate,
+  openProblems, periodText, reportUrl, runFileUrl, runsUrl, setLegalHold, severityOf, shortDate, tasksUrl,
   suspectsFromReport, timezoneNote,
   type ReportDoc, type ReportProblem, type Sparkline, type TimezoneSuspect, type VigilManifest, type VigilRun,
 } from "../../lib/vigil";
@@ -279,7 +279,9 @@ export function heatRowsFromReport(doc: Pick<ReportDoc, "groups" | "regions" | "
   const out: HeatRow[] = [];
   for (const g of doc.groups) {
     out.push({ name: `${g.name} · tier ${g.tier}`, group: true, days: [], week: g.score });
-    const members = [...g.regions].sort((a, b) => (region(a).week ?? -1) - (region(b).week ?? -1));
+    // A region in several groups (eu-west-1: Big-6 and EU) shows once, under the first of them
+    // in priority order; the later group keeps its own week score.
+    const members = g.regions.filter((m) => !used.has(m)).sort((a, b) => (region(a).week ?? -1) - (region(b).week ?? -1));
     for (const m of members) { out.push(region(m)); used.add(m); }
   }
   const rest = doc.regions.map((r) => r.region).filter((r) => !used.has(r));
@@ -330,7 +332,7 @@ export function ProblemCard({ p, onOpen }: { p: ReportProblem; onOpen: () => voi
         </div>
         {spark ? <Spark {...spark} label={`${p.sparkline?.signal ?? "signal"} against its normal range`} /> : null}
         <div className="vg-tags">
-          {p.regions.slice(0, 4).map((r) => (
+          {[...p.regions].sort((a, b) => Number(b === first?.region) - Number(a === first?.region)).slice(0, 4).map((r) => (
             <span key={r} className="vg-tag">{first?.region === r && first.start ? `${r} first, ${first.start.slice(11, 16)}` : r}</span>
           ))}
           {p.regions.length > 4 ? <span className="vg-tag">+{p.regions.length - 4} more</span> : null}
@@ -346,7 +348,7 @@ export function ProblemCard({ p, onOpen }: { p: ReportProblem; onOpen: () => voi
         <span className="vg-eyebrow">Customer impact</span>
         {p.tickets.length ? p.tickets.slice(0, 3).map((t, i) => <span key={String(t.key ?? i)}>{String(t.key ?? "")} {String(t.title ?? "")}</span>)
           : <span className="vg-s">No matching tickets</span>}
-        <button type="button" className="text-link" onClick={onOpen} data-testid={`vg-prob-open-${p.id}`}>Open problem</button>
+        <Btn icon={ArrowRight} testId={`vg-prob-open-${p.id}`} onClick={onOpen}>Open problem</Btn>
       </div>
     </article>
   );
@@ -466,9 +468,16 @@ function ProblemDetail({ run, p, onBack }: { run: VigilRun; p: ReportProblem; on
 
 // ── reports ──────────────────────────────────────────────────────────────────────────────────
 
+/** Task names by id (the run index carries ids only). */
+export function useTaskNames(): Record<string, string> {
+  const tasks = useVigilRead<{ tasks: { id: string; name: string }[] }>(tasksUrl(), 120_000);
+  return useMemo(() => Object.fromEntries((tasks.data?.tasks ?? []).map((t) => [t.id, t.name])), [tasks.data]);
+}
+
 function ReportsList({ runs, loading, onOpen, onChanged }: {
   runs: VigilRun[]; loading: boolean; onOpen: (id: string) => void; onChanged: () => void;
 }) {
+  const names = useTaskNames();
   if (loading) return <Skeleton testId="vg-reports-loading" />;
   if (!runs.length) return <NoReportsYet />;
   return (
@@ -481,7 +490,7 @@ function ReportsList({ runs, loading, onOpen, onChanged }: {
               <tr key={r.run_id} data-testid={`vg-report-${r.run_id}`} data-clickable={(r.available && r.status === "complete") || undefined}
                   onClick={() => { if (r.available && r.status === "complete") onOpen(r.run_id); }}>
                 <td className="vg-nowrap"><div className="vg-t">{periodText(r.period_start, r.period_end)}</div><div className="vg-s">v{r.version} · {shortDate(r.created_at)}</div></td>
-                <td className="vg-mono">{r.task_id}</td>
+                <td>{names[r.task_id] ?? <span className="vg-s">a removed task</span>}</td>
                 <td><RunState run={r} /></td>
                 <td className="vg-s">{countsText(r.counts)}</td>
                 <td className="vg-s">{keptText(r)}</td>
@@ -516,13 +525,18 @@ export function LearningPill({ testId }: { testId?: string }) {
 const COUNT_WORDS: Record<string, string> = {
   problems_new: "new problems", problems_ongoing: "ongoing", problems_recurring: "recurring", problems_resolved: "resolved",
   pattern_shifts: "pattern shifts", rejected: "rejected", inconclusive: "inconclusive", regions_not_collected: "not collected",
+  problems: "problems", findings: "findings", confirmed: "confirmed",
 };
 
-/** The run index's counts in words, the ones a person reads first; zeros and the version left out. */
+/** The counts a person reads first, in this order; the pipeline's bookkeeping (series, regions,
+ *  signals, concurrency, versions) is never "what it found". */
+const FOUND_ORDER = ["problems_new", "problems", "problems_ongoing", "problems_recurring", "findings", "confirmed",
+                     "pattern_shifts", "regions_not_collected", "inconclusive", "rejected", "problems_resolved"];
+
+/** The run index's counts in words: what it found, most telling first; zeros left out. */
 export function countsText(c: Record<string, number>): string {
-  const parts = Object.entries(c ?? {})
-    .filter(([k, v]) => Number.isFinite(v) && v > 0 && k !== "report_version")
-    .map(([k, v]) => `${v} ${COUNT_WORDS[k] ?? k.replace(/_/g, " ")}`);
+  const parts = FOUND_ORDER.filter((k) => Number.isFinite(c?.[k]) && c[k] > 0)
+    .map((k) => `${c[k]} ${COUNT_WORDS[k] ?? k.replace(/_/g, " ")}`);
   return parts.length ? parts.slice(0, 3).join(" · ") : "nothing found";
 }
 

@@ -66,17 +66,18 @@ function TaskRow({ task, onOpen, onChanged }: { task: VigilTask; onOpen: () => v
   const conf = d?.outputs?.confluence;
   return (
     <tr data-testid={`vg-task-${task.id}`} data-clickable="true" onClick={onOpen}>
-      <td>
+      <td style={{ minWidth: 180 }}>
         <div className="vg-t">{task.name}</div>
         <div className="vg-s">v{task.version}{task.status === "paused" ? " · paused" : ""}{d?.description ? ` · ${d.description.slice(0, 60)}` : ""}</div>
       </td>
-      <td>{selectorText(d?.region_selector)}</td>
+      <td>{d ? selectorText(d.region_selector) : <span className="vg-s" aria-busy="true">…</span>}</td>
       <td>{task.schedule ? task.schedule.describes : "On demand"}
         {task.schedule?.last_error ? <div className="vg-s vg-err" title={task.schedule.last_error}>last firing failed</div> : null}</td>
       <td>
         {last ? (
           <>
-            {report.data ? <GradePill score={report.data.fleet.score} grade={report.data.fleet.grade} /> : null}{" "}
+            {report.data ? <GradePill score={report.data.fleet.score} grade={report.data.fleet.grade} />
+              : report.loading && last.status === "complete" ? <span className="vg-s" title="Reading the report">grade …</span> : null}{" "}
             {last.status === "running" ? <Pill tone="info">Running</Pill> : last.status === "failed" ? <Pill tone="bad">Failed</Pill>
               : (last.counts.problems_new ?? 0) > 0 ? <Pill tone="bad">{last.counts.problems_new} new problem{last.counts.problems_new === 1 ? "" : "s"}</Pill>
               : <Pill tone="ok">All clear</Pill>}
@@ -84,7 +85,7 @@ function TaskRow({ task, onOpen, onChanged }: { task: VigilTask; onOpen: () => v
           </>
         ) : <Pill tone="mut">Never run</Pill>}
       </td>
-      <td className="vg-mono vg-nowrap">{task.status === "paused" ? "paused" : task.schedule?.next_run_at ? `${shortDate(task.schedule.next_run_at)} ${task.schedule.next_run_at.slice(11, 16)}` : "—"}</td>
+      <td className="vg-mono vg-nowrap">{task.status === "paused" ? "paused" : task.schedule?.next_run_at ? `${shortDate(task.schedule.next_run_at)} ${task.schedule.next_run_at.slice(11, 16)} UTC` : "—"}</td>
       <td><span className="vg-tags"><span className="vg-tag">HTML</span>{conf ? <span className="vg-tag" title={`space ${conf.space}`}>Confluence</span> : null}</span></td>
       <td className="vg-mono">{d?.budget_usd !== null && d?.budget_usd !== undefined ? `$${d.budget_usd}` : "—"}</td>
       <td onClick={(e) => e.stopPropagation()}><RunNow task={task} onChanged={onChanged} /></td>
