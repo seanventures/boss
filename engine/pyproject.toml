@@ -42,6 +42,12 @@ dependencies = [
     "signxml>=5.1,<6",
     "lxml>=5.2,<7",
     "segno>=1.6,<2",
+    # Operation Vigil detection (boss_engine/vigil/): statistics and Parquet aggregates.
+    "numpy>=2.3,<3",
+    "scipy>=1.15,<2",
+    "statsmodels>=0.14.2,<0.16",
+    "ruptures>=1.1.9,<2",
+    "pyarrow>=19,<27",
 ]
 
 [project.optional-dependencies]

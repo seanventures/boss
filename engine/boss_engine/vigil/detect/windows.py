@@ -1,0 +1,145 @@
+"""The ``Finding`` contract, the internal candidate window, and window arithmetic.
+
+A **finding** is one anomaly window on one series: when it started and ended, what was
+observed against what was expected, how strong and how unusual it was, which detectors voted,
+and a 0-100 severity. Findings are the unit the rest of Vigil (grouping, health, validation,
+the report) works with, and they are written to ``findings.jsonl`` as :meth:`Finding.to_dict`.
+
+``Finding.id`` is a stable hash of the series key, the start time and the set of detectors that
+voted, so the same input always produces the same ids.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from dataclasses import dataclass, field
+from typing import Literal, Optional
+
+import numpy as np
+
+from ..series import SeriesKey
+
+FindingKind = Literal["anomaly", "pattern_shift", "leak", "saturation", "peer_outlier"]
+FINDING_KINDS: tuple[str, ...] = ("anomaly", "pattern_shift", "leak", "saturation", "peer_outlier")
+
+
+@dataclass
+class Finding:
+    id: str                 # stable hash of key+start+detector set
+    key: SeriesKey
+    kind: Literal["anomaly", "pattern_shift", "leak", "saturation", "peer_outlier"]
+    direction: Literal["up", "down"]
+    start: int; end: int; peak_ts: int     # epoch s  # noqa: E702
+    observed: float; expected: float; band_lo: float; band_hi: float  # noqa: E702
+    z: float; p_value: float; magnitude_rel: float; duration_s: int  # noqa: E702
+    detectors: dict[str, float]            # detector -> score; which voted
+    severity: int                          # 0..100
+    notes: list[str] = field(default_factory=list)
+
+    def sort_key(self) -> tuple:
+        """Most severe first, then earliest, then by series and kind; ids break any tie."""
+        return (-self.severity, self.start, self.key.sort_tuple(), self.kind, self.id)
+
+    def to_dict(self) -> dict:
+        return {"id": self.id, "key": self.key.to_dict(), "kind": self.kind,
+                "direction": self.direction, "start": self.start, "end": self.end,
+                "peak_ts": self.peak_ts, "observed": _f(self.observed),
+                "expected": _f(self.expected), "band_lo": _f(self.band_lo),
+                "band_hi": _f(self.band_hi), "z": _f(self.z), "p_value": _f(self.p_value),
+                "magnitude_rel": _f(self.magnitude_rel), "duration_s": self.duration_s,
+                "detectors": {k: _f(v) for k, v in sorted(self.detectors.items())},
+                "severity": self.severity, "notes": list(self.notes)}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Finding":
+        def g(k):
+            v = d.get(k)
+            return float("nan") if v is None else float(v)
+        return cls(id=d["id"], key=SeriesKey.from_dict(d["key"]), kind=d["kind"],
+                   direction=d["direction"], start=int(d["start"]), end=int(d["end"]),
+                   peak_ts=int(d["peak_ts"]), observed=g("observed"), expected=g("expected"),
+                   band_lo=g("band_lo"), band_hi=g("band_hi"), z=g("z"), p_value=g("p_value"),
+                   magnitude_rel=g("magnitude_rel"), duration_s=int(d["duration_s"]),
+                   detectors={k: float(v) for k, v in d.get("detectors", {}).items()},
+                   severity=int(d["severity"]), notes=list(d.get("notes", [])))
+
+
+def _f(x: float) -> Optional[float]:
+    """JSON-safe float: NaN/inf become None; values rounded to 6 significant digits."""
+    if x is None or not math.isfinite(x):
+        return None
+    return float(f"{x:.6g}")
+
+
+def finding_id(key: SeriesKey, start: int, detectors, kind: str = "anomaly") -> str:
+    """Stable 16-hex id from the series key, start time, kind and the detector set."""
+    payload = json.dumps({"k": key.to_dict(), "s": int(start), "kind": kind,
+                          "d": sorted(detectors)}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
+def sort_findings(findings: list[Finding]) -> list[Finding]:
+    return sorted(findings, key=Finding.sort_key)
+
+
+@dataclass
+class Candidate:
+    """A window one detector proposed, in report-index space (``s``..``e`` inclusive)."""
+    detector: str
+    s: int
+    e: int
+    direction: str          # "up" | "down"
+    score: float            # z-like strength at the peak (always >= 0)
+    peak: int
+    p_value: Optional[float] = None   # the detector's own parametric p, when it has one
+    hard: Optional[str] = None        # name of the hard rule that fired, if any
+    note: Optional[str] = None
+
+    def overlaps(self, other: "Candidate", gap: int = 0) -> bool:
+        return self.s <= other.e + gap and other.s <= self.e + gap
+
+
+# ---------------------------------------------------------------------------------------------
+# Window arithmetic shared by detectors
+# ---------------------------------------------------------------------------------------------
+
+def runs(mask: np.ndarray) -> list[tuple[int, int]]:
+    """Inclusive (start, end) index pairs of the True runs in a boolean mask."""
+    m = np.asarray(mask, dtype=bool)
+    if not m.any():
+        return []
+    d = np.diff(np.concatenate([[0], m.view(np.int8), [0]]))
+    starts = np.flatnonzero(d == 1)
+    ends = np.flatnonzero(d == -1) - 1
+    return list(zip(starts.tolist(), ends.tolist()))
+
+
+def merge_runs(rs: list[tuple[int, int]], gap: int) -> list[tuple[int, int]]:
+    """Merge runs separated by at most ``gap`` points (rs sorted by start)."""
+    out: list[list[int]] = []
+    for s, e in rs:
+        if out and s - out[-1][1] - 1 <= gap:
+            out[-1][1] = max(out[-1][1], e)
+        else:
+            out.append([s, e])
+    return [(a, b) for a, b in out]
+
+
+def hysteresis(score: np.ndarray, z_open: float, z_hold: float, merge_gap: int,
+               min_len: int) -> list[tuple[int, int]]:
+    """Turn a directional score into windows with hysteresis.
+
+    In plain words: a window **opens** where the score reaches ``z_open`` and **stays open**
+    while it is at least ``z_hold``, extending both ways from the opening point. Windows
+    separated by ``merge_gap`` points or fewer are merged, and windows shorter than ``min_len``
+    points are dropped. Missing points (NaN) never hold a window open, but a short gap can be
+    bridged by the merge.
+    """
+    sc = np.nan_to_num(np.asarray(score, dtype=np.float64), nan=-np.inf)
+    held = runs(sc >= z_hold)
+    if not held:
+        return []
+    opened = [(s, e) for s, e in held if sc[s:e + 1].max() >= z_open]
+    merged = merge_runs(opened, merge_gap)
+    return [(s, e) for s, e in merged if e - s + 1 >= max(1, min_len)]

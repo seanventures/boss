@@ -4,4 +4,21 @@ THE DATA RULE (operator, 2026-12-11): metric aggregates, findings, validation ev
 and root-cause notes are customer data and NEVER go into Postgres. They are files on the Vigil
 store (`vigil.store`), kept 21 days by default. Postgres holds configuration (regions, groups,
 settings) and an index of runs: ids, status, counts, the folder URI, checksums and expiry.
+
+This package is the statistical heart of Vigil. Everything in it is pure computation on numpy,
+scipy, statsmodels, ruptures and pyarrow: no database, no network, no model calls. The same
+input and the same settings always give the same output.
+
+Modules:
+
+- ``series``: the canonical time-series contract every source produces, and Parquet bytes.
+- ``settings``: detector settings with org defaults, task overrides and per-series overrides.
+- ``profile``: a cheap look at each series (counter or gauge, seasonality, sparsity, gaps)
+  that picks the detectors to run.
+- ``detect``: the detectors, false-discovery control, the ensemble, severity and the
+  ``Finding`` contract; ``detect.suite.detect`` is the one entry point.
+- ``group``: findings into problems (time + topology), candidate origin and lifecycle.
+- ``health``: the standard availability-first health model, health-skill overrides and the
+  service -> region -> group -> fleet roll-up.
+- ``replay``: precision and recall of the whole suite against labelled series.
 """

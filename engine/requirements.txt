@@ -46,3 +46,12 @@ claude-agent-sdk==0.2.166
 # over /v1/messages. 0.125.0 (2026-08-19) is the last line on httpx<1, the stack this manifest
 # already pins — the 1.x/2.x lines moved to httpx2, a second HTTP stack nothing here needs.
 anthropic==0.125.0
+# Operation Vigil detection (engine/boss_engine/vigil/; BOSSAPP-1673): robust baselines, MSTL,
+# count tests, PELT change points and Parquet aggregates. All BSD-licensed; cp311 wheels for
+# manylinux x86_64 and aarch64. statsmodels pulls pandas and patsy. Keep in step with
+# apps/api/requirements.txt (the images install from that file).
+numpy==2.4.4
+scipy==1.17.1
+statsmodels==0.15.0
+ruptures==1.1.10
+pyarrow==26.0.1
