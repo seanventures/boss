@@ -56,7 +56,10 @@ def score_run(findings: Sequence[Mapping[str, Any]], verdicts: Mapping[str, Mapp
         return {"labels": t.labels, "recalled": t.recalled, "tp": t.tp, "fp": t.fp,
                 "precision": t.precision, "recall": t.recall, "f1": t.f1}
 
-    return {"overall": row(res.overall), "per_type": {k: row(v) for k, v in res.per_type.items()},
+    confirmed = score([Finding.from_dict(dict(f)) for f in findings
+                       if verdicts.get(f["id"], {}).get("verdict") == "confirmed"],
+                      labs, types, tolerance_s)
+    return {"overall": row(res.overall), "confirmed_only": row(confirmed.overall), "per_type": {k: row(v) for k, v in res.per_type.items()},
             "labels": per_label,
             "false_positives": [{"id": f.id, "signal": f.key.signal, "region": f.key.region,
                                  "service": f.key.service, "kind": f.kind, "start": f.start,

@@ -632,6 +632,7 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
         "settings_version": settings_store.get_org(connection, org_id)["version"],
         "outputs": d.get("outputs") or {"internal": True}, "approval": d.get("approval") or {},
         "dry_run": dry, "sample": sample if dry else None,
+        "timezone": ((d.get("schedule") or {}).get("timezone") or "UTC"),
     }
     if not signals:
         raise TaskError("the task's signal set has no signals")
@@ -677,7 +678,8 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
             "UPDATE vigil_task_runs SET vigil_run_id = :r, period_start = :ps, period_end = :pe "
             "WHERE workflow_run_id = :w"),
             {"r": folder.manifest.run_id, "ps": _dt(ps), "pe": _dt(pe), "w": workflow_run_id})
-    items = [{k: reg.get(k) for k in ("key", "display_name", "tier", "groups", "traffic_weight")}
+    items = [{k: reg.get(k) for k in ("key", "display_name", "tier", "groups", "traffic_weight",
+                                      "timezone") if k in reg or k != "timezone"}
              for reg in regions]
     return {"vigil_run_id": folder.manifest.run_id, "regions": items, "region_count": len(items),
             "concurrency": scope["concurrency"]["n"], "concurrency_plan": scope["concurrency"],

@@ -1,0 +1,161 @@
+"""Operation Vigil S4 through the HTTP surface (BOSSAPP-1676): metric sources and the source
+allowlist, signal sets from a Grafana dashboard (import, list, re-import diff), tasks (create,
+version, restore, pause/resume, schedule), starting runs (run now, idempotent rerun of a period,
+dry run), runs and reports, and the engines the agents may use. The end-to-end run itself is
+engine/tests/vigil/test_pipeline_db_e2e.py."""
+from __future__ import annotations
+
+import copy
+
+import pytest
+from sqlalchemy import text
+
+from boss_engine.config import get_settings
+
+
+@pytest.fixture()
+def org(engine):
+    org_id = str(get_settings().default_org_id)
+
+    def wipe():
+        with engine.begin() as c:
+            c.execute(text("DELETE FROM vigil_task_runs WHERE org_id = :o"), {"o": org_id})
+            c.execute(text("DELETE FROM workflow_schedules WHERE id IN (SELECT schedule_id FROM "
+                           "vigil_tasks WHERE org_id = :o)"), {"o": org_id})
+            for t in ("vigil_tasks", "vigil_signal_sets", "vigil_sources", "vigil_runs",
+                      "vigil_regions", "vigil_region_groups", "vigil_settings"):
+                c.execute(text(f"DELETE FROM {t} WHERE org_id = :o"), {"o": org_id})
+    wipe()
+    yield org_id
+    wipe()
+
+
+@pytest.fixture()
+def store(tmp_path, monkeypatch):
+    monkeypatch.setattr(get_settings(), "vigil_store", "local")
+    monkeypatch.setattr(get_settings(), "vigil_root", str(tmp_path / "vigil"))
+
+
+def _setup(client):
+    from boss_engine.vigil.demo import demo_dashboard
+
+    ops = client.post("/v1/vigil/operations-project").json()["project"]["project_id"]
+    for name, tier in (("Big-6", 0), ("Frontier", 2)):
+        assert client.post("/v1/vigil/groups", json={"name": name, "tier": tier}).status_code == 201
+    for key, tier, groups in (("na-east-1", 0, ["Big-6"]), ("eu-west-1", 0, ["Big-6"]),
+                              ("sa-east-1", 2, ["Frontier"])):
+        assert client.post("/v1/vigil/regions", json={"key": key, "tier": tier,
+                                                      "groups": groups}).status_code == 201
+    src = client.post("/v1/vigil/sources", json={"name": "Floor", "kind": "boss_floor",
+                                                 "config": {"project_id": ops}})
+    assert src.status_code == 201, src.text
+    sset = client.post("/v1/vigil/signal-sets/import", json={"dashboard": demo_dashboard(),
+                                                             "name": "Demo"})
+    assert sset.status_code == 201, sset.text
+    return ops, src.json()["source"], sset.json()["signal_set"]
+
+
+def test_sources_are_allowlisted_and_never_hold_a_credential(client, org, monkeypatch):
+    monkeypatch.delenv("BOSS_CREDENTIAL_HOSTS", raising=False)
+    refused = client.post("/v1/vigil/sources", json={
+        "name": "Prom", "kind": "prometheus", "config": {"base_url": "https://prom.example.com"}})
+    assert refused.status_code == 422 and "allowlist" in refused.text
+    meta = client.post("/v1/vigil/sources", json={
+        "name": "Meta", "kind": "prometheus", "config": {"base_url": "http://169.254.169.254"}})
+    assert meta.status_code == 422
+    other_org = client.post("/v1/vigil/sources", json={
+        "name": "Floor", "kind": "boss_floor", "config": {"project_id": "no-such-project"}})
+    assert other_org.status_code == 404
+    junk = client.post("/v1/vigil/sources", json={
+        "name": "X", "kind": "prometheus", "config": {"base_url": "https://a", "password": "x"}})
+    assert junk.status_code == 422 and "unknown config" in junk.text
+
+
+def test_a_signal_set_imports_and_reimports_as_a_diff(client, org, store):
+    from boss_engine.vigil.demo import demo_dashboard
+
+    _ops, _src, sset = _setup(client)
+    assert sset["signal_count"] == 7 and sset["region_variable"] == "region"
+    listed = client.get("/v1/vigil/signal-sets").json()["signal_sets"]
+    assert [s["id"] for s in listed] == [sset["id"]] and "signals" not in listed[0]
+    dash = copy.deepcopy(demo_dashboard())
+    gone = next(p for p in dash["panels"] if p.get("title") == "Memory working set")
+    dash["panels"].remove(gone)
+    diff = client.post(f"/v1/vigil/signal-sets/{sset['id']}/reimport",
+                       json={"dashboard": dash}).json()["diff"]
+    assert [s["id"] for s in diff["removed"]] == ["memory-working-set"] and not diff["applied"]
+    applied = client.post(f"/v1/vigil/signal-sets/{sset['id']}/reimport",
+                          json={"dashboard": dash, "apply": True}).json()["diff"]
+    assert applied["applied"] and applied["version"] == 2
+    assert client.get(f"/v1/vigil/signal-sets/{sset['id']}").json()["signal_set"][
+        "signal_count"] == 6
+
+
+def test_tasks_are_versioned_scheduled_paused_and_restored(client, org, store):
+    _ops, src, sset = _setup(client)
+    definition = {"name": "Weekly health", "signal_set_id": sset["id"], "source_id": src["id"],
+                  "region_selector": {"groups": ["Big-6"]},
+                  "schedule": {"cadence": "weekly", "weekday": 0, "hour": 6, "minute": 0}}
+    bad = client.post("/v1/vigil/tasks", json={"definition": {**definition,
+                                                              "retention_days": 120}})
+    assert bad.status_code == 422 and "retention_days" in bad.text
+    nothing = client.post("/v1/vigil/tasks", json={"definition": {
+        **definition, "region_selector": {"groups": ["Nope"]}}})
+    assert nothing.status_code == 422
+    made = client.post("/v1/vigil/tasks", json={"definition": definition})
+    assert made.status_code == 201, made.text
+    task = made.json()["task"]
+    assert task["version"] == 1 and task["schedule"]["enabled"]
+    assert task["definition"]["retention_days"] == 21
+    assert task["definition"]["approval"] == {"publish": "auto"}
+    tid = task["id"]
+    stale = client.put(f"/v1/vigil/tasks/{tid}", json={"definition": definition,
+                                                       "expected_version": 0})
+    assert stale.status_code == 409
+    v2 = client.put(f"/v1/vigil/tasks/{tid}", json={"definition": {
+        **definition, "name": "Weekly health (all)", "region_selector": {"all": True},
+        "outputs": {"confluence": {"space": "OPS"}}, "approval": {"publish": "person"}},
+        "expected_version": 1})
+    assert v2.status_code == 200, v2.text
+    assert v2.json()["task"]["version"] == 2 and v2.json()["task"]["name"] == "Weekly health (all)"
+    versions = client.get(f"/v1/vigil/tasks/{tid}/versions").json()["versions"]
+    assert [v["version"] for v in versions] == [2, 1]
+    back = client.post(f"/v1/vigil/tasks/{tid}/versions/1/restore").json()["task"]
+    assert back["version"] == 3 and back["definition"]["region_selector"] == {"groups": ["Big-6"]}
+    paused = client.post(f"/v1/vigil/tasks/{tid}/pause").json()["task"]
+    assert paused["status"] == "paused" and not paused["schedule"]["enabled"]
+    resumed = client.post(f"/v1/vigil/tasks/{tid}/resume").json()["task"]
+    assert resumed["status"] == "active" and resumed["schedule"]["enabled"]
+    assert [t["id"] for t in client.get("/v1/vigil/tasks").json()["tasks"]] == [tid]
+
+
+def test_runs_start_rerun_is_idempotent_and_a_dry_run_is_flagged(client, org, store):
+    _ops, src, sset = _setup(client)
+    tid = client.post("/v1/vigil/tasks", json={"definition": {
+        "name": "Weekly", "signal_set_id": sset["id"], "source_id": src["id"],
+        "region_selector": {"all": True}}}).json()["task"]["id"]
+    period = {"end": "2025-12-11T00:00:00Z"}
+    first = client.post(f"/v1/vigil/tasks/{tid}/rerun", json={"period": period})
+    assert first.status_code == 202, first.text
+    again = client.post(f"/v1/vigil/tasks/{tid}/rerun", json={"period": period}).json()["run"]
+    assert again["duplicate"] and again["workflow_run_id"] == first.json()["run"]["workflow_run_id"]
+    no_period = client.post(f"/v1/vigil/tasks/{tid}/rerun", json={})
+    assert no_period.status_code == 422
+    dry = client.post(f"/v1/vigil/tasks/{tid}/dry-run", json={"sample": 2}).json()["run"]
+    assert dry["trigger"] == "dry_run"
+    now = client.post(f"/v1/vigil/tasks/{tid}/run", json={}).json()["run"]
+    assert now["trigger"] == "run_now" and not now["duplicate"]
+    runs = client.get(f"/v1/vigil/tasks/{tid}/runs").json()["runs"]
+    assert sorted(r["trigger"] for r in runs) == ["dry_run", "rerun", "run_now"]
+    assert [r for r in runs if r["dry_run"]][0]["trigger"] == "dry_run"
+    assert client.get(f"/v1/vigil/tasks/{tid}/reports").json()["reports"] == []
+    assert client.get("/v1/vigil/tasks/vt_nosuchtask000/reports").status_code == 404
+    assert client.get("/v1/vigil/reports/vr_nosuch/html").status_code in (403, 404)
+
+
+def test_engines_list_what_the_agents_can_run_on(client, org, monkeypatch):
+    from boss_engine.vigil import engines
+
+    monkeypatch.setattr(engines, "_offered", lambda e: ("gpt-5-codex",) if e == "codex" else ())
+    got = {e["engine"]: e for e in client.get("/v1/vigil/engines").json()["engines"]}
+    assert got["codex"]["models"] == ["gpt-5-codex"] and "claude_code" in got

@@ -81,8 +81,8 @@ def test_every_shipped_workflow_validates():
 
 def test_there_are_twelve_and_each_has_a_stable_key():
     keys = [e["key"] for e in catalogue.CATALOGUE]
-    assert len(keys) == 26  # + onboard_config_file (R5)
-    assert len(set(keys)) == 26, "duplicate workflow key"
+    assert len(keys) == 27  # + onboard_config_file (R5), vigil_health_anomaly_report
+    assert len(set(keys)) == 27, "duplicate workflow key"
     for key in keys:
         assert key.replace("_", "").isalnum(), key
 

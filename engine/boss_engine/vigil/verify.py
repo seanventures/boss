@@ -182,13 +182,61 @@ def _survives(f: Finding, s: Series, base: Optional[Series], ctx: Context) -> bo
     return any(g.key == f.key and g.start < f.end and f.start < g.end for g in got)
 
 
+PEER_HISTORY_SHARE = 0.005
+
+
+def _peer_history(f: Finding, ctx: Context) -> Check:
+    """For a peer outlier: was this region often as far from its peers in the baseline weeks?
+    A region that routinely sits that far out is not newly out of line."""
+    region = f.key.region
+    peers = sorted({r for rs in ctx.groups.values() if region in rs for r in rs})
+    base = {r: ctx.baseline.get(SeriesKey(f.key.signal, r, f.key.service, f.key.labels))
+            for r in peers}
+    base = {r: b for r, b in base.items() if b is not None and len(b.t)}
+    if region not in base or len(base) < 3:
+        return Check("baseline", "skipped", "not enough peer baseline to compare")
+    t0 = min(int(b.t[0]) for b in base.values())
+    step = base[region].step_s
+    n = max(int((int(b.t[-1]) - t0) // step) + 1 for b in base.values())
+    mat = np.full((len(base), n), np.nan)
+    order = sorted(base)
+    for i, r in enumerate(order):
+        b = base[r]
+        mat[i, ((b.t - t0) // step).astype(int)] = b.v
+    import warnings
+
+    from .detect.peers import RELATIVE_KINDS
+
+    kind = base[region].meta.kind
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        if kind in RELATIVE_KINDS:          # compare by shape, as the peer detector does
+            mat = mat / np.nanmedian(np.abs(mat), axis=1, keepdims=True)
+        elif kind == "latency":
+            mat = np.log(np.where(mat > 0, mat, np.nan))
+        med = np.nanmedian(mat, axis=0)
+        spread = 1.4826 * np.nanmedian(np.abs(mat - med), axis=0)
+    spread = np.where(spread > 0, spread, np.nan)
+    z = (mat[order.index(region)] - med) / spread
+    z = z[np.isfinite(z)]
+    if z.size < 100 or not math.isfinite(f.z):
+        return Check("baseline", "skipped", "not enough peer baseline to compare")
+    edge = 0.8 * abs(f.z)
+    share = float(np.mean(z >= edge if f.direction == "up" else z <= -edge))
+    if share > PEER_HISTORY_SHARE:
+        return Check("baseline", "disagree", f"this region was this far from its peers "
+                                             f"{share:.1%} of the baseline weeks")
+    return Check("baseline", "agree", f"this far from its peers only {share:.2%} of the "
+                                      "baseline weeks")
+
+
 def check_baseline(f: Finding, ctx: Context) -> Check:
     """Does the finding survive a different baseline: 3 weeks, and the last week dropped?"""
     s, b = ctx.series.get(f.key), ctx.baseline.get(f.key)
     if s is None or b is None:
         return Check("baseline", "skipped", "no baseline weeks to vary")
     if f.kind == "peer_outlier":
-        return Check("baseline", "skipped", "a peer finding does not use the baseline weeks")
+        return _peer_history(f, ctx)
     from .detect.baseline_how import WEEK_S
 
     weeks = len(b.t) * b.step_s // WEEK_S

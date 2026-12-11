@@ -301,9 +301,15 @@ def detect_region(region: Mapping[str, Any], series: Sequence[Any], baseline: Se
     from .detect.suite import detect
     from .profile import profile_series
 
+    import inspect
+
     tier = region.get("tier")
     tiers = {region["key"]: int(tier)} if tier is not None else {}
-    findings = detect(list(series), settings, baseline=list(baseline), tiers=tiers)
+    kw: dict[str, Any] = {}
+    tz = region.get("timezone")
+    if tz and "timezones" in inspect.signature(detect).parameters:
+        kw["timezones"] = {region["key"]: tz}
+    findings = detect(list(series), settings, baseline=list(baseline), tiers=tiers, **kw)
     bmap = {b.key: b for b in baseline}
     profiles = []
     for s in sorted(series, key=lambda s: s.key.sort_tuple()):

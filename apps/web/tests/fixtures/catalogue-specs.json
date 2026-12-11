@@ -10925,6 +10925,334 @@
       }
     },
     {
+      "workflow_key": "vigil_health_anomaly_report",
+      "name": "Health & Anomaly Report",
+      "description": "Rate the fleet's health and find anomalies across every region a Vigil task covers, validate them, and publish the report.",
+      "spec": {
+        "entry_step": "scope",
+        "steps": [
+          {
+            "id": "scope",
+            "kind": "capability",
+            "binding": {
+              "capability": "vigil.scope",
+              "inputs": {
+                "task_id": {
+                  "from_input": "task_id",
+                  "default": ""
+                },
+                "period_start": {
+                  "from_input": "period_start",
+                  "default": ""
+                },
+                "period_end": {
+                  "from_input": "period_end",
+                  "default": ""
+                },
+                "fired_at": {
+                  "from_input": "fired_at",
+                  "default": ""
+                },
+                "dry_run": {
+                  "from_input": "dry_run",
+                  "default": false
+                },
+                "sample": {
+                  "from_input": "sample",
+                  "default": 3
+                }
+              }
+            },
+            "next": [
+              "regions"
+            ],
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 0,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "regions",
+            "kind": "for_each",
+            "items": "steps.scope.output.regions",
+            "body": "collect_region",
+            "max_items": 1000,
+            "concurrency": 4,
+            "concurrency_from": "steps.scope.output.concurrency",
+            "next": [
+              "fan_in"
+            ],
+            "max_attempts": 3,
+            "binding": {}
+          },
+          {
+            "id": "collect_region",
+            "kind": "capability",
+            "binding": {
+              "capability": "vigil.collect_region",
+              "inputs": {
+                "region": {
+                  "from_item": ""
+                },
+                "vigil_run_id": {
+                  "from_step": "scope",
+                  "field": "vigil_run_id"
+                }
+              }
+            },
+            "next": [],
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 0,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "fan_in",
+            "kind": "capability",
+            "binding": {
+              "capability": "vigil.fan_in",
+              "inputs": {
+                "vigil_run_id": {
+                  "from_step": "scope",
+                  "field": "vigil_run_id"
+                }
+              }
+            },
+            "next": [
+              "validate"
+            ],
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 0,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "validate",
+            "kind": "capability",
+            "binding": {
+              "capability": "vigil.validate",
+              "inputs": {
+                "vigil_run_id": {
+                  "from_step": "scope",
+                  "field": "vigil_run_id"
+                }
+              }
+            },
+            "next": [
+              "impact"
+            ],
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 0,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "impact",
+            "kind": "capability",
+            "binding": {
+              "capability": "vigil.impact",
+              "inputs": {
+                "vigil_run_id": {
+                  "from_step": "scope",
+                  "field": "vigil_run_id"
+                }
+              }
+            },
+            "next": [
+              "render"
+            ],
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 0,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "render",
+            "kind": "capability",
+            "binding": {
+              "capability": "vigil.render",
+              "inputs": {
+                "vigil_run_id": {
+                  "from_step": "scope",
+                  "field": "vigil_run_id"
+                }
+              }
+            },
+            "next": [
+              "publish"
+            ],
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 0,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "publish",
+            "kind": "capability",
+            "binding": {
+              "capability": "vigil.publish",
+              "inputs": {
+                "vigil_run_id": {
+                  "from_step": "scope",
+                  "field": "vigil_run_id"
+                }
+              }
+            },
+            "next": [
+              "root_cause"
+            ],
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 1,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "root_cause",
+            "kind": "capability",
+            "binding": {
+              "capability": "vigil.root_cause",
+              "inputs": {
+                "vigil_run_id": {
+                  "from_step": "scope",
+                  "field": "vigil_run_id"
+                }
+              }
+            },
+            "next": [
+              "learn"
+            ],
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 0,
+              "forced_manual": false
+            }
+          },
+          {
+            "id": "learn",
+            "kind": "capability",
+            "binding": {
+              "capability": "vigil.learn",
+              "inputs": {
+                "vigil_run_id": {
+                  "from_step": "scope",
+                  "field": "vigil_run_id"
+                }
+              }
+            },
+            "next": [],
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 0,
+              "forced_manual": false
+            }
+          }
+        ],
+        "objective": "For the task's period, collect each region's signals (tier-0 regions first, several at once), detect anomalies with statistics at no model cost, compare each region with its peers, group findings into problems, rate health availability first, check every finding deterministically, and render the Health & anomaly report. Nothing leaves the team without a person's approval. Every metric, finding and report is a file on the Vigil store, never a database row.",
+        "workflow_name": "Health & Anomaly Report",
+        "input_schema": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "task_id": {
+              "type": "string",
+              "title": "Vigil task",
+              "description": "The Vigil task to run (Tasks). Its schedule starts this for you.",
+              "examples": [
+                "vt_0123456789abcdef"
+              ]
+            },
+            "period_start": {
+              "type": [
+                "string",
+                "integer"
+              ],
+              "title": "Period start (optional)",
+              "description": "Where the period starts; by default the task's period length before its end.",
+              "examples": [
+                "2026-12-01T00:00:00Z"
+              ]
+            },
+            "period_end": {
+              "type": [
+                "string",
+                "integer"
+              ],
+              "title": "Period end (optional)",
+              "description": "Where the period ends; by default now.",
+              "examples": [
+                "2026-12-08T00:00:00Z"
+              ]
+            },
+            "fired_at": {
+              "type": "string",
+              "title": "Fired at (optional)",
+              "description": "When the schedule fired; the period ends here.",
+              "examples": [
+                "2026-12-08T06:00:00Z"
+              ]
+            },
+            "dry_run": {
+              "type": "boolean",
+              "title": "Dry run (optional)",
+              "description": "Run on a sample of regions and publish nothing.",
+              "examples": [
+                false
+              ]
+            },
+            "sample": {
+              "type": "integer",
+              "title": "Dry-run sample (optional)",
+              "description": "How many regions a dry run covers (the most important first).",
+              "examples": [
+                3
+              ]
+            },
+            "directive": {
+              "type": "string",
+              "format": "textarea",
+              "title": "Which review?",
+              "description": "Started by a Vigil task's schedule or its Run now: the task says which regions, signals and health model.",
+              "examples": [
+                "Run the weekly health and anomaly review for the Big-6 regions."
+              ]
+            }
+          }
+        },
+        "more_tests": false,
+        "output_schema": {},
+        "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Weekly fleet health",
+        "directive": "Run the weekly health and anomaly review for the Big-6 regions."
+      }
+    },
+    {
       "workflow_key": "onboard_config_file",
       "name": "Onboard a config file",
       "description": "A file arrives — a partner's config, say. BOSS checks it with the repository's own checkers, fixes what it may, leaves you what it may not, ships it to staging once merged, and to production once you approve.",
