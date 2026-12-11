@@ -62965,6 +62965,22 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/settings/registry:
+    get:
+      tags:
+      - vigil
+      summary: Settings Registry
+      description: What every setting means, in plain words (the Settings screen renders it).
+      operationId: get_v1_vigil_settings_registry_a8506ea1
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Settings Registry V1 Vigil Settings Registry Get
   /v1/vigil/runs:
     get:
       tags:

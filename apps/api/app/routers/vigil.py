@@ -3,7 +3,8 @@
   regions     GET/POST /regions, PATCH/DELETE /regions/{key}, POST /regions/discover,
               POST /regions/resolve (a task's selector → regions in run order, with counts)
   groups      GET/POST /groups, PATCH/DELETE /groups/{name}, POST /groups/apply-rules
-  settings    GET /settings (effective + the org's own), PUT /settings, GET /settings/history
+  settings    GET /settings (effective + the org's own), PUT /settings, GET /settings/history,
+              GET /settings/registry (what every knob means, in words)
   runs        GET /runs (the index), GET /runs/{run_id}, GET /runs/{run_id}/manifest,
               GET /runs/{run_id}/files/{path} (streamed by the API after the permission check:
               no store path, no presigned URL ever reaches the browser),
@@ -333,6 +334,14 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         org = _org(request)
         with begin(engine) as c:
             return {"history": settings_store.history(c, org, limit=limit)}
+
+    @router.get("/settings/registry")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def settings_registry() -> dict[str, Any]:
+        """What every setting means, in plain words (the Settings screen renders it)."""
+        from boss_engine.vigil import settings_docs
+
+        return settings_docs.registry()
 
     # ── runs (the index) and their files (the store) ────────────────────────────────────────
     @router.get("/runs")
