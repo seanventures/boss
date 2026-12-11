@@ -139,8 +139,13 @@ def row(connection: Any, run_id: str, *, org_id: Optional[str] = None) -> Option
 
 def list_runs(connection: Any, org_id: str, *, project_id: Optional[str] = None,
               task_id: Optional[str] = None, status: Optional[str] = None,
-              include_deleted: bool = True, limit: int = 100) -> list[dict]:
+              include_deleted: bool = True, include_restricted: bool = True,
+              limit: int = 100) -> list[dict]:
+    """The index, newest period first. `include_restricted=False` leaves out runs whose scope
+    includes a restricted region group (a caller without vigil:restricted_read)."""
     where, args = ["org_id = :o"], {"o": org_id, "l": max(1, min(int(limit), 500))}
+    if not include_restricted:
+        where.append("NOT restricted")
     if project_id:
         where.append("project_id = :p")
         args["p"] = project_id

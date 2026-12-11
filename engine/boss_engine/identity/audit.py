@@ -97,6 +97,9 @@ EVENT_TYPES: frozenset[str] = frozenset({
     # ... and a run folder deleted (retention, an orphan, or its project deleted): org-level, so
     # the record outlives the project (vigil/store/retention.py audit_deletion)
     "vigil.run.deleted",
+    # ... and every opening of a run's content (its manifest or a file) under run_content:read:
+    # the run, the path and the size, never the content
+    "vigil.content.read",
    
     # authorization
     "authz.denied", "authz.shadow_deny", "authz.allowed_critical", "authz.mode_changed",
