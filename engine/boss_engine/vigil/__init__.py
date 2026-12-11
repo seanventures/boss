@@ -4,4 +4,27 @@ THE DATA RULE (operator, 2026-12-11): metric aggregates, findings, validation ev
 and root-cause notes are customer data and NEVER go into Postgres. They are files on the Vigil
 store (`vigil.store`), kept 21 days by default. Postgres holds configuration (regions, groups,
 settings) and an index of runs: ids, status, counts, the folder URI, checksums and expiry.
+
+The statistical heart (S2) is pure computation on numpy, scipy, statsmodels, ruptures and
+pyarrow: no database, no network, no model calls. The same input and the same settings always
+give the same output.
+
+Modules:
+
+- ``series``: the canonical time-series contract every source produces, and Parquet bytes.
+- ``settings``: detector settings with org defaults, task overrides and per-series overrides.
+- ``tz``: local time per region (IANA timezones, daylight saving) for seasonal slots.
+- ``profile``: a cheap look at each series (counter or gauge, seasonality, sparsity, gaps)
+  that picks the detectors to run.
+- ``detect``: the detectors, false-discovery control, the ensemble, severity and the
+  ``Finding`` contract; ``detect.suite.detect`` is the one entry point.
+- ``group``: findings into problems (time + topology), candidate origin and lifecycle.
+- ``health``: the standard availability-first health model, health-skill overrides and the
+  service -> region -> group -> fleet roll-up.
+- ``replay``: precision and recall of the whole suite against labelled series.
+- ``store``: the Vigil file store (local or S3), manifests and leased retention (S1).
+- ``runs``: the run index (vigil_runs: ids, status, counts, URI, checksum, expiry; no content).
+- ``regions``: the region catalogue, groups, rules, discovery and selector resolution.
+- ``settings_store``: the org's Vigil settings in Postgres, versioned, with history.
+- ``operations``: the repo-less Operations project per org.
 """
