@@ -458,7 +458,10 @@ def prune(connection, now: Optional[datetime] = None) -> None:
                        {"c": now - timedelta(days=2)})
     connection.execute(sql("DELETE FROM signal_source_counts WHERE hour < :c"),
                        {"c": now - timedelta(days=8)})
-    connection.execute(sql("DELETE FROM metric_points WHERE t < :c"),
+    # The Vigil demo fleet (vigil.demo, labelled vigil_demo) holds 5 weeks for its baselines.
+    connection.execute(sql("DELETE FROM metric_points p WHERE p.t < :c AND NOT EXISTS ("
+                           "SELECT 1 FROM metric_series s WHERE s.id = p.series_id "
+                           "AND s.labels ? 'vigil_demo')"),
                        {"c": now - FLOOR_RETENTION})
 
 
