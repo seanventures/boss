@@ -96,16 +96,81 @@ def _rolling_mean(x: np.ndarray, w: int) -> np.ndarray:
         return np.where(c > 0, s / c, np.nan)
 
 
-def burn_rate_page(ratio_full: np.ndarray, n_hist: int, step_s: int, slo: float) -> np.ndarray:
-    """Boolean per report bucket: a page-level multiwindow burn is in progress."""
+def page_mask(ratio_full: np.ndarray, step_s: int, slo: float) -> np.ndarray:
+    """Boolean per bucket over the whole series: a page-level multiwindow burn is on."""
     budget = 1.0 - slo
     burn = ratio_full / budget
-    out = np.zeros(ratio_full.shape[0] - n_hist, dtype=bool)
+    out = np.zeros(ratio_full.shape[0], dtype=bool)
     for long_s, short_s, rate in PAGE_RULES:
         lw, sw = max(1, long_s // step_s), max(1, short_s // step_s)
         cond = (_rolling_mean(burn, lw) >= rate) & (_rolling_mean(burn, sw) >= rate)
-        out |= np.nan_to_num(cond[n_hist:], nan=False).astype(bool)
+        out |= np.nan_to_num(cond, nan=False).astype(bool)
     return out
+
+
+def burn_rate_page(ratio_full: np.ndarray, n_hist: int, step_s: int, slo: float) -> np.ndarray:
+    """Boolean per report bucket: a page-level multiwindow burn is in progress."""
+    return page_mask(ratio_full, step_s, slo)[n_hist:]
+
+
+CHRONIC_RISE = 2.0          # report share of time burning, against the median baseline week
+CHRONIC_INTENSITY = 1.25    # report burn rate while burning, against the median baseline week
+CHRONIC_STEP = 1.1          # no week may burn harder than 1.1x the week before
+
+
+def chronic_burn(ratio_full: np.ndarray, n_hist: int, step_s: int,
+                 slo: float) -> tuple[Optional[str], str]:
+    """Classify a page-level burn in the report: ``("chronic", why)``, ``("worsening", why)``
+    or ``(None, "")`` (new: the baseline weeks did not burn).
+
+    Chronic means all of:
+
+    (a) every full baseline week burned at page level too, and the report burns hard (its mean
+        burn rate while burning) no more than ``CHRONIC_INTENSITY`` (1.25x) the median week;
+    (b) there is no rising trend: no week, the report included, burned harder than
+        ``CHRONIC_STEP`` (1.1x) the week before;
+    (c) the report burns for no more than ``CHRONIC_RISE`` (2x) the median week's share of time.
+
+    A standing burn belongs under SLO risk and alert hygiene, not among new incidents; a burn
+    that was there before but is getting worse is an incident ("worsening").
+    """
+    week = 7 * 86400 // step_s
+    n_weeks = n_hist // week
+    if n_weeks < 1:
+        return None, ""
+    mask = page_mask(ratio_full, step_s, slo)
+    burn = ratio_full / (1.0 - slo)
+    shares, rates = [], []
+    for k in range(n_weeks, 0, -1):            # oldest first
+        sl = slice(n_hist - k * week, n_hist - (k - 1) * week)
+        m = mask[sl]
+        shares.append(float(np.mean(m)))
+        rates.append(float(np.nanmean(burn[sl][m])) if m.any() else 0.0)
+    rm = mask[n_hist:]
+    if not rm.any():
+        return None, ""
+    rep_share = float(np.mean(rm))
+    rep_rate = float(np.nanmean(burn[n_hist:][rm]))
+    if min(shares) <= 0:
+        return None, ""
+    med_share, med_rate = float(np.median(shares)), float(np.median(rates))
+    seq = rates + [rep_rate]
+    steps = [b / a for a, b in zip(seq, seq[1:]) if a > 0]
+    worse = []
+    if rep_rate > CHRONIC_INTENSITY * med_rate:
+        worse.append(f"burning {rep_rate:.0f}x while burning, {rep_rate / med_rate:.2f}x the "
+                     "usual week")
+    if any(r > CHRONIC_STEP for r in steps):
+        worse.append("burn worsening week over week (" +
+                     " -> ".join(f"{r:.0f}x" for r in seq) + ")")
+    if rep_share > CHRONIC_RISE * med_share:
+        worse.append(f"burning {rep_share:.0%} of the time, {rep_share / med_share:.1f}x the "
+                     "usual week")
+    if worse:
+        return "worsening", "; ".join(worse)
+    return "chronic", (f"chronic burn: page-level burn {rep_share:.0%} of the period at "
+                       f"{rep_rate:.0f}x, and {min(shares):.0%}-{max(shares):.0%} of each of the "
+                       f"{n_weeks} baseline weeks at about {med_rate:.0f}x")
 
 
 def burn_windows(page: np.ndarray, ratio: np.ndarray, merge_gap: int) -> list[Candidate]:

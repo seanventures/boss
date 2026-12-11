@@ -44,7 +44,12 @@ the weighted mean (availability 0.5, latency 0.2, errors 0.15, saturation 0.1, a
 regions are **worst-of**: one unhealthy tier-0 region makes the group at most that grade. A
 region whose units are unknown for more than half its traffic is Unknown. The availability cap
 applies at every level: a region, group or fleet whose traffic-weighted availability misses
-the objective scores at most 69.
+its objective scores at most 69, where the objective is the traffic-weighted mean of its
+members' own objectives (a health skill's target for the services it covers, the settings'
+target for the rest).
+
+Weekly pattern shifts, the windows they explain (a reshaped week at a normal level) and
+chronic burns are findings only: they never cost availability, traffic or anomaly load.
 
 **Health skills** override the standard model for the services they name. A skill is a plain
 dict (parsed from YAML by the skills layer); every field is optional except ``name``:
@@ -81,7 +86,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 import numpy as np
 
-from .detect.windows import Finding
+from .detect.windows import NOT_INCIDENTS, Finding
 from .series import Series
 from .settings import HealthSettings, VigilSettings
 
@@ -136,6 +141,8 @@ class UnitHealth:
     traffic: float
     model: dict
     why: list[str] = field(default_factory=list)
+    # the availability objective this unit was held to (the skill's, or the settings')
+    availability_target: Optional[float] = None
 
 
 @dataclass
@@ -149,6 +156,8 @@ class RollupHealth:
     worst: Optional[str] = None
     partial: bool = False
     why: list[str] = field(default_factory=list)
+    # traffic-weighted objective of the members (each held to its own skill or settings target)
+    availability_target: Optional[float] = None
 
 
 @dataclass
@@ -425,7 +434,10 @@ def _availability(series: list[Series], findings: list[Finding], model: Model,
 def _unit(region, service, series: list[Series], findings: list[Finding],
           model: Model) -> UnitHealth:
     series = [s for s in series if s.key.signal not in model.exclude]
-    findings = [f for f in findings if f.key.signal not in model.exclude]
+    # a reshaped week (pattern shift and the windows it explains) and a chronic burn are
+    # findings only: never lost traffic, lost availability or anomaly load
+    findings = [f for f in findings if f.key.signal not in model.exclude
+                and f.kind not in NOT_INCIDENTS and not f.explained]
     why: list[str] = []
     comp: dict[str, Optional[float]] = {c: None for c in COMPONENTS}
     a, src, w_a = _availability(series, findings, model)
@@ -515,7 +527,8 @@ def _unit(region, service, series: list[Series], findings: list[Finding],
         return UnitHealth(region=region, service=service, score=None, grade="Unknown",
                           availability=None, availability_source=None,
                           availability_missed=False, components=comp, traffic=traffic,
-                          model=model.ref(), why=["no availability data"] + why)
+                          model=model.ref(), why=["no availability data"] + why,
+                          availability_target=model.availability_target)
     num = den = 0.0
     for c in COMPONENTS:
         if comp[c] is not None:
@@ -530,7 +543,8 @@ def _unit(region, service, series: list[Series], findings: list[Finding],
     return UnitHealth(region=region, service=service, score=float(score),
                       grade=grade(score, model.grades), availability=a,
                       availability_source=src, availability_missed=missed, components=comp,
-                      traffic=traffic, model=model.ref(), why=why)
+                      traffic=traffic, model=model.ref(), why=why,
+                      availability_target=model.availability_target)
 
 
 def _traffic(series: list[Series]) -> float:
@@ -549,10 +563,15 @@ def _traffic(series: list[Series]) -> float:
 
 def _rollup(name: str, parts: list[tuple[str, Optional[float], Optional[float], float, int]],
             cutoffs: Mapping[str, float], worst_tier0: bool, *, target: float,
-            cap: float) -> RollupHealth:
+            cap: float, targets: Optional[Sequence[Optional[float]]] = None) -> RollupHealth:
     """parts: (member, score, availability, traffic weight, tier). The availability cap applies
-    at every level: a roll-up whose traffic-weighted availability misses ``target`` scores at
-    most ``cap``."""
+    at every level: a roll-up whose traffic-weighted availability misses its objective scores
+    at most ``cap``. The objective is the traffic-weighted mean of the members' own objectives
+    (``targets``, aligned with ``parts``: a health skill's target for the services it covers,
+    the settings' ``target`` for everything else)."""
+    tmap = {}
+    if targets is not None:
+        tmap = {m: (t if t is not None else target) for (m, *_), t in zip(parts, targets)}
     total = sum(max(w, 0.0) for _, _, _, w, _ in parts)
     eq = total <= 0
     known = [(m, s, a, (1.0 if eq else w), t) for m, s, a, w, t in parts if s is not None]
@@ -567,8 +586,10 @@ def _rollup(name: str, parts: list[tuple[str, Optional[float], Optional[float], 
         known = [(m, s, a, 1.0, t) for m, s, a, _, t in known]
         known_w = float(len(known))
     score = sum(s * w for _, s, _, w, _ in known) / known_w
-    av = [(a, w) for _, _, a, w, _ in known if a is not None]
-    avail = sum(a * w for a, w in av) / sum(w for _, w in av) if av else None
+    av = [(a, w, tmap.get(m, target)) for m, _, a, w, _ in known if a is not None]
+    wsum = sum(w for _, w, _ in av)
+    avail = sum(a * w for a, w, _ in av) / wsum if av and wsum > 0 else None
+    goal = sum(t * w for _, w, t in av) / wsum if av and wsum > 0 else target
     worst = min(known, key=lambda k: (k[1], k[0]))
     why = []
     if worst_tier0:
@@ -578,12 +599,12 @@ def _rollup(name: str, parts: list[tuple[str, Optional[float], Optional[float], 
             if w0[1] < score:
                 score = w0[1]
                 why.append(f"tier-0 {w0[0]} sets the grade (worst-of)")
-    if avail is not None and avail < target and score > cap:
+    if avail is not None and avail < goal and score > cap:
         score = cap
-        why.append(f"availability {avail:.3%} below the {target:.2%} objective (capped)")
+        why.append(f"availability {avail:.3%} below the {goal:.2%} objective (capped)")
     return RollupHealth(name=name, score=float(score), grade=grade(score, cutoffs),
                         availability=avail, traffic=total, members=members, worst=worst[0],
-                        partial=unknown_w > 0, why=why)
+                        partial=unknown_w > 0, why=why, availability_target=goal)
 
 
 def compute_units(series_list: Sequence[Series], findings: Sequence[Finding],
@@ -642,7 +663,8 @@ def rollup(units: Sequence[UnitHealth], models: Sequence[Mapping[str, Any]],
     region_rows: list[RollupHealth] = []
     for reg in sorted(by_region):
         parts = [(u.service or "", u.score, u.availability, u.traffic, 2) for u in by_region[reg]]
-        r = _rollup(reg, parts, cut, worst_tier0=False, **roll)
+        r = _rollup(reg, parts, cut, worst_tier0=False, **roll,
+                    targets=[u.availability_target for u in by_region[reg]])
         info = regions.get(reg)
         if info and info.traffic_weight is not None:
             r.traffic = float(info.traffic_weight)
@@ -656,10 +678,12 @@ def rollup(units: Sequence[UnitHealth], models: Sequence[Mapping[str, Any]],
             continue
         parts = [(r, rmap[r].score, rmap[r].availability, rmap[r].traffic, regions[r].tier)
                  for r in mem]
-        group_rows.append(_rollup(g, parts, cut, worst_tier0=True, **roll))
+        group_rows.append(_rollup(g, parts, cut, worst_tier0=True, **roll,
+                                  targets=[rmap[r].availability_target for r in mem]))
     fleet = _rollup("fleet", [(r.name, r.score, r.availability, r.traffic,
                                regions.get(r.name, RegionInfo()).tier) for r in region_rows],
-                    cut, worst_tier0=False, **roll)
+                    cut, worst_tier0=False, **roll,
+                    targets=[r.availability_target for r in region_rows])
     return HealthReport(units=list(units), regions=region_rows, groups=group_rows, fleet=fleet,
                         models=[seen[k] for k in sorted(seen, key=lambda k: (str(k[0]), str(k[1])))])
 
