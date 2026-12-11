@@ -7,6 +7,7 @@
  * permission, so a viewer who may not change something sees why instead of a dead press.
  */
 import React from "react";
+import { useSearchParams } from "next/navigation";
 import type { Icon } from "@phosphor-icons/react";
 import { Database } from "@phosphor-icons/react";
 
@@ -309,7 +310,16 @@ export function ReadError({ error, onRetry, what }: { error: string | null; onRe
   );
 }
 
-/** A console link from here: identity and place kept, `params` applied (null drops a key). */
+/** A console link from here: identity and place kept, `params` applied (null drops a key). For
+ *  a press (the window exists); a rendered href uses useHere, so server and client agree. */
 export function here(params: Record<string, string | null | undefined>): string {
   return consoleHref(typeof window === "undefined" ? "" : window.location.search, params);
+}
+
+/** `here` for an href drawn during render: the router's search params, the same on the server
+ *  and in the browser (no hydration mismatch). */
+export function useHere(): (params: Record<string, string | null | undefined>) => string {
+  const sp = useSearchParams();
+  const search = sp ? `?${sp.toString()}` : "";
+  return (params) => consoleHref(search, params);
 }

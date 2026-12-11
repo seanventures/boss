@@ -30,7 +30,7 @@ import {
   type HealthFile, type ProblemFile, type Rollup, type VigilGroup, type VigilManifest, type VigilRun,
 } from "../../lib/vigil";
 import {
-  Btn, Card, GradeLegend, GradePill, GradeTile, Heatmap, Pill, ReadError, StoreLine, gradeOfAny, here, useVigilRead,
+  Btn, Card, GradeLegend, GradePill, GradeTile, Heatmap, Pill, ReadError, StoreLine, gradeOfAny, here, useHere, useVigilRead,
   type HeatRow,
 } from "./kit";
 import { vgWrite } from "./write";
@@ -84,6 +84,7 @@ export function HealthHome({ incidents, sre }: {
   ];
 
   return (
+    <>
     <div className="inf vg" data-testid="vg-health">
       <div className="vg-page-h">
         <span className="vg-page-ico" aria-hidden><Heartbeat size={22} weight="bold" /></span>
@@ -111,9 +112,12 @@ export function HealthHome({ incidents, sre }: {
         <ProblemsView run={focus} problems={problems} loading={problemsFile.loading} error={problemsFile.error}
                       selected={url.problem} onSelect={(id) => go({ problem: id })} />
       ) : null}
-      {url.view === "incidents" ? (incidents ?? <Skeleton testId="vg-incidents-loading" />) : null}
-      {url.view === "sre" ? (sre ?? <Skeleton testId="vg-sre-loading" />) : null}
     </div>
+    {/* The folded tabs render beside the Vigil frame, not inside it: exactly the sections and
+        styles they had as their own areas. */}
+    {url.view === "incidents" ? (incidents ?? <Skeleton testId="vg-incidents-loading" />) : null}
+    {url.view === "sre" ? (sre ?? <Skeleton testId="vg-sre-loading" />) : null}
+    </>
   );
 }
 
@@ -130,6 +134,7 @@ export function useRunJson<T>(runId: string | null, path: string) {
 }
 
 function NoReportsYet() {
+  const here = useHere();
   return (
     <Empty testId="vg-health-empty">
       <div className="vg-col" style={{ alignItems: "flex-start" }}>

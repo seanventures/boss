@@ -22,7 +22,7 @@ import { openDockAbout } from "../../lib/dock-subject";
 import {
   GRADE_TONE, getIn, settingsUrl, type Cutoffs, type SettingsView,
 } from "../../lib/vigil";
-import { Btn, Card, Pill, ReadError, here, useVigilRead } from "./kit";
+import { Btn, Card, Pill, ReadError, useHere, useVigilRead } from "./kit";
 
 type SkillItem = { id: string; kind: string; enabled: boolean; source: string; description: string;
                    provenance?: Record<string, unknown>; publisher?: Record<string, unknown> };
@@ -44,6 +44,7 @@ export function draftWithBoss(question = DRAFT_QUESTION): void {
 }
 
 export function HealthModelsTab({ projectId }: { projectId: string }) {
+  const here = useHere();
   const settings = useVigilRead<SettingsView>(settingsUrl(), 120_000);
   const skills = useVigilRead<{ items: SkillItem[] }>(projectId ? `/v1/skills?project_id=${encodeURIComponent(projectId)}` : null, 120_000);
   const [adding, setAdding] = useState(false);
@@ -141,6 +142,7 @@ export function HealthModelsTab({ projectId }: { projectId: string }) {
 
 /** + Health skill: the three ways in (decision 9). Whatever the origin, a BOSS agent owns it. */
 function AddSkillSheet({ onClose }: { onClose: () => void }) {
+  const here = useHere();
   return (
     <Sheet title="Add a health skill" testId="vg-add-skill-sheet" onClose={onClose}>
       <div className="vg-col">
