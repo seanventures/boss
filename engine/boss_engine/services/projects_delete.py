@@ -757,6 +757,9 @@ def purge(connection: Any, settings: Any, project_id: str, *, actor: str,
         raise LookupError(f"There is no project {project_id}.")
     # Nothing else writes this project while it goes.
     connection.execute(text("SELECT id FROM projects WHERE id = :p FOR UPDATE"), {"p": project_id})
+    from datetime import datetime, timezone
+
+    vigil_folders = _vigil_folders_going(connection, project, auth, datetime.now(timezone.utc))
     # Subscription pools (BOSSAPP-1343, BOSSAPP-1483): the org's pool anchored here moves to the
     # org's model home (or another project of the org); stored logins for deleted project pools
     # are returned in pending_pool_logins and deleted ONLY after the purge commits.
@@ -812,13 +815,15 @@ def purge(connection: Any, settings: Any, project_id: str, *, actor: str,
         "counts": {c["key"]: c["count"] for c in counts}, "rows": sum(per_table.values()),
         "tables": len(per_table), "graph_dropped": graph_dropped, "identity": scopes,
         "moved_to_other_projects": len([m for m in kept if "to" in m]), "actor": actor,
+        "vigil_run_folders": len(vigil_folders),
         **(extra or {}),
     }
     _audit(connection, auth, project, summary)
     return {"id": project_id, "name": project["name"], "org_id": project["org_id"],
             "counts": counts, "per_table": per_table, "rows": summary["rows"],
             "graph_dropped": graph_dropped, "identity": scopes, "kept_for_others": kept,
-            "pending_pool_logins": list(pool_cleanup.get("pending_login_deletes") or [])}
+            "pending_pool_logins": list(pool_cleanup.get("pending_login_deletes") or []),
+            "vigil_folders": vigil_folders}
 
 
 def _audit(connection: Any, auth: Any, project: dict, details: dict[str, Any]) -> None:
@@ -948,6 +953,9 @@ def check(connection: Any, settings: Any, project_id: str, *, confirm_name: Opti
         raise LookupError(f"There is no project {project_id}.")
     if seen["home"]:
         raise DeleteRefused("delete_refused", _home_sentence(seen["name"]))
+    held = _vigil_held(connection, project_id)
+    if held:
+        raise DeleteRefused("vigil_legal_hold", _held_sentence(held), held_runs=held)
     if (confirm_name or "").strip() != seen["name"].strip():
         raise DeleteRefused("name_mismatch",
                             f"Type the project's name, {seen['name']}, exactly to delete it. "
@@ -960,6 +968,44 @@ def check(connection: Any, settings: Any, project_id: str, *, confirm_name: Opti
                             "down production\" to remove it with the project. Nothing was deleted.",
                             production_apps=seen["production_apps"])
     return seen
+
+
+def _vigil_held(connection: Any, project_id: str) -> list[str]:
+    """Operation Vigil runs of this project on legal hold (BOSSAPP-1675): never deleted."""
+    from ..vigil.runs import held_in_project
+
+    return held_in_project(connection, project_id)
+
+
+def _held_sentence(held: list[str]) -> str:
+    shown = ", ".join(held[:10]) + (f" and {len(held) - 10} more" if len(held) > 10 else "")
+    return (f"{len(held)} Operation Vigil run(s) of this project are on legal hold: {shown}. "
+            "An admin must release the hold on each (Health & Reports, or PUT "
+            "/v1/vigil/runs/{run_id}/legal-hold with on=false) before the project can be "
+            "deleted. Nothing was deleted.")
+
+
+def _vigil_folders_going(connection: Any, project: dict, auth: Any, when: Any) -> list[str]:
+    """In the delete's transaction: lock the project's Vigil runs, refuse a held one (a hold set
+    after the check), and audit each run folder the delete will remove (vigil.run.deleted, reason
+    project_deleted, in the org's security log so it outlives the project). Returns their URIs;
+    the files go after the commit (project_files.remove)."""
+    from ..vigil.store.retention import audit_deletion
+
+    rows = connection.execute(text(
+        "SELECT run_id, task_id, store_uri, file_count, bytes, checksum, legal_hold FROM vigil_runs "
+        "WHERE project_id = :p AND deleted_at IS NULL ORDER BY created_at FOR UPDATE"),
+        {"p": project["id"]}).mappings().all()
+    held = [str(r["run_id"]) for r in rows if r["legal_hold"]]
+    if held:
+        raise DeleteRefused("vigil_legal_hold", _held_sentence(held), held_runs=held)
+    for r in rows:
+        audit_deletion(connection, org_id=str(project["org_id"]), project_id=None,
+                       run_id=str(r["run_id"]), folder=str(r["store_uri"]),
+                       task_id=r["task_id"], file_count=int(r["file_count"]),
+                       files_deleted=None, size=int(r["bytes"]), checksum=r["checksum"],
+                       reason="project_deleted", when=when, auth=auth)
+    return [str(r["store_uri"]) for r in rows]
 
 
 def delete_project(engine: Any, settings: Any, project_id: str, *, actor: str,
@@ -1005,6 +1051,7 @@ def delete_project(engine: Any, settings: Any, project_id: str, *, actor: str,
 
     delete_purged_pool_logins(settings, done.get("pending_pool_logins") or [],
                               project_id=project_id)
-    files = project_files.remove(settings, files_plan)
+    files = project_files.remove(settings, {**files_plan,
+                                            "vigil_folders": done.get("vigil_folders") or []})
     return {**done, "removed_apps": removed, "stopped": stopped, "deleted": True,
             "files": project_files.describe(files), "files_refused": files["refused"]}

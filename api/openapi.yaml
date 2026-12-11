@@ -107227,6 +107227,11 @@ components:
       title: GraphSeedRequest
     GroupBody:
       properties:
+        timezone:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Timezone
         name:
           type: string
           title: Name
@@ -121166,6 +121171,11 @@ components:
       title: RefBody
     RegionBody:
       properties:
+        timezone:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Timezone
         key:
           type: string
           title: Key
@@ -121208,6 +121218,11 @@ components:
       title: RegionBody
     RegionPatch:
       properties:
+        timezone:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Timezone
         display_name:
           anyOf:
           - type: string
@@ -140678,6 +140693,11 @@ components:
       title: RerunBody
     apps__api__app__routers__vigil__GroupPatch:
       properties:
+        timezone:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Timezone
         tier:
           anyOf:
           - type: integer

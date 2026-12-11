@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Iterator, Optional
 
 from .base import (CHUNK, MAX_FILE_DEPTH, BadKey, Body, Listed, NotFound, Stored, StoreError,
-                   _FILE_PART, check_prefix, chunks)
+                   _FILE_PART, check_prefix, chunks, part)
 
 DIR_MODE = 0o700
 FILE_MODE = 0o600
@@ -167,6 +167,48 @@ class LocalStore:
                 break
             parent = parent.parent
         return count
+
+    def size(self, key: str) -> int:
+        """The stored object's size in bytes. Raises NotFound."""
+        try:
+            return self._path(key).stat().st_size
+        except (FileNotFoundError, NotADirectoryError) as error:
+            raise NotFound("no such file in the Vigil store") from error
+
+    def folders(self) -> list[tuple[str, float]]:
+        """Every run folder on the store with its newest file's time (epoch seconds), for the
+        orphan sweep. Never follows a symlink."""
+        base = self.root.resolve() if self.root.exists() else None
+        if base is None:
+            return []
+        out: list[tuple[str, float]] = []
+
+        def levels(folder: Path, depth: int, parts: list[str]) -> None:
+            try:
+                entries = list(os.scandir(folder))
+            except OSError:
+                return
+            for e in entries:
+                if not e.is_dir(follow_symlinks=False):
+                    continue
+                try:
+                    part(e.name)
+                except BadKey:
+                    continue
+                if depth < 3:
+                    levels(Path(e.path), depth + 1, parts + [e.name])
+                    continue
+                newest = e.stat(follow_symlinks=False).st_mtime
+                for dirpath, dirnames, filenames in os.walk(e.path, followlinks=False):
+                    for name in filenames:
+                        try:
+                            newest = max(newest, os.lstat(os.path.join(dirpath, name)).st_mtime)
+                        except OSError:
+                            pass
+                out.append(("/".join(parts + [e.name]), newest))
+
+        levels(base, 0, [])
+        return sorted(out)
 
     def uri(self, prefix: str) -> str:
         return f"vigil+local:{check_prefix(prefix)}"

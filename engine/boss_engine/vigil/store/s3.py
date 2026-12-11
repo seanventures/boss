@@ -145,6 +145,44 @@ class S3Store:
                                  f"({errors[0].get('Code')})")
         return len(keys)
 
+    def size(self, key: str) -> int:
+        try:
+            head = self._client.head_object(Bucket=self.bucket, Key=self._key(key))
+        except BadKey:
+            raise
+        except Exception as error:  # noqa: BLE001
+            raise self._fail("check a file", error) from None
+        return int(head.get("ContentLength") or 0)
+
+    def folders(self) -> list[tuple[str, float]]:
+        """Every run folder under the Vigil prefix with its newest object's time (epoch s)."""
+        start = f"{self.prefix}/" if self.prefix else ""
+        newest: dict[str, float] = {}
+        token = None
+        try:
+            while True:
+                args = {"Bucket": self.bucket, "Prefix": start}
+                if token:
+                    args["ContinuationToken"] = token
+                page = self._client.list_objects_v2(**args)
+                for o in page.get("Contents") or []:
+                    parts = str(o["Key"])[len(start):].split("/")
+                    if len(parts) < 5:
+                        continue
+                    try:
+                        prefix = check_prefix("/".join(parts[:4]))
+                    except BadKey:
+                        continue
+                    when = o.get("LastModified")
+                    ts = when.timestamp() if hasattr(when, "timestamp") else float(when or 0)
+                    newest[prefix] = max(newest.get(prefix, 0.0), ts)
+                if not page.get("IsTruncated"):
+                    break
+                token = page.get("NextContinuationToken")
+        except Exception as error:  # noqa: BLE001
+            raise self._fail("list the store", error) from None
+        return sorted(newest.items())
+
     def uri(self, prefix: str) -> str:
         return f"s3://{self.bucket}/{self._key(check_prefix(prefix))}"
 
