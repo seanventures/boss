@@ -171,7 +171,7 @@ def _collect_step(connection, app_settings, project_id, context, inputs) -> dict
     scope = _scope(folder)
     index = int(item["index"])
     region = (scope.get("regions") or [])[index]
-    slot = take_cpu_slot(connection, _settings_of(scope))
+    slot = take_cpu_slot(connection, _settings_of(scope), index=index)
     t0 = time.monotonic()
     try:
         source = tasks.source_for_scope(connection, app_settings, scope)
@@ -207,33 +207,45 @@ CPU_SLOT_KEY = 0x56474C   # "VGL"
 
 
 def cpu_budget(settings: Any, host: Any = None) -> int:
-    """How many region collects the whole install runs at once: the host's cores less the
-    reserve, within for_each's ceiling. Every running Vigil run shares it."""
-    import math
-
-    if host is None:
-        from ..services.build_streams import read_host
-
-        host = read_host()
-    cores = int(math.floor(float(getattr(host, "cores", 1) or 1)))
-    return max(1, min(20, cores - int(settings.parallelism.cpu_reserve)))
+    """How many region collects the whole install runs at once: the configured budget
+    (``parallelism.cap`` less ``parallelism.cpu_reserve``), within for_each's ceiling. It is
+    configuration, not this host's core count, so every API and worker process agrees on it.
+    (``host`` is kept for callers; it is not read.)"""
+    del host
+    cap = int(settings.parallelism.cap)
+    reserve = int(settings.parallelism.cpu_reserve)
+    return max(1, min(20, cap - reserve))
 
 
-def take_cpu_slot(connection: Any, settings: Any, *, host: Any = None) -> int:
+#: How long a collect that found every slot taken waits before trying again (seconds, before
+#: jitter). It waits as a workflow WAIT, not an attempt, holding no database connection.
+SLOT_WAIT_S = 5
+
+
+def take_cpu_slot(connection: Any, settings: Any, *, host: Any = None,
+                  index: int = 0) -> int:
     """A slot of the install-wide budget, held for this step's transaction (a lease the database
-    releases on commit, rollback or a crashed worker). Every running Vigil run's collects share
-    the same slots, so several runs together never exceed the host's cores. A collect that finds
-    every slot taken waits for one."""
+    releases on commit, rollback or a crashed worker). Never blocks: when every slot is taken
+    it raises the runner's CapabilityWaitError, so the step's transaction ends, its connection
+    goes back to the pool, and the step is tried again after a short jittered wait.
+
+    Roughly FIFO: a region tries the slots starting at its own index's turn, so the items of
+    one run spread over the slots instead of all contending for slot 0 first."""
+    import random
+
     from sqlalchemy import text
 
-    n = cpu_budget(settings, host)
-    for i in range(n):
+    from ..services.workflow_capability_runner import CapabilityWaitError
+
+    n = cpu_budget(settings)
+    for k in range(n):
+        i = (int(index) + k) % n
         if connection.execute(text("SELECT pg_try_advisory_xact_lock(:k, :i)"),
                               {"k": CPU_SLOT_KEY, "i": i}).scalar():
             return i
-    i = int(time.monotonic() * 1000) % n
-    connection.execute(text("SELECT pg_advisory_xact_lock(:k, :i)"), {"k": CPU_SLOT_KEY, "i": i})
-    return i
+    raise CapabilityWaitError(
+        f"all {n} Vigil collect slots are in use; this region waits its turn",
+        wait_seconds=SLOT_WAIT_S + random.randint(0, SLOT_WAIT_S), kind="vigil_cpu_slot")
 
 
 def _error_class(cov: Mapping[str, Any]) -> str:

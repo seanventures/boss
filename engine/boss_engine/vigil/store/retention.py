@@ -173,14 +173,20 @@ def sweep_orphans(engine: Any, settings: Any, *, now: Optional[datetime] = None,
     return out
 
 
+#: How often the leased pass closes ended runs when retention sweeping itself is off.
+CLOSE_ONLY_MINUTES = 10
+
+
 def tick(engine: Any, settings: Any, *, lease_s: float,
-         store: Optional[VigilStore] = None) -> Optional[dict[str, Any]]:
-    """One pass: sweep when this process holds the retention lease. None when another does."""
+         store: Optional[VigilStore] = None, sweep_files: bool = True
+         ) -> Optional[dict[str, Any]]:
+    """One pass: sweep when this process holds the retention lease (and sweeping is on), then
+    close the index rows of runs whose workflow ended. None when another process holds it."""
     from ...services.api_processes import holds
 
     if not holds(engine, LEASE, ttl_seconds=lease_s):
         return None
-    out = sweep(engine, settings, store=store)
+    out = sweep(engine, settings, store=store) if sweep_files else {"swept": False}
     # Under the same lease (S4): close the runs whose workflow ended without finishing them,
     # so no GET has to write (vigil.tasks.reconcile_all).
     try:
@@ -196,18 +202,21 @@ def tick(engine: Any, settings: Any, *, lease_s: float,
 
 def start(engine: Any, settings: Any) -> bool:
     """The sweeper: one daemon thread per API process, every BOSS_VIGIL_RETENTION_MINUTES
-    (default 60; 0 = off); the lease makes one process sweep."""
+    (default 60; 0 = no file sweeping, but ended runs are still closed every 10 minutes); the
+    lease makes one process do it."""
     minutes = int(getattr(settings, "vigil_retention_minutes", 60) or 0)
-    if minutes <= 0 or _STARTED.is_set():
+    if _STARTED.is_set():
         return False
     _STARTED.set()
-    pause = max(60, minutes * 60)
+    # Retention off (0) still closes ended runs' index rows, every CLOSE_ONLY_MINUTES.
+    sweep_files = minutes > 0
+    pause = max(60, (minutes if sweep_files else CLOSE_ONLY_MINUTES) * 60)
 
     def loop() -> None:
         time.sleep(90)  # let the API finish booting first
         while True:
             try:
-                tick(engine, settings, lease_s=pause * 3)
+                tick(engine, settings, lease_s=pause * 3, sweep_files=sweep_files)
             except Exception:  # noqa: BLE001 — the loop must outlive one bad pass
                 _log.warning("vigil retention pass failed", exc_info=True)
             time.sleep(pause)

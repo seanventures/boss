@@ -28,7 +28,17 @@ RESTRICTED_SQL = ("(vigil_runs.restricted OR EXISTS (SELECT 1 FROM vigil_run_gro
                   "JOIN vigil_region_groups g_ ON g_.org_id = vigil_runs.org_id "
                   "AND g_.name = rg_.group_name WHERE rg_.run_id = vigil_runs.run_id "
                   "AND g_.restricted))")
-_COLUMNS = ("run_id, org_id, project_id, task_id, period_start, period_end, version, status, "
+#: STATUS AT READ TIME: a run still indexed "running" whose workflow run already ended (failed,
+#: cancelled, dead-lettered) reads as "failed" at once, with no write; the leased close in
+#: retention.tick seals its folder and records it later.
+ENDED_WORKFLOW = ("failed", "cancelled", "canceled", "deadlettered", "stopped")
+STATUS_SQL = ("(CASE WHEN vigil_runs.status = 'running' AND EXISTS (SELECT 1 FROM "
+              "vigil_task_runs tr_ JOIN workflow_runs wr_ ON wr_.id = tr_.workflow_run_id "
+              "WHERE tr_.vigil_run_id = vigil_runs.run_id AND wr_.status IN ("
+              + ", ".join(f"'{s}'" for s in ENDED_WORKFLOW) + ")) THEN 'failed' "
+              "ELSE vigil_runs.status END)")
+_COLUMNS = ("run_id, org_id, project_id, task_id, period_start, period_end, version, "
+            f"{STATUS_SQL} AS status, "
             "store_uri, file_count, bytes, checksum, created_at, expires_at, deleted_at, "
             f"legal_hold, {RESTRICTED_SQL} AS restricted, counts")
 
@@ -165,7 +175,7 @@ def list_runs(connection: Any, org_id: str, *, project_id: Optional[str] = None,
     if status:
         if status not in STATUSES:
             raise RunError(f"status is one of {', '.join(STATUSES)}")
-        where.append("status = :s")
+        where.append(f"{STATUS_SQL} = :s")
         args["s"] = status
     if not include_deleted:
         where.append("deleted_at IS NULL")
