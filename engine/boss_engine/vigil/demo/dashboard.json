@@ -1,0 +1,401 @@
+{
+  "uid": "vigil-demo-fleet",
+  "title": "Vigil demo fleet",
+  "tags": [
+    "vigil",
+    "demo"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "region",
+        "label": "Region",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "boss-floor"
+        },
+        "query": {
+          "query": "label_values(http_requests_total{vigil_demo=\"1\"}, region)",
+          "refId": "V"
+        },
+        "definition": "label_values(http_requests_total{vigil_demo=\"1\"}, region)",
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": "All",
+          "value": [
+            "$__all"
+          ]
+        },
+        "refresh": 2,
+        "options": []
+      },
+      {
+        "name": "service",
+        "label": "Service",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "boss-floor"
+        },
+        "query": {
+          "query": "label_values(http_requests_total{vigil_demo=\"1\"}, service)",
+          "refId": "V"
+        },
+        "definition": "label_values(http_requests_total{vigil_demo=\"1\"}, service)",
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": "All",
+          "value": [
+            "$__all"
+          ]
+        },
+        "refresh": 2,
+        "options": []
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 100,
+      "type": "row",
+      "title": "Data plane",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Data-plane request rate",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "boss-floor"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "boss-floor"
+          },
+          "expr": "sum by (region, service) (rate(http_requests_total{plane=\"data\",region=~\"$region\",service=~\"$service\"}[$__rate_interval]))",
+          "legendFormat": "{{region}} {{service}}",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Data-plane 5xx ratio",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "boss-floor"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.01
+              },
+              {
+                "color": "red",
+                "value": 0.05
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "boss-floor"
+          },
+          "expr": "sum by (region, service) (rate(http_requests_total{plane=\"data\",code=\"5xx\",region=~\"$region\",service=~\"$service\"}[$__rate_interval])) / sum by (region, service) (rate(http_requests_total{plane=\"data\",region=~\"$region\",service=~\"$service\"}[$__rate_interval]))",
+          "legendFormat": "{{region}} {{service}}",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Data-plane p99 latency",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "boss-floor"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.5
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "boss-floor"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le, region, service) (rate(http_request_duration_seconds_bucket{plane=\"data\",region=~\"$region\",service=~\"$service\"}[$__rate_interval])))",
+          "legendFormat": "{{region}} {{service}}",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Data-plane availability",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "boss-floor"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.99
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "boss-floor"
+          },
+          "expr": "sum by (region, service) (rate(http_requests_total{plane=\"data\",code!=\"5xx\",region=~\"$region\",service=~\"$service\"}[$__rate_interval])) / sum by (region, service) (rate(http_requests_total{plane=\"data\",region=~\"$region\",service=~\"$service\"}[$__rate_interval]))",
+          "legendFormat": "{{region}} {{service}}",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 101,
+      "type": "row",
+      "title": "Control plane",
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "panels": [
+        {
+          "id": 5,
+          "type": "timeseries",
+          "title": "Control-plane request rate",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "boss-floor"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 0,
+            "y": 18
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "reqps"
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "boss-floor"
+              },
+              "expr": "sum by (region, service) (rate(http_requests_total{plane=\"control\",region=~\"$region\",service=~\"$service\"}[$__rate_interval]))",
+              "legendFormat": "{{region}} {{service}}",
+              "range": true
+            }
+          ]
+        },
+        {
+          "id": 6,
+          "type": "timeseries",
+          "title": "Control-plane 5xx ratio",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "boss-floor"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 12,
+            "x": 12,
+            "y": 18
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percentunit"
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "boss-floor"
+              },
+              "expr": "sum by (region, service) (rate(http_requests_total{plane=\"control\",code=\"5xx\",region=~\"$region\",service=~\"$service\"}[$__rate_interval])) / sum by (region, service) (rate(http_requests_total{plane=\"control\",region=~\"$region\",service=~\"$service\"}[$__rate_interval]))",
+              "legendFormat": "{{region}} {{service}}",
+              "range": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 102,
+      "type": "row",
+      "title": "Resources",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 26
+      },
+      "panels": []
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Memory working set",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "boss-floor"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 27
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "boss-floor"
+          },
+          "expr": "max by (region, service) (container_memory_working_set_bytes{region=~\"$region\",service=~\"$service\"})",
+          "legendFormat": "{{region}} {{service}}",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 103,
+      "type": "text",
+      "title": "About",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 27
+      },
+      "options": {
+        "content": "Operation Vigil demo fleet: 12 regions, 4 services, served from BOSS's metric floor."
+      }
+    }
+  ]
+}
