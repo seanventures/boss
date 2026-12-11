@@ -206,6 +206,9 @@
 
 .vg-report-frame { width: 100%; min-height: 70vh; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
 
+@media (max-width: 1180px) {
+  .vg-gcard .vg-gval { font-size: 18px; }
+}
 @media (max-width: 900px) {
   .vg-gcards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .vg-split { grid-template-columns: 1fr; }
