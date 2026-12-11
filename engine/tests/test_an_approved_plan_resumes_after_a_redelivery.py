@@ -333,7 +333,7 @@ def test_an_approval_while_the_parked_attempt_still_executes_still_queues_the_re
         rid = _run(c, project)
     try:
         dec = _park_on_plan(eng, project, rid)
-        monkeypatch.setattr(run_liveness, "executing_here", lambda r: str(r) == rid)
+        monkeypatch.setattr(run_liveness, "executing", lambda c, r: str(r) == rid)
         _approve(eng, dec)
         jid = _resume_job(eng, project, rid)
         with eng.begin() as c:
@@ -436,12 +436,12 @@ def test_a_redelivery_that_joins_a_stood_down_attempt_runs_the_build(eng, projec
     joined_live = threading.Event()
     real_run_once = run_liveness.run_once
 
-    def run_once(run_id, execute, *, on_join=None):
+    def run_once(engine, run_id, execute, *, on_join=None):
         def noted():
             joined_live.set()
             if on_join:
                 on_join()
-        return real_run_once(run_id, execute, on_join=noted)
+        return real_run_once(engine, run_id, execute, on_join=noted)
 
     monkeypatch.setattr(run_liveness, "run_once", run_once)
     try:

@@ -66,7 +66,7 @@ def test_the_shepherd_reads_an_executing_build_as_running_and_waits(engine, monk
     with engine.begin() as db:
         quiet = stuck_work.triage(stuck_work.evidence(db, rid))
     assert quiet["pick"] == "restart_step"          # without the fact, the quiet rule acts
-    monkeypatch.setattr(run_liveness, "executing_here", lambda r: str(r) == rid)
+    monkeypatch.setattr(run_liveness, "executing", lambda c, r: str(r) == rid)
     monkeypatch.setattr(stuck_work, "_turn_horizon_minutes", lambda: 600)   # inside one turn
     with engine.begin() as db:
         ev = stuck_work.evidence(db, rid)
@@ -81,7 +81,7 @@ def test_the_shepherd_reads_an_executing_build_as_running_and_waits(engine, monk
 @pytest.mark.parametrize("move", sorted(stuck_work.REPLACES_THE_JOB))
 def test_no_move_replaces_the_job_of_an_executing_build(engine, monkeypatch, move):
     rid, _ = _quiet_build(engine)
-    monkeypatch.setattr(run_liveness, "executing_here", lambda r: str(r) == rid)
+    monkeypatch.setattr(run_liveness, "executing", lambda c, r: str(r) == rid)
     with engine.begin() as db:
         ev = stuck_work.evidence(db, rid)
         done, said = stuck_work._act(db, get_settings(), rid, move, ev)
@@ -93,7 +93,7 @@ def test_a_restarted_workers_redelivery_records_the_pickup(engine, client, monke
     token = f"lease_{uuid.uuid4().hex}"
     rid, jid = _quiet_build(engine, lease_token=token)
     monkeypatch.setattr(main, "require_worker_principal", lambda: None)
-    monkeypatch.setattr(run_liveness, "executing_here", lambda r: str(r) == rid)
+    monkeypatch.setattr(run_liveness, "executing", lambda c, r: str(r) == rid)
     said = client.post(f"/v1/code-tasks/{rid}/redelivered",
                        json={"worker_id": "w-restarted", "job_id": jid,
                              "lease_token": token, "attempt": 2})
@@ -114,14 +114,14 @@ def test_every_job_replacing_path_asks_the_one_guard(engine, monkeypatch):
     from boss_engine.services import org_chain
 
     rid, _ = _quiet_build(engine)
-    monkeypatch.setattr(run_liveness, "executing_here", lambda r: str(r) == rid)
+    monkeypatch.setattr(run_liveness, "executing", lambda c, r: str(r) == rid)
     with engine.begin() as db:
         with pytest.raises(run_liveness.StillExecuting):
             run_liveness.end_build_jobs(db, rid, reason="test")
         assert org_chain._resume(db, {"id": rid, "project_id": "boss-dogfood", "status": "running",
                                       "task_id": None}, {"origin": "stuck"}) is False
     assert _jobs(engine, rid) == ["running"]
-    monkeypatch.setattr(run_liveness, "executing_here", lambda r: False)
+    monkeypatch.setattr(run_liveness, "executing", lambda c, r: False)
     monkeypatch.setattr(run_liveness, "runner_alive", lambda *_: False)
     with engine.begin() as db:
         assert run_liveness.end_build_jobs(db, rid, reason="test") == 1
@@ -134,7 +134,7 @@ def test_a_live_execution_silent_past_one_turn_asks_a_person(engine, monkeypatch
     """Review of #387: "running inside BOSS" waited for ever. Past one agent turn's horizon
     with no progress it asks a person; BOSS still never ends a live execution itself."""
     rid, _ = _quiet_build(engine)
-    monkeypatch.setattr(run_liveness, "executing_here", lambda r: str(r) == rid)
+    monkeypatch.setattr(run_liveness, "executing", lambda c, r: str(r) == rid)
     with engine.begin() as db:
         ev = stuck_work.evidence(db, rid)
     inside = {**ev, "run": {**ev["run"], "minutes_without_progress": 5}}
