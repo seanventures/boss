@@ -219,8 +219,15 @@ def _validate_step(connection, app_settings, project_id, context, inputs) -> dic
     folder = _folder(connection, app_settings, run_id)
     scope = _scope(folder)
     requery = tasks.requery_for_scope(connection, app_settings, scope)
-    got = pl.validate(folder, scope, _settings_of(scope), requery=requery,
-                      adjudicate=ADJUDICATOR)
+    settings = _settings_of(scope)
+    adjudicate = None
+    if ADJUDICATOR is not None and settings.validator.adjudicate:
+        from . import engines
+
+        engines.agent_engine("validator", settings)       # refuses a real model in tests
+        adjudicate = ADJUDICATOR
+
+    got = pl.validate(folder, scope, settings, requery=requery, adjudicate=adjudicate)
     runs.add_counts(connection, run_id, got)
     return got
 
@@ -310,6 +317,9 @@ def _root_cause_step(connection, app_settings, project_id, context, inputs) -> d
     if scope.get("dry_run"):
         auto = []
     if ROOT_CAUSE is not None and auto:
+        from . import engines
+
+        engines.agent_engine("root_cause", settings)       # refuses a real model in tests
         return ROOT_CAUSE(connection, app_settings, folder, scope, auto)
     return {"candidates": auto, "engine": settings.root_cause.engine,
             "model": settings.root_cause.model, "status": "succeeded",

@@ -593,8 +593,17 @@ def fan_in(folder: Any, scope: Mapping[str, Any], settings: Any, *,
     # incident of the same service in its time, so grouping them together chains unrelated
     # incidents into one problem. Slow findings are grouped among themselves (a leak rolled out
     # to four regions is one problem), acute ones among themselves.
-    slow = [f for f in findings if f.end - f.start >= SLOW_S]
-    fast = [f for f in findings if f.end - f.start < SLOW_S]
+    # A short finding on the very series a slow one sits on (same signal, service and region,
+    # inside its window: a peer outlier during a leak) is part of that slow problem.
+    long_ = [f for f in findings if f.end - f.start >= SLOW_S]
+    slow_keys = [((f.key.signal, f.key.service, f.key.region), f.start, f.end) for f in long_]
+
+    def on_slow(f: Any) -> bool:
+        k = (f.key.signal, f.key.service, f.key.region)
+        return any(k == sk and f.start < e and s < f.end for sk, s, e in slow_keys)
+
+    slow = [f for f in findings if f.end - f.start >= SLOW_S or on_slow(f)]
+    fast = [f for f in findings if f.end - f.start < SLOW_S and not on_slow(f)]
     prev = list(previous or [])
     parts = [group(part, scope.get("topology") or None, tau_s=gs.tau_s, series=smap,
                    previous=prev, ongoing_gap_s=gs.ongoing_gap_s, match_jaccard=gs.match_jaccard)

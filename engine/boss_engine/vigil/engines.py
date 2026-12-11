@@ -104,3 +104,37 @@ def catalogue(*, names: Optional[Sequence[str]] = None) -> list[dict[str, Any]]:
                      "description": h["description"], "models": models,
                      "models_listed": bool(models)})
     return rows
+
+
+# ── tests never reach a real model ──────────────────────────────────────────────────────────
+
+#: Engines that never call a model (the scripted conformance engine).
+NO_MODEL_ENGINES = frozenset({"scripted"})
+#: Set to 1 to let a test run a Vigil agent on a real engine on purpose (a paid, manual check).
+REAL_ENGINE_OPT_IN = "BOSS_VIGIL_TESTS_REAL_ENGINE"
+
+
+class RealEngineInTests(RuntimeError):
+    """A Vigil agent step under pytest resolved to an engine that calls a real model."""
+
+
+def agent_engine(role: str, settings: Any) -> tuple[str, str]:
+    """The (engine, model) a Vigil agent step runs on, from Vigil settings (``validator`` or
+    ``root_cause``). Under pytest an engine that calls a real model is refused, unless
+    BOSS_VIGIL_TESTS_REAL_ENGINE=1: a test pins the scripted conformance engine instead. Every
+    agent step (S5's validator and root-cause agents) resolves its engine here."""
+    import os
+
+    if role not in ROLES:
+        raise ValueError(f"no Vigil agent role {role!r} (known: {', '.join(ROLES)})")
+    cfg = getattr(settings, role)
+    engine = str(cfg.engine or "").strip().lower()
+    model = str(cfg.model or "")
+    if os.environ.get("PYTEST_CURRENT_TEST") and engine not in NO_MODEL_ENGINES \
+            and os.environ.get(REAL_ENGINE_OPT_IN) != "1":
+        raise RealEngineInTests(
+            f"Vigil's {role} agent would run on {engine!r} (a real model) inside a test. Pin "
+            f"the scripted conformance engine ({role}.engine = scripted, "
+            f"BOSS_SCRIPTED_ENGINE=1), or set {REAL_ENGINE_OPT_IN}=1 to call a real model on "
+            "purpose.")
+    return engine, model

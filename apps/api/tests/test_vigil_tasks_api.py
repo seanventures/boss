@@ -30,6 +30,14 @@ def org(engine):
     wipe()
 
 
+@pytest.fixture(autouse=True)
+def _no_model(monkeypatch):
+    """Starting a run here never reaches a model: step staffing's judgment is off and Vigil's
+    agents are the scripted conformance engine's."""
+    monkeypatch.setenv("BOSS_SCRIPTED_ENGINE", "1")
+    monkeypatch.setattr(get_settings(), "step_staffing_judgment_enabled", False, raising=False)
+
+
 @pytest.fixture()
 def store(tmp_path, monkeypatch):
     monkeypatch.setattr(get_settings(), "vigil_store", "local")

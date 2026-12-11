@@ -52,12 +52,22 @@ def vigil_store(tmp_path, monkeypatch):
 
 
 @pytest.fixture()
-def org(pg):
+def org(pg, monkeypatch):
+    """A fresh org whose Vigil agents run on the scripted conformance engine: no test here ever
+    calls a real model (vigil.engines.agent_engine refuses one under pytest). Step staffing's
+    judgment, which may ask a model after a run starts, is off for the same reason."""
+    from boss_engine.vigil import settings_store
+
+    monkeypatch.setenv("BOSS_SCRIPTED_ENGINE", "1")
+    monkeypatch.setattr(get_settings(), "step_staffing_judgment_enabled", False, raising=False)
     oid = f"org_vigil_{uuid.uuid4().hex[:8]}"
     with pg.begin() as c:
         c.execute(text("INSERT INTO orgs (id, name) VALUES (:o, 'Vigil e2e')"), {"o": oid})
         c.execute(text("INSERT INTO workspaces (id, org_id, name) VALUES (:w, :o, 'Vigil e2e')"),
                   {"w": f"ws_{oid}", "o": oid})
+        settings_store.put_org(c, oid, {"validator": {"engine": "scripted", "model": ""},
+                                        "root_cause": {"engine": "scripted", "model": ""}},
+                               actor="e2e")
     yield oid
 
 
