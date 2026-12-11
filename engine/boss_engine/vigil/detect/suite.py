@@ -418,7 +418,8 @@ class _SeriesRun:
                     else 0.0
             floor = self.rs.p("baseline_how", "spread_floor_rel") * lvl
         z = mstl.remainder_z(self.xt, nh, self.step, expected=self.bl.b, clean_z=self.bl.z,
-                             clean_at=self.z_hold, spread_floor=floor)
+                             clean_at=self.z_hold, spread_floor=floor, t=self.prep.t,
+                             offsets=self.offsets)
         if z is None:
             return []
         zo = self.rs.p("mstl", "z") * self.scale * self.bl.strict

@@ -28,10 +28,11 @@ With little history the detector is more careful:
 - 1 week (or at least 3 days): the same time of **day** over the previous days, comparing
   weekdays with weekdays and weekends with weekends, thresholds 60% higher and twice the
   minimum duration;
-- with fewer weeks than configured, the spread is also floored by the day-to-day variation
-  measured in the history itself (each point against the same slot one period earlier), so a
-  normal busier or quieter day is not mistaken for an anomaly;
 - under 3 days: no statistical findings at all ("learning baseline"); hard rules still apply.
+
+At every history length the spread is also floored by the day-to-day variation measured in the
+history itself (each point against the same slot one period earlier, pooled), so a normal
+busier or quieter day is not mistaken for an anomaly.
 
 For calibration (``fdr.py``) the same computation is replayed on the baseline weeks, each week
 scored against the others (leave one week out), giving the series' own null distribution.
@@ -215,15 +216,14 @@ def seasonal_baseline(x: np.ndarray, n_hist: int, step_s: int, *, weeks: int = 4
     spread = MAD_K * nanmedian_rows(np.abs(full - b[:, None]))
     b[~enough] = np.nan
     short = hist_weeks < min(int(weeks), 4)
-    pooled = None
-    if short:
-        # Few reference values cannot see day-to-day variation (a whole day 8% busier than the
-        # same day last week is normal for many services). Measure it directly: how far each
-        # history point is from its own reference one period earlier, pooled over the history,
-        # as a share of the level (absolute on a log scale).
-        pooled = _pooled_scale(xs, n_hist, period, log_space, kw)
-        if pooled is not None:
-            spread = np.fmax(spread, pooled * (1.0 if log_space else np.abs(b)))
+    # A handful of reference values cannot see day-to-day variation (a whole day 8% busier
+    # than the same day last week is normal for many services), and the leave-one-week-out
+    # replay inherits the same blind spot, so calibration alone cannot fix it. Measure it
+    # directly: how far each history point is from its own reference one period earlier,
+    # pooled over the history, as a share of the level (absolute on a log scale). Always on.
+    pooled = _pooled_scale(xs, n_hist, period, log_space, kw)
+    if pooled is not None:
+        spread = np.fmax(spread, pooled * (1.0 if log_space else np.abs(b)))
     g = 1.0
     if use_growth and not log_space and mode == "weekly" and np.nanmin(x[:n_hist], initial=0) >= 0:
         g = _growth(xs, n_hist, period, min(int(weeks), hist_weeks))

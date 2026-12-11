@@ -174,13 +174,13 @@ def test_mstl_remainder_flags_a_level_shift_and_not_the_cycles():
     c = synth.level_shift(synth.make(8, "other"), rng(8), mag=0.5, dur_h=6)
     x, nh = joined(c)
     bl = bh.seasonal_baseline(x, nh, STEP)
-    z = mstl.remainder_z(x, nh, STEP, expected=bl.b, clean_z=bl.z, spread_floor=10)
+    z = mstl.remainder_z(x, nh, STEP, expected=bl.b, clean_z=bl.z, spread_floor=50)
     cands = mstl.detect(z, direction="both", z_open=4, z_hold=2, merge_gap=2, min_len=3)
     a, b = label_idx(c)
     assert overlaps(cands, a, b)
     clean = synth.make(9, "other", heavy_tails=False)
     x, nh = joined(clean)
-    z = mstl.remainder_z(x, nh, STEP, spread_floor=10)
+    z = mstl.remainder_z(x, nh, STEP, spread_floor=50)
     assert mstl.detect(z, direction="both", z_open=4, z_hold=2, merge_gap=2, min_len=3) == []
 
 
