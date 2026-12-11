@@ -1,68 +1,213 @@
 "use client";
 
 /**
- * TASKS LIST (wireframe screen 2).
+ * TASKS LIST (wireframe screen 2) and one task.
  *
- *   Task                                   Regions           Schedule        Last run                  Next run  Outputs   Cost/mo
- *   Checkout weekly health & anomaly       Big-6, Frontier   Mondays 07:00   Watch 84 · 3 problems     Dec 15    HTML …    $6.40  [Run now]
+ *   Task                                 Regions            Schedule        Last run                   Next run   Outputs        Budget
+ *   Checkout weekly health & anomaly     Big-6, Frontier    Mondays 07:00   Watch 84 · 3 problems      Dec 15     HTML Confluence  $6   [Run now]
  *
- * Every task's runs are in the run index (/v1/vigil/runs); the newest one gives the row its last
- * grade and verdict, and opens the run view.
+ * Tasks are S4's (GET /v1/vigil/tasks): each owns a workflow schedule in the org's Operations
+ * project. A row's last grade is its last report's (GET /v1/vigil/reports/{run}/json). One task
+ * (`task=`) shows its runs, its versions (restorable) and the run controls: Run now, Rerun a
+ * period (idempotent: one run per period and definition version), Dry run, Pause / Resume.
  */
-import React from "react";
-import { ArrowRight, Plus } from "@phosphor-icons/react";
+import React, { useState } from "react";
+import { ArrowCounterClockwise, ArrowRight, Flask, Pause, Play, Plus, Repeat } from "@phosphor-icons/react";
 
 import { Empty, Skeleton } from "../infra/kit";
-import { keptText, periodText, runsUrl, type VigilRun } from "../../lib/vigil";
-import { Btn, ReadError, useVigilRead } from "./kit";
-import { RunState, countsText } from "./health-home";
+import {
+  periodText, selectorText, shortDate, taskRunsUrl, taskUrl, taskVersionsUrl, tasksUrl,
+  type StartedRun, type TaskRun, type VigilTask,
+} from "../../lib/vigil";
+import { Btn, Card, GradePill, Pill, ReadError, useHere, useVigilRead } from "./kit";
+import { countsText, useReport } from "./health-home";
+import { vgWrite } from "./write";
 
-export function TasksTab({ onRun, onNew }: {
-  projectId: string; selected: string | null; onRun: (runId: string) => void; onNew: () => void; onSelect: (taskId: string) => void;
+export function TasksTab({ selected, onRun, onNew, onSelect }: {
+  projectId: string; selected: string | null; onRun: (runId: string) => void; onNew: () => void; onSelect: (taskId: string | null) => void;
 }) {
-  const runs = useVigilRead<{ runs: VigilRun[] }>(runsUrl({ limit: 200 }), 15_000);
-  const all = runs.data?.runs ?? [];
-  const byTask = new Map<string, VigilRun[]>();
-  for (const r of all) byTask.set(r.task_id, [...(byTask.get(r.task_id) ?? []), r]);
-  if (runs.loading) return <Skeleton testId="vg-tasks-loading" />;
+  const tasks = useVigilRead<{ tasks: VigilTask[] }>(tasksUrl(), 15_000);
+  const all = tasks.data?.tasks ?? [];
+  if (tasks.loading) return <Skeleton testId="vg-tasks-loading" />;
+  if (selected) return <TaskDetail taskId={selected} onBack={() => onSelect(null)} onRun={onRun} onChanged={tasks.refresh} />;
   return (
     <div className="vg-col" data-testid="vg-tasks-list">
-      <ReadError error={runs.error} onRetry={runs.refresh} what="Tasks" />
-      {!byTask.size ? (
+      <ReadError error={tasks.error} onRetry={tasks.refresh} what="Tasks" />
+      {!all.length ? (
         <Empty testId="vg-tasks-empty">
           <div className="vg-col" style={{ alignItems: "flex-start" }}>
             <b>No tasks yet.</b>
             <span>A task reviews your regions on a schedule: it rates health, finds anomalies with statistics, has a second
               agent confirm them, and sends the report where you choose.</span>
-            <Btn icon={Plus} primary permission="workflow:create" testId="vg-tasks-empty-new" onClick={onNew}>New task</Btn>
+            <Btn icon={Plus} primary permission="vigil:manage" testId="vg-tasks-empty-new" onClick={onNew}>New task</Btn>
           </div>
         </Empty>
       ) : (
         <section className="vg-card">
           <div className="vg-table-wrap">
             <table className="vg-table">
-              <thead><tr><th>Task</th><th>Last run</th><th>Found</th><th>Runs</th><th>Data</th><th /></tr></thead>
-              <tbody>
-                {[...byTask.entries()].map(([task, rs]) => {
-                  const last = rs[0];
-                  return (
-                    <tr key={task} data-testid={`vg-task-${task}`} data-clickable="true" onClick={() => onRun(last.run_id)}>
-                      <td><div className="vg-t vg-mono">{task}</div></td>
-                      <td><RunState run={last} /><div className="vg-s">{periodText(last.period_start, last.period_end)} · v{last.version}</div></td>
-                      <td className="vg-s">{countsText(last.counts)}</td>
-                      <td className="vg-mono">{rs.length}</td>
-                      <td className="vg-s">{keptText(last)}</td>
-                      <td onClick={(e) => e.stopPropagation()}>
-                        <Btn icon={ArrowRight} testId={`vg-task-open-${task}`} onClick={() => onRun(last.run_id)}>Open run</Btn>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
+              <thead><tr><th>Task</th><th>Regions</th><th>Schedule</th><th>Last run</th><th>Next run</th><th>Outputs</th><th>Budget</th><th /></tr></thead>
+              <tbody>{all.map((t) => <TaskRow key={t.id} task={t} onOpen={() => onSelect(t.id)} onChanged={tasks.refresh} />)}</tbody>
             </table>
           </div>
         </section>
       )}
+    </div>
+  );
+}
+
+function TaskRow({ task, onOpen, onChanged }: { task: VigilTask; onOpen: () => void; onChanged: () => void }) {
+  const full = useVigilRead<{ task: VigilTask }>(taskUrl(task.id), 120_000);
+  const d = full.data?.task.definition;
+  const last = task.last_run;
+  const report = useReport(last && last.status === "complete" ? last.run_id : null);
+  const conf = d?.outputs?.confluence;
+  return (
+    <tr data-testid={`vg-task-${task.id}`} data-clickable="true" onClick={onOpen}>
+      <td>
+        <div className="vg-t">{task.name}</div>
+        <div className="vg-s">v{task.version}{task.status === "paused" ? " · paused" : ""}{d?.description ? ` · ${d.description.slice(0, 60)}` : ""}</div>
+      </td>
+      <td>{selectorText(d?.region_selector)}</td>
+      <td>{task.schedule ? task.schedule.describes : "On demand"}
+        {task.schedule?.last_error ? <div className="vg-s vg-err" title={task.schedule.last_error}>last firing failed</div> : null}</td>
+      <td>
+        {last ? (
+          <>
+            {report.data ? <GradePill score={report.data.fleet.score} grade={report.data.fleet.grade} /> : null}{" "}
+            {last.status === "running" ? <Pill tone="info">Running</Pill> : last.status === "failed" ? <Pill tone="bad">Failed</Pill>
+              : (last.counts.problems_new ?? 0) > 0 ? <Pill tone="bad">{last.counts.problems_new} new problem{last.counts.problems_new === 1 ? "" : "s"}</Pill>
+              : <Pill tone="ok">All clear</Pill>}
+            <div className="vg-s">{last.period_end ? `to ${shortDate(last.period_end)}` : ""} · v{last.version}</div>
+          </>
+        ) : <Pill tone="mut">Never run</Pill>}
+      </td>
+      <td className="vg-mono vg-nowrap">{task.status === "paused" ? "paused" : task.schedule?.next_run_at ? `${shortDate(task.schedule.next_run_at)} ${task.schedule.next_run_at.slice(11, 16)}` : "—"}</td>
+      <td><span className="vg-tags"><span className="vg-tag">HTML</span>{conf ? <span className="vg-tag" title={`space ${conf.space}`}>Confluence</span> : null}</span></td>
+      <td className="vg-mono">{d?.budget_usd !== null && d?.budget_usd !== undefined ? `$${d.budget_usd}` : "—"}</td>
+      <td onClick={(e) => e.stopPropagation()}><RunNow task={task} onChanged={onChanged} /></td>
+    </tr>
+  );
+}
+
+function RunNow({ task, onChanged }: { task: VigilTask; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    const got = await vgWrite<{ run: StartedRun }>(`${taskUrl(task.id)}/run`, {}, `Run ${task.name} now`, "POST",
+                                                  { done: `${task.name}: started for the latest period` });
+    setBusy(false);
+    if (got.ok) onChanged();
+  };
+  return <Btn icon={Play} permission="vigil:manage" busy={busy} testId={`vg-run-now-${task.id}`}
+              title="A new run of the current definition for the latest period" onClick={run}>Run now</Btn>;
+}
+
+function TaskDetail({ taskId, onBack, onRun, onChanged }: {
+  taskId: string; onBack: () => void; onRun: (runId: string) => void; onChanged: () => void;
+}) {
+  const here = useHere();
+  const task = useVigilRead<{ task: VigilTask }>(taskUrl(taskId), 15_000);
+  const runs = useVigilRead<{ runs: TaskRun[] }>(taskRunsUrl(taskId), 10_000);
+  const versions = useVigilRead<{ versions: { version: number; created_by: string; created_at: string | null }[] }>(taskVersionsUrl(taskId), 120_000);
+  const [busy, setBusy] = useState<string | null>(null);
+  const t = task.data?.task;
+  if (task.loading) return <Skeleton testId="vg-task-loading" />;
+  if (!t) return <><ReadError error={task.error} onRetry={task.refresh} what="This task" /><Empty testId="vg-task-missing">No such task.</Empty></>;
+  const d = t.definition;
+  const refresh = () => { task.refresh(); runs.refresh(); versions.refresh(); onChanged(); };
+  const act = async (key: string, path: string, body: Record<string, unknown>, label: string, done: string) => {
+    setBusy(key);
+    const got = await vgWrite(path, body, label, "POST", { done });
+    setBusy(null);
+    if (got.ok) refresh();
+  };
+  const rerun = async () => {
+    const from = window.prompt("Rerun which period? Its first day (YYYY-MM-DD, UTC):");
+    if (!from) return;
+    const start = new Date(`${from.trim()}T00:00:00Z`);
+    if (Number.isNaN(start.getTime())) return;
+    const days = d?.period?.days ?? 7;
+    const end = new Date(start.getTime() + days * 86_400_000);
+    await act("rerun", `${taskUrl(t.id)}/rerun`, { period: { start: start.toISOString(), end: end.toISOString() } },
+              `Rerun ${from}`, `Rerun of ${periodText(start.toISOString(), end.toISOString())} started (it takes the period's next report version)`);
+  };
+  return (
+    <div className="vg-col" data-testid="vg-task-detail">
+      <div className="vg-head">
+        <button type="button" className="text-link" onClick={onBack} data-testid="vg-task-back">← Tasks</button>
+        <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>{t.name}</h2>
+        <Pill tone={t.status === "active" ? "ok" : "mut"}>{t.status === "active" ? "Active" : t.status === "paused" ? "Paused" : "Archived"}</Pill>
+        <span className="vg-sub">v{t.version} · {t.schedule ? t.schedule.describes : "on demand"}</span>
+        <span className="vg-spacer" />
+        <Btn icon={Play} primary permission="vigil:manage" busy={busy === "run"} testId="vg-task-run"
+             onClick={() => act("run", `${taskUrl(t.id)}/run`, {}, "Run now", "Started for the latest period")}>Run now</Btn>
+        <Btn icon={Repeat} permission="vigil:manage" busy={busy === "rerun"} testId="vg-task-rerun"
+             title="Run a past period again: one run per period and definition version, which takes the next report version" onClick={rerun}>Rerun a period</Btn>
+        <Btn icon={Flask} permission="vigil:manage" busy={busy === "dry"} testId="vg-task-dry"
+             title="A sample of 3 regions, nothing published, kept apart from the real reports"
+             onClick={() => act("dry", `${taskUrl(t.id)}/dry-run`, { sample: 3 }, "Dry run", "Dry run started on 3 regions")}>Dry run</Btn>
+        {t.status === "paused"
+          ? <Btn icon={Play} permission="vigil:manage" busy={busy === "resume"} testId="vg-task-resume"
+                 onClick={() => act("resume", `${taskUrl(t.id)}/resume`, {}, "Resume", "Resumed: it runs on its schedule again")}>Resume</Btn>
+          : <Btn icon={Pause} permission="vigil:manage" busy={busy === "pause"} testId="vg-task-pause"
+                 onClick={() => act("pause", `${taskUrl(t.id)}/pause`, {}, "Pause", "Paused: no scheduled runs until resumed")}>Pause</Btn>}
+      </div>
+      <div className="vg-row">
+        <Card title="What it covers" testId="vg-task-def">
+          <dl className="vg-kv">
+            <dt>Regions</dt><dd>{selectorText(d?.region_selector)}</dd>
+            <dt>Period</dt><dd>{d?.period?.days ?? 7} days</dd>
+            <dt>Health model</dt><dd>Standard{d?.health_model?.skills?.length ? ` + ${d.health_model.skills.length} skill(s)` : ""}</dd>
+            <dt>Goes to</dt><dd>HTML report{d?.outputs?.confluence ? `, Confluence space ${d.outputs.confluence.space} (approved by a person)` : ""}</dd>
+            <dt>Kept for</dt><dd>{d?.retention_days ?? "—"} days</dd>
+            <dt>Runs as</dt><dd>{d?.run_as === "person" ? "the person who starts it" : "the task's service identity"}</dd>
+            {t.schedule?.last_error ? <><dt>Last firing</dt><dd className="vg-err">{t.schedule.last_error}</dd></> : null}
+          </dl>
+        </Card>
+        <Card title="Versions" sub="every change is a version; restoring one makes a new one" testId="vg-task-versions">
+          <ReadError error={versions.error} onRetry={versions.refresh} what="Versions" />
+          {(versions.data?.versions ?? []).map((v) => (
+            <div key={v.version} className="vg-head" style={{ gap: 8 }} data-testid={`vg-task-v${v.version}`}>
+              <span className="vg-mono">v{v.version}</span><span className="vg-s">{v.created_by} · {shortDate(v.created_at)}</span>
+              <span className="vg-spacer" />
+              {v.version !== t.version ? (
+                <Btn icon={ArrowCounterClockwise} permission="vigil:manage" busy={busy === `v${v.version}`}
+                     onClick={() => act(`v${v.version}`, `${taskUrl(t.id)}/versions/${v.version}/restore`, {}, `Restore v${v.version}`, `v${v.version} restored as a new version`)}>
+                  Restore</Btn>
+              ) : <Pill tone="info">current</Pill>}
+            </div>
+          ))}
+        </Card>
+      </div>
+      <Card title="Runs" testId="vg-task-runs">
+        <ReadError error={runs.error} onRetry={runs.refresh} what="Runs" />
+        {!(runs.data?.runs ?? []).length ? <p className="vg-note">No runs yet. Run now covers the latest period.</p> : (
+          <div className="vg-table-wrap">
+            <table className="vg-table">
+              <thead><tr><th>Started</th><th>Why</th><th>Period</th><th>State</th><th>Found</th><th /></tr></thead>
+              <tbody>
+                {(runs.data?.runs ?? []).map((r) => (
+                  <tr key={r.workflow_run_id} data-testid={`vg-task-run-${r.workflow_run_id}`} data-clickable={r.vigil_run_id ? "true" : undefined}
+                      onClick={() => { if (r.vigil_run_id) onRun(r.vigil_run_id); }}>
+                    <td className="vg-mono vg-nowrap">{r.created_at?.replace("T", " ").slice(0, 16) ?? "—"}</td>
+                    <td>{{ schedule: "Schedule", run_now: "Run now", rerun: "Rerun", dry_run: "Dry run" }[r.trigger] ?? r.trigger}
+                      <div className="vg-s">{r.actor} · v{r.task_version}</div></td>
+                    <td className="vg-nowrap">{periodText(r.period_start, r.period_end)}{r.report_version ? <div className="vg-s">report v{r.report_version}</div> : null}</td>
+                    <td><Pill tone={r.vigil_status === "complete" ? "ok" : r.vigil_status === "failed" || r.workflow_status === "failed" ? "bad" : "info"}>
+                      {r.vigil_status ?? r.workflow_status ?? "starting"}</Pill></td>
+                    <td className="vg-s">{countsText(r.counts)}</td>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      {r.vigil_run_id ? <Btn icon={ArrowRight} testId={`vg-task-run-open-${r.workflow_run_id}`} onClick={() => onRun(r.vigil_run_id as string)}>Open</Btn>
+                        : <a className="text-link" href={here({ area: "delivery_workflows", wfr: r.workflow_run_id, view: null, task: null })}>Workflow run</a>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
     </div>
   );
 }

@@ -16,12 +16,12 @@ import { consoleParams } from "../app/legacy-areas";
 import { AREA_ACCESS } from "../lib/identity/areas";
 import { isCommunityPrimaryNavVisible } from "../lib/edition";
 import {
-  availText, enginesFromSetup, gradeOf, gradeText, keptText, lanesFor, overridesFrom, paramDoc, parseRegionInput,
+  availText, enginesFrom, gradeOf, gradeText, keptText, lanesFor, overridesFrom, paramDoc, parseRegionInput,
   periodText, regionsInScope, reportFiles, ruleMatches, ruleText, setIn, stepsFromFiles, trafficShares,
   type SettingsRegistry, type VigilRegion,
 } from "../lib/vigil";
 import { scheduleCron, scheduleText } from "../app/vigil/new-task";
-import { heatRows, latestReadable } from "../app/vigil/health-home";
+import { countsText, heatRowsFromReport, isDryRun, latestReadable, sparkProps } from "../app/vigil/health-home";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -107,15 +107,14 @@ describe("settings", () => {
     expect(paramDoc(reg, "nope", "x")).toBeNull();
   });
 
-  it("offers the engines and models BOSS can route to, one row per engine", () => {
-    const setup = { routing: { sources: [
-      { engine: "codex", label: "Codex", working: true, models: ["gpt-5-codex", null] },
-      { engine: "codex", label: "Codex", working: false, models: ["o4"] },
-      { engine: "claude", label: "Claude", working: true, models: [] }] } };
-    expect(enginesFromSetup(setup)).toEqual([
-      { engine: "codex", label: "Codex", working: true, models: ["gpt-5-codex", "o4"] },
-      { engine: "claude", label: "Claude", working: true, models: [] }]);
-    expect(enginesFromSetup(null)).toEqual([]);
+  it("offers the engines Vigil's agents can run on, with the models each lists", () => {
+    const answer = { engines: [
+      { engine: "codex", kind: "cli", verified: true, description: "OpenAI Codex CLI", models: ["gpt-5-codex", null], models_listed: true },
+      { engine: "claude_code", kind: "cli", verified: false, description: "", models: [], models_listed: false }] };
+    expect(enginesFrom(answer)).toEqual([
+      { engine: "codex", label: "codex", working: true, models: ["gpt-5-codex"], description: "OpenAI Codex CLI", listed: true },
+      { engine: "claude_code", label: "claude_code", working: false, models: [], description: "", listed: false }]);
+    expect(enginesFrom(null)).toEqual([]);
   });
 });
 
@@ -155,15 +154,33 @@ describe("runs", () => {
   });
 
   it("lands on the newest report it can still read", () => {
-    const r = (run_id: string, status: string, available = true) => ({ run_id, status, available }) as never;
+    const r = (run_id: string, status: string, available = true) => ({ run_id, status, available, task_id: "vt_1" }) as never;
     expect(latestReadable([r("a", "running"), r("b", "complete", false), r("c", "complete")])).toMatchObject({ run_id: "c" });
     expect(latestReadable([])).toBeNull();
   });
 
   it("puts each group's regions under it, worst first, and a region in no group last", () => {
-    const g = (name: string, score: number | null, members: string[] = []) => ({ name, score, grade: "", availability: null, traffic: 0, members });
-    const rows = heatRows([g("Big-6", 58, ["us-east-1", "eu-west-1"])], [g("us-east-1", 76), g("eu-west-1", 58), g("lone-1", null)]);
-    expect(rows.map((r) => `${r.group ? "G" : ""}${r.name}`)).toEqual(["GBig-6", "eu-west-1", "us-east-1", "GNo group", "lone-1"]);
+    const g = (name: string, score: number | null, regions: string[], tier = 0) => ({ name, grade: "", score, availability: null,
+      worst_region: null, availability_data: null, availability_control: null, regions, why: [], partial: false, tier });
+    const r = (region: string, score: number | null) => ({ region, grade: "", score, availability: null, tier: 0, groups: [], why: [] });
+    const rows = heatRowsFromReport({
+      groups: [g("Big-6", 58, ["us-east-1", "eu-west-1"])], regions: [r("us-east-1", 76), r("eu-west-1", 58), r("lone-1", null)],
+      heatmap: { days: ["2026-12-01", "2026-12-02"], rows: [{ region: "eu-west-1", tier: 0, groups: [], cells: [
+        { day: "2026-12-01", grade: "Healthy", score: 95 }, { day: "2026-12-02", grade: "Unhealthy", score: 41 }] }] } });
+    expect(rows.map((x) => `${x.group ? "G" : ""}${x.name}`)).toEqual(["GBig-6 · tier 0", "eu-west-1", "us-east-1", "GNo group", "lone-1"]);
+    expect(rows[1].days).toEqual([95, 41]);
+    // A region with no day cells is grey every day, never green.
+    expect(rows[2].days).toEqual([null, null]);
+    expect(rows[0].days).toEqual([]);
+  });
+
+  it("draws a report sparkline's window at the samples it covers, and says the counts in words", () => {
+    expect(sparkProps({ finding_id: "f", t: [0, 300, 600, 900], v: [1, 2, 9, 3], band_lo: [0, 0, 0, 0], band_hi: [3, 3, 3, 3],
+                        window: [300, 600], unit: null, signal: "rss" })?.window).toEqual([1, 2]);
+    expect(sparkProps(null)).toBeNull();
+    expect(countsText({ problems_new: 3, pattern_shifts: 1, rejected: 0, report_version: 2 })).toBe("3 new problems · 1 pattern shifts");
+    expect(countsText({})).toBe("nothing found");
+    expect(isDryRun({ task_id: "vt_1-dry" })).toBe(true);
   });
 });
 
@@ -297,61 +314,129 @@ describe("Regions", () => {
 });
 
 describe("Vigil settings", () => {
+  const det = (enabled: boolean, params: Record<string, number>) => ({ enabled, params });
   const defaults = {
-    detectors: { latency: { enabled: ["baseline_how", "latency", "peers"], params: { baseline_how: { weeks: 4, min_dur: "15m" }, latency: { min_rel: 0.2 }, peers: { z: 4 } } } },
-    sensitivity: 4, false_positives: { fdr_q: 0.02, ensemble: "primary+1", hard_rules: true },
-    tier_overrides: { "0": { sensitivity: 5, min_dur: "10m" } },
-    health: { weights: { availability: 0.5, latency: 0.2, errors: 0.15, saturation: 0.1, anomaly_load: 0.05 },
-              grade_cutoffs: { healthy: 90, watch: 75, at_risk: 60 }, availability_cap: 69 },
-    validator: { engine: null, model: null, adjudicate: true },
-    root_cause: { engine: null, model: null, auto_severity: 80, max_per_run: 3, budget_usd: null },
+    detectors: { latency: { baseline_how: det(false, { weeks: 4, min_dur_s: 900 }), latency: det(true, { min_rel: 0.2 }), peers: det(true, { z: 4 }) },
+                 availability: { baseline_how: det(true, { weeks: 4, min_dur_s: 900 }), peers: det(true, { z: 4 }) } },
+    sensitivity: 4, fdr_q: 0.02, ensemble: "primary+1", hard_rules: true,
+    tiers: { "0": { sensitivity: 5, min_dur_s: 600 }, "1": { sensitivity: 4.5, min_dur_s: 900 } },
+    health: { weights: { availability: 0.5, latency: 0.2, errors: 0.15, saturation: 0.1, anomaly: 0.05 },
+              grades: { healthy: 90, watch: 75, at_risk: 60 }, availability_cap: 69, availability_target: 0.999,
+              error_slo: 0.999, latency_share_target: 0.99 },
+    validator: { engine: "claude_code", model: "", adjudicate: true },
+    root_cause: { engine: "claude_code", model: "", auto_severity: 80, max_per_run: 3, budget_usd: 5 },
     retention: { default_days: 21, ceiling_days: 90 }, parallelism: { cap: 12, cpu_reserve: 1 },
+    group: { tau_s: 600, ongoing_gap_s: 3600, match_jaccard: 0.5 }, sources: { allowed_hosts: [] }, series_overrides: [],
   };
   const registry = {
     knobs: {
       sensitivity: { label: "Sensitivity", doc: "One knob for how readily Vigil calls something an anomaly." },
       "root_cause.engine": { label: "Root-cause engine", doc: "Set it apart from validation, for example Codex." },
       "root_cause.model": { label: "Root-cause model", doc: "The model that engine uses." },
-      "false_positives.ensemble": { label: "Detectors that must agree", doc: "How many must vote.",
-                                    options: { "primary+1": "Main and one other.", any: "Any one.", majority: "More than half." } },
+      ensemble: { label: "Detectors that must agree", doc: "How many must vote.",
+                  options: { "primary+1": "Main and one other.", any: "Any one.", majority: "More than half." } },
+      "tiers.min_dur_s": { label: "Minimum duration", doc: "Shorter windows are dropped as blips, for this tier." },
     },
-    kinds: { latency: "How long requests take." }, aliases: { baseline_how: { min_dur: "min_dur_s" } },
+    kinds: { latency: "How long requests take.", availability: "Is it up." }, aliases: {},
     ensembles: ["primary+1", "any", "majority"], retention_hard_max_days: 90,
     detectors: { baseline_how: { doc: "Same time of week.", params: { min_dur_s: { default: 900, lo: 0, hi: 86400, unit: "seconds", doc: "Windows shorter than this are dropped as blips.", integer: false } } },
-                 latency: { doc: "Latency.", params: {} }, peers: { doc: "Peers.", params: {} } },
+                 latency: { doc: "Latency.", params: { min_rel: { default: 0.2, lo: 0, hi: 10, unit: "fraction", doc: "At least this much above normal.", integer: false } } },
+                 peers: { doc: "Peers.", params: {} } },
     kind_detectors: {}, kind_primary: { latency: "latency" },
   };
 
   it("explains each knob in the engine's words and saves only the changes, at the version it read", async () => {
     routes["/v1/vigil/settings"] = { effective: defaults, defaults, org: { version: 3, settings: {}, updated_by: "ana", updated_at: "2026-12-10T10:00:00Z" } };
     routes["/v1/vigil/settings/registry"] = registry;
-    routes["/v1/setup"] = { routing: { sources: [{ engine: "codex", label: "Codex", working: true, models: ["gpt-5-codex"] }] } };
+    routes["/v1/vigil/engines"] = { engines: [
+      { engine: "claude_code", kind: "cli", verified: true, description: "", models: ["opus"], models_listed: true },
+      { engine: "codex", kind: "cli", verified: true, description: "", models: ["gpt-5-codex"], models_listed: true }] };
     routes["PUT /v1/vigil/settings"] = { org: { version: 4, settings: {} }, effective: defaults };
     const { SettingsTab } = await import("../app/vigil/settings");
     await mount(<SettingsTab projectId="p1" />);
     const page = host.textContent ?? "";
     expect(page).toContain("One knob for how readily Vigil calls something an anomaly.");
     expect(page).toContain("Set it apart from validation, for example Codex.");
-    // A store parameter named differently from S2's still gets S2's explanation.
-    expect(host.querySelector('[data-testid="vg-param-availability-baseline_how-min_dur"]')).toBeNull();
+    // A running detector's parameters carry S2's explanation; an off one shows no fields.
+    expect(host.querySelector('[data-testid="vg-param-availability-baseline_how-min_dur_s"]')?.textContent).toContain("dropped as blips");
     await act(async () => { (host.querySelector('[data-testid="vg-kind-latency"]') as HTMLButtonElement).click(); });
-    expect(host.querySelector('[data-testid="vg-param-latency-baseline_how-min_dur"]')?.textContent).toContain("dropped as blips");
-    // Root cause on Codex, apart from global routing.
+    expect(host.querySelector('[data-testid="vg-param-latency-latency-min_rel"]')?.textContent).toContain("above normal");
+    expect(host.querySelector('[data-testid="vg-param-latency-baseline_how-weeks"]')).toBeNull();
+    // Root cause on Codex with a model it lists, apart from global routing.
     const engine = host.querySelector('[data-testid="vg-in-root_cause-engine"]') as HTMLSelectElement;
-    expect([...engine.options].map((o) => o.value)).toEqual(["", "codex"]);
+    expect([...engine.options].map((o) => o.value)).toEqual(["claude_code", "codex"]);
     await act(async () => {
-      const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
-      set.call(engine, "codex");
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(engine, "codex");
       engine.dispatchEvent(new Event("change", { bubbles: true }));
     });
+    const model = host.querySelector('[data-testid="vg-in-root_cause-model"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(model, "gpt-5-codex");
+      model.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     await act(async () => { (host.querySelector('[data-testid="vg-in-ensemble-majority"]') as HTMLButtonElement).click(); });
-    expect(host.querySelector('[data-testid="vg-settings-savebar"]')?.textContent).toContain("2 changes");
+    // Tier 0 minimum duration: tiers are saved whole.
+    const tier0 = host.querySelector('[aria-label="Tier 0 minimum duration in seconds"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(tier0, "300");
+      tier0.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelector('[data-testid="vg-settings-savebar"]')?.textContent).toContain("4 changes");
     await act(async () => { (host.querySelector('[data-testid="vg-settings-save"]') as HTMLButtonElement).click(); });
     for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
     const put = calls.find((c) => c.method === "PUT" && c.url.includes("/v1/vigil/settings"));
-    expect(put?.body).toEqual({ expected_version: 3, settings: { false_positives: { ensemble: "majority" }, root_cause: { engine: "codex" } } });
+    expect(put?.body).toEqual({ expected_version: 3, settings: {
+      ensemble: "majority", root_cause: { engine: "codex", model: "gpt-5-codex" },
+      tiers: { "0": { sensitivity: 5, min_dur_s: 300 }, "1": { sensitivity: 4.5, min_dur_s: 900 } } } });
+  });
+
+  it("will not turn off the last detector a signal kind runs", async () => {
+    routes["/v1/vigil/settings"] = { effective: defaults, defaults, org: { version: 0, settings: {}, updated_by: null, updated_at: null } };
+    routes["/v1/vigil/settings/registry"] = registry;
+    routes["/v1/vigil/engines"] = { engines: [] };
+    const { SettingsTab } = await import("../app/vigil/settings");
+    await mount(<SettingsTab projectId="p1" />);
+    await act(async () => { (host.querySelector('[data-testid="vg-det-on-availability-baseline_how"]') as HTMLInputElement).click(); });
+    await act(async () => { (host.querySelector('[data-testid="vg-det-on-availability-peers"]') as HTMLInputElement).click(); });
+    expect((host.querySelector('[data-testid="vg-det-on-availability-peers"]') as HTMLInputElement).checked).toBe(true);
   });
 });
+
+const RUN = { run_id: "vr_1", org_id: "o", project_id: "ops", task_id: "vt_checkout", version: 2, status: "complete",
+              file_count: 9, bytes: 2048, checksum: "c", legal_hold: false, period_start: "2026-12-01T00:00:00Z",
+              period_end: "2026-12-08T00:00:00Z", created_at: "2026-12-08T07:00:00Z", expires_at: "2026-12-29T07:00:00Z",
+              deleted_at: null, counts: { problems_new: 1 }, available: true, tombstone: null };
+
+function reportDoc() {
+  const group = (name: string, score: number | null, regions: string[], tier: number, worst: string | null = null) =>
+    ({ name, grade: "", score, availability: 0.9993, worst_region: worst, availability_data: 0.9995, availability_control: 0.9971,
+       regions, why: [], partial: false, tier });
+  const region = (r: string, score: number | null, tier = 0) => ({ region: r, grade: "", score, availability: 0.999, tier, groups: [], why: [] });
+  return {
+    schema: "anomaly_report.v1", version: 2, dry_run: false, task: { id: "vt_checkout", name: "Checkout weekly", version: 3 },
+    period: { start: "2026-12-01T00:00:00Z", end: "2026-12-08T00:00:00Z", start_ts: 0, end_ts: 0 },
+    generated_at: "2026-12-08T07:00:00Z", available_until: "2026-12-29T07:00:00Z", summary: "",
+    fleet: { grade: "Watch", score: 84, availability: 0.9993, availability_last_week: 0.9997, availability_4w_avg: 0.9996, why: [],
+             regions_total: 3, regions_collected: 2, not_collected: [{ region: "ap-south-2", reason: "source timeout" }], partial: false },
+    groups: [group("Big-6", 58, ["eu-west-1"], 0, "eu-west-1"), group("Standard", 86, ["ca-west-1", "ap-south-2"], 2)],
+    regions: [region("eu-west-1", 58), region("ca-west-1", 89, 2), region("ap-south-2", null, 2)],
+    heatmap: { days: ["2026-12-01"], rows: [{ region: "eu-west-1", tier: 0, groups: [], cells: [{ day: "2026-12-01", grade: "Unhealthy", score: 58 }] }] },
+    problems: { new: [{ id: "P1", title: "nginx-edge: rising steadily in 2 regions", severity: 86, status: "new", previous_id: null,
+                        regions: ["eu-west-1", "us-east-1"], services: ["nginx-edge"], signals: ["worker_rss"], start: null, end: null,
+                        region_tier: 0, origin: { finding_id: "f1", reason: "started first in eu-west-1" }, verdict: "confirmed",
+                        findings: [{ id: "f1", kind: "leak", direction: "up", signal: "worker_rss", region: "eu-west-1", service: "nginx-edge",
+                                     start: "2026-12-03T13:52:00Z", end: null, start_ts: 100, end_ts: 200, observed: 1, expected: 1,
+                                     magnitude_rel: 1, z: 7.4, severity: 86, detectors: ["leak"], verdict: "confirmed",
+                                     checks: [{ name: "1-minute requery", ok: true }], notes: [] }],
+                        sparkline: { finding_id: "f1", t: [0, 1, 2, 3], v: [1, 2, 3, 4], band_lo: [0, 0, 0, 0], band_hi: [2, 2, 2, 2],
+                                     window: [2, 3], unit: "bytes", signal: "worker_rss" },
+                        tickets: [{ key: "JIRA-4471", title: "Checkout errors" }], root_cause: null }],
+                ongoing: [], recurring: [], resolved: [], counts: { new: 1 } },
+    pattern_shifts: [], customer_impact: [], changes: [], alert_hygiene: [], actions: [],
+    appendix: { method: {}, health_models: [{ name: "standard", version: "4" }], rejected: [], rejected_problems: [], inconclusive: [],
+                coverage: [], cost: { tokens: 0, usd: 0.81 }, retention: "This report's data is kept until 2026-12-29." },
+  };
+}
 
 describe("Health & Reports", () => {
   it("with no run yet, says so and offers New task", async () => {
@@ -362,36 +447,29 @@ describe("Health & Reports", () => {
     expect(host.querySelector('[data-testid="vg-health-new-task"]')?.getAttribute("href")).toContain("area=tasks");
   });
 
-  it("shows the fleet grade, availability, groups in priority order and the heatmap from the run's health file", async () => {
-    const run = { run_id: "vr_1", org_id: "o", project_id: "ops", task_id: "checkout-weekly", version: 2, status: "complete",
-                  file_count: 9, bytes: 2048, checksum: "c", legal_hold: false, period_start: "2026-12-01T00:00:00Z",
-                  period_end: "2026-12-08T00:00:00Z", created_at: "2026-12-08T07:00:00Z", expires_at: "2026-12-29T07:00:00Z",
-                  deleted_at: null, counts: { problems: 3 }, available: true, tombstone: null };
-    const roll = (name: string, score: number | null, members: string[] = [], extra = {}) =>
-      ({ name, score, grade: "", availability: 0.9993, traffic: 1, members, ...extra });
-    routes["/v1/vigil/runs"] = { runs: [run] };
-    routes["/v1/vigil/groups"] = { groups: [{ name: "Standard", tier: 2, restricted: false, rule: null, sort: 1, updated_at: null },
-                                            { name: "Big-6", tier: 0, restricted: false, rule: null, sort: 0, updated_at: null }] };
-    routes["/v1/vigil/runs/vr_1/files/health.json"] = {
-      model: { name: "standard", version: "4" }, fleet: roll("fleet", 84),
-      groups: [roll("Standard", 86, ["ca-west-1", "ap-south-2"]), roll("Big-6", 58, ["eu-west-1"], { worst: "eu-west-1" })],
-      regions: [roll("eu-west-1", 58), roll("ca-west-1", 89), roll("ap-south-2", null)] };
-    routes["/v1/vigil/runs/vr_1/files/problems.json"] = [{ id: "P1", signature: "s", members: [], finding_ids: ["f1"], start: 1733061120,
-      end: 1733064720, regions: ["eu-west-1", "us-east-1"], services: ["nginx-edge"], signals: ["worker_rss"], severity: 86,
-      origin: "f1", status: "new" }];
+  it("shows the fleet grade, availability against last week, groups in tier order, the heatmap and problems from the report", async () => {
+    routes["/v1/vigil/runs"] = { runs: [{ ...RUN, run_id: "vr_dry", task_id: "vt_checkout-dry" }, RUN] };
+    routes["/v1/vigil/reports/vr_1/json"] = reportDoc();
     const { HealthHome } = await import("../app/vigil/health-home");
     await mount(<HealthHome projectId="p1" actor="ceo" />);
     expect(host.querySelector('[data-testid="vg-fleet-grade"]')?.textContent).toBe("Watch · 84");
     expect(host.querySelector('[data-testid="vg-fleet-avail"]')?.textContent).toBe("99.93% available");
+    expect(host.querySelector('[data-testid="vg-fleet-head"]')?.textContent).toContain("▼ 0.04 pts");
     expect(host.querySelector('[data-testid="vg-fleet-collected"]')?.textContent).toBe("2 / 3");
+    expect(host.querySelector('[data-testid="vg-fleet-head"]')?.textContent).toContain("ap-south-2: source timeout");
     const cards = [...host.querySelectorAll('[data-testid^="vg-gcard-"]')].map((c) => c.getAttribute("data-testid"));
     expect(cards).toEqual(["vg-gcard-Big-6", "vg-gcard-Standard"]);
     expect(host.querySelector('[data-testid="vg-gcard-Big-6"]')?.textContent).toContain("Unhealthy 58");
+    expect(host.querySelector('[data-testid="vg-gcard-Big-6"]')?.textContent).toContain("worst-of: eu-west-1 at 58");
     // Not collected is grey, never green.
-    expect(host.querySelector('[data-testid="vg-heatmap"] [title="ap-south-2"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="vg-heatmap"] [title="ap-south-2 Tue: unknown"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="vg-prob-P1"]')?.textContent).toContain("Critical · 86");
+    expect(host.querySelector('[data-testid="vg-prob-P1"]')?.textContent).toContain("Confirmed");
+    expect(host.querySelector('[data-testid="vg-prob-P1"]')?.textContent).toContain("JIRA-4471");
+    expect(host.querySelector('[data-testid="vg-prob-P1"] svg.vg-spark')).not.toBeNull();
     expect(host.querySelector('[data-testid="vg-store"]')?.textContent).toContain("kept until Dec 29");
-    // The tabs hold what Reliability and AI SRE were.
+    // The dry run never becomes the landing report; the tabs hold what Reliability and AI SRE were.
+    expect(calls.some((c) => c.url.includes("/reports/vr_dry/"))).toBe(false);
     const tabs = [...host.querySelectorAll('[role="tab"]')].map((t) => t.textContent);
     expect(tabs).toEqual(["Health", "Reports1", "Problems1", "Incidents", "AI SRE"]);
   });

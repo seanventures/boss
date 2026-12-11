@@ -88,9 +88,9 @@ export function RegionsTab() {
                     <tr key={r.key} data-clickable="true" tabIndex={0} data-testid={`vg-region-${r.key}`}
                         onClick={() => setEditing(r.key)} onKeyDown={(e) => { if (e.key === "Enter") setEditing(r.key); }}
                         title="Open to edit its groups, tier and status">
-                      <td><span className="vg-mono">{r.key}</span>{r.display_name !== r.key ? <div className="vg-s">{r.display_name}</div> : null}</td>
+                      <td className="vg-nowrap"><span className="vg-mono">{r.key}</span>{r.display_name !== r.key ? <div className="vg-s">{r.display_name}</div> : null}</td>
                       <td><span className="vg-tags">{r.groups.length ? r.groups.map((g) => <span key={g} className="vg-tag">{g}</span>) : <span className="vg-s">—</span>}</span></td>
-                      <td>{tierLabel(r.tier)}{r.manual_fields.includes("tier") ? <span className="vg-s" title="Set by hand: rules leave it alone"> ✎</span> : null}</td>
+                      <td className="vg-nowrap">{tierLabel(r.tier)}{r.manual_fields.includes("tier") ? <span className="vg-s" title="Set by hand: rules leave it alone"> ✎</span> : null}</td>
                       <td className="vg-mono">{r.status === "retired" ? "—" : pct(shares[r.key] ?? 0)}</td>
                       <td><Pill tone={STATUS_TONE[r.status]}>{STATUS_WORD[r.status]}</Pill></td>
                     </tr>

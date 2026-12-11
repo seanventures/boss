@@ -26,7 +26,9 @@ const asIs = <T,>(w: unknown) => w as T;
 
 /** A Vigil read through the same-origin `/v1` proxy, re-read every `everyMs` while on screen. */
 export function useVigilRead<T>(url: string | null, everyMs = 60_000): Polled<T> {
-  return usePolled<T>(url, asIs<T>, () => everyMs);
+  const got = usePolled<T>(url, asIs<T>, () => everyMs);
+  // Nothing asked (no url yet) is not loading: a screen waiting on it would wait for ever.
+  return url ? got : { ...got, loading: false, data: null };
 }
 
 // ── buttons ──────────────────────────────────────────────────────────────────────────────────
@@ -138,6 +140,8 @@ export function Heatmap({ days, rows, cutoffs, testId = "vg-heatmap" }: {
         {rows.map((r) => (
           <React.Fragment key={`${r.group ? "g" : "r"}:${r.name}`}>
             <span className="vg-hm-rn" data-group={r.group || undefined} role="rowheader" title={r.name}>{r.name}</span>
+            {/* A group row without per-day scores keeps the grid: blank day cells, its week score. */}
+            {!r.days.length ? days.map((d) => <span key={d} role="cell" aria-hidden />) : null}
             {r.days.map((v, i) => {
               const g = gradeOf(v, cutoffs);
               return <span key={i} className={`vg-hm-c vg-g-${g}`} role="cell"

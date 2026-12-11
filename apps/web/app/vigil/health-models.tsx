@@ -29,7 +29,7 @@ type SkillItem = { id: string; kind: string; enabled: boolean; source: string; d
 
 export const HEALTH_SKILL_KIND = "health_model";
 const WEIGHT_WORDS: [string, string][] = [
-  ["availability", "Availability"], ["latency", "Latency"], ["errors", "Errors"], ["saturation", "Saturation"], ["anomaly_load", "Anomalies"],
+  ["availability", "Availability"], ["latency", "Latency"], ["errors", "Errors"], ["saturation", "Saturation"], ["anomaly", "Anomalies"],
 ];
 
 /** The opening a BOSS agent gets for drafting a health skill (decision 9): it has every MCP
@@ -49,10 +49,10 @@ export function HealthModelsTab({ projectId }: { projectId: string }) {
   const skills = useVigilRead<{ items: SkillItem[] }>(projectId ? `/v1/skills?project_id=${encodeURIComponent(projectId)}` : null, 120_000);
   const [adding, setAdding] = useState(false);
   const health = (getIn(settings.data?.effective, "health") ?? null) as null | {
-    weights: Record<string, number>; grade_cutoffs: Cutoffs; availability_cap: number | null };
+    weights: Record<string, number>; grades: Cutoffs; availability_cap: number | null };
   const mine = (skills.data?.items ?? []).filter((s) => s.kind === HEALTH_SKILL_KIND);
   const max = Math.max(...WEIGHT_WORDS.map(([k]) => Number(health?.weights?.[k] ?? 0)), 0.0001);
-  const c = health?.grade_cutoffs;
+  const c = health?.grades;
 
   return (
     <div className="vg-col" data-testid="vg-models">

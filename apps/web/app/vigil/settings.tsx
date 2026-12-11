@@ -27,8 +27,8 @@ import { Skeleton } from "../infra/kit";
 import { useGate } from "../../components/gated";
 import { showToast } from "../client-forms";
 import {
-  TIER_WORDS, enginesFromSetup, getIn, knobDoc, overridesFrom, paramDoc, registryUrl, setIn, settingsHistoryUrl,
-  settingsUrl, setupUrl, storeHealthUrl,
+  TIER_WORDS, enginesFrom, enginesUrl, getIn, knobDoc, overridesFrom, paramDoc, registryUrl, setIn, settingsHistoryUrl,
+  settingsUrl, storeHealthUrl,
   type EngineOption, type SettingsHistory, type SettingsObject, type SettingsRegistry, type SettingsView,
 } from "../../lib/vigil";
 import { Btn, Card, Chip, ReadError, useVigilRead } from "./kit";
@@ -47,7 +47,7 @@ type Ctx = {
 export function SettingsTab({ projectId }: { projectId: string }) {
   const view = useVigilRead<SettingsView>(settingsUrl(), 120_000);
   const reg = useVigilRead<SettingsRegistry>(registryUrl(), 600_000);
-  const setup = useVigilRead<unknown>(projectId ? setupUrl(projectId) : null, 600_000);
+  const engineList = useVigilRead<unknown>(enginesUrl(), 600_000);
   const gate = useGate("vigil:manage");
   const [edited, setEdited] = useState<SettingsObject | null>(null);
   const [busy, setBusy] = useState(false);
@@ -56,7 +56,7 @@ export function SettingsTab({ projectId }: { projectId: string }) {
   const base = view.data?.effective ?? null;
   // A fresh answer replaces the form only while nothing is being edited.
   useEffect(() => { if (base && edited === null) setEdited(base); }, [base, edited]);
-  const engines = useMemo(() => enginesFromSetup(setup.data), [setup.data]);
+  const engines = useMemo(() => enginesFrom(engineList.data), [engineList.data]);
 
   if (view.loading || !edited || !base) {
     return (
@@ -68,6 +68,8 @@ export function SettingsTab({ projectId }: { projectId: string }) {
   }
   const defaults = view.data?.defaults ?? {};
   const overrides = overridesFrom(defaults, edited);
+  // `tiers` and `series_overrides` are replaced whole when saved (settings.py _FREE_FORM).
+  if ("tiers" in overrides) overrides.tiers = edited.tiers;
   const dirty = JSON.stringify(edited) !== JSON.stringify(base);
   const changedPaths = dirty ? countLeaves(overridesFrom(base, edited)) : 0;
   const ctx: Ctx = {
@@ -107,7 +109,8 @@ export function SettingsTab({ projectId }: { projectId: string }) {
       <DetectorsCard {...ctx} />
       <TiersCard {...ctx} />
       <HealthCard {...ctx} />
-      <ModelsCard {...ctx} engines={engines} enginesError={setup.error} />
+      <ModelsCard {...ctx} engines={engines} enginesError={engineList.error} />
+      <GroupingCard {...ctx} />
       <DataCard {...ctx} />
 
       {dirty ? (
@@ -190,25 +193,28 @@ function Toggle({ path, ctx, on, off }: { path: string; ctx: Ctx; on: string; of
 
 // ── detection ────────────────────────────────────────────────────────────────────────────────
 
-/** Kinds whose detector parameters carry this detector's field (to set one value everywhere). */
+/** Kinds whose detector carries this parameter (to set one value everywhere). */
 function kindsWith(ctx: Ctx, detector: string, field: string): string[] {
-  return KINDS.filter((k) => getIn(ctx.edited, `detectors.${k}.params.${detector}.${field}`) !== undefined);
+  return KINDS.filter((k) => getIn(ctx.edited, `detectors.${k}.${detector}.params.${field}`) !== undefined);
 }
 
 function DetectionCard(ctx: Ctx) {
   const sens = Number(getIn(ctx.edited, "sensitivity") ?? 4);
-  const ens = String(getIn(ctx.edited, "false_positives.ensemble") ?? "primary+1");
-  const ensDoc = knobDoc(ctx.reg, "false_positives.ensemble");
+  const ens = String(getIn(ctx.edited, "ensemble") ?? "primary+1");
+  const ensDoc = knobDoc(ctx.reg, "ensemble");
   const weekKinds = kindsWith(ctx, "baseline_how", "weeks");
-  const weeks = weekKinds.length ? Number(getIn(ctx.edited, `detectors.${weekKinds[0]}.params.baseline_how.weeks`)) : 4;
-  const mixedWeeks = new Set(weekKinds.map((k) => getIn(ctx.edited, `detectors.${k}.params.baseline_how.weeks`))).size > 1;
-  const peerOn = KINDS.filter((k) => ((getIn(ctx.edited, `detectors.${k}.enabled`) ?? []) as string[]).includes("peers"));
+  const weeks = weekKinds.length ? Number(getIn(ctx.edited, `detectors.${weekKinds[0]}.baseline_how.params.weeks`)) : 4;
+  const mixedWeeks = new Set(weekKinds.map((k) => getIn(ctx.edited, `detectors.${k}.baseline_how.params.weeks`))).size > 1;
+  const peerOn = KINDS.filter((k) => getIn(ctx.edited, `detectors.${k}.peers.enabled`) === true);
   const peerKinds = kindsWith(ctx, "peers", "z");
-  const peerZ = peerKinds.length ? Number(getIn(ctx.edited, `detectors.${peerKinds[0]}.params.peers.z`)) : 4;
+  const peerZ = peerKinds.length ? Number(getIn(ctx.edited, `detectors.${peerKinds[0]}.peers.params.z`)) : 4;
   const weeksDoc = knobDoc(ctx.reg, "baseline_weeks");
   const togglePeers = (kind: string) => {
-    const cur = ((getIn(ctx.edited, `detectors.${kind}.enabled`) ?? []) as string[]);
-    ctx.set(`detectors.${kind}.enabled`, cur.includes("peers") ? cur.filter((d) => d !== "peers") : [...cur, "peers"]);
+    if (!enabledOf(ctx, kind).filter((d) => d !== "peers").length && peerOn.includes(kind)) {
+      showToast("error", "At least one detector must run for each signal kind.");
+      return;
+    }
+    ctx.set(`detectors.${kind}.peers.enabled`, !peerOn.includes(kind));
   };
   return (
     <Card title={<><SlidersHorizontal size={15} aria-hidden /> Detection</>} sub="how readily something is called an anomaly" testId="vg-set-detection">
@@ -218,33 +224,33 @@ function DetectionCard(ctx: Ctx) {
         <b className="vg-mono" data-testid="vg-sensitivity-value">{sens.toFixed(1)}</b>
         <span className="vg-sub">{sens > 4 ? "more findings" : sens < 4 ? "fewer findings" : "the default"} · thresholds ×{Math.sqrt(4 / sens).toFixed(2)}</span>
       </Knob>
-      <Knob path="false_positives.fdr_q" ctx={ctx}><NumberIn path="false_positives.fdr_q" ctx={ctx} /></Knob>
-      <Knob path="false_positives.ensemble" ctx={ctx}>
+      <Knob path="fdr_q" ctx={ctx}><NumberIn path="fdr_q" ctx={ctx} /></Knob>
+      <Knob path="ensemble" ctx={ctx}>
         <div className="vg-col" style={{ gap: 6 }}>
           <div className="vg-chips">
             {(ctx.reg?.ensembles ?? ["primary+1", "any", "majority"]).map((e) => (
               <Chip key={e} on={ens === e} disabled={!ctx.canEdit} testId={`vg-in-ensemble-${e}`} title={ensDoc?.options?.[e]}
-                    onClick={() => ctx.set("false_positives.ensemble", e)}>{e}</Chip>
+                    onClick={() => ctx.set("ensemble", e)}>{e}</Chip>
             ))}
           </div>
           {ensDoc?.options?.[ens] ? <span className="vg-sub">{ensDoc.options[ens]}</span> : null}
         </div>
       </Knob>
-      <Knob path="false_positives.hard_rules" ctx={ctx}><Toggle path="false_positives.hard_rules" ctx={ctx} on="On" off="Off" /></Knob>
+      <Knob path="hard_rules" ctx={ctx}><Toggle path="hard_rules" ctx={ctx} on="On" off="Off" /></Knob>
       <div className="vg-knob" data-testid="vg-knob-baseline_weeks">
-        <div className="vg-knob-l">{weeksDoc?.label ?? "Baseline weeks"}<small>detectors.*.params.baseline_how.weeks</small></div>
+        <div className="vg-knob-l">{weeksDoc?.label ?? "Baseline weeks"}<small>detectors.*.baseline_how.params.weeks</small></div>
         <div className="vg-knob-c">
           <div className="vg-knob-in">
             <input className="input" type="number" min={1} max={8} step={1} value={weeks} disabled={!ctx.canEdit || !weekKinds.length}
                    data-testid="vg-in-baseline-weeks" aria-label="Baseline weeks"
-                   onChange={(e) => { const n = num(e.target.value); if (n !== null) for (const k of weekKinds) ctx.set(`detectors.${k}.params.baseline_how.weeks`, n); }} />
+                   onChange={(e) => { const n = num(e.target.value); if (n !== null) for (const k of weekKinds) ctx.set(`detectors.${k}.baseline_how.params.weeks`, n); }} />
             <span className="vg-sub">weeks · for {weekKinds.length} signal kind{weekKinds.length === 1 ? "" : "s"}{mixedWeeks ? " (they differ: this sets all)" : ""}</span>
           </div>
           {weeksDoc?.doc ? <p className="vg-doc">{weeksDoc.doc}</p> : null}
         </div>
       </div>
       <div className="vg-knob" data-testid="vg-knob-peers">
-        <div className="vg-knob-l">{knobDoc(ctx.reg, "peers")?.label ?? "Peer comparison"}<small>detectors.*.enabled ∋ peers</small></div>
+        <div className="vg-knob-l">{knobDoc(ctx.reg, "peers")?.label ?? "Peer comparison"}<small>detectors.*.peers.enabled</small></div>
         <div className="vg-knob-c">
           <div className="vg-knob-in">
             <div className="vg-chips">
@@ -258,7 +264,7 @@ function DetectionCard(ctx: Ctx) {
             <span className="vg-sub">Outlier at</span>
             <input className="input" type="number" min={1} max={20} step={0.5} value={peerZ} disabled={!ctx.canEdit || !peerKinds.length}
                    data-testid="vg-in-peers-z" aria-label="Peer outlier z"
-                   onChange={(e) => { const n = num(e.target.value); if (n !== null) for (const k of peerKinds) ctx.set(`detectors.${k}.params.peers.z`, n); }} />
+                   onChange={(e) => { const n = num(e.target.value); if (n !== null) for (const k of peerKinds) ctx.set(`detectors.${k}.peers.params.z`, n); }} />
             <span className="vg-sub">robust z from the group's median</span>
           </div>
           <p className="vg-doc">{knobDoc(ctx.reg, "peers")?.doc}</p>
@@ -270,55 +276,61 @@ function DetectionCard(ctx: Ctx) {
 
 // ── detectors per kind ───────────────────────────────────────────────────────────────────────
 
+/** The detectors that run for a kind (stored as {detector: {enabled, params}}). */
+function enabledOf(ctx: Ctx, kind: string): string[] {
+  const dets = (getIn(ctx.edited, `detectors.${kind}`) ?? {}) as Record<string, { enabled?: boolean }>;
+  return Object.entries(dets).filter(([, c]) => c?.enabled).map(([d]) => d);
+}
+
 function DetectorsCard(ctx: Ctx) {
   const [kind, setKind] = useState("availability");
-  const enabled = (getIn(ctx.edited, `detectors.${kind}.enabled`) ?? []) as string[];
-  const params = (getIn(ctx.edited, `detectors.${kind}.params`) ?? {}) as Record<string, Record<string, unknown>>;
-  const known = Object.keys(ctx.reg?.detectors ?? {});
-  const names = [...new Set([...enabled, ...Object.keys(params), ...known])];
+  const dets = (getIn(ctx.edited, `detectors.${kind}`) ?? {}) as Record<string, { enabled?: boolean; params?: Record<string, unknown> }>;
+  const on = enabledOf(ctx, kind);
   const primary = ctx.reg?.kind_primary[kind];
+  // Running detectors first, then the rest, each in the registry's order.
+  const order = Object.keys(ctx.reg?.detectors ?? {});
+  const names = Object.keys(dets).sort((a, b) => (Number(on.includes(b)) - Number(on.includes(a)))
+    || (order.indexOf(a) - order.indexOf(b)));
   const toggle = (d: string) => {
-    const next = enabled.includes(d) ? enabled.filter((x) => x !== d) : [...enabled, d];
-    if (!next.length) { showToast("error", "At least one detector must run for each signal kind."); return; }
-    ctx.set(`detectors.${kind}.enabled`, next);
+    const now = on.includes(d);
+    if (now && on.length === 1) { showToast("error", "At least one detector must run for each signal kind."); return; }
+    ctx.set(`detectors.${kind}.${d}.enabled`, !now);
   };
   return (
     <Card title={<><Stack size={15} aria-hidden /> Detectors per signal kind</>} sub="which statistics run, and their thresholds" testId="vg-set-detectors">
       <div className="vg-chips" role="tablist" aria-label="Signal kind">
         {KINDS.map((k) => (
           <Chip key={k} on={kind === k} testId={`vg-kind-${k}`} title={ctx.reg?.kinds[k]} onClick={() => setKind(k)}>
-            {k} <span className="vg-s">{((getIn(ctx.edited, `detectors.${k}.enabled`) ?? []) as string[]).length}</span>
+            {k} <span className="vg-s">{enabledOf(ctx, k).length}</span>
           </Chip>
         ))}
       </div>
       {ctx.reg?.kinds[kind] ? <p className="vg-note">{ctx.reg.kinds[kind]}</p> : null}
       <div className="vg-col" style={{ gap: 8 }}>
         {names.map((d) => {
-          const on = enabled.includes(d);
-          const ps = params[d] ?? {};
+          const running = on.includes(d);
+          const ps = dets[d]?.params ?? {};
           return (
-            <div key={d} className="vg-det" data-on={on} data-testid={`vg-det-${kind}-${d}`}>
+            <div key={d} className="vg-det" data-on={running} data-testid={`vg-det-${kind}-${d}`}>
               <div className="vg-det-h">
-                <label className="check-row" title={on ? "Turn this detector off for this kind" : "Run this detector for this kind"}>
-                  <input type="checkbox" checked={on} disabled={!ctx.canEdit} onChange={() => toggle(d)} data-testid={`vg-det-on-${kind}-${d}`} />
+                <label className="check-row" title={running ? "Turn this detector off for this kind" : "Run this detector for this kind"}>
+                  <input type="checkbox" checked={running} disabled={!ctx.canEdit} onChange={() => toggle(d)} data-testid={`vg-det-on-${kind}-${d}`} />
                   <b className="vg-mono">{d}</b>
                 </label>
                 {primary === d ? <span className="vg-tag" title="The kind's main detector: with 'primary+1' it must vote">primary</span> : null}
                 <span className="vg-sub">{ctx.reg?.detectors[d]?.doc}</span>
               </div>
-              {Object.keys(ps).length ? (
+              {running && Object.keys(ps).length ? (
                 <div className="vg-params">
                   {Object.entries(ps).map(([p, v]) => {
                     const doc = paramDoc(ctx.reg, d, p);
-                    const path = `detectors.${kind}.params.${d}.${p}`;
-                    const aliased = Boolean(ctx.reg?.aliases[d]?.[p]);
+                    const path = `detectors.${kind}.${d}.params.${p}`;
                     return (
                       <label key={p} className="vg-param" title={doc?.doc} data-testid={`vg-param-${kind}-${d}-${p}`}>
-                        <span><b className="vg-mono">{p}</b>{doc && !aliased && doc.unit ? <span className="vg-s"> · {doc.unit}</span> : null}</span>
-                        <input className="input" disabled={!ctx.canEdit} type={typeof v === "number" ? "number" : "text"}
-                               step="any" min={typeof v === "number" ? doc?.lo : undefined} max={typeof v === "number" ? doc?.hi : undefined}
-                               value={v === null || v === undefined ? "" : String(v)} placeholder={v === null ? "none" : undefined}
-                               onChange={(e) => ctx.set(path, typeof v === "number" || v === null ? num(e.target.value) : e.target.value)} />
+                        <span><b className="vg-mono">{p}</b>{doc?.unit ? <span className="vg-s"> · {doc.unit}</span> : null}</span>
+                        <input className="input" disabled={!ctx.canEdit} type="number" step={doc?.integer ? 1 : "any"}
+                               min={doc?.lo} max={doc?.hi} value={v === null || v === undefined ? "" : String(v)}
+                               onChange={(e) => { const n = num(e.target.value); if (n !== null) ctx.set(path, n); }} />
                         {doc?.doc ? <small>{doc.doc}</small> : null}
                       </label>
                     );
@@ -336,39 +348,40 @@ function DetectorsCard(ctx: Ctx) {
 // ── tiers ────────────────────────────────────────────────────────────────────────────────────
 
 function TiersCard(ctx: Ctx) {
-  const doc = knobDoc(ctx.reg, "tier_overrides");
+  const doc = knobDoc(ctx.reg, "tiers");
   return (
     <Card title={<><Gauge size={15} aria-hidden /> Tier overrides</>} sub={doc?.doc} testId="vg-set-tiers">
       <div className="vg-table-wrap">
         <table className="vg-table">
-          <thead><tr><th>Tier</th><th title={knobDoc(ctx.reg, "tier_overrides.sensitivity")?.doc}>Sensitivity</th><th title={knobDoc(ctx.reg, "tier_overrides.min_dur")?.doc}>Minimum duration</th></tr></thead>
+          <thead><tr><th>Tier</th><th title={knobDoc(ctx.reg, "tiers.sensitivity")?.doc}>Sensitivity</th><th title={knobDoc(ctx.reg, "tiers.min_dur_s")?.doc}>Minimum duration (s)</th></tr></thead>
           <tbody>
             {TIER_WORDS.map((w, t) => {
-              const s = getIn(ctx.edited, `tier_overrides.${t}.sensitivity`);
-              const d = getIn(ctx.edited, `tier_overrides.${t}.min_dur`);
+              const s = getIn(ctx.edited, `tiers.${t}.sensitivity`);
+              const d = getIn(ctx.edited, `tiers.${t}.min_dur_s`);
               return (
                 <tr key={w} data-testid={`vg-tier-${t}`}>
                   <td>{t} {w}</td>
                   <td><input className="input" type="number" min={0.1} max={10} step={0.1} style={{ maxWidth: 110 }} disabled={!ctx.canEdit}
                              value={s === undefined || s === null ? "" : String(s)} placeholder="org" aria-label={`Tier ${t} sensitivity`}
-                             onChange={(e) => ctx.set(`tier_overrides.${t}.sensitivity`, num(e.target.value) ?? undefined)} /></td>
-                  <td><input className="input vg-mono" style={{ maxWidth: 110 }} disabled={!ctx.canEdit}
-                             value={d === undefined || d === null ? "" : String(d)} placeholder="15m" aria-label={`Tier ${t} minimum duration`}
-                             onChange={(e) => ctx.set(`tier_overrides.${t}.min_dur`, e.target.value || undefined)} /></td>
+                             onChange={(e) => ctx.set(`tiers.${t}.sensitivity`, num(e.target.value) ?? undefined)} /></td>
+                  <td><input className="input vg-mono" type="number" min={0} max={86400} step={60} style={{ maxWidth: 110 }} disabled={!ctx.canEdit}
+                             value={d === undefined || d === null ? "" : String(d)} placeholder="900" aria-label={`Tier ${t} minimum duration in seconds`}
+                             onChange={(e) => ctx.set(`tiers.${t}.min_dur_s`, num(e.target.value) ?? undefined)} />
+                      {typeof d === "number" ? <span className="vg-s"> {Math.round(d / 60)} min</span> : null}</td>
                 </tr>
               );
             })}
           </tbody>
         </table>
       </div>
-      <p className="vg-note">{knobDoc(ctx.reg, "tier_overrides.min_dur")?.doc}</p>
+      <p className="vg-note">{knobDoc(ctx.reg, "tiers.min_dur_s")?.doc}</p>
     </Card>
   );
 }
 
 // ── health ───────────────────────────────────────────────────────────────────────────────────
 
-const WEIGHTS = ["availability", "latency", "errors", "saturation", "anomaly_load"];
+const WEIGHTS = ["availability", "latency", "errors", "saturation", "anomaly"];
 const CUTOFFS = ["healthy", "watch", "at_risk"];
 
 function HealthCard(ctx: Ctx) {
@@ -388,9 +401,12 @@ function HealthCard(ctx: Ctx) {
           </Knob>
         ))}
       </div>
-      <p className="vg-note">{knobDoc(ctx.reg, "health.grade_cutoffs")?.doc}</p>
-      {CUTOFFS.map((k) => <Knob key={k} path={`health.grade_cutoffs.${k}`} ctx={ctx}><NumberIn path={`health.grade_cutoffs.${k}`} ctx={ctx} /></Knob>)}
-      <Knob path="health.availability_cap" ctx={ctx}><NumberIn path="health.availability_cap" ctx={ctx} nullable /></Knob>
+      <p className="vg-note">{knobDoc(ctx.reg, "health.grades")?.doc}</p>
+      {CUTOFFS.map((k) => <Knob key={k} path={`health.grades.${k}`} ctx={ctx}><NumberIn path={`health.grades.${k}`} ctx={ctx} /></Knob>)}
+      <Knob path="health.availability_cap" ctx={ctx}><NumberIn path="health.availability_cap" ctx={ctx} /></Knob>
+      {["availability_target", "error_slo", "latency_share_target"].map((k) => (
+        <Knob key={k} path={`health.${k}`} ctx={ctx}><NumberIn path={`health.${k}`} ctx={ctx} /></Knob>
+      ))}
     </Card>
   );
 }
@@ -402,24 +418,27 @@ function EngineModel({ prefix, ctx, engines }: { prefix: "validator" | "root_cau
   const model = (getIn(ctx.edited, `${prefix}.model`) as string | null) ?? "";
   const listed = engines.find((e) => e.engine === engine);
   const listId = `vg-models-${prefix}`;
+  const unknownModel = Boolean(model && listed?.listed && !listed.models.some((m) => m.toLowerCase() === model.toLowerCase()));
   return (
     <>
       <Knob path={`${prefix}.engine`} ctx={ctx}>
         <select className="input" value={engine} disabled={!ctx.canEdit} data-testid={`vg-in-${prefix}-engine`}
-                aria-label={knobDoc(ctx.reg, `${prefix}.engine`)?.label}
-                onChange={(e) => { ctx.set(`${prefix}.engine`, e.target.value || null); ctx.set(`${prefix}.model`, null); }}>
-          <option value="">BOSS decides (model routing)</option>
-          {engines.map((e) => <option key={e.engine} value={e.engine}>{e.label}{e.working ? "" : " (not connected)"}</option>)}
-          {engine && !listed ? <option value={engine}>{engine} (not set up here)</option> : null}
+                aria-label={knobDoc(ctx.reg, `${prefix}.engine`)?.label} title={listed?.description}
+                onChange={(e) => { ctx.set(`${prefix}.engine`, e.target.value); ctx.set(`${prefix}.model`, ""); }}>
+          {engines.map((e) => <option key={e.engine} value={e.engine}>{e.label}{e.working ? "" : " (not set up here)"}</option>)}
+          {engine && !listed ? <option value={engine}>{engine} (not on this install)</option> : null}
         </select>
       </Knob>
       <Knob path={`${prefix}.model`} ctx={ctx}>
-        <input className="input vg-mono" list={listId} value={model} disabled={!ctx.canEdit || !engine}
-               placeholder={engine ? "the engine's default" : "pick an engine first"} data-testid={`vg-in-${prefix}-model`}
+        <input className="input vg-mono" list={listId} value={model} disabled={!ctx.canEdit}
+               placeholder="the engine's default" data-testid={`vg-in-${prefix}-model`}
                aria-label={knobDoc(ctx.reg, `${prefix}.model`)?.label}
-               onChange={(e) => ctx.set(`${prefix}.model`, e.target.value.trim() ? e.target.value : null)} />
+               onChange={(e) => ctx.set(`${prefix}.model`, e.target.value.trim())} />
         <datalist id={listId}>{(listed?.models ?? []).map((m) => <option key={m} value={m} />)}</datalist>
-        {listed?.models.length ? <span className="vg-sub">{listed.models.length} listed by {listed.label}</span> : null}
+        <span className={unknownModel ? "vg-err" : "vg-sub"}>
+          {unknownModel ? `${listed?.label} does not list ${model}` : listed?.listed ? `${listed.models.length} listed by ${listed.label}`
+            : listed ? "this engine cannot list its models here: the name is checked when the agent runs" : ""}
+        </span>
       </Knob>
     </>
   );
@@ -438,6 +457,29 @@ function ModelsCard(ctx: Ctx & { engines: EngineOption[]; enginesError: string |
       <Knob path="root_cause.auto_severity" ctx={ctx}><NumberIn path="root_cause.auto_severity" ctx={ctx} /></Knob>
       <Knob path="root_cause.max_per_run" ctx={ctx}><NumberIn path="root_cause.max_per_run" ctx={ctx} /></Knob>
       <Knob path="root_cause.budget_usd" ctx={ctx}><NumberIn path="root_cause.budget_usd" ctx={ctx} nullable /></Knob>
+    </Card>
+  );
+}
+
+// ── grouping, sources, per-series tuning ─────────────────────────────────────────────────────
+
+function GroupingCard(ctx: Ctx) {
+  const hosts = (getIn(ctx.edited, "sources.allowed_hosts") ?? []) as string[];
+  const series = (getIn(ctx.edited, "series_overrides") ?? []) as unknown[];
+  return (
+    <Card title={<><Stack size={15} aria-hidden /> Problems and sources</>} sub="how findings become problems, and where metrics may come from" testId="vg-set-grouping">
+      {["group.tau_s", "group.ongoing_gap_s", "group.match_jaccard"].map((k) => (
+        <Knob key={k} path={k} ctx={ctx}><NumberIn path={k} ctx={ctx} /></Knob>
+      ))}
+      <Knob path="sources.allowed_hosts" ctx={ctx}>
+        <input className="input vg-mono" style={{ maxWidth: 420 }} disabled={!ctx.canEdit} data-testid="vg-in-allowed-hosts"
+               value={hosts.join(", ")} placeholder="prometheus.example.com, *.grafana.example.com"
+               aria-label="Metric hosts Vigil may call"
+               onChange={(e) => ctx.set("sources.allowed_hosts", e.target.value.split(",").map((h) => h.trim()).filter(Boolean))} />
+      </Knob>
+      <Knob path="series_overrides" ctx={ctx}>
+        <span className="vg-sub" data-testid="vg-series-overrides">{series.length ? `${series.length} series tuned` : "none yet"}</span>
+      </Knob>
     </Card>
   );
 }

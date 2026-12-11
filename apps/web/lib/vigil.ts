@@ -120,7 +120,7 @@ export type SettingsRegistry = {
 };
 
 /** One engine BOSS can route to (Setup › Model routing's sources) and the models it lists. */
-export type EngineOption = { engine: string; label: string; working: boolean; models: string[] };
+export type EngineOption = { engine: string; label: string; working: boolean; models: string[]; description?: string; listed?: boolean };
 
 // ── URLs ───────────────────────────────────────────────────────────────────────────────────────
 
@@ -147,7 +147,7 @@ export const manifestUrl = (runId: string) => `${VIGIL}/runs/${enc(runId)}/manif
 export const runFileUrl = (runId: string, path: string) =>
   `${VIGIL}/runs/${enc(runId)}/files/${path.split("/").filter(Boolean).map(enc).join("/")}`;
 export const legalHoldPath = (runId: string) => `${VIGIL}/runs/${enc(runId)}/legal-hold`;
-export const setupUrl = (projectId: string) => `/v1/setup?project_id=${enc(projectId)}`;
+export const enginesUrl = () => `${VIGIL}/engines`;
 
 // ── words ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -318,10 +318,10 @@ export function overridesFrom(defaults: unknown, edited: unknown): SettingsObjec
   return out;
 }
 
-/** The registry's explanation of an org knob (`tier_overrides.0.sensitivity` → the tier one). */
+/** The registry's explanation of an org knob (`tiers.0.sensitivity` → the tier one). */
 export function knobDoc(reg: SettingsRegistry | null | undefined, path: string): KnobDoc | null {
   if (!reg) return null;
-  return reg.knobs[path] ?? reg.knobs[path.replace(/^tier_overrides\.\d+\./, "tier_overrides.")] ?? null;
+  return reg.knobs[path] ?? reg.knobs[path.replace(/^tiers\.\d+\./, "tiers.")] ?? null;
 }
 
 /** The registry's explanation of a detector parameter, under the store's name or S2's. */
@@ -332,19 +332,18 @@ export function paramDoc(reg: SettingsRegistry | null | undefined, detector: str
   return det.params[name] ?? det.params[reg.aliases[detector]?.[name] ?? ""] ?? null;
 }
 
-/** Engines BOSS can route to, from GET /v1/setup (routing.sources). Null-model entries dropped. */
-export function enginesFromSetup(setup: unknown): EngineOption[] {
-  const sources = (getIn(setup, "routing.sources") ?? []) as { engine?: string; label?: string; working?: boolean; models?: (string | null)[] }[];
-  if (!Array.isArray(sources)) return [];
-  const by = new Map<string, EngineOption>();
-  for (const s of sources) {
-    if (!s?.engine) continue;
-    const cur = by.get(s.engine) ?? { engine: s.engine, label: s.label || s.engine, working: false, models: [] };
-    cur.working = cur.working || Boolean(s.working);
-    for (const m of s.models ?? []) if (m && !cur.models.includes(m)) cur.models.push(m);
-    by.set(s.engine, cur);
-  }
-  return [...by.values()];
+/** The engines Vigil's agents can run on (GET /v1/vigil/engines: the install's harnesses, each with
+ *  the models it lists for the signed-in account). An engine that cannot list its models takes a
+ *  typed model, checked when the agent runs. */
+export function enginesFrom(answer: unknown): EngineOption[] {
+  const rows = (getIn(answer, "engines") ?? []) as { engine?: string; kind?: string; verified?: boolean; description?: string;
+                                                    models?: (string | null)[]; models_listed?: boolean }[];
+  if (!Array.isArray(rows)) return [];
+  return rows.filter((r) => r?.engine).map((r) => ({
+    engine: String(r.engine), label: String(r.engine), working: Boolean(r.verified),
+    models: (r.models ?? []).filter((m): m is string => Boolean(m)), description: r.description ?? "",
+    listed: Boolean(r.models_listed),
+  }));
 }
 
 // ── runs and retention ─────────────────────────────────────────────────────────────────────────
@@ -626,3 +625,135 @@ export function lanesFor(regions: RegionInScope[], paths: string[], groupTiers: 
 /** A region key the catalogue accepts (regions.py KEY_RE): checked before anything is sent. */
 export const REGION_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 export const validRegionKey = (key: string) => REGION_KEY_RE.test(key);
+
+// ── S4: sources, signal sets, tasks, reports (apps/api/app/routers/vigil.py) ───────────────────
+
+export type SourceKind = "prometheus" | "mimir" | "victoriametrics" | "thanos" | "grafana" | "boss_floor";
+export const SOURCE_KINDS: { kind: SourceKind; label: string; tip: string }[] = [
+  { kind: "prometheus", label: "Prometheus", tip: "Prometheus, or anything that answers its query API" },
+  { kind: "grafana", label: "Grafana", tip: "Any datasource behind Grafana, through its query API" },
+  { kind: "mimir", label: "Mimir", tip: "Grafana Mimir (Prometheus API)" },
+  { kind: "victoriametrics", label: "VictoriaMetrics", tip: "VictoriaMetrics (Prometheus API)" },
+  { kind: "thanos", label: "Thanos", tip: "Thanos Query (Prometheus API)" },
+  { kind: "boss_floor", label: "BOSS metrics", tip: "The metrics BOSS itself stores for a project (OTLP, remote write, the demo fleet)" },
+];
+export type VigilSource = { id: string; name: string; kind: SourceKind; config: Record<string, unknown>; secret_ref?: string | null };
+
+export type SignalDraft = {
+  id: string; title: string; query: string; datasource: Record<string, string>; kind: string; direction: string;
+  unit: string | null; plane: string | null; quantile: number | null; confidence: number; counter: boolean;
+  needs_review: boolean; reasons: string[]; panel_id: number | null; panel_title: string;
+};
+export type SignalSet = {
+  id: string; name: string; source_id: string | null; dashboard_uid: string | null; imported_from: string;
+  region_variable: string | null; region_label: string | null; version: number; signal_count: number;
+  updated_at: string | null; signals?: SignalDraft[]; variables?: unknown[];
+  /** Only on the import answer: the signals rules could not classify, and panels skipped. */
+  needs_review?: string[]; skipped?: { title?: string; reason?: string }[];
+};
+export type SignalDiff = { added: SignalDraft[]; removed: SignalDraft[]; changed: { id: string; new_id: string; fields: string[]; new: SignalDraft }[];
+                           unchanged: string[]; empty: boolean; applied: boolean; version: number };
+
+export type TaskSchedule = { cadence?: "hourly" | "daily" | "weekly"; minute?: number; hour?: number; weekday?: number | null;
+                             timezone?: string; cron?: string };
+export type TaskDefinition = {
+  name: string; description?: string; signal_set_id: string; source_id?: string; region_selector: RegionSelector;
+  health_model?: { standard: boolean; skills: unknown[] }; period?: { days: number };
+  outputs?: { internal: true; confluence?: { space: string; title?: string } | null };
+  retention_days?: number | null; budget_usd?: number | null; run_as?: "service" | "person";
+  settings?: Record<string, unknown>; approval?: { publish: "auto" | "person" }; schedule?: TaskSchedule | null;
+};
+export type TaskScheduleView = { id: string; enabled: boolean; describes: string; next_run_at: string | null;
+                                 last_run_at: string | null; last_error: string | null };
+export type VigilTask = {
+  id: string; org_id: string; project_id: string; name: string; status: "active" | "paused" | "archived"; version: number;
+  schedule_id: string | null; created_by: string; created_at: string | null; updated_at: string | null;
+  schedule: TaskScheduleView | null; definition?: TaskDefinition | null;
+  last_run?: { run_id: string; status: string; version: number; period_end: string | null; counts: Record<string, number> } | null;
+};
+export type TaskRun = {
+  workflow_run_id: string; task_version: number; vigil_run_id: string | null; trigger: string; period_start: string | null;
+  period_end: string | null; dry_run: boolean; actor: string; created_at: string | null; workflow_status: string | null;
+  vigil_status: string | null; report_version: number | null; counts: Record<string, number>;
+};
+export type StartedRun = { workflow_run_id: string; vigil_run_id: string | null; duplicate: boolean; task_version: number; trigger?: string };
+
+export const sourcesUrl = () => `${VIGIL}/sources`;
+export const signalSetsUrl = () => `${VIGIL}/signal-sets`;
+export const signalSetUrl = (id: string) => `${VIGIL}/signal-sets/${enc(id)}`;
+export const tasksUrl = () => `${VIGIL}/tasks`;
+export const taskUrl = (id: string) => `${VIGIL}/tasks/${enc(id)}`;
+export const taskRunsUrl = (id: string, limit = 30) => `${VIGIL}/tasks/${enc(id)}/runs?limit=${limit}`;
+export const taskVersionsUrl = (id: string) => `${VIGIL}/tasks/${enc(id)}/versions`;
+export const reportUrl = (runId: string, fmt: "json" | "html" | "markdown" | "confluence") => `${VIGIL}/reports/${enc(runId)}/${fmt}`;
+
+/** A schedule from the New task form: weekly (0 is Monday), daily, or none (on demand). */
+export function scheduleOf(s: { kind: "on_demand" | "daily" | "weekly"; time: string; day: number; tz: string }): TaskSchedule | null {
+  if (s.kind === "on_demand") return null;
+  const [h, m] = s.time.split(":").map((x) => Number(x) || 0);
+  return s.kind === "daily" ? { cadence: "daily", hour: h, minute: m, timezone: s.tz }
+    : { cadence: "weekly", hour: h, minute: m, weekday: s.day, timezone: s.tz };
+}
+
+/** A region selector in words, as the Tasks list shows it ("Big-6, Frontier · tier ≤ 1"). */
+export function selectorText(sel: RegionSelector | null | undefined): string {
+  if (!sel) return "—";
+  if (sel.all) return `All active${sel.exclude?.length ? `, not ${sel.exclude.join(", ")}` : ""}`;
+  const parts = [...(sel.groups ?? [])];
+  if (sel.tiers?.length) parts.push(`tier ${sel.tiers.join(", ")}`);
+  if (sel.max_tier !== undefined) parts.push(`tier ≤ ${sel.max_tier}`);
+  if (sel.include?.length) parts.push(...sel.include);
+  return (parts.join(", ") || "—") + (sel.exclude?.length ? ` (not ${sel.exclude.join(", ")})` : "");
+}
+
+// ── the report document (anomaly_report.v1, vigil/report.py) ───────────────────────────────────
+
+export type ReportFinding = {
+  id: string; kind: string; direction: string; signal: string | null; region: string | null; service: string | null;
+  start: string | null; end: string | null; start_ts: number; end_ts: number; observed: number | null; expected: number | null;
+  magnitude_rel: number | null; z: number | null; severity: number; detectors: string[]; verdict: string;
+  checks: { name?: string; check?: string; ok?: boolean; passed?: boolean; detail?: string; verdict?: string; [k: string]: unknown }[];
+  notes: string[];
+};
+export type Sparkline = { finding_id: string; t: number[]; v: (number | null)[]; band_lo: (number | null)[]; band_hi: (number | null)[];
+                          window: [number, number]; unit: string | null; signal: string };
+export type ReportProblem = {
+  id: string; title: string; severity: number; status: string; previous_id: string | null; regions: string[]; services: string[];
+  signals: string[]; start: string | null; end: string | null; region_tier: number;
+  origin: { finding_id: string | null; reason: string }; verdict: string; findings: ReportFinding[];
+  sparkline: Sparkline | null; tickets: { key?: string; title?: string; url?: string; [k: string]: unknown }[];
+  root_cause: Record<string, unknown> | null;
+};
+export type ReportDoc = {
+  schema: "anomaly_report.v1"; version: number; dry_run: boolean;
+  task: { id: string; name: string; version: number }; period: { start: string; end: string; start_ts: number; end_ts: number };
+  generated_at: string; available_until: string; summary: string;
+  fleet: { grade: string; score: number | null; availability: number | null; availability_last_week: number | null;
+           availability_4w_avg: number | null; why: string[]; regions_total: number; regions_collected: number;
+           not_collected: { region: string; reason: string }[]; partial: boolean };
+  groups: { name: string; grade: string; score: number | null; availability: number | null; worst_region: string | null;
+            availability_data: number | null; availability_control: number | null; regions: string[]; why: string[];
+            partial: boolean; tier: number }[];
+  regions: { region: string; grade: string; score: number | null; availability: number | null; tier: number; groups: string[]; why: string[] }[];
+  heatmap: { days?: string[]; rows?: { region: string; tier: number | null; groups: string[]; cells: { day: string; grade: string; score: number | null }[] }[] };
+  problems: { new: ReportProblem[]; ongoing: ReportProblem[]; recurring: ReportProblem[]; resolved: Record<string, unknown>[];
+              counts: Record<string, number> };
+  pattern_shifts: ReportFinding[];
+  actions: { problem_id: string; action: string; why: string; severity: number }[];
+  appendix: { method: Record<string, unknown>; health_models: { name?: string; version?: string }[]; rejected: ReportFinding[];
+              inconclusive: ReportFinding[]; coverage: { region: string; status: string; reason?: string; [k: string]: unknown }[];
+              cost: { tokens?: number; usd?: number }; retention: string };
+};
+
+/** "Mon" … for a heatmap day "2026-12-01" (UTC). */
+export function dayLabel(day: string): string {
+  const d = new Date(`${day}T00:00:00Z`);
+  return Number.isNaN(d.getTime()) ? day : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getUTCDay()];
+}
+
+/** Every open problem of a report, most severe first (new, then ongoing, then recurring). */
+export function openProblems(doc: ReportDoc | null | undefined): ReportProblem[] {
+  if (!doc) return [];
+  return [...doc.problems.new, ...doc.problems.ongoing, ...doc.problems.recurring]
+    .sort((a, b) => b.severity - a.severity || a.region_tier - b.region_tier);
+}

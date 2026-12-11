@@ -1,29 +1,21 @@
 """What every Vigil setting means, in plain words: the registry the console's Settings screen
 renders beside each knob (BOSSAPP-1678, S6; BUILD.md "Settings").
 
-ONE SOURCE. Detector parameters and detectors are documented once, in S2's `vigil.settings`
-(`PARAMS`, `DETECTOR_DOCS`, `KIND_DETECTORS`); this module serves them as JSON and adds the
-org-level knobs that the settings store (`settings_store`, S1) holds and S2 does not document.
-The console never carries a copy of any of this text.
-
-The store and S2 name a few detector parameters differently (the store keeps `"15m"`-style
-durations, S2 counts seconds). `PARAM_ALIASES` maps the store's names onto S2's, so the screen
-finds the explanation whichever name the saved settings use, until S2's dataclasses take over
-the store's validation (settings_store.validate is the seam).
+ONE SOURCE. The store holds exactly ``vigil.settings.VigilSettings.to_dict()``; its detector
+parameters and detectors are documented once, in that module (``PARAMS``, ``DETECTOR_DOCS``,
+``KIND_DETECTORS``), and served from here as JSON. The org-level knobs, which S2 does not
+document, are documented in ``KNOBS`` below, keyed by their path in the stored JSON. The console
+carries no copy of any of this text.
 """
 from __future__ import annotations
 
 from typing import Any
 
+from . import settings as vs
 from . import settings_store
 
-#: The store's detector parameter name -> S2's PARAMS name, per detector.
-PARAM_ALIASES: dict[str, dict[str, str]] = {
-    "baseline_how": {"smooth": "smooth_s", "min_dur": "min_dur_s", "merge_gap": "merge_gap_s"},
-    "mstl": {"min_history": "min_history_days"},
-    "pelt": {"penalty": "penalty_mult"},
-    "latency": {"abs_floor": "abs_floor_ms"},
-}
+#: Kept for older consoles: the store and S2 name every parameter the same now.
+PARAM_ALIASES: dict[str, dict[str, str]] = {}
 
 #: Signal kinds, in words.
 KIND_DOCS: dict[str, str] = {
@@ -45,35 +37,35 @@ KNOBS: dict[str, dict[str, Any]] = {
                "Higher finds more (every z threshold drops), lower finds fewer. Thresholds "
                "scale by the square root of 4 / sensitivity, so 8 lowers them about 30% and 2 "
                "raises them about 40%."},
-    "false_positives.fdr_q": {
+    "fdr_q": {
         "label": "False-discovery rate (q)", "unit": "share", "lo": 0.0001, "hi": 0.5,
         "step": 0.005,
         "doc": "Of everything a run reports, at most this share is expected to be chance. "
                "Applied across every window of every series at once (Benjamini-Hochberg). "
                "0.02 means about 1 in 50."},
-    "false_positives.ensemble": {
+    "ensemble": {
         "label": "Detectors that must agree", "options": {
             "primary+1": "The signal kind's main detector and at least one other.",
             "any": "Any one detector is enough (most findings, most noise).",
             "majority": "More than half of the detectors that ran (fewest findings)."},
         "doc": "How many detectors must vote for a window before it becomes a finding."},
-    "false_positives.hard_rules": {
+    "hard_rules": {
         "label": "Hard rules",
         "doc": "Always report the clear-cut cases, even when the statistics alone would not: "
                "traffic at zero where there was traffic last week, utilisation over its limit, "
                "heavy throttling."},
-    "tier_overrides": {
+    "tiers": {
         "label": "Tier overrides",
         "doc": "Watch important regions more closely. Each tier gets its own sensitivity and "
                "minimum duration: tier 0 (critical) reacts sooner and to smaller changes than "
                "tier 3 (low or build-out)."},
-    "tier_overrides.sensitivity": {
+    "tiers.sensitivity": {
         "label": "Sensitivity", "lo": 0.1, "hi": 10, "step": 0.1,
         "doc": "Replaces the org sensitivity for regions of this tier."},
-    "tier_overrides.min_dur": {
+    "tiers.min_dur_s": {
         "label": "Minimum duration",
-        "doc": "A window shorter than this is dropped as a blip, for regions of this tier. "
-               "Written like 10m, 1h."},
+        "unit": "seconds", "lo": 0, "hi": 86400, "step": 60,
+        "doc": "A window shorter than this is dropped as a blip, for regions of this tier."},
     "baseline_weeks": {
         "label": "Baseline weeks", "lo": 1, "hi": 8, "step": 1, "unit": "weeks",
         "doc": "How many previous weeks form the normal range. Each run re-pulls them from the "
@@ -95,26 +87,58 @@ KNOBS: dict[str, dict[str, Any]] = {
                               "doc": "How much of the error budget the period burned."},
     "health.weights.saturation": {"label": "Saturation", "lo": 0, "hi": 1, "step": 0.05,
                                   "doc": "Headroom left on CPU, memory, connections and queues."},
-    "health.weights.anomaly_load": {"label": "Anomalies", "lo": 0, "hi": 1, "step": 0.05,
+    "health.weights.anomaly": {"label": "Anomalies", "lo": 0, "hi": 1, "step": 0.05,
                                     "doc": "Confirmed problems, weighted by severity."},
-    "health.grade_cutoffs": {
+    "health.grades": {
         "label": "Grade cutoffs",
         "doc": "The score each grade starts at. Below At risk is Unhealthy. Missing data is "
                "Unknown, never good."},
-    "health.grade_cutoffs.healthy": {"label": "Healthy from", "lo": 0, "hi": 100, "step": 1,
+    "health.grades.healthy": {"label": "Healthy from", "lo": 0, "hi": 100, "step": 1,
                                      "doc": "Scores at or above this are Healthy."},
-    "health.grade_cutoffs.watch": {"label": "Watch from", "lo": 0, "hi": 100, "step": 1,
+    "health.grades.watch": {"label": "Watch from", "lo": 0, "hi": 100, "step": 1,
                                    "doc": "Scores at or above this, below Healthy, are Watch."},
-    "health.grade_cutoffs.at_risk": {"label": "At risk from", "lo": 0, "hi": 100, "step": 1,
+    "health.grades.at_risk": {"label": "At risk from", "lo": 0, "hi": 100, "step": 1,
                                      "doc": "Scores at or above this, below Watch, are At risk."},
     "health.availability_cap": {
         "label": "Missed availability caps at", "lo": 0, "hi": 100, "step": 1,
         "doc": "A service that missed its availability objective scores at most this, however "
                "good everything else was."},
+    "health.availability_target": {
+        "label": "Availability objective", "unit": "share", "lo": 0.5, "hi": 0.99999, "step": 0.0001,
+        "doc": "The availability a service must reach in the period (0.999 = 99.9%). Missing it "
+               "caps the score. A health skill can set its own per service."},
+    "health.error_slo": {
+        "label": "Error objective", "unit": "share", "lo": 0.5, "hi": 0.99999, "step": 0.0001,
+        "doc": "The success objective error-budget burn is measured against (0.999 = 99.9%)."},
+    "health.latency_share_target": {
+        "label": "Latency objective", "unit": "share", "lo": 0.5, "hi": 0.99999, "step": 0.001,
+        "doc": "The share of time latency must meet its target to score full marks."},
+    "group.tau_s": {
+        "label": "Findings join a problem within", "unit": "seconds", "lo": 0, "hi": 86400,
+        "step": 60,
+        "doc": "Findings that start this close together (and touch related services or "
+               "regions) are one problem. One cause seen in 5 regions is one problem."},
+    "group.ongoing_gap_s": {
+        "label": "Still the same problem after a gap of", "unit": "seconds", "lo": 0,
+        "hi": 7 * 86400, "step": 300,
+        "doc": "A problem that stops and comes back within this gap stays one problem."},
+    "group.match_jaccard": {
+        "label": "Same problem as last report when overlap is", "unit": "share", "lo": 0,
+        "hi": 1, "step": 0.05,
+        "doc": "How much a problem must overlap one in the previous report (signals, services, "
+               "regions) to count as ongoing rather than new."},
+    "sources.allowed_hosts": {
+        "label": "Metric hosts Vigil may call",
+        "doc": "Host names (or *.domain) a metric source may point at. Empty: any host the "
+               "network allows, except internal addresses."},
+    "series_overrides": {
+        "label": "Per-series tuning",
+        "doc": "Detector settings for single series (a signal in a region or service), "
+               "written when someone tunes a finding from a report. Kept as configuration."},
     "validator.engine": {
         "label": "Validator engine",
         "doc": "The coding agent or model provider that settles a disagreement between the "
-               "deterministic checks. Empty: BOSS's model routing decides."},
+               "deterministic checks, set apart from BOSS's global routing."},
     "validator.model": {
         "label": "Validator model",
         "doc": "The model that engine uses for validation. Empty: the engine's default."},
@@ -126,7 +150,7 @@ KNOBS: dict[str, dict[str, Any]] = {
         "label": "Root-cause engine",
         "doc": "The coding agent that investigates problems, with the repos, logs and hosts the "
                "health skill names. Set it apart from validation and from BOSS's routing, for "
-               "example Codex. Empty: BOSS's model routing decides."},
+               "example Codex."},
     "root_cause.model": {
         "label": "Root-cause model",
         "doc": "The model that engine uses for root cause. Empty: the engine's default."},
@@ -160,27 +184,22 @@ KNOBS: dict[str, dict[str, Any]] = {
 
 
 def _detectors() -> dict[str, Any]:
-    """S2's detector registry as JSON, or an empty one while S2 is not installed."""
-    try:
-        from . import settings as s2
-    except Exception:  # noqa: BLE001 — S2 not merged yet: the screen shows the names only
-        return {"detectors": {}, "kind_detectors": {}, "kind_primary": {}}
     detectors = {}
-    for name, params in s2.PARAMS.items():
+    for name, params in vs.PARAMS.items():
         detectors[name] = {
-            "doc": s2.DETECTOR_DOCS.get(name, ""),
+            "doc": vs.DETECTOR_DOCS.get(name, ""),
             "params": {p: {"default": spec.default, "lo": spec.lo, "hi": spec.hi,
                            "unit": spec.unit, "doc": spec.doc, "integer": spec.integer}
                        for p, spec in params.items()},
         }
     return {"detectors": detectors,
-            "kind_detectors": {k: list(v) for k, v in s2.KIND_DETECTORS.items()},
-            "kind_primary": dict(s2.KIND_PRIMARY)}
+            "kind_detectors": {k: list(v) for k, v in vs.KIND_DETECTORS.items()},
+            "kind_primary": dict(vs.KIND_PRIMARY)}
 
 
 def registry() -> dict[str, Any]:
     """Everything the Settings screen explains: knobs, kinds, detectors and their parameters."""
     return {"knobs": KNOBS, "kinds": KIND_DOCS, "aliases": PARAM_ALIASES,
-            "ensembles": list(settings_store.ENSEMBLES),
+            "ensembles": list(vs.ENSEMBLE_RULES),
             "retention_hard_max_days": settings_store.RETENTION_HARD_MAX_DAYS,
             **_detectors()}

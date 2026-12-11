@@ -5,32 +5,33 @@
  * Vigil: "how healthy were we last week?" in one screen.
  *
  *   Health & Reports   Week of Dec 1–7 · <task> · health model v4      [Health] [Reports 12] [Problems 7] [Incidents] [AI SRE]
- *   ┌ Watch · 84 ┐ 99.93% available (traffic-weighted)   36 / 37 regions collected       [Open report]
- *   Big-6 · tier 0  Unhealthy   │ Frontier · tier 1  Healthy 93 │ …       (groups in priority order)
+ *   ┌ Watch · 84 ┐ 99.93% available (traffic-weighted) ▼ 0.04 vs last week   36 / 37 regions collected   [Open report]
+ *   Big-6 · tier 0  Unhealthy 58 │ Frontier · tier 1  Healthy 93 │ …       (groups in priority order)
  *   Region health by day        (a region not collected is grey, never green)
+ *
+ * Everything here is the run's report document (anomaly_report.v1, GET /v1/vigil/reports/{run}/json),
+ * streamed from the Vigil store after the API's permission check; Postgres holds only the run index.
  *
  * It also holds every capability Reliability and AI SRE had (operator, 2026-12-11): the Incidents
  * tab is Reliability's on-call, incident board, learning, autonomy policy and knowledge-graph
  * panel; the AI SRE tab is the capability ledger and the noise report. Both are drawn on the
  * server (their feeds are server reads), so opening one is a navigation, not a client tab switch.
- *
- * Contents come from the run's files on the Vigil store (health.json, problems.json, report/vN.*),
- * streamed by the API after its permission check; Postgres holds only the run index.
  */
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  ArrowSquareOut, FileText, Heartbeat, ListChecks, Lock, LockOpen, Plus,
+  ArrowSquareOut, ChatCircleDots, FileText, Heartbeat, ListChecks, Lock, LockOpen, Plus,
 } from "@phosphor-icons/react";
 
 import { AreaHead, Empty, Skeleton, useUrlState, writeUrl, type HeadTab } from "../infra/kit";
+import { openDockAbout } from "../../lib/dock-subject";
 import {
-  GRADE_TONE, availText, groupsUrl, keptText, manifestUrl, periodText, reportFiles, runFileUrl, runsUrl,
+  GRADE_TONE, availText, dayLabel, keptText, manifestUrl, openProblems, periodText, reportUrl, runFileUrl, runsUrl,
   severityOf, shortDate,
-  type HealthFile, type ProblemFile, type Rollup, type VigilGroup, type VigilManifest, type VigilRun,
+  type ReportDoc, type ReportProblem, type Sparkline, type VigilManifest, type VigilRun,
 } from "../../lib/vigil";
 import {
-  Btn, Card, GradeLegend, GradePill, GradeTile, Heatmap, Pill, ReadError, StoreLine, gradeOfAny, here, useHere, useVigilRead,
+  Btn, Card, GradeLegend, GradeTile, Heatmap, Pill, ReadError, Spark, StoreLine, gradeOfAny, here, useHere, useVigilRead,
   type HeatRow,
 } from "./kit";
 import { vgWrite } from "./write";
@@ -49,9 +50,17 @@ export function readHealthUrl(search: string): HealthUrl {
   return { view: VIEWS.includes(v) ? v : "health", run: q.get("run"), problem: q.get("problem") };
 }
 
-/** The newest run whose report can still be read (complete, not deleted by retention). */
+/** A dry run's index row carries its task id with `-dry` (vigil/tasks.py DRY_SUFFIX): never a report. */
+export const isDryRun = (r: Pick<VigilRun, "task_id">) => r.task_id.endsWith("-dry");
+
+/** The newest real run whose report can still be read (complete, not deleted, not a dry run). */
 export function latestReadable(runs: VigilRun[]): VigilRun | null {
-  return runs.find((r) => r.status === "complete" && r.available) ?? null;
+  return runs.find((r) => r.status === "complete" && r.available && !isDryRun(r)) ?? null;
+}
+
+export function useReport(runId: string | null) {
+  const got = useVigilRead<ReportDoc>(runId ? reportUrl(runId, "json") : null, 300_000);
+  return { ...got, error: got.errorStatus === 404 ? null : got.error };
 }
 
 export function HealthHome({ incidents, sre }: {
@@ -60,12 +69,13 @@ export function HealthHome({ incidents, sre }: {
   const router = useRouter();
   const [url, reread] = useUrlState(readHealthUrl);
   const runs = useVigilRead<{ runs: VigilRun[] }>(runsUrl({ limit: 100 }), 30_000);
-  const all = runs.data?.runs ?? [];
+  const all = (runs.data?.runs ?? []).filter((r) => !isDryRun(r));
   const readable = all.filter((r) => r.status === "complete" && r.available);
   const latest = latestReadable(all);
   const focus = url.run ? all.find((r) => r.run_id === url.run) ?? null : latest;
-  const problemsFile = useRunJson<ProblemFile[] | { problems: ProblemFile[] }>(focus?.available ? focus.run_id : null, "problems.json");
-  const problems = Array.isArray(problemsFile.data) ? problemsFile.data : problemsFile.data?.problems ?? [];
+  const report = useReport(focus?.available && focus.status === "complete" ? focus.run_id : null);
+  const doc = report.data;
+  const problems = openProblems(doc);
   const go = (patch: Record<string, string | null>) => { writeUrl(patch, "push"); reread(); };
   const setTab = (key: string) => {
     const view = key as HealthView;
@@ -73,7 +83,7 @@ export function HealthHome({ incidents, sre }: {
       router.push(here({ area: "health", view, run: null, problem: null }));
       return;
     }
-    go({ view: view === "health" ? null : view, problem: null });
+    go({ view: view === "health" ? null : view, problem: null, ...(view === "reports" ? { run: null } : {}) });
   };
   const tabs: HeadTab[] = [
     { key: "health", label: "Health", tip: "Fleet health for the latest period: grade, availability, groups, regions" },
@@ -82,6 +92,7 @@ export function HealthHome({ incidents, sre }: {
     { key: "incidents", label: "Incidents", tip: "On-call, the incident board, learning and autonomy policy (was Reliability)" },
     { key: "sre", label: "AI SRE", tip: "The AI SRE capability ledger and noise report (was AI SRE)" },
   ];
+  const model = doc?.appendix.health_models?.[0];
 
   return (
     <>
@@ -91,7 +102,7 @@ export function HealthHome({ incidents, sre }: {
         <div className="vg-page-t">
           <h1>Health &amp; Reports</h1>
           <span data-testid="vg-health-sub">
-            {focus ? <>Period {periodText(focus.period_start, focus.period_end)} · task <span className="vg-mono">{focus.task_id}</span> · v{focus.version}</>
+            {doc ? <>Period {periodText(doc.period.start, doc.period.end)} · {doc.task.name}{model?.version ? ` · health model ${model.name ?? ""} v${model.version}` : ""}</>
               : "Scheduled health and anomaly reviews of your fleet"}
           </span>
         </div>
@@ -99,18 +110,20 @@ export function HealthHome({ incidents, sre }: {
       <AreaHead area="vg" title="Health & Reports" tabs={tabs} active={url.view} onTab={setTab} />
       <ReadError error={runs.error} onRetry={runs.refresh} what="The run index" />
       {url.view === "health" ? (
-        runs.loading ? <Skeleton testId="vg-health-loading" /> : focus ? (
-          <FleetOverview run={focus} problems={problems} onOpenReport={() => go({ view: "reports", run: focus.run_id })}
-                         onOpenProblem={(id) => go({ view: "problems", problem: id, run: focus.run_id })} />
-        ) : <NoReportsYet />
+        runs.loading || report.loading ? <Skeleton testId="vg-health-loading" />
+          : focus && doc ? (
+            <FleetOverview run={focus} doc={doc} onOpenReport={() => go({ view: "reports", run: focus.run_id })}
+                           onOpenProblem={(id) => go({ view: "problems", problem: id, run: focus.run_id })} />
+          ) : focus ? <NoReportDoc run={focus} error={report.error} onRetry={report.refresh} /> : <NoReportsYet />
       ) : null}
       {url.view === "reports" ? (
-        url.run && focus ? <ReportView run={focus} onBack={() => go({ run: null })} />
+        url.run && focus ? <ReportView run={focus} doc={doc} versions={all.filter((r) => r.task_id === focus.task_id && r.period_start === focus.period_start)}
+                                       onBack={() => go({ run: null })} onVersion={(id) => go({ run: id })} onChanged={runs.refresh} />
           : <ReportsList runs={all} loading={runs.loading} onOpen={(id) => go({ run: id })} onChanged={runs.refresh} />
       ) : null}
       {url.view === "problems" ? (
-        <ProblemsView run={focus} problems={problems} loading={problemsFile.loading} error={problemsFile.error}
-                      selected={url.problem} onSelect={(id) => go({ problem: id })} />
+        !focus ? <NoReportsYet /> : report.loading ? <Skeleton testId="vg-problems-loading" />
+          : <ProblemsView run={focus} doc={doc} error={report.error} selected={url.problem} onSelect={(id) => go({ problem: id })} />
       ) : null}
     </div>
     {/* The folded tabs render beside the Vigil frame, not inside it: exactly the sections and
@@ -152,231 +165,282 @@ function NoReportsYet() {
   );
 }
 
+function NoReportDoc({ run, error, onRetry }: { run: VigilRun; error: string | null; onRetry: () => void }) {
+  return (
+    <Card testId="vg-fleet-nodoc">
+      <ReadError error={error} onRetry={onRetry} what="This run's report" />
+      <p className="vg-note">The run for {periodText(run.period_start, run.period_end)} wrote no report document. Its files are in the run view.</p>
+      <StoreLine run={run} />
+    </Card>
+  );
+}
+
 // ── screen 1: the fleet overview ─────────────────────────────────────────────────────────────
 
-function FleetOverview({ run, problems, onOpenReport, onOpenProblem }: {
-  run: VigilRun; problems: ProblemFile[]; onOpenReport: () => void; onOpenProblem: (id: string) => void;
+function delta(now: number | null, then: number | null): { text: string; cls: string } | null {
+  if (now === null || then === null || !Number.isFinite(now) || !Number.isFinite(then)) return null;
+  const pts = (now - then) * 100;
+  if (Math.abs(pts) < 0.005) return { text: "— 0.00 pts", cls: "vg-sub" };
+  return { text: `${pts < 0 ? "▼" : "▲"} ${Math.abs(pts).toFixed(2)} pts`, cls: pts < 0 ? "vg-err" : "vg-sub" };
+}
+
+function FleetOverview({ run, doc, onOpenReport, onOpenProblem }: {
+  run: VigilRun; doc: ReportDoc; onOpenReport: () => void; onOpenProblem: (id: string) => void;
 }) {
-  const health = useRunJson<HealthFile>(run.run_id, "health.json");
-  const groupsMeta = useVigilRead<{ groups: VigilGroup[] }>(groupsUrl(), 300_000);
-  const h = health.data;
-  const order = useMemo(() => {
-    const meta = new Map((groupsMeta.data?.groups ?? []).map((g) => [g.name, g]));
-    return [...(h?.groups ?? [])].sort((a, b) => {
-      const ta = meta.get(a.name)?.tier ?? 9, tb = meta.get(b.name)?.tier ?? 9;
-      return ta - tb || (meta.get(a.name)?.sort ?? 0) - (meta.get(b.name)?.sort ?? 0) || a.name.localeCompare(b.name);
-    }).map((g) => ({ ...g, tier: meta.get(g.name)?.tier ?? null, restricted: meta.get(g.name)?.restricted ?? false }));
-  }, [h, groupsMeta.data]);
-  if (health.loading) return <Skeleton testId="vg-fleet-loading" />;
-  if (!h) {
-    return (
-      <Card testId="vg-fleet-nohealth">
-        <ReadError error={health.error} onRetry={health.refresh} what="This run's health" />
-        <p className="vg-note">This run ({periodText(run.period_start, run.period_end)}) wrote no health scores. Its report is under Reports.</p>
-        <div className="vg-acts"><Btn icon={FileText} onClick={onOpenReport}>Open report</Btn></div>
-      </Card>
-    );
-  }
-  const regions = h.regions ?? [];
-  const known = regions.filter((r) => gradeOfAny(r.score, r.grade) !== "unknown");
-  const unknown = regions.filter((r) => gradeOfAny(r.score, r.grade) === "unknown");
-  const rows = heatRows(order, regions, h.daily);
+  const f = doc.fleet;
+  const d = delta(f.availability, f.availability_last_week);
+  const rows = useMemo(() => heatRowsFromReport(doc), [doc]);
+  const problems = openProblems(doc);
   return (
     <div className="vg-col" data-testid="vg-fleet">
       <section className="vg-card vg-fleet" data-testid="vg-fleet-head">
-        <GradeTile score={h.fleet.score} grade={h.fleet.grade} testId="vg-fleet-grade" />
+        <GradeTile score={f.score} grade={f.grade} testId="vg-fleet-grade" />
         <div className="vg-col" style={{ gap: 2 }}>
-          <span className="vg-big" data-testid="vg-fleet-avail">{availText(h.fleet.availability)} available</span>
-          <span className="vg-note">traffic-weighted{h.model ? ` · ${h.model.name} v${h.model.version}` : ""}</span>
+          <span className="vg-big" data-testid="vg-fleet-avail">{availText(f.availability)} available</span>
+          <span className="vg-note">traffic-weighted
+            {d ? <> · <span className={d.cls}>{d.text}</span> vs last week</> : null}
+            {f.availability_4w_avg !== null ? ` · 4-wk avg ${availText(f.availability_4w_avg)}` : ""}</span>
         </div>
         <div className="vg-col" style={{ gap: 2 }}>
-          <span className="vg-big" data-testid="vg-fleet-collected">{known.length} / {regions.length}</span>
-          <span className="vg-note">regions rated{unknown.length ? ` · ${unknown.slice(0, 2).map((r) => r.name).join(", ")}${unknown.length > 2 ? ` +${unknown.length - 2}` : ""} unknown` : ""}</span>
+          <span className="vg-big" data-testid="vg-fleet-collected">{f.regions_collected} / {f.regions_total}</span>
+          <span className="vg-note">regions collected{f.not_collected.length ? ` · ${f.not_collected.slice(0, 2).map((n) => `${n.region}: ${n.reason}`).join("; ")}${f.not_collected.length > 2 ? ` +${f.not_collected.length - 2}` : ""}` : ""}</span>
         </div>
         <span className="vg-spacer" />
         <Btn icon={FileText} testId="vg-open-report" onClick={onOpenReport}>Open report</Btn>
       </section>
-      {order.length ? (
+      {f.why.length ? <p className="vg-note" data-testid="vg-fleet-why">Why: {f.why.slice(0, 3).join(" · ")}</p> : null}
+      {doc.groups.length ? (
         <div className="vg-gcards" data-testid="vg-gcards">
-          {order.map((g) => <GroupCard key={g.name} g={g} regions={regions} />)}
+          {doc.groups.map((g) => {
+            const grade = gradeOfAny(g.score, g.grade);
+            const worst = g.worst_region ? doc.regions.find((r) => r.region === g.worst_region) : null;
+            return (
+              <section key={g.name} className="vg-card vg-gcard" data-testid={`vg-gcard-${g.name}`}>
+                <span className="vg-eyebrow">{g.name} · tier {g.tier}</span>
+                <span className="vg-gval" data-tone={GRADE_TONE[grade]}>{gradeWords(g.score, g.grade)}</span>
+                <span className="vg-s">
+                  {worst ? `worst${g.tier === 0 ? "-of" : ""}: ${worst.region} at ${worst.score === null ? "—" : Math.round(worst.score)} · ` : ""}
+                  {g.regions.length} region{g.regions.length === 1 ? "" : "s"}
+                  {g.availability_control !== null ? ` · control plane ${availText(g.availability_control)}` : ""}
+                  {g.availability_data !== null ? ` · data plane ${availText(g.availability_data)}` : ""}
+                  {g.partial ? " · partial" : ""}
+                </span>
+              </section>
+            );
+          })}
         </div>
       ) : null}
-      <Card title="Region health" sub={h.daily ? "score per region per day; groups in priority order" : "score per region for the period; groups in priority order"}
-            actions={<GradeLegend />} testId="vg-heat-card">
-        <Heatmap days={h.daily?.days ?? []} rows={rows} />
+      <Card title="Region health by day" sub="score per region per day; groups in priority order" actions={<GradeLegend />} testId="vg-heat-card">
+        <Heatmap days={(doc.heatmap.days ?? []).map(dayLabel)} rows={rows} />
       </Card>
       {problems.length ? (
-        <Card title="Latest problems" sub={`${problems.length} in this period`} testId="vg-latest-problems">
+        <Card title="Latest problems" sub={`${problems.length} open in this period`} testId="vg-latest-problems">
           <div className="vg-col" style={{ gap: 8 }}>
             {problems.slice(0, 5).map((p) => <ProblemCard key={p.id} p={p} onOpen={() => onOpenProblem(p.id)} />)}
           </div>
         </Card>
-      ) : null}
+      ) : <p className="vg-note" data-testid="vg-no-problems">No open problems in this period.</p>}
       <StoreLine run={run} />
     </div>
   );
 }
 
-function GroupCard({ g, regions }: { g: Rollup & { tier: number | null; restricted: boolean }; regions: Rollup[] }) {
-  const grade = gradeOfAny(g.score, g.grade);
-  const worst = g.worst ? regions.find((r) => r.name === g.worst) : null;
-  return (
-    <section className="vg-card vg-gcard" data-testid={`vg-gcard-${g.name}`}>
-      <span className="vg-eyebrow">{g.name}{g.tier !== null ? ` · tier ${g.tier}` : ""}</span>
-      <span className="vg-gval" data-tone={GRADE_TONE[grade]}><GradeWords score={g.score} grade={g.grade} /></span>
-      <span className="vg-s">
-        {worst ? `worst: ${worst.name} at ${worst.score === null ? "—" : Math.round(worst.score)} · ` : ""}
-        {g.members.length} region{g.members.length === 1 ? "" : "s"} · {availText(g.availability)}
-        {g.restricted ? " · restricted view" : ""}{g.partial ? " · partial" : ""}
-      </span>
-    </section>
-  );
-}
-
-function GradeWords({ score, grade }: { score: number | null; grade?: string | null }) {
+export function gradeWords(score: number | null, grade?: string | null): string {
   const g = gradeOfAny(score, grade);
   const words = { healthy: "Healthy", watch: "Watch", at_risk: "At risk", unhealthy: "Unhealthy", unknown: "Unknown" }[g];
-  return <>{words}{score !== null && score !== undefined && g !== "unknown" ? ` ${Math.round(score)}` : ""}</>;
+  return `${words}${score !== null && score !== undefined && g !== "unknown" ? ` ${Math.round(score)}` : ""}`;
 }
 
-/** Group rows, each followed by its regions (worst first), for the heatmap. */
-export function heatRows(groups: Rollup[], regions: Rollup[], daily?: HealthFile["daily"]): HeatRow[] {
-  const byName = new Map(regions.map((r) => [r.name, r]));
+/** Heatmap rows from the report: each group (tier order) with its week score, then its regions
+ *  (worst first) with their day cells; a region in no group last. Group rows have no day cells:
+ *  the report scores days per region only, and nothing here invents a group's day. */
+export function heatRowsFromReport(doc: Pick<ReportDoc, "groups" | "regions" | "heatmap">): HeatRow[] {
+  const cells = new Map((doc.heatmap.rows ?? []).map((r) => [r.region, r.cells.map((c) => c.score)]));
+  const days = doc.heatmap.days ?? [];
+  const region = (name: string): HeatRow => {
+    const r = doc.regions.find((x) => x.region === name);
+    return { name, days: cells.get(name) ?? days.map(() => null), week: r?.score ?? null };
+  };
   const used = new Set<string>();
-  const row = (r: Rollup, group: boolean): HeatRow => ({
-    name: group ? r.name : r.name, group,
-    days: daily ? (daily.scores[r.name] ?? daily.days.map(() => null)) : [],
-    week: r.score,
-  });
   const out: HeatRow[] = [];
-  for (const g of groups) {
-    out.push(row(g, true));
-    const members = g.members.map((m) => byName.get(m)).filter((r): r is Rollup => Boolean(r))
-      .sort((a, b) => (a.score ?? -1) - (b.score ?? -1));
-    for (const m of members) { out.push(row(m, false)); used.add(m.name); }
+  for (const g of doc.groups) {
+    out.push({ name: `${g.name} · tier ${g.tier}`, group: true, days: [], week: g.score });
+    const members = [...g.regions].sort((a, b) => (region(a).week ?? -1) - (region(b).week ?? -1));
+    for (const m of members) { out.push(region(m)); used.add(m); }
   }
-  const rest = regions.filter((r) => !used.has(r.name));
-  if (rest.length) {
-    if (groups.length) out.push({ name: "No group", group: true, days: daily ? daily.days.map(() => null) : [], week: null });
-    for (const r of rest) out.push(row(r, false));
-  }
+  const rest = doc.regions.map((r) => r.region).filter((r) => !used.has(r));
+  if (rest.length && doc.groups.length) out.push({ name: "No group", group: true, days: [], week: null });
+  for (const r of rest) out.push(region(r));
   return out;
 }
 
 // ── problems ─────────────────────────────────────────────────────────────────────────────────
 
-export function ProblemCard({ p, onOpen }: { p: ProblemFile; onOpen: () => void }) {
+const VERDICT: Record<string, { word: string; tone: "ok" | "warn" | "bad" | "mut" }> = {
+  confirmed: { word: "Confirmed", tone: "ok" }, inconclusive: { word: "Inconclusive", tone: "warn" },
+  rejected: { word: "Rejected", tone: "mut" }, unvalidated: { word: "Not validated", tone: "mut" },
+};
+
+/** The report's sparkline (epoch times) as the Spark component draws it: the window as indices. */
+export function sparkProps(sp: Sparkline | null | undefined): { values: (number | null)[]; lo: (number | null)[]; hi: (number | null)[]; window: [number, number] | null } | null {
+  if (!sp || !sp.t?.length) return null;
+  const idx = (ts: number) => {
+    const i = sp.t.findIndex((t) => t >= ts);
+    return i < 0 ? sp.t.length - 1 : i;
+  };
+  return { values: sp.v, lo: sp.band_lo, hi: sp.band_hi, window: [idx(sp.window[0]), idx(sp.window[1])] };
+}
+
+function rootCauseSteps(rc: Record<string, unknown> | null): [string, string][] {
+  if (!rc) return [];
+  return ([["Cause", rc.cause], ["First failure", rc.first_failure], ["Impact", rc.impact]] as [string, unknown][])
+    .filter(([, v]) => typeof v === "string" && v) as [string, string][];
+}
+
+export function ProblemCard({ p, onOpen }: { p: ReportProblem; onOpen: () => void }) {
   const sev = severityOf(p.severity);
+  const v = VERDICT[p.verdict] ?? VERDICT.unvalidated;
+  const spark = sparkProps(p.sparkline);
+  const first = [...p.findings].sort((a, b) => a.start_ts - b.start_ts)[0];
+  const steps = rootCauseSteps(p.root_cause);
   return (
     <article className="vg-prob" data-testid={`vg-prob-${p.id}`}>
       <div className="vg-sev" data-sev={sev.bar} aria-hidden />
       <div className="vg-body">
         <div className="vg-head" style={{ gap: 8 }}>
-          <h3 className="vg-h3">{problemTitle(p)}</h3>
+          <h3 className="vg-h3">{p.title}</h3>
           <Pill tone={sev.tone}>{sev.word} · {p.severity}</Pill>
-          <Pill tone={p.status === "new" ? "warn" : "mut"}>{p.status}</Pill>
+          <Pill tone={v.tone}>{v.word}</Pill>
+          {p.status !== "new" ? <Pill tone="mut">{p.status}</Pill> : null}
         </div>
+        {spark ? <Spark {...spark} label={`${p.sparkline?.signal ?? "signal"} against its normal range`} /> : null}
         <div className="vg-tags">
-          {p.regions.slice(0, 4).map((r, i) => <span key={r} className="vg-tag">{i === 0 && p.origin ? `${r} first` : r}</span>)}
+          {p.regions.slice(0, 4).map((r) => (
+            <span key={r} className="vg-tag">{first?.region === r && first.start ? `${r} first, ${first.start.slice(11, 16)}` : r}</span>
+          ))}
           {p.regions.length > 4 ? <span className="vg-tag">+{p.regions.length - 4} more</span> : null}
-          <span className="vg-tag">{new Date(p.start * 1000).toISOString().slice(5, 16).replace("T", " ")} UTC</span>
+          {first?.z !== null && first?.z !== undefined ? <span className="vg-tag">z {first.z.toFixed(1)}</span> : null}
         </div>
-        {p.origin_reason ? <p className="vg-note">{p.origin_reason}</p> : null}
+        {steps.length ? (
+          <div className="vg-rca">
+            {steps.map(([k, val], i) => <React.Fragment key={k}>{i ? <i aria-hidden>→</i> : null}<span>{k}: {val}</span></React.Fragment>)}
+          </div>
+        ) : null}
       </div>
       <div className="vg-side">
-        <span className="vg-eyebrow">Signals</span>
-        {p.signals.slice(0, 3).map((s) => <span key={s} className="vg-mono">{s}</span>)}
+        <span className="vg-eyebrow">Customer impact</span>
+        {p.tickets.length ? p.tickets.slice(0, 3).map((t, i) => <span key={String(t.key ?? i)}>{String(t.key ?? "")} {String(t.title ?? "")}</span>)
+          : <span className="vg-s">No matching tickets</span>}
         <button type="button" className="text-link" onClick={onOpen} data-testid={`vg-prob-open-${p.id}`}>Open problem</button>
       </div>
     </article>
   );
 }
 
-export function problemTitle(p: ProblemFile): string {
-  const what = p.services.length ? p.services.slice(0, 2).join(", ") : p.signals.slice(0, 2).join(", ");
-  return `${what} · ${p.signals[0] ?? "anomaly"} · ${p.regions.length} region${p.regions.length === 1 ? "" : "s"}`;
-}
-
-function ProblemsView({ run, problems, loading, error, selected, onSelect }: {
-  run: VigilRun | null; problems: ProblemFile[]; loading: boolean; error: string | null;
-  selected: string | null; onSelect: (id: string | null) => void;
+function ProblemsView({ run, doc, error, selected, onSelect }: {
+  run: VigilRun; doc: ReportDoc | null; error: string | null; selected: string | null; onSelect: (id: string | null) => void;
 }) {
-  if (!run) return <NoReportsYet />;
-  if (loading) return <Skeleton testId="vg-problems-loading" />;
+  const problems = openProblems(doc);
   const one = selected ? problems.find((p) => p.id === selected) ?? null : null;
   if (one) return <ProblemDetail run={run} p={one} onBack={() => onSelect(null)} />;
   return (
     <div className="vg-col" data-testid="vg-problems">
       <ReadError error={error} what="This run's problems" />
-      <span className="vg-sub">Period {periodText(run.period_start, run.period_end)} · ranked by severity, then region tier</span>
-      {!problems.length ? <Empty testId="vg-problems-empty">No problems in this period: nothing passed detection and validation.</Empty>
-        : [...problems].sort((a, b) => b.severity - a.severity).map((p) => <ProblemCard key={p.id} p={p} onOpen={() => onSelect(p.id)} />)}
+      <span className="vg-sub">Period {periodText(run.period_start, run.period_end)} · ranked by severity, then region tier, then customer impact</span>
+      {!problems.length ? <Empty testId="vg-problems-empty">No open problems in this period: nothing passed detection and validation.</Empty>
+        : problems.map((p) => <ProblemCard key={p.id} p={p} onOpen={() => onSelect(p.id)} />)}
+      {doc?.pattern_shifts.length ? (
+        <Card title="Weekly pattern shifts" sub="findings, not incidents" testId="vg-shifts">
+          <div className="vg-tags">{doc.pattern_shifts.map((f) => <span key={f.id} className="vg-tag">{f.region} · {f.signal}</span>)}</div>
+        </Card>
+      ) : null}
     </div>
   );
 }
 
-/** Screen 7: one problem. Regions in the order it reached them; validation, tickets and root
- *  cause from the run's files when the pipeline wrote them. */
-function ProblemDetail({ run, p, onBack }: { run: VigilRun; p: ProblemFile; onBack: () => void }) {
+/** Screen 7: one problem. Its findings in the order they started, each with its validation
+ *  checks; tickets; the root cause and the way to ask for one. */
+function ProblemDetail({ run, p, onBack }: { run: VigilRun; p: ReportProblem; onBack: () => void }) {
   const sev = severityOf(p.severity);
-  const rca = useRunJson<Record<string, unknown>>(run.run_id, `rca/${p.id}.json`);
-  const lead = [...(p.lead_lag ?? [])];
-  const regionsInOrder = lead.length ? lead.map((l) => String(l.region ?? "")).filter(Boolean) : p.regions;
+  const v = VERDICT[p.verdict] ?? VERDICT.unvalidated;
+  const spark = sparkProps(p.sparkline);
+  const findings = [...p.findings].sort((a, b) => a.start_ts - b.start_ts);
+  const t0 = findings[0]?.start_ts;
+  const steps = rootCauseSteps(p.root_cause);
+  const ask = (question: string) => openDockAbout({ subject: null, question, role: null, history: "push" });
   return (
     <div className="vg-col" data-testid="vg-problem">
       <div className="vg-head">
         <button type="button" className="text-link" onClick={onBack} data-testid="vg-problem-back">← Problems</button>
-        <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>{problemTitle(p)}</h2>
+        <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>{p.title}</h2>
         <Pill tone={sev.tone}>{sev.word} · {p.severity}</Pill>
-        <Pill tone={p.status === "new" ? "warn" : "mut"}>{p.status}</Pill>
+        <Pill tone={v.tone}>{v.word}</Pill>
       </div>
       <div className="vg-row">
         <Card title="Regions, in the order it started" testId="vg-problem-regions">
+          {spark ? <Spark {...spark} label={`${p.sparkline?.signal ?? "signal"} in ${findings[0]?.region ?? "the origin region"}`} /> : null}
           <div className="vg-col" style={{ gap: 6 }}>
-            {regionsInOrder.map((r, i) => {
-              const l = lead.find((x) => x.region === r);
-              return (
-                <div key={r} className="vg-head" style={{ justifyContent: "space-between" }}>
-                  <span className="vg-mono" style={{ fontSize: 12 }}>
-                    {i === 0 ? "origin · " : ""}{r}{l?.lag_s ? ` · +${Math.round(Number(l.lag_s) / 60)} min` : ""}
-                  </span>
-                </div>
-              );
-            })}
+            {findings.map((f, i) => (
+              <div key={f.id} className="vg-head" style={{ justifyContent: "space-between" }} data-testid={`vg-finding-${f.id}`}>
+                <span className="vg-mono" style={{ fontSize: 12 }}>
+                  {f.start?.slice(11, 16) ?? "—"} · {f.region ?? "—"} · {f.signal}{i === 0 ? " · origin" : t0 !== undefined ? ` · +${Math.round((f.start_ts - t0) / 60)} min` : ""}
+                </span>
+                <span className="vg-tags">
+                  {f.z !== null ? <Pill tone={f.severity >= 60 ? "bad" : "warn"}>z {f.z.toFixed(1)}</Pill> : null}
+                  <Pill tone={(VERDICT[f.verdict] ?? VERDICT.unvalidated).tone}>{(VERDICT[f.verdict] ?? VERDICT.unvalidated).word}</Pill>
+                </span>
+              </div>
+            ))}
           </div>
-          {p.origin_reason ? <p className="vg-note">{p.origin_reason}</p> : null}
+          {p.origin.reason ? <p className="vg-note">{p.origin.reason}</p> : null}
         </Card>
-        <Card title="What it touched" testId="vg-problem-scope">
-          <dl className="vg-kv">
-            <dt>Services</dt><dd>{p.services.join(", ") || "—"}</dd>
-            <dt>Signals</dt><dd className="vg-mono">{p.signals.join(", ")}</dd>
-            <dt>Window</dt><dd className="vg-mono">{new Date(p.start * 1000).toISOString().slice(0, 16).replace("T", " ")} → {new Date(p.end * 1000).toISOString().slice(11, 16)} UTC</dd>
-            <dt>Findings</dt><dd>{p.finding_ids.length}</dd>
-          </dl>
+        <Card title="Validation" sub="deterministic checks; an agent only settles disagreements" testId="vg-problem-checks">
+          {findings.some((f) => f.checks.length) ? (
+            <div className="vg-col" style={{ gap: 4 }}>
+              {findings.flatMap((f) => f.checks.map((c, i) => {
+                const ok = c.ok ?? c.passed;
+                return (
+                  <div key={`${f.id}-${i}`} className="vg-head" style={{ justifyContent: "space-between", fontSize: 12.5 }}>
+                    <span>{String(c.name ?? c.check ?? "check")}{findings.length > 1 ? ` · ${f.region}` : ""}{c.detail ? <span className="vg-s"> · {String(c.detail)}</span> : null}</span>
+                    <span style={{ color: ok === false ? "var(--red)" : ok === true ? "var(--green)" : "var(--amber)" }}>{ok === false ? "failed" : ok === true ? "passed" : String(c.verdict ?? "—")}</span>
+                  </div>
+                );
+              }))}
+            </div>
+          ) : <p className="vg-note">No validation checks recorded for this problem.</p>}
         </Card>
       </div>
-      <Card title="Root cause" testId="vg-problem-rca">
-        <ReadError error={rca.error} what="The root cause" />
-        {rca.data ? <RcaFlow rca={rca.data} /> : <p className="vg-note">No root cause yet. Critical problems get one on their own (at most 3 a run); the rest wait for a click.</p>}
-      </Card>
+      <div className="vg-row">
+        <Card title="Root cause" testId="vg-problem-rca">
+          {steps.length ? (
+            <>
+              {typeof p.root_cause?.confidence === "number" ? <Pill tone="info">Confidence {(p.root_cause.confidence as number).toFixed(2)}</Pill> : null}
+              <div className="vg-rca">
+                {steps.map(([k, val], i) => <React.Fragment key={k}>{i ? <i aria-hidden>→</i> : null}<span><b>{k}</b> · {val}</span></React.Fragment>)}
+              </div>
+            </>
+          ) : (
+            <>
+              <p className="vg-note">No root cause yet. Critical problems get one on their own (at most 3 a run); the rest wait for a click.</p>
+              <div className="vg-acts">
+                <Btn icon={ChatCircleDots} primary testId="vg-problem-ask-rca"
+                     title="A BOSS agent investigates with the repos, logs and hosts the health skill names"
+                     onClick={() => ask(`Find the root cause of Vigil problem "${p.title}" (run ${run.run_id}, problem ${p.id}), using the health skill's repos, logs and hosts.`)}>
+                  Find the root cause</Btn>
+              </div>
+            </>
+          )}
+        </Card>
+        <Card title="Customer impact" testId="vg-problem-tickets">
+          {p.tickets.length ? p.tickets.map((t, i) => (
+            <div key={String(t.key ?? i)} className="vg-head" style={{ gap: 6 }}>
+              <span className="vg-mono">{String(t.key ?? "")}</span><span>{String(t.title ?? "")}</span>
+              {typeof t.url === "string" ? <a className="text-link" href={t.url} target="_blank" rel="noreferrer"><ArrowSquareOut size={12} aria-hidden /></a> : null}
+            </div>
+          )) : <p className="vg-note">No tickets in the window share a service, region or error signature.</p>}
+        </Card>
+      </div>
       <StoreLine run={run} />
-    </div>
-  );
-}
-
-/** Cause → first failure → impact, as the wireframe draws it. Whatever the file names them. */
-function RcaFlow({ rca }: { rca: Record<string, unknown> }) {
-  const steps = [["Cause", rca.cause], ["First failure", rca.first_failure], ["Impact", rca.impact]]
-    .filter(([, v]) => typeof v === "string" && v) as [string, string][];
-  return (
-    <div className="vg-col">
-      {typeof rca.confidence === "number" ? <Pill tone="info">Confidence {rca.confidence.toFixed(2)}</Pill> : null}
-      <div className="vg-rca">
-        {steps.map(([k, v], i) => (
-          <React.Fragment key={k}>{i ? <i aria-hidden>→</i> : null}<span><b>{k}</b> · {v}</span></React.Fragment>
-        ))}
-      </div>
-      {!steps.length && typeof rca.summary === "string" ? <p className="vg-note">{rca.summary}</p> : null}
     </div>
   );
 }
@@ -395,9 +459,9 @@ function ReportsList({ runs, loading, onOpen, onChanged }: {
           <thead><tr><th>Period</th><th>Task</th><th>State</th><th>Found</th><th>Data</th><th /></tr></thead>
           <tbody>
             {runs.map((r) => (
-              <tr key={r.run_id} data-testid={`vg-report-${r.run_id}`} data-clickable={r.available || undefined}
+              <tr key={r.run_id} data-testid={`vg-report-${r.run_id}`} data-clickable={(r.available && r.status === "complete") || undefined}
                   onClick={() => { if (r.available && r.status === "complete") onOpen(r.run_id); }}>
-                <td><div className="vg-t">{periodText(r.period_start, r.period_end)}</div><div className="vg-s">v{r.version} · {shortDate(r.created_at)}</div></td>
+                <td className="vg-nowrap"><div className="vg-t">{periodText(r.period_start, r.period_end)}</div><div className="vg-s">v{r.version} · {shortDate(r.created_at)}</div></td>
                 <td className="vg-mono">{r.task_id}</td>
                 <td><RunState run={r} /></td>
                 <td className="vg-s">{countsText(r.counts)}</td>
@@ -412,20 +476,28 @@ function ReportsList({ runs, loading, onOpen, onChanged }: {
   );
 }
 
-export function RunState({ run }: { run: VigilRun }) {
+export function RunState({ run }: { run: Pick<VigilRun, "tombstone" | "status" | "expires_at" | "legal_hold"> }) {
   if (run.tombstone) return <Pill tone="mut" title={keptText(run)}>Deleted</Pill>;
   if (run.status === "running") return <Pill tone="info">Running</Pill>;
   if (run.status === "failed") return <Pill tone="bad">Failed</Pill>;
   return <Pill tone="ok">Complete</Pill>;
 }
 
+const COUNT_WORDS: Record<string, string> = {
+  problems_new: "new problems", problems_ongoing: "ongoing", problems_recurring: "recurring", problems_resolved: "resolved",
+  pattern_shifts: "pattern shifts", rejected: "rejected", inconclusive: "inconclusive", regions_not_collected: "not collected",
+};
+
+/** The run index's counts in words, the ones a person reads first; zeros and the version left out. */
 export function countsText(c: Record<string, number>): string {
-  const parts = Object.entries(c ?? {}).filter(([, v]) => Number.isFinite(v)).map(([k, v]) => `${v} ${k.replace(/_/g, " ")}`);
-  return parts.length ? parts.slice(0, 3).join(" · ") : "—";
+  const parts = Object.entries(c ?? {})
+    .filter(([k, v]) => Number.isFinite(v) && v > 0 && k !== "report_version")
+    .map(([k, v]) => `${v} ${COUNT_WORDS[k] ?? k.replace(/_/g, " ")}`);
+  return parts.length ? parts.slice(0, 3).join(" · ") : "nothing found";
 }
 
 function HoldButton({ run, onChanged }: { run: VigilRun; onChanged: () => void }) {
-  const [busy, setBusy] = React.useState(false);
+  const [busy, setBusy] = useState(false);
   if (run.tombstone) return null;
   const flip = async () => {
     const reason = run.legal_hold ? "" : window.prompt("Why hold this run's data past retention? (recorded in the audit log)") ?? null;
@@ -443,57 +515,63 @@ function HoldButton({ run, onChanged }: { run: VigilRun; onChanged: () => void }
   );
 }
 
-/** Screen 6: the rendered report, newest version first, with what retention says about it. */
-function ReportView({ run, onBack }: { run: VigilRun; onBack: () => void }) {
-  const manifest = useRunManifest(run.run_id);
-  const health = useRunJson<HealthFile>(run.run_id, "health.json");
-  const html = reportFiles(manifest.data?.manifest, "html");
-  const [version, setVersion] = React.useState<string | null>(null);
-  const shown = version ?? html[0] ?? null;
-  const h = health.data;
+/** Screen 6: the rendered report, its versions, and what retention says about it. */
+function ReportView({ run, doc, versions, onBack, onVersion, onChanged }: {
+  run: VigilRun; doc: ReportDoc | null; versions: VigilRun[]; onBack: () => void; onVersion: (runId: string) => void; onChanged: () => void;
+}) {
+  const f = doc?.fleet;
+  const sorted = [...versions].sort((a, b) => b.version - a.version);
   return (
     <div className="vg-col" data-testid="vg-report-view">
       <div className="vg-head">
         <button type="button" className="text-link" onClick={onBack} data-testid="vg-report-back">← Reports</button>
-        {h ? <GradeTile score={h.fleet.score} grade={h.fleet.grade} testId="vg-report-grade" /> : null}
-        <div className="vg-col" style={{ gap: 2 }}>
-          <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>{run.task_id} · {periodText(run.period_start, run.period_end)}</h2>
-          <span className="vg-note">{h ? <>Availability {availText(h.fleet.availability)} · </> : null}{countsText(run.counts)} · <b>{keptText(run)}</b></span>
+        {f ? <GradeTile score={f.score} grade={f.grade} testId="vg-report-grade" /> : null}
+        <div className="vg-col" style={{ gap: 2, flex: "1 1 260px" }}>
+          <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>{doc?.task.name ?? run.task_id} · {periodText(run.period_start, run.period_end)}</h2>
+          <span className="vg-note">
+            {f && doc ? <>Availability {availText(f.availability)} · {openProblems(doc).length} problems · {f.regions_collected}/{f.regions_total} regions · </> : null}
+            <b>{keptText(run)}</b></span>
         </div>
-        <span className="vg-spacer" />
-        {html.length > 1 ? (
+        {sorted.length > 1 ? (
           <label className="vg-sub">Version{" "}
-            <select className="input" value={shown ?? ""} onChange={(e) => setVersion(e.target.value)} data-testid="vg-report-version">
-              {html.map((p) => <option key={p} value={p}>{p.replace(/^report\/|\.html$/g, "")}</option>)}
+            <select className="input" value={run.run_id} onChange={(e) => onVersion(e.target.value)} data-testid="vg-report-version"
+                    style={{ minHeight: 30, padding: "4px 8px" }}>
+              {sorted.map((r) => <option key={r.run_id} value={r.run_id}>v{r.version} · {shortDate(r.created_at)}</option>)}
             </select>
           </label>
-        ) : null}
-        {shown ? (
-          <a className="button secondary vg-sm" href={runFileUrl(run.run_id, shown)} target="_blank" rel="noreferrer" data-testid="vg-report-open-new">
-            <ArrowSquareOut size={15} aria-hidden />Open on its own</a>
-        ) : null}
+        ) : <Pill tone="mut">v{run.version}</Pill>}
+        <a className="button secondary vg-sm" href={reportUrl(run.run_id, "html")} target="_blank" rel="noreferrer" data-testid="vg-report-open-new">
+          <ArrowSquareOut size={15} aria-hidden />Open on its own</a>
+        <a className="button secondary vg-sm" href={reportUrl(run.run_id, "markdown")} download data-testid="vg-report-md"
+           title="The same report as Markdown, for a repo or a wiki"><FileText size={15} aria-hidden />Markdown</a>
+        <a className="button secondary vg-sm" href={reportUrl(run.run_id, "confluence")} download data-testid="vg-report-confluence"
+           title="Confluence storage format; publishing to Confluence goes through an approval"><FileText size={15} aria-hidden />Confluence</a>
+        <HoldButton run={run} onChanged={onChanged} />
       </div>
-      {h?.groups?.length ? (
+      {doc?.groups.length ? (
         <div className="vg-gcards">
-          {h.groups.slice(0, 4).map((g) => (
-            <section key={g.name} className="vg-card vg-gcard"><span className="vg-eyebrow">{g.name}</span>
-              <GradePill score={g.score} grade={g.grade} /><span className="vg-s">{availText(g.availability)}</span></section>
-          ))}
+          {doc.groups.slice(0, 4).map((g) => {
+            const grade = gradeOfAny(g.score, g.grade);
+            return (
+              <section key={g.name} className="vg-card vg-gcard">
+                <span className="vg-eyebrow">{g.name}</span>
+                <span className="vg-gval" data-tone={GRADE_TONE[grade]}>{g.score === null ? "—" : Math.round(g.score)}</span>
+                <span className="vg-s">{g.worst_region ? `${g.worst_region} worst · ` : ""}{availText(g.availability)}</span>
+              </section>
+            );
+          })}
         </div>
       ) : null}
-      <ReadError error={manifest.error} onRetry={manifest.refresh} what="This run's files" />
-      {manifest.loading ? <Skeleton testId="vg-report-loading" /> : shown ? (
-        // Sandboxed: the API serves it with a CSP sandbox too, so a report can run nothing.
-        <iframe className="vg-report-frame" title={`Report ${run.task_id} ${periodText(run.period_start, run.period_end)}`}
-                sandbox="" src={runFileUrl(run.run_id, shown)} data-testid="vg-report-frame" />
-      ) : (
-        <Card testId="vg-report-nohtml">
-          <p className="vg-note">This run holds no rendered report. Its files:</p>
-          <div className="vg-tags">{(manifest.data?.manifest.files ?? []).map((f) => (
-            <a key={f.path} className="vg-tag" href={runFileUrl(run.run_id, f.path)} target="_blank" rel="noreferrer">{f.path}</a>
-          ))}</div>
-        </Card>
-      )}
+      {/* Sandboxed: the API serves it with a CSP sandbox too, so a report can run nothing. */}
+      <iframe className="vg-report-frame" title={`Report ${run.task_id} ${periodText(run.period_start, run.period_end)}`}
+              sandbox="" src={reportUrl(run.run_id, "html")} data-testid="vg-report-frame" />
+      {doc ? (
+        <p className="vg-note" data-testid="vg-report-appendix">
+          <b>Appendix.</b> Health model: {doc.appendix.health_models.map((m) => `${m.name ?? "standard"} v${m.version ?? "?"}`).join(", ")}.
+          {" "}Coverage: {doc.fleet.regions_collected}/{doc.fleet.regions_total} regions. Rejected: {doc.appendix.rejected.length}.
+          {" "}Cost {doc.appendix.cost.usd !== undefined ? `$${Number(doc.appendix.cost.usd).toFixed(2)}` : "—"}. <b>{doc.appendix.retention}</b>
+        </p>
+      ) : null}
       <StoreLine run={run} />
     </div>
   );

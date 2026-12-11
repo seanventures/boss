@@ -67,6 +67,7 @@
 .vg-table tr[data-clickable="true"] { cursor: pointer; }
 .vg-table tr[data-clickable="true"]:hover td { background: var(--raised); }
 .vg-t { font-weight: 600; }
+.vg-table .vg-nowrap { white-space: nowrap; }
 .vg-s { color: var(--muted); font-size: 12px; }
 
 /* key/value list */
@@ -181,6 +182,7 @@
 .vg-knob-c .vg-doc { color: var(--muted); font-size: 12px; margin: 0; max-width: 80ch; }
 .vg-knob-in { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .vg-knob-in .input, .vg-knob-in select.input { max-width: 220px; min-height: 30px; padding: 4px 8px; }
+.vg-knob-in select.input, .vg-knob-in input[list] { max-width: 320px; width: 100%; }
 .vg-knob-in input[type="range"] { flex: 1 1 200px; max-width: 360px; accent-color: var(--accent); }
 .vg-knob[data-changed="true"] .vg-knob-l::after { content: "changed"; font: 600 10px var(--sans); color: var(--amber); }
 .vg-det { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
