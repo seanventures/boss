@@ -67,11 +67,28 @@ def render(doc: Mapping[str, Any]) -> str:
                              f"{_cell(x['signal'])} | {x['kind']} {x['direction']} | {x['start']} "
                              f"| {x['severity']} | {x['verdict']} |")
             if p.get("tickets"):
-                lines += ["", "Tickets: " + ", ".join(f"{t.get('key')} {t.get('title')}"
-                                                      for t in p["tickets"])]
+                lines += ["", "Tickets: " + ", ".join(
+                    f"{t.get('key')} {t.get('title')}"
+                    + (f" ({'; '.join(t.get('reasons') or [])})" if t.get("reasons") else "")
+                    for t in p["tickets"])]
             rc = p.get("root_cause")
-            lines += ["", f"Root cause: {rc.get('summary') if isinstance(rc, dict) else rc}"
-                      if rc else "Root cause: not investigated yet.", ""]
+            if isinstance(rc, dict) and rc.get("cause") and rc.get("status") not in (
+                    "failed", "incomplete"):
+                conf = rc.get("confidence")
+                lines += ["", f"**Root cause** ({rc.get('status')}"
+                          + (f", confidence {float(conf):.0%}" if isinstance(conf, (int, float))
+                             else "") + ")", "",
+                          f"- Cause: {rc.get('cause')}",
+                          f"- First failure: {rc.get('first_failure')}",
+                          f"- Impact: {rc.get('impact')}"]
+                if rc.get("suggested_fix"):
+                    lines.append(f"- Suggested fix: {rc.get('suggested_fix')}")
+                for e in rc.get("evidence") or []:
+                    lines.append(f"- Evidence ({e.get('kind')}): {e.get('title')} {e.get('ref')}")
+                lines.append("")
+            else:
+                lines += ["", f"Root cause: {rc.get('summary') if isinstance(rc, dict) else rc}"
+                          if rc else "Root cause: not investigated yet.", ""]
     lines += ["", f"## Resolved since the last report ({len(probs['resolved'])})", ""]
     lines += [f"- {r.get('id')}" for r in probs["resolved"]] or ["None."]
     lines += ["", f"## Weekly pattern shifts ({len(doc['pattern_shifts'])})", ""]
@@ -80,8 +97,15 @@ def render(doc: Mapping[str, Any]) -> str:
     for key, heading in (("customer_impact", "Customer impact"),
                          ("changes", "Changes in the period"), ("alert_hygiene", "Alert hygiene")):
         lines += ["", f"## {heading}", ""]
-        lines += [f"- {i.get('title') if isinstance(i, dict) else i}" for i in doc[key]] or \
-            ["Nothing recorded."]
+        lines += [f"- {(i.get('key') + ' ') if isinstance(i, dict) and i.get('key') else ''}"
+                  f"{i.get('title') if isinstance(i, dict) else i}"
+                  + (f" ({'; '.join(i.get('reasons') or [])})"
+                     if isinstance(i, dict) and i.get("reasons") else "")
+                  for i in doc[key]] or ["Nothing recorded."]
+        if key == "customer_impact" and doc.get("customer_impact_spikes"):
+            lines += ["", "Ticket spikes no problem explains:"] + [
+                f"- {sp['start']}: {sp['count']} tickets (usually {sp['usual_per_hour']}/h)"
+                for sp in doc["customer_impact_spikes"]]
     lines += ["", "## Actions", ""]
     lines += [f"- {a['action']}: {a['why']}" for a in doc["actions"]] or ["No actions."]
     ap = doc["appendix"]

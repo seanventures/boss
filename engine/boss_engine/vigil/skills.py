@@ -1,0 +1,680 @@
+"""Health skills: the skill kind ``health_model`` (DESIGN §6.2; BUILD decision 9).
+
+A health skill is the customer's own definition of "healthy" for some services, plus the
+context Vigil's validator and root-cause agents investigate with. It is a BOSS SKILL: a row in
+``skill_definitions`` of the org's Operations project, versioned by ``skill_versions``, changed
+only through a diff a person approves (``change_consent``), given to the Vigil roles through
+``role_skills``, and read by those agents as a playbook. Its kind is declared in its content:
+the skill's body is a short heading and ONE fenced YAML document whose ``kind`` is
+``health_model`` (so every skill surface — the Skills page, versions, diffs, sources, grants —
+works unchanged, and ``is_health_model`` tells the kind apart).
+
+THE SCHEMA (``schema: vigil.health_model/v1``)::
+
+    kind: health_model
+    schema: vigil.health_model/v1
+    name: checkout-fleet                 # required
+    description: What this model is for.
+    services: [checkout-api, payments-db]   # or "*"
+    planes: {data-plane-request-rate: data, control-plane-5xx-ratio: control}
+    slis:                                # component -> the signal (and optional query) it reads
+      availability: {signal: data-plane-availability, source: request}   # request|probe|time
+      latency: {signal: data-plane-p99-latency}
+      errors: {signal: data-plane-5xx-ratio}
+    targets: {availability: 0.995, error_slo: 0.99, latency_share: 0.95,
+              latency: {data-plane-p99-latency: 0.5}}
+    weights: {availability: 0.5, latency: 0.2, errors: 0.15, saturation: 0.1, anomaly: 0.05}
+    grades: {healthy: 90, watch: 75, at_risk: 60}
+    availability_cap: 69
+    outage: {rule: "5xx above 1% for 5 minutes", errors_above: 0.01, for_minutes: 5}
+    maintenance: [{start: 2026-12-06T02:00:00Z, end: 2026-12-06T04:00:00Z, every: week,
+                   title: Saturday patching, services: [payments-db], regions: [na-east-1]}]
+    depends_on: {checkout-api: [payments-db, auth-api]}
+    exclude_signals: [memory-working-set]
+    investigate:
+      repos:    [{service: checkout-api, repo: example/checkout, paths: [services/checkout/],
+                  project: <the BOSS project that builds it, for "Create fix">}]
+      logs:     [{service: checkout-api, source: <telemetry source id>, query: '{app="checkout"}'}]
+      hosts:    [{name: checkout-pods, service: checkout-api, mcp_server: k8s-readonly},
+                 {name: edge-01, host_id: <host registry id>},
+                 {name: prod, kubectl_context: prod-eu, secret_ref: sr_...}]
+      runbooks: [{service: checkout-api, title: Checkout 5xx, url: https://...}]
+      owners:   [{service: checkout-api, team: Payments, oncall: payments-primary,
+                  channel: "#payments-oncall"}]
+      tickets:  {services: {checkout-api: {components: [Checkout], labels: [checkout],
+                                           ci: [checkout-prod], keywords: [payment page]}},
+                 regions: {eu-central-1: [frankfurt, eu central]}}
+      alternates: {data-plane-5xx-ratio: 'sum(rate(lb_5xx_total[5m])) / ...'}
+
+NO CREDENTIALS, EVER. Hosts are references (an MCP server name, a host-registry id, a kubectl
+context with a ``secret_ref``). A literal secret anywhere in the skill, or a secret-looking key
+with a literal value, refuses the skill.
+
+THREE WAYS IN, ONE WAY TO GO LIVE (``propose``): drafted WITH a BOSS agent (``draft_with_boss``:
+the ``vigil-skill-author`` agent inspects the org's dashboards, metrics, repos and logs through
+the MCP servers it holds and writes the YAML), imported from a FILE (``import_text``), or
+sourced from a REPOSITORY through the existing ``skill_sources`` (``from_repo``: a markdown file
+holding the YAML fence). Whatever the origin, the skill-author agent normalises it, BOSS
+validates it (schema, no secrets, and against LIVE data: every SLI returns data and every target
+is plausible against the last 4 weeks, ``validate_live``), and it is proposed as a diff. Nothing
+goes live until a person approves; each approval is a new version.
+
+TASKS reference skills by key and optionally version (``health_model: {standard: true, skills:
+[{skill_key: health_checkout, version: 3}]}``); a run resolves each to its content at scope time
+and the report records the versions it used. A plain dict is still accepted (tests).
+"""
+from __future__ import annotations
+
+import math
+import re
+from typing import Any, Mapping, Optional, Sequence
+
+import yaml
+
+KIND = "health_model"
+SCHEMA = "vigil.health_model/v1"
+KEY_PREFIX = "health_"
+LIVE_WEEKS = 4
+LIVE_STEP_S = 3600
+#: An SLI whose target was met in fewer hours than this, over the last 4 weeks, is implausible.
+MET_MIN = 0.5
+
+_FENCE = re.compile(r"```ya?ml[^\n]*\n(.*?)```", re.S)
+_SECRET_KEY = re.compile(r"(pass(word|wd)?|secret|token|api[_-]?key|private[_-]?key|"
+                         r"credential|bearer|auth(orization)?)$", re.I)
+_REF = re.compile(r"^(sr|sref|vault|secretref)[_:][A-Za-z0-9_./:-]{3,}$")
+_TOP = {"kind", "schema", "name", "description", "version", "services", "planes", "slis",
+        "targets", "weights", "grades", "availability_cap", "outage", "maintenance",
+        "depends_on", "exclude_signals", "investigate"}
+_INVESTIGATE = {"repos", "logs", "hosts", "runbooks", "owners", "tickets", "alternates"}
+_HOST_KEYS = {"name", "service", "kind", "mcp_server", "host_id", "kubectl_context",
+              "secret_ref", "notes"}
+
+
+class SkillError(ValueError):
+    def __init__(self, message: str, status: int = 422, problems: Sequence[str] = ()):
+        super().__init__(message)
+        self.status = status
+        self.problems = list(problems) or [message]
+
+
+# ── text <-> document ─────────────────────────────────────────────────────────────────────────
+
+def parse(text: str) -> dict[str, Any]:
+    """The health-model document in ``text``: a YAML file, or markdown holding one YAML fence."""
+    raw = str(text or "")
+    m = _FENCE.search(raw)
+    body = m.group(1) if m else raw
+    try:
+        doc = yaml.safe_load(body)
+    except yaml.YAMLError as error:
+        raise SkillError(f"the health skill is not valid YAML: {str(error)[:200]}") from None
+    if not isinstance(doc, dict):
+        raise SkillError("the health skill must be a YAML mapping (kind: health_model, ...)")
+    return doc
+
+
+def is_health_model(knowledge: str) -> bool:
+    m = _FENCE.search(str(knowledge or ""))
+    if not m:
+        return False
+    return bool(re.search(r"(?m)^kind:\s*health_model\s*$", m.group(1)))
+
+
+def dump(doc: Mapping[str, Any]) -> str:
+    """Canonical YAML: the schema's key order, nothing else."""
+    order = ["kind", "schema", "name", "description", "services", "planes", "slis", "targets",
+             "weights", "grades", "availability_cap", "outage", "maintenance", "depends_on",
+             "exclude_signals", "investigate"]
+    ordered = {k: doc[k] for k in order if k in doc and doc[k] not in (None, {}, [])}
+    return yaml.safe_dump(ordered, sort_keys=False, default_flow_style=False, width=100,
+                          allow_unicode=True)
+
+
+def knowledge_of(doc: Mapping[str, Any]) -> str:
+    """The skill body: a heading, one line, and the YAML fence."""
+    desc = str(doc.get("description") or "Operation Vigil health model.").strip().splitlines()[0]
+    return f"# Health model: {doc['name']}\n\n{desc}\n\n```yaml\n{dump(doc)}```\n"
+
+
+def skill_key_for(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", str(name or "").lower()).strip("_")
+    return (KEY_PREFIX + slug)[:48] if slug else ""
+
+
+def normalise(doc: Mapping[str, Any]) -> dict[str, Any]:
+    """Defaults filled, aliases folded (``dependencies`` -> ``depends_on``), version dropped (the
+    version is BOSS's, not the file's)."""
+    out = {k: v for k, v in dict(doc).items() if k != "version"}
+    out["kind"] = KIND
+    out["schema"] = SCHEMA
+    if "dependencies" in out and "depends_on" not in out:
+        out["depends_on"] = out.pop("dependencies")
+    out.pop("dependencies", None)
+    out.setdefault("services", "*")
+    if isinstance(out.get("name"), str):
+        out["name"] = out["name"].strip()
+    return out
+
+
+# ── validation ────────────────────────────────────────────────────────────────────────────────
+
+def secret_problems(doc: Any, path: str = "") -> list[str]:
+    """Literal credentials anywhere in the document: secret-looking keys with literal values,
+    and values that look like tokens (``services.redaction``'s credential patterns)."""
+    from ..services.redaction import redact_secrets
+
+    out: list[str] = []
+    if isinstance(doc, Mapping):
+        for k, v in doc.items():
+            here = f"{path}.{k}" if path else str(k)
+            if (isinstance(v, (str, int, float)) and not isinstance(v, bool)
+                    and _SECRET_KEY.search(str(k)) and str(k) != "secret_ref"
+                    and not _REF.match(str(v))):
+                out.append(f"{here}: a credential cannot be written in a skill; name a vault "
+                           "reference (secret_ref: sr_...) or a connection instead")
+                continue
+            out += secret_problems(v, here)
+    elif isinstance(doc, list):
+        for i, v in enumerate(doc):
+            out += secret_problems(v, f"{path}[{i}]")
+    elif isinstance(doc, str) and redact_secrets(doc) != doc:
+        out.append(f"{path}: looks like a credential; a skill holds references only")
+    return out
+
+
+def validate(doc: Mapping[str, Any]) -> list[str]:
+    """Every problem with a (normalised) health-skill document; empty when it can go live."""
+    from .health import validate_skill
+
+    p: list[str] = []
+    if doc.get("kind") != KIND:
+        p.append("kind: must be health_model")
+    if doc.get("schema") not in (None, SCHEMA):
+        p.append(f"schema: {SCHEMA}")
+    if not isinstance(doc.get("name"), str) or not skill_key_for(doc.get("name") or ""):
+        p.append("name: required (letters, digits, spaces, - or _)")
+    extra = set(doc) - _TOP
+    if extra:
+        p.append(f"unknown fields {sorted(extra)} (see the health_model schema)")
+    p += validate_skill(to_model(doc))
+    planes = doc.get("planes") or {}
+    if not isinstance(planes, Mapping) or any(v not in ("control", "data")
+                                              for v in planes.values()):
+        p.append("planes: signal -> control | data")
+    dep = doc.get("depends_on") or {}
+    if not isinstance(dep, Mapping) or not all(
+            isinstance(v, list) and all(isinstance(x, str) for x in v) for v in dep.values()):
+        p.append("depends_on: service -> [services it depends on]")
+    out = doc.get("outage")
+    if out is not None and not isinstance(out, Mapping):
+        p.append("outage: {rule, errors_above?, for_minutes?}")
+    for i, w in enumerate(doc.get("maintenance") or []):
+        from .changes import _ts
+
+        if not isinstance(w, Mapping) or _ts(w.get("start")) is None or _ts(w.get("end")) is None \
+                or (_ts(w.get("end")) or 0) <= (_ts(w.get("start")) or 0) \
+                or w.get("every") not in (None, "day", "week"):
+            p.append(f"maintenance[{i}]: start and end (ISO time), end after start, optional "
+                     "every (day | week), title, services, regions")
+    inv = doc.get("investigate") or {}
+    if not isinstance(inv, Mapping):
+        p.append("investigate: an object")
+        inv = {}
+    if set(inv) - _INVESTIGATE:
+        p.append(f"investigate: unknown fields {sorted(set(inv) - _INVESTIGATE)}")
+    for i, r in enumerate(inv.get("repos") or []):
+        if not isinstance(r, Mapping) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",
+                                                         str(r.get("repo") or "")):
+            p.append(f"investigate.repos[{i}]: {{repo: owner/name, service?, paths?, project?}}")
+    for i, lg in enumerate(inv.get("logs") or []):
+        if not isinstance(lg, Mapping) or not (lg.get("source") or lg.get("name")):
+            p.append(f"investigate.logs[{i}]: {{source: <telemetry source id>, query?, service?}}")
+    for i, h in enumerate(inv.get("hosts") or []):
+        if not isinstance(h, Mapping):
+            p.append(f"investigate.hosts[{i}]: an object")
+            continue
+        if set(h) - _HOST_KEYS:
+            p.append(f"investigate.hosts[{i}]: only {sorted(_HOST_KEYS)} (hosts are references; "
+                     "a connection string or credential is refused)")
+        if not (h.get("mcp_server") or h.get("host_id") or h.get("kubectl_context")):
+            p.append(f"investigate.hosts[{i}]: reach it through mcp_server, host_id (the host "
+                     "registry) or kubectl_context")
+        if h.get("secret_ref") and not _REF.match(str(h["secret_ref"])):
+            p.append(f"investigate.hosts[{i}].secret_ref: a vault reference (sr_...)")
+    tk = inv.get("tickets") or {}
+    if not isinstance(tk, Mapping) or set(tk) - {"services", "regions"}:
+        p.append("investigate.tickets: {services: {svc: {components, labels, ci, keywords}}, "
+                 "regions: {region: [aliases]}}")
+    alts = inv.get("alternates") or {}
+    if not isinstance(alts, Mapping) or not all(isinstance(v, str) for v in alts.values()):
+        p.append("investigate.alternates: signal -> query")
+    p += secret_problems(doc)
+    return p
+
+
+def to_model(doc: Mapping[str, Any], *, skill_key: str = "", version: Any = None
+             ) -> dict[str, Any]:
+    """The dict the pipeline reads (S2's health model overrides + S5's context): what a run's
+    scope.json carries for each skill."""
+    out: dict[str, Any] = {"name": doc.get("name"), "services": doc.get("services", "*")}
+    for k in ("targets", "weights", "grades", "availability_cap", "slis", "exclude_signals",
+              "planes", "outage", "maintenance", "investigate", "description"):
+        if doc.get(k) not in (None, {}, []):
+            out[k] = doc[k]
+    if doc.get("depends_on"):
+        out["dependencies"] = doc["depends_on"]
+    if skill_key:
+        out["skill_key"] = skill_key
+    out["version"] = str(version) if version is not None else "draft"
+    return out
+
+
+# ── live validation ───────────────────────────────────────────────────────────────────────────
+
+def _ratio(vals: Any) -> Any:
+    import numpy as np
+
+    v = np.asarray(vals, dtype=float)
+    v = v[~np.isnan(v)]
+    if v.size and np.nanmedian(v) > 1.0 and np.nanmax(v) <= 100.0:
+        v = v / 100.0            # a percentage
+    return v
+
+
+def plausibility(component: str, values: Any, target: Optional[float]) -> dict[str, Any]:
+    """Is a target plausible against observed hourly values? Met in at least half the hours,
+    and not so loose that nothing could ever breach it."""
+    import numpy as np
+
+    v = np.asarray(values, dtype=float)
+    v = v[~np.isnan(v)]
+    out: dict[str, Any] = {"points": int(v.size)}
+    if not v.size:
+        return {**out, "returns_data": False, "plausible": False, "note": "no data"}
+    out["returns_data"] = True
+    if target is None:
+        return {**out, "plausible": True, "median": float(np.median(v)), "note": "no target"}
+    if component == "availability":
+        v = _ratio(v)
+        met = float(np.mean(v >= target))
+        loose = target < float(np.min(v)) - 0.05
+    elif component == "errors":
+        v = _ratio(v)
+        met = float(np.mean(v <= 1 - target))
+        loose = (1 - target) > 20 * max(float(np.max(v)), 1e-6)
+    else:
+        met = float(np.mean(v <= target))
+        loose = target > 10 * float(np.median(v))
+    out.update(median=float(np.median(v)), target=float(target), met_share=round(met, 4))
+    if met < MET_MIN:
+        return {**out, "plausible": False,
+                "note": f"the target was met in only {met:.0%} of the last {LIVE_WEEKS} weeks' "
+                        "hours: too strict, or the wrong signal"}
+    if loose:
+        return {**out, "plausible": False,
+                "note": "the target is far looser than anything seen in the last 4 weeks: it "
+                        "would never be breached"}
+    return {**out, "plausible": True, "note": f"met in {met:.0%} of hours"}
+
+
+def validate_live(connection: Any, app_settings: Any, org_id: str, doc: Mapping[str, Any], *,
+                  source_id: str, signal_set_id: str = "", now: Optional[int] = None,
+                  source: Any = None) -> dict[str, Any]:
+    """Against the last 4 weeks of the metric source: every SLI query returns data, and every
+    target is plausible. ``{ok, checks: [...]}``; a source that cannot be read is said, not
+    passed."""
+    import time as _time
+
+    from . import pipeline as pl
+    from . import tasks as tk
+
+    sset = tk.get_signal_set(connection, org_id, signal_set_id) if signal_set_id else None
+    sigs = {s["id"]: s for s in (sset or {}).get("signals") or []}
+    end = int(now or _time.time())
+    end -= end % LIVE_STEP_S
+    start = end - LIVE_WEEKS * 7 * 86400
+    scope = {"org_id": org_id, "source_id": source_id, "variables": {},
+             "region_variable": (sset or {}).get("region_variable") or "region",
+             "region_label": (sset or {}).get("region_label") or "region",
+             "service_label": "service", "project_id": ""}
+    if source is None:
+        try:
+            source = tk.source_for_scope(connection, app_settings, scope)
+        except Exception as error:  # noqa: BLE001
+            return {"ok": False, "checks": [], "error": f"the metric source cannot be read: "
+                                                         f"{str(error)[:200]}"}
+    targets = doc.get("targets") or {}
+    checks = []
+    for comp, sli in (doc.get("slis") or {}).items():
+        if not isinstance(sli, Mapping):
+            continue
+        sig_id = str(sli.get("signal") or "")
+        sig = dict(sigs.get(sig_id) or {"id": sig_id, "kind": comp, "query": sli.get("query")})
+        if sli.get("query"):
+            sig["query"] = sli["query"]
+        if not sig.get("query"):
+            checks.append({"sli": comp, "signal": sig_id, "returns_data": False,
+                           "plausible": False, "note": "no query: the signal is not in the "
+                           "signal set and the SLI names no query"})
+            continue
+        target = targets.get(comp) if comp == "availability" else (
+            targets.get("error_slo") if comp == "errors" else
+            (targets.get("latency") or {}).get(sig_id) if comp == "latency" else None)
+        try:
+            sq = pl.signal_query(sig, "$__all", scope)
+            sq.variables[scope["region_variable"]] = "$__all"
+            got = source.query_range(sq, start, end, LIVE_STEP_S, None)
+        except Exception as error:  # noqa: BLE001 — a query that fails is a failed check
+            checks.append({"sli": comp, "signal": sig_id, "returns_data": False,
+                           "plausible": False, "note": f"query failed: {str(error)[:160]}"})
+            continue
+        import numpy as np
+
+        vals = np.concatenate([g.v for g in got]) if got else np.array([])
+        res = plausibility(comp, vals, float(target) if target is not None else None)
+        checks.append({"sli": comp, "signal": sig_id, "series": len(got), **res})
+    for sig_id, tgt in ((targets.get("latency") or {}).items()):
+        if any(c["signal"] == sig_id for c in checks):
+            continue
+        sig = sigs.get(sig_id)
+        if not sig:
+            checks.append({"sli": "latency", "signal": sig_id, "returns_data": False,
+                           "plausible": False, "note": "not a signal of the signal set"})
+            continue
+        got = source.query_range(pl.signal_query(sig, "$__all", scope), start, end,
+                                 LIVE_STEP_S, None)
+        import numpy as np
+
+        vals = np.concatenate([g.v for g in got]) if got else np.array([])
+        checks.append({"sli": "latency", "signal": sig_id, "series": len(got),
+                       **plausibility("latency", vals, float(tgt))})
+    ok = bool(checks) and all(c.get("returns_data") and c.get("plausible") for c in checks)
+    for c in checks:
+        for k, v in list(c.items()):
+            if isinstance(v, float) and not math.isfinite(v):
+                c[k] = None
+    return {"ok": ok, "checks": checks, "window": {"start": start, "end": end,
+                                                    "weeks": LIVE_WEEKS}}
+
+
+# ── reading skills ────────────────────────────────────────────────────────────────────────────
+
+def list_skills(connection: Any, project_id: str) -> list[dict[str, Any]]:
+    """The health skills of the Operations project, with their current version."""
+    from sqlalchemy import text
+
+    rows = connection.execute(text(
+        "SELECT d.skill_key, d.label, d.summary, d.knowledge, d.enabled, v.version_no "
+        "FROM skill_definitions d LEFT JOIN skill_versions v ON v.id = d.current_version_id "
+        "WHERE d.project_id = :p AND d.behaviour_kind = 'guide' ORDER BY d.skill_key"),
+        {"p": project_id}).mappings().all()
+    out = []
+    for r in rows:
+        if not is_health_model(r["knowledge"]):
+            continue
+        try:
+            doc = parse(r["knowledge"])
+        except SkillError:
+            doc = {}
+        out.append({"skill_key": r["skill_key"], "label": r["label"], "summary": r["summary"],
+                    "enabled": bool(r["enabled"]), "version": r["version_no"],
+                    "name": doc.get("name"), "services": doc.get("services")})
+    return out
+
+
+def resolve(connection: Any, project_id: str, ref: Any) -> dict[str, Any]:
+    """A task's skill reference ({skill_key, version?}) -> the model dict at that version (the
+    current one when no version is named). A dict without ``skill_key`` is a literal model
+    (tests and older tasks) and is returned as it is."""
+    from ..services import skill_versions
+
+    if isinstance(ref, Mapping) and not ref.get("skill_key"):
+        return dict(ref)
+    key = str(ref.get("skill_key") if isinstance(ref, Mapping) else ref or "").strip()
+    version = ref.get("version") if isinstance(ref, Mapping) else None
+    try:
+        v = (skill_versions.get_version(connection, project_id, key, version) if version
+             else skill_versions.current(connection, project_id, key))
+    except skill_versions.SkillVersionError as error:
+        raise SkillError(str(error), 404) from None
+    if v is None:
+        raise SkillError(f"no health skill {key!r} in the Operations project", 404)
+    knowledge = str((v.get("content") or {}).get("knowledge") or "")
+    if not is_health_model(knowledge):
+        raise SkillError(f"skill {key!r} is not a health skill (kind: health_model)")
+    doc = normalise(parse(knowledge))
+    problems = validate(doc)
+    if problems:
+        raise SkillError(f"health skill {key!r} v{v['version_no']}: {problems[0]}",
+                         problems=problems)
+    return to_model(doc, skill_key=key, version=v["version_no"])
+
+
+# ── proposing (the one way in) ────────────────────────────────────────────────────────────────
+
+def propose(connection: Any, app_settings: Any, org_id: str, project_id: str, doc: Mapping,
+            *, actor: str, origin: str, live: Optional[Mapping[str, Any]] = None,
+            review: Optional[Mapping[str, Any]] = None, source_meta: Optional[Mapping] = None
+            ) -> dict[str, Any]:
+    """Validate a normalised document and park it as a diff a person approves. Refused (422)
+    when the schema or the no-secrets rule fails; live-data problems are shown in the proposal
+    for the person to weigh (a new service may have no data yet)."""
+    from ..services.skill_definitions import (SkillDefinitionError, get_skill, prepare_skill,
+                                              propose_change)
+
+    doc = normalise(doc)
+    problems = validate(doc)
+    if problems:
+        raise SkillError(f"the health skill is not valid: {problems[0]}", problems=problems)
+    key = skill_key_for(doc["name"])
+    exists = get_skill(connection, project_id, key) is not None
+    live_line = ""
+    if live is not None:
+        bad = [c for c in live.get("checks") or [] if not (c.get("returns_data")
+                                                           and c.get("plausible"))]
+        live_line = (f"Live check against the last {LIVE_WEEKS} weeks: "
+                     + ("every SLI returns data and every target is plausible."
+                        if live.get("ok") else
+                        f"{len(bad)} problem(s): " + "; ".join(
+                            f"{c.get('sli')} ({c.get('signal')}): {c.get('note')}"
+                            for c in bad[:4]) if bad else str(live.get("error") or "not run")))
+    note = " ".join(x for x in (
+        f"Health skill from {origin}.",
+        (f"Reviewed by {review.get('by')}: {review.get('note')}" if review else ""),
+        live_line) if x)
+    try:
+        prepared = prepare_skill(
+            connection, project_id=project_id, skill_key=key,
+            label=f"Health model: {doc['name']}"[:120], behaviour_kind="guide",
+            summary=str(doc.get("description") or f"Operation Vigil health model for "
+                        f"{doc.get('services')}")[:400],
+            knowledge=knowledge_of(doc), risk_tier=0, mode="update" if exists else "create")
+        from ..services import skill_policy
+
+        skill_policy.check(connection, project_id, action="edit" if exists else "create",
+                           skill_key=key, risk_tier=0, actor=actor, actor_kind="agent",
+                           role_key=None)
+        parked = propose_change(connection, project_id=project_id, actor=actor,
+                                prepared=prepared, mode="update" if exists else "create",
+                                reason="vigil_health_skill", meta=dict(source_meta or {}),
+                                note=note[:1500])
+    except SkillDefinitionError as error:
+        raise SkillError(str(error), 409 if "already" in str(error) else 422) from None
+    return {"skill_key": key, "status": parked["status"], "decision_id": parked["decision_id"],
+            "consent_id": parked["consent_id"], "diff": parked["diff"], "origin": origin,
+            "live": dict(live) if live is not None else None,
+            "review": dict(review) if review is not None else None, "document": dump(doc)}
+
+
+def _review(connection: Any, app_settings: Any, project_id: str, doc: Mapping[str, Any], *,
+            brief: str, facts: Mapping[str, Any], actor: str) -> tuple[dict, dict]:
+    """The skill-author agent normalises (or drafts) the document. Returns (doc, review). When
+    the agent cannot run, the document is kept as given and the review says why (the person
+    still approves the diff; nothing goes live unreviewed)."""
+    from . import agents
+    from .settings import VigilSettings
+    from . import settings_store
+
+    org_settings = settings_store.to_settings(settings_store.get_org(
+        connection, str(facts.get("org_id") or ""))["settings"]) if facts.get("org_id") \
+        else VigilSettings()
+    engine, model = org_settings.validator.engine, org_settings.validator.model
+    ask = ("SKILL AUTHOR. " + brief + " Write the health skill as ONE YAML document "
+           "(kind: health_model, schema: vigil.health_model/v1) following the schema in your "
+           "playbook and the module this facts block describes: services, planes, SLIs (the "
+           "signals and queries), targets, weights, outage rule, maintenance windows, depends_on "
+           "and investigate (repos, logs, hosts by reference only, runbooks, owners, ticket "
+           "mapping). Use the MCP servers you hold to look at the dashboards, metrics, repos "
+           "and logs. Check every SLI returns data (vigil_requery) and targets are plausible "
+           "against the last 4 weeks. Never write a credential. Answer skill_yaml (the YAML) "
+           "and notes (one line: what you checked).")
+    try:
+        ans = agents.run_agent(connection, app_settings, project_id, role="skill_author",
+                               engine=engine, model=model, ask=ask, facts=dict(facts),
+                               produces=["skill_yaml", "notes"], actor=actor, max_steps=20)
+    except Exception as error:  # noqa: BLE001
+        return dict(doc), {"by": "nobody", "note": f"the skill-author agent could not run "
+                                                   f"({str(error)[:160]}); validated by BOSS "
+                                                   "only"}
+    text = str(ans.fields.get("skill_yaml") or "")
+    review = {"by": f"agent:{agents.ROLES['skill_author']['key']} ({ans.engine})",
+              "note": str(ans.fields.get("notes") or ans.reason or "")[:300],
+              "agent_run_id": ans.agent_run_id, "cost": ans.cost()}
+    if not text.strip():
+        review["note"] = "the agent returned no YAML; the document is kept as given"
+        return dict(doc), review
+    try:
+        drafted = parse(text)
+    except SkillError as error:
+        review["note"] = f"the agent's YAML did not parse ({error}); kept as given"
+        return dict(doc), review
+    # The agent drafts from nothing, or normalises what it was given: a name the person chose
+    # stays theirs.
+    if doc.get("name"):
+        drafted["name"] = doc["name"]
+    merged = {**dict(doc), **drafted} if doc else drafted
+    return merged, review
+
+
+def _facts(connection: Any, org_id: str, *, signal_set_id: str, existing: Any = None,
+           name: str = "", services: Sequence[str] = ()) -> dict[str, Any]:
+    from . import tasks as tk
+
+    sset = tk.get_signal_set(connection, org_id, signal_set_id) if signal_set_id else None
+    sigs = [{k: s.get(k) for k in ("id", "title", "kind", "direction", "unit", "query", "plane")}
+            for s in (sset or {}).get("signals") or []]
+    return {"org_id": org_id, "name": name, "services": list(services), "signals": sigs,
+            "existing": existing or None}
+
+
+def draft_with_boss(connection: Any, app_settings: Any, org_id: str, *, actor: str,
+                    brief: str, name: str, services: Sequence[str] = (), signal_set_id: str = "",
+                    source_id: str = "", now: Optional[int] = None) -> dict[str, Any]:
+    """"Draft with BOSS": the skill-author agent writes the skill from the org's own data, BOSS
+    validates it (schema, secrets, live data) and it is proposed as a diff."""
+    from . import operations
+
+    project_id = operations.ensure(connection, app_settings, org_id, actor=actor)["project_id"]
+    facts = _facts(connection, org_id, signal_set_id=signal_set_id, name=name,
+                   services=services)
+    doc, review = _review(connection, app_settings, project_id, {"name": name} if name else {},
+                          brief=brief or "Draft a health skill for these services.", facts=facts,
+                          actor=actor)
+    return _finish(connection, app_settings, org_id, project_id, doc, actor=actor,
+                   origin="a draft with BOSS", review=review, source_id=source_id,
+                   signal_set_id=signal_set_id, now=now)
+
+
+def import_text(connection: Any, app_settings: Any, org_id: str, *, actor: str, text: str,
+                source_id: str = "", signal_set_id: str = "", now: Optional[int] = None,
+                origin: str = "a file", source_meta: Optional[Mapping] = None) -> dict[str, Any]:
+    """Import from a file (YAML, or markdown holding the YAML): the agent normalises it, BOSS
+    validates it and it is proposed as a diff."""
+    from . import operations
+
+    project_id = operations.ensure(connection, app_settings, org_id, actor=actor)["project_id"]
+    given = normalise(parse(text))
+    early = secret_problems(given)
+    if early:
+        # Refused BEFORE any agent reads it: a credential never travels further.
+        raise SkillError(f"the health skill is not valid: {early[0]}", problems=early)
+    facts = _facts(connection, org_id, signal_set_id=signal_set_id, existing=dump(given),
+                   name=str(given.get("name") or ""))
+    doc, review = _review(connection, app_settings, project_id, given,
+                          brief="Normalise this health skill (vigil_existing) and complete what "
+                                "is missing; keep its intent.", facts=facts, actor=actor)
+    return _finish(connection, app_settings, org_id, project_id, doc, actor=actor, origin=origin,
+                   review=review, source_id=source_id, signal_set_id=signal_set_id, now=now,
+                   source_meta=source_meta)
+
+
+def from_repo(connection: Any, app_settings: Any, org_id: str, *, actor: str, kind: str,
+              locator: str, ref: str = "", source_id: str = "", signal_set_id: str = "",
+              fetcher: Any = None, now: Optional[int] = None) -> dict[str, Any]:
+    """From a repository through the existing ``skill_sources``: the markdown file holding the
+    YAML fence is fetched (BOSS's clone path), a source row keeps the link for later syncs, and
+    the content goes through the same agent review, validation and diff."""
+    from ..services import skill_sources as ss
+    from ..services.core import make_id
+    from sqlalchemy import text as sql
+
+    from . import operations
+
+    project_id = operations.ensure(connection, app_settings, org_id, actor=actor)["project_id"]
+    fetch = fetcher or ss.default_fetcher(connection.engine, app_settings, project_id)
+    try:
+        shown = ss.preview(fetch, kind=kind, locator=locator, ref=ref)
+    except ss.SkillSourceError as error:
+        raise SkillError(str(error)) from None
+    knowledge = str(shown["skill"].get("knowledge") or "")
+    if not is_health_model(knowledge):
+        raise SkillError("that file holds no health_model YAML fence (```yaml with kind: "
+                         "health_model)")
+    key = skill_key_for(parse(knowledge).get("name") or "")
+    existing = connection.execute(sql(
+        "SELECT id FROM skill_sources WHERE project_id = :p AND skill_key = :k"),
+        {"p": project_id, "k": key}).scalar()
+    sid = existing or make_id("sks")
+    if not existing:
+        connection.execute(sql(
+            "INSERT INTO skill_sources (id, project_id, org_id, scope, kind, locator, ref, "
+            "skill_key, pinned_sha, upstream_sha, auto_update, last_sync_at, created_by) "
+            "VALUES (:id, :p, :o, 'project', :k, :l, :r, :key, '', :sha, false, now(), :by)"),
+            {"id": sid, "p": project_id, "o": org_id, "k": ss.parse_locator(kind, locator).kind,
+             "l": locator.strip(), "r": str(ref or ""), "key": key, "sha": shown["sha"],
+             "by": actor})
+    out = import_text(connection, app_settings, org_id, actor=actor, text=knowledge,
+                      source_id=source_id, signal_set_id=signal_set_id, now=now,
+                      origin=f"{kind}:{locator}@{str(shown['sha'])[:12]}",
+                      source_meta={"source_id": sid, "upstream_sha": shown["sha"]})
+    connection.execute(sql("UPDATE skill_sources SET pending_consent_id = :c WHERE id = :i"),
+                       {"c": out["consent_id"], "i": sid})
+    return {**out, "skill_source_id": sid}
+
+
+def _finish(connection: Any, app_settings: Any, org_id: str, project_id: str, doc: Mapping, *,
+            actor: str, origin: str, review: Mapping, source_id: str, signal_set_id: str,
+            now: Optional[int], source_meta: Optional[Mapping] = None) -> dict[str, Any]:
+    doc = normalise(doc)
+    problems = validate(doc)
+    if problems:
+        raise SkillError(f"the health skill is not valid: {problems[0]}", problems=problems)
+    live = (validate_live(connection, app_settings, org_id, doc, source_id=source_id,
+                          signal_set_id=signal_set_id, now=now) if source_id else None)
+    return propose(connection, app_settings, org_id, project_id, doc,
+                   actor=f"agent:{_author_key()}", origin=origin, live=live, review=review,
+                   source_meta=source_meta)
+
+
+def _author_key() -> str:
+    from .agents import ROLES
+
+    return ROLES["skill_author"]["key"]
+
+
+def demo_skill_text() -> str:
+    """The demo fleet's health skill (``vigil/demo/health_skill.yaml``)."""
+    from pathlib import Path
+
+    return (Path(__file__).parent / "demo" / "health_skill.yaml").read_text()

@@ -182,6 +182,28 @@ skills:
       requires_receipt: false
       tools: [confluence_search, confluence_read_page]
 
+  # OPERATION VIGIL (S5, BOSSAPP-1677): the read-only metric tools Vigil's validator, root-cause
+  # and skill-author agents use — a finding's series from its run, and a finer re-query from the
+  # task's metric source. Granted to the Vigil roles only (vigil/agents.py).
+  - id: vigil.read
+    kind: engine_read
+    risk_tier: 0
+    mock_mode: false
+    load: eager
+    description: Read an Operation Vigil finding's series around its window, and re-query it from the task's metric source at a finer step. Read-only.
+    data_boundary: internal
+    input_schema:
+      bundle_tool: string
+    output_schema: { result: object }
+    cost: { estimator: fixed, category: tool }
+    retry: { max_attempts: 1, backoff: none }
+    permissions:
+      allowed_callers: [kit_try]
+      required_permissions: [repo_read]
+    policy:
+      requires_receipt: false
+      tools: [vigil_series, vigil_requery]
+
   - id: confluence.publish
     kind: engine_read
     risk_tier: 1

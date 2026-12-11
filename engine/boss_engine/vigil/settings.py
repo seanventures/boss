@@ -304,6 +304,20 @@ class RootCauseSettings:
 
 
 @dataclass
+class ImpactSettings:
+    """Customer impact (S5, ``vigil/impact.py``): tickets opened in a problem's window plus
+    ``follow_s`` are matched on time AND one of service/component/label/CI, region, or the
+    error signature. ``embedding_similarity`` (off by default) adds a cheap local text
+    similarity between a ticket's title and the problem's log templates; ``spike_factor`` is how
+    many times its usual hourly rate makes an unmatched burst of tickets worth reporting."""
+    follow_s: int = 86400
+    min_score: float = 0.5
+    embedding_similarity: bool = False
+    spike_factor: float = 3.0
+    max_tickets: int = 500
+
+
+@dataclass
 class RetentionSettings:
     default_days: int = 21
     ceiling_days: int = 90
@@ -379,6 +393,10 @@ class VigilSettings:
     parallelism: ParallelismSettings = field(default_factory=ParallelismSettings)
     group: GroupSettings = field(default_factory=GroupSettings)
     sources: SourceSettings = field(default_factory=SourceSettings)
+    impact: ImpactSettings = field(default_factory=ImpactSettings)
+    #: Public holidays as ISO dates (``2026-12-25``): the validator's known-changes check reads a
+    #: traffic drop on one of these days as expected, not as an incident.
+    holidays: list[str] = field(default_factory=list)
     # [{"match": {"signal":..,"region":..,"service":..,"labels":{..}},
     #   "detectors": {name: {"enabled": bool, "params": {..}}}, "sensitivity": float}]
     series_overrides: list[dict] = field(default_factory=list)
@@ -404,6 +422,8 @@ class VigilSettings:
             "parallelism": vars(self.parallelism).copy(),
             "group": vars(self.group).copy(),
             "sources": {"allowed_hosts": list(self.sources.allowed_hosts)},
+            "impact": vars(self.impact).copy(),
+            "holidays": list(self.holidays),
             "series_overrides": copy.deepcopy(self.series_overrides),
         }
 
@@ -498,6 +518,18 @@ class VigilSettings:
             p.append("group: tau_s must be >= 0 and match_jaccard in (0, 1]")
         for i, ov in enumerate(self.series_overrides):
             _check_series_override(f"series_overrides[{i}]", ov, p)
+        im = self.impact
+        if not 0 <= im.follow_s <= 7 * 86400:
+            p.append("impact.follow_s: must be 0-604800 seconds")
+        if not 0 <= im.min_score <= 1:
+            p.append("impact.min_score: must be in [0, 1]")
+        if not 1 <= im.spike_factor <= 100:
+            p.append("impact.spike_factor: must be 1-100")
+        if not 1 <= im.max_tickets <= 5000:
+            p.append("impact.max_tickets: must be 1-5000")
+        for i, d in enumerate(self.holidays):
+            if not isinstance(d, str) or not _DATE_RE.fullmatch(d):
+                p.append(f"holidays[{i}]: an ISO date (YYYY-MM-DD), got {d!r}")
         if p:
             raise SettingsError(p)
         return self
@@ -542,9 +574,29 @@ class VigilSettings:
                                 params={n: p for n, (_, p) in dets.items()},
                                 timezone=self.timezone)
 
+    def excluded(self, key: SeriesKey, start: int, end: int) -> Optional[dict]:
+        """The exclusion window (S5 feedback: "not an anomaly") a finding on ``key`` over
+        [start, end) falls inside, or None. A window may repeat every day or week (a nightly
+        batch, a weekly maintenance slot): it is then matched on the same time of day/week."""
+        for ov in self.series_overrides:
+            if not _matches(ov.get("match") or {}, key):
+                continue
+            for w in ov.get("exclude") or ():
+                ws, we = int(w["start"]), int(w["end"])
+                period = {"day": 86400, "week": 7 * 86400}.get(str(w.get("every") or ""))
+                if period:
+                    span = we - ws
+                    off = (int(start) - ws) % period
+                    if off + (int(end) - int(start)) <= span + 300:
+                        return dict(w)
+                elif ws - 300 <= int(start) and int(end) <= we + 300:
+                    return dict(w)
+        return None
+
 
 # ---------------------------------------------------------------------------------------------
 
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ENGINE_RE = re.compile(r"^[a-z0-9][a-z0-9_.:-]{0,63}$")
 _MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,119}$")
 _HOST_RE = re.compile(r"^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
@@ -604,10 +656,19 @@ def _check_series_override(path: str, ov: Any, p: list[str]) -> None:
     if not isinstance(ov, Mapping):
         p.append(f"{path}: must be an object")
         return
-    extra = set(ov) - {"match", "detectors", "sensitivity"}
+    extra = set(ov) - {"match", "detectors", "sensitivity", "exclude", "note"}
     if extra:
         p.append(f"{path}: unknown fields {sorted(extra)} (a series may override match, "
-                 "detectors, sensitivity)")
+                 "detectors, sensitivity, exclude, note)")
+    for j, w in enumerate(ov.get("exclude") or []):
+        ok = isinstance(w, Mapping) and set(w) <= {"start", "end", "reason", "every"} and all(
+            isinstance(w.get(k), int) and not isinstance(w.get(k), bool) for k in ("start", "end"))
+        if not ok or w["end"] <= w["start"] or w.get("every") not in (None, "day", "week") \
+                or (w.get("reason") is not None and not isinstance(w.get("reason"), str)):
+            p.append(f"{path}.exclude[{j}]: {{start, end}} epoch seconds (end after start), "
+                     "optional reason and every (day | week)")
+    if "note" in ov and not isinstance(ov["note"], str):
+        p.append(f"{path}.note: text")
     m = ov.get("match")
     if not isinstance(m, Mapping) or not m.get("signal"):
         p.append(f"{path}.match: needs at least a signal")
@@ -721,6 +782,8 @@ def _from_full_dict(d: dict) -> VigilSettings:
             retention=RetentionSettings(**d["retention"]),
             parallelism=ParallelismSettings(**d["parallelism"]),
             group=GroupSettings(**d["group"]),
+            impact=ImpactSettings(**(d.get("impact") or {})),
+            holidays=[str(x) for x in d.get("holidays") or []],
             sources=SourceSettings(allowed_hosts=[str(h).strip().lower() for h in
                                                   (d.get("sources") or {}).get("allowed_hosts")
                                                   or []]),

@@ -3979,11 +3979,18 @@ def _agent_purpose(connection, run_id: str, project_id: str, messages: Any,
             break
     # Recorded under the workflow run and its step when the agent works for one, so the
     # step's "Why this model" reads it; a stand-alone agent run is its own unit.
+    # A STEP THAT PINS ITS ENGINE (agent_steps.run engine_pin): the product chose the engine and
+    # model for this job, so the run is routed as an agent PINNED to exactly that — binding in
+    # Fixed and Smart mode alike (router: a pinned agent policy is obeyed in both).
+    pin = step.get("engine_pin") if isinstance(step.get("engine_pin"), dict) else {}
+    policy = ({"selection_mode": "pinned", "pinned_harness": str(pin["engine"]),
+               **({"pinned_model": str(pin["model"])} if pin.get("model") else {})}
+              if pin.get("engine") else agent_model_policy(connection, project_id, role))
     return RouteRequest(kind="agent", step="agent", project_id=project_id,
                         unit_id=step.get("workflow_run_id") or run_id,
                         ref=step.get("step_id") or None,
                         role=role, text=str(brief)[:6000],
-                        agent_policy=agent_model_policy(connection, project_id, role),
+                        agent_policy=policy,
                         sticky=True)
 
 

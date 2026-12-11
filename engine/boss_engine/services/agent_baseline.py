@@ -152,6 +152,11 @@ STORAGE_WRITE_TOOLS: tuple[str, ...] = ("storage_run_step", "storage_propose_rul
                                         "work_hold_set", "work_hold_release")
 STORAGE_TOOLS: tuple[str, ...] = STORAGE_READ_TOOLS + STORAGE_WRITE_TOOLS
 
+#: `vigil.read` offers Operation Vigil's read-only metric tools (S5, BOSSAPP-1677): a finding's
+#: series from its run and a finer re-query from the task's source. Granted to the Vigil roles
+#: (vigil_validator, vigil_root_cause, vigil_skill_author); never in the baseline.
+VIGIL_READ_TOOLS: tuple[str, ...] = ("vigil_series", "vigil_requery")
+
 #: Bundles allowed to offer a write tool, and which ones: {bundle: its writes}. Each such tool must
 #: declare reversibility "safe"; any other tool a bundle names must be a read.
 BUNDLE_WRITES: dict[str, tuple[str, ...]] = {"knowledge.propose": PROPOSE_FACT_TOOLS,
@@ -180,7 +185,8 @@ def bundles() -> dict[str, tuple[str, ...]]:
             "boss.propose_fix": PROPOSE_TOOLS, "knowledge.read": KNOWLEDGE_TOOLS,
             "knowledge.propose": PROPOSE_FACT_TOOLS, "tickets.read": TICKET_READ_TOOLS,
             "tickets.write": TICKET_WRITE_TOOLS, "storage.steward": STORAGE_TOOLS,
-            "confluence.read": CONFLUENCE_READ_TOOLS, "confluence.publish": CONFLUENCE_WRITE_TOOLS}
+            "confluence.read": CONFLUENCE_READ_TOOLS, "confluence.publish": CONFLUENCE_WRITE_TOOLS,
+            "vigil.read": VIGIL_READ_TOOLS}
 
 
 def bundle_tool_spec(skill_id: str, tool: str, *, edition: str | None = None) -> Any:

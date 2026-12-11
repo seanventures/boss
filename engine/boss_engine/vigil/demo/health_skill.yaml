@@ -1,0 +1,82 @@
+# The demo fleet's health skill (Operation Vigil S5). Realistic objectives for the seeded demo
+# fleet (vigil/demo/fleet.py): availability first, a p99 latency objective, an error budget,
+# the service graph, a weekly maintenance slot, and the investigation context the validator and
+# root-cause agents use. Hosts are references only; no credential appears here.
+kind: health_model
+schema: vigil.health_model/v1
+name: demo-fleet
+description: Health objectives for the demo fleet (edge, checkout, payments, auth).
+services: "*"
+planes:
+  data-plane-request-rate: data
+  data-plane-5xx-ratio: data
+  data-plane-p99-latency: data
+  data-plane-availability: data
+  control-plane-request-rate: control
+  control-plane-5xx-ratio: control
+slis:
+  availability:
+    signal: data-plane-availability
+    source: request
+  latency:
+    signal: data-plane-p99-latency
+  errors:
+    signal: data-plane-5xx-ratio
+targets:
+  availability: 0.995
+  error_slo: 0.995
+  latency_share: 0.95
+  latency:
+    data-plane-p99-latency: 0.5
+weights:
+  availability: 0.5
+  latency: 0.2
+  errors: 0.15
+  saturation: 0.1
+  anomaly: 0.05
+grades:
+  healthy: 90
+  watch: 75
+  at_risk: 60
+availability_cap: 69
+outage:
+  rule: data-plane 5xx above 1% for 5 minutes, or served traffic under half of expected
+  errors_above: 0.01
+  for_minutes: 5
+maintenance:
+  - start: "2025-01-05T02:00:00Z"
+    end: "2025-01-05T03:00:00Z"
+    every: week
+    title: Sunday database patching
+    services: [payments-db]
+    regions: [na-central-1]
+depends_on:
+  nginx-edge: [checkout-api, auth-api]
+  checkout-api: [payments-db, auth-api]
+investigate:
+  repos:
+    - {service: nginx-edge, repo: example-org/edge, paths: [edge/nginx.conf, edge/lua/]}
+    - {service: checkout-api, repo: example-org/checkout, paths: [services/checkout/]}
+    - {service: payments-db, repo: example-org/payments, paths: [db/migrations/]}
+    - {service: auth-api, repo: example-org/auth, paths: [services/auth/]}
+  hosts:
+    - {name: edge-pods, service: nginx-edge, mcp_server: k8s-readonly}
+    - {name: checkout-pods, service: checkout-api, mcp_server: k8s-readonly}
+  runbooks:
+    - {service: checkout-api, title: Checkout 5xx burst, url: "https://wiki.example.com/runbooks/checkout-5xx"}
+    - {service: nginx-edge, title: Edge memory growth, url: "https://wiki.example.com/runbooks/edge-memory"}
+  owners:
+    - {service: nginx-edge, team: Edge, oncall: edge-primary, channel: "#edge-oncall"}
+    - {service: checkout-api, team: Payments, oncall: payments-primary, channel: "#payments-oncall"}
+    - {service: payments-db, team: Data, oncall: data-primary, channel: "#data-oncall"}
+    - {service: auth-api, team: Identity, oncall: identity-primary, channel: "#identity-oncall"}
+  tickets:
+    services:
+      checkout-api: {components: [Checkout], labels: [checkout], keywords: [checkout, payment page]}
+      auth-api: {components: [Login], labels: [auth], keywords: [login, sign in]}
+      payments-db: {components: [Payments], keywords: [payment declined]}
+      nginx-edge: {components: [Edge], keywords: [slow site]}
+    regions:
+      eu-central-1: [frankfurt, eu central]
+      ap-east-1: [hong kong, apac east]
+      na-east-1: [virginia, us east]

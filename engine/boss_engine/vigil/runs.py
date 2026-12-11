@@ -235,6 +235,59 @@ def reopen(connection: Any, settings: Any, run_id: str, *,
                      created_at=r["created_at"], expires_at=r["expires_at"])
 
 
+def amend_open(connection: Any, settings: Any, run_id: str, *,
+               store: Optional[VigilStore] = None) -> RunFolder:
+    """A COMPLETE run's folder, opened to ADD files (S5: a root cause investigated on demand
+    after the run ended, and the report version that carries it). Nothing already in the folder
+    is changed: ``amend_close`` re-seals the manifest over every file, old and new, and records
+    the new count, bytes and checksum. A running run is reopened as usual; a failed or deleted
+    one cannot be amended."""
+    r = connection.execute(text(
+        f"SELECT {_COLUMNS} FROM vigil_runs WHERE run_id = :r FOR UPDATE"),
+        {"r": run_id}).mappings().first()
+    if r is None:
+        raise RunError("no such Vigil run", 404)
+    if r["status"] == "running":
+        return reopen(connection, settings, run_id, store=store)
+    if r["status"] != "complete" or r["deleted_at"] is not None:
+        raise RunError(f"the Vigil run is {r['status']}; only a complete run can be amended", 409)
+    chosen, prefix = folder_of(settings, dict(r), store=store)
+    return RunFolder(chosen, prefix, run_id=r["run_id"], org_id=r["org_id"],
+                     task_id=r["task_id"], period=prefix.split("/")[2],
+                     created_at=r["created_at"], expires_at=r["expires_at"])
+
+
+def amend_close(connection: Any, folder: RunFolder) -> Optional[dict]:
+    """Re-seal an amended complete run (see ``amend_open``); a running run is left to its own
+    end. Returns the run as indexed now."""
+    r = row(connection, folder.manifest.run_id) or {}
+    if r.get("status") != "complete":
+        return r or None
+    seal_listing(folder)
+    manifest = folder.seal()
+    connection.execute(text(
+        "UPDATE vigil_runs SET file_count = :n, bytes = :b, checksum = :k WHERE run_id = :r"),
+        {"n": len(manifest.files), "b": manifest.bytes, "k": manifest.checksum,
+         "r": manifest.run_id})
+    return get(connection, manifest.run_id)
+
+
+def bump_version(connection: Any, run_id: str) -> int:
+    """Give a run the NEXT report version of its period (S5: the report re-rendered with root
+    causes is v2 of the period when the first was v1; a later rerun then takes v3)."""
+    r = connection.execute(text(
+        "SELECT org_id, task_id, period_start, period_end FROM vigil_runs WHERE run_id = :r "
+        "FOR UPDATE"), {"r": run_id}).mappings().first()
+    if r is None:
+        raise RunError("no such Vigil run", 404)
+    connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
+                       {"k": f"vigil.version:{r['org_id']}:{r['task_id']}"})
+    v = next_version(connection, r["org_id"], r["task_id"], r["period_start"], r["period_end"])
+    connection.execute(text("UPDATE vigil_runs SET version = :v WHERE run_id = :r"),
+                       {"v": v, "r": run_id})
+    return v
+
+
 def seal_listing(folder: RunFolder) -> None:
     """Fill the folder's manifest from every file it holds (each hashed as it is read back),
     so ``complete`` seals exactly what the steps wrote."""

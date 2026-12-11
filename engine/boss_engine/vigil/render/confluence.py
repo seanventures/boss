@@ -79,6 +79,17 @@ def render(doc: Mapping[str, Any]) -> str:
                            f"<td>{_e(x['signal'])}</td><td>{_e(x['kind'])} {_e(x['direction'])}"
                            f"</td><td>{x['severity']}</td><td>{_status(x['verdict'])}</td></tr>"
                            for x in p["findings"]) + "</tbody></table>")
+            if p.get("tickets"):
+                out.append("<p><strong>Tickets:</strong> " + _e(", ".join(
+                    f"{t.get('key')} {t.get('title')}" for t in p["tickets"])) + "</p>")
+            rc = p.get("root_cause")
+            if isinstance(rc, Mapping) and rc.get("cause") and rc.get("status") not in (
+                    "failed", "incomplete"):
+                out.append(f"<p><strong>Root cause ({_e(rc.get('status'))}):</strong> "
+                           f"{_e(rc.get('cause'))} → {_e(rc.get('first_failure'))} → "
+                           f"{_e(rc.get('impact'))}</p>"
+                           + (f"<p><strong>Suggested fix:</strong> {_e(rc.get('suggested_fix'))}"
+                              "</p>" if rc.get("suggested_fix") else ""))
     out.append(f"<h2>Weekly pattern shifts ({len(doc['pattern_shifts'])})</h2>")
     out.append("<ul>" + "".join(f"<li>{_e(s['region'])} · {_e(s['service'])} · "
                                 f"{_e(s['signal'])} from {_e(s['start'])}</li>"

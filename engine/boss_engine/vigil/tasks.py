@@ -23,6 +23,7 @@ times and flags only). Report contents are read from the Vigil store through the
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, Optional
@@ -194,6 +195,27 @@ def reimport_signal_set(connection: Any, app_settings: Any, org_id: str, set_id:
 
 # ── definitions ───────────────────────────────────────────────────────────────────────────────
 
+def _resolve_skill(connection: Any, org_id: str, ref: Mapping[str, Any]) -> dict[str, Any]:
+    """A health-skill reference -> its model dict, in the org's Operations project."""
+    from . import operations
+    from . import skills as hs
+
+    ops = operations.find(connection, org_id)
+    if ops is None:
+        raise TaskError("the org has no Operations project yet, so it has no health skills", 404)
+    try:
+        return hs.resolve(connection, ops["project_id"], ref)
+    except hs.SkillError as error:
+        raise TaskError(f"health skill {ref.get('skill_key')!r}: {error}", error.status) from None
+
+
+def resolve_skills(connection: Any, org_id: str, refs: Any) -> list[dict[str, Any]]:
+    """A task's health skills as the pipeline reads them: references resolved to the version
+    they name (else the current one), literal models (tests, older tasks) as they are."""
+    return [_resolve_skill(connection, org_id, r) if isinstance(r, Mapping) and r.get("skill_key")
+            else dict(r) for r in refs or [] if isinstance(r, Mapping)]
+
+
 def validate_definition(connection: Any, org_id: str, definition: Mapping[str, Any]
                         ) -> dict[str, Any]:
     """A task definition, checked field by field and normalised (defaults filled)."""
@@ -230,14 +252,26 @@ def validate_definition(connection: Any, org_id: str, definition: Mapping[str, A
     hm = d.get("health_model") or {"standard": True, "skills": []}
     if not isinstance(hm, Mapping):
         raise TaskError("health_model is {standard: true, skills: [...]}")
-    skills = list(hm.get("skills") or [])
+    skills = []
     from .health import validate_skill
 
-    for sk in skills:
+    for sk in list(hm.get("skills") or []):
+        if isinstance(sk, str):
+            sk = {"skill_key": sk}
+        if isinstance(sk, Mapping) and sk.get("skill_key"):
+            # A REFERENCE to a health skill of the Operations project (S5): by key, optionally
+            # pinned to a version; resolved (and checked) now, and again at every run's scope.
+            ref = {"skill_key": str(sk["skill_key"])}
+            if sk.get("version") not in (None, ""):
+                ref["version"] = int(sk["version"])
+            _resolve_skill(connection, org_id, ref)
+            skills.append(ref)
+            continue
         problems = validate_skill(sk) if isinstance(sk, Mapping) else ["must be an object"]
         if problems:
             raise TaskError(f"health skill {getattr(sk, 'get', lambda _k: None)('name')!r}: "
                             + "; ".join(problems))
+        skills.append(sk)
     d["health_model"] = {"standard": bool(hm.get("standard", True)), "skills": skills}
     period = d.get("period") or {"days": 7}
     days = period.get("days") if isinstance(period, Mapping) else None
@@ -617,7 +651,7 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
     signals = list(sset.get("signals") or [])
     variables = {v.get("name"): "$__all" for v in sset.get("variables") or []
                  if v.get("name")}
-    skills = list((d.get("health_model") or {}).get("skills") or [])
+    skills = resolve_skills(connection, org_id, (d.get("health_model") or {}).get("skills"))
     weeks = int(settings.detectors["other"]["baseline_how"].params.get("weeks", 4))
     scope: dict[str, Any] = {
         "schema": "vigil_scope.v1", "org_id": org_id, "project_id": project_id,
@@ -740,6 +774,97 @@ def requery_for_scope(connection: Any, app_settings: Any, scope: Mapping[str, An
         return got[0] if len(got) == 1 else None
 
     return requery
+
+
+_RATE_ARG = re.compile(r"\b(?:rate|irate|increase)\s*\(\s*([A-Za-z_:][A-Za-z0-9_:]*)")
+
+
+def _promql_source(connection: Any, app_settings: Any, scope: Mapping[str, Any], cache: dict):
+    if "source" not in cache:
+        try:
+            cache["source"] = source_for_scope(connection, app_settings, scope)
+        except Exception:  # noqa: BLE001 — no source: the checks that need one are skipped
+            cache["source"] = None
+    src = cache["source"]
+    if src is None or not getattr(src.capabilities(), "promql", False):
+        return None
+    return src
+
+
+def coverage_for_scope(connection: Any, app_settings: Any, scope: Mapping[str, Any]
+                       ) -> dict[str, Any]:
+    """The validator's coverage callbacks for a PromQL source (else None each):
+
+    ``up(key, start, end)``      the share of the region's scrape targets up, per step;
+    ``resets(key, start, end)``  counter resets of the signal's counters in the window;
+    ``alternate(key, start, end)`` the signal from the alternate query a health skill names
+                                 (``investigate.alternates: {signal: query}``)."""
+    from . import pipeline as pl
+    from .sources.base import SignalQuery
+    from .series import Series
+
+    sigs = {s["id"]: s for s in scope.get("signals") or []}
+    alts: dict[str, str] = {}
+    for sk in (scope.get("health_model") or {}).get("skills") or []:
+        alts.update({str(k): str(v) for k, v in
+                     ((sk.get("investigate") or {}).get("alternates") or {}).items()})
+    cache: dict[str, Any] = {}
+    rl = scope.get("region_label") or "region"
+
+    def _dims(key: Any) -> dict[str, Any]:
+        dims = {rl: key.region}
+        return dims
+
+    def up(key: Any, start: int, end: int) -> Any:
+        src = _promql_source(connection, app_settings, scope, cache)
+        if src is None or not key.region or end - start > REQUERY_MAX_S:
+            return None
+        got = src.query_range("up", int(start), int(end) + 1, 60, _dims(key))
+        if not got:
+            return None
+        import numpy as np
+
+        t = got[0].t
+        mat = np.vstack([g.v for g in got if len(g.t) == len(t)])
+        return Series(key, got[0].meta, got[0].step_s, t, np.nanmean(mat, axis=0))
+
+    def resets(key: Any, start: int, end: int) -> Any:
+        src = _promql_source(connection, app_settings, scope, cache)
+        sig = sigs.get(key.signal)
+        if src is None or sig is None or not key.region:
+            return None
+        names = sorted(set(_RATE_ARG.findall(str(sig.get("query") or ""))))
+        if not names:
+            return None
+        n = 0
+        for name in names[:3]:
+            span = max(300, int(end) - int(start))
+            got = src.query_range(f"sum(resets({name}[{span}s]))", int(end), int(end) + 1, 60,
+                                  _dims(key))
+            for g in got:
+                vals = g.v[~np.isnan(g.v)] if len(g.v) else g.v
+                if len(vals):
+                    n += int(round(float(vals[-1])))
+        return n
+
+    def alternate(key: Any, start: int, end: int) -> Any:
+        q = alts.get(key.signal)
+        if not q or key.signal not in sigs:
+            return None
+        if "source" not in cache:
+            cache["source"] = source_for_scope(connection, app_settings, scope)
+        src = cache["source"]
+        sq = pl.signal_query({**sigs[key.signal], "query": q}, key.region, scope)
+        got = src.query_range(sq, int(start), int(end), pl.STEP_S,
+                              {rl: key.region, **({"service": key.service} if key.service else {})})
+        for g in got:
+            if (g.key.service or None) == (key.service or None):
+                return g
+        return got[0] if len(got) == 1 else None
+
+    import numpy as np  # noqa: F401 — used by the closures
+
+    return {"up": up, "resets": resets, "alternate": alternate if alts else None}
 
 
 def previous_problems(connection: Any, app_settings: Any, scope: Mapping[str, Any]) -> list:
