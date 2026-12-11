@@ -22,4 +22,8 @@ Modules:
 - ``health``: the standard availability-first health model, health-skill overrides and the
   service -> region -> group -> fleet roll-up.
 - ``replay``: precision and recall of the whole suite against labelled series.
+- ``sources``: metric sources (Prometheus with push-down, Grafana, tables, MCP, BOSS's floor)
+  and region discovery; these do network and database I/O, the rest of the package does not.
+- ``grafana_import``: dashboard JSON -> signal drafts, and the re-import diff.
+- ``demo``: the seeded demo fleet, its labels and its dashboard.
 """
