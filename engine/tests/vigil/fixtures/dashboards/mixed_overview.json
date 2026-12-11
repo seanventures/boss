@@ -1,0 +1,175 @@
+{
+  "dashboard": {
+    "uid": "mixed-ops",
+    "title": "Ops overview (mixed)",
+    "schemaVersion": 16,
+    "templating": {
+      "list": [
+        {
+          "name": "dc",
+          "type": "query",
+          "datasource": "Prometheus",
+          "query": "label_values(node_uname_info, dc)",
+          "options": [
+            {
+              "value": "dc1"
+            },
+            {
+              "value": "dc2"
+            }
+          ]
+        }
+      ]
+    },
+    "rows": [
+      {
+        "title": "Edge",
+        "panels": [
+          {
+            "id": 1,
+            "type": "graph",
+            "title": "Edge traffic and errors",
+            "datasource": "-- Mixed --",
+            "yaxes": [
+              {
+                "format": "reqps"
+              },
+              {
+                "format": "short"
+              }
+            ],
+            "targets": [
+              {
+                "refId": "A",
+                "datasource": {
+                  "type": "prometheus",
+                  "uid": "prom1"
+                },
+                "expr": "sum by (dc) (rate(nginx_http_requests_total{dc=~\"$dc\"}[5m]))",
+                "legendFormat": "requests"
+              },
+              {
+                "refId": "B",
+                "datasource": {
+                  "type": "loki",
+                  "uid": "loki1"
+                },
+                "expr": "sum(rate({job=\"nginx\"} |= \" 502 \" [5m]))",
+                "legendFormat": "502 errors"
+              },
+              {
+                "refId": "C",
+                "datasource": {
+                  "type": "__expr__",
+                  "uid": "__expr__"
+                },
+                "expression": "$A * 2",
+                "type": "math"
+              }
+            ]
+          },
+          {
+            "id": 2,
+            "type": "stat",
+            "title": "Edge p95 latency",
+            "datasource": "Prometheus",
+            "fieldConfig": {
+              "defaults": {
+                "unit": "ms",
+                "thresholds": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 250
+                    }
+                  ]
+                }
+              }
+            },
+            "targets": [
+              {
+                "refId": "A",
+                "expr": "nginx_request_duration_ms{quantile=\"0.95\",dc=~\"$dc\"}"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "title": "Backends",
+        "panels": [
+          {
+            "id": 3,
+            "type": "graph",
+            "title": "Backend queue backlog",
+            "datasource": {
+              "type": "influxdb",
+              "uid": "influx1"
+            },
+            "targets": [
+              {
+                "refId": "A",
+                "query": "SELECT mean(\"backlog\") FROM \"jobs\" WHERE $timeFilter GROUP BY time(5m)",
+                "rawQuery": true
+              }
+            ]
+          },
+          {
+            "id": 4,
+            "type": "graph",
+            "title": "Legacy graphite thing",
+            "datasource": {
+              "type": "graphite",
+              "uid": "g1"
+            },
+            "targets": [
+              {
+                "refId": "A",
+                "target": "stats.legacy.foo"
+              }
+            ]
+          },
+          {
+            "id": 5,
+            "type": "graph",
+            "title": "Pod restarts",
+            "datasource": {
+              "type": "prometheus",
+              "uid": "prom1"
+            },
+            "targets": [
+              {
+                "refId": "A",
+                "expr": "sum by (dc) (increase(kube_pod_container_status_restarts_total{namespace=\"$namespace\"}[1h]))"
+              }
+            ]
+          },
+          {
+            "id": 6,
+            "type": "table",
+            "title": "Orders per minute (warehouse)",
+            "datasource": {
+              "type": "postgres",
+              "uid": "pg1"
+            },
+            "targets": [
+              {
+                "refId": "A",
+                "rawSql": "SELECT $__timeGroup(created_at, '5m') AS time, count(*) AS orders FROM orders WHERE $__timeFilter(created_at) GROUP BY 1",
+                "format": "time_series"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "meta": {
+    "slug": "ops-overview"
+  }
+}

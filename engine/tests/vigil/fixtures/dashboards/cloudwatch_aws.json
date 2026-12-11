@@ -1,0 +1,218 @@
+{
+  "uid": "cw-edge",
+  "title": "Edge load balancer and queues",
+  "schemaVersion": 39,
+  "templating": {
+    "list": [
+      {
+        "name": "region",
+        "type": "query",
+        "datasource": {
+          "type": "cloudwatch",
+          "uid": "cw-prod"
+        },
+        "query": {
+          "queryType": "regions",
+          "refId": "V"
+        },
+        "current": {
+          "value": "na-east-1"
+        },
+        "options": [
+          {
+            "value": "na-east-1",
+            "text": "na-east-1"
+          },
+          {
+            "value": "eu-west-1",
+            "text": "eu-west-1"
+          }
+        ]
+      },
+      {
+        "name": "lb",
+        "type": "custom",
+        "query": "app/edge/abc123",
+        "current": {
+          "value": "app/edge/abc123"
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "ALB requests",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cw-prod"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "namespace": "AWS/ApplicationELB",
+          "metricName": "RequestCount",
+          "statistic": "Sum",
+          "dimensions": {
+            "LoadBalancer": "$lb"
+          },
+          "region": "$region",
+          "period": "300",
+          "matchExact": true,
+          "metricQueryType": 0,
+          "metricEditorMode": 0
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "ALB 5xx",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cw-prod"
+      },
+      "fieldConfig": {
+        "defaults": {}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "namespace": "AWS/ApplicationELB",
+          "metricName": "HTTPCode_Target_5XX_Count",
+          "statistic": "Sum",
+          "dimensions": {
+            "LoadBalancer": "$lb"
+          },
+          "region": "$region",
+          "period": "300",
+          "matchExact": true,
+          "metricQueryType": 0,
+          "metricEditorMode": 0
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Target response time p99",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cw-prod"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "namespace": "AWS/ApplicationELB",
+          "metricName": "TargetResponseTime",
+          "statistic": "p99",
+          "dimensions": {
+            "LoadBalancer": "$lb"
+          },
+          "region": "$region",
+          "period": "300",
+          "matchExact": true,
+          "metricQueryType": 0,
+          "metricEditorMode": 0
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Healthy hosts",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cw-prod"
+      },
+      "fieldConfig": {
+        "defaults": {}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "namespace": "AWS/ApplicationELB",
+          "metricName": "HealthyHostCount",
+          "statistic": "Minimum",
+          "dimensions": {
+            "LoadBalancer": "$lb"
+          },
+          "region": "$region",
+          "period": "300",
+          "matchExact": true,
+          "metricQueryType": 0,
+          "metricEditorMode": 0
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Orders queue depth",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cw-prod"
+      },
+      "fieldConfig": {
+        "defaults": {}
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "namespace": "AWS/SQS",
+          "metricName": "ApproximateNumberOfMessagesVisible",
+          "statistic": "Maximum",
+          "dimensions": {
+            "QueueName": "orders"
+          },
+          "region": "$region",
+          "period": "300",
+          "matchExact": true,
+          "metricQueryType": 0,
+          "metricEditorMode": 0
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "DB CPU",
+      "datasource": {
+        "type": "cloudwatch",
+        "uid": "cw-prod"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "namespace": "AWS/RDS",
+          "metricName": "CPUUtilization",
+          "statistic": "Average",
+          "dimensions": {
+            "DBInstanceIdentifier": "orders-db"
+          },
+          "region": "$region",
+          "period": "300",
+          "matchExact": true,
+          "metricQueryType": 0,
+          "metricEditorMode": 0
+        }
+      ]
+    }
+  ]
+}
