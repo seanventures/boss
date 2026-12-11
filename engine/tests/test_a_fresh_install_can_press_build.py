@@ -28,7 +28,7 @@ from boss_engine.services import workflow_catalogue as wc
 def test_the_catalogue_is_seeded_at_boot():
     from apps.api.app import main
 
-    source = inspect.getsource(main.lifespan)
+    source = inspect.getsource(main._lifespan)   # the boot steps (lifespan wraps it)
     assert "workflow_catalogue import seed" in source
     assert "default_project_id" in source
 
@@ -37,7 +37,7 @@ def test_and_a_failure_to_seed_never_blocks_the_api():
     """A boot step that can stop the API from starting is a worse bug than the one it fixes."""
     from apps.api.app import main
 
-    source = inspect.getsource(main.lifespan)
+    source = inspect.getsource(main._lifespan)   # the boot steps (lifespan wraps it)
     at = source.index("delivery catalogue")
     assert "except Exception" in source[at:at + 1400]
 

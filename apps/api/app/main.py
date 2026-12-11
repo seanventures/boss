@@ -1505,7 +1505,21 @@ def announce_claim_link_once() -> bool:
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(app: FastAPI):
+    """The API's start-up and shutdown (_lifespan). The boot lock it takes is released before it
+    serves; this finally releases it on every other way out too (a boot step raising, the boot
+    cancelled), so a failed boot never leaves the next worker waiting (boot_lock.py)."""
+    held: list = []
+    try:
+        async with _lifespan(app, held):
+            yield
+    finally:
+        for lock in held:
+            lock.release()
+
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI, held: list):
     settings.artifact_root.mkdir(parents=True, exist_ok=True)
     # THE PREVIEW ORIGIN (apps/api/app/preview_origin.py): previews on their own port, never the
     # console's origin. Only when apps/api/serve.py asked (one server process); the task ends
@@ -1607,6 +1621,7 @@ async def lifespan(_: FastAPI):
     from .boot_lock import take_boot_lock as _take_boot_lock
 
     _boot_lock = await _asyncio.to_thread(_take_boot_lock, engine)
+    held.append(_boot_lock)
     try:
         if ensure_schema(engine, settings) is not False:
             print("[lifespan] ensure_schema applied (idempotent schema sync)")

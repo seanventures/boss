@@ -127,3 +127,63 @@ def test_three_concurrent_boots_leave_what_one_boot_leaves(engine):
     differ = {t: (once.get(t), thrice.get(t)) for t in set(once) | set(thrice)
               if once.get(t) != thrice.get(t)}
     assert not differ, f"three concurrent boots added rows one boot did not: {differ}"
+
+
+# ── a failed unlock never leaves the lock on a pooled connection (#536 re-check) ────────────────
+
+class _Connection:
+    def __init__(self, fail: bool) -> None:
+        self.fail, self.closed, self.invalidated = fail, False, False
+
+    def execute(self, *_a, **_k):
+        if self.fail:
+            raise RuntimeError("unlock failed")
+
+    def commit(self) -> None:
+        pass
+
+    def close(self) -> None:
+        self.closed = True
+
+    def invalidate(self) -> None:
+        self.invalidated = True
+
+
+def test_a_failed_unlock_drops_the_connection_instead_of_pooling_it():
+    from apps.api.app.boot_lock import BootLock
+
+    failed = _Connection(fail=True)
+    lock = BootLock(failed, 0.0)
+    lock.release()
+    assert failed.invalidated and not failed.closed, "a pooled connection would keep the lock"
+    assert not lock.held
+    lock.release()                                  # idempotent
+
+    fine = _Connection(fail=False)
+    BootLock(fine, 0.0).release()
+    assert fine.closed and not fine.invalidated
+
+
+def test_the_lifespan_releases_the_boot_lock_when_a_boot_step_raises(engine, monkeypatch):
+    """A boot that fails still lets the next worker boot (the finally around _lifespan)."""
+    import asyncio
+
+    from apps.api.app import boot_lock, main
+
+    def boom(*_a, **_k):
+        raise RuntimeError("a boot step failed")
+
+    monkeypatch.setattr(main, "ensure_schema", boom)
+    monkeypatch.setattr(main, "_install_shipped_cast", boom)
+
+    async def boot() -> None:
+        async with main.lifespan(main.app):
+            pass
+
+    try:
+        asyncio.run(boot())
+    except RuntimeError:
+        pass
+    again = boot_lock.take_boot_lock(engine, wait_s=2.0, poll_s=0.1)
+    assert again.held, "the failed boot kept the lock"
+    again.release()

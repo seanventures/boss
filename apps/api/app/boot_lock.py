@@ -41,18 +41,26 @@ class BootLock:
         return self.connection is not None
 
     def release(self) -> None:
-        if self.connection is None:
+        """Unlock and hand the connection back. When the unlock fails the connection is
+        INVALIDATED, never returned to the pool: a pooled connection would keep the session lock
+        and every later boot would wait the whole BOOT_LOCK_WAIT_S for it."""
+        connection, self.connection = self.connection, None
+        if connection is None:
             return
         try:
-            self.connection.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": BOOT_LOCK_KEY})
-            self.connection.commit()
-        except Exception:  # noqa: BLE001 — closing the connection releases it too
-            _log.debug("boot lock not unlocked", exc_info=True)
+            connection.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": BOOT_LOCK_KEY})
+            connection.commit()
+        except Exception:  # noqa: BLE001 — dropping the session releases the lock
+            _log.warning("boot lock not unlocked: dropping its connection", exc_info=True)
+            try:
+                connection.invalidate()
+            except Exception:  # noqa: BLE001
+                _log.debug("boot lock connection not invalidated", exc_info=True)
+            return
         try:
-            self.connection.close()
+            connection.close()
         except Exception:  # noqa: BLE001
             pass
-        self.connection = None
 
 
 def take_boot_lock(engine: Any, *, wait_s: float = BOOT_LOCK_WAIT_S,
@@ -86,8 +94,10 @@ def take_boot_lock(engine: Any, *, wait_s: float = BOOT_LOCK_WAIT_S,
                   f"one's boot (at most {wait_s:.0f}s)", flush=True)
             said = True
         if waited >= wait_s:
-            print(f"[lifespan] BOOT LOCK NOT TAKEN after {waited:.0f}s: another API worker is still "
-                  "booting; this one boots anyway", flush=True)
+            words = (f"BOOT LOCK NOT TAKEN after {waited:.0f}s: another API worker is still "
+                     "booting; this one boots anyway")
+            print(f"[lifespan] {words}", flush=True)
+            _log.error(words)
             connection.close()
             return BootLock(None, waited)
         time.sleep(poll_s)
