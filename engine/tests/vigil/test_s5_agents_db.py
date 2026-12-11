@@ -90,6 +90,9 @@ def test_root_cause_on_codex_with_a_chosen_model_routes_through_the_harness(pg, 
         return real(choice, connection, settings, project_id, model=model)
 
     monkeypatch.setattr(model_routing, "adapter_for", adapter_for)
+    # The adapter is replaced above, so no real model can be reached; the opt-in only lets the
+    # pytest guard accept the engine NAME codex for this routing check.
+    monkeypatch.setenv("BOSS_VIGIL_TESTS_REAL_ENGINE", "1")
     facts = {"problem": {"id": "p1", "title": "checkout 5xx", "services": ["checkout-api"],
                          "regions": ["eu-central-1"], "start": "t0"},
              "changes": [{"kind": "deploy", "title": "checkout r42", "ref": "dep_1"}]}
@@ -140,3 +143,44 @@ def test_a_skill_with_a_credential_never_reaches_an_agent(pg, ops, monkeypatch):
     with pg.begin() as c, pytest.raises(hs.SkillError) as refused:
         hs.import_text(c, get_settings(), oid, actor="person:test", text=text_)
     assert "credential" in str(refused.value) and called == []
+
+
+def test_a_repo_sourced_health_skill_update_goes_through_the_agent_and_a_person(pg, ops):
+    """From a repo and on every upstream sync: the skill-author agent normalises it, BOSS
+    validates it, and it waits as a diff — even with auto-update on."""
+    from boss_engine.services import skill_sources as ss
+    from boss_engine.services.skill_definitions import activate_authored_skill
+    from boss_engine.vigil import settings_store
+    from boss_engine.vigil import skills as hs
+
+    oid, pid = ops
+    body = "---\nname: demo fleet\ndescription: demo\n---\n" + hs.knowledge_of(
+        hs.normalise(hs.parse(hs.demo_skill_text())))
+    sha = {"v": "a" * 40, "text": body}
+    history = {"a" * 40: body}
+
+    def fetcher(loc, ref):
+        if ref in history:
+            return ss.Fetched(sha=ref, text=history[ref], filename="SKILL.md")
+        return ss.Fetched(sha=sha["v"], text=sha["text"], filename="SKILL.md")
+
+    with pg.begin() as c:
+        settings_store.put_org(c, oid, {"validator": {"engine": "scripted", "model": ""}},
+                               actor="test", check_engines=False)
+        first = hs.from_repo(c, get_settings(), oid, actor="person:test", kind="github",
+                             locator="example-org/health/skills/demo", fetcher=fetcher)
+        assert first["review"]["by"].startswith("agent:vigil_skill_author")
+        row = dict(c.execute(text("SELECT * FROM decisions WHERE id = :d"),
+                             {"d": first["decision_id"]}).mappings().one())
+        activate_authored_skill(c, row, "person:approver")
+        c.execute(text("UPDATE skill_sources SET auto_update = true WHERE id = :i"),
+                  {"i": first["skill_source_id"]})
+        assert [s["version"] for s in hs.list_skills(c, pid)] == [1]
+    sha.update(v="b" * 40, text=sha["text"].replace("availability: 0.995", "availability: 0.99"))
+    got = ss.sync_one(pg, get_settings(), first["skill_source_id"], fetcher=fetcher)
+    assert got["outcome"] == "parked" and got["decision_id"], got
+    with pg.begin() as c:
+        assert [s["version"] for s in hs.list_skills(c, pid)] == [1]   # not applied by itself
+        note = c.execute(text("SELECT recommendation FROM decisions WHERE id = :d"),
+                         {"d": got["decision_id"]}).scalar()
+    assert "vigil_skill_author" in str(note)

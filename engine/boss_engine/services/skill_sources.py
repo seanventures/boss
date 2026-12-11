@@ -524,6 +524,24 @@ def sync_one(engine: Any, settings: Any, source_id: str, *,
                   source=f"{loc.kind}:{source['locator']}", risk_tier=live["risk_tier"],
                   actor=SYNC_ACTOR, actor_kind="person")
             note = f"synced from {loc.kind}:{source['locator']}@{upstream.sha[:12]}"
+            from ..vigil import skills as health_skills
+
+            if (health_skills.is_health_model(parsed["knowledge"])
+                    or health_skills.is_health_model(live["knowledge"])):
+                # AN OPERATION VIGIL HEALTH SKILL is never applied by a sync, even with
+                # auto-update: like every other way in, the skill-author agent normalises it,
+                # BOSS validates it, and a person approves the diff (vigil.skills).
+                try:
+                    with c.begin_nested():
+                        parked = health_skills.sync_proposal(
+                            c, settings, project_id, knowledge=parsed["knowledge"],
+                            source_id=source_id, upstream_sha=upstream.sha,
+                            locator=source["locator"])
+                except health_skills.SkillError as error:
+                    return finish("error", error=f"health skill: {error}"[:500])
+                return finish("parked", upstream_sha=upstream.sha,
+                              consent_id=parked["consent_id"],
+                              decision_id=parked["decision_id"])
             if source["auto_update"] and _trusted(c, project_id, source["skill_key"]):
                 save_skill(c, project_id=project_id, actor=SYNC_ACTOR,
                            skill_key=source["skill_key"], label=parsed["label"],

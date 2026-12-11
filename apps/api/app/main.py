@@ -8005,8 +8005,10 @@ def start_code_task_endpoint(payload: CodeTaskStartBody):
                 finalize_ctx={
                     # NOT a caller's to say (app_scope.NEW_APP_KEY): only a person's new-app
                     # door declares one, and this raw dict is any API caller's.
+                    # Nor are the agent-step keys: an engine pin (Vigil's per-job engine)
+                    # is set only by BOSS's own code, never by an API caller.
                     **{k: v for k, v in (payload.get("finalize_ctx") or {}).items()
-                       if k != "new_app"},
+                       if k not in ("new_app", "agent_step", "engine_pin")},
                     **({"workflow_version_id": payload["workflow_version_id"]}
                        if payload.get("workflow_version_id") else {}),
                     # A DIRECT CHANGE: no workflow picked and no panel, discovery or decision

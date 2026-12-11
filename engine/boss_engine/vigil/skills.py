@@ -101,13 +101,60 @@ class SkillError(ValueError):
 
 # ── text <-> document ─────────────────────────────────────────────────────────────────────────
 
+#: Bounds on a health-skill document, checked on the YAML EVENTS before anything is built or
+#: walked: an alias "bomb" (a few hundred bytes that expand to billions of nodes) never expands.
+MAX_TEXT_BYTES = 200_000
+MAX_NODES = 20_000
+MAX_DEPTH = 24
+
+
+class _NoAliasLoader(yaml.SafeLoader):
+    """SafeLoader that refuses anchors and aliases (a health skill never needs them) and caps
+    the number of nodes and the nesting depth while composing."""
+
+    def __init__(self, stream: Any) -> None:
+        super().__init__(stream)
+        self._nodes = 0
+        self._depth = 0
+
+    def compose_node(self, parent: Any, index: Any) -> Any:  # noqa: D401
+        event = self.peek_event()
+        if isinstance(event, yaml.AliasEvent):
+            raise SkillError("the health skill uses a YAML alias (*name); aliases and anchors "
+                             "are not allowed")
+        if getattr(event, "anchor", None):
+            raise SkillError("the health skill uses a YAML anchor (&name); aliases and anchors "
+                             "are not allowed")
+        self._nodes += 1
+        if self._nodes > MAX_NODES:
+            raise SkillError(f"the health skill has more than {MAX_NODES:,} YAML nodes")
+        self._depth += 1
+        try:
+            if self._depth > MAX_DEPTH:
+                raise SkillError(f"the health skill nests deeper than {MAX_DEPTH} levels")
+            return super().compose_node(parent, index)
+        finally:
+            self._depth -= 1
+
+
+def load_yaml(body: str) -> Any:
+    """``yaml.safe_load`` without anchors/aliases and within the node and depth caps."""
+    if len(body.encode("utf-8", "ignore")) > MAX_TEXT_BYTES:
+        raise SkillError(f"the health skill is larger than {MAX_TEXT_BYTES // 1000} KB")
+    loader = _NoAliasLoader(body)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
 def parse(text: str) -> dict[str, Any]:
     """The health-model document in ``text``: a YAML file, or markdown holding one YAML fence."""
     raw = str(text or "")
     m = _FENCE.search(raw)
     body = m.group(1) if m else raw
     try:
-        doc = yaml.safe_load(body)
+        doc = load_yaml(body)
     except yaml.YAMLError as error:
         raise SkillError(f"the health skill is not valid YAML: {str(error)[:200]}") from None
     if not isinstance(doc, dict):
@@ -160,18 +207,85 @@ def normalise(doc: Mapping[str, Any]) -> dict[str, Any]:
 
 # ── validation ────────────────────────────────────────────────────────────────────────────────
 
-def secret_problems(doc: Any, path: str = "") -> list[str]:
-    """Literal credentials anywhere in the document: secret-looking keys with literal values,
-    and values that look like tokens (``services.redaction``'s credential patterns)."""
+#: Words that make a key a credential's name (matched on the key's words, so a service called
+#: "auth-api" is not one): aws_secret_access_key, db_passphrase, pwd, client_secret, api-key ...
+_SECRET_WORDS = frozenset({"password", "passwd", "passphrase", "pwd", "pass", "secret",
+                           "token", "apikey", "credential", "credentials", "bearer",
+                           "authorization", "privatekey", "accesskey", "secretkey", "cookie",
+                           "webhook", "dsn", "connectionstring"})
+_JOINED = re.compile(r"api[_-]?key|access[_-]?key|private[_-]?key|secret[_-]?key|client[_-]?"
+                     r"secret|connection[_-]?string|webhook[_-]?url", re.I)
+#: Credential shapes in free text, beyond services.redaction's.
+_TEXT_SECRETS = (
+    re.compile(r"(?i)\b(password|passwd|passphrase|pwd|pass|secret|token|api[_-]?key)\b\s*"
+               r"(?:is\s+|[:=]\s*)['\"]?[^\s'\"]{4,}"),
+    re.compile(r"https://hooks\.slack\.com/(services|workflows|triggers)/\S+", re.I),
+    re.compile(r"https://[a-z0-9.-]*\.(?:webhook\.office\.com|discord(?:app)?\.com/api/webhooks)"
+               r"/\S+", re.I),
+    re.compile(r"[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@", re.I),          # user:pass@ in a URL
+    re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"),                            # AWS access key id
+    re.compile(r"\bxox[abprs]-[0-9A-Za-z-]{10,}\b"),                        # Slack token
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+)
+_TOKENISH = re.compile(r"[A-Za-z0-9+/_=-]{24,}")
+
+
+def _key_words(key: str) -> set[str]:
+    parts = re.split(r"[^a-z0-9]+", re.sub(r"([a-z])([A-Z])", r"\1_\2", str(key)).lower())
+    words = {p for p in parts if p}
+    joined = "".join(parts)
+    return words | ({"apikey"} if "apikey" in joined else set())
+
+
+def is_secret_key(key: Any) -> bool:
+    k = str(key)
+    return bool(_key_words(k) & _SECRET_WORDS) or bool(_JOINED.search(k))
+
+
+def _entropy(token: str) -> float:
+    from collections import Counter
+    import math as _m
+
+    n = len(token)
+    return -sum(c / n * _m.log2(c / n) for c in Counter(token).values())
+
+
+def high_entropy(text: str) -> bool:
+    """A long token of mixed letters and digits with high entropy: an API key's shape. Hex
+    commit/ids under 40 characters and ordinary words never qualify."""
+    for tok in _TOKENISH.findall(str(text or "")):
+        if "/" in tok and tok.count("/") > 1:
+            continue                       # a path, not a key
+        has_digit = any(ch.isdigit() for ch in tok)
+        has_upper = any(ch.isupper() for ch in tok)
+        has_lower = any(ch.islower() for ch in tok)
+        if has_digit and has_lower and (has_upper or len(tok) >= 40) and _entropy(tok) >= 4.0:
+            return True
+    return False
+
+
+def text_secret(text: str) -> bool:
     from ..services.redaction import redact_secrets
 
+    t = str(text or "")
+    return (redact_secrets(t) != t or any(p.search(t) for p in _TEXT_SECRETS)
+            or high_entropy(t))
+
+
+def secret_problems(doc: Any, path: str = "") -> list[str]:
+    """Literal credentials anywhere in the document: a credential-named key with a literal
+    value, a ``secret_ref`` that is not a vault reference, and free text holding a credential
+    (known token shapes, passwords in prose, webhook URLs, user:pass@ URLs, high-entropy keys)."""
     out: list[str] = []
     if isinstance(doc, Mapping):
         for k, v in doc.items():
             here = f"{path}.{k}" if path else str(k)
-            if (isinstance(v, (str, int, float)) and not isinstance(v, bool)
-                    and _SECRET_KEY.search(str(k)) and str(k) != "secret_ref"
-                    and not _REF.match(str(v))):
+            scalar = isinstance(v, (str, int, float)) and not isinstance(v, bool)
+            if str(k) == "secret_ref":
+                if scalar and not _REF.match(str(v)):
+                    out.append(f"{here}: must be a vault reference (sr_...), never the secret")
+                continue
+            if scalar and is_secret_key(k) and not _REF.match(str(v)):
                 out.append(f"{here}: a credential cannot be written in a skill; name a vault "
                            "reference (secret_ref: sr_...) or a connection instead")
                 continue
@@ -179,7 +293,7 @@ def secret_problems(doc: Any, path: str = "") -> list[str]:
     elif isinstance(doc, list):
         for i, v in enumerate(doc):
             out += secret_problems(v, f"{path}[{i}]")
-    elif isinstance(doc, str) and redact_secrets(doc) != doc:
+    elif isinstance(doc, str) and text_secret(doc):
         out.append(f"{path}: looks like a credential; a skill holds references only")
     return out
 
@@ -241,8 +355,6 @@ def validate(doc: Mapping[str, Any]) -> list[str]:
         if not (h.get("mcp_server") or h.get("host_id") or h.get("kubectl_context")):
             p.append(f"investigate.hosts[{i}]: reach it through mcp_server, host_id (the host "
                      "registry) or kubectl_context")
-        if h.get("secret_ref") and not _REF.match(str(h["secret_ref"])):
-            p.append(f"investigate.hosts[{i}].secret_ref: a vault reference (sr_...)")
     tk = inv.get("tickets") or {}
     if not isinstance(tk, Mapping) or set(tk) - {"services", "regions"}:
         p.append("investigate.tickets: {services: {svc: {components, labels, ci, keywords}}, "
@@ -695,3 +807,31 @@ def demo_skill_text() -> str:
     from pathlib import Path
 
     return (Path(__file__).parent / "demo" / "health_skill.yaml").read_text()
+
+
+def sync_proposal(connection: Any, app_settings: Any, project_id: str, *, knowledge: str,
+                  source_id: str, upstream_sha: str, locator: str) -> dict[str, Any]:
+    """An upstream change to a repo-sourced HEALTH skill (``skill_sources.sync_one``): never
+    applied by itself, even with auto-update on. It goes the same way as the other two ways in
+    — the skill-author agent normalises it, BOSS validates it (schema, no secrets, and live data
+    against the metric source of a task that uses the skill, when there is one) — and is parked
+    as the diff a person approves."""
+    from sqlalchemy import text as sql
+
+    org_id = connection.execute(sql(
+        "SELECT w.org_id FROM projects p JOIN workspaces w ON w.id = p.workspace_id "
+        "WHERE p.id = :p"), {"p": project_id}).scalar()
+    if not org_id:
+        raise SkillError("the skill source's project has no organization", 404)
+    key = skill_key_for(parse(knowledge).get("name") or "")
+    # The metric source and signal set of a task that uses this skill: the live check's data.
+    row = connection.execute(sql(
+        "SELECT v.definition FROM vigil_tasks t JOIN vigil_task_versions v ON v.task_id = t.id "
+        "AND v.version = t.current_version WHERE t.org_id = :o AND v.definition::text LIKE :k "
+        "ORDER BY t.updated_at DESC LIMIT 1"), {"o": org_id, "k": f'%"{key}"%'}).scalar()
+    d = row if isinstance(row, dict) else {}
+    return import_text(connection, app_settings, str(org_id), actor="skill_sync", text=knowledge,
+                       source_id=str(d.get("source_id") or ""),
+                       signal_set_id=str(d.get("signal_set_id") or ""),
+                       origin=f"an upstream change to {locator}@{upstream_sha[:12]}",
+                       source_meta={"source_id": source_id, "upstream_sha": upstream_sha})

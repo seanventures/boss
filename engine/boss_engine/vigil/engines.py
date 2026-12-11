@@ -16,6 +16,8 @@ Nothing here calls a model.
 """
 from __future__ import annotations
 
+import contextvars as _cv
+
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 ROLES = ("validator", "root_cause")
@@ -130,11 +132,42 @@ def agent_engine(role: str, settings: Any) -> tuple[str, str]:
     cfg = getattr(settings, role)
     engine = str(cfg.engine or "").strip().lower()
     model = str(cfg.model or "")
-    if os.environ.get("PYTEST_CURRENT_TEST") and engine not in NO_MODEL_ENGINES \
+    refuse_real_in_tests(engine, role)
+    return engine, model
+
+
+def _in_tests() -> bool:
+    import os
+    import sys
+
+    return bool(os.environ.get("PYTEST_CURRENT_TEST")) or "pytest" in sys.modules
+
+
+def refuse_real_in_tests(engine: str, role: str = "agent") -> None:
+    """Under pytest, any engine but the scripted conformance engine is refused — a CLI (Claude
+    Code, Codex, Gemini ...), an HTTP SDK provider (OpenAI, Anthropic API, Azure, Bedrock ...),
+    a local model — whatever keys the environment holds, unless REAL_ENGINE_OPT_IN=1."""
+    import os
+
+    engine = str(engine or "").strip().lower()
+    if _in_tests() and engine not in NO_MODEL_ENGINES \
             and os.environ.get(REAL_ENGINE_OPT_IN) != "1":
         raise RealEngineInTests(
             f"Vigil's {role} agent would run on {engine!r} (a real model) inside a test. Pin "
             f"the scripted conformance engine ({role}.engine = scripted, "
             f"BOSS_SCRIPTED_ENGINE=1), or set {REAL_ENGINE_OPT_IN}=1 to call a real model on "
             "purpose.")
-    return engine, model
+
+
+#: Set while a Vigil agent runs (vigil.agents.run_agent): the harness boundary
+#: (model_routing.adapter_for) then refuses, under pytest, to build any real engine's adapter —
+#: including one a failover would move the run to.
+IN_VIGIL_AGENT: _cv.ContextVar = _cv.ContextVar("vigil_agent_role", default=None)
+
+
+def check_adapter(engine: str) -> None:
+    """model_routing.adapter_for's guard: inside a Vigil agent run under pytest, only the
+    scripted engine is built."""
+    role = IN_VIGIL_AGENT.get()
+    if role:
+        refuse_real_in_tests(engine, role)

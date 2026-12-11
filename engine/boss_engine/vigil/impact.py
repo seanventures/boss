@@ -62,10 +62,18 @@ class Ticket:
     region: str = ""
     text: str = ""
     customer: str = ""
+    #: Who filed it (reporter, caller): read to redact the name everywhere, never stored.
+    requester: str = ""
 
-    def stored(self) -> dict[str, Any]:
-        return {"key": self.key, "title": self.title[:TITLE_MAX], "provider": self.provider,
-                "url": self.url, "created_at": _iso(self.created_at)}
+    def names(self) -> list[str]:
+        return [n for n in (self.customer, self.requester) if n]
+
+    def stored(self, hashes: Sequence[str] = ()) -> dict[str, Any]:
+        from .redact import line
+
+        return {"key": self.key, "title": line(self.title, hashes=hashes,
+                                               names=self.names())[:TITLE_MAX],
+                "provider": self.provider, "url": self.url, "created_at": _iso(self.created_at)}
 
 
 def _iso(ts: Optional[int]) -> Optional[str]:
@@ -190,8 +198,8 @@ def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
 
 
 def score_ticket(t: Ticket, problem: Mapping[str, Any], m: TicketMap, phrases: Sequence[str],
-                 follow_s: int, *, similarity: Optional[float] = None
-                 ) -> Optional[dict[str, Any]]:
+                 follow_s: int, *, similarity: Optional[float] = None,
+                 hashes: Sequence[str] = ()) -> Optional[dict[str, Any]]:
     """The match (score and reasons) of one ticket against one problem, or None: it must be in
     the window AND share a service, a region or the error signature."""
     start, end = int(problem["start"]), int(problem["end"])
@@ -225,7 +233,7 @@ def score_ticket(t: Ticket, problem: Mapping[str, Any], m: TicketMap, phrases: S
     reasons.append("opened during the problem" if after <= 0
                    else "opened just after it ended" if after < 3600
                    else f"opened {after // 3600} h after it ended")
-    return {**t.stored(), "score": round(min(1.0, score), 3), "reasons": reasons}
+    return {**t.stored(hashes), "score": round(min(1.0, score), 3), "reasons": reasons}
 
 
 def unmatched_spikes(tickets: Sequence[Ticket], period: tuple[int, int], factor: float
@@ -276,17 +284,13 @@ def match_problems(problems: Sequence[Mapping[str, Any]], period: tuple[int, int
         lo = min(lo, int(p["start"]))
         hi = max(hi, int(p["end"]) + int(im.follow_s))
     srcs = list(context.get("sources") or sources_for(context))
-    tickets: list[Ticket] = []
-    notes: list[str] = []
-    for src in srcs:
-        try:
-            tickets += list(src(context, lo, hi))
-        except Exception as error:  # noqa: BLE001 — one source that fails is named, not fatal
-            notes.append(f"{getattr(src, '__name__', 'a ticket source')}: {str(error)[:160]}")
-    seen: dict[str, Ticket] = {}
-    for t in tickets:
-        seen.setdefault(f"{t.provider}:{t.key}", t)
-    tickets = sorted(seen.values(), key=lambda t: (t.created_at, t.key))[:int(im.max_tickets)]
+    if context.get("tickets") is not None:
+        tickets, notes = list(context["tickets"]), list(context.get("ticket_notes") or [])
+    else:
+        tickets, notes = fetch(context, srcs, lo, hi, int(im.max_tickets))
+    from .redact import name_hashes, skill_names
+
+    hashes = name_hashes([n for t in tickets for n in t.names()] + skill_names(skills))
     sims = (_similarities(context, problems, tickets, templates)
             if im.embedding_similarity else {})
     by_problem: dict[str, list[dict[str, Any]]] = {}
@@ -296,7 +300,7 @@ def match_problems(problems: Sequence[Mapping[str, Any]], period: tuple[int, int
         rows = []
         for t in tickets:
             got = score_ticket(t, p, m, phrases, int(im.follow_s),
-                               similarity=sims.get((p["id"], t.key)))
+                               similarity=sims.get((p["id"], t.key)), hashes=hashes)
             if got and got["score"] >= float(im.min_score):
                 rows.append(got)
         rows.sort(key=lambda r: (-r["score"], r["created_at"] or "", r["key"]))
@@ -311,7 +315,26 @@ def match_problems(problems: Sequence[Mapping[str, Any]], period: tuple[int, int
             "seen": len(tickets), "unmatched_spikes": spikes,
             "sources": [getattr(s, "__name__", "source") for s in srcs],
             "embedding_similarity": bool(im.embedding_similarity and sims),
+            # Salted hashes of the requester/customer/owner names seen (never the names): what
+            # the learning text and later redaction strip (vigil.redact).
+            "name_hashes": hashes,
             **({"notes": notes} if notes else {})}
+
+
+def fetch(context: Mapping[str, Any], srcs: Sequence[Callable[..., list[Ticket]]], lo: int,
+          hi: int, limit: int = 500) -> tuple[list[Ticket], list[str]]:
+    """Tickets from every source in [lo, hi], de-duplicated, oldest first (and what failed)."""
+    tickets: list[Ticket] = []
+    notes: list[str] = []
+    for src in srcs:
+        try:
+            tickets += list(src(context, lo, hi))
+        except Exception as error:  # noqa: BLE001 — one source that fails is named, not fatal
+            notes.append(f"{getattr(src, '__name__', 'a ticket source')}: {str(error)[:160]}")
+    seen: dict[str, Ticket] = {}
+    for t in tickets:
+        seen.setdefault(f"{t.provider}:{t.key}", t)
+    return sorted(seen.values(), key=lambda t: (t.created_at, t.key))[:int(limit)], notes
 
 
 def _similarities(context: Mapping[str, Any], problems: Sequence[Mapping[str, Any]],
@@ -400,7 +423,8 @@ def connector_tickets(context: Mapping[str, Any], start: int, end: int) -> list[
                 continue
             out.append(Ticket(key=t.key, title=t.title, created_at=at, provider=t.provider,
                               url=t.url or "", labels=list(t.labels or []),
-                              text=str(t.body_markdown or "")[:4000]))
+                              text=str(t.body_markdown or "")[:4000],
+                              requester=str(t.reporter or "")))
     return out
 
 
@@ -430,7 +454,7 @@ def servicenow_incidents(context: Mapping[str, Any], start: int, end: int) -> li
         got = adapter._http(conn).get_json("/api/now/table/incident", params={
             "sysparm_query": f"opened_at>={s}^opened_at<={e}",
             "sysparm_fields": "number,short_description,opened_at,cmdb_ci,category,location,"
-                              "description",
+                              "description,caller_id,company",
             "sysparm_display_value": "true", "sysparm_limit": "500"}) or {}
         out += servicenow_rows(got.get("result") or [])
     return out
@@ -452,7 +476,8 @@ def servicenow_rows(rows: Sequence[Mapping[str, Any]]) -> list[Ticket]:
                           ci=[shown(r.get("cmdb_ci"))] if shown(r.get("cmdb_ci")) else [],
                           labels=[shown(r.get("category"))] if shown(r.get("category")) else [],
                           region=shown(r.get("location")),
-                          text=str(r.get("description") or "")[:4000]))
+                          text=str(r.get("description") or "")[:4000],
+                          requester=shown(r.get("caller_id")), customer=shown(r.get("company"))))
     return out
 
 

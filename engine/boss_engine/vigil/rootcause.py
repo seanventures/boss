@@ -141,14 +141,15 @@ def context_for(connection: Any, folder: Any, scope: Mapping[str, Any],
     feed = (pl.read_json(folder, "changes.json") or {}).get("changes") or []
     changes = [dict(c) for c in feed if start - CHANGE_LEAD_S <= int(c.get("at") or 0) <= end]
     logs = pl.read_json(folder, f"logs/{pl.fs_name(problem['id'])}.json")
+    impact = pl.read_json(folder, "impact.json") or {}
     if logs is None and connection is not None:
         try:
-            logs = lg.for_problem(connection, str(scope.get("project_id") or ""), skills, problem)
+            logs = lg.for_problem(connection, str(scope.get("project_id") or ""), skills, problem,
+                                  name_hashes=impact.get("name_hashes") or ())
         except Exception as error:  # noqa: BLE001
             logs = {"errors": [str(error)[:200]], "templates": [], "samples": []}
         if logs is not None:
             folder.put(f"logs/{pl.fs_name(problem['id'])}.json", pl.dumps(logs))
-    impact = pl.read_json(folder, "impact.json") or {}
     tickets = [{"key": t.get("key"), "title": t.get("title"), "reasons": t.get("reasons")}
                for t in (impact.get("by_problem") or {}).get(problem["id"]) or []][:10]
     hyps = []

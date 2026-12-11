@@ -1931,6 +1931,25 @@ def _with_memory(connection: Connection, project_id: str, system_prompt: Optiona
     return system_prompt or None
 
 
+def _with_engine_pin(finalize_ctx: Optional[dict], engine_pin: Optional[dict]) -> dict:
+    """THE ENGINE PIN IS CODE'S TO SET, NEVER A CALLER'S (Vigil S5 review). An agent run's
+    `agent_step.engine_pin` routes it on exactly one engine and model (_agent_purpose); a pin
+    arriving inside a finalize_ctx dict is dropped here, and only the `engine_pin` keyword a
+    caller in code passes (agent_steps.run, for Operation Vigil's agents) is stamped."""
+    out = dict(finalize_ctx or {})
+    step = out.get("agent_step")
+    if isinstance(step, dict) and "engine_pin" in step:
+        out["agent_step"] = {k: v for k, v in step.items() if k != "engine_pin"}
+    out.pop("engine_pin", None)
+    pin = {k: str(v or "").strip() for k, v in (engine_pin or {}).items() if k in ("engine",
+                                                                                 "model")}
+    if pin.get("engine"):
+        out["agent_step"] = {**(out.get("agent_step") if isinstance(out.get("agent_step"), dict)
+                                else {}), "engine_pin": {"engine": pin["engine"].lower(),
+                                                         "model": pin.get("model", "")}}
+    return out
+
+
 def run_agent_loop(
     connection: Connection,
     settings: Settings,
@@ -1941,10 +1960,12 @@ def run_agent_loop(
     task_id: Optional[str] = None,
     max_steps: Optional[int] = None,
     finalize_ctx: Optional[dict] = None,
+    engine_pin: Optional[dict] = None,
 ) -> dict:
     """Start a durable agent run and drive it until it completes or suspends for
     a human approval. State is persisted to agent_runs after every step so the
     run survives a crash and can be resumed."""
+    finalize_ctx = _with_engine_pin(finalize_ctx, engine_pin)
     run_id = make_id("arun")
     system_prompt = _with_memory(connection, project_id, system_prompt, user_prompt, run_id,
                                  finalize_ctx)
@@ -1995,6 +2016,7 @@ def admit_agent_run(
     thread_ref: Optional[str] = None,
     actor: str = "workflow",
     trigger: str = "workflow_step",
+    engine_pin: Optional[dict] = None,
 ) -> dict:
     """ADMIT an agent run to EXECUTE ON A WORKER (AP-P2, agent_run_worker): the same run
     `run_agent_loop` starts — the knowledge pack, the flagged-ticket hold, the kernel stamp —
@@ -2003,6 +2025,7 @@ def admit_agent_run(
     waits on it (`await: agent_run`). Returns {"status": "queued" | "pending", "run_id", ...}."""
     from . import thread_runs
 
+    finalize_ctx = _with_engine_pin(finalize_ctx, engine_pin)
     run_id = make_id("arun")
     system_prompt = _with_memory(connection, project_id, system_prompt, user_prompt, run_id,
                                  finalize_ctx)

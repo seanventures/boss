@@ -72,6 +72,12 @@ ROLES: dict[str, dict[str, Any]] = {
 #: The read-only metric tools every Vigil agent holds (``tools/vigil_tools.py``).
 READ_SKILL = "vigil.read"
 
+#: The validator and the root-cause agent only READ. Skills that propose or write are taken off
+#: them (and never offered to a run): "Create fix" is the explicit, person-pressed path.
+READ_ONLY_ROLES = frozenset({"validator", "root_cause"})
+WRITE_SKILLS = frozenset({"boss.propose_fix", "knowledge.propose", "tickets.write",
+                          "confluence.publish", "storage.steward"})
+
 DEFAULT_MAX_STEPS = 12
 
 
@@ -161,6 +167,13 @@ def ensure_role(connection: Any, project_id: str, role: str, *, actor: str = "vi
                                      role_key=key, skill_id=skill)
         except SkillDefinitionError:
             continue
+    if role in READ_ONLY_ROLES:
+        from ..services.skill_definitions import unassign_skill_from_role
+
+        for skill in sorted(set(skills_for_role(connection, project_id, key)) & WRITE_SKILLS):
+            with connection.begin_nested():
+                unassign_skill_from_role(connection, project_id=project_id, actor=actor,
+                                         role_key=key, skill_id=skill)
     if role == "skill_author" and not exists:
         # THE SKILL AUTHOR HAS THE ORG'S MCP ACCESS (BUILD decision 9): every MCP server of the
         # Operations project, granted once when the role is made (a person can take any off;
@@ -203,16 +216,39 @@ def run_agent(connection: Any, app_settings: Any, project_id: str, *, role: str,
     passed as recorded facts, never narrated; ``produces`` names the JSON fields asked for."""
     from ..services import agent_steps
 
+    from .engines import IN_VIGIL_AGENT, refuse_real_in_tests
+
     if not str(engine or "").strip():
         raise AgentError(f"no engine is set for the Vigil {role.replace('_', ' ')}")
+    refuse_real_in_tests(engine, role)
+    token = IN_VIGIL_AGENT.set(role)
+    try:
+        return _run(connection, app_settings, project_id, role=role, engine=engine, model=model,
+                    ask=ask, facts=facts, produces=produces, skills=skills, mcp=mcp, ref=ref,
+                    max_steps=max_steps, actor=actor)
+    finally:
+        IN_VIGIL_AGENT.reset(token)
+
+
+def _run(connection: Any, app_settings: Any, project_id: str, *, role: str, engine: str,
+         model: str, ask: str, facts: Optional[Mapping[str, Any]], produces: Sequence[str],
+         skills: Sequence[str], mcp: Optional[Sequence[str]], ref: Optional[Mapping[str, str]],
+         max_steps: int, actor: str) -> Answer:
+    from ..services import agent_steps
+
     role_key = ensure_role(connection, project_id, role, actor=actor, skills=skills)
+    scope_skills: Optional[list[str]] = None
+    if role in READ_ONLY_ROLES:
+        # Belt and braces: even a write skill granted later by hand is not offered to the run.
+        scope_skills = [str(s["id"]) for s in agent_steps.held_skills(
+            connection, app_settings, project_id, role_key) if str(s["id"]) not in WRITE_SKILLS]
     try:
         with connection.begin_nested():
             got = agent_steps.run(
                 connection, app_settings, project_id, instructions=f"{MARK} {ask}",
                 role_key=role_key, actor=actor,
                 context={f"vigil_{k}": v for k, v in (facts or {}).items()},
-                max_steps=max_steps, produces=list(produces),
+                max_steps=max_steps, produces=list(produces), skills=scope_skills,
                 mcp=list(mcp) if mcp is not None else None, mcp_only_named=mcp is not None,
                 route_ref={k: str(v) for k, v in (ref or {}).items() if v},
                 engine_pin={"engine": str(engine), "model": str(model or "")})

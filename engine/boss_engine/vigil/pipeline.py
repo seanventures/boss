@@ -788,12 +788,23 @@ def impact(folder: Any, scope: Mapping[str, Any],
     skills = list((scope.get("health_model") or {}).get("skills") or [])
     templates: dict[str, list] = {}
     mined = 0
+    from .redact import name_hashes, skill_names
+    from .settings import VigilSettings
+
+    # Tickets first: their requesters' names are redacted from the log samples too.
+    follow = int(VigilSettings.from_dict(scope.get("settings") or {}).impact.follow_s)
+    lo = min([int(scope["period"]["start"])] + [int(p["start"]) for p in problems])
+    hi = max([int(scope["period"]["end"])] + [int(p["end"]) for p in problems]) + follow
+    srcs = list(ctx.get("sources") or im.sources_for({**ctx, "scope": scope}))
+    tickets, notes = im.fetch({**ctx, "scope": scope}, srcs, lo, hi)
+    ctx.update(tickets=tickets, ticket_notes=notes, sources=srcs)
+    hashes = name_hashes([n for t in tickets for n in t.names()] + skill_names(skills))
     if ctx.get("connection") is not None and skills:
         ranked = sorted(problems, key=lambda p: (-int(p.get("severity") or 0), p["id"]))
         for p in ranked[:LOGS_MAX_PROBLEMS]:
             try:
                 got_logs = lg.for_problem(ctx["connection"], str(scope.get("project_id") or ""),
-                                          skills, p)
+                                          skills, p, name_hashes=hashes)
             except Exception as error:  # noqa: BLE001 — logs are context, never a failure
                 got_logs = {"errors": [str(error)[:200]], "templates": [], "samples": []}
             if got_logs is not None:

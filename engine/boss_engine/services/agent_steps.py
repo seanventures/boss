@@ -876,11 +876,11 @@ def run(
                 # the operator's own instruction, not on BOSS's framing around it.
                 **{k: v for k, v in (route_ref or {}).items() if v},
                 "brief": str(said or "")[:4000],
-                **({"engine_pin": {"engine": str(engine_pin.get("engine") or "").strip().lower(),
-                                   "model": str(engine_pin.get("model") or "").strip()}}
-                   if engine_pin and str(engine_pin.get("engine") or "").strip() else {}),
             },
         },
+        # Passed as a keyword, never inside the dict: run_agent_loop drops any pin a dict
+        # carries (_with_engine_pin), so only code can pin an engine.
+        **({"engine_pin": dict(engine_pin)} if engine_pin else {}),
     )
     run_of_the_agent = str(result.get("run_id") or "")
     produced = products_of(connection, run_of_the_agent,

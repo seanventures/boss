@@ -48,18 +48,40 @@ _NUM = re.compile(r"(?<![A-Za-z_])[-+]?\d[\d,]*(?:\.\d+)?\s*(?:%|ms|s|sec|second
                   r"hours|rps|qps|req/s|kb|mb|gb|tb|x)?(?![A-Za-z_])", re.I)
 
 
-def learning_text(text: str, *, names: tuple[str, ...] = ()) -> str:
+def learning_text(text: str, *, names: tuple[str, ...] = (), name_hashes: tuple = (),
+                  metric_names: tuple[str, ...] = ()) -> str:
     """A cause as a learning: personal data and credentials masked (``services.redaction``),
-    metric values and numbers replaced by ``<n>``, and any of ``names`` (customer names the
-    caller knows) removed."""
+    names removed (``names`` given in clear, and the words whose salted hash the run saw on its
+    tickets' requesters/customers and the skill's owners, ``name_hashes``), metric names
+    (the run's signals and their metrics, and anything shaped like a metric) replaced, and
+    numbers replaced by ``<n>``."""
     from ..services.redaction import redact
+    from .redact import drop_names, metric_free
 
     out = redact(str(text or ""))[0]
-    for n in names:
-        if n and len(n) > 1:
-            out = re.sub(re.escape(n), "a customer", out, flags=re.I)
+    out = drop_names(out, name_hashes, names)
+    out = metric_free(out, metric_names)
     out = _NUM.sub("<n>", out)
     return re.sub(r"\s+", " ", out).strip()[:400]
+
+
+def run_vocabulary(folder: Any) -> dict[str, tuple]:
+    """What ``learning_text`` strips for one run: its ticket/owner name hashes and its metric
+    names (signal ids and the metrics their queries read)."""
+    from . import pipeline as pl
+    from .redact import name_hashes, skill_names
+
+    scope = pl.read_json(folder, "scope.json") or {}
+    impact = pl.read_json(folder, "impact.json") or {}
+    skills = list((scope.get("health_model") or {}).get("skills") or [])
+    metrics: set[str] = set()
+    for sig in scope.get("signals") or []:
+        metrics.add(str(sig.get("id") or ""))
+        metrics |= set(re.findall(r"\b([a-zA-Z_:][a-zA-Z0-9_:]*)\s*(?:\{|\[)",
+                                  str(sig.get("query") or "")))
+    return {"name_hashes": tuple(impact.get("name_hashes") or ())
+            + tuple(name_hashes(skill_names(skills))),
+            "metric_names": tuple(sorted(m for m in metrics if m))}
 
 
 def _finding_dicts(folder: Any) -> dict[str, dict]:
@@ -183,6 +205,7 @@ def give(connection: Any, app_settings: Any, org_id: str, run_id: str, *, actor:
                                           f"{run_id}")
     rca_path = f"rca/{pl.fs_name(target_id)}.json"
     card = pl.read_json(folder, rca_path) if target == "problem" else None
+    vocab = run_vocabulary(folder)
     if target == "problem" and verdict in ("confirm", "wrong_cause"):
         if not isinstance(card, dict) or card.get("status") in (None, "failed"):
             if verdict == "wrong_cause" or correction:
@@ -196,16 +219,16 @@ def give(connection: Any, app_settings: Any, org_id: str, run_id: str, *, actor:
                     "judged_by": actor, "judged_at": int(time.time())}
             text = card.get("cause") if verdict == "confirm" else correction
             if correction:
-                card["correction"] = learning_text(correction)
+                card["correction"] = learning_text(correction, **vocab)
             folder.put(rca_path, pl.dumps(card))
             if text:
-                learned = learning_text(str(text))
+                learned = learning_text(str(text), **vocab)
                 applied["learning"] = {"text": learned, "edges": _record_learning(
                     connection, str(row["project_id"]), services, learned,
                     float(card.get("confidence") or 0.8) if verdict == "confirm" else 0.9, ref)}
     entry = {"at": int(time.time()), "actor": actor, "target": target, "id": target_id,
              "verdict": verdict, "reason": reason, "every": every, "note": note[:500],
-             "correction": learning_text(correction) if correction else "",
+             "correction": learning_text(correction, **vocab) if correction else "",
              "applied": {k: (v if k != "learning" else {"text": v["text"]})
                          for k, v in applied.items()}}
     prior = b""

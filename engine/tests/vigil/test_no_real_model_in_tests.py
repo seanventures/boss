@@ -36,7 +36,10 @@ def test_the_root_cause_step_refuses_before_its_agent_runs(monkeypatch):
     """The step resolves its engine before it hands anything to the agent hook."""
     monkeypatch.delenv(engines.REAL_ENGINE_OPT_IN, raising=False)
     called = []
-    monkeypatch.setattr(caps, "ROOT_CAUSE", lambda *a: called.append(a) or {})
+    monkeypatch.setattr(caps, "ROOT_CAUSE", lambda *a, **k: called.append(a) or {})
+    from boss_engine.vigil import runs
+
+    monkeypatch.setattr(runs, "add_counts", lambda *a, **k: {})
     monkeypatch.setattr(caps, "_folder", lambda *a: object())
     scope = {"settings": _settings("claude_code").to_dict(), "report_version": 1}
     monkeypatch.setattr(caps, "_scope", lambda _f: scope)

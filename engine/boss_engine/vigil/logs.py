@@ -65,10 +65,16 @@ def _read(connection: Any, project_id: str, spec: Mapping[str, Any], start: int,
     return events
 
 
-def summarise(events: Sequence[Any], before: Sequence[Any] = ()) -> dict[str, Any]:
-    """Templates (with counts and the change against ``before``) and redacted samples."""
-    from ..services.redaction import redact
+def summarise(events: Sequence[Any], before: Sequence[Any] = (), *,
+              name_hashes: Sequence[str] = (), names: Sequence[str] = ()) -> dict[str, Any]:
+    """Templates (with counts and the change against ``before``) and redacted samples
+    (``vigil.redact.line``: credentials, personal data, IPv4/IPv6, session and request ids,
+    long ids, and the names of the run's ticket requesters and the skill's owners)."""
     from ..services.telemetry_mining import mine, template_of
+    from .redact import line
+
+    def redact(text: str) -> tuple[str, None]:
+        return line(text, hashes=name_hashes, names=names), None
 
     mined = mine(list(events), top_n=TOP_TEMPLATES)
     base: dict[str, int] = {}
@@ -98,7 +104,8 @@ def summarise(events: Sequence[Any], before: Sequence[Any] = ()) -> dict[str, An
 
 
 def for_problem(connection: Any, project_id: str, skills: Sequence[Mapping[str, Any]],
-                problem: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+                problem: Mapping[str, Any], *, name_hashes: Sequence[str] = ()
+                ) -> Optional[dict[str, Any]]:
     """The log summary for one problem's window (None when no skill names a log source)."""
     specs = log_specs(skills, list(problem.get("services") or []))
     if not specs:
@@ -113,7 +120,9 @@ def for_problem(connection: Any, project_id: str, skills: Sequence[Mapping[str, 
             before += _read(connection, project_id, spec, max(0, start - 3600), start)
         except Exception as error:  # noqa: BLE001 — one source that fails is named, not fatal
             errors.append(f"{spec.get('source') or spec.get('name')}: {str(error)[:120]}")
-    out = summarise(events, before)
+    from .redact import skill_names
+
+    out = summarise(events, before, name_hashes=name_hashes, names=skill_names(skills))
     out["sources"] = [str(s.get("name") or s.get("source") or "") for s in specs]
     if errors:
         out["errors"] = errors
