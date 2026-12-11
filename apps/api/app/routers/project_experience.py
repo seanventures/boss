@@ -95,7 +95,12 @@ def projects_summary(request: Request, include_archived: bool = False) -> dict[s
     from apps.api.app.main import visible_project_rows
     from boss_engine.services.project_experience import overview
 
-    rows = visible_project_rows(request, include_archived=include_archived)
+    from boss_engine.bootstrap import INTERNAL_PROJECT_TYPES
+
+    # An internal project (Operation Vigil's repo-less Operations project, BOSSAPP-1675/1678) is
+    # where Vigil keeps its tasks, not a project a person opens: no card, no rail row.
+    rows = [r for r in visible_project_rows(request, include_archived=include_archived)
+            if str(r.get("project_type") or "app") not in INTERNAL_PROJECT_TYPES]
     with begin(_engine) as connection:
         # The install's untouched bootstrap project is not "a project" (00a-02/13/34): the
         # rail, Projects and first run never list it.

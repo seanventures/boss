@@ -61,6 +61,10 @@ export const RAIL_LABEL_AREAS: Readonly<Record<string, AreaId>> = {
   agent_processes: "processes",
   task_shepherd: "shepherd",
   ai_sre: "ai-sre",
+  // Operation Vigil (BOSSAPP-1678): "Health & Reports" keys to health_reports.
+  health_reports: "health",
+  health_and_reports: "health",
+  vigil: "tasks",
   evidence: "reports",
   qa: "reports",
   repo_and_models: "setup",
@@ -198,6 +202,17 @@ export function resolveLegacyArea(params: URLSearchParams): URLSearchParams | nu
     next.set("view", params.get("tab") ?? "apps");
     // Govern's spend-vs-cap link means the month: with no window named, Models opens on 30d.
     if (params.get("tab") === "models" && !next.get("win")) next.set("win", "30d");
+    return next;
+  }
+
+  // RELIABILITY AND AI SRE FOLDED INTO HEALTH & REPORTS (operator, 2026-12-11; BOSSAPP-1678).
+  // Every capability each had is a tab there: Reliability's on-call, incident board, learning,
+  // autonomy policy and knowledge-graph panel under Incidents; AI SRE's ledger and noise report
+  // under AI SRE. A tab the old link named is kept.
+  if (area === "reliability" || area === "ai-sre") {
+    const next = copyWithout(params, []);
+    next.set("area", "health");
+    if (!next.get("view")) next.set("view", area === "reliability" ? "incidents" : "sre");
     return next;
   }
 

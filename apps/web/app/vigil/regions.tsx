@@ -1,0 +1,448 @@
+"use client";
+
+/**
+ * REGIONS (wireframe screen 4; DESIGN §3.1): one catalogue for the whole org.
+ *
+ *   Regions   214 regions · 6 groups        [Discover from metrics] [Import CSV] [+ Group rule]
+ *   Region      Groups        Tier        Traffic share  Status      │ Group rules
+ *   us-east-1   Big-6 US      0 Critical  14.2%          ● Active    │ Big-6   top 6 by traffic
+ *   …                                                                │ EU      region =~ ^eu-
+ *                                                                    │ Manual edits win over rules.
+ *
+ * Regions come in by discovery or import (the import pattern: one input → BOSS reads → confirm
+ * the pre-picked regions → one button), groups are assigned by rules, and a person's edit wins
+ * over a rule (`manual_fields`). Restricted groups are hidden by the API from whoever may not see
+ * them, so this screen never has to.
+ */
+import React, { useMemo, useRef, useState } from "react";
+import {
+  ArrowsClockwise, Broadcast, FileCsv, ListChecks, MagnifyingGlass, PencilSimple, Plus, Trash, UploadSimple,
+} from "@phosphor-icons/react";
+
+import { Drawer, DrawerSection, Empty, FindBox, Sheet, Skeleton } from "../infra/kit";
+import {
+  REGION_STATUSES, STATUS_TONE, STATUS_WORD, TIER_WORDS, groupsUrl, parseRegionInput, pct, validRegionKey,
+  regionsUrl, ruleMatches, ruleText, tierLabel, trafficShares,
+  type DiscoverResult, type GroupRule, type RegionStatus, type VigilGroup, type VigilRegion,
+} from "../../lib/vigil";
+import { Btn, Card, Chip, Pill, ReadError, useVigilRead } from "./kit";
+import { vgWrite } from "./write";
+import { showToast } from "../client-forms";
+
+type RegionsAnswer = { regions: VigilRegion[] };
+type GroupsAnswer = { groups: VigilGroup[] };
+
+export function useCatalogue() {
+  const regions = useVigilRead<RegionsAnswer>(regionsUrl());
+  const groups = useVigilRead<GroupsAnswer>(groupsUrl());
+  return { regions, groups, refresh: () => { regions.refresh(); groups.refresh(); } };
+}
+
+export function RegionsTab() {
+  const { regions, groups, refresh } = useCatalogue();
+  const [query, setQuery] = useState("");
+  const [editing, setEditing] = useState<string | null>(null);
+  const [adding, setAdding] = useState<null | "discover" | "csv">(null);
+  const [rule, setRule] = useState<null | { group: VigilGroup | null }>(null);
+  const all = regions.data?.regions ?? [];
+  const gs = groups.data?.groups ?? [];
+  const shares = useMemo(() => trafficShares(all), [all]);
+  const q = query.trim().toLowerCase();
+  const shown = q ? all.filter((r) => r.key.toLowerCase().includes(q) || r.display_name.toLowerCase().includes(q)
+    || r.groups.some((g) => g.toLowerCase().includes(q))) : all;
+  const region = editing ? all.find((r) => r.key === editing) ?? null : null;
+
+  return (
+    <div className="vg-col" data-testid="vg-regions">
+      <div className="vg-head">
+        <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>Regions</h2>
+        <span className="vg-sub" data-testid="vg-regions-count">
+          {regions.loading ? "…" : `${all.length} region${all.length === 1 ? "" : "s"} · ${gs.length} group${gs.length === 1 ? "" : "s"}`}
+        </span>
+        <FindBox value={query} onChange={setQuery} label="Find a region" testId="vg-regions-find" />
+        <span className="vg-spacer" />
+        <Btn icon={Broadcast} permission="vigil:manage" testId="vg-discover"
+             title="Read the region label's values from your metrics and add the new ones"
+             onClick={() => setAdding("discover")}>Discover from metrics</Btn>
+        <Btn icon={FileCsv} permission="vigil:manage" testId="vg-import-csv"
+             title="Add regions from a CSV file: key, display name, labels"
+             onClick={() => setAdding("csv")}>Import CSV</Btn>
+        <Btn icon={Plus} primary permission="vigil:manage" testId="vg-add-rule"
+             title="A group and the rule that fills it, so hundreds of regions need no tagging by hand"
+             onClick={() => setRule({ group: null })}>Group rule</Btn>
+      </div>
+      <ReadError error={regions.error} onRetry={regions.refresh} what="The region catalogue" />
+      <div className="vg-row">
+        <section className="vg-card" style={{ flex: "2 1 560px" }} aria-label="Region catalogue">
+          {regions.loading ? <Skeleton testId="vg-regions-loading" /> : !all.length ? (
+            <Empty testId="vg-regions-empty">
+              No regions yet. <b>Discover from metrics</b> reads the region label your metrics already carry,
+              or <b>Import CSV</b> adds a list.
+            </Empty>
+          ) : (
+            <div className="vg-table-wrap">
+              <table className="vg-table" data-testid="vg-regions-table">
+                <thead><tr><th>Region</th><th>Groups</th><th>Tier</th><th title="Share of the catalogue's request volume, last 4 weeks">Traffic share</th><th>Status</th></tr></thead>
+                <tbody>
+                  {shown.map((r) => (
+                    <tr key={r.key} data-clickable="true" tabIndex={0} data-testid={`vg-region-${r.key}`}
+                        onClick={() => setEditing(r.key)} onKeyDown={(e) => { if (e.key === "Enter") setEditing(r.key); }}
+                        title="Open to edit its groups, tier and status">
+                      <td><span className="vg-mono">{r.key}</span>{r.display_name !== r.key ? <div className="vg-s">{r.display_name}</div> : null}</td>
+                      <td><span className="vg-tags">{r.groups.length ? r.groups.map((g) => <span key={g} className="vg-tag">{g}</span>) : <span className="vg-s">—</span>}</span></td>
+                      <td>{tierLabel(r.tier)}{r.manual_fields.includes("tier") ? <span className="vg-s" title="Set by hand: rules leave it alone"> ✎</span> : null}</td>
+                      <td className="vg-mono">{r.status === "retired" ? "—" : pct(shares[r.key] ?? 0)}</td>
+                      <td><Pill tone={STATUS_TONE[r.status]}>{STATUS_WORD[r.status]}</Pill></td>
+                    </tr>
+                  ))}
+                  {!shown.length ? <tr><td colSpan={5} className="vg-s">No region matches “{query}”.</td></tr> : null}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+        <GroupRules groups={gs} loading={groups.loading} error={groups.error} onRetry={groups.refresh}
+                    onOpen={(g) => setRule({ group: g })} onApplied={refresh} />
+      </div>
+      {region ? <RegionDrawer region={region} groups={gs} onClose={() => setEditing(null)} onSaved={refresh} /> : null}
+      {adding ? <AddRegionsSheet mode={adding} known={all} onClose={() => setAdding(null)} onDone={refresh} /> : null}
+      {rule ? <GroupRuleSheet group={rule.group} regions={all} existing={gs} onClose={() => setRule(null)} onDone={refresh} /> : null}
+    </div>
+  );
+}
+
+// ── group rules card ─────────────────────────────────────────────────────────────────────────
+
+function GroupRules({ groups, loading, error, onRetry, onOpen, onApplied }: {
+  groups: VigilGroup[]; loading: boolean; error: string | null; onRetry: () => void;
+  onOpen: (g: VigilGroup) => void; onApplied: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const apply = async () => {
+    setBusy(true);
+    const got = await vgWrite<{ changed: number }>("/v1/vigil/groups/apply-rules", {}, "Apply group rules", "POST", { quiet: true });
+    setBusy(false);
+    if (got.ok) {
+      showToast("success", `Rules applied: ${got.body?.changed ?? 0} region${got.body?.changed === 1 ? "" : "s"} changed`);
+      onApplied();
+    }
+  };
+  return (
+    <Card title="Group rules" testId="vg-group-rules"
+          actions={<Btn icon={ArrowsClockwise} permission="vigil:manage" busy={busy} testId="vg-apply-rules"
+                        title="Run every rule over the catalogue now (manual edits are left alone)" onClick={apply}>Apply</Btn>}>
+      <ReadError error={error} onRetry={onRetry} what="Region groups" />
+      {loading ? <Skeleton testId="vg-groups-loading" /> : !groups.length ? (
+        <p className="vg-note">No groups yet. A rule such as <span className="vg-mono">top 6 by traffic</span> or <span className="vg-mono">region =~ ^eu-</span> fills a group by itself.</p>
+      ) : (
+        <div className="vg-col" style={{ gap: 4 }} role="list">
+          {groups.map((g) => (
+            <button key={g.name} type="button" role="listitem" className="vg-li" style={{ borderRadius: 6 }}
+                    data-testid={`vg-group-${g.name}`} onClick={() => onOpen(g)} title="Edit this group and its rule">
+              <span className="vg-head" style={{ gap: 8 }}>
+                <b>{g.name}</b>
+                {g.tier !== null ? <span className="vg-s">tier {g.tier}</span> : null}
+                {g.restricted ? <Pill tone="info" title="Only people allowed to see restricted regions see this group">Restricted view</Pill> : null}
+                <span className="vg-spacer" /><PencilSimple size={13} aria-hidden />
+              </span>
+              <span className="vg-mono vg-s">{ruleText(g.rule)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <p className="vg-note">Manual edits win over rules. A region's tier follows its groups (the lowest group tier) unless set by hand.</p>
+    </Card>
+  );
+}
+
+// ── one region ───────────────────────────────────────────────────────────────────────────────
+
+function RegionDrawer({ region, groups, onClose, onSaved }: {
+  region: VigilRegion; groups: VigilGroup[]; onClose: () => void; onSaved: () => void;
+}) {
+  const [display, setDisplay] = useState(region.display_name);
+  const [tier, setTier] = useState(region.tier);
+  const [status, setStatus] = useState<RegionStatus>(region.status);
+  const [picked, setPicked] = useState<string[]>(region.groups);
+  const [busy, setBusy] = useState(false);
+  const body: Record<string, unknown> = {};
+  if (display !== region.display_name) body.display_name = display;
+  if (tier !== region.tier) body.tier = tier;
+  if (status !== region.status) body.status = status;
+  if (JSON.stringify([...picked].sort()) !== JSON.stringify([...region.groups].sort())) body.groups = picked;
+  const changed = Object.keys(body).length > 0;
+  const save = async () => {
+    setBusy(true);
+    const got = await vgWrite(`/v1/vigil/regions/${encodeURIComponent(region.key)}`, body, `Save ${region.key}`, "PATCH");
+    setBusy(false);
+    if (got.ok) { onSaved(); onClose(); }
+  };
+  const handBack = async () => {
+    setBusy(true);
+    const got = await vgWrite(`/v1/vigil/regions/${encodeURIComponent(region.key)}`, { manual_fields: [] },
+                              `Hand ${region.key} back to the rules`, "PATCH");
+    if (got.ok) await vgWrite("/v1/vigil/groups/apply-rules", {}, "Apply group rules", "POST", { quiet: true });
+    setBusy(false);
+    if (got.ok) { onSaved(); onClose(); }
+  };
+  const remove = async () => {
+    if (!window.confirm(`Remove ${region.key} from the catalogue? Tasks stop collecting it.`)) return;
+    setBusy(true);
+    const got = await vgWrite(`/v1/vigil/regions/${encodeURIComponent(region.key)}`, {}, `Remove ${region.key}`, "DELETE");
+    setBusy(false);
+    if (got.ok) { onSaved(); onClose(); }
+  };
+  return (
+    <Drawer label={`Region ${region.key}`} testId="vg-region-drawer" onClose={onClose}
+            head={<span className="vg-head"><b className="vg-mono">{region.key}</b><Pill tone={STATUS_TONE[region.status]}>{STATUS_WORD[region.status]}</Pill></span>}>
+      <DrawerSection label="Region" testId="vg-region-edit">
+        <div className="vg-form">
+          <label className="field"><span>Display name</span>
+            <input className="input" value={display} onChange={(e) => setDisplay(e.target.value)} data-testid="vg-region-display" />
+          </label>
+          <label className="field" title="Sets run order, thresholds and weight in the health score"><span>Tier</span>
+            <select className="input" value={tier} onChange={(e) => setTier(Number(e.target.value))} data-testid="vg-region-tier">
+              {TIER_WORDS.map((w, i) => <option key={w} value={i}>{i} {w}</option>)}
+            </select>
+          </label>
+          <label className="field" title="A retired region is never collected"><span>Status</span>
+            <select className="input" value={status} onChange={(e) => setStatus(e.target.value as RegionStatus)} data-testid="vg-region-status">
+              {REGION_STATUSES.map((s) => <option key={s} value={s}>{STATUS_WORD[s]}</option>)}
+            </select>
+          </label>
+        </div>
+      </DrawerSection>
+      <DrawerSection label="Groups" testId="vg-region-groups">
+        {groups.length ? (
+          <div className="vg-chips">
+            {groups.map((g) => (
+              <Chip key={g.name} on={picked.includes(g.name)} testId={`vg-region-group-${g.name}`}
+                    onClick={() => setPicked((p) => (p.includes(g.name) ? p.filter((x) => x !== g.name) : [...p, g.name]))}>
+                {g.name}
+              </Chip>
+            ))}
+          </div>
+        ) : <p className="vg-note">No groups yet: add one with a group rule.</p>}
+      </DrawerSection>
+      <DrawerSection label="Where it came from" testId="vg-region-source">
+        <dl className="vg-kv">
+          <dt>Source</dt><dd>{region.source ?? "—"}</dd>
+          <dt>Traffic weight</dt><dd className="vg-mono">{region.traffic_weight}</dd>
+          <dt>Set by hand</dt><dd>{region.manual_fields.length ? region.manual_fields.join(", ") : "nothing (rules decide)"}</dd>
+          {Object.keys(region.labels).length ? <><dt>Labels</dt><dd className="vg-mono">{Object.entries(region.labels).map(([k, v]) => `${k}=${v}`).join(" ")}</dd></> : null}
+        </dl>
+      </DrawerSection>
+      <div className="vg-acts" style={{ marginTop: 12 }}>
+        <Btn icon={ListChecks} primary permission="vigil:manage" busy={busy} disabled={!changed} testId="vg-region-save"
+             title={changed ? "Save: each field you change is kept by hand, rules leave it alone" : "Nothing changed yet"}
+             onClick={save}>Save</Btn>
+        {region.manual_fields.length ? (
+          <Btn icon={ArrowsClockwise} permission="vigil:manage" busy={busy} testId="vg-region-handback"
+               title="Forget the hand edits; let the group rules set groups and tier again" onClick={handBack}>Back to rules</Btn>
+        ) : null}
+        <span className="vg-spacer" />
+        <Btn icon={Trash} permission="vigil:manage" busy={busy} testId="vg-region-delete" title="Remove from the catalogue" onClick={remove}>Remove</Btn>
+      </div>
+    </Drawer>
+  );
+}
+
+// ── add regions (discover / import) ──────────────────────────────────────────────────────────
+
+function AddRegionsSheet({ mode, known, onClose, onDone }: {
+  mode: "discover" | "csv"; known: VigilRegion[]; onClose: () => void; onDone: () => void;
+}) {
+  const [text, setText] = useState("");
+  const [read, setRead] = useState<ReturnType<typeof parseRegionInput> | null>(null);
+  const [off, setOff] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<DiscoverResult | null>(null);
+  const file = useRef<HTMLInputElement>(null);
+  const knownKeys = useMemo(() => new Set(known.map((r) => r.key)), [known]);
+  const parsed = read ?? [];
+  const invalid = parsed.filter((r) => !validRegionKey(r.key));
+  const fresh = parsed.filter((r) => validRegionKey(r.key) && !knownKeys.has(r.key));
+  const chosen = parsed.filter((r) => validRegionKey(r.key) && !off.has(r.key));
+  const title = mode === "discover" ? "Discover regions from metrics" : "Import regions from CSV";
+  const onFile = async (f: File | undefined) => {
+    if (!f) return;
+    const body = await f.text();
+    setText(body);
+    setRead(parseRegionInput(body));
+  };
+  const add = async () => {
+    setBusy(true);
+    const got = await vgWrite<DiscoverResult>("/v1/vigil/regions/discover", { values: chosen }, title, "POST", { quiet: true });
+    setBusy(false);
+    if (got.ok && got.body) { setResult(got.body); onDone(); }
+  };
+  return (
+    <Sheet title={title} testId="vg-add-regions" onClose={onClose} wide>
+      {result ? (
+        <div className="vg-col" data-testid="vg-add-result">
+          <p className="vg-note"><b>{result.added.length}</b> new region{result.added.length === 1 ? "" : "s"} added, {result.seen} already known
+            {result.invalid ? `, ${result.invalid} skipped (not a valid key)` : ""}. Group rules then moved {result.rules.changed}.</p>
+          {result.added.length ? <div className="vg-tags">{result.added.map((k) => <span key={k} className="vg-tag">{k}</span>)}</div> : null}
+          <div className="vg-acts"><Btn icon={ListChecks} primary onClick={onClose} testId="vg-add-done">Done</Btn></div>
+        </div>
+      ) : (
+        <div className="vg-col">
+          <p className="vg-note">
+            {mode === "discover"
+              ? <>Paste the values of your region label (the <span className="vg-mono">region</span>, <span className="vg-mono">cluster</span> or <span className="vg-mono">datacenter</span> label), one per line or as a Prometheus <span className="vg-mono">label_values</span> answer.</>
+              : <>A CSV with a header: <span className="vg-mono">key,display_name,geo,…</span>. Extra columns become labels that group rules can match.</>}
+          </p>
+          <textarea className="textarea" rows={7} value={text} data-testid="vg-add-input"
+                    placeholder={mode === "discover" ? "us-east-1\neu-west-1\nap-south-2" : "key,display_name,geo\nus-east-1,N. Virginia,us\neu-west-1,Ireland,eu"}
+                    onChange={(e) => { setText(e.target.value); setRead(null); }} />
+          <div className="vg-acts">
+            <Btn icon={MagnifyingGlass} primary={!read} disabled={!text.trim()} testId="vg-add-read"
+                 title="BOSS reads the list and shows what it found before anything is saved"
+                 onClick={() => { setRead(parseRegionInput(text)); setOff(new Set()); }}>Read</Btn>
+            <input ref={file} type="file" accept=".csv,.txt,text/csv,text/plain" hidden data-testid="vg-add-file"
+                   onChange={(e) => void onFile(e.target.files?.[0])} />
+            <Btn icon={UploadSimple} onClick={() => file.current?.click()} testId="vg-add-upload" title="Read a file instead">Upload a file</Btn>
+          </div>
+          {read ? (
+            <div className="vg-col" data-testid="vg-add-preview">
+              <span className="vg-sub">
+                Found <b>{parsed.length}</b> · <b>{fresh.length}</b> new · {parsed.length - fresh.length - invalid.length} already in the catalogue
+                {invalid.length ? <> · <span className="vg-err">{invalid.length} not a valid key</span></> : null}. Untick any to leave out.
+              </span>
+              <div className="vg-chips" style={{ maxHeight: 220, overflow: "auto" }}>
+                {parsed.map((r) => (
+                  <Chip key={r.key} on={validRegionKey(r.key) && !off.has(r.key)} testId={`vg-add-chip-${r.key}`} disabled={!validRegionKey(r.key)}
+                        title={!validRegionKey(r.key) ? "Not a valid key: letters, digits, '.', '_', ':' or '-'" : knownKeys.has(r.key) ? "Already in the catalogue: its labels are refreshed" : "New"}
+                        onClick={() => setOff((s) => { const n = new Set(s); if (n.has(r.key)) n.delete(r.key); else n.add(r.key); return n; })}>
+                    {r.key}{knownKeys.has(r.key) ? " ·known" : ""}
+                  </Chip>
+                ))}
+              </div>
+              <div className="vg-acts">
+                <Btn icon={Plus} primary permission="vigil:manage" busy={busy} disabled={!chosen.length} testId="vg-add-confirm" onClick={add}>
+                  Add {chosen.length} region{chosen.length === 1 ? "" : "s"}
+                </Btn>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </Sheet>
+  );
+}
+
+// ── group and rule ───────────────────────────────────────────────────────────────────────────
+
+type RuleKind = GroupRule["kind"] | "none";
+
+function GroupRuleSheet({ group, regions, existing, onClose, onDone }: {
+  group: VigilGroup | null; regions: VigilRegion[]; existing: VigilGroup[]; onClose: () => void; onDone: () => void;
+}) {
+  const r0 = group?.rule ?? null;
+  const [name, setName] = useState(group?.name ?? "");
+  const [tier, setTier] = useState<string>(group?.tier === null || group?.tier === undefined ? "" : String(group.tier));
+  const [restricted, setRestricted] = useState(group?.restricted ?? false);
+  const [kind, setKind] = useState<RuleKind>(r0?.kind ?? "regex");
+  const [pattern, setPattern] = useState(r0?.kind === "regex" ? r0.pattern : "");
+  const [label, setLabel] = useState(r0?.kind === "label" ? r0.label : "");
+  const [equals, setEquals] = useState(r0?.kind === "label" ? (r0.in?.join(", ") ?? r0.equals ?? "") : "");
+  const [n, setN] = useState(r0?.kind === "top_traffic" ? r0.n : 6);
+  const [statuses, setStatuses] = useState<RegionStatus[]>(r0?.kind === "status" ? r0.in : ["building"]);
+  const [busy, setBusy] = useState(false);
+  const rule: GroupRule | null = kind === "none" ? null
+    : kind === "regex" ? (pattern ? { kind, pattern } : null)
+    : kind === "label" ? (label ? (equals.includes(",") ? { kind, label, in: equals.split(",").map((s) => s.trim()).filter(Boolean) } : { kind, label, equals }) : null)
+    : kind === "top_traffic" ? { kind, n }
+    : { kind, in: statuses };
+  const matches = ruleMatches(rule, regions);
+  const nameTaken = !group && existing.some((g) => g.name === name.trim());
+  const save = async () => {
+    setBusy(true);
+    const body = { tier: tier === "" ? null : Number(tier), restricted, rule };
+    const got = group
+      ? await vgWrite(`/v1/vigil/groups/${encodeURIComponent(group.name)}`, body, `Save group ${group.name}`, "PATCH")
+      : await vgWrite("/v1/vigil/groups", { name: name.trim(), sort: existing.length, ...body }, `Add group ${name.trim()}`, "POST");
+    if (got.ok) await vgWrite("/v1/vigil/groups/apply-rules", {}, "Apply group rules", "POST", { quiet: true });
+    setBusy(false);
+    if (got.ok) { onDone(); onClose(); }
+  };
+  const remove = async () => {
+    if (!group || !window.confirm(`Delete the group ${group.name}? Its regions keep everything else.`)) return;
+    setBusy(true);
+    const got = await vgWrite(`/v1/vigil/groups/${encodeURIComponent(group.name)}`, {}, `Delete group ${group.name}`, "DELETE");
+    setBusy(false);
+    if (got.ok) { onDone(); onClose(); }
+  };
+  return (
+    <Sheet title={group ? `Group ${group.name}` : "New group rule"} testId="vg-rule-sheet" onClose={onClose}>
+      <div className="vg-col">
+        <div className="vg-form">
+          <label className="field"><span>Group</span>
+            <input className="input" value={name} disabled={Boolean(group)} placeholder="Big-6" data-testid="vg-rule-name"
+                   onChange={(e) => setName(e.target.value)} />
+          </label>
+          <label className="field" title="Regions in this group take this tier unless set by hand"><span>Tier</span>
+            <select className="input" value={tier} onChange={(e) => setTier(e.target.value)} data-testid="vg-rule-tier">
+              <option value="">No tier</option>
+              {TIER_WORDS.map((w, i) => <option key={w} value={i}>{i} {w}</option>)}
+            </select>
+          </label>
+          <label className="field" title="Fills the group"><span>Rule</span>
+            <select className="input" value={kind} onChange={(e) => setKind(e.target.value as RuleKind)} data-testid="vg-rule-kind">
+              <option value="regex">Region key matches</option>
+              <option value="label">A label equals</option>
+              <option value="top_traffic">Top N by traffic</option>
+              <option value="status">By status</option>
+              <option value="none">By hand only</option>
+            </select>
+          </label>
+        </div>
+        <div className="vg-form">
+          {kind === "regex" ? (
+            <label className="field"><span>Pattern</span>
+              <input className="input vg-mono" value={pattern} placeholder="^eu-" data-testid="vg-rule-pattern" onChange={(e) => setPattern(e.target.value)} />
+            </label>
+          ) : null}
+          {kind === "label" ? (
+            <>
+              <label className="field"><span>Label</span>
+                <input className="input vg-mono" value={label} placeholder="launch_wave" data-testid="vg-rule-label" onChange={(e) => setLabel(e.target.value)} />
+              </label>
+              <label className="field" title="One value, or several separated by commas"><span>Equals</span>
+                <input className="input vg-mono" value={equals} placeholder="frontier" data-testid="vg-rule-equals" onChange={(e) => setEquals(e.target.value)} />
+              </label>
+            </>
+          ) : null}
+          {kind === "top_traffic" ? (
+            <label className="field" title="The heaviest regions by 4-week request volume"><span>How many</span>
+              <input className="input" type="number" min={1} max={500} value={n} data-testid="vg-rule-n" onChange={(e) => setN(Number(e.target.value) || 1)} />
+            </label>
+          ) : null}
+        </div>
+        {kind === "status" ? (
+          <div className="vg-chips">
+            {REGION_STATUSES.map((s) => (
+              <Chip key={s} on={statuses.includes(s)} onClick={() => setStatuses((p) => (p.includes(s) ? p.filter((x) => x !== s) : [...p, s]))}>{STATUS_WORD[s]}</Chip>
+            ))}
+          </div>
+        ) : null}
+        <label className="check-row" title="Only people allowed to see restricted regions (vigil:restricted_read) see this group and its regions">
+          <input type="checkbox" checked={restricted} onChange={() => setRestricted((v) => !v)} data-testid="vg-rule-restricted" />
+          <span>Restricted view (for example sovereign regions)</span>
+        </label>
+        <p className="vg-note" data-testid="vg-rule-preview">
+          {rule ? <>Matches <b>{matches.length}</b> region{matches.length === 1 ? "" : "s"} now{matches.length ? `: ${matches.slice(0, 8).join(", ")}${matches.length > 8 ? "…" : ""}` : ""}.</> : "Assigned by hand only."}
+          {" "}Regions set by hand keep their groups.
+        </p>
+        {nameTaken ? <p className="vg-err">A group with that name exists.</p> : null}
+        <div className="vg-acts">
+          <Btn icon={ListChecks} primary permission="vigil:manage" busy={busy} testId="vg-rule-save"
+               disabled={!name.trim() || nameTaken || (kind !== "none" && !rule)} onClick={save}>{group ? "Save and apply" : "Add and apply"}</Btn>
+          {group ? <Btn icon={Trash} permission="vigil:manage" busy={busy} testId="vg-rule-delete" onClick={remove}>Delete group</Btn> : null}
+        </div>
+      </div>
+    </Sheet>
+  );
+}
+
+export const _test = { GroupRuleSheet, AddRegionsSheet, RegionDrawer };

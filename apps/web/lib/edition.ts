@@ -73,6 +73,9 @@ const PRIMARY_RAIL_NAV = new Set([
   "observability",
   "knowledge",
   "delivery_workflows",
+  // Operation Vigil (BOSSAPP-1678): on by default, on every install.
+  "tasks",
+  "health",
   "activity",
 ]);
 

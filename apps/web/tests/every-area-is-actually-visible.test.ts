@@ -53,7 +53,9 @@ describe("every navigable area can actually be seen", () => {
       expect(css, `no rule for ${id}`).toContain(`.bx-content[data-active="${id}"]`);
       expect(css).toContain(`[data-area="${id}"]`);
     }
-    expect(css).toContain('[data-active="ai-sre"]');
+    // No rail id has a hyphen since AI SRE folded into Health & Reports (BOSSAPP-1678); the
+    // generator must still take one.
+    expect(areaVisibilityCss(["ai-sre"])).toContain('[data-active="ai-sre"]');
   });
 
   it("every legacy alias is rewritten to an area that has a rule", () => {
@@ -101,6 +103,6 @@ describe("every navigable area can actually be seen", () => {
     expect(navAreas().length).toBeGreaterThan(30);
     expect(unionAreas().length).toBeGreaterThan(30);
     expect(renderedAreas().size).toBeGreaterThan(10);
-    expect(renderedAreas().has("ai-sre")).toBe(true);
+    expect(renderedAreas().has("health")).toBe(true);
   });
 });

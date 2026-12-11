@@ -43,8 +43,12 @@ export const AREA_ACCESS: Readonly<Record<AreaId, AreaAccess>> = {
   portfolio: p("work_item:read"),
   processes: p("autopilot:read"),
   shepherd: p("autopilot:read"),
-  reliability: p("reliability:read"),
-  "ai-sre": p("reliability:read"),
+  // Operation Vigil (BOSSAPP-1678). The Incidents and AI SRE tabs inside Health & Reports (what
+  // Reliability and AI SRE were) gate on reliability:read themselves.
+  tasks: p("vigil:read"),
+  health: p("vigil:read"),
+  reliability: p("reliability:read"), // legacy id, redirects to Health & Reports › Incidents
+  "ai-sre": p("reliability:read"), // legacy id, redirects to Health & Reports › AI SRE
   reports: p("activity:read"),
   setup: p("setup:read"),
   welcome: p("setup:read"),

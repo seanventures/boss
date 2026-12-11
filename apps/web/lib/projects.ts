@@ -32,8 +32,14 @@ function mapProject(payload: ProjectSummary): ProjectFeedItem {
     orgId: payload.org_id,
     orgName: payload.org_name,
     createdAt: payload.created_at,
-    projectType: payload.project_type === "knowledge_graph" ? "knowledge_graph" : "app",
+    projectType: payload.project_type === "knowledge_graph" || payload.project_type === "operations" ? payload.project_type : "app",
   };
+}
+
+/** Project types the console never offers as a project to open (bootstrap.INTERNAL_PROJECT_TYPES). */
+export const INTERNAL_PROJECT_TYPES: readonly ProjectType[] = ["operations"];
+export function isInternalProject(type: ProjectType | string | null | undefined): boolean {
+  return (INTERNAL_PROJECT_TYPES as readonly string[]).includes(String(type ?? ""));
 }
 
 export function emptyProjectFeed(
@@ -56,7 +62,8 @@ export async function fetchProjectFeed(
     return {
       activeProjectId: resolveProjectId(activeProjectId),
       apiReachable: true,
-      items: payload.items.map(mapProject),
+      // The Operations project is internal (Operation Vigil's tasks live there): never a choice.
+      items: payload.items.map(mapProject).filter((p) => !isInternalProject(p.projectType)),
     };
   } catch (error) {
     if (error instanceof BossApiError) {

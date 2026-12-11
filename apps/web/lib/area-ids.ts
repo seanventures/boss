@@ -34,6 +34,10 @@ export const AREA_IDS = [
   "delivery",
   "monitoring",
   "observability",
+  // Operation Vigil (BOSSAPP-1678): Tasks (scheduled health and anomaly reviews) and Health &
+  // Reports, which Reliability and AI SRE folded into (both ids are aliases now, legacy-areas.ts).
+  "tasks",
+  "health",
   "reliability",
   "ai-sre",
   "reports",
