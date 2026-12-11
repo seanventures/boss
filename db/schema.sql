@@ -19313,6 +19313,121 @@ UPDATE code_task_runs
  WHERE status = 'blocked'
    AND finalize_ctx->>'workflow_run_id' IN (SELECT id FROM workflow_runs WHERE status = 'cancelled');
 
+-- BEGIN Operation Vigil S1 (BOSSAPP-1675; engine/boss_engine/vigil) ----------------------------
+-- THE DATA RULE (operator, 2026-12-11): metric aggregates, findings, validation evidence, reports
+-- and root-cause notes NEVER go into Postgres. They are files on the Vigil store (vigil/store),
+-- 21 days by default. These tables hold configuration and an INDEX only.
+
+-- An "Operations" project per org (vigil/operations.py): repo-less, it holds the Vigil tasks
+-- (workflows need a project). Its own type, so no app onboarding or repository flow runs for it.
+-- Scoped to THIS schema's projects table (pg_constraint names are not unique across the schemas
+-- one database holds), and safe whatever the existing check is called or when there is none:
+-- every project_type check without 'operations' is dropped by its own name, then the widened one
+-- is added unless a check that already allows 'operations' is there.
+DO $vigil_project_type$ DECLARE r RECORD; t regclass := to_regclass('projects'); BEGIN
+  IF t IS NULL THEN RETURN; END IF;
+  FOR r IN SELECT conname FROM pg_constraint
+            WHERE conrelid = t AND contype = 'c'
+              AND pg_get_constraintdef(oid) LIKE '%project_type%'
+              AND pg_get_constraintdef(oid) NOT LIKE '%operations%' LOOP
+    EXECUTE format('ALTER TABLE projects DROP CONSTRAINT IF EXISTS %I', r.conname);
+  END LOOP;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                  WHERE conrelid = t AND contype = 'c'
+                    AND pg_get_constraintdef(oid) LIKE '%project_type%') THEN
+    ALTER TABLE projects ADD CONSTRAINT projects_project_type_check
+      CHECK (project_type IN ('app', 'knowledge_graph', 'operations'));
+  END IF;
+END $vigil_project_type$;
+
+-- The run index: one row per run folder. NO CONTENT COLUMNS: every text column is an id, a status
+-- or the folder's URI/checksum, and `counts` holds numbers only (the CHECK below);
+-- engine/tests/test_vigil_runs_hold_no_content.py fails on any new text/jsonb column.
+CREATE TABLE IF NOT EXISTS vigil_runs (
+  run_id TEXT PRIMARY KEY,
+  org_id TEXT NOT NULL REFERENCES orgs(id),
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  task_id TEXT NOT NULL,
+  period_start TIMESTAMPTZ NOT NULL,
+  period_end TIMESTAMPTZ NOT NULL,
+  version INT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  status TEXT NOT NULL DEFAULT 'running'
+    CHECK (status IN ('running', 'complete', 'failed', 'deleted')),
+  store_uri TEXT NOT NULL,
+  file_count INT NOT NULL DEFAULT 0 CHECK (file_count >= 0),
+  bytes BIGINT NOT NULL DEFAULT 0 CHECK (bytes >= 0),
+  checksum TEXT CHECK (checksum IS NULL OR checksum ~ '^[0-9a-f]{64}$'),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL,
+  deleted_at TIMESTAMPTZ,
+  legal_hold BOOLEAN NOT NULL DEFAULT false,
+  -- The run's scope includes a restricted region group (set by the pipeline): its manifest and
+  -- files then also need vigil:restricted_read.
+  restricted BOOLEAN NOT NULL DEFAULT false,
+  counts JSONB NOT NULL DEFAULT '{}'::jsonb
+    CHECK (jsonb_typeof(counts) = 'object'
+           AND NOT jsonb_path_exists(counts, '$.* ? (@.type() != "number")')),
+  CHECK (period_end >= period_start),
+  CHECK (expires_at > created_at),
+  UNIQUE (org_id, task_id, period_start, period_end, version)
+);
+CREATE INDEX IF NOT EXISTS idx_vigil_runs_task ON vigil_runs (org_id, task_id, period_start DESC);
+CREATE INDEX IF NOT EXISTS idx_vigil_runs_project ON vigil_runs (project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_vigil_runs_expiry ON vigil_runs (expires_at)
+  WHERE deleted_at IS NULL AND NOT legal_hold;
+
+-- The region catalogue (DESIGN §3.1): configuration, shared by every task in the org.
+-- manual_fields: the fields a person set by hand; rules never change those (vigil/regions.py).
+CREATE TABLE IF NOT EXISTS vigil_regions (
+  org_id TEXT NOT NULL REFERENCES orgs(id),
+  key TEXT NOT NULL CHECK (key ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'),
+  display_name TEXT NOT NULL,
+  tier SMALLINT NOT NULL DEFAULT 2 CHECK (tier BETWEEN 0 AND 3),
+  status TEXT NOT NULL DEFAULT 'active'
+    CHECK (status IN ('active', 'building', 'draining', 'retired')),
+  traffic_weight DOUBLE PRECISION NOT NULL DEFAULT 0 CHECK (traffic_weight >= 0),
+  groups TEXT[] NOT NULL DEFAULT '{}',
+  manual_fields TEXT[] NOT NULL DEFAULT '{}',
+  labels JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(labels) = 'object'),
+  -- The region's local time (an IANA name, checked with zoneinfo in vigil/regions.py): weekly
+  -- seasonality and DST shifts are modelled in it.
+  timezone TEXT NOT NULL DEFAULT 'UTC',
+  source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'discovered', 'import')),
+  last_seen_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, key)
+);
+CREATE INDEX IF NOT EXISTS idx_vigil_regions_groups ON vigil_regions USING GIN (groups);
+
+-- Region groups and their assignment rules (regex on key, label match, top-N by traffic,
+-- status). A restricted group is seen only with vigil:restricted_read (DESIGN §10).
+CREATE TABLE IF NOT EXISTS vigil_region_groups (
+  org_id TEXT NOT NULL REFERENCES orgs(id),
+  name TEXT NOT NULL CHECK (name ~ '^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,63}$'),
+  tier SMALLINT CHECK (tier IS NULL OR tier BETWEEN 0 AND 3),
+  restricted BOOLEAN NOT NULL DEFAULT false,
+  -- A timezone the group's rule gives its members (NULL: none); a region's own manual value wins.
+  timezone TEXT,
+  rule JSONB CHECK (rule IS NULL OR jsonb_typeof(rule) = 'object'),
+  sort INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, name)
+);
+
+-- Vigil settings, org defaults (vigil/settings_store.py): one row per saved version, so the
+-- newest row is the current one and the rest are its history.
+CREATE TABLE IF NOT EXISTS vigil_settings (
+  org_id TEXT NOT NULL REFERENCES orgs(id),
+  version INT NOT NULL CHECK (version >= 1),
+  settings JSONB NOT NULL CHECK (jsonb_typeof(settings) = 'object'),
+  updated_by TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, version)
+);
+-- END Operation Vigil S1 -----------------------------------------------------------------------
+
 -- ── THE BACKUP ROLE RUNS NO SECURITY DEFINER FUNCTION (keep this block LAST) ─────────────────────
 -- boss_backup (engine/boss_engine/db_roles.py) dumps the database: it reads every row (BYPASSRLS,
 -- pg_read_all_data) and must write none. A SECURITY DEFINER function runs as its owner, so one it

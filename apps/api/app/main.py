@@ -33960,6 +33960,11 @@ app.include_router(build_skill_supply_router(
     require_write_actor=require_project_write_actor,
     require_reader=require_project_reader,
 ))
+# OPERATION VIGIL (BOSSAPP-1675): regions, groups and rules, Vigil settings, the run index and
+# its files streamed from the Vigil store, legal hold (routers/vigil.py).
+from .routers.vigil import build_vigil_router
+
+app.include_router(build_vigil_router(engine=engine, settings=get_settings))
 # TICKET SYSTEMS AFTER THE START (BOSSAPP-1047 B2): the write-back timeline and retry, the inbound
 # webhook, and a person's own ticket-system sign-in (routers/ticket_sync.py).
 from .routers.ticket_sync import build_ticket_sync_router

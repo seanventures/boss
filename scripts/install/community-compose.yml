@@ -608,6 +608,10 @@ services:
       BOSS_ENABLE_CODE_TASK: ${BOSS_ENABLE_CODE_TASK:-true}
       BOSS_GOVERNED_CODING_PIPELINE: ${BOSS_GOVERNED_CODING_PIPELINE:-true}
       BOSS_ARTIFACTS_DIR: /var/lib/boss/artifacts
+      # Operation Vigil's file store (BOSSAPP-1675): run folders on their own volume, never in
+      # Postgres and not in the backup archive (21-day retention). s3 = the S3_* store.
+      BOSS_VIGIL_STORE: ${BOSS_VIGIL_STORE:-local}
+      BOSS_VIGIL_ROOT: /var/lib/boss/vigil
       # One database pool per process (stability spec §4a.10), sized per service.
       BOSS_DB_POOL_SIZE: ${BOSS_API_DB_POOL_SIZE:-10}
       BOSS_DB_MAX_OVERFLOW: ${BOSS_API_DB_MAX_OVERFLOW:-10}
@@ -856,6 +860,8 @@ services:
           create_host_path: false
       - boss_community_recovery:/var/lib/boss/recovery:ro
       - boss_community_artifacts:/var/lib/boss/artifacts
+      # Operation Vigil's run folders (BOSSAPP-1675), shared by the api and the worker.
+      - boss_community_vigil:/var/lib/boss/vigil
       - boss_community_identity:/var/lib/boss/identity
       # The run data keyring, on its own volume (not in the database backup; see above).
       - boss_community_run_data_keys:/var/lib/boss/run-data-keys
@@ -1029,6 +1035,10 @@ services:
       BOSS_ENABLE_CODE_TASK: ${BOSS_ENABLE_CODE_TASK:-true}
       BOSS_GOVERNED_CODING_PIPELINE: ${BOSS_GOVERNED_CODING_PIPELINE:-true}
       BOSS_ARTIFACTS_DIR: /var/lib/boss/artifacts
+      # Operation Vigil's file store (BOSSAPP-1675): run folders on their own volume, never in
+      # Postgres and not in the backup archive (21-day retention). s3 = the S3_* store.
+      BOSS_VIGIL_STORE: ${BOSS_VIGIL_STORE:-local}
+      BOSS_VIGIL_ROOT: /var/lib/boss/vigil
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
@@ -1224,6 +1234,8 @@ services:
           create_host_path: false
       - boss_community_recovery:/var/lib/boss/recovery:ro
       - boss_community_artifacts:/var/lib/boss/artifacts
+      # Operation Vigil's run folders (BOSSAPP-1675), shared by the api and the worker.
+      - boss_community_vigil:/var/lib/boss/vigil
       - boss_community_identity:/var/lib/boss/identity
       # The run data keyring, on its own volume (not in the database backup; see above).
       - boss_community_run_data_keys:/var/lib/boss/run-data-keys
@@ -1760,3 +1772,6 @@ volumes:
   boss_community_sandboxes:
   # Scheduled database backups (BOSSAPP-838).
   boss_community_backups:
+  # Operation Vigil's run folders (BOSSAPP-1675): customer metrics, findings and reports, kept
+  # 21 days by default and deleted by the retention sweeper. Not in backup.sh's archive.
+  boss_community_vigil:

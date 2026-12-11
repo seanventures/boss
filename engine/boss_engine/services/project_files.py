@@ -149,8 +149,12 @@ def collect(c: Any, settings: Any, project_id: str) -> dict[str, Any]:
                 mirrors.append(f"{owner}/{name}")
             except local_repo.LocalRepoError:
                 pass
+    # Operation Vigil's run folders (BOSSAPP-1675) are not listed here: projects_delete.purge locks
+    # and audits them in the delete's own transaction (refusing runs on legal hold) and hands
+    # them to `remove` as plan["vigil_folders"].
     return {"project_id": project_id, "exact": [str(p) for p in exact],
-            "patterns": [(str(r), g) for r, g in patterns], "mirrors": mirrors}
+            "patterns": [(str(r), g) for r, g in patterns], "mirrors": mirrors,
+            "vigil_folders": []}
 
 
 def _inside(path: Path, roots: Iterable[Path]) -> bool:
@@ -211,6 +215,15 @@ def remove(settings: Any, plan: dict[str, Any]) -> dict[str, Any]:
         forget(settings, plan["project_id"])
     except Exception as error:  # noqa: BLE001
         out["failed"].append({"path": "sample gateway", "error": str(error)[:200]})
+    for uri in plan.get("vigil_folders") or []:
+        try:
+            from ..vigil.store import store_for_uri
+
+            store, prefix = store_for_uri(settings, uri)
+            store.delete_folder(prefix)
+            out["removed"].append(uri)
+        except Exception as error:  # noqa: BLE001
+            out["failed"].append({"path": uri, "error": str(error)[:200]})
     candidates: list[Path] = [Path(p) for p in plan.get("exact") or []]
     for root, pattern in plan.get("patterns") or []:
         base = Path(root)

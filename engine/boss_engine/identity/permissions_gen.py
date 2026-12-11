@@ -7,7 +7,7 @@ from enum import StrEnum
 from .catalogue import AccessRoleMeta, PassportPreset, PermissionMeta, SystemPrincipalMeta
 
 CATALOGUE_VERSION = 1
-CATALOGUE_FINGERPRINT = "e26d8c7d0d4f86b3"
+CATALOGUE_FINGERPRINT = "f5d0537fbe921973"
 
 
 class Permission(StrEnum):
@@ -208,6 +208,10 @@ class Permission(StrEnum):
     RELIABILITY_READ = "reliability:read"
     RELIABILITY_RESPOND = "reliability:respond"
     RELIABILITY_MANAGE = "reliability:manage"
+    VIGIL_READ = "vigil:read"
+    VIGIL_MANAGE = "vigil:manage"
+    VIGIL_RESTRICTED_READ = "vigil:restricted_read"
+    VIGIL_LEGAL_HOLD = "vigil:legal_hold"
     ASSURANCE_READ = "assurance:read"
     ASSURANCE_MANAGE = "assurance:manage"
     ASSURANCE_RUN = "assurance:run"
@@ -292,7 +296,7 @@ PERMISSION_META: dict[str, PermissionMeta] = {
     "settings:read": PermissionMeta(key="settings:read", title="View settings", description="Read BOSS settings (non-secret values).", category="Org and projects", roles=('owner', 'admin', 'operator', 'viewer', 'auditor'), scope='project', step_up=False, delegable=False, critical=False, system_only=False, readonly_post=False),
     "settings:update": PermissionMeta(key="settings:update", title="Edit settings", description="Change BOSS settings.", category="Org and projects", roles=('owner', 'admin'), scope='project', step_up=True, delegable=False, critical=False, system_only=False, readonly_post=False),
     "code_task:read": PermissionMeta(key="code_task:read", title="View builds", description="See builds, their activity, gates, chain, live view and retrospective.", category="Factory and code", roles=('owner', 'admin', 'operator', 'viewer', 'auditor'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
-    "run_content:read": PermissionMeta(key="run_content:read", title="Read run content", description="Open what a run produced, sealed at rest: a build's saved files and diff, step outputs, run inputs and trace payloads. Seeing a run, its status and its metadata needs only the run's own read permission; every opening is audited (run_data.decrypted).", category="Factory and code", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
+    "run_content:read": PermissionMeta(key="run_content:read", title="Read run content", description="Open what a run produced, sealed at rest: a build's saved files and diff, step outputs, run inputs and trace payloads, and an Operation Vigil run's manifest and files (reports, findings, metric aggregates). Seeing a run, its status and its metadata needs only the run's own read permission; every opening is audited (run_data.decrypted).", category="Factory and code", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
     "code_task:create": PermissionMeta(key="code_task:create", title="Start builds", description="Start a build.", category="Factory and code", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
     "code_task:steer": PermissionMeta(key="code_task:steer", title="Steer builds", description="Steer, follow up, comment on and resolve review comments on a build.", category="Factory and code", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
     "code_task:cancel": PermissionMeta(key="code_task:cancel", title="Cancel builds", description="Cancel a build (throws away work in flight).", category="Factory and code", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=False, critical=False, system_only=False, readonly_post=False),
@@ -430,6 +434,10 @@ PERMISSION_META: dict[str, PermissionMeta] = {
     "reliability:read": PermissionMeta(key="reliability:read", title="View reliability", description="See incidents, pages, on-call, the knowledge graph and AI SRE.", category="Operations and assurance", roles=('owner', 'admin', 'operator', 'viewer', 'auditor'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
     "reliability:respond": PermissionMeta(key="reliability:respond", title="Respond to incidents", description="Acknowledge, diagnose, remediate and post-mortem incidents; run runbooks.", category="Operations and assurance", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
     "reliability:manage": PermissionMeta(key="reliability:manage", title="Manage reliability", description="Change on-call policies, sources, schedules; run chaos.", category="Operations and assurance", roles=('owner', 'admin'), scope='project', step_up=True, delegable=False, critical=False, system_only=False, readonly_post=False),
+    "vigil:read": PermissionMeta(key="vigil:read", title="View Operation Vigil", description="See the region catalogue, Vigil settings and the run index (ids, status, counts, expiry). Opening a run's manifest and files needs run_content:read; restricted region groups need vigil:restricted_read too.", category="Operations and assurance", roles=('owner', 'admin', 'operator', 'viewer', 'auditor'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
+    "vigil:manage": PermissionMeta(key="vigil:manage", title="Manage Operation Vigil", description="Change regions, region groups and their rules, discover regions, set the org's Vigil settings (detection, retention, models) and set up the Operations project.", category="Operations and assurance", roles=('owner', 'admin'), scope='org', step_up=False, delegable=False, critical=False, system_only=False, readonly_post=False),
+    "vigil:restricted_read": PermissionMeta(key="vigil:restricted_read", title="See restricted regions", description="See region groups marked restricted (e.g. sovereign regions) and the regions in them, in the catalogue and in region selectors.", category="Operations and assurance", roles=('owner', 'admin'), scope='org', step_up=False, delegable=False, critical=False, system_only=False, readonly_post=False),
+    "vigil:legal_hold": PermissionMeta(key="vigil:legal_hold", title="Hold Vigil data", description="Put a run's files on legal hold, or release it: held files are never deleted by retention. Every change is audited.", category="Operations and assurance", roles=('owner', 'admin'), scope='org', step_up=True, delegable=False, critical=False, system_only=False, readonly_post=False),
     "assurance:read": PermissionMeta(key="assurance:read", title="View assurance", description="See assurance cases, gates and security scans.", category="Operations and assurance", roles=('owner', 'admin', 'operator', 'viewer', 'auditor'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
     "assurance:manage": PermissionMeta(key="assurance:manage", title="Manage assurance", description="Add claims, evidence, policies; evaluate and transfer surfaces.", category="Operations and assurance", roles=('owner', 'admin'), scope='project', step_up=False, delegable=False, critical=False, system_only=False, readonly_post=False),
     "assurance:run": PermissionMeta(key="assurance:run", title="Run assurance checks", description="Run security scans, evals, benchmarks and verification gates.", category="Operations and assurance", roles=('owner', 'admin', 'operator'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
@@ -468,7 +476,7 @@ ACCESS_ROLES: dict[str, AccessRoleMeta] = {
 
 #: Built-in role -> its permissions. Derived ONLY from each entry's `roles`.
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
-    "owner": frozenset({  # 208
+    "owner": frozenset({  # 212
         "directory:read",
         "user:read",
         "user:invite",
@@ -661,6 +669,10 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "reliability:read",
         "reliability:respond",
         "reliability:manage",
+        "vigil:read",
+        "vigil:manage",
+        "vigil:restricted_read",
+        "vigil:legal_hold",
         "assurance:read",
         "assurance:manage",
         "assurance:run",
@@ -678,7 +690,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "knowledge:manage",
         "knowledge:review",
     }),
-    "admin": frozenset({  # 199
+    "admin": frozenset({  # 203
         "directory:read",
         "user:read",
         "user:invite",
@@ -863,6 +875,10 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "reliability:read",
         "reliability:respond",
         "reliability:manage",
+        "vigil:read",
+        "vigil:manage",
+        "vigil:restricted_read",
+        "vigil:legal_hold",
         "assurance:read",
         "assurance:manage",
         "assurance:run",
@@ -879,7 +895,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "knowledge:manage",
         "knowledge:review",
     }),
-    "operator": frozenset({  # 104
+    "operator": frozenset({  # 105
         "directory:read",
         "access_role:read",
         "api_key:manage_own",
@@ -977,6 +993,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "observability:read",
         "reliability:read",
         "reliability:respond",
+        "vigil:read",
         "assurance:read",
         "assurance:run",
         "security_scan:run",
@@ -985,7 +1002,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "activity:read",
         "knowledge:read",
     }),
-    "viewer": frozenset({  # 52
+    "viewer": frozenset({  # 53
         "directory:read",
         "access_role:read",
         "api_key:manage_own",
@@ -1034,12 +1051,13 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "system:read",
         "observability:read",
         "reliability:read",
+        "vigil:read",
         "assurance:read",
         "improvement:read",
         "activity:read",
         "knowledge:read",
     }),
-    "auditor": frozenset({  # 66
+    "auditor": frozenset({  # 67
         "directory:read",
         "user:read",
         "group:read",
@@ -1100,6 +1118,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
         "system:read",
         "observability:read",
         "reliability:read",
+        "vigil:read",
         "assurance:read",
         "improvement:read",
         "activity:read",

@@ -1,8 +1,13 @@
-"""Operation Vigil: scheduled health and anomaly reviews for large fleets.
+"""Operation Vigil: scheduled health and anomaly reviews for large fleets (epic BOSSAPP-1670).
 
-This package is the statistical heart of Vigil. Everything in it is pure computation on numpy,
-scipy, statsmodels, ruptures and pyarrow: no database, no network, no model calls. The same
-input and the same settings always give the same output.
+THE DATA RULE (operator, 2026-12-11): metric aggregates, findings, validation evidence, reports
+and root-cause notes are customer data and NEVER go into Postgres. They are files on the Vigil
+store (`vigil.store`), kept 21 days by default. Postgres holds configuration (regions, groups,
+settings) and an index of runs: ids, status, counts, the folder URI, checksums and expiry.
+
+The statistical heart (S2) is pure computation on numpy, scipy, statsmodels, ruptures and
+pyarrow: no database, no network, no model calls. The same input and the same settings always
+give the same output.
 
 Modules:
 
@@ -21,4 +26,9 @@ Modules:
   and region discovery; these do network and database I/O, the rest of the package does not.
 - ``grafana_import``: dashboard JSON -> signal drafts, and the re-import diff.
 - ``demo``: the seeded demo fleet, its labels and its dashboard.
+- ``store``: the Vigil file store (local or S3), manifests and leased retention (S1).
+- ``runs``: the run index (vigil_runs: ids, status, counts, URI, checksum, expiry; no content).
+- ``regions``: the region catalogue, groups, rules, discovery and selector resolution.
+- ``settings_store``: the org's Vigil settings in Postgres, versioned, with history.
+- ``operations``: the repo-less Operations project per org.
 """

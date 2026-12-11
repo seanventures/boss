@@ -35,6 +35,9 @@ export const WRITE_HELPERS: Readonly<Record<string, WriteGate | readonly Permiss
   "lib/agents.ts#grantMcp": "agent_ability:assign",               // POST /v1/role-mcp-servers
   "lib/agents.ts#revokeMcp": "agent_ability:assign",              // DELETE /v1/role-mcp-servers
 
+  // lib/vigil.ts — Operation Vigil (BOSSAPP-1675): a run's legal hold (step-up, audited)
+  "lib/vigil.ts#setLegalHold": "vigil:legal_hold",                // PUT /v1/vigil/runs/{id}/legal-hold
+
   // lib/infra-storage.ts — the Infra Agent's storage incident (BOSSAPP-1156, BOSSAPP-1415)
   "lib/infra-storage.ts#acknowledgeIncident": "instance:manage",     // POST /v1/infra/storage/incidents/{id}/acknowledge
   "lib/infra-storage.ts#cleanNow": "instance:manage",               // POST /v1/infra/storage/clean

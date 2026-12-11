@@ -591,7 +591,7 @@ categories:
         flags: [delegable]
       - key: run_content:read
         title: "Read run content"
-        description: "Open what a run produced, sealed at rest: a build's saved files and diff, step outputs, run inputs and trace payloads. Seeing a run, its status and its metadata needs only the run's own read permission; every opening is audited (run_data.decrypted)."
+        description: "Open what a run produced, sealed at rest: a build's saved files and diff, step outputs, run inputs and trace payloads, and an Operation Vigil run's manifest and files (reports, findings, metric aggregates). Seeing a run, its status and its metadata needs only the run's own read permission; every opening is audited (run_data.decrypted)."
         roles: [owner, admin, operator]
         scope: project
         flags: [delegable]
@@ -1451,6 +1451,30 @@ categories:
         description: "Change on-call policies, sources, schedules; run chaos."
         roles: [owner, admin]
         scope: project
+        flags: [step_up]
+      - key: vigil:read
+        title: "View Operation Vigil"
+        description: "See the region catalogue, Vigil settings and the run index (ids, status, counts, expiry). Opening a run's manifest and files needs run_content:read; restricted region groups need vigil:restricted_read too."
+        roles: [owner, admin, operator, viewer, auditor]
+        scope: project
+        flags: [delegable]
+      - key: vigil:manage
+        title: "Manage Operation Vigil"
+        description: "Change regions, region groups and their rules, discover regions, set the org's Vigil settings (detection, retention, models) and set up the Operations project."
+        roles: [owner, admin]
+        scope: org
+        flags: []
+      - key: vigil:restricted_read
+        title: "See restricted regions"
+        description: "See region groups marked restricted (e.g. sovereign regions) and the regions in them, in the catalogue and in region selectors."
+        roles: [owner, admin]
+        scope: org
+        flags: []
+      - key: vigil:legal_hold
+        title: "Hold Vigil data"
+        description: "Put a run's files on legal hold, or release it: held files are never deleted by retention. Every change is audited."
+        roles: [owner, admin]
+        scope: org
         flags: [step_up]
       - key: assurance:read
         title: "View assurance"

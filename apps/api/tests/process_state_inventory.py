@@ -429,6 +429,8 @@ STATE: dict[str, tuple[str, str, str, str]] = {
         ''),
     'engine/boss_engine/tools/builtin.py:_BOSS_ROOT_ORIGIN': ('process', '', 'origin of BOSS source roots this process mirrored',
         ''),
+    'engine/boss_engine/vigil/sources/table.py:_BOSS_FINGERPRINTS': ('cache', '', "the BOSS database server's identity (start time, name) per database URL, so a table source can tell BOSS's own database; read from the server, re-checked live when stale (fresh=True)",
+        ''),
 }
 
 #: Module-level objects that keep truth in their own attributes (the container scan cannot see

@@ -504,11 +504,16 @@ def free_project_name(connection, org_id: str, name: str) -> str:
 #: What a project is for (projects.project_type): `app` builds apps; `knowledge_graph` maps an
 #: existing codebase into a knowledge graph (services/knowledge/project_setup.py guides it).
 PROJECT_TYPES = ("app", "knowledge_graph")
+#: Types BOSS makes itself, never asked for through POST /v1/projects: `operations` is the
+#: repo-less project per org that holds Operation Vigil's tasks (vigil/operations.py).
+INTERNAL_PROJECT_TYPES = ("operations",)
 
 
-def project_type_for(value) -> str:
+def project_type_for(value, *, internal: bool = False) -> str:
     """The type asked for, `app` when none was. Raises ValueError naming the types."""
     chosen = str(value or "").strip().lower().replace("-", "_") or "app"
+    if internal and chosen in INTERNAL_PROJECT_TYPES:
+        return chosen
     if chosen not in PROJECT_TYPES:
         raise ValueError("The project type is app (build apps) or knowledge_graph (a knowledge "
                          "graph for an existing codebase).")
@@ -516,7 +521,8 @@ def project_type_for(value) -> str:
 
 
 def create_project(connection, settings, *, org_id, name, slug=None, description=None,
-                   actor="boss", entitlements, members, specpack, project_type=None):
+                   actor="boss", entitlements, members, specpack, project_type=None,
+                   internal_type: bool = False):
     """A new project in an existing org, SEEDED EXACTLY LIKE THE DEFAULT ONE: the same
     `seed_project_defaults` that bootstrap runs for `boss-dogfood` and onboarding runs for a new
     org (budget policy, members, packs and agents, skills and their grants, MCP servers and their
@@ -534,7 +540,7 @@ def create_project(connection, settings, *, org_id, name, slug=None, description
     if description and len(description) > 2000:
         raise ValueError("The description is longer than 2000 characters.")
     project_slug = project_slug_for(name, slug)
-    kind = project_type_for(project_type)
+    kind = project_type_for(project_type, internal=internal_type)
     # One creator per slug at a time: two presses of Create make one project.
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
                        {"k": f"project.create:{project_slug}"})
