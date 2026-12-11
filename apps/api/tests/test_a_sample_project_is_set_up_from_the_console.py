@@ -49,8 +49,7 @@ def sandboxed(tmp_path, monkeypatch):
     monkeypatch.setattr(local_repo, "root", lambda settings=None: repos)
     monkeypatch.setattr(standin_gateway, "root", lambda settings=None: tmp_path / "sample-gateways")
     monkeypatch.setattr(standin_gateway, "this_host", lambda: "127.0.0.1")
-    sample_projects._JOBS.clear()  # noqa: SLF001
-    sample_projects._LATEST.clear()  # noqa: SLF001
+    sample_projects.forget_jobs_for_tests()  # no setup record: what a fresh install has
     yield
     standin_gateway.stop_all()
 
@@ -211,9 +210,9 @@ def test_one_press_sets_the_whole_sample_up_for_real(engine, client):
     with engine.connect() as db:
         assert db.execute(text("SELECT count(*) FROM projects WHERE sample_key = :k AND workspace_id = :w"),
                           {"k": KEY, "w": world.workspace}).scalar() == 1
-    # AFTER A RESTART (no live job), the rows are read from what exists.
-    sample_projects._JOBS.clear()  # noqa: SLF001
-    sample_projects._LATEST.clear()  # noqa: SLF001
+    # WITH NO SETUP RECORD (a setup made elsewhere, a fresh install), the rows are read from what
+    # exists.
+    sample_projects.forget_jobs_for_tests()  # no setup record: what a fresh install has
     derived = _get(world, client, f"/v1/samples/{KEY}/setup").json()
     assert derived["live"] is False and derived["project_id"] == pid and derived["state"] == "done", derived
     # TRY IT: the partner's files, ready, and production needs people who did not start the run.
@@ -336,10 +335,9 @@ def test_finish_without_a_gateway_leaves_try_it_waiting_with_its_reason(engine, 
     assert none["state"] == "done", _said(none)
     tried = _get(world, client, f"/v1/samples/{KEY}/try").json()
     assert tried["ready"] is False and "gateway" in tried["reason"]
-    # The gateway row's own fix later — after a restart (no live job): the stand-in after all,
+    # The gateway row's own fix later — with no setup record: the stand-in after all,
     # and the targets with it.
-    sample_projects._JOBS.clear()  # noqa: SLF001
-    sample_projects._LATEST.clear()  # noqa: SLF001
+    sample_projects.forget_jobs_for_tests()  # no setup record: what a fresh install has
     seen = _rows(_get(world, client, f"/v1/samples/{KEY}/setup").json())
     assert [f["choice"] for f in seen["gateway"]["fixes"]] == ["standin", "connect"]
     _free_or_skip(18080)
@@ -385,8 +383,7 @@ def test_without_project_create_the_setup_is_refused(engine, client):
 def test_an_unknown_sample_and_hello_world_say_why(engine, client):
     world = _world(engine)
     assert _setup(world, client).status_code in (200,)  # the real one is fine
-    sample_projects._JOBS.clear()  # noqa: SLF001
-    sample_projects._LATEST.clear()  # noqa: SLF001
+    sample_projects.forget_jobs_for_tests()  # no setup record: what a fresh install has
     with world.acting_as(world.ctx(world.owner)):
         unknown = client.post("/v1/samples/nope/setup", json={})
         hello = client.post("/v1/samples/hello-world/setup", json={})

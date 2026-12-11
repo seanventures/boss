@@ -4142,6 +4142,28 @@ ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS executor_process TEXT;
 ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS executor_since TIMESTAMPTZ;
 ALTER TABLE code_task_runs ADD COLUMN IF NOT EXISTS executor_result JSONB;
 
+-- A SAMPLE PROJECT'S SETUP (BOSSAPP-1642, services/sample_projects): the job's view (its rows, as
+-- the console shows them), saved by the process that runs it every SAVE_SECONDS and at its end.
+-- One running setup per org and sample (the partial unique index is the claim); a running row whose
+-- owner process is gone is 'interrupted' (a live owner slow to save is never taken over).
+CREATE TABLE IF NOT EXISTS sample_project_jobs (
+  id TEXT PRIMARY KEY,
+  org_id TEXT NOT NULL,
+  sample_key TEXT NOT NULL,
+  owner_process TEXT,
+  state TEXT NOT NULL,
+  view JSONB NOT NULL,
+  options JSONB NOT NULL DEFAULT '{}'::jsonb,
+  actor TEXT,
+  principal_id TEXT,
+  project_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  heartbeat_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_sample_project_jobs_latest
+  ON sample_project_jobs (org_id, sample_key, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_sample_project_jobs_running
+  ON sample_project_jobs (org_id, sample_key) WHERE state = 'running';
 -- PROVIDER TERMS (BOSSAPP-1642, services/provider_terms): the facts a provider recorded, each
 -- disclosure that showed them, and the one run it allowed (run), for every API process. A repeat
 -- disclosure is deduped by `dedupe`; a repeat run finds `run`.
