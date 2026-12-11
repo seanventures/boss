@@ -195,12 +195,12 @@ def _fmt(x: Optional[float]) -> str:
 
 def format_table(res: ReplayResult) -> str:
     """A fixed-width table of precision, recall and F1 per type and overall."""
-    lines = [f"{'type':<20} {'labels':>6} {'found':>6} {'TP':>5} {'FP':>5} "
+    lines = [f"{'type':<28} {'labels':>6} {'found':>6} {'TP':>5} {'FP':>5} "
              f"{'precision':>9} {'P/label':>7} {'FPev':>4} {'recall':>7} {'F1':>6}"]
     for s in list(res.per_type.values()) + [res.overall]:
         if s is res.overall:
             lines.append("-" * len(lines[0]))
-        lines.append(f"{s.type:<20} {s.labels:>6} {s.recalled:>6} {s.tp:>5} {s.fp:>5} "
+        lines.append(f"{s.type:<28} {s.labels:>6} {s.recalled:>6} {s.tp:>5} {s.fp:>5} "
                      f"{_fmt(s.precision):>9} {_fmt(s.label_precision):>7} {s.fp_events:>4} "
                      f"{_fmt(s.recall):>7} {_fmt(s.f1):>6}")
     lines.append(f"{res.series} series, {len(res.findings)} findings, detect took "

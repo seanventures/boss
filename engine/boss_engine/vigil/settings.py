@@ -267,6 +267,9 @@ class HealthSettings:
     # Below this share of the period present, an availability SLI (or a data-plane traffic
     # series) is not trusted and availability, and so the grade, is Unknown.
     min_coverage: float = 0.8
+    # A run of missing data at least this long in an availability or data-plane series is
+    # unknown time and is not counted as available.
+    gap_min_s: int = 3600
 
 
 @dataclass
@@ -369,7 +372,8 @@ class VigilSettings:
                        "availability_target": self.health.availability_target,
                        "error_slo": self.health.error_slo,
                        "latency_share_target": self.health.latency_share_target,
-                       "min_coverage": self.health.min_coverage},
+                       "min_coverage": self.health.min_coverage,
+                       "gap_min_s": self.health.gap_min_s},
             "validator": vars(self.validator).copy(),
             "root_cause": vars(self.root_cause).copy(),
             "retention": vars(self.retention).copy(),
@@ -412,6 +416,8 @@ class VigilSettings:
             p.append(f"timezone: {tzp}")
         if not 0 < self.health.min_coverage <= 1:
             p.append("health.min_coverage: must be in (0, 1]")
+        if not 300 <= self.health.gap_min_s <= 86400:
+            p.append("health.gap_min_s: must be 300-86400 seconds")
         if self.ensemble not in ENSEMBLE_RULES:
             p.append(f"ensemble: must be one of {', '.join(ENSEMBLE_RULES)}, got {self.ensemble!r}")
         for kind, dets in self.detectors.items():
@@ -643,7 +649,8 @@ def _from_full_dict(d: dict) -> VigilSettings:
                                   availability_target=float(h["availability_target"]),
                                   error_slo=float(h["error_slo"]),
                                   latency_share_target=float(h["latency_share_target"]),
-                                  min_coverage=float(h.get("min_coverage", 0.8))),
+                                  min_coverage=float(h.get("min_coverage", 0.8)),
+                                  gap_min_s=int(h.get("gap_min_s", 3600))),
             validator=ValidatorSettings(**d["validator"]),
             root_cause=RootCauseSettings(**d["root_cause"]),
             retention=RetentionSettings(**d["retention"]),

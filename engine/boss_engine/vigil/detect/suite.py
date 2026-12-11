@@ -21,7 +21,8 @@ Across all series:
 
 7. **Peers** (when region groups are given): each region's deviation from its own expectation
    against its group's.
-8. **Benjamini-Hochberg** at ``fdr_q`` over every statistical window; hard rules bypass it.
+8. **Benjamini-Hochberg** at ``fdr_q`` over every statistical window of the series (and,
+   as a separate family, over the peer windows); hard rules bypass it.
 9. **Severity** 0-100, stable ids, and a deterministic sort (most severe first).
 
 Leaks and weekly pattern shifts are reported as their own finding kinds; pattern shifts are
@@ -46,7 +47,7 @@ import numpy as np
 from ..profile import Prepared, prepare
 from ..series import Series, SeriesKey, SignalMeta, resample
 from ..settings import ResolvedSettings, VigilSettings
-from ..tz import utc_offsets
+from ..tz import UTC_NAMES, suggest_timezone, utc_offsets
 from . import baseline_how as bh
 from . import changepoint, counts, cusum, ensemble, errors, fdr, latency, leak, mstl, pattern
 from . import peers as peers_mod
@@ -87,6 +88,7 @@ class _Pending:
     step_s: int = 300
     notes: list[str] = field(default_factory=list)
     explained: bool = False      # explained by a weekly pattern shift on the same series
+    learning: bool = False       # short history: fewer baseline weeks than configured
 
 
 def _ceil_pts(seconds: float, step: int) -> int:
@@ -531,7 +533,8 @@ class _SeriesRun:
                         band_lo=lo, band_hi=hi, z=zz, p=pv, votes=dict(votes),
                         applicable=applicable, hard=tuple(hard), fdr=fdr_on, budget=budget,
                         traffic_share=share, step_s=self.step,
-                        notes=[n for n in notes if n] + list(self.notes))
+                        notes=[n for n in notes if n] + list(self.notes),
+                        learning=self.bl.mode != "weekly" or self.bl.strict > 1)
 
     def _single(self, c: Candidate, kind: str, *, fdr_on: bool, notes, z=None, p=None):
         return self._pending(c.direction, c.s, c.e, c.peak, {c.detector: c.score}, 1,
@@ -565,7 +568,8 @@ def detect(series_list: Sequence[Series], settings: Optional[VigilSettings] = No
            *, tiers: Optional[Mapping[str, int]] = None,
            timezones: Optional[Mapping[str, str]] = None,
            skipped: Optional[list] = None,
-           summaries: Optional[list] = None) -> list[Finding]:
+           summaries: Optional[list] = None,
+           notices: Optional[list] = None) -> list[Finding]:
     """Detect anomalies in ``series_list`` and return sorted, deterministic findings.
 
     ``baseline``: the re-pulled baseline weeks, as series with the same keys (a mapping or a
@@ -575,7 +579,10 @@ def detect(series_list: Sequence[Series], settings: Optional[VigilSettings] = No
     ``timezones``: region -> IANA timezone (default: the task's ``settings.timezone``, else
     UTC). ``skipped``: a list that receives ``{"key", "reason"}`` for every series that could
     not be scored, or was only partly scored. ``summaries``: a list that receives a
-    :class:`~.peers.PeerSummary` per scored series with peers enabled.
+    :class:`~.peers.PeerSummary` per scored series with peers enabled. ``notices``: a list
+    that receives region-level notices, today ``{"kind": "timezone_suspect", "region",
+    "suggested_timezone", "suggested_offset_h", "gain"}`` when a region read in UTC looks much
+    more like local time elsewhere (the same text is added to that region's findings).
     """
     settings = settings or VigilSettings()
     bmap = _baseline_map(baseline)
@@ -585,6 +592,7 @@ def detect(series_list: Sequence[Series], settings: Optional[VigilSettings] = No
     pending: list[_Pending] = []
     summ: list[peers_mod.PeerSummary] = []
     rejected = 0
+    tz_samples: dict[Optional[str], list] = {}
     for s in sorted(series_list, key=lambda s: s.key.sort_tuple()):
         try:
             b = _check_inputs(s, bmap.get(s.key))
@@ -595,6 +603,11 @@ def detect(series_list: Sequence[Series], settings: Optional[VigilSettings] = No
                              shares.get(s.key, 0.0))
             pending += run.run()
             rejected += run.rejected
+            tzn = _tz_for(s.key.region, timezones, settings)
+            if (tzn is None or tzn in UTC_NAMES) and prep.n_hist and \
+                    (prep.profile.seasonal_daily or prep.profile.seasonal_weekly) and \
+                    len(tz_samples.setdefault(s.key.region, [])) < 10:
+                tz_samples[s.key.region].append((prep.t, prep.x))
             if run.summary is not None:
                 summ.append(run.summary)
             if skipped is not None:
@@ -612,9 +625,30 @@ def detect(series_list: Sequence[Series], settings: Optional[VigilSettings] = No
                 skipped.append({"key": s.key, "reason": reason})
     if summaries is not None:
         summaries.extend(summ)
+    suspects = {}
+    for region in sorted(tz_samples, key=lambda r: r or ""):
+        sug = suggest_timezone(tz_samples[region]) if tz_samples[region] else None
+        if sug:
+            suspects[region] = sug
+            if notices is not None:
+                notices.append({"kind": "timezone_suspect", "region": region, **sug})
+    for p in pending:
+        sug = suspects.get(p.key.region)
+        if sug:
+            p.notes.append(_suspect_text(sug))
+    findings = _finish(pending, rejected, settings.fdr_q)
     if peers:
-        pending += _peer_pending(summ, peers, settings, tiers)
-    return _finish(pending, rejected, settings.fdr_q)
+        # Peer windows are their own false-discovery family, exactly as in peers_fan_in, so
+        # one process and shards + fan-in report the same peer findings.
+        findings = sort_findings(findings + _finish(_peer_pending(summ, peers, settings, tiers),
+                                                    0, settings.fdr_q))
+    return findings
+
+
+def _suspect_text(sug: dict) -> str:
+    where = sug["suggested_timezone"] or f"UTC{sug['suggested_offset_h']:+g}"
+    return (f"timezone suspect: this region is read in UTC but its busy hours and weekends "
+            f"fit {where} much better; set the region's timezone")
 
 
 def peers_fan_in(summaries: Sequence[peers_mod.PeerSummary],
@@ -624,7 +658,8 @@ def peers_fan_in(summaries: Sequence[peers_mod.PeerSummary],
 
     The fan-in step never needs the raw series: each summary is the report-period timestamps,
     observed values and the region's own seasonal expectation. False-discovery control runs
-    across the peer windows of this call.
+    across the peer windows of this call, as their own family; ``detect(peers=...)`` does the
+    same, so both paths give identical peer findings.
     """
     settings = settings or VigilSettings()
     return _finish(_peer_pending(list(summaries), groups, settings, tiers or {}), 0,
@@ -714,4 +749,4 @@ def _finding(p: _Pending) -> Finding:
                    band_lo=p.band_lo, band_hi=p.band_hi, z=float(p.z), p_value=float(p.p),
                    magnitude_rel=float(mag), duration_s=int(dur),
                    detectors={k: float(v) for k, v in sorted(p.votes.items())}, severity=sev,
-                   notes=notes)
+                   notes=notes, learning_baseline=p.learning)

@@ -28,6 +28,9 @@ the weighted mean (availability 0.5, latency 0.2, errors 0.15, saturation 0.1, a
 0.05; weights of missing components are shared out among the rest). Then:
 
 - a **missed availability objective caps the score at 69**;
+- a stretch of an hour or more (``gap_min_s``) with no data in an availability SLI or a
+  data-plane traffic series is **unknown time**: it is not counted as good time, and the
+  grade's "why" names it with its length;
 - **unknown availability** makes the unit **Unknown**, never good: no SLI at all, or an SLI
   (or a data-plane traffic series) with less than ``min_coverage`` (80%) of the period
   present. A gap is never read as "up" or as "nothing lost".
@@ -109,6 +112,7 @@ class Model:
     latency_share: float
     latency_targets: dict[str, float] = field(default_factory=dict)
     min_coverage: float = 0.8
+    gap_min_s: int = 3600
     slis: dict[str, dict] = field(default_factory=dict)
     exclude: frozenset = frozenset()
 
@@ -181,7 +185,8 @@ def standard_model(hs: HealthSettings) -> Model:
     return Model(name=MODEL_NAME, version=MODEL_VERSION, weights=dict(hs.weights),
                  grades=dict(hs.grades), cap=hs.availability_cap,
                  availability_target=hs.availability_target, error_slo=hs.error_slo,
-                 latency_share=hs.latency_share_target, min_coverage=hs.min_coverage)
+                 latency_share=hs.latency_share_target, min_coverage=hs.min_coverage,
+                 gap_min_s=hs.gap_min_s)
 
 
 def validate_skill(skill: Mapping[str, Any]) -> list[str]:
@@ -257,7 +262,7 @@ def apply_skill(base: Model, skill: Mapping[str, Any]) -> Model:
                  latency_share=float(t.get("latency_share", base.latency_share)),
                  latency_targets={str(k): float(v) for k, v in (t.get("latency") or {}).items()},
                  slis={k: dict(v) for k, v in (skill.get("slis") or {}).items()},
-                 min_coverage=base.min_coverage,
+                 min_coverage=base.min_coverage, gap_min_s=base.gap_min_s,
                  exclude=frozenset(skill.get("exclude_signals") or ()))
 
 
@@ -330,9 +335,22 @@ def coverage(s: Series) -> float:
     return float(np.mean(~np.isnan(s.v))) if len(s) else 0.0
 
 
+def long_gaps(s: Series, min_s: int) -> tuple[float, float]:
+    """(share of the period, hours) spent in runs of missing data at least ``min_s`` long."""
+    miss = np.isnan(s.v)
+    if not miss.any() or len(s) == 0:
+        return 0.0, 0.0
+    d = np.diff(np.concatenate([[0], miss.view(np.int8), [0]]))
+    st, en = np.flatnonzero(d == 1), np.flatnonzero(d == -1)
+    need = max(1, int(math.ceil(min_s / s.step_s)))
+    pts = int(sum(b - a for a, b in zip(st, en) if b - a >= need))
+    return pts / len(s), pts * s.step_s / 3600.0
+
+
 def _availability(series: list[Series], findings: list[Finding], model: Model,
                   ) -> tuple[Optional[float], Optional[str], list[str]]:
     why: list[str] = []
+    gap_cost = 0.0   # share of the period an availability or data-plane series went dark
     pin = model.slis.get("availability")
     cands = []
     for s in series:
@@ -356,7 +374,14 @@ def _availability(series: list[Series], findings: list[Finding], model: Model,
                 v = 1.0 - (v / 100.0 if u in ("%", "percent", "pct") else v)
             elif (s.meta.unit or "").lower() in ("%", "percent", "pct"):
                 v = v / 100.0
-            vals.append(_wmean(np.clip(v, 0, 1), s.volume if src == "request" else None))
+            a = _wmean(np.clip(v, 0, 1), s.volume if src == "request" else None)
+            share, hours = long_gaps(s, model.gap_min_s)
+            if a is not None and share > 0:
+                # an hour or more without data is unknown time: never counted as good time
+                a *= 1.0 - share
+                why.append(f"{s.key.signal}: {hours:.1f} h without data, counted as not "
+                           "available")
+            vals.append(a)
         vals = [v for v in vals if v is not None]
         if vals:
             a_sli, src_name = float(min(vals)), cands[0][2]
@@ -371,6 +396,11 @@ def _availability(series: list[Series], findings: list[Finding], model: Model,
             why.append(f"data-plane traffic {s.key.signal}: only {cov:.0%} of the period has "
                        "data, availability unknown")
             return None, None, why
+        share, hours = long_gaps(s, model.gap_min_s)
+        if share > 0:
+            gap_cost = max(gap_cost, share)
+            why.append(f"data-plane traffic {s.key.signal}: {hours:.1f} h without data, counted "
+                       "as not served")
         served = _nansum(s.v)
         lost = 0.0
         for f in findings:
@@ -385,9 +415,10 @@ def _availability(series: list[Series], findings: list[Finding], model: Model,
     if lost_share is not None:
         if lost_share > 0:
             why.append(f"traffic {lost_share:.2%} below expected (data plane)")
+        keep = (1.0 - lost_share) * (1.0 - gap_cost)
         if a_sli is None:
-            return 1.0 - lost_share, "traffic", why
-        return a_sli * (1.0 - lost_share), src_name, why
+            return keep, "traffic", why
+        return a_sli * keep, src_name, why
     return a_sli, src_name, why
 
 
