@@ -307,21 +307,75 @@ class _SeriesRun:
         """Daily windows that merely trace a reshaped week are explained by the pattern shift:
         kept as findings, but out of the headline, out of problems and out of health.
 
-        Only when the week's level stayed in its normal range (0.8-1.25x): then traffic that
-        moved from one hour to another was not lost, so traffic and availability windows are
-        explained too. A level outside that range (a daytime outage repeated every day) is
-        never explained, and error or latency windows never are: those hurt users whatever
-        the shape of the week."""
+        Only when the week's level stayed in its normal range (0.8-1.25x). Traffic and
+        availability windows going down are explained only when the reshape is **balanced**:
+        the traffic missing from some hours turned up in others, so the week's net is within
+        ``pattern.balance_tol`` (5%) of the expected total. An unbalanced reshape (day x0.5,
+        night x1.6) loses users, so its downward windows stay incidents. Error and latency
+        windows are never explained: those hurt users whatever the shape of the week."""
         lo, hi = PATTERN_LEVEL_BAND
         if not (math.isfinite(pr.level_ratio) and lo <= pr.level_ratio <= hi):
             return
-        quality = self.kind in ("errors", "latency")
-        daily = [q for q in out if q.kind == "anomaly" and not q.hard and not quality]
+        if self.kind in ("errors", "latency"):
+            return
+        net = self._net_change()
+        tol = self.rs.p("pattern", "balance_tol")
+        balanced = net is not None and abs(net) <= tol
+        loss_dir = "down" if (self.kind in ("traffic", "availability")
+                              or self.meta.direction == "down_bad") else None
+        ratio = self.rs.p("counts", "ratio")
+
+        def is_loss(q: _Pending) -> bool:
+            if loss_dir is None or q.direction != loss_dir or balanced:
+                return False
+            if self.kind != "traffic":
+                return True
+            return not (math.isfinite(q.observed) and math.isfinite(q.expected)
+                        and q.expected > 0 and q.observed / q.expected >= ratio)
+
+        daily = [q for q in out if q.kind == "anomaly" and not q.hard and not is_loss(q)]
         if len(daily) >= 3:
             for q in daily:
-                q.notes.append("part of the weekly pattern shift: the week's level is normal, "
-                               "so this is moved traffic, not lost traffic")
+                if balanced:
+                    q.notes.append("part of the weekly pattern shift: traffic moved between "
+                                   "hours, the week's total is normal")
+                else:
+                    q.notes.append("part of the weekly pattern shift")
                 q.explained = True
+        if not balanced and net is not None and loss_dir:
+            for q in out:
+                if q.kind == "anomaly" and q.direction == loss_dir and not q.explained:
+                    q.notes.append(f"the reshaped week is {abs(net):.0%} "
+                                   f"{'short of' if net < 0 else 'above'} its expected total")
+
+    def _net_change(self) -> Optional[float]:
+        """How far the report period's total is from a normal week's, as a share.
+
+        Compares the report's total with the median total of the full baseline weeks over the
+        same stretch of the week (exact for a week-long report), so the median-of-weeks
+        expected value's own bias at sharp peaks does not count as a loss. Falls back to the
+        expected values when there are no full baseline weeks."""
+        p = self.prep
+        x = p.report
+        n_rep = x.shape[0]
+        week = bh.WEEK_S // self.step
+        nh = p.n_hist
+        totals = []
+        for k in range(1, nh // week + 1):
+            seg = p.x[nh - k * week:nh - k * week + n_rep]
+            if seg.shape[0] == n_rep and np.mean(np.isfinite(seg)) >= 0.9:
+                ok = np.isfinite(seg) & np.isfinite(x)
+                totals.append((float(np.sum(x[ok])), float(np.sum(seg[ok]))))
+        if totals:
+            ratios = [a / b for a, b in totals if b > 0]
+            if ratios:
+                return float(np.median(ratios)) - 1.0
+        b = self._expected()
+        ok = np.isfinite(x) & np.isfinite(b)
+        tot = float(np.sum(b[ok]))
+        if not ok.any() or tot <= 0:
+            return None
+        return float(np.sum(x[ok] - b[ok])) / tot
 
     def _latency_cands(self) -> list[Candidate]:
         rs = self.rs
@@ -459,7 +513,11 @@ class _SeriesRun:
                 if not hasattr(self, "_chronic"):
                     self._chronic = errors.chronic_burn(self.xt, self.prep.n_hist, self.step,
                                                         self.budget_ratio[2])
-                chronic = self._chronic
+                status, why_burn = self._chronic
+                chronic = why_burn if status == "chronic" else None
+                worsening = why_burn if status == "worsening" else None
+            else:
+                worsening = None
             if chronic:
                 # the same burn every baseline week: SLO risk and alert hygiene, not an incident
                 kind, hard = "chronic_burn", ()
@@ -487,6 +545,8 @@ class _SeriesRun:
                     notes.append(f"used {budget:.1%} of the 30-day error budget")
             if chronic:
                 notes.append(chronic)
+            if worsening:
+                notes.append(worsening)
             out.append(self._pending(cl.direction, s, e, pk, cl.votes, applicable, pval,
                                      kind, hard=hard, fdr_on=not hard and not chronic,
                                      notes=notes, budget=budget))
