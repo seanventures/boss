@@ -12,6 +12,14 @@ chose, through BOSS's agent step (so budgets, the ledger, audit and the engine c
 | `vigil_root_cause` | Validated problems at or above `root_cause.auto_severity`, at most `root_cause.max_per_run`, within `root_cause.budget_usd`; any other problem on demand ("Investigate") | `root_cause.engine` / `root_cause.model` |
 | `vigil_skill_author` | "Draft with BOSS", and to normalise every imported or repo-sourced health skill | the validator's engine and model |
 
+The validator and the root-cause agent are read-only: `boss.propose_fix`, `knowledge.propose`
+and every other skill that proposes or writes is taken off them and never offered to their runs
+("Create fix" is the explicit, person-pressed path). The engine pin is set only by BOSS's own
+code: a pin inside any caller-supplied `finalize_ctx` is dropped. Under pytest, a Vigil agent
+refuses every engine but the scripted conformance engine (CLIs, HTTP SDK providers, local
+models), at the agent and again at the harness boundary, unless
+`BOSS_VIGIL_TESTS_REAL_ENGINE=1`.
+
 Each role is made in the org's Operations project on first use. It holds BOSS's baseline skills
 (including the knowledge-graph tools `kg_blast_radius`, `kg_callers`, `kg_precedent`), the
 read-only metric tools `vigil.read` (`vigil_series`, `vigil_requery`) and, through `role_skills`,
@@ -97,7 +105,9 @@ shows it, `GET /v1/vigil/health-skills/demo` returns the demo fleet's). Three wa
 3. **From a repo** — `POST /v1/vigil/health-skills/from-repo` through `skill_sources` (a markdown
    file holding the YAML fence); the source keeps the link for later syncs.
 
-Whatever the way in: the skill-author agent normalises it; BOSS refuses any literal credential;
+Health-skill YAML is parsed without anchors or aliases and within node, depth and size caps.
+Whatever the way in — including every later upstream sync of a repo-sourced skill, even with
+auto-update on — the skill-author agent normalises it; BOSS refuses any literal credential;
 BOSS checks it against live data (every SLI returns data; every target is plausible against the
 last 4 weeks); and it is proposed as a diff. Nothing goes live until a person approves the
 decision; each approval is a new version. Tasks reference skills by key (and optionally a
