@@ -338,6 +338,19 @@ def increment_counts(connection: Any, run_id: str, deltas: Mapping[str, Any]) ->
             "WHERE run_id = :r AND status = 'running'"), {"k": name, "d": delta, "r": run_id})
 
 
+def add_spend(connection: Any, run_id: str, *, usd: float, tokens: int, kind: str) -> None:
+    """Add agent spend made AFTER the run (an on-demand Investigate) to its totals: numbers
+    only, on a running or complete run (the run index's counts; the content stays on the
+    store). ``kind``: investigate | ..."""
+    for name, delta in ((f"{kind}_usd", float(usd or 0)), (f"{kind}_tokens", int(tokens or 0)),
+                        ("agent_usd", float(usd or 0)), ("agent_tokens", int(tokens or 0))):
+        connection.execute(text(
+            "UPDATE vigil_runs SET counts = counts || jsonb_build_object(CAST(:k AS text), "
+            "COALESCE((counts->>CAST(:k AS text))::numeric, 0) + :d) "
+            "WHERE run_id = :r AND status IN ('running', 'complete')"),
+            {"k": name, "d": delta, "r": run_id})
+
+
 def held_in_project(connection: Any, project_id: str) -> list[str]:
     """The project's runs on legal hold whose files still exist (a project delete must not take
     them)."""

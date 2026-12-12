@@ -382,9 +382,16 @@ def _root_cause_step(connection, app_settings, project_id, context, inputs) -> d
         got = ROOT_CAUSE(connection, app_settings, folder, scope, auto,
                          run={"vigil_run_id": run_id,
                               "workflow_run_id": str(context.get("run_id") or "")})
-        runs.add_counts(connection, run_id, {k: got[k] for k in
-                                             ("root_cause_usd", "root_cause_tokens")
-                                             if k in got})
+        from . import jobs
+
+        # EVERY AGENT DOLLAR OF THE RUN, cumulative across attempts and retries (validator
+        # and root cause, read from the agent runs themselves, never a per-attempt value).
+        total = jobs.spent_on(connection, project_id, f"{run_id}:")
+        runs.add_counts(connection, run_id, {**{k: got[k] for k in
+                                                ("root_cause_usd", "root_cause_tokens")
+                                                if k in got},
+                                             "agent_usd": total["usd"],
+                                             "agent_tokens": total["tokens"]})
         return got
     return {"candidates": auto, "engine": settings.root_cause.engine,
             "model": settings.root_cause.model, "status": "succeeded",
@@ -399,6 +406,11 @@ def _learn_step(connection, app_settings, project_id, context, inputs) -> dict[s
 
     run_id = _vigil_run_id(context, inputs)
     folder = _folder(connection, app_settings, run_id)
+    from . import jobs
+
+    total = jobs.spent_on(connection, project_id, f"{run_id}:")
+    runs.add_counts(connection, run_id, {"agent_usd": total["usd"],
+                                         "agent_tokens": total["tokens"]})
     runs.seal_listing(folder)
     done = runs.complete(connection, folder)
     tasks.note_finished(connection, run_id)

@@ -178,15 +178,16 @@ def _f(fid="f1"):
 def test_adjudication_asks_the_agent_per_disagreement_and_records_its_cost(monkeypatch):
     asked = []
 
-    def fake_run(connection, app_settings, project_id, **kw):
+    def fake_step(connection, app_settings, project_id, **kw):
         asked.append(kw)
-        return agents.Answer(fields={"verdict": "confirmed", "reason": "real drop",
-                                     "start": 1300, "end": 4600},
-                             outcome="completed", reason="", engine=kw["engine"],
-                             model=kw["model"], agent_run_id="arun_1", prompt_tokens=100,
-                             completion_tokens=20, cost_usd=0.002)
+        return {"status": "ended", "run_id": "arun_1", "answer": agents.Answer(
+            fields={"verdict": "confirmed", "reason": "real drop", "start": 1300, "end": 4600},
+            outcome="completed", reason="", engine=kw["engine"], model=kw["model"],
+            agent_run_id="arun_1", prompt_tokens=100, completion_tokens=20, cost_usd=0.002)}
 
-    monkeypatch.setattr(agents, "run_agent", fake_run)
+    from boss_engine.vigil import jobs
+
+    monkeypatch.setattr(jobs, "step", fake_step)
     scope = {"settings": VigilSettings.from_dict({"validator": {"engine": "codex",
                                                                 "model": "gpt-5"}}).to_dict(),
              "vigil_run_id": "vr_1", "workflow_run_id": "wr_1",
@@ -199,13 +200,23 @@ def test_adjudication_asks_the_agent_per_disagreement_and_records_its_cost(monke
     assert got[0].cost["tokens"] == 120 and got[0].bounds == {"start": 1300, "end": 4600}
     assert asked[0]["engine"] == "codex" and asked[0]["skills"] == ["health_demo"]
     assert asked[0]["role"] == "validator" and "VALIDATOR" in asked[0]["ask"]
+    assert asked[0]["key"] == "vr_1:val:f1"            # idempotent per finding
+    # While the agent's run is still going, the step WAITS (no lease held, no agent inline).
+    from boss_engine.services.workflow_capability_runner import CapabilityWaitError
+
+    monkeypatch.setattr(jobs, "step", lambda *a, **k: {"status": "pending", "run_id": "arun_1",
+                                                       "answer": None})
+    with pytest.raises(CapabilityWaitError, match="1 validator agent run"):
+        validator.adjudicate(None, None, "proj", None, open_, [_f()], scope)
 
 
 def test_an_agent_that_cannot_run_leaves_the_finding_inconclusive(monkeypatch):
     def broken(*a, **k):
         raise agents.AgentError("the budget refused the call")
 
-    monkeypatch.setattr(agents, "run_agent", broken)
+    from boss_engine.vigil import jobs
+
+    monkeypatch.setattr(jobs, "step", broken)
     scope = {"settings": VigilSettings().to_dict()}
     open_ = [Verdict("f1", "inconclusive", [])]
     got = validator.adjudicate(None, None, "p", None, open_, [_f()], scope)

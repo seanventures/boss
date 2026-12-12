@@ -131,22 +131,35 @@ def test_an_empty_skill_is_never_valid():
     assert not hs.substance_problems(hs.normalise(hs.parse(hs.demo_skill_text())))
 
 
-def test_a_draft_the_agent_did_not_write_is_refused(monkeypatch):
-    from boss_engine.vigil import operations
+def test_a_draft_whose_agent_cannot_start_is_refused_and_never_proposed(monkeypatch):
+    from boss_engine.vigil import jobs, operations
 
     monkeypatch.setattr(operations, "ensure", lambda *a, **k: {"project_id": "ops"})
     monkeypatch.setattr(hs, "_facts", lambda *a, **k: {})
-    monkeypatch.setattr(agents, "run_agent", lambda *a, **k: agents.Answer(
-        {}, "", "the agent run ended 'budget_wait'", "codex", "", "arun_9",
-        status="budget_wait", answered=False))
+    monkeypatch.setattr(hs, "_author_engine", lambda c, o: ("codex", "m"))
+
+    def cannot(*a, **k):
+        raise agents.AgentError("no engine")
+
+    monkeypatch.setattr(jobs, "admit", cannot)
     monkeypatch.setattr(hs, "_finish", lambda *a, **k: pytest.fail("an empty draft was proposed"))
+    with pytest.raises(hs.SkillError, match="could not start the skill-author agent"):
+        hs.draft_with_boss(None, None, "", actor="person:x", brief="b", name="edge")
 
-    class _Conn:
-        def execute(self, *a, **k):
-            raise AssertionError("no settings read expected")
 
-    with pytest.raises(hs.SkillError, match="could not draft the skill.*budget_wait.*arun_9"):
-        hs.draft_with_boss(_Conn(), None, "", actor="person:x", brief="b", name="edge")
+def test_a_draft_job_starts_on_the_worker_and_returns_at_once(monkeypatch):
+    from boss_engine.vigil import jobs, operations
+
+    monkeypatch.setattr(operations, "ensure", lambda *a, **k: {"project_id": "ops"})
+    monkeypatch.setattr(hs, "_facts", lambda *a, **k: {"signals": []})
+    monkeypatch.setattr(hs, "_author_engine", lambda c, o: ("codex", "m"))
+    seen = {}
+    monkeypatch.setattr(jobs, "admit", lambda *a, **k: seen.update(k) or "arun_77")
+    got = hs.draft_with_boss(None, None, "org", actor="person:x", brief="b", name="edge")
+    assert got == {"status": "running", "job_id": "arun_77", "skill_key": "health_edge",
+                   "engine": "codex", "model": "m"}
+    assert seen["job"]["kind"] == "skill" and seen["job"]["draft"] is True
+    assert seen["role"] == "skill_author"
 
 
 def test_a_health_skill_card_is_person_only_whatever_the_policy():
@@ -254,10 +267,14 @@ def test_untrusted_facts_are_fenced_as_reference_data():
     assert agents.UNTRUSTED_FACTS >= {"changes", "logs", "tickets"}
 
 
-def test_a_retried_root_cause_step_reuses_cards_and_counts_what_was_spent(tmp_path,
-                                                                           monkeypatch):
+def test_the_root_cause_step_never_waits_on_a_model_and_reuses_cards(tmp_path, monkeypatch):
+    """N-1: one pass admits (idempotent by key) or collects; pending runs make the STEP WAIT;
+    a problem with a card from this run is never investigated again; the budget counts the
+    run's cumulative spend."""
     from datetime import datetime, timezone
 
+    from boss_engine.services.workflow_capability_runner import CapabilityWaitError
+    from boss_engine.vigil import jobs
     from boss_engine.vigil import pipeline as pl
     from boss_engine.vigil.settings import VigilSettings
     from boss_engine.vigil.store import LocalStore, RunFolder, run_prefix
@@ -266,23 +283,39 @@ def test_a_retried_root_cause_step_reuses_cards_and_counts_what_was_spent(tmp_pa
     folder = RunFolder(LocalStore(tmp_path), run_prefix("o", "t", "p", "vr_1"), run_id="vr_1",
                        org_id="o", task_id="t", period="p", created_at=now, expires_at=now)
     probs = [{"id": f"p{i}", "start": 0, "end": 60, "services": ["s"], "regions": ["r"]}
-             for i in (1, 2)]
+             for i in (1, 2, 3)]
     folder.put("problems.json", pl.dumps({"problems": probs}))
     folder.put("report/v1.json", pl.dumps({"problems": {"new": [
         {"id": p["id"], "title": p["id"], "severity": 90, "verdict": "confirmed",
          "findings": []} for p in probs], "ongoing": [], "recurring": []}}))
     folder.put("rca/p1.json", pl.dumps({"problem_id": "p1", "status": "proposed",
                                         "cost": {"usd": 0.9}}))
-    called = []
-    monkeypatch.setattr(agents, "run_agent", lambda *a, **k: called.append(k) or agents.Answer(
-        {"cause": "c", "first_failure": "f", "impact": "i"}, "completed", "", "scripted", "",
-        "arun_2", cost_usd=0.3))
+    states = {"vr_1:rc:p2": "pending", "vr_1:rc:p3": None}
+    steps = []
+
+    def fake_step(c, s, p, **k):
+        steps.append(k["key"])
+        st = states.get(k["key"])
+        if st == "pending":
+            return {"status": "pending", "run_id": "arun_p2", "answer": None}
+        return {"status": "ended", "run_id": "arun_p3", "answer": agents.Answer(
+            {"cause": "c", "first_failure": "f", "impact": "i"}, "completed", "", "scripted",
+            "", "arun_p3", cost_usd=0.3)}
+
+    monkeypatch.setattr(jobs, "step", fake_step)
+    monkeypatch.setattr(jobs, "find", lambda c, p, k: None)
+    monkeypatch.setattr(jobs, "spent_on", lambda c, p, k: {"usd": 1.2, "tokens": 9, "runs": 3})
     scope = {"settings": VigilSettings.from_dict({"root_cause": {
-        "engine": "scripted", "budget_usd": 1.0}}).to_dict(), "report_version": 1}
-    got = rootcause.investigate(None, None, folder, scope, ["p1", "p2"])
-    assert got["reused"] == ["p1"] and called == []          # p1 kept; p2 over budget
-    assert got["skipped"] and "budget" in got["skipped"][0]["why"]
-    roomy = {**scope, "settings": VigilSettings.from_dict({"root_cause": {
-        "engine": "scripted", "budget_usd": 5.0}}).to_dict()}
-    got = rootcause.investigate(None, None, folder, roomy, ["p1", "p2"])
-    assert got["reused"] == ["p1"] and got["investigated"] == ["p2"] and len(called) == 1
+        "engine": "scripted", "budget_usd": 5.0}}).to_dict(), "report_version": 1,
+        "vigil_run_id": "vr_1", "project_id": "ops"}
+    with pytest.raises(CapabilityWaitError, match="1 root-cause agent run"):
+        rootcause.run_step(None, None, folder, scope, ["p1", "p2", "p3"])
+    assert steps == ["vr_1:rc:p2", "vr_1:rc:p3"]               # p1's card is reused
+    assert pl.read_json(folder, "rca/p3.json")["status"] == "proposed"
+    hist = pl.read_json(folder, "rca/history/p3.json")["attempts"]
+    assert hist[0]["agent_run_id"] == "arun_p3"
+    # Over budget (the run's cumulative spend counts): nothing new is admitted.
+    tight = {**scope, "settings": VigilSettings.from_dict({"root_cause": {
+        "engine": "scripted", "budget_usd": 1.0}}).to_dict()}
+    got = rootcause.investigate(None, None, folder, tight, ["p2"])
+    assert got["skipped"] and "$1.20 spent" in got["skipped"][0]["why"]

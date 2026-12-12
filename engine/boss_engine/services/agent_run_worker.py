@@ -130,6 +130,15 @@ def _after_commit(engine: Any, run_id: str) -> None:
         a2a_server.notify(engine, run_id)
     except Exception:  # noqa: BLE001
         log.debug("a2a push for %s failed", run_id, exc_info=True)
+    try:
+        # OPERATION VIGIL: a Vigil agent run that ended finishes what it was started for (a
+        # health-skill proposal, an on-demand root cause) — after the run's settlement is
+        # committed, in a transaction of its own (vigil/jobs.py).
+        from ..vigil.jobs import on_agent_run_settled
+
+        on_agent_run_settled(engine, run_id)
+    except Exception:  # noqa: BLE001
+        log.debug("vigil job for %s not finished", run_id, exc_info=True)
 
 
 def _stop_requested(engine: Any, run_id: str) -> bool:

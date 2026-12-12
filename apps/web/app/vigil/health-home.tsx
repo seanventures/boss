@@ -20,7 +20,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useGate } from "../../components/gated";
 import { PublishReview } from "./confluence";
-import { CreateFix, FeedbackBar, InvestigateButton, SkillContextCard, reposFor, skillsFor } from "./problem-actions";
+import { CreateFix, FeedbackBar, InvestigateButton, RootCauseAttempts, SkillContextCard, reposFor, skillsFor } from "./problem-actions";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft, ArrowRight, ArrowSquareOut, ChatCircleDots, FileText, Heartbeat, ListChecks, Lock, LockOpen, Plus,
@@ -503,10 +503,6 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
                   + `${typeof p.root_cause.summary === "string" && p.root_cause.summary ? `: ${p.root_cause.summary}` : "."}`
                   + `${p.root_cause.engine ? ` (${String(p.root_cause.engine)}${p.root_cause.model ? ` · ${String(p.root_cause.model)}` : ""})` : ""}`
                 : "No root cause yet. Critical problems get one on their own (at most 3 a run); the rest wait for a click."}</p>
-              {p.root_cause?.agent_run_id ? (
-                <span className="vg-sub" data-testid="vg-rca-agent-run" title="The agent run that answered: open it in Activity to see each turn">
-                  Agent run {String(p.root_cause.agent_run_id)}{p.root_cause.agent_run_status ? ` · ${String(p.root_cause.agent_run_status)}` : ""}</span>
-              ) : null}
               <div className="vg-acts">
                 {run.tombstone ? null : <InvestigateButton runId={run.run_id} problemId={p.id} again={Boolean(p.root_cause)} onDone={onChanged} />}
                 <Btn icon={ChatCircleDots} testId="vg-problem-ask-rca"
@@ -526,6 +522,7 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
           )) : <p className="vg-note">No tickets in the window share a service, region or error signature.</p>}
         </Card>
       </div>
+      {run.tombstone ? null : <RootCauseAttempts runId={run.run_id} problemId={p.id} />}
       <SkillContextCard models={models} services={p.services} />
       <StoreLine run={run} />
     </div>

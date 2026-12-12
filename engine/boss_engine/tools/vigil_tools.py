@@ -18,7 +18,12 @@ from typing import Any
 from .registry import Exposure, ToolSpec
 
 READ_TOOLS = ("vigil_series", "vigil_requery")
-MAX_POINTS = 400
+#: Results are SHORT ON PURPOSE (re-test of #546: a Claude root cause stopped reading a large
+#: series result the runtime had offloaded to a file it could not open). At most MAX_POINTS
+#: points, plus a summary (min, max, median, the window's own median), well under the agent
+#: loop's offload threshold.
+MAX_POINTS = 96
+MAX_RESULT_CHARS = 8000
 REQUERY_MAX_S = 6 * 3600
 
 _EXPOSURE = Exposure(tags=("vigil", "observability", "metrics"),
@@ -49,6 +54,36 @@ def _num(x: Any) -> Any:
     except (TypeError, ValueError):
         return None
     return round(f, 6) if math.isfinite(f) else None
+
+
+def summary_of(t: Any, v: Any, start: int, end: int) -> dict[str, Any]:
+    import numpy as np
+
+    v = np.asarray(v, dtype=float)
+    t = np.asarray(t)
+    ok = ~np.isnan(v)
+    inside = ok & (t >= start) & (t < end)
+    outside = ok & ~((t >= start) & (t < end))
+
+    def med(m: Any) -> Any:
+        return _num(np.median(v[m])) if m.any() else None
+
+    return {"points": int(len(v)), "missing": int((~ok).sum()),
+            "min": _num(np.min(v[ok])) if ok.any() else None,
+            "max": _num(np.max(v[ok])) if ok.any() else None,
+            "median_in_window": med(inside), "median_around": med(outside)}
+
+
+def _capped(out: dict[str, Any]) -> dict[str, Any]:
+    """Halve the points until the result fits MAX_RESULT_CHARS (the summary always stays)."""
+    import json as _json
+
+    while len(_json.dumps(out, default=str)) > MAX_RESULT_CHARS and len(out.get("t") or []) > 8:
+        for k in ("t", "v", "band_lo", "band_hi"):
+            if isinstance(out.get(k), list):
+                out[k] = out[k][::2]
+        out["thinned"] = True
+    return out
 
 
 def _thin(t: Any, v: Any) -> tuple[list, list]:
@@ -116,7 +151,7 @@ def _series(ctx, *, project_id, actor, args):
     t, v = _thin(s.t[m], s.v[m])
     out: dict[str, Any] = {"ok": True, "key": s.key.to_dict(), "step_s": s.step_s,
                            "unit": s.meta.unit, "kind": s.meta.kind, "window": [start, end],
-                           "t": t, "v": v}
+                           "summary": summary_of(s.t[m], s.v[m], start, end), "t": t, "v": v}
     if b is not None:
         lo, hi = pl.band_for(s, b)
         lo_arr, hi_arr = (list(lo), list(hi)) if lo is not None else ([], [])
@@ -130,7 +165,7 @@ def _series(ctx, *, project_id, actor, args):
     if f:
         out["finding"] = {k: f.get(k) for k in ("kind", "direction", "start", "end", "observed",
                                                 "expected", "severity")}
-    return out
+    return _capped(out)
 
 
 def _requery(ctx, *, project_id, actor, args):
@@ -153,7 +188,8 @@ def _requery(ctx, *, project_id, actor, args):
     if got is None:
         return {"ok": False, "error": "the source returned nothing for that series"}
     t, v = _thin(got.t, got.v)
-    return {"ok": True, "key": got.key.to_dict(), "step_s": got.step_s, "t": t, "v": v}
+    return _capped({"ok": True, "key": got.key.to_dict(), "step_s": got.step_s,
+                    "summary": summary_of(got.t, got.v, start, end), "t": t, "v": v})
 
 
 def register_vigil_tools(reg) -> None:

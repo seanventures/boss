@@ -103,11 +103,35 @@ class _Ctx:
         return self._engine.begin()
 
 
-def _drive(eng, project_id: str, run_id: str, budget_s: float = 3600) -> str:
+def _work(eng) -> int:
+    """Execute every queued agent.run job, as the worker does (agent_run_worker.execute), so
+    the Vigil agents admitted on the worker run here. Returns how many ran."""
+    from boss_engine.services import agent_run_worker
+    from boss_engine.services.jobs import JobLeaseService
+
+    jobs = JobLeaseService(get_settings())
+    n = 0
+    for _ in range(200):
+        with eng.begin() as c:
+            job = jobs.claim_job(c, "w_vigil_test", ["agent.run"], 120)
+        if not job:
+            return n
+        agent_run_worker.execute(eng, get_settings(), kind=job["kind"], job_id=job["id"],
+                                 run_id=job["payload"]["run_id"], worker_id="w_vigil_test",
+                                 lease_token=job["lease_token"])
+        n += 1
+    return n
+
+
+def _drive(eng, project_id: str, run_id: str, budget_s: float = 3600, *,
+           hold_agents: int = 0) -> str:
+    """Tick the workflow; agent jobs are executed between ticks, except for the first
+    ``hold_agents`` ticks that find agent runs waiting (a slow agent, outliving any lease)."""
     from boss_engine.services import workflow_capability_runner as runner
 
     t0 = time.monotonic()
     status = "running"
+    held = 0
     while time.monotonic() - t0 < budget_s:
         with eng.begin() as c:
             c.execute(text("UPDATE workflow_step_runs SET run_after = now() - interval '1 second' "
@@ -116,8 +140,20 @@ def _drive(eng, project_id: str, run_id: str, budget_s: float = 3600) -> str:
             runner.tick(c, _Ctx(eng), project_id=project_id)
             status = c.execute(text("SELECT status FROM workflow_runs WHERE id = :r"),
                                {"r": run_id}).scalar()
+            queued = c.execute(text("SELECT count(*) FROM jobs WHERE kind = 'agent.run' AND "
+                                    "status IN ('queued', 'ready', 'pending')")).scalar()
         if status not in ("running", "validating", "waiting"):
             return str(status)
+        if queued and held < hold_agents:
+            held += 1
+            with eng.begin() as c:
+                # NO LEASE IS HELD WHILE AGENTS RUN: the waiting Vigil step is not leased.
+                leased = c.execute(text(
+                    "SELECT step_id FROM workflow_step_runs WHERE workflow_run_id = :r AND "
+                    "status IN ('leased', 'running')"), {"r": run_id}).scalars().all()
+            assert not leased, leased
+            continue
+        _work(eng)
     return str(status)
 
 
@@ -180,7 +216,15 @@ def test_the_demo_task_runs_end_to_end_with_agents_tickets_root_cause_and_feedba
     got = client.post("/v1/vigil/health-skills/import", json={
         "text": text_, "source_id": src["id"], "signal_set_id": sset["id"], "as_of": END})
     assert got.status_code == 202, got.text
-    proposal = got.json()["proposal"]
+    job = got.json()["job"]
+    assert job["status"] == "running" and job["job_id"]          # N-2: answered at once
+    assert client.get(f"/v1/vigil/health-skills/jobs/{job['job_id']}").json()["job"][
+        "status"] == "running"
+    _work(engine)
+    done = client.get(f"/v1/vigil/health-skills/jobs/{job['job_id']}").json()["job"]
+    assert done["status"] == "proposed", done
+    assert done["cost"]["engine"] == "scripted"                    # the normaliser's spend
+    proposal = done["proposal"]
     assert proposal["status"] == "pending" and proposal["skill_key"] == "health_demo_fleet"
     assert proposal["review"]["by"].startswith("agent:vigil_skill_author")
     live = {c["sli"]: c for c in proposal["live"]["checks"]}
@@ -201,7 +245,7 @@ def test_the_demo_task_runs_end_to_end_with_agents_tickets_root_cause_and_feedba
     started = client.post(f"/v1/vigil/tasks/{tid}/rerun", json={"period": {"end": END}})
     assert started.status_code == 202, started.text
     wrun = started.json()["run"]["workflow_run_id"]
-    status = _drive(engine, ops, wrun)
+    status = _drive(engine, ops, wrun, hold_agents=6)
     with engine.begin() as c:
         steps = {r["step_id"]: dict(r) for r in c.execute(text(
             "SELECT step_id, status, last_error, output FROM workflow_step_runs "
@@ -281,46 +325,60 @@ def test_the_demo_task_runs_end_to_end_with_agents_tickets_root_cause_and_feedba
         "target": "finding", "id": other["id"], "verdict": "wrong_cause"})
     assert wrong.status_code == 422
 
-    # On demand: investigate one problem again -> v3, and the report endpoint follows.
+    # N-1: every Vigil agent ran exactly once per key, however long it was held, and the
+    # run's agent spend is the cumulative total of those runs.
+    with engine.begin() as c:
+        keys = c.execute(text(
+            "SELECT finalize_ctx->'agent_step'->>'vigil_key' AS k, count(*) FROM agent_runs "
+            "WHERE project_id = :p AND finalize_ctx->'agent_step'->>'vigil_key' LIKE :v "
+            "GROUP BY 1"), {"p": ops, "v": f"{vrid}:%"}).all()
+        counts = runs.row(c, vrid)["counts"]
+    assert keys and all(n == 1 for _k, n in keys), keys
+    assert any(":rc:" in k for k, _n in keys)
+    assert float(counts.get("agent_tokens") or 0) > 0
+
+    # On demand (N-2): Investigate answers 202 at once; the agent runs on the worker; the
+    # attempt and the next report version appear when it ends.
     inv = client.post(f"/v1/vigil/runs/{vrid}/problems/{checkout['id']}/investigate")
-    assert inv.status_code == 200, inv.text
-    assert inv.json()["report_version"] == 3 and inv.json()["card"]["status"] == "proposed"
+    assert inv.status_code == 202, inv.text
+    arun = inv.json()["agent_run_id"]
+    url = f"/v1/vigil/runs/{vrid}/problems/{checkout['id']}/root-cause?agent_run_id={arun}"
+    assert client.get(url).json()["status"] == "running"
+    _work(engine)
+    seen = client.get(url).json()
+    assert seen["status"] == "done" and seen["attempt"]["status"] == "proposed", seen
+    assert seen["report_version"] == 3
     js = client.get(f"/v1/vigil/reports/{vrid}/json").json()
     assert js["version"] == 3
     fix = client.post(f"/v1/vigil/runs/{vrid}/problems/{checkout['id']}/fix", json={})
     assert fix.status_code == 422 and "project" in fix.text   # the demo skill names no project
 
-    # Acceptance D-15: Investigate uses the root-cause engine and model set NOW, not the run's.
-    # Acceptance D-10: an Investigate that finds no root cause makes no new report version.
-    from boss_engine.vigil import agents
-
-    real_run = agents.run_agent
-    asked = []
-
-    def recording(*a, **k):
-        asked.append((k.get("role"), k.get("engine"), k.get("model")))
-        return real_run(*a, **k)
-
+    # D-15: Investigate uses the root-cause engine and model set NOW.
+    # D-10 / N-3: an attempt that finds no root cause makes no new version, keeps the card the
+    # report shows, and is the LATEST attempt, with its reason, after a final-answer turn.
     put = client.put("/v1/vigil/settings", json={"settings": {
         "root_cause": {"engine": "scripted", "model": "scripted-v1"}}})
     assert put.status_code == 200, put.text
+    again = client.post(f"/v1/vigil/runs/{vrid}/problems/{checkout['id']}/investigate")
+    assert again.status_code == 202 and again.json()["model"] == "scripted-v1", again.text
+    _work(engine)
+    from boss_engine.vigil import scripted
+
     import pytest as _pt
 
     mp = _pt.MonkeyPatch()
     try:
-        mp.setattr(agents, "run_agent", recording)
-        again = client.post(f"/v1/vigil/runs/{vrid}/problems/{checkout['id']}/investigate")
-        assert again.status_code == 200, again.text
-        assert ("root_cause", "scripted", "scripted-v1") in asked, asked
-        assert again.json()["report_version"] == 4
-        mp.setattr(agents, "run_agent", lambda *a, **k: agents.Answer(
-            {}, "", "the agent run ended 'budget_wait'", "scripted", "scripted-v1", "arun_x",
-            status="budget_wait", answered=False))
+        mp.setattr(scripted, "reply", lambda prompt: "I looked at the series but ran out.")
         empty = client.post(f"/v1/vigil/runs/{vrid}/problems/{checkout['id']}/investigate")
-        assert empty.status_code == 200, empty.text
-        body = empty.json()
-        assert body["report_version"] == 4 and body["card"]["status"] == "incomplete"
-        assert "budget_wait" in body["card"]["summary"] and body["card"]["agent_run_id"] == "arun_x"
-        assert client.get(f"/v1/vigil/reports/{vrid}/json").json()["version"] == 4
+        assert empty.status_code == 202, empty.text
+        assert _work(engine) == 2          # the run, then its final-answer turn
     finally:
         mp.undo()
+    url = (f"/v1/vigil/runs/{vrid}/problems/{checkout['id']}/root-cause"
+           f"?agent_run_id={empty.json()['agent_run_id']}")
+    last = client.get(url).json()
+    assert last["attempt"]["status"] == "incomplete", last
+    assert "without the asked-for fields" in last["attempt"]["agent_reason"]
+    assert last["attempts"][0]["agent_run_id"] == empty.json()["agent_run_id"]
+    assert last["card"]["status"] == "proposed"                # the report's card stands
+    assert client.get(f"/v1/vigil/reports/{vrid}/json").json()["version"] == 4

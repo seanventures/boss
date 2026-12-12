@@ -949,11 +949,13 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         return _stream(request, run_id, f"report/v{int(row['version'])}.{ext}")
 
     # ── S5: root cause, fixes and feedback ──────────────────────────────────────────────────
-    @router.post("/runs/{run_id}/problems/{problem_id}/investigate")
+    @router.post("/runs/{run_id}/problems/{problem_id}/investigate", status_code=202)
     @permit(P.VIGIL_MANAGE, scope=Scope.org())
     def investigate_problem(request: Request, run_id: str, problem_id: str) -> dict[str, Any]:
-        """Root cause on demand for one problem (any severity), on the root-cause engine and
-        model from Vigil settings; the report is re-rendered as the period's next version."""
+        """STARTS a root cause for one problem on the worker (any severity), on the root-cause
+        engine and model set now, and answers 202 at once with the agent run to poll
+        (GET .../root-cause?agent_run_id=). When it finds a cause the report is re-rendered as
+        the period's next version."""
         from boss_engine.vigil import rootcause
 
         org = _org(request)
@@ -966,6 +968,26 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
                     raise HTTPException(status_code=403, detail="restricted run")
                 return rootcause.on_demand(c, settings(), org, run_id, problem_id,
                                            actor=_who(request))
+        except HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.get("/runs/{run_id}/problems/{problem_id}/root-cause")
+    @permit(P.RUN_CONTENT_READ, scope=Scope.of("vigil_run", path="run_id"))
+    def problem_root_cause(request: Request, run_id: str, problem_id: str,
+                           agent_run_id: str = "") -> dict[str, Any]:
+        """The card the report shows, every attempt (newest first, with its status, reason,
+        engine, model, cost and agent run) and, with ``agent_run_id``, where that Investigate
+        stands (running, or done). Read-only."""
+        from boss_engine.vigil import rootcause
+
+        org = _org(request)
+        _content_row(request, run_id)
+        try:
+            with begin(engine) as c:
+                return rootcause.investigation(c, settings(), org, run_id, problem_id,
+                                               agent_run_id)
         except HTTPException:
             raise
         except Exception as error:  # noqa: BLE001
@@ -1021,6 +1043,10 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             raise HTTPException(status_code=422, detail="as_of: epoch seconds or an ISO time")
         return got
 
+    def _job_answer(got: dict[str, Any]) -> dict[str, Any]:
+        """202's body: the job to poll, and the proposal when it was made at once."""
+        return {"job": got, "proposal": got.get("proposal")}
+
     def _ops_project(c: Any, org: str) -> str:
         found = operations.find(c, org)
         if found is None:
@@ -1073,6 +1099,38 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         except Exception as error:  # noqa: BLE001
             _fail(error)
 
+    @router.get("/agent-runs/{agent_run_id}")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def vigil_agent_run(request: Request, agent_run_id: str) -> dict[str, Any]:
+        """One Vigil agent run (validator, root cause, skill author) as the console shows it:
+        status, how it ended, its turns (each tool call and result, trimmed), its answer and
+        its cost. Only Vigil's own runs in the org's Operations project. Read-only."""
+        from boss_engine.vigil import jobs
+
+        org = _org(request)
+        with begin(engine) as c:
+            got = jobs.run_view(c, _ops_project(c, org), agent_run_id)
+        if got is None:
+            raise HTTPException(status_code=404, detail="no such Vigil agent run")
+        return {"agent_run": got}
+
+    @router.get("/health-skills/jobs/{agent_run_id}")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def health_skill_job(request: Request, agent_run_id: str) -> dict[str, Any]:
+        """Where a Draft with BOSS / import / repo job stands: running (the skill-author agent
+        is on the worker), proposed (with the proposal: the diff a person approves, live
+        checks, the agent's review and cost), or failed (with why). Read-only."""
+        from boss_engine.vigil import skills as hs
+
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"job": hs.job_status(c, _ops_project(c, org), agent_run_id)}
+        except HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
     @router.post("/health-skills/draft", status_code=202)
     @permit(P.VIGIL_MANAGE, scope=Scope.org())
     def draft_health_skill(request: Request, body: SkillDraftBody) -> dict[str, Any]:
@@ -1084,10 +1142,10 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         org = _org(request)
         try:
             with begin(engine) as c:
-                return {"proposal": hs.draft_with_boss(
+                return _job_answer(hs.draft_with_boss(
                     c, settings(), org, actor=_who(request), brief=body.brief, name=body.name,
                     services=body.services, signal_set_id=body.signal_set_id,
-                    source_id=body.source_id, now=_as_of(body.as_of))}
+                    source_id=body.source_id, now=_as_of(body.as_of)))
         except Exception as error:  # noqa: BLE001
             _fail(error)
 
@@ -1099,10 +1157,10 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         org = _org(request)
         try:
             with begin(engine) as c:
-                return {"proposal": hs.import_text(
+                return _job_answer(hs.import_text(
                     c, settings(), org, actor=_who(request), text=body.text,
                     signal_set_id=body.signal_set_id, source_id=body.source_id,
-                    now=_as_of(body.as_of))}
+                    now=_as_of(body.as_of)))
         except Exception as error:  # noqa: BLE001
             _fail(error)
 
@@ -1114,10 +1172,10 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         org = _org(request)
         try:
             with begin(engine) as c:
-                return {"proposal": hs.from_repo(
+                return _job_answer(hs.from_repo(
                     c, settings(), org, actor=_who(request), kind=body.kind,
                     locator=body.locator, ref=body.ref, signal_set_id=body.signal_set_id,
-                    source_id=body.source_id, now=_as_of(body.as_of))}
+                    source_id=body.source_id, now=_as_of(body.as_of)))
         except Exception as error:  # noqa: BLE001
             _fail(error)
 
@@ -1132,13 +1190,20 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             doc = hs.normalise(hs.parse(body.text))
         except hs.SkillError as error:
             return {"ok": False, "problems": error.problems, "live": None}
-        problems = hs.validate(doc)
+        # The SAME checks as Propose (N-5): schema, secrets AND substance; the live check on
+        # by default, against the named source else the task's or org's.
+        problems = hs.validate(doc) + hs.substance_problems(doc)
         live = None
-        if body.source_id and not hs.secret_problems(doc):
+        if not hs.secret_problems(doc):
             with begin(engine) as c:
-                live = hs.validate_live(c, settings(), org, doc, source_id=body.source_id,
-                                        signal_set_id=body.signal_set_id,
-                                        now=_as_of(body.as_of))
+                source_id, sset = body.source_id, body.signal_set_id
+                if not source_id:
+                    source_id, found = hs.default_source(c, org, hs.skill_key_for(
+                        str(doc.get("name") or "")))
+                    sset = sset or found
+                if source_id:
+                    live = hs.validate_live(c, settings(), org, doc, source_id=source_id,
+                                            signal_set_id=sset, now=_as_of(body.as_of))
         return {"ok": not problems and (live is None or bool(live.get("ok"))),
                 "problems": problems, "live": live}
 

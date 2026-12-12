@@ -16,8 +16,8 @@ import { ArrowSquareOut, Check, ChatCircleDots, FileArrowUp, GitBranch, ListChec
 
 import { Sheet } from "../infra/kit";
 import {
-  healthSkillDemoUrl, healthSkillUrl, signalSetsUrl, sourcesUrl,
-  type HealthSkillModel, type SignalSet, type SkillProposal, type VigilSource,
+  healthSkillDemoUrl, healthSkillJobUrl, healthSkillUrl, signalSetsUrl, sourcesUrl,
+  type HealthSkillModel, type SignalSet, type SkillJob, type SkillProposal, type VigilSource,
 } from "../../lib/vigil";
 import { Btn, Chip, Pill, useHere, useVigilRead } from "./kit";
 import { diffLines } from "./confluence";
@@ -112,6 +112,23 @@ export function ProposalView({ p }: { p: SkillProposal }) {
   );
 }
 
+/** A job the skill-author agent runs on the worker: polled until it is proposed or failed (N-2). */
+export function JobView({ job, onProposal }: { job: SkillJob; onProposal: (p: SkillProposal) => void }) {
+  const polled = useVigilRead<{ job: SkillJob }>(job.job_id ? healthSkillJobUrl(job.job_id) : null, 4_000);
+  const now = polled.data?.job ?? job;
+  React.useEffect(() => { if (now.status === "proposed" && now.proposal) onProposal(now.proposal); }, [now.status, now.proposal, onProposal]);
+  const cost = now.cost && (now.cost.tokens || now.cost.usd)
+    ? ` · ${(now.cost.tokens ?? 0).toLocaleString()} tokens, $${Number(now.cost.usd ?? 0).toFixed(2)}` : "";
+  if (now.status === "failed") {
+    return <p className="vg-err" data-testid="vg-skill-job-failed">{now.error ?? "The skill could not be proposed."}{cost}</p>;
+  }
+  return (
+    <p className="vg-note" data-testid="vg-skill-job-running">
+      BOSS's skill-author agent is working on it{now.agent_run_status ? ` (${now.agent_run_status})` : ""}. It may take a few
+      minutes; the proposal appears here, and in Approvals, when it is ready.{job.job_id ? ` Agent run ${job.job_id}.` : ""}</p>
+  );
+}
+
 /** Paste, upload or edit a skill's text: Check (writes nothing), then Propose (a diff to approve). */
 export function SkillEditor({ skillKey, onClose, onProposed }: { skillKey: string | null; onClose: () => void; onProposed: () => void }) {
   const one = useVigilRead<{ skill: HealthSkillModel }>(skillKey ? healthSkillUrl(skillKey) : null, 600_000);
@@ -122,6 +139,7 @@ export function SkillEditor({ skillKey, onClose, onProposed }: { skillKey: strin
   const [busy, setBusy] = useState<"check" | "propose" | null>(null);
   const [check, setCheck] = useState<{ ok: boolean; problems: string[]; live: Live } | null>(null);
   const [proposal, setProposal] = useState<SkillProposal | null>(null);
+  const [job, setJob] = useState<SkillJob | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const value = text ?? (skillKey ? editableText(one.data?.skill) : "");
   const edit = (v: string) => { setText(v); setCheck(null); };
@@ -134,14 +152,14 @@ export function SkillEditor({ skillKey, onClose, onProposed }: { skillKey: strin
   };
   const propose = async () => {
     setBusy("propose");
-    const got = await vgWrite<{ proposal: SkillProposal }>(`${V}/import`, body, "Propose the skill", "POST",
-                                                            { done: "Proposed: it waits in Approvals" });
+    const got = await vgWrite<{ proposal: SkillProposal | null; job: SkillJob }>(`${V}/import`, body, "Propose the skill", "POST",
+                                                            { done: "Started: BOSS checks it, then it waits in Approvals" });
     setBusy(null);
-    if (got.ok && got.body) { setProposal(got.body.proposal); onProposed(); }
+    if (got.ok && got.body) { if (got.body.proposal) setProposal(got.body.proposal); else setJob(got.body.job); onProposed(); }
   };
   return (
     <Sheet title={skillKey ? `Edit ${skillKey}` : "A health skill from a file"} testId="vg-skill-editor" onClose={onClose} wide>
-      {proposal ? <ProposalView p={proposal} /> : (
+      {proposal ? <ProposalView p={proposal} /> : job ? <JobView job={job} onProposal={setProposal} /> : (
         <div className="vg-col">
           <p className="vg-note">YAML, or markdown holding one <code>```yaml</code> block. Hosts are named by vault reference, never by a password: a skill holding a credential is refused.</p>
           <div className="vg-acts">
@@ -184,17 +202,18 @@ export function DraftSheet({ name: given = "", onClose, onProposed }: { name?: s
   const [signalSet, setSignalSet] = useState("");
   const [busy, setBusy] = useState(false);
   const [proposal, setProposal] = useState<SkillProposal | null>(null);
+  const [job, setJob] = useState<SkillJob | null>(null);
   const send = async () => {
     setBusy(true);
-    const got = await vgWrite<{ proposal: SkillProposal }>(`${V}/draft`, {
+    const got = await vgWrite<{ proposal: SkillProposal | null; job: SkillJob }>(`${V}/draft`, {
       name: name.trim(), brief: brief.trim(), services: services.split(/[\s,]+/).filter(Boolean), source_id: source, signal_set_id: signalSet,
     }, "Draft with BOSS", "POST", { done: "Drafted: it waits in Approvals" });
     setBusy(false);
-    if (got.ok && got.body) { setProposal(got.body.proposal); onProposed(); }
+    if (got.ok && got.body) { if (got.body.proposal) setProposal(got.body.proposal); else setJob(got.body.job); onProposed(); }
   };
   return (
     <Sheet title={given ? `Change ${given} with BOSS` : "Draft a health skill with BOSS"} testId="vg-skill-draft" onClose={onClose} wide>
-      {proposal ? <ProposalView p={proposal} /> : (
+      {proposal ? <ProposalView p={proposal} /> : job ? <JobView job={job} onProposal={setProposal} /> : (
         <div className="vg-col">
           <p className="vg-note">BOSS's skill author looks at your dashboards, metrics, repos and logs, writes the skill, checks it against live data, and a reviewer reads it before it reaches you as a diff.</p>
           <label className="field"><span>Name</span>
@@ -223,16 +242,17 @@ export function RepoSheet({ onClose, onProposed }: { onClose: () => void; onProp
   const [ref, setRef] = useState("");
   const [busy, setBusy] = useState(false);
   const [proposal, setProposal] = useState<SkillProposal | null>(null);
+  const [job, setJob] = useState<SkillJob | null>(null);
   const send = async () => {
     setBusy(true);
-    const got = await vgWrite<{ proposal: SkillProposal }>(`${V}/from-repo`, { kind: "github", locator: locator.trim(), ref: ref.trim() },
+    const got = await vgWrite<{ proposal: SkillProposal | null; job: SkillJob }>(`${V}/from-repo`, { kind: "github", locator: locator.trim(), ref: ref.trim() },
                                                             "Read the skill from the repository", "POST", { done: "Proposed: it waits in Approvals" });
     setBusy(false);
-    if (got.ok && got.body) { setProposal(got.body.proposal); onProposed(); }
+    if (got.ok && got.body) { if (got.body.proposal) setProposal(got.body.proposal); else setJob(got.body.job); onProposed(); }
   };
   return (
     <Sheet title="A health skill from a repository" testId="vg-skill-repo" onClose={onClose}>
-      {proposal ? <ProposalView p={proposal} /> : (
+      {proposal ? <ProposalView p={proposal} /> : job ? <JobView job={job} onProposal={setProposal} /> : (
         <div className="vg-col">
           <label className="field"><span>Repository and path</span>
             <input className="input" value={locator} onChange={(e) => setLocator(e.target.value)} placeholder="owner/repo/ops/health/checkout.yaml" data-testid="vg-repo-locator" />

@@ -539,9 +539,13 @@ def sync_one(engine: Any, settings: Any, source_id: str, *,
                             locator=source["locator"])
                 except health_skills.SkillError as error:
                     return finish("error", error=f"health skill: {error}"[:500])
+                # The skill author normalises it ON THE WORKER (vigil/jobs.py): the diff is
+                # proposed when its run ends, and the source's pending consent is set then.
+                proposal = parked.get("proposal") or {}
                 return finish("parked", upstream_sha=upstream.sha,
-                              consent_id=parked["consent_id"],
-                              decision_id=parked["decision_id"])
+                              consent_id=proposal.get("consent_id"),
+                              decision_id=proposal.get("decision_id"),
+                              job_id=parked.get("job_id"))
             if source["auto_update"] and _trusted(c, project_id, source["skill_key"]):
                 save_skill(c, project_id=project_id, actor=SYNC_ACTOR,
                            skill_key=source["skill_key"], label=parsed["label"],

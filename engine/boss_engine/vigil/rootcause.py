@@ -44,6 +44,8 @@ CHANGE_LEAD_S = 24 * 3600
 #: engine reports no cost of its own; refined by what earlier cards in the run really cost.
 ESTIMATE_USD = 0.5
 FIELDS = ("cause", "first_failure", "impact", "evidence", "confidence", "suggested_fix")
+#: Tool calls a root-cause agent gets (then a final-answer turn, vigil.jobs).
+MAX_STEPS = 12
 
 
 class RootCauseError(ValueError):
@@ -283,23 +285,60 @@ ASK = ("ROOT CAUSE. Find the root cause of this validated Operation Vigil proble
        "suggested_fix. Do not include metric values or customer names in the cause.")
 
 
+def _write_attempt(folder: Any, pid: str, card: Mapping[str, Any]) -> None:
+    """Record one attempt: every attempt goes to the problem's history (newest first); the card
+    the report shows (``rca/<problem>.json``) is replaced only by a root cause, or when there is
+    none yet (N-3: the latest attempt and its reason are always readable, a failed attempt never
+    hides a root cause)."""
+    from . import pipeline as pl
+
+    hist_path = f"rca/history/{pl.fs_name(pid)}.json"
+    history = (pl.read_json(folder, hist_path) or {}).get("attempts") or []
+    entry = {k: card.get(k) for k in ("status", "summary", "agent_reason", "engine", "model",
+                                      "agent_run_id", "agent_run_status", "generated_at",
+                                      "cost")}
+    history = [entry] + [h for h in history if h.get("agent_run_id") != entry["agent_run_id"]
+                         or not entry["agent_run_id"]]
+    folder.put(hist_path, pl.dumps({"problem_id": pid, "attempts": history[:50]}))
+    path = f"rca/{pl.fs_name(pid)}.json"
+    earlier = pl.read_json(folder, path)
+    if (card.get("status") != "proposed" and isinstance(earlier, dict)
+            and earlier.get("status") in ("proposed", "confirmed")):
+        return
+    folder.put(path, pl.dumps(dict(card)))
+
+
+def attempts(folder: Any, pid: str) -> dict[str, Any]:
+    """The card the report shows and every attempt, newest first (read-only)."""
+    from . import pipeline as pl
+
+    return {"card": pl.read_json(folder, f"rca/{pl.fs_name(pid)}.json"),
+            "attempts": (pl.read_json(folder, f"rca/history/{pl.fs_name(pid)}.json") or {}
+                         ).get("attempts") or []}
+
+
+def _key(scope: Mapping[str, Any], pid: str) -> str:
+    return f"{scope.get('vigil_run_id')}:rc:{pid}"
+
+
 def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[str, Any],
-                problem_ids: Sequence[str], *, on_demand: bool = False,
-                actor: str = "vigil", root_cause: Any = None) -> dict[str, Any]:
-    """Investigate ``problem_ids`` in order within the budget; write each card to
-    ``rca/<problem>.json``. Returns {investigated, cards, skipped, spent_usd, tokens}."""
-    from . import agents
+                problem_ids: Sequence[str], *, actor: str = "vigil") -> dict[str, Any]:
+    """ONE PASS of the automatic root causes (``vigil.root_cause``), never waiting on a model:
+    a problem with a card from this run is done; one whose agent run ended gets its card now;
+    one with no run is ADMITTED on the worker (idempotent by key), within the budget — which
+    counts every dollar this run's root causes have spent, cumulatively, across attempts and
+    retries. Returns {pending, investigated, cards, skipped, spent_usd, tokens}."""
+    from . import jobs
     from . import pipeline as pl
     from .settings import VigilSettings
     from .validator import health_skill_keys
 
     settings = VigilSettings.from_dict(scope.get("settings") or {})
-    # ``root_cause``: the CURRENT setting for an on-demand Investigate (acceptance D-15); a run
-    # step uses the settings the run started with.
-    rc = root_cause or settings.root_cause
+    rc = settings.root_cause
     from .engines import refuse_real_in_tests
 
     refuse_real_in_tests(rc.engine, "root_cause")
+    project_id = str(scope.get("project_id") or "")
     version = int(scope.get("report_version") or 1)
     doc = pl.read_json(folder, f"report/v{_latest_version(folder, version)}.json") or {}
     cards = {c["id"]: c for c in cards_of(doc)}
@@ -307,60 +346,51 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
         "problems") or []}
     from .redact import run_name_hashes
 
-    # The run's requester/owner names, recomputed in memory (never kept in the folder).
     hashes = run_name_hashes(connection, app_settings, scope) if connection is not None else []
-    # A RETRIED STEP NEVER SPENDS TWICE (#546 review): what this run already spent on root
-    # cause (every card and failed attempt in its folder) counts against the budget, and a
-    # problem that already has a card from this run is not investigated again by the step.
-    prior = spent_in_run(folder)
-    spent, tokens, done, skipped, reused = 0.0, 0, [], [], []
-    out_cards = {}
+    spent = jobs.spent_on(connection, project_id, f"{scope.get('vigil_run_id')}:rc:")
+    pending, done, skipped, reused, out_cards = [], [], [], [], {}
     for pid in problem_ids:
         if pid not in problems or pid not in cards:
             skipped.append({"problem_id": pid, "why": "no such problem in this report"})
             continue
         existing = pl.read_json(folder, f"rca/{pl.fs_name(pid)}.json")
-        if not on_demand and isinstance(existing, dict) and existing.get("problem_id") == pid:
+        if isinstance(existing, dict) and existing.get("problem_id") == pid:
             out_cards[pid] = existing
             reused.append(pid)
             continue
-        est = max(ESTIMATE_USD if not done else spent / len(done), 0.0)
-        if not on_demand and prior + spent + est > float(rc.budget_usd) \
-                and float(rc.budget_usd) >= 0:
-            skipped.append({"problem_id": pid,
-                            "why": f"the root-cause budget (${rc.budget_usd:.2f}) would be "
-                                   "exceeded; investigate it on demand"})
-            continue
+        key = _key(scope, pid)
+        if jobs.find(connection, project_id, key) is None:
+            in_flight = len(pending)
+            if float(rc.budget_usd) >= 0 and (
+                    spent["usd"] + ESTIMATE_USD * (in_flight + 1) > float(rc.budget_usd)):
+                skipped.append({"problem_id": pid,
+                                "why": f"the root-cause budget (${rc.budget_usd:.2f}) would be "
+                                       f"exceeded (${spent['usd']:.2f} spent); investigate it "
+                                       "on demand"})
+                continue
         facts = context_for(connection, folder, scope, problems[pid], cards[pid], hashes)
         try:
-            ans = agents.run_agent(
-                connection, app_settings, str(scope.get("project_id") or ""),
-                role="root_cause", engine=rc.engine, model=rc.model, ask=ASK, facts=facts,
-                produces=list(FIELDS), skills=health_skill_keys(scope),
-                ref={"workflow_run_id": scope.get("workflow_run_id"),
-                     "step_id": "root_cause" if not on_demand else f"investigate:{pid}"},
-                actor=actor, max_steps=16)
-            card = card_from(ans, problems[pid], facts, hashes)
+            st = jobs.step(connection, app_settings, project_id, key=key, role="root_cause",
+                           engine=rc.engine, model=rc.model, ask=ASK, facts=facts,
+                           produces=list(FIELDS), skills=health_skill_keys(scope),
+                           max_steps=MAX_STEPS, actor=actor)
         except Exception as error:  # noqa: BLE001 — the card says why; the run goes on
             card = _failed_card(pid, str(error), rc)
-        path = f"rca/{pl.fs_name(pid)}.json"
-        earlier = pl.read_json(folder, path)
-        if (card.get("status") != "proposed" and isinstance(earlier, dict)
-                and earlier.get("status") in ("proposed", "confirmed")):
-            # A failed attempt never replaces a root cause the report already shows; it is kept
-            # beside it, so a person can still see why the attempt failed.
-            folder.put(f"rca/attempts/{pl.fs_name(pid)}-{int(card.get('generated_at') or 0)}.json",
-                       pl.dumps(card))
-        else:
-            folder.put(path, pl.dumps(card))
+            _write_attempt(folder, pid, card)
+            out_cards[pid] = card
+            done.append(pid)
+            continue
+        if st["status"] != "ended":
+            pending.append(pid)
+            continue
+        card = card_from(st["answer"], problems[pid], facts, hashes)
+        _write_attempt(folder, pid, card)
         out_cards[pid] = card
-        cost = card.get("cost") or {}
-        spent += float(cost.get("usd") or 0)
-        tokens += int(cost.get("tokens") or 0)
         done.append(pid)
-    return {"investigated": done, "reused": reused, "cards": out_cards, "skipped": skipped,
-            "spent_usd": round(spent, 6), "tokens": tokens, "engine": rc.engine,
-            "model": rc.model}
+    spent = jobs.spent_on(connection, project_id, f"{scope.get('vigil_run_id')}:rc:")
+    return {"pending": pending, "investigated": done, "reused": reused, "cards": out_cards,
+            "skipped": skipped, "spent_usd": spent["usd"], "tokens": spent["tokens"],
+            "engine": rc.engine, "model": rc.model}
 
 
 def spent_in_run(folder: Any) -> float:
@@ -413,14 +443,26 @@ def rerender(connection: Any, folder: Any, scope: Mapping[str, Any], run: Mappin
 
 def run_step(connection: Any, app_settings: Any, folder: Any, scope: Mapping[str, Any],
              auto: Sequence[str], *, run: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
-    """ROOT_CAUSE (``vigil.root_cause``): the automatic investigations of a run, then v2."""
+    """ROOT_CAUSE (``vigil.root_cause``): one pass (``investigate``). While any agent run is
+    still going the step WAITS (``CapabilityWaitError``: it holds no lease and runs no agent);
+    when all have ended the report is re-rendered once, as the next version, if any root cause
+    was found. Cost and tokens are the run's cumulative root-cause spend."""
+    from ..services.workflow_capability_runner import CapabilityWaitError
+    from . import jobs
+
     got = investigate(connection, app_settings, folder, scope, auto)
+    if got["pending"]:
+        raise CapabilityWaitError(
+            f"waiting for {len(got['pending'])} root-cause agent run(s) on the worker "
+            f"({got['engine']}{' · ' + got['model'] if got['model'] else ''})",
+            wait_seconds=jobs.WAIT_SECONDS, kind="agent_run")
     out: dict[str, Any] = {"candidates": list(auto), "investigated": got["investigated"],
-                           "skipped": got["skipped"], "engine": got["engine"],
-                           "model": got["model"], "root_cause_usd": got["spent_usd"],
+                           "reused": got["reused"], "skipped": got["skipped"],
+                           "engine": got["engine"], "model": got["model"],
+                           "root_cause_usd": got["spent_usd"],
                            "root_cause_tokens": got["tokens"], "status": "succeeded"}
-    # ONLY A ROOT CAUSE MAKES A NEW REPORT VERSION (acceptance D-10): attempts that produced no
-    # card leave the report as it was; their cards still say why.
+    # ONLY A NEW ROOT CAUSE MAKES A NEW REPORT VERSION (acceptance D-10); a retried step that
+    # found its cards already written does not render again.
     if any((got["cards"].get(pid) or {}).get("status") == "proposed"
            for pid in got["investigated"]):
         out.update(rerender(connection, folder, scope,
@@ -433,43 +475,143 @@ def run_step(connection: Any, app_settings: Any, folder: Any, scope: Mapping[str
 
 def on_demand(connection: Any, app_settings: Any, org_id: str, run_id: str, problem_id: str, *,
               actor: str) -> dict[str, Any]:
-    """"Investigate": one problem's root cause, any severity, outside the per-run cap and
-    budget (a person asked). A complete run is amended (its folder re-sealed with the card and
-    the new report version); the action is audited."""
-    from ..services.core import emit_event
+    """"Investigate": STARTS one problem's root cause on the worker (any severity, outside the
+    per-run cap and budget: a person asked) with the root-cause engine and model set NOW, and
+    returns at once (N-2: never inside the request). When the run ends, ``finish_investigation``
+    writes the card (and the next report version when it found a cause) and audits it; poll
+    ``investigation`` for where it stands."""
+    import time as _time
+
+    from . import jobs
     from . import pipeline as pl
+    from . import runs, settings_store
+    from .validator import health_skill_keys
+
+    row = runs.row(connection, run_id, org_id=org_id)
+    if row is None:
+        raise RootCauseError("no such Vigil run", 404)
+    store, prefix = runs.folder_of(app_settings, row)
+    from .store import RunFolder
+
+    folder = RunFolder(store, prefix, run_id=row["run_id"], org_id=row["org_id"],
+                       task_id=row["task_id"], period=prefix.split("/")[2],
+                       created_at=row["created_at"], expires_at=row["expires_at"])
+    scope = pl.read_json(folder, "scope.json") or {}
+    if scope.get("dry_run"):
+        raise RootCauseError("a dry run's problems are not investigated", 409)
+    problems = {p["id"]: p for p in (pl.read_json(folder, "problems.json") or {}).get(
+        "problems") or []}
+    doc = pl.read_json(folder, f"report/v{int(row.get('version') or 1)}.json") or {}
+    cards = {c["id"]: c for c in cards_of(doc)}
+    if problem_id not in problems or problem_id not in cards:
+        raise RootCauseError("no such problem in this report", 404)
+    rc = settings_store.resolved(connection, org_id).root_cause
+    from .redact import run_name_hashes
+
+    facts = context_for(connection, folder, scope, problems[problem_id], cards[problem_id],
+                        run_name_hashes(connection, app_settings, scope))
+    key = f"{run_id}:investigate:{problem_id}:{int(_time.time() * 1000)}"
+    job = {"kind": "investigate", "org_id": org_id, "run_id": run_id, "problem_id": problem_id,
+           "engine": rc.engine, "model": rc.model, "actor": actor,
+           "skills": health_skill_keys(scope)}
+    try:
+        rid = jobs.admit(connection, app_settings, str(row["project_id"]), key=key,
+                         role="root_cause", engine=rc.engine, model=rc.model, ask=ASK,
+                         facts=facts, produces=list(FIELDS), skills=health_skill_keys(scope),
+                         max_steps=MAX_STEPS, actor=actor, job=job)
+    except Exception as error:  # noqa: BLE001 — said, never a silent failure
+        raise RootCauseError(f"the root-cause agent could not start: {str(error)[:200]}",
+                             422) from None
+    return {"problem_id": problem_id, "status": "running", "agent_run_id": rid,
+            "engine": rc.engine, "model": rc.model,
+            "report_version": int(row.get("version") or 1)}
+
+
+def finish_investigation(engine_db: Any, app_settings: Any, job: Mapping[str, Any], *,
+                         key: str) -> None:
+    """An on-demand root cause's run (or its final-answer follow-up) ended: write the attempt,
+    render the next report version when it found a cause, re-seal a complete run, audit."""
+    from ..services.core import emit_event
+    from . import jobs
+    from . import pipeline as pl
+    from . import runs
+
+    base_key = key[:-len(":final")] if key.endswith(":final") else key
+    with engine_db.begin() as c:
+        row = runs.row(c, str(job["run_id"]), org_id=str(job["org_id"]))
+        if row is None:
+            return
+        project_id = str(row["project_id"])
+        st = jobs.step(c, app_settings, project_id, key=base_key, role="root_cause",
+                       engine=str(job.get("engine") or ""), model=str(job.get("model") or ""),
+                       ask=ASK, facts={}, produces=list(FIELDS),
+                       skills=list(job.get("skills") or []), max_steps=MAX_STEPS,
+                       actor=str(job.get("actor") or "vigil"), job=job)
+        if st["status"] != "ended":
+            return
+        folder = runs.amend_open(c, app_settings, str(job["run_id"]))
+        pid = str(job["problem_id"])
+        already = [a for a in attempts(folder, pid)["attempts"]
+                   if a.get("agent_run_id") == st["run_id"]]
+        if already:
+            return                                  # a re-delivered hook
+        scope = pl.read_json(folder, "scope.json") or {}
+        problem = next((p for p in (pl.read_json(folder, "problems.json") or {}).get(
+            "problems") or [] if p["id"] == pid), {"id": pid})
+        from .redact import run_name_hashes
+
+        card = card_from(st["answer"], problem,
+                         {"problem": {"title": problem.get("title")}},
+                         run_name_hashes(c, app_settings, scope))
+        _write_attempt(folder, pid, card)
+        version = int(row.get("version") or 1)
+        if card.get("status") == "proposed":
+            version = rerender(c, folder, scope, {"vigil_run_id": job["run_id"],
+                                                  "workflow_run_id": scope.get(
+                                                      "workflow_run_id") or ""}
+                               )["report_version"]
+        runs.amend_close(c, folder)
+        cost = card.get("cost") or {}
+        runs.add_spend(c, str(job["run_id"]), usd=float(cost.get("usd") or 0),
+                       tokens=int(cost.get("tokens") or 0), kind="investigate")
+        emit_event(c, project_id, "vigil.root_cause_investigated", str(job.get("actor") or ""),
+                   "vigil_run", str(job["run_id"]),
+                   {"problem_id": pid, "agent_run_id": st["run_id"],
+                    "engine": card.get("engine"), "model": card.get("model"),
+                    "usd": cost.get("usd"), "tokens": cost.get("tokens"),
+                    "status": card.get("status"), "report_version": version})
+
+
+def investigation(connection: Any, app_settings: Any, org_id: str, run_id: str,
+                  problem_id: str, agent_run_id: str = "") -> dict[str, Any]:
+    """Where an Investigate stands (read-only): running, or its attempt (with the card the
+    report shows and every attempt, newest first)."""
     from . import runs
 
     row = runs.row(connection, run_id, org_id=org_id)
     if row is None:
         raise RootCauseError("no such Vigil run", 404)
-    folder = runs.amend_open(connection, app_settings, run_id)
-    scope = pl.read_json(folder, "scope.json") or {}
-    if scope.get("dry_run"):
-        raise RootCauseError("a dry run's problems are not investigated", 409)
-    from . import settings_store
+    store, prefix = runs.folder_of(app_settings, row)
+    from .store import RunFolder
 
-    # THE ENGINE AND MODEL SET NOW, not the ones the run started with (acceptance D-15): a
-    # person who switched root cause to another engine and pressed Investigate gets that one.
-    current = settings_store.resolved(connection, org_id).root_cause
-    got = investigate(connection, app_settings, folder, scope, [problem_id], on_demand=True,
-                      actor=actor, root_cause=current)
-    if got["skipped"]:
-        raise RootCauseError(got["skipped"][0]["why"], 404)
-    card = got["cards"].get(problem_id) or {}
-    out = {"problem_id": problem_id, "card": card, "engine": got["engine"],
-           "model": got["model"], "report_version": int(row.get("version") or 1)}
-    if card.get("status") == "proposed":
-        out.update(rerender(connection, folder, scope, {"vigil_run_id": run_id,
-                                                        "workflow_run_id": scope.get(
-                                                            "workflow_run_id") or ""}))
-    runs.amend_close(connection, folder)
-    emit_event(connection, str(row["project_id"]), "vigil.root_cause_investigated", actor,
-               "vigil_run", run_id, {"problem_id": problem_id, "engine": got["engine"],
-                                     "model": got["model"], "usd": got["spent_usd"],
-                                     "tokens": got["tokens"],
-                                     "status": (out["card"] or {}).get("status"),
-                                     "report_version": out["report_version"]})
+    folder = RunFolder(store, prefix, run_id=row["run_id"], org_id=row["org_id"],
+                       task_id=row["task_id"], period=prefix.split("/")[2],
+                       created_at=row["created_at"], expires_at=row["expires_at"])
+    got = attempts(folder, problem_id)
+    out = {"problem_id": problem_id, **got, "report_version": int(row.get("version") or 1)}
+    if agent_run_id:
+        mine = next((a for a in got["attempts"] if a.get("agent_run_id") == agent_run_id), None)
+        if mine is None:
+            from sqlalchemy import text
+
+            status = connection.execute(text(
+                "SELECT status FROM agent_runs WHERE id = :i AND project_id = :p"),
+                {"i": agent_run_id, "p": row["project_id"]}).scalar()
+            if status is None:
+                raise RootCauseError("no such investigation", 404)
+            out.update(status="running", agent_run_status=status)
+        else:
+            out.update(status="done", attempt=mine)
     return out
 
 

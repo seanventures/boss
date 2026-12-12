@@ -41,6 +41,34 @@ def ops(pg, monkeypatch):
     return oid, pid
 
 
+def _work(pg) -> int:
+    """Execute every queued agent.run job, as the worker does."""
+    from boss_engine.services import agent_run_worker
+    from boss_engine.services.jobs import JobLeaseService
+
+    jobs = JobLeaseService(get_settings())
+    n = 0
+    for _ in range(100):
+        with pg.begin() as c:
+            job = jobs.claim_job(c, "w_vigil_db", ["agent.run"], 120)
+        if not job:
+            return n
+        agent_run_worker.execute(pg, get_settings(), kind=job["kind"], job_id=job["id"],
+                                 run_id=job["payload"]["run_id"], worker_id="w_vigil_db",
+                                 lease_token=job["lease_token"])
+        n += 1
+    return n
+
+
+def _job(pg, pid, got):
+    from boss_engine.vigil import skills as hs
+
+    assert got["status"] == "running" and got["job_id"], got
+    _work(pg)
+    with pg.begin() as c:
+        return hs.job_status(c, pid, got["job_id"])
+
+
 def _facts():
     return {"finding": {"id": "f1", "signal": "rps", "region": "eu-west-1"},
             "checks": [{"check": "requery", "result": "agree"},
@@ -119,9 +147,12 @@ def test_the_skill_author_drafts_a_health_skill_proposed_as_a_diff(pg, ops):
 
         settings_store.put_org(c, oid, {"validator": {"engine": "scripted", "model": ""}},
                                actor="test", check_engines=False)
-        got = hs.draft_with_boss(c, get_settings(), oid, actor="person:test",
+        job = hs.draft_with_boss(c, get_settings(), oid, actor="person:test",
                                  brief="Draft the edge's health model.", name="edge fleet",
                                  services=["nginx-edge"])
+    done = _job(pg, pid, job)
+    assert done["status"] == "proposed", done
+    got = done["proposal"]
     assert got["status"] == "pending" and got["skill_key"] == "health_edge_fleet"
     assert got["review"]["by"].startswith("agent:vigil_skill_author")
     with pg.begin() as c:
@@ -167,9 +198,12 @@ def test_a_repo_sourced_health_skill_update_goes_through_the_agent_and_a_person(
     with pg.begin() as c:
         settings_store.put_org(c, oid, {"validator": {"engine": "scripted", "model": ""}},
                                actor="test", check_engines=False)
-        first = hs.from_repo(c, get_settings(), oid, actor="person:test", kind="github",
-                             locator="example-org/health/skills/demo", fetcher=fetcher)
-        assert first["review"]["by"].startswith("agent:vigil_skill_author")
+        started = hs.from_repo(c, get_settings(), oid, actor="person:test", kind="github",
+                               locator="example-org/health/skills/demo", fetcher=fetcher)
+    first = {**_job(pg, pid, started)["proposal"],
+             "skill_source_id": started["skill_source_id"]}
+    assert first["review"]["by"].startswith("agent:vigil_skill_author")
+    with pg.begin() as c:
         row = dict(c.execute(text("SELECT * FROM decisions WHERE id = :d"),
                              {"d": first["decision_id"]}).mappings().one())
         activate_authored_skill(c, row, "person:approver")
@@ -177,8 +211,11 @@ def test_a_repo_sourced_health_skill_update_goes_through_the_agent_and_a_person(
                   {"i": first["skill_source_id"]})
         assert [s["version"] for s in hs.list_skills(c, pid)] == [1]
     sha.update(v="b" * 40, text=sha["text"].replace("availability: 0.995", "availability: 0.99"))
-    got = ss.sync_one(pg, get_settings(), first["skill_source_id"], fetcher=fetcher)
-    assert got["outcome"] == "parked" and got["decision_id"], got
+    parked = ss.sync_one(pg, get_settings(), first["skill_source_id"], fetcher=fetcher)
+    assert parked["outcome"] == "parked" and parked["job_id"], parked
+    with pg.begin() as c:
+        assert [s["version"] for s in hs.list_skills(c, pid)] == [1]   # the agent is working
+    got = _job(pg, pid, {"status": "running", "job_id": parked["job_id"]})["proposal"]
     with pg.begin() as c:
         assert [s["version"] for s in hs.list_skills(c, pid)] == [1]   # not applied by itself
         note = c.execute(text("SELECT recommendation FROM decisions WHERE id = :d"),
@@ -216,8 +253,10 @@ def test_a_health_skill_change_always_waits_for_a_person(pg, ops):
 
     oid, pid = ops
     with pg.begin() as c:
+        # The validator engine is the default (a real one): the agent is refused in tests, so
+        # the import is proposed validated by BOSS only — still a diff a person approves.
         got = hs.import_text(c, get_settings(), oid, actor="person:test",
-                             text=hs.demo_skill_text())
+                             text=hs.demo_skill_text())["proposal"]
         row = dict(c.execute(text("SELECT * FROM decisions WHERE id = :d"),
                              {"d": got["decision_id"]}).mappings().one())
         route = autonomy_gate.route(c, row)

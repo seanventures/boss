@@ -4,9 +4,9 @@
   "canonical_key": "method + path",
   "request_body_type_enforcement_note": "pass_through_documented fields appear in OpenAPI but SkipValidation preserves the handler's existing input coercion and error statuses; runtime_validated_input_schema is a legacy schema-presence flag",
   "edition": "community",
-  "operation_count": 2673,
+  "operation_count": 2676,
   "counts": {
-    "api_policy_gated": 2318,
+    "api_policy_gated": 2321,
     "excluded": 137,
     "human_confirmation_gated": 78,
     "operator_only_unavailable": 140
@@ -44222,6 +44222,24 @@
     },
     {
       "method": "GET",
+      "path": "/v1/vigil/agent-runs/{agent_run_id}",
+      "alias": "get_v1_vigil_agent_runs_agent_run_id_e03377d6",
+      "domain": "ops",
+      "summary": "Vigil Agent Run",
+      "mcp_status": "api_policy_gated",
+      "reason": null,
+      "input_schema_quality": "parameters_only",
+      "mounted_input_schema_quality": "parameters_only",
+      "request_body_type_enforcement": "no_json_body",
+      "curated_input_fields": false,
+      "typed_input_schema": true,
+      "runtime_validated_input_schema": true,
+      "domain_scoped_direct_tool": true,
+      "requires_explicit_bound_api_credential": true,
+      "read_only_available": true
+    },
+    {
+      "method": "GET",
       "path": "/v1/vigil/engines",
       "alias": "get_v1_vigil_engines_d476120c",
       "domain": "ops",
@@ -44417,6 +44435,24 @@
       "domain_scoped_direct_tool": true,
       "requires_explicit_bound_api_credential": true,
       "read_only_available": false
+    },
+    {
+      "method": "GET",
+      "path": "/v1/vigil/health-skills/jobs/{agent_run_id}",
+      "alias": "get_v1_vigil_health_skills_jobs_agent_run_id_c25b3e4f",
+      "domain": "ops",
+      "summary": "Health Skill Job",
+      "mcp_status": "api_policy_gated",
+      "reason": null,
+      "input_schema_quality": "parameters_only",
+      "mounted_input_schema_quality": "parameters_only",
+      "request_body_type_enforcement": "no_json_body",
+      "curated_input_fields": false,
+      "typed_input_schema": true,
+      "runtime_validated_input_schema": true,
+      "domain_scoped_direct_tool": true,
+      "requires_explicit_bound_api_credential": true,
+      "read_only_available": true
     },
     {
       "method": "GET",
@@ -44795,6 +44831,24 @@
       "domain_scoped_direct_tool": true,
       "requires_explicit_bound_api_credential": true,
       "read_only_available": false
+    },
+    {
+      "method": "GET",
+      "path": "/v1/vigil/runs/{run_id}/problems/{problem_id}/root-cause",
+      "alias": "get_v1_vigil_runs_run_id_problems_problem_id_root_cause_1ed392da",
+      "domain": "ops",
+      "summary": "Problem Root Cause",
+      "mcp_status": "api_policy_gated",
+      "reason": null,
+      "input_schema_quality": "parameters_only",
+      "mounted_input_schema_quality": "parameters_only",
+      "request_body_type_enforcement": "no_json_body",
+      "curated_input_fields": false,
+      "typed_input_schema": true,
+      "runtime_validated_input_schema": true,
+      "domain_scoped_direct_tool": true,
+      "requires_explicit_bound_api_credential": true,
+      "read_only_available": true
     },
     {
       "method": "GET",

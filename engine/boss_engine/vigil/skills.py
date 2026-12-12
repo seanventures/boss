@@ -65,6 +65,7 @@ and the report records the versions it used. A plain dict is still accepted (tes
 """
 from __future__ import annotations
 
+import json
 import math
 import re
 from typing import Any, Mapping, Optional, Sequence
@@ -640,57 +641,159 @@ def propose(connection: Any, app_settings: Any, org_id: str, project_id: str, do
             "review": dict(review) if review is not None else None, "document": dump(doc)}
 
 
-def _review(connection: Any, app_settings: Any, project_id: str, doc: Mapping[str, Any], *,
-            brief: str, facts: Mapping[str, Any], actor: str) -> tuple[dict, dict]:
-    """The skill-author agent normalises (or drafts) the document. Returns (doc, review). When
-    the agent cannot run, the document is kept as given and the review says why (the person
-    still approves the diff; nothing goes live unreviewed)."""
-    from . import agents
-    from .settings import VigilSettings
+SKILL_ASK = ("SKILL AUTHOR. {brief} Write the health skill as ONE YAML document "
+             "(kind: health_model, schema: vigil.health_model/v1) following the schema in your "
+             "playbook and the facts given: services, planes, SLIs (the signals and queries), "
+             "targets, weights, outage rule, maintenance windows, depends_on and investigate "
+             "(repos, logs, hosts by reference only, runbooks, owners, ticket mapping). Use the "
+             "MCP servers you hold to look at the dashboards, metrics, repos and logs. Never "
+             "write a credential. Answer skill_yaml (the YAML) and notes (one line: what you "
+             "checked).")
+SKILL_FIELDS = ("skill_yaml", "notes")
+
+
+def _author_engine(connection: Any, org_id: str) -> tuple[str, str]:
     from . import settings_store
 
-    org_settings = settings_store.to_settings(settings_store.get_org(
-        connection, str(facts.get("org_id") or ""))["settings"]) if facts.get("org_id") \
-        else VigilSettings()
-    engine, model = org_settings.validator.engine, org_settings.validator.model
-    ask = ("SKILL AUTHOR. " + brief + " Write the health skill as ONE YAML document "
-           "(kind: health_model, schema: vigil.health_model/v1) following the schema in your "
-           "playbook and the module this facts block describes: services, planes, SLIs (the "
-           "signals and queries), targets, weights, outage rule, maintenance windows, depends_on "
-           "and investigate (repos, logs, hosts by reference only, runbooks, owners, ticket "
-           "mapping). Use the MCP servers you hold to look at the dashboards, metrics, repos "
-           "and logs. Check every SLI returns data (vigil_requery) and targets are plausible "
-           "against the last 4 weeks. Never write a credential. Answer skill_yaml (the YAML) "
-           "and notes (one line: what you checked).")
+    st = settings_store.to_settings(settings_store.get_org(connection, org_id)["settings"])
+    return st.validator.engine, st.validator.model
+
+
+def start_review(connection: Any, app_settings: Any, org_id: str, project_id: str, *,
+                 given: Mapping[str, Any], brief: str, facts: Mapping[str, Any], origin: str,
+                 draft: bool, actor: str, source_id: str = "", signal_set_id: str = "",
+                 now: Optional[int] = None, source_meta: Optional[Mapping] = None
+                 ) -> dict[str, Any]:
+    """Start the skill-author agent ON THE WORKER for a draft or a normalisation (N-2: never
+    inside the HTTP request). Returns {"job_id", "status": "running"} at once; the proposal is
+    made when the run ends (``finish_job``) and ``job_status`` reports it."""
+    import time as _time
+
+    from . import agents, jobs
+
+    engine, model = _author_engine(connection, org_id)
+    key = f"skill:{org_id}:{skill_key_for(str(given.get('name') or 'draft'))}:" \
+          f"{int(_time.time() * 1000)}"
+    job = {"kind": "skill", "org_id": org_id, "project_id": project_id, "origin": origin,
+           "draft": bool(draft), "given": dict(given), "actor": actor, "source_id": source_id,
+           "signal_set_id": signal_set_id, "now": now, "source_meta": dict(source_meta or {}),
+           "engine": engine, "model": model}
     try:
-        ans = agents.run_agent(connection, app_settings, project_id, role="skill_author",
-                               engine=engine, model=model, ask=ask, facts=dict(facts),
-                               produces=["skill_yaml", "notes"], actor=actor, max_steps=20)
-    except Exception as error:  # noqa: BLE001
-        return dict(doc), {"by": "nobody", "answered": False,
-                           "note": f"the skill-author agent could not run "
-                                   f"({str(error)[:160]}); validated by BOSS only"}
-    text = str(ans.fields.get("skill_yaml") or "")
-    review = {"by": f"agent:{agents.ROLES['skill_author']['key']} ({ans.engine})",
-              "note": str(ans.fields.get("notes") or ans.reason or "")[:300],
-              "agent_run_id": ans.agent_run_id, "cost": ans.cost()}
+        rid = jobs.admit(connection, app_settings, project_id, key=key, role="skill_author",
+                         engine=engine, model=model, ask=SKILL_ASK.format(brief=brief),
+                         facts=dict(facts), produces=SKILL_FIELDS, max_steps=20, job=job,
+                         actor=actor)
+    except Exception as error:  # noqa: BLE001 — no agent: a draft cannot exist, an import can
+        if draft:
+            raise SkillError(f"BOSS could not start the skill-author agent: {str(error)[:200]}",
+                             422) from None
+        review = {"by": "nobody", "answered": False,
+                  "note": f"the skill-author agent could not run ({str(error)[:160]}); "
+                          "validated by BOSS only"}
+        return {"status": "proposed", "job_id": None,
+                "proposal": _finish(connection, app_settings, org_id, project_id, given,
+                                    actor=actor, origin=origin, review=review,
+                                    source_id=source_id, signal_set_id=signal_set_id, now=now,
+                                    source_meta=source_meta)}
+    return {"status": "running", "job_id": rid, "skill_key": skill_key_for(
+        str(given.get("name") or "")) or None, "engine": engine, "model": model}
+
+
+def review_of(answer: Any, given: Mapping[str, Any]) -> tuple[dict, dict]:
+    """The document and review from the skill author's answer (as ``_review`` did inline)."""
+    from . import agents
+
+    text = str(answer.fields.get("skill_yaml") or "")
+    review = {"by": f"agent:{agents.ROLES['skill_author']['key']} ({answer.engine})",
+              "note": str(answer.fields.get("notes") or answer.reason or "")[:300],
+              "agent_run_id": answer.agent_run_id, "cost": answer.cost(),
+              "answered": bool(text.strip())}
     if not text.strip():
-        review["note"] = (f"the agent returned no YAML ({ans.reason}); the document is kept "
+        review["note"] = (f"the agent returned no YAML ({answer.reason}); the document is kept "
                           "as given")
-        review["answered"] = False
-        return dict(doc), review
+        return dict(given), review
     try:
         drafted = parse(text)
     except SkillError as error:
         review["note"] = f"the agent's YAML did not parse ({error}); kept as given"
         review["answered"] = False
-        return dict(doc), review
-    # The agent drafts from nothing, or normalises what it was given: a name the person chose
-    # stays theirs.
-    if doc.get("name"):
-        drafted["name"] = doc["name"]
-    merged = {**dict(doc), **drafted} if doc else drafted
-    return merged, review
+        return dict(given), review
+    if given.get("name"):
+        drafted["name"] = given["name"]
+    return ({**dict(given), **drafted} if given else drafted), review
+
+
+def finish_job(engine_db: Any, app_settings: Any, project_id: str, job: Mapping[str, Any], *,
+               key: str) -> None:
+    """When the skill author's run (or its final-answer follow-up) has ended: propose the diff,
+    or record why not. The outcome is an audited event the job's status reads."""
+    from ..services.core import emit_event
+    from . import jobs
+
+    base_key = key[:-len(":final")] if key.endswith(":final") else key
+    with engine_db.begin() as c:
+        st = jobs.step(c, app_settings, project_id, key=base_key, role="skill_author",
+                       engine=str(job.get("engine") or ""), model=str(job.get("model") or ""),
+                       ask="", facts={}, produces=SKILL_FIELDS, max_steps=20,
+                       actor=str(job.get("actor") or "vigil"), job=job)
+        if st["status"] != "ended":
+            return                               # its final-answer run is on the way
+        first = jobs.find(c, project_id, base_key) or {}
+        if done_event(c, project_id, str(first.get("id") or "")):
+            return                               # already finished (a re-delivered hook)
+        answer = st["answer"]
+        doc, review = review_of(answer, job.get("given") or {})
+        out: dict[str, Any] = {"job_id": str(first.get("id") or ""), "cost": answer.cost()}
+        try:
+            if job.get("draft") and not review.get("answered"):
+                raise SkillError(f"BOSS could not draft the skill: {review.get('note')}")
+            with c.begin_nested():
+                proposal = _finish(c, app_settings, str(job["org_id"]), project_id, doc,
+                                   actor=str(job.get("actor") or ""),
+                                   origin=str(job.get("origin") or ""), review=review,
+                                   source_id=str(job.get("source_id") or ""),
+                                   signal_set_id=str(job.get("signal_set_id") or ""),
+                                   now=job.get("now"), source_meta=job.get("source_meta"))
+            sid = (job.get("source_meta") or {}).get("source_id")
+            if sid:
+                from sqlalchemy import text as sql
+
+                c.execute(sql("UPDATE skill_sources SET pending_consent_id = :c WHERE id = :i"),
+                          {"c": proposal["consent_id"], "i": sid})
+            out.update(status="proposed", proposal=proposal)
+        except SkillError as error:
+            out.update(status="failed", error=str(error), problems=error.problems)
+        emit_event(c, project_id, "vigil.skill_job.finished", str(job.get("actor") or "vigil"),
+                   "agent_run", out["job_id"], out)
+
+
+def done_event(connection: Any, project_id: str, job_id: str) -> Optional[dict[str, Any]]:
+    from sqlalchemy import text as sql
+
+    row = connection.execute(sql(
+        "SELECT data FROM events WHERE project_id = :p AND event_type = "
+        "'vigil.skill_job.finished' AND entity_type = 'agent_run' AND entity_id = :i "
+        "ORDER BY created_at DESC LIMIT 1"), {"p": project_id, "i": job_id}).scalar()
+    return dict(row) if isinstance(row, dict) else (json.loads(row) if row else None)
+
+
+def job_status(connection: Any, project_id: str, job_id: str) -> dict[str, Any]:
+    """Where a health-skill job stands, read-only: running (with the agent run's status),
+    proposed (with the proposal), or failed (with why), and what the agent cost."""
+    from sqlalchemy import text as sql
+
+    run = connection.execute(sql(
+        "SELECT status, usage, finalize_ctx FROM agent_runs WHERE id = :i AND project_id = :p"),
+        {"i": job_id, "p": project_id}).mappings().first()
+    if run is None:
+        raise SkillError("no such health-skill job", 404)
+    if (((run["finalize_ctx"] or {}).get("agent_step") or {}).get("vigil_job") or {}).get(
+            "kind") != "skill":
+        raise SkillError("no such health-skill job", 404)
+    done = done_event(connection, project_id, job_id)
+    if done:
+        return done
+    return {"job_id": job_id, "status": "running", "agent_run_status": run["status"]}
 
 
 def _facts(connection: Any, org_id: str, *, signal_set_id: str, existing: Any = None,
@@ -707,32 +810,27 @@ def _facts(connection: Any, org_id: str, *, signal_set_id: str, existing: Any = 
 def draft_with_boss(connection: Any, app_settings: Any, org_id: str, *, actor: str,
                     brief: str, name: str, services: Sequence[str] = (), signal_set_id: str = "",
                     source_id: str = "", now: Optional[int] = None) -> dict[str, Any]:
-    """"Draft with BOSS": the skill-author agent writes the skill from the org's own data, BOSS
-    validates it (schema, secrets, live data) and it is proposed as a diff."""
+    """"Draft with BOSS": the skill-author agent writes the skill from the org's own data — on
+    the worker. Returns the job at once; when the agent ends BOSS validates its draft (schema,
+    secrets, substance, live data) and proposes it as a diff, or records why it could not."""
     from . import operations
 
     project_id = operations.ensure(connection, app_settings, org_id, actor=actor)["project_id"]
     facts = _facts(connection, org_id, signal_set_id=signal_set_id, name=name,
                    services=services)
-    doc, review = _review(connection, app_settings, project_id, {"name": name} if name else {},
-                          brief=brief or "Draft a health skill for these services.", facts=facts,
-                          actor=actor)
-    if review.get("answered") is False:
-        # A DRAFT IS THE AGENT'S WORK: with no draft there is nothing to propose (an empty
-        # skill must never reach a person's approval queue, let alone go live).
-        raise SkillError(f"BOSS could not draft the skill: {review.get('note')}"
-                         + (f" (agent run {review['agent_run_id']})"
-                            if review.get("agent_run_id") else ""), 422)
-    return _finish(connection, app_settings, org_id, project_id, doc, actor=actor,
-                   origin="a draft with BOSS", review=review, source_id=source_id,
-                   signal_set_id=signal_set_id, now=now)
+    return start_review(connection, app_settings, org_id, project_id,
+                        given={"name": name} if name else {},
+                        brief=brief or "Draft a health skill for these services.", facts=facts,
+                        origin="a draft with BOSS", draft=True, actor=actor,
+                        source_id=source_id, signal_set_id=signal_set_id, now=now)
 
 
 def import_text(connection: Any, app_settings: Any, org_id: str, *, actor: str, text: str,
                 source_id: str = "", signal_set_id: str = "", now: Optional[int] = None,
                 origin: str = "a file", source_meta: Optional[Mapping] = None) -> dict[str, Any]:
-    """Import from a file (YAML, or markdown holding the YAML): the agent normalises it, BOSS
-    validates it and it is proposed as a diff."""
+    """Import from a file (YAML, or markdown holding the YAML). Refused at once when it is
+    not a valid, substantive, secret-free health skill; otherwise the agent normalises it on
+    the worker and the proposal is made when it ends (the job is returned now)."""
     from . import operations
 
     project_id = operations.ensure(connection, app_settings, org_id, actor=actor)["project_id"]
@@ -741,14 +839,16 @@ def import_text(connection: Any, app_settings: Any, org_id: str, *, actor: str, 
     if early:
         # Refused BEFORE any agent reads it: a credential never travels further.
         raise SkillError(f"the health skill is not valid: {early[0]}", problems=early)
+    problems = validate(given) + substance_problems(given)
+    if problems:
+        raise SkillError(f"the health skill is not valid: {problems[0]}", problems=problems)
     facts = _facts(connection, org_id, signal_set_id=signal_set_id, existing=dump(given),
                    name=str(given.get("name") or ""))
-    doc, review = _review(connection, app_settings, project_id, given,
-                          brief="Normalise this health skill (vigil_existing) and complete what "
-                                "is missing; keep its intent.", facts=facts, actor=actor)
-    return _finish(connection, app_settings, org_id, project_id, doc, actor=actor, origin=origin,
-                   review=review, source_id=source_id, signal_set_id=signal_set_id, now=now,
-                   source_meta=source_meta)
+    return start_review(connection, app_settings, org_id, project_id, given=given,
+                        brief="Normalise this health skill (vigil_existing) and complete what is "
+                              "missing; keep its intent.", facts=facts, origin=origin,
+                        draft=False, actor=actor, source_id=source_id,
+                        signal_set_id=signal_set_id, now=now, source_meta=source_meta)
 
 
 def from_repo(connection: Any, app_settings: Any, org_id: str, *, actor: str, kind: str,
@@ -790,8 +890,6 @@ def from_repo(connection: Any, app_settings: Any, org_id: str, *, actor: str, ki
                       source_id=source_id, signal_set_id=signal_set_id, now=now,
                       origin=f"{kind}:{locator}@{str(shown['sha'])[:12]}",
                       source_meta={"source_id": sid, "upstream_sha": shown["sha"]})
-    connection.execute(sql("UPDATE skill_sources SET pending_consent_id = :c WHERE id = :i"),
-                       {"c": out["consent_id"], "i": sid})
     return {**out, "skill_source_id": sid}
 
 
