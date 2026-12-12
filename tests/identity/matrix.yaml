@@ -2468,7 +2468,7 @@
 "POST /v1/verifier-debate/run": ["permit assurance:read @ org", "OAPVU"]
 "POST /v1/verifier-meta-eval": ["permit assurance:run @ org", "OAP"]
 "POST /v1/verifier-ratchet/capture": ["permit assurance:run @ code_task(body=run_id)", "OAP"]
-"GET /v1/vigil/agent-runs/{agent_run_id}": ["permit vigil:read @ org", "OAPVU"]
+"GET /v1/vigil/agent-runs/{agent_run_id}": ["permit run_content:read @ org", "OAP"]
 "POST /v1/vigil/demo-fleet": ["permit vigil:manage @ org", "OA"]
 "GET /v1/vigil/engines": ["permit vigil:read @ org", "OAPVU"]
 "GET /v1/vigil/getting-started": ["permit vigil:read @ org", "OAPVU"]

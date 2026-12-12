@@ -355,10 +355,47 @@ def test_the_demo_task_runs_end_to_end_with_agents_tickets_root_cause_and_feedba
     arun = inv.json()["agent_run_id"]
     url = f"/v1/vigil/runs/{vrid}/problems/{checkout['id']}/root-cause?agent_run_id={arun}"
     assert client.get(url).json()["status"] == "running"
-    _work(engine)
+    # #549 review: a double click (or a second tab) gets the run already going, never a
+    # second paid run.
+    twice = client.post(f"/v1/vigil/runs/{vrid}/problems/{checkout['id']}/investigate")
+    assert twice.status_code == 202 and twice.json()["agent_run_id"] == arun, twice.text
+    with engine.begin() as c:
+        mine = c.execute(text(
+            "SELECT count(*) FROM agent_runs WHERE project_id = :p AND "
+            "starts_with(finalize_ctx->'agent_step'->>'vigil_key', :k)"),
+            {"p": ops, "k": f"{vrid}:investigate:{checkout['id']}:"}).scalar()
+        other = c.execute(text(
+            "SELECT id FROM agent_runs WHERE project_id = :p AND "
+            "starts_with(finalize_ctx->'agent_step'->>'vigil_key', :k) LIMIT 1"),
+            {"p": ops, "k": f"{vrid}:val:"}).scalar()
+    assert mine == 1
+    # The poll accepts only this problem's own runs.
+    if other:
+        assert client.get(f"/v1/vigil/runs/{vrid}/problems/{checkout['id']}/root-cause"
+                          f"?agent_run_id={other}").status_code == 404
+    # #549 review: the worker dies between the agent's settlement and its after-commit hook.
+    # The poll finishes it (idempotently), so it never reads "running" forever.
+    from boss_engine.services import agent_run_worker
+
+    import pytest as _pt0
+
+    lost = _pt0.MonkeyPatch()
+    try:
+        lost.setattr(agent_run_worker, "_after_commit", lambda *_a, **_k: None)
+        _work(engine)
+    finally:
+        lost.undo()
+    with engine.begin() as c:
+        assert c.execute(text("SELECT status FROM agent_runs WHERE id = :i"),
+                         {"i": arun}).scalar() == "completed"
     seen = client.get(url).json()
     assert seen["status"] == "done" and seen["attempt"]["status"] == "proposed", seen
     assert seen["report_version"] == 3
+    again_seen = client.get(url).json()                    # idempotent: no second version
+    assert again_seen["report_version"] == 3 and len(again_seen["attempts"]) == len(
+        seen["attempts"])
+    view = client.get(f"/v1/vigil/agent-runs/{arun}")
+    assert view.status_code == 200 and view.json()["agent_run"]["status"] == "completed"
     js = client.get(f"/v1/vigil/reports/{vrid}/json").json()
     assert js["version"] == 3
     fix = client.post(f"/v1/vigil/runs/{vrid}/problems/{checkout['id']}/fix", json={})

@@ -1011,13 +1011,12 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         from boss_engine.vigil import rootcause
 
         org = _org(request)
+        # The read-time restricted check, as for reading the run's content (a restricted run
+        # this caller may not open is not there: 404).
+        if str(_content_row(request, run_id).get("org_id")) != org:
+            raise HTTPException(status_code=404, detail="no such run")
         try:
             with begin(engine) as c:
-                row = runs.row(c, run_id, org_id=org)
-                if row is None:
-                    raise HTTPException(status_code=404, detail="no such run")
-                if row.get("restricted") and not _restricted_ok(request, c, org):
-                    raise HTTPException(status_code=403, detail="restricted run")
                 return rootcause.on_demand(c, settings(), org, run_id, problem_id,
                                            actor=_who(request))
         except HTTPException:
@@ -1152,18 +1151,42 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             _fail(error)
 
     @router.get("/agent-runs/{agent_run_id}")
-    @permit(P.VIGIL_READ, scope=Scope.org())
+    @permit(P.RUN_CONTENT_READ, scope=Scope.org())
     def vigil_agent_run(request: Request, agent_run_id: str) -> dict[str, Any]:
         """One Vigil agent run (validator, root cause, skill author) as the console shows it:
         status, how it ended, its turns (each tool call and result, trimmed), its answer and
-        its cost. Only Vigil's own runs in the org's Operations project. Read-only."""
+        its cost. Only Vigil's own runs in the org's Operations project. Read-only.
+
+        Its turns carry run content (log samples, tickets, changes, metric points), so it is
+        run content: run_content:read, and the Vigil run it belongs to must be one this caller
+        may open (the read-time restricted check), and the opening is audited. A skill author's
+        run belongs to no Vigil run; it needs vigil:manage (who drafts skills)."""
+        import json as _json
+
         from boss_engine.vigil import jobs
 
+        missing = HTTPException(status_code=404, detail="no such Vigil agent run")
         org = _org(request)
         with begin(engine) as c:
-            got = jobs.run_view(c, _ops_project(c, org), agent_run_id)
+            project = _ops_project(c, org)
+            who = jobs.owner(c, project, agent_run_id)
+        if who is None:
+            raise missing
+        row: Optional[dict[str, Any]] = None
+        if who["kind"] == "skill":
+            if not _allowed(request, P.VIGIL_MANAGE):
+                raise missing
+        else:
+            row = _content_row(request, who["vigil_run_id"])
+            if str(row.get("org_id")) != org:
+                raise missing
+        with begin(engine) as c:
+            got = jobs.run_view(c, project, agent_run_id)
         if got is None:
-            raise HTTPException(status_code=404, detail="no such Vigil agent run")
+            raise missing
+        if row is not None:
+            _audit_read(request, row, f"agent-runs/{agent_run_id}",
+                        len(_json.dumps(got, default=str)))
         return {"agent_run": got}
 
     @router.get("/health-skills/jobs/{agent_run_id}")

@@ -48,6 +48,13 @@ transaction:
   are capped and summarised (`vigil_series`, `vigil_requery`: at most 96 points plus a summary).
 - Every attempt is kept, newest first (`rca/history/<problem>.json`); the problem screen shows the
   latest attempt and links its agent run (`GET /v1/vigil/agent-runs/{id}`: its turns, answer, cost).
+  An agent run's turns carry run content (log samples, tickets, changes, metric points), so reading
+  one needs `run_content:read` on its Vigil run (restricted runs need `vigil:restricted_read` too),
+  and every read is audited as `vigil.content.read`; a skill author's run needs `vigil:manage`.
+- Two admits of one key never start two runs (an advisory lock on project + key). Investigate runs
+  one at a time per problem: a second click gets the run already in flight.
+- If the worker dies between an agent's settlement and its after-commit hook, the next poll (the
+  root-cause poll or the skill-job poll) finishes the job; finishing is idempotent and locked.
 
 ## Choosing the engine: Codex for root cause
 

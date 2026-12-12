@@ -732,6 +732,9 @@ def finish_job(engine_db: Any, app_settings: Any, project_id: str, job: Mapping[
 
     base_key = key[:-len(":final")] if key.endswith(":final") else key
     with engine_db.begin() as c:
+        # The hook and a poll (a lost hook) may both finish it: one at a time; the second
+        # finds the done event.
+        jobs.lock(c, project_id, f"finish:{base_key}")
         st = jobs.step(c, app_settings, project_id, key=base_key, role="skill_author",
                        engine=str(job.get("engine") or ""), model=str(job.get("model") or ""),
                        ask="", facts={}, produces=SKILL_FIELDS, max_steps=20,
@@ -793,6 +796,18 @@ def job_status(connection: Any, project_id: str, job_id: str) -> dict[str, Any]:
     done = done_event(connection, project_id, job_id)
     if done:
         return done
+    from . import jobs
+
+    key = str(((run["finalize_ctx"] or {}).get("agent_step") or {}).get("vigil_key") or "")
+    if str(run["status"] or "") in jobs.ENDED and not key.endswith(":final"):
+        # Ended with no done event: the worker's after-commit hook was lost. Finishing is
+        # idempotent (and locked against the hook); do it here, then read again.
+        engine_db = getattr(connection, "engine", None)
+        if engine_db is not None:
+            jobs.on_agent_run_settled(engine_db, job_id)
+            done = done_event(connection, project_id, job_id)
+            if done:
+                return done
     return {"job_id": job_id, "status": "running", "agent_run_status": run["status"]}
 
 

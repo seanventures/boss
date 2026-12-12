@@ -26,7 +26,7 @@ is the result "no answer", with the reason and the partial findings.
 from __future__ import annotations
 
 import json
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from .agents import Answer
 
@@ -58,13 +58,45 @@ def find(connection: Any, project_id: str, key: str) -> Optional[dict[str, Any]]
     return dict(row) if row else None
 
 
+def lock(connection: Any, project_id: str, name: str) -> None:
+    """Serialize everyone working on ``name`` in this project until the transaction ends (a
+    transaction-scoped advisory lock; nothing to release, nothing held past the commit)."""
+    from sqlalchemy import text
+
+    if getattr(getattr(connection, "dialect", None), "name", "") != "postgresql":
+        return
+    connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:n))"),
+                       {"n": f"vigil.job:{project_id}|{name}"})
+
+
+def newest_base(connection: Any, project_id: str, prefix: str) -> Optional[dict[str, Any]]:
+    """The newest agent run whose key starts with ``prefix`` and is not a final-answer
+    follow-up (``<key>:final``), or None."""
+    from sqlalchemy import text
+
+    row = connection.execute(text(
+        "SELECT id, status, finalize_ctx->'agent_step'->>'vigil_key' AS vigil_key "
+        "FROM agent_runs WHERE project_id = :p "
+        "AND starts_with(finalize_ctx->'agent_step'->>'vigil_key', :k) "
+        "AND NOT (finalize_ctx->'agent_step'->>'vigil_key') LIKE :fin "
+        "ORDER BY created_at DESC LIMIT 1"),
+        {"p": project_id, "k": prefix, "fin": "%:final"}).mappings().first()
+    return dict(row) if row else None
+
+
 def admit(connection: Any, app_settings: Any, project_id: str, *, key: str, role: str,
           engine: str, model: str, ask: str, facts: Optional[Mapping[str, Any]] = None,
           produces: Sequence[str] = (), skills: Sequence[str] = (), max_steps: int = 12,
-          job: Optional[Mapping[str, Any]] = None, actor: str = "vigil") -> str:
+          job: Optional[Mapping[str, Any]] = None, actor: str = "vigil",
+          lock_name: str = "", reuse: Optional[Callable[[Any], Optional[str]]] = None) -> str:
     """Start (or find) the agent run for ``key`` on the worker; returns its id. Runs in its own
     transaction, committed before returning: the caller's transaction never holds agent work,
-    and a caller that then rolls back (a waiting step) does not lose the admission."""
+    and a caller that then rolls back (a waiting step) does not lose the admission.
+
+    Two admits of the same key never start two runs: the find-then-start runs under an advisory
+    lock on (project, ``lock_name`` or ``key``), so the second waits for the first's commit and
+    then finds its run. ``reuse`` (under the same lock) may name a run to return instead of
+    starting one — Investigate's "one in flight per problem"."""
     from ..services import agent_steps
     from . import agents
     from .engines import refuse_real_in_tests
@@ -75,6 +107,11 @@ def admit(connection: Any, app_settings: Any, project_id: str, *, key: str, role
     engine_db = getattr(connection, "engine", None)
     own_ctx = engine_db.begin() if engine_db is not None else _Same(connection)
     with own_ctx as own:
+        lock(own, project_id, lock_name or key)
+        if reuse is not None:
+            reused = reuse(own)
+            if reused:
+                return str(reused)
         found = find(own, project_id, key)
         if found is not None:
             return str(found["id"])
@@ -282,6 +319,29 @@ def on_agent_run_settled(engine_db: Any, run_id: str) -> None:
                                            key=str(step_ctx.get("vigil_key") or ""))
     except Exception:  # noqa: BLE001 — the run's settlement stands; the poll says what happened
         log.warning("vigil: finishing the job of agent run %s failed", run_id, exc_info=True)
+
+
+def owner(connection: Any, project_id: str, run_id: str) -> Optional[dict[str, Any]]:
+    """Whose content a Vigil agent run holds, so its reader can be checked BEFORE it is read:
+    {"kind": "vigil_run", "vigil_run_id"} for a validator / root cause / Investigate run (its
+    turns carry that run's log samples, tickets, changes and metric points), {"kind": "skill"}
+    for a skill author's run (no Vigil run), or None when it is not a Vigil agent run here."""
+    from sqlalchemy import text
+
+    fctx = connection.execute(text(
+        "SELECT finalize_ctx FROM agent_runs WHERE id = :i AND project_id = :p"),
+        {"i": run_id, "p": project_id}).scalar()
+    step = (_jsonb(fctx).get("agent_step") or {}) if fctx is not None else {}
+    key = str(step.get("vigil_key") or "")
+    if not key:
+        return None
+    job = step.get("vigil_job") if isinstance(step.get("vigil_job"), dict) else {}
+    if job.get("kind") == "skill" or key.startswith("skill:"):
+        return {"kind": "skill"}
+    rid = str(job.get("run_id") or "") or key.split(":", 1)[0]
+    if not rid.startswith("vr_"):
+        return None
+    return {"kind": "vigil_run", "vigil_run_id": rid}
 
 
 def run_view(connection: Any, project_id: str, run_id: str) -> Optional[dict[str, Any]]:

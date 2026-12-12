@@ -511,6 +511,18 @@ def on_demand(connection: Any, app_settings: Any, org_id: str, run_id: str, prob
     facts = context_for(connection, folder, scope, problems[problem_id], cards[problem_id],
                         run_name_hashes(connection, app_settings, scope))
     key = f"{run_id}:investigate:{problem_id}:{int(_time.time() * 1000)}"
+    mine = f"{run_id}:investigate:{problem_id}:"
+    written = {a.get("agent_run_id") for a in attempts(folder, problem_id)["attempts"]}
+
+    def in_flight(own: Any) -> Optional[str]:
+        """One Investigate per problem at a time: a second click (or a second tab) gets the
+        run already going — or ended but not yet written up — never a second paid run."""
+        got = jobs.newest_base(own, str(row["project_id"]), mine)
+        if got is None:
+            return None
+        if str(got["status"] or "") not in jobs.ENDED or str(got["id"]) not in written:
+            return str(got["id"])
+        return None
     job = {"kind": "investigate", "org_id": org_id, "run_id": run_id, "problem_id": problem_id,
            "engine": rc.engine, "model": rc.model, "actor": actor,
            "skills": health_skill_keys(scope)}
@@ -518,7 +530,8 @@ def on_demand(connection: Any, app_settings: Any, org_id: str, run_id: str, prob
         rid = jobs.admit(connection, app_settings, str(row["project_id"]), key=key,
                          role="root_cause", engine=rc.engine, model=rc.model, ask=ASK,
                          facts=facts, produces=list(FIELDS), skills=health_skill_keys(scope),
-                         max_steps=MAX_STEPS, actor=actor, job=job)
+                         max_steps=MAX_STEPS, actor=actor, job=job,
+                         lock_name=mine, reuse=in_flight)
     except Exception as error:  # noqa: BLE001 — said, never a silent failure
         raise RootCauseError(f"the root-cause agent could not start: {str(error)[:200]}",
                              422) from None
@@ -542,6 +555,9 @@ def finish_investigation(engine_db: Any, app_settings: Any, job: Mapping[str, An
         if row is None:
             return
         project_id = str(row["project_id"])
+        # The hook and a poll (a lost hook, N-3 review) may both finish it: one at a time, and
+        # the second finds the attempt written.
+        jobs.lock(c, project_id, f"finish:{base_key}")
         st = jobs.step(c, app_settings, project_id, key=base_key, role="root_cause",
                        engine=str(job.get("engine") or ""), model=str(job.get("model") or ""),
                        ask=ASK, facts={}, produces=list(FIELDS),
@@ -597,19 +613,40 @@ def investigation(connection: Any, app_settings: Any, org_id: str, run_id: str,
     folder = RunFolder(store, prefix, run_id=row["run_id"], org_id=row["org_id"],
                        task_id=row["task_id"], period=prefix.split("/")[2],
                        created_at=row["created_at"], expires_at=row["expires_at"])
-    got = attempts(folder, problem_id)
+    if agent_run_id:
+        from sqlalchemy import text
+
+        from . import jobs
+
+        found = connection.execute(text(
+            "SELECT status, finalize_ctx->'agent_step'->>'vigil_key' AS vigil_key "
+            "FROM agent_runs WHERE id = :i AND project_id = :p"),
+            {"i": agent_run_id, "p": row["project_id"]}).mappings().first()
+        key = str((found or {}).get("vigil_key") or "")
+        # Only this problem's own runs: its Investigates and its scheduled root cause.
+        if found is None or not (key.startswith(f"{run_id}:investigate:{problem_id}:")
+                                 or key in (f"{run_id}:rc:{problem_id}",
+                                            f"{run_id}:rc:{problem_id}:final")):
+            raise RootCauseError("no such investigation", 404)
+        got = attempts(folder, problem_id)
+        mine = next((a for a in got["attempts"] if a.get("agent_run_id") == agent_run_id), None)
+        if (mine is None and ":investigate:" in key and not key.endswith(":final")
+                and str(found["status"] or "") in jobs.ENDED):
+            # Ended with no attempt written: the worker's after-commit hook was lost (it died
+            # between the settlement and the hook). Finishing is idempotent; do it here.
+            engine_db = getattr(connection, "engine", None)
+            if engine_db is not None:
+                jobs.on_agent_run_settled(engine_db, agent_run_id)
+                row = runs.row(connection, run_id, org_id=org_id) or row   # its new version
+                got = attempts(folder, problem_id)
+                mine = next((a for a in got["attempts"]
+                             if a.get("agent_run_id") == agent_run_id), None)
+    else:
+        got = attempts(folder, problem_id)
     out = {"problem_id": problem_id, **got, "report_version": int(row.get("version") or 1)}
     if agent_run_id:
-        mine = next((a for a in got["attempts"] if a.get("agent_run_id") == agent_run_id), None)
         if mine is None:
-            from sqlalchemy import text
-
-            status = connection.execute(text(
-                "SELECT status FROM agent_runs WHERE id = :i AND project_id = :p"),
-                {"i": agent_run_id, "p": row["project_id"]}).scalar()
-            if status is None:
-                raise RootCauseError("no such investigation", 404)
-            out.update(status="running", agent_run_status=status)
+            out.update(status="running", agent_run_status=found["status"])
         else:
             out.update(status="done", attempt=mine)
     return out

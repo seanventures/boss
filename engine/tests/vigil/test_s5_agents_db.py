@@ -269,3 +269,75 @@ def test_a_health_skill_change_always_waits_for_a_person(pg, ops):
                            {"d": got["decision_id"]}).scalar()
     assert route.answer == "ask" and "health skill" in route.why, route
     assert approved is False and status == "pending"
+
+
+def test_two_concurrent_admits_of_one_key_start_one_run(pg, ops):
+    """#549 review: the find-then-start is under an advisory lock on (project, key), so two
+    admits racing for the same key (two workers, a retried step beside its first try) never
+    start two paid runs — the second waits for the first's commit and finds its run."""
+    import threading
+
+    from boss_engine.vigil import jobs
+
+    oid, pid = ops
+    key = f"vr_race{uuid.uuid4().hex[:8]}:val:f1"
+    barrier = threading.Barrier(4)
+    got: list[str] = []
+    errors: list[BaseException] = []
+
+    def admit():
+        try:
+            barrier.wait(timeout=30)
+            with pg.connect() as c:
+                got.append(jobs.admit(c, get_settings(), pid, key=key, role="validator",
+                                      engine="scripted", model="", ask="VALIDATOR. Decide.",
+                                      facts=_facts(), produces=["verdict", "reason"]))
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+
+    threads = [threading.Thread(target=admit) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=120)
+    assert not errors, errors
+    assert len(got) == 4 and len(set(got)) == 1, got
+    with pg.begin() as c:
+        n = c.execute(text("SELECT count(*) FROM agent_runs WHERE project_id = :p AND "
+                           "finalize_ctx->'agent_step'->>'vigil_key' = :k"),
+                      {"p": pid, "k": key}).scalar()
+    assert n == 1
+
+
+def test_a_lost_after_commit_hook_is_finished_by_the_poll(pg, ops, monkeypatch):
+    """#549 review: the worker dies between the agent's settlement and its after-commit hook.
+    The job poll sees the run ended with no done event and finishes it (idempotently, locked
+    against a late hook): the job is proposed, once, never "running" forever."""
+    from boss_engine.services import agent_run_worker
+    from boss_engine.vigil import jobs
+    from boss_engine.vigil import settings_store
+    from boss_engine.vigil import skills as hs
+
+    oid, pid = ops
+    with pg.begin() as c:
+        settings_store.put_org(c, oid, {"validator": {"engine": "scripted", "model": ""}},
+                               actor="test", check_engines=False)
+        job = hs.draft_with_boss(c, get_settings(), oid, actor="person:test",
+                                 brief="Draft the edge's health model.", name="edge lost",
+                                 services=["nginx-edge"])
+    monkeypatch.setattr(agent_run_worker, "_after_commit", lambda *_a, **_k: None)
+    _work(pg)
+    with pg.begin() as c:
+        assert c.execute(text("SELECT status FROM agent_runs WHERE id = :i"),
+                         {"i": job["job_id"]}).scalar() in jobs.ENDED
+        assert hs.done_event(c, pid, job["job_id"]) is None        # the hook never ran
+        first = hs.job_status(c, pid, job["job_id"])
+    assert first["status"] == "proposed", first
+    # A late hook (the worker came back) and a second poll change nothing.
+    jobs.on_agent_run_settled(pg, job["job_id"])
+    with pg.begin() as c:
+        again = hs.job_status(c, pid, job["job_id"])
+        n = c.execute(text("SELECT count(*) FROM events WHERE project_id = :p AND event_type = "
+                           "'vigil.skill_job.finished' AND entity_id = :i"),
+                      {"p": pid, "i": job["job_id"]}).scalar()
+    assert again["status"] == "proposed" and n == 1
