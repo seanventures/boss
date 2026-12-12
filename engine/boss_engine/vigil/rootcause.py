@@ -34,6 +34,8 @@ code task on the owning repository with the card as its brief.
 """
 from __future__ import annotations
 
+from . import runlog
+
 import time
 from typing import Any, Mapping, Optional, Sequence
 
@@ -380,12 +382,16 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
                                        "on demand"})
                 continue
         facts = context_for(connection, folder, scope, problems[pid], cards[pid], hashes)
+        runlog.say(f"root cause {pid} · investigating on {rc.engine}{' (' + rc.model + ')' if rc.model else ''}"
+                   f" · {len(done) + 1} of {len(problem_ids)}", problem=pid)
         try:
             st = jobs.step(connection, app_settings, project_id, key=key, role="root_cause",
                            engine=rc.engine, model=rc.model, ask=ASK, facts=facts,
                            produces=list(FIELDS), skills=health_skill_keys(scope),
                            max_steps=MAX_STEPS, actor=actor)
         except Exception as error:  # noqa: BLE001 — the card says why; the run goes on
+            runlog.say(f"root cause {pid} · could not run · {runlog.error_words(error)}",
+                       level="error", problem=pid)
             card = _failed_card(pid, str(error), rc)
             _write_attempt(folder, pid, card)
             out_cards[pid] = card
@@ -395,6 +401,12 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
             pending.append(pid)
             continue
         card = card_from(st["answer"], problems[pid], facts, hashes)
+        ans = st["answer"]
+        runlog.say(f"root cause {pid} · {card.get('status')} · {int(getattr(ans, 'tokens', 0) or 0)} tok · "
+                   f"${float(getattr(ans, 'cost_usd', 0) or 0):.3f}"
+                   + (f" · {runlog.clip(card.get('agent_reason'), 160)}" if card.get("agent_reason") else ""),
+                   problem=pid, agent_run=getattr(ans, "agent_run_id", None),
+                   level="info" if card.get("status") == "proposed" else "warn")
         _write_attempt(folder, pid, card)
         out_cards[pid] = card
         done.append(pid)

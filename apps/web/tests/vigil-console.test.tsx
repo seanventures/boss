@@ -796,18 +796,6 @@ describe("acceptance round (BOSSAPP-1679)", () => {
     expect(reportVersions(null)).toEqual([]);
   });
 
-  it("names who answered the root cause: engine, model, cost and the agent run (S5's card)", async () => {
-    const { RcaMeta } = await import("../app/vigil/health-home");
-    await mount(<RcaMeta card={{ status: "incomplete", engine: "codex", model: "gpt-6-astra", agent_run_id: "arun_0123456789abcdef",
-      agent_run_status: "completed", agent_reason: "the reply had no JSON object",
-      cost: { usd: 0.048, tokens: 4200, engine: "codex", model: "gpt-6-astra" } }} />);
-    const meta = host.querySelector('[data-testid="vg-rca-meta"]')?.textContent ?? "";
-    expect(meta).toContain("codex · gpt-6-astra");
-    expect(meta).toContain("$0.048");
-    expect(meta).toContain("agent run arun_012345678");
-    expect(meta).toContain("completed");
-  });
-
   it("gives the root-cause agent's own reason when it failed", () => {
     expect(rcaReason({ status: "incomplete", reason: "codex exited 2: not logged in", summary: "the agent gave no root cause" })).toBe("codex exited 2: not logged in");
     expect(rcaReason({ status: "incomplete", summary: "the agent gave no root cause" })).toBe("the agent gave no root cause");

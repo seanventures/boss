@@ -125,8 +125,8 @@ class VigilStore(Protocol):
 
     def exists(self, key: str) -> bool: ...
 
-    def list(self, prefix: str) -> list[Listed]:
-        """Every object under a run folder, sorted by key."""
+    def list(self, prefix: str, sub: str = "") -> list[Listed]:
+        """Every object under a run folder (or only under ``sub`` inside it), sorted by key."""
 
     def delete_folder(self, prefix: str) -> int:
         """Delete a run folder and everything in it. Returns how many objects went; 0 when it

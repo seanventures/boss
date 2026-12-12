@@ -686,8 +686,12 @@ export type TaskDefinition = {
   retention_days?: number | null; budget_usd?: number | null; run_as?: "service" | "person";
   settings?: Record<string, unknown>; approval?: { publish: "auto" | "person" }; schedule?: TaskSchedule | null;
 };
+/** Whether a scheduled run can act (vigil/tasks.py schedule_authority): the standing grant the
+ *  schedule is linked to, or none / ended, in words. */
+export type ScheduleAuthority = { state: "linked" | "expired" | "none"; words: string; grant_id?: string; purpose?: string;
+                                  scope?: string; linked_by?: string | null; expires_at?: string | null; status?: string };
 export type TaskScheduleView = { id: string; enabled: boolean; describes: string; next_run_at: string | null;
-                                 last_run_at: string | null; last_error: string | null };
+                                 last_run_at: string | null; last_error: string | null; authority?: ScheduleAuthority };
 export type VigilTask = {
   id: string; org_id: string; project_id: string; name: string; status: "active" | "paused" | "archived"; version: number;
   schedule_id: string | null; created_by: string; created_at: string | null; updated_at: string | null;
@@ -962,12 +966,33 @@ export function stepState(status: string): "done" | "running" | "waiting" | "fai
 
 /** The pipeline's step rows as run-view nodes: state, time, tokens and cost per step. */
 const STEP_ORDER = ["scope", "regions", "collect_region", "fan_in", "validate", "impact", "render", "publish", "root_cause", "learn"];
-export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes">) {
+/** What the run's agents spent, in tokens and dollars. The agents run on the worker, outside the
+ *  step rows, so the pipeline's own totals read 0; the run's counts carry the agents' totals (S5:
+ *  `agent_tokens`/`agent_usd`; older runs: the root-cause and validator counts). */
+export function runCost(counts: Record<string, unknown> | null | undefined, totals?: { tokens: number; cost_usd: number } | null) {
+  const n = (k: string) => { const v = Number((counts ?? {})[k]); return Number.isFinite(v) ? v : 0; };
+  const tokens = n("agent_tokens") || n("root_cause_tokens") + n("validator_tokens") + n("validate_tokens") || (totals?.tokens ?? 0);
+  const usd = n("agent_usd") || n("root_cause_usd") + n("validator_usd") + n("validate_usd") || (totals?.cost_usd ?? 0);
+  return { tokens, usd };
+}
+
+/** A step's own agent spend from the run's counts, when its row says 0 (the agent ran on the worker). */
+function stepCost(stepId: string, counts: Record<string, unknown> | null | undefined): { tokens: number; usd: number } {
+  const n = (k: string) => { const v = Number((counts ?? {})[k]); return Number.isFinite(v) ? v : 0; };
+  if (stepId === "root_cause") return { tokens: n("root_cause_tokens"), usd: n("root_cause_usd") };
+  if (stepId === "validate") return { tokens: n("validator_tokens") || n("validate_tokens"), usd: n("validator_usd") || n("validate_usd") };
+  return { tokens: 0, usd: 0 };
+}
+
+export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes"> & { counts?: Record<string, unknown> }) {
   // The workflow's order (vigil/catalogue.py), whatever order the API lists them in.
   const rank = (id: string) => { const i = STEP_ORDER.indexOf(id); return i < 0 ? STEP_ORDER.length : i; };
   return [...view.steps].sort((a, b) => rank(a.step_id) - rank(b.step_id)).map((s) => {
     const w = STEP_WORDS[s.step_id] ?? { name: s.step_id.replace(/_/g, " "), model: false };
-    const tok = s.tokens > 0 ? `${s.tokens >= 1000 ? `${(s.tokens / 1000).toFixed(1)}k` : s.tokens} tok · $${s.cost_usd.toFixed(2)}`
+    const own = stepCost(s.step_id, view.counts);
+    const tokens = s.tokens > 0 ? s.tokens : own.tokens;
+    const usd = s.tokens > 0 ? s.cost_usd : own.usd;
+    const tok = tokens > 0 || usd > 0 ? `${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tok · $${usd.toFixed(2)}`
       : w.model ? (s.step_id === "root_cause" ? "capped · 0 tok" : "model on ties · 0 tok") : "0 tok";
     // A lane is finished once it is collected, not collected or failed (the API says "collected").
     const finished = (st: string) => !["queued", "running", "pending", "ready", "leased", "waiting"].includes(st.toLowerCase());
@@ -1169,3 +1194,167 @@ export function reportVersions(manifest: Pick<VigilManifest, "files"> | null | u
 
 export type ReportVersion = { version: number; current: boolean; formats: Record<string, { bytes: number; url: string }> };
 export const reportVersionsUrl = (runId: string) => `${VIGIL}/reports/${enc(runId)}/versions`;
+
+// ── the run log (GET /v1/vigil/runs/{run}/log, vigil/runlog.py) and the run's progress ───────────
+
+export type LogLine = { t: number; id: string; step: string; level: "info" | "warn" | "error"; msg: string;
+                        region?: string; finding?: string; problem?: string; agent_run?: string; [k: string]: unknown };
+/** `cursor`: each writer's last chunk already returned (`nonce.seq,…`), opaque to the console. */
+export type LogPage = { run_id: string; status: string; running: boolean; cursor: string; truncated: boolean; lines: LogLine[] };
+export const runLogUrl = (runId: string, after = "") => `${VIGIL}/runs/${enc(runId)}/log${after ? `?after=${enc(after)}` : ""}`;
+/** The page of lines written before `beforeMs` (newest `limit` of them). */
+export const runLogEarlierUrl = (runId: string, beforeMs: number, limit = 500) => `${VIGIL}/runs/${enc(runId)}/log?before=${beforeMs}&limit=${limit}`;
+
+/** New lines into the panel's list: repeats (the API's grace window) dropped by id, time order, capped. */
+/** How many lines the live panel keeps in memory; older ones are read on demand (Load earlier). */
+export const LOG_KEEP = 2000;
+export function mergeLog(prev: LogLine[], incoming: LogLine[], cap = LOG_KEEP): LogLine[] {
+  if (!incoming.length) return prev;
+  const seen = new Set(prev.map((l) => l.id));
+  const fresh = incoming.filter((l) => !seen.has(l.id));
+  if (!fresh.length) return prev;
+  const all = [...prev, ...fresh].sort((a, b) => a.t - b.t || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return all.length > cap ? all.slice(all.length - cap) : all;
+}
+
+export type LogFilter = { step: string | null; region: string | null; errorsOnly: boolean };
+export function filterLog(lines: LogLine[], f: LogFilter): LogLine[] {
+  return lines.filter((l) => (!f.step || l.step === f.step) && (!f.region || l.region === f.region)
+    && (!f.errorsOnly || l.level === "error" || l.level === "warn"));
+}
+
+/** HH:MM:SS in the viewer's own clock. */
+export function clockText(ms: number): string {
+  const d = new Date(ms);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+}
+
+/** The lines as text, as a console prints them (for Copy). */
+export function logText(lines: LogLine[]): string {
+  return lines.map((l) => `${clockText(l.t)} ${l.level === "info" ? "" : `${l.level.toUpperCase()} `}${l.msg}`).join("\n");
+}
+
+/** A step's error in one line for anyone who can see the run (the class and its first line,
+ *  about 200 characters); the full text stays behind run_content:read (review of #545). */
+export function errorLine(text: string | null | undefined, limit = 200): string {
+  const first = String(text ?? "").split(/\r?\n/).map((x) => x.trim()).find(Boolean) ?? "";
+  const one = first.replace(/\s+/g, " ");
+  return one.length <= limit ? one : `${one.slice(0, limit - 1)}…`;
+}
+
+const STEP_NAMES: Record<string, string> = {
+  scope: "Scope", regions: "Regions", collect_region: "Collect + Detect", fan_in: "Peers + Group + Health",
+  validate: "Validate", impact: "Impact", render: "Render", publish: "Approve · Publish", root_cause: "Root cause", learn: "Learn",
+};
+/** The workflow's steps in order (vigil/catalogue.py; "regions" is part of scope, not a step). */
+const PROGRESS_ORDER = ["scope", "collect_region", "fan_in", "validate", "impact", "render", "publish", "root_cause", "learn"];
+
+export type RunProgress = {
+  index: number; total: number; step: string | null; name: string; doing: string; percent: number;
+  elapsedS: number | null; etaText: string | null; state: "running" | "waiting" | "failed" | "done" | "queued";
+  problem: { words: string; todo: string } | null;
+};
+
+/** Where the run is: step N of 10, what it is doing now (its newest log line), elapsed time, an ETA
+ *  where one can be known (Collect: the regions left at the rate so far), and the share of work done.
+ *  The share counts finished steps (Collect by its regions) and never reads 100 % until every step is
+ *  done: a bar that is full while Root cause still runs said the wrong thing. */
+export function runProgress(pv: Pick<PipelineView, "steps" | "lanes" | "workflow_status"> | null, log: LogLine[], now: number): RunProgress {
+  const steps = PROGRESS_ORDER.map((id) => pv?.steps.find((s) => s.step_id === id) ?? null);
+  const total = PROGRESS_ORDER.length;
+  const st = (s: PipelineStep | null) => (s ? stepState(s.status) : "todo");
+  const doneN = steps.filter((s) => st(s) === "done").length;
+  const curIdx = steps.findIndex((s) => st(s) !== "done");
+  const all = curIdx < 0;
+  const cur = all ? null : steps[curIdx];
+  const id = all ? null : PROGRESS_ORDER[curIdx];
+  const lanes = pv?.lanes ?? [];
+  const lanesDone = lanes.filter((l) => laneState(l.status) === "done" || laneState(l.status) === "failed").length;
+  const collect = steps[PROGRESS_ORDER.indexOf("collect_region")];
+  const collectShare = st(collect) === "done" ? 1 : lanes.length ? lanesDone / lanes.length : 0;
+  const units = doneN - (st(collect) === "done" ? 1 : 0) + collectShare;
+  const percent = all ? 100 : Math.min(99, Math.floor((units / total) * 100));
+  const starts = (pv?.steps ?? []).map((s) => (s.started_at ? Date.parse(s.started_at) : NaN)).filter(Number.isFinite);
+  const t0 = starts.length ? Math.min(...starts) : NaN;
+  const ends = (pv?.steps ?? []).map((s) => (s.completed_at ? Date.parse(s.completed_at) : NaN)).filter(Number.isFinite);
+  const elapsedS = Number.isFinite(t0) ? Math.max(0, ((all && ends.length ? Math.max(...ends) : now) - t0) / 1000) : null;
+  let etaText: string | null = null;
+  if (id === "collect_region" && collect?.started_at && lanesDone > 0 && lanesDone < lanes.length) {
+    const spent = (now - Date.parse(collect.started_at)) / 1000;
+    const left = (spent / lanesDone) * (lanes.length - lanesDone);
+    if (Number.isFinite(left) && left > 0) etaText = `about ${durationText(left)} left in Collect`;
+  }
+  const mine = id ? log.filter((l) => l.step === id || (id === "collect_region" && l.step === "collect_region")) : log;
+  const lastLine = (mine.length ? mine : log)[(mine.length ? mine : log).length - 1];
+  const state: RunProgress["state"] = all ? "done" : st(cur) === "failed" ? "failed" : st(cur) === "waiting" ? "waiting"
+    : st(cur) === "running" ? "running" : "queued";
+  const name = id ? STEP_NAMES[id] ?? id : "Finished";
+  let problem: RunProgress["problem"] = null;
+  if (state === "failed") {
+    problem = { words: `${name} failed${cur?.last_error ? `: ${errorLine(cur.last_error)}` : "."}`,
+                todo: "Open the workflow run to retry or skip the step; a region that fails never stops the run on its own." };
+  } else if (state === "waiting") {
+    problem = id === "publish"
+      ? { words: "Waiting for a person to approve the Confluence page.", todo: "Answer it in Approvals; the report is already in Health & Reports." }
+      : { words: `${name} is waiting${cur?.last_error ? `: ${errorLine(cur.last_error)}` : "."}`, todo: "It goes on by itself when the wait ends; the workflow run shows why it waits." };
+  }
+  const doing = state === "done" ? "the run is complete" : mine.length && lastLine ? lastLine.msg
+    : state === "running" ? "starting"
+    : id === "collect_region" && lanes.length ? `${lanesDone} of ${lanes.length} regions` : state === "queued" ? "waiting to start" : "working";
+  return { index: all ? total : curIdx + 1, total, step: id, name, doing, percent, elapsedS, etaText, state, problem };
+}
+
+
+// ── an agent run's turns, readable (re-test after #549: raw JSON tool records) ───────────────────
+
+export type AgentTurn = { step?: number; kind?: string; tool?: string; tool_name?: string; name?: string; status?: string;
+                          args?: unknown; preview?: string; result_preview?: string; summary?: string; error?: string;
+                          tokens?: number; [k: string]: unknown };
+export type TurnView = { n: number; role: string; tool: string | null; args: string; result: string; tokens: number | null;
+                         failed: boolean; raw: string };
+
+const ROLE_WORDS: Record<string, string> = { tool_call: "tool", tool_use: "tool", tool_result: "result", assistant: "agent",
+  thinking: "agent", answer: "answer", final: "answer", user: "brief", system: "brief" };
+
+/** Arguments as `key: value` pairs, each short; never the whole JSON. */
+export function argsText(args: unknown, limit = 140): string {
+  if (args === null || args === undefined || args === "") return "";
+  let v: unknown = args;
+  if (typeof v === "string") { const str = v; try { v = JSON.parse(str); } catch { return str.slice(0, limit); } }
+  if (typeof v !== "object" || v === null) return String(v).slice(0, limit);
+  const parts = Object.entries(v as Record<string, unknown>).map(([k, x]) => {
+    const one = typeof x === "string" ? x : Array.isArray(x) ? `[${x.length}]` : typeof x === "object" && x !== null ? "{…}" : String(x);
+    return `${k}: ${one.length > 40 ? `${one.slice(0, 39)}…` : one}`;
+  });
+  const text = parts.join(" · ");
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
+/** A tool result in a line: a JSON record says what it holds (its text, its count, its keys). */
+export function resultText(preview: unknown, limit = 220): string {
+  if (preview === null || preview === undefined || preview === "") return "";
+  const s = String(preview).trim();
+  let v: unknown = null;
+  if (s.startsWith("{") || s.startsWith("[")) { try { v = JSON.parse(s); } catch { v = null; } }
+  if (Array.isArray(v)) return `${v.length} item${v.length === 1 ? "" : "s"}`;
+  if (v && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    for (const k of ["summary", "text", "message", "content", "answer", "result", "error"]) {
+      if (typeof o[k] === "string" && (o[k] as string).trim()) return resultText(o[k], limit);
+    }
+    const lists = Object.entries(o).filter(([, x]) => Array.isArray(x)).map(([k, x]) => `${(x as unknown[]).length} ${k}`);
+    if (lists.length) return lists.slice(0, 3).join(" · ");
+    return `{ ${Object.keys(o).slice(0, 6).join(", ")}${Object.keys(o).length > 6 ? ", …" : ""} }`;
+  }
+  const one = s.replace(/\s+/g, " ");
+  return one.length > limit ? `${one.slice(0, limit - 1)}…` : one;
+}
+
+export function turnView(t: AgentTurn, i: number): TurnView {
+  const tool = (t.tool ?? t.tool_name ?? t.name ?? null) as string | null;
+  const kind = String(t.kind ?? (tool ? "tool_call" : "assistant"));
+  const failed = Boolean(t.error) || /fail|error/i.test(String(t.status ?? ""));
+  return { n: typeof t.step === "number" ? t.step : i + 1, role: ROLE_WORDS[kind] ?? kind.replace(/_/g, " "), tool,
+           args: argsText(t.args), result: failed && t.error ? resultText(t.error) : resultText(t.summary ?? t.result_preview ?? t.preview),
+           tokens: typeof t.tokens === "number" ? t.tokens : null, failed, raw: JSON.stringify(t, null, 2) };
+}

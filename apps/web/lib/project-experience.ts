@@ -140,7 +140,9 @@ export type ProjectCard = {
   /** YOUR APP (engine your_app.py): its small "Open app", when the project has one. */
   app?: YourApp | null;
 };
-export type ProjectsSummary = { items: ProjectCard[]; week_cap_usd: number | null };
+/** `internal`: the org's internal projects (Operations), never a card or a rail row, but their
+ *  decisions wait on people, so the approval counts and Approvals list them (re-test #549). */
+export type ProjectsSummary = { items: ProjectCard[]; week_cap_usd: number | null; internal?: ProjectCard[] };
 export type Repo = { full_name: string; branch: string; access: { read: boolean; write: boolean; pr: boolean }; external_url: string };
 export type NeedsYou = {
   /** `failed`: the latest build failed (work.failed_card) — red, Retry and See what happened. */
@@ -671,7 +673,15 @@ export const parseCard = (v: unknown): ProjectCard => {
     app: parseYourApp(x.app),
   };
 };
-export const parseSummary = (v: unknown): ProjectsSummary => ({ items: a(o(v).items).map(parseCard).filter((c) => c.id), week_cap_usd: nn(o(v).week_cap_usd) });
+export const parseSummary = (v: unknown): ProjectsSummary => ({
+  items: a(o(v).items).map(parseCard).filter((c) => c.id), week_cap_usd: nn(o(v).week_cap_usd),
+  internal: a(o(v).internal_items).map(parseCard).filter((c) => c.id),
+});
+
+/** The places a person's approvals wait: every project, the internal ones (Operations) too. */
+export function approvalPlaces(summary: ProjectsSummary | null | undefined): ProjectCard[] {
+  return [...(summary?.items ?? []), ...(summary?.internal ?? [])];
+}
 
 /** A build link as its live log: the same build, `logs=build` (never the old `view` value, which the
  *  build page never read — the old "Live log" opened the page with Logs closed). */
@@ -1860,7 +1870,8 @@ export function nodeWords(n: Node, day: (ms: number) => string): { sub: string; 
  *  this one number; null until the summary has answered (they fall back to the project's own). */
 export function orgNeedsOf(summary: ProjectsSummary | null): number | null {
   if (!summary) return null;
-  return summary.items.filter((c) => !c.archived).reduce((t, c) => t + (c.needs_you || 0), 0);
+  // The internal Operations project too: its decisions (a health skill to approve) wait on a person.
+  return approvalPlaces(summary).filter((c) => !c.archived).reduce((t, c) => t + (c.needs_you || 0), 0);
 }
 
 /** ONE SET, THREE PLACES (stranger test r3, 2026-11-18): the Approvals page said "Needs action 0 /
@@ -1877,7 +1888,7 @@ export type ApprovalCounts = { here: number | null; elsewhere: number; total: nu
 export function approvalCountsOf(here: number | null | undefined, summary: ProjectsSummary | null,
                                  projectId?: string | null): ApprovalCounts {
   if (!summary) return { here: here ?? null, elsewhere: 0, total: here ?? null };
-  const open = summary.items.filter((c) => !c.archived);
+  const open = approvalPlaces(summary).filter((c) => !c.archived);
   if (!projectId) {
     const all = open.reduce((t, c) => t + (c.needs_you || 0), 0);
     return { here: null, elsewhere: all, total: all };
@@ -1885,6 +1896,12 @@ export function approvalCountsOf(here: number | null | undefined, summary: Proje
   const elsewhere = open.filter((c) => c.id !== projectId).reduce((t, c) => t + (c.needs_you || 0), 0);
   const own = here ?? (open.find((c) => c.id === projectId)?.needs_you || 0);
   return { here: own, elsewhere, total: own + elsewhere };
+}
+
+/** The org's internal projects (Operations) the viewer can read, for Jump to's approvals row. */
+export function useInternalProjects(): { id: string; name: string; needs: number }[] {
+  const read = usePxRead<ProjectsSummary>(PX_PATHS.summary(), parseSummary, { everyMs: 60_000 });
+  return read.state === "ready" && read.data ? (read.data.internal ?? []).map((c) => ({ id: c.id, name: "Operations", needs: c.needs_you || 0 })) : [];
 }
 
 /** The counts for the open project; `here` is its live count (useAttention), when known. */

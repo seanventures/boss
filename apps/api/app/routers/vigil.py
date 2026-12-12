@@ -41,7 +41,7 @@ import mimetypes
 import re
 from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -583,6 +583,76 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             _fail(error)
         _audit_read(request, row, "manifest.json", manifest.bytes)
         return {"manifest": manifest.as_dict()}
+
+    @router.post("/tasks/{task_id}/schedule/authority")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def renew_task_authority(request: Request, task_id: str) -> dict[str, Any]:
+        """"Renew authority": link the caller's narrowest standing grant that covers Vigil's agents
+        to the task's schedule (audited as vigil.schedule.grant_linked), replacing an ended or
+        missing one. 409 with the words to fix it when no grant of the caller covers them."""
+        from boss_engine.vigil import tasks as vt
+
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"authority": vt.renew_schedule_authority(c, org, task_id)}
+        except vt.TaskError as error:
+            raise HTTPException(status_code=error.status, detail=str(error)) from None
+        except HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.get("/runs/{run_id}/log")
+    @permit(P.RUN_CONTENT_READ, scope=Scope.of("vigil_run", path="run_id"))
+    def get_run_log(request: Request, run_id: str,
+                    after: Optional[str] = Query(None, max_length=40_000),
+                    limit: int = Query(2000, ge=1, le=5000),
+                    before: Optional[int] = Query(None, ge=0)) -> dict[str, Any]:
+        """The run's live log (vigil/runlog.py): the lines every step wrote to the run's folder
+        (log/<shard>/*.jsonl), merged by time. ``after`` is the ``cursor`` of the previous answer
+        (each writer's last chunk already returned; none on the first read, which returns the
+        newest ``limit`` lines): no clock is involved, so a late chunk is never lost. Lines can carry findings
+        and values, so this is run content: run_content:read, the restricted check, and the read
+        audit, once per session (a panel polls every two seconds; the audit is not a poll log)."""
+        from boss_engine.vigil import runlog
+
+        row = _content_row(request, run_id)
+        try:
+            store, prefix = runs.folder_of(settings(), row)
+            got = runlog.read(store, prefix, after=after, limit=int(limit), before=before)
+        except HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+        _audit_log_once(request, row, sum(len(str(x.get("msg") or "")) for x in got["lines"]))
+        status = str(row.get("status") or "")
+        return {"run_id": run_id, "status": status, "running": status == "running",
+                "cursor": got["cursor"], "truncated": got["truncated"], "lines": got["lines"]}
+
+    def _audit_log_once(request: Request, row: dict[str, Any], size: int) -> None:
+        """Audit the first read of a run's log in a session (or, without a session, by the same
+        caller within 12 hours; with identity off, once per run per 12 hours from callers with
+        no identity, never suppressed by someone else's read): the audit says who opened the
+        run's content, and a panel that polls must not write a row every two seconds. The check
+        reads the audit itself (no process state: the API is stateless across workers)."""
+        from sqlalchemy import text as _sql
+
+        ctx = _ctx(request)
+        session = getattr(getattr(ctx, "session", None), "id", None) if ctx is not None else None
+        actor = getattr(getattr(ctx, "principal", None), "id", None) if ctx is not None else None
+        with begin(engine) as c:
+            # Plain = / IS NULL (not IS NOT DISTINCT FROM): the (org, actor, ts) index serves it.
+            who = "actor_principal_id = :a" if actor is not None else "actor_principal_id IS NULL"
+            sess = "session_ref = :s" if session is not None else "session_ref IS NULL"
+            seen = c.execute(_sql(
+                "SELECT 1 FROM identity_security_events WHERE org_id = :o AND " + who + " "
+                "AND ts > now() - interval '12 hours' AND event_type = 'vigil.content.read' "
+                "AND target_id = :r AND details->>'path' = 'log' AND " + sess + " LIMIT 1"),
+                {"o": str(row["org_id"]), "a": actor, "r": str(row["run_id"]),
+                 "s": session}).first()
+        if seen is None:
+            _audit_read(request, row, "log", size)
 
     @router.get("/runs/{run_id}/files/{path:path}")
     @permit(P.RUN_CONTENT_READ, scope=Scope.of("vigil_run", path="run_id"))

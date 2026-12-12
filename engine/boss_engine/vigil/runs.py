@@ -300,10 +300,12 @@ def bump_version(connection: Any, run_id: str) -> int:
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
                        {"k": f"vigil.version:{r['org_id']}:{r['task_id']}"})
     v = next_version(connection, r["org_id"], r["task_id"], r["period_start"], r["period_end"])
-    # The count the run view reads moves with it (#549 re-test: counts said v1 under a v3 menu).
+    # The counts say the same version as the run (re-test after #549: counts said 1 while the
+    # report's versions menu said v3; a complete run's other counts stay sealed).
     connection.execute(text(
-        "UPDATE vigil_runs SET version = :v, counts = counts || jsonb_build_object("
-        "'report_version', CAST(:v AS int)) WHERE run_id = :r"), {"v": v, "r": run_id})
+        "UPDATE vigil_runs SET version = :v, counts = COALESCE(counts, '{}'::jsonb) "
+        "|| jsonb_build_object('report_version', CAST(:v AS int)) WHERE run_id = :r"),
+        {"v": v, "r": run_id})
     return v
 
 

@@ -15,7 +15,7 @@ import uuid
 from typing import Any, Iterator, Optional
 
 from .base import (CHUNK, BadKey, Body, Listed, NotFound, Stored, StoreError, check_prefix,
-                   chunks)
+                   chunks, file_path)
 from .local import _check_key
 
 _MISSING = ("404", "NoSuchKey", "NotFound")
@@ -105,8 +105,8 @@ class S3Store:
                 return False
             raise self._fail("check a file", error) from None
 
-    def _objects(self, prefix: str) -> list[dict]:
-        full = self._key(check_prefix(prefix)) + "/"
+    def _objects(self, prefix: str, sub: str = "") -> list[dict]:
+        full = self._key(check_prefix(prefix)) + "/" + (file_path(sub) + "/" if sub else "")
         out: list[dict] = []
         token = None
         try:
@@ -122,10 +122,10 @@ class S3Store:
         except Exception as error:  # noqa: BLE001
             raise self._fail("list a run folder", error) from None
 
-    def list(self, prefix: str) -> list[Listed]:
+    def list(self, prefix: str, sub: str = "") -> list[Listed]:
         cut = len(self.prefix) + 1 if self.prefix else 0
         found = [Listed(key=str(o["Key"])[cut:], bytes=int(o.get("Size") or 0))
-                 for o in self._objects(prefix)]
+                 for o in self._objects(prefix, sub)]
         return sorted(found, key=lambda item: item.key)
 
     def delete_folder(self, prefix: str) -> int:

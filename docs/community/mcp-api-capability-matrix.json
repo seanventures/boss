@@ -4,9 +4,9 @@
   "canonical_key": "method + path",
   "request_body_type_enforcement_note": "pass_through_documented fields appear in OpenAPI but SkipValidation preserves the handler's existing input coercion and error statuses; runtime_validated_input_schema is a legacy schema-presence flag",
   "edition": "community",
-  "operation_count": 2680,
+  "operation_count": 2682,
   "counts": {
-    "api_policy_gated": 2325,
+    "api_policy_gated": 2327,
     "excluded": 137,
     "human_confirmation_gated": 78,
     "operator_only_unavailable": 140
@@ -44852,6 +44852,24 @@
     },
     {
       "method": "GET",
+      "path": "/v1/vigil/runs/{run_id}/log",
+      "alias": "get_v1_vigil_runs_run_id_log_26e226ef",
+      "domain": "ops",
+      "summary": "Get Run Log",
+      "mcp_status": "api_policy_gated",
+      "reason": null,
+      "input_schema_quality": "parameters_only",
+      "mounted_input_schema_quality": "parameters_only",
+      "request_body_type_enforcement": "no_json_body",
+      "curated_input_fields": false,
+      "typed_input_schema": true,
+      "runtime_validated_input_schema": true,
+      "domain_scoped_direct_tool": true,
+      "requires_explicit_bound_api_credential": true,
+      "read_only_available": true
+    },
+    {
+      "method": "GET",
       "path": "/v1/vigil/runs/{run_id}/manifest",
       "alias": "get_v1_vigil_runs_run_id_manifest_e0e6a2df",
       "domain": "ops",
@@ -45371,6 +45389,24 @@
       "domain_scoped_direct_tool": true,
       "requires_explicit_bound_api_credential": true,
       "read_only_available": true
+    },
+    {
+      "method": "POST",
+      "path": "/v1/vigil/tasks/{task_id}/schedule/authority",
+      "alias": "post_v1_vigil_tasks_task_id_schedule_authority_1e26b9e5",
+      "domain": "ops",
+      "summary": "Renew Task Authority",
+      "mcp_status": "api_policy_gated",
+      "reason": null,
+      "input_schema_quality": "parameters_only",
+      "mounted_input_schema_quality": "parameters_only",
+      "request_body_type_enforcement": "no_json_body",
+      "curated_input_fields": false,
+      "typed_input_schema": true,
+      "runtime_validated_input_schema": true,
+      "domain_scoped_direct_tool": true,
+      "requires_explicit_bound_api_credential": true,
+      "read_only_available": false
     },
     {
       "method": "GET",
