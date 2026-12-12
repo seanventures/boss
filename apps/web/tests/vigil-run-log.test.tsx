@@ -16,7 +16,7 @@ const L = (t: number, id: string, step: string, msg: string, p: Partial<LogLine>
   ({ t, id, step, level: "info", msg, ...p });
 const step = (step_id: string, status: string, p: Record<string, unknown> = {}) =>
   ({ step_id, kind: "x", status, started_at: null, completed_at: null, duration_s: 0, tokens: 0, cost_usd: 0, attempts: 1, items: 1, last_error: null, ...p });
-const ORDER = ["scope", "regions", "collect_region", "fan_in", "validate", "impact", "render", "publish", "root_cause", "learn"];
+const ORDER = ["scope", "collect_region", "fan_in", "validate", "impact", "render", "publish", "root_cause", "learn"];
 
 describe("the run log's lines", () => {
   it("merges new lines by time, drops the grace window's repeats, and caps the list", () => {
@@ -47,29 +47,29 @@ describe("the run log's lines", () => {
 describe("the progress header", () => {
   it("names the step, what it is doing now, an ETA in Collect, and never reads full while steps run", () => {
     const now = Date.parse("2026-12-12T14:10:00Z");
-    const pv = { workflow_status: "running", steps: ORDER.map((id, i) => step(id, i < 2 ? "completed" : i === 2 ? "running" : "pending",
-      { started_at: i === 0 ? "2026-12-12T14:00:00Z" : i === 2 ? "2026-12-12T14:02:00Z" : null })),
+    const pv = { workflow_status: "running", steps: ORDER.map((id, i) => step(id, i < 1 ? "completed" : i === 1 ? "running" : "pending",
+      { started_at: i === 0 ? "2026-12-12T14:00:00Z" : i === 1 ? "2026-12-12T14:02:00Z" : null })),
       lanes: [{ region: "a", status: "collected" }, { region: "b", status: "collected" }, { region: "c", status: "running" }, { region: "d", status: "queued" }] } as unknown as PipelineView;
     const p = runProgress(pv, [L(now - 1000, "c:1:9", "collect_region", "collect b · 36 series · 4 findings")], now);
-    expect([p.index, p.total, p.name, p.state]).toEqual([3, 10, "Collect + Detect", "running"]);
+    expect([p.index, p.total, p.name, p.state]).toEqual([2, 9, "Collect + Detect", "running"]);
     expect(p.doing).toBe("collect b · 36 series · 4 findings");
-    expect(p.percent).toBe(25);                           // 2 steps + half of Collect, of 10
+    expect(p.percent).toBe(16);                           // Scope + half of Collect, of 9
     expect(p.etaText).toBe("about 8 m 0 s left in Collect");
     expect(p.elapsedS).toBe(600);
     // Every step but Learn done: 90 %, not 100.
     const late = { workflow_status: "running", lanes: [], steps: ORDER.map((id) => step(id, id === "learn" ? "running" : "completed")) } as unknown as PipelineView;
-    expect(runProgress(late, [], now).percent).toBe(90);
+    expect(runProgress(late, [], now).percent).toBe(88);       // 8 of 9: never 100 while Learn runs
     const done = { workflow_status: "completed", lanes: [], steps: ORDER.map((id) => step(id, "completed")) } as unknown as PipelineView;
     expect(runProgress(done, [], now)).toMatchObject({ percent: 100, state: "done" });
   });
 
   it("says a failed or waiting step in words, with what to do", () => {
-    const failed = { workflow_status: "failed", lanes: [], steps: ORDER.map((id, i) => step(id, i < 4 ? "completed" : i === 4 ? "failed" : "pending",
-      i === 4 ? { last_error: "RuntimeError: codex exited 2\nstack…" } : {})) } as unknown as PipelineView;
+    const failed = { workflow_status: "failed", lanes: [], steps: ORDER.map((id, i) => step(id, i < 3 ? "completed" : i === 3 ? "failed" : "pending",
+      i === 3 ? { last_error: "RuntimeError: codex exited 2\nstack…" } : {})) } as unknown as PipelineView;
     const f = runProgress(failed, [], Date.now());
     expect(f.state).toBe("failed");
     expect(f.problem?.words).toBe("Validate failed: RuntimeError: codex exited 2");
-    const waiting = { workflow_status: "running", lanes: [], steps: ORDER.map((id, i) => step(id, i < 7 ? "completed" : i === 7 ? "waiting" : "pending")) } as unknown as PipelineView;
+    const waiting = { workflow_status: "running", lanes: [], steps: ORDER.map((id, i) => step(id, i < 6 ? "completed" : i === 6 ? "waiting" : "pending")) } as unknown as PipelineView;
     expect(runProgress(waiting, [], Date.now()).problem?.todo).toContain("Approvals");
   });
 });

@@ -135,3 +135,14 @@ def test_summaries_say_counts_not_content():
     assert runlog.summary("vigil.collect_region", {"collected": False, "reason": "no_data"},
                           region="xx-1") == "collect xx-1 · not collected (no_data)"
     assert runlog.summary("vigil.render", {"report_version": 2, "problems_new": 1}) == "render v2 · 1 new problems"
+
+
+def test_a_fanned_out_step_is_running_until_every_region_is_done():
+    from boss_engine.vigil.tasks import _step_status
+
+    assert _step_status(["succeeded", "running", "pending"]) == "running"
+    assert _step_status(["succeeded", "pending"]) == "running"      # not the first item's status
+    assert _step_status(["succeeded", "succeeded"]) == "succeeded"
+    assert _step_status(["succeeded", "failed"]) == "failed"
+    assert _step_status(["waiting"]) == "waiting"
+

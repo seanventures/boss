@@ -1070,6 +1070,24 @@ def _step_tokens(connection: Any, output: Mapping[str, Any]) -> tuple[int, float
     return int(got[0] or 0), round(float(got[1] or 0) / 1e6, 6)
 
 
+_OPEN = ("pending", "ready", "leased", "running", "waiting")
+
+
+def _step_status(statuses: list[str]) -> str:
+    """A step's status over its items (a for_each step has one per region): running while any
+    item is open, failed when one failed, else done. Never the first item's status alone."""
+    if any(s in ("leased", "running") for s in statuses):
+        return "running"
+    if any(s == "waiting" for s in statuses):
+        return "waiting"
+    if any(s in ("pending", "ready") for s in statuses):
+        return "running" if any(s == "succeeded" for s in statuses) else statuses[0]
+    for bad in ("failed", "deadlettered", "cancelled"):
+        if bad in statuses:
+            return bad
+    return "succeeded" if all(s in ("succeeded", "skipped") for s in statuses) else statuses[-1]
+
+
 def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: str, *,
                   may_see_restricted: bool = True,
                   app_settings: Any = None) -> Optional[dict[str, Any]]:
@@ -1135,7 +1153,7 @@ def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: s
             "started_at": None, "completed_at": None, "duration_s": 0.0, "tokens": 0,
             "cost_usd": 0.0, "attempts": 0, "items": 0, "last_error": None})
         agg["items"] += 1
-        agg["status"] = r["status"] if agg["items"] == 1 else agg["status"]
+        agg.setdefault("_statuses", []).append(str(r["status"]))
         agg["attempts"] += int(r["attempt"] or 0)
         agg["tokens"] += tokens
         agg["cost_usd"] = round(agg["cost_usd"] + cost, 6)
@@ -1148,6 +1166,7 @@ def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: s
             agg["_open"] = True
         agg["last_error"] = r["last_error"] or agg["last_error"]
     for agg in steps.values():
+        agg["status"] = _step_status(agg.pop("_statuses", []) or [agg["status"]])
         # Wall time, first start to last finish: for_each items run side by side, so their
         # summed time (busy_s) overstates the step.
         start, end = agg.pop("_start", None), agg.pop("_end", None)
@@ -1168,6 +1187,11 @@ def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: s
         steps["collect_region"]["regions_total"] = len(lanes)
         steps["collect_region"]["regions_done"] = sum(
             1 for lane in lanes if lane["status"] not in ("queued", "running"))
+        # A region still queued (no item row yet) means Collect has not finished, whatever its
+        # first items say (run-log walk: "Step 2 of 10 · 20 %" through all of Collect).
+        if steps["collect_region"]["regions_done"] < len(lanes) \
+                and steps["collect_region"]["status"] == "succeeded":
+            steps["collect_region"]["status"] = "running"
     return {"workflow_run_id": workflow_run_id, "vigil_run_id": link["vigil_run_id"],
             "workflow_status": link["workflow_status"], "vigil_status": link["vigil_status"],
             "report_version": link["version"], "trigger": link["trigger"],

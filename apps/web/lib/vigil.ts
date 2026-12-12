@@ -1198,7 +1198,8 @@ const STEP_NAMES: Record<string, string> = {
   scope: "Scope", regions: "Regions", collect_region: "Collect + Detect", fan_in: "Peers + Group + Health",
   validate: "Validate", impact: "Impact", render: "Render", publish: "Approve · Publish", root_cause: "Root cause", learn: "Learn",
 };
-const PROGRESS_ORDER = ["scope", "regions", "collect_region", "fan_in", "validate", "impact", "render", "publish", "root_cause", "learn"];
+/** The workflow's steps in order (vigil/catalogue.py; "regions" is part of scope, not a step). */
+const PROGRESS_ORDER = ["scope", "collect_region", "fan_in", "validate", "impact", "render", "publish", "root_cause", "learn"];
 
 export type RunProgress = {
   index: number; total: number; step: string | null; name: string; doing: string; percent: number;
@@ -1221,7 +1222,7 @@ export function runProgress(pv: Pick<PipelineView, "steps" | "lanes" | "workflow
   const id = all ? null : PROGRESS_ORDER[curIdx];
   const lanes = pv?.lanes ?? [];
   const lanesDone = lanes.filter((l) => laneState(l.status) === "done" || laneState(l.status) === "failed").length;
-  const collect = steps[2];
+  const collect = steps[PROGRESS_ORDER.indexOf("collect_region")];
   const collectShare = st(collect) === "done" ? 1 : lanes.length ? lanesDone / lanes.length : 0;
   const units = doneN - (st(collect) === "done" ? 1 : 0) + collectShare;
   const percent = all ? 100 : Math.min(99, Math.floor((units / total) * 100));
@@ -1249,7 +1250,8 @@ export function runProgress(pv: Pick<PipelineView, "steps" | "lanes" | "workflow
       ? { words: "Waiting for a person to approve the Confluence page.", todo: "Answer it in Approvals; the report is already in Health & Reports." }
       : { words: `${name} is waiting${cur?.last_error ? `: ${errorLine(cur.last_error)}` : "."}`, todo: "It goes on by itself when the wait ends; the workflow run shows why it waits." };
   }
-  const doing = state === "done" ? "the run is complete" : lastLine ? lastLine.msg
+  const doing = state === "done" ? "the run is complete" : mine.length && lastLine ? lastLine.msg
+    : state === "running" ? "starting"
     : id === "collect_region" && lanes.length ? `${lanesDone} of ${lanes.length} regions` : state === "queued" ? "waiting to start" : "working";
   return { index: all ? total : curIdx + 1, total, step: id, name, doing, percent, elapsedS, etaText, state, problem };
 }
