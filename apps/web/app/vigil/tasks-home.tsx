@@ -25,12 +25,12 @@ import "./vigil.css";
 
 export type TasksView = "tasks" | "regions" | "models" | "signals" | "settings";
 const VIEWS: TasksView[] = ["tasks", "regions", "models", "signals", "settings"];
-export type TasksUrl = { view: TasksView; creating: boolean; run: string | null; task: string | null };
+export type TasksUrl = { view: TasksView; creating: boolean; run: string | null; task: string | null; wfr: string | null };
 
 export function readTasksUrl(search: string): TasksUrl {
   const q = new URLSearchParams(search);
   const v = (q.get("view") ?? "tasks") as TasksView;
-  return { view: VIEWS.includes(v) ? v : "tasks", creating: q.get("new") === "1", run: q.get("run"), task: q.get("task") };
+  return { view: VIEWS.includes(v) ? v : "tasks", creating: q.get("new") === "1", run: q.get("run"), task: q.get("task"), wfr: q.get("wfr") };
 }
 
 export function TasksHome({ projectId, actor }: { projectId: string; actor: string }) {
@@ -53,10 +53,11 @@ export function TasksHome({ projectId, actor }: { projectId: string; actor: stri
       </div>
     );
   }
-  if (url.run) {
+  if (url.run || url.wfr) {
     return (
       <div className="inf vg" data-testid="vg-tasks">
-        <RunView runId={url.run} projectId={projectId} onBack={() => go({ run: null })} />
+        <RunView runId={url.run} workflowRunId={url.wfr} taskId={url.task} projectId={projectId}
+                 onBack={() => go({ run: null, wfr: null })} />
       </div>
     );
   }
@@ -75,7 +76,7 @@ export function TasksHome({ projectId, actor }: { projectId: string; actor: stri
       </div>
       <AreaHead area="vg" title="Tasks" tabs={tabs} active={url.view}
                 onTab={(k) => go({ view: k === "tasks" ? null : k, run: null, task: null })} />
-      {url.view === "tasks" ? <TasksTab projectId={projectId} selected={url.task} onRun={(id) => go({ run: id })}
+      {url.view === "tasks" ? <TasksTab projectId={projectId} selected={url.task} onRun={(id, wfr) => go({ run: id, wfr: wfr ?? null })}
                                         onNew={() => go({ new: "1" })} onSelect={(id) => go({ task: id })} /> : null}
       {url.view === "regions" ? <RegionsTab /> : null}
       {url.view === "models" ? <HealthModelsTab projectId={projectId} /> : null}

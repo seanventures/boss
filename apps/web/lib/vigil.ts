@@ -680,7 +680,7 @@ export type TaskSchedule = { cadence?: "hourly" | "daily" | "weekly"; minute?: n
                              timezone?: string; cron?: string };
 export type TaskDefinition = {
   name: string; description?: string; signal_set_id: string; source_id?: string; region_selector: RegionSelector;
-  health_model?: { standard: boolean; skills: unknown[] }; period?: { days: number };
+  health_model?: { standard: boolean; skills: ({ skill_key: string; version?: number } | Record<string, unknown>)[] }; period?: { days: number };
   outputs?: { internal: true; confluence?: { space: string; title?: string } | null };
   retention_days?: number | null; budget_usd?: number | null; run_as?: "service" | "person";
   settings?: Record<string, unknown>; approval?: { publish: "auto" | "person" }; schedule?: TaskSchedule | null;
@@ -736,6 +736,9 @@ export type ReportFinding = {
   magnitude_rel: number | null; z: number | null; severity: number; detectors: string[]; verdict: string;
   checks: { name?: string; check?: string; ok?: boolean; passed?: boolean; detail?: string; verdict?: string; [k: string]: unknown }[];
   notes: string[];
+  /** S5: who settled a disagreement between the checks, and what it said. */
+  adjudicated_by?: string | null;
+  verdict_note?: string;
   /** Hard rules only: the series has under 3 days of history (S2 profiling). */
   learning_baseline?: boolean;
 };
@@ -759,12 +762,14 @@ export type ReportDoc = {
             availability_data: number | null; availability_control: number | null; regions: string[]; why: string[];
             partial: boolean; tier: number }[];
   regions: { region: string; grade: string; score: number | null; availability: number | null; tier: number; groups: string[]; why: string[] }[];
+  /** Region-level notices (S2 via S4): today `timezone_suspect`, structured. */
+  notices?: Notice[];
   heatmap: { days?: string[]; rows?: { region: string; tier: number | null; groups: string[]; cells: { day: string; grade: string; score: number | null }[] }[] };
   problems: { new: ReportProblem[]; ongoing: ReportProblem[]; recurring: ReportProblem[]; resolved: Record<string, unknown>[];
               counts: Record<string, number> };
   pattern_shifts: ReportFinding[];
   actions: { problem_id: string; action: string; why: string; severity: number }[];
-  appendix: { method: Record<string, unknown>; health_models: { name?: string; version?: string }[]; rejected: ReportFinding[];
+  appendix: { method: Record<string, unknown>; health_models: HealthSkillModel[]; rejected: ReportFinding[];
               inconclusive: ReportFinding[]; coverage: { region: string; status: string; reason?: string; [k: string]: unknown }[];
               cost: { tokens?: number; usd?: number }; retention: string };
 };
@@ -853,29 +858,16 @@ export async function setLegalHold(runId: string, on: boolean, reason = ""): Pro
 }
 
 
-/** S2 writes a suspect timezone into the region's findings ("timezone suspect: this region is read
- *  in UTC but its busy hours and weekends fit Asia/Kolkata much better; set the region's
- *  timezone"). The suggestion from that note, or null when a note is not one. */
-export function timezoneNote(note: string): TimezoneSuspect | null {
-  if (!/^timezone suspect:/i.test(note.trim())) return null;
-  const where = note.match(/fit\s+(\S+)\s+much better/i)?.[1] ?? null;
-  if (!where) return { reason: null };
-  const off = where.match(/^UTC([+-]\d+(?:\.\d+)?)$/i);
-  return off ? { suggested_offset_h: Number(off[1]) } : { suggested_timezone: where };
-}
+export type Notice = { kind: string; region: string | null; suggested_timezone?: string | null; suggested_offset_h?: number | null;
+                       gain?: number | null };
 
-/** Every region the latest report says may have the wrong timezone, from its findings' notes. */
-export function suspectsFromReport(doc: ReportDoc | null | undefined): Record<string, TimezoneSuspect> {
+/** Every region the report says may have the wrong timezone, from its structured notices
+ *  (`timezone_suspect`: the region is read in UTC but its busy hours fit another zone). */
+export function suspectsFromReport(doc: Pick<ReportDoc, "notices"> | null | undefined): Record<string, TimezoneSuspect> {
   const out: Record<string, TimezoneSuspect> = {};
-  if (!doc) return out;
-  const findings = [...openProblems(doc).flatMap((p) => p.findings), ...doc.pattern_shifts,
-                    ...(doc.appendix?.rejected ?? []), ...(doc.appendix?.inconclusive ?? [])];
-  for (const f of findings) {
-    if (!f.region || out[f.region]) continue;
-    for (const n of f.notes ?? []) {
-      const got = timezoneNote(n);
-      if (got) { out[f.region] = got; break; }
-    }
+  for (const n of doc?.notices ?? []) {
+    if (n.kind !== "timezone_suspect" || !n.region || out[n.region]) continue;
+    out[n.region] = { suggested_timezone: n.suggested_timezone ?? null, suggested_offset_h: n.suggested_offset_h ?? null };
   }
   return out;
 }
@@ -887,4 +879,122 @@ export function withSuspect<R extends Pick<VigilRegion, "key" | "timezone" | "ti
   const zone = r.timezone || "UTC";
   const s = suspects[r.key];
   return s && /^(UTC|Etc\/UTC|GMT)$/i.test(zone) ? { ...r, timezone_suspect: s } : r;
+}
+
+
+// ── S4: the run's pipeline while it runs, signal corrections, the Confluence approval view ────
+
+export type PipelineStep = { step_id: string; kind: string; status: string; started_at: string | null; completed_at: string | null;
+                             duration_s: number; tokens: number; cost_usd: number; attempts: number; items: number; last_error: string | null };
+export type PipelineLane = { region: string | null; tier: number | null; index: number; status: "queued" | "running" | string;
+                             series: number | null; findings: number | null; reason: string | null; seconds: number | null };
+export type PipelineView = { workflow_run_id: string; vigil_run_id: string | null; workflow_status: string | null; vigil_status: string | null;
+                             report_version: number | null; trigger: string; dry_run: boolean; counts: Record<string, number>;
+                             steps: PipelineStep[]; lanes: PipelineLane[]; totals: { tokens: number; cost_usd: number } };
+export const taskPipelineUrl = (taskId: string, workflowRunId: string) =>
+  `${VIGIL}/tasks/${enc(taskId)}/runs/${enc(workflowRunId)}/pipeline`;
+
+/** The pipeline's steps as the run view draws them: name, whether a model may run, words. */
+const STEP_WORDS: Record<string, { name: string; model: boolean }> = {
+  scope: { name: "Scope", model: false }, regions: { name: "Regions", model: false },
+  collect_region: { name: "Collect + Detect", model: false }, fan_in: { name: "Peers + Group + Health", model: false },
+  validate: { name: "Validate", model: true }, impact: { name: "Impact", model: false }, render: { name: "Render", model: false },
+  publish: { name: "Approve · Publish", model: false }, root_cause: { name: "Root cause", model: true }, learn: { name: "Learn", model: false },
+};
+
+/** A duration in a few characters: "3 s", "4 m 10 s", "1 h 2 m". */
+export function durationText(s: number | null | undefined): string {
+  if (s === null || s === undefined || !Number.isFinite(s) || s <= 0) return "—";
+  if (s < 60) return `${Math.round(s)} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} m ${Math.round(s % 60)} s`;
+  return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} m`;
+}
+
+export function stepState(status: string): "done" | "running" | "waiting" | "failed" | "todo" {
+  const st = status.toLowerCase();
+  if (["completed", "complete", "succeeded", "skipped"].includes(st)) return "done";
+  if (["running", "leased"].includes(st)) return "running";
+  if (["waiting", "blocked", "awaiting_approval"].includes(st)) return "waiting";
+  if (["failed", "deadlettered", "cancelled"].includes(st)) return "failed";
+  return "todo";
+}
+
+/** The pipeline's step rows as run-view nodes: state, time, tokens and cost per step. */
+export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes">) {
+  return view.steps.map((s) => {
+    const w = STEP_WORDS[s.step_id] ?? { name: s.step_id.replace(/_/g, " "), model: false };
+    const tok = s.tokens > 0 ? `${s.tokens >= 1000 ? `${(s.tokens / 1000).toFixed(1)}k` : s.tokens} tok · $${s.cost_usd.toFixed(2)}`
+      : w.model ? (s.step_id === "root_cause" ? "capped · 0 tok" : "model on ties · 0 tok") : "0 tok";
+    const done = s.step_id === "collect_region" ? view.lanes.filter((l) => l.status === "done" || l.status === "completed").length : null;
+    return { key: s.step_id, name: w.name, state: stepState(s.status), model: w.model, tok,
+             meta: durationText(s.duration_s),
+             count: s.step_id === "collect_region" && view.lanes.length ? `${done} / ${view.lanes.length} regions` : s.items > 1 ? `${s.items} items` : undefined,
+             error: s.last_error, attempts: s.attempts };
+  });
+}
+
+/** The pipeline's region lanes grouped as the run view draws them (one lane per group, tier order). */
+export function lanesFromPipeline(lanes: PipelineLane[], catalogue: Pick<VigilRegion, "key" | "groups" | "tier">[],
+                                  groupTiers: Record<string, number | null>): LaneView[] {
+  const cat = new Map(catalogue.map((r) => [r.key, r]));
+  const out = new Map<string, LaneView>();
+  for (const l of [...lanes].sort((a, b) => a.index - b.index)) {
+    const key = l.region ?? `#${l.index}`;
+    const groups = cat.get(key)?.groups ?? [];
+    const tier = l.tier ?? cat.get(key)?.tier ?? 2;
+    const group = [...groups].sort((a, b) => (groupTiers[a] ?? 9) - (groupTiers[b] ?? 9) || a.localeCompare(b))[0];
+    const name = group ?? `Tier ${tier}`;
+    const lane = out.get(name) ?? { name, tier: group ? (groupTiers[group] ?? tier) : tier, regions: [] };
+    const st = l.status.toLowerCase();
+    const state = ["done", "completed", "collected"].includes(st) ? "done" : st === "running" ? "running"
+      : ["failed", "not_collected", "deadlettered"].includes(st) ? "failed" : "queued";
+    lane.regions.push({ key, state });
+    out.set(name, lane);
+  }
+  return [...out.values()].sort((a, b) => (a.tier ?? 9) - (b.tier ?? 9) || a.name.localeCompare(b.name));
+}
+
+export const SIGNAL_KINDS = ["availability", "latency", "errors", "traffic", "saturation", "queue", "business", "other"];
+export const SIGNAL_DIRECTIONS: { key: string; label: string }[] = [
+  { key: "down_bad", label: "lower is bad" }, { key: "up_bad", label: "higher is bad" }, { key: "both", label: "both" }];
+export const signalPath = (setId: string, signalId: string) => `${VIGIL}/signal-sets/${enc(setId)}/signals/${enc(signalId)}`;
+
+export type PublishView = { consent_id: string; status: string; op: string | null; space: string | null; title: string | null;
+                            vigil_run_id: string | null; report_path: string | null; report_version: number | null;
+                            report?: "available" | "report_expired" | "unreadable" | string; detail?: string;
+                            diff: string | null; page_unreadable?: string };
+export const confluenceViewUrl = (runId: string, consentId: string) => `${VIGIL}/runs/${enc(runId)}/confluence/${enc(consentId)}`;
+
+/** A decision that is a Vigil Confluence publish (vigil/publish.py): its run and consent, else null. */
+export function vigilPublishOf(recommendation: Record<string, unknown> | null | undefined): { runId: string; consentId: string } | null {
+  const r = recommendation ?? {};
+  return typeof r.vigil_run_id === "string" && typeof r.consent_id === "string" && r.vigil_run_id && r.consent_id
+    ? { runId: r.vigil_run_id, consentId: r.consent_id } : null;
+}
+
+// ── S5: health skills, root cause, Create fix, feedback ─────────────────────────────────────────
+
+export type HealthSkillItem = { skill_key: string; label: string; summary: string; enabled: boolean; version: number | null;
+                                name: string | null; services: string[] | "*" | null };
+export type HealthSkillModel = { name?: string; version?: string | number; services?: string[] | "*"; skill_key?: string;
+                                 investigate?: { repos?: { name?: string; repo?: string; path?: string; service?: string; [k: string]: unknown }[];
+                                                 logs?: { source?: string; query?: string; service?: string; [k: string]: unknown }[];
+                                                 hosts?: { name?: string; service?: string; kind?: string; mcp_server?: string; secret_ref?: string; [k: string]: unknown }[];
+                                                 runbooks?: ({ url?: string; title?: string; service?: string } | string)[];
+                                                 owners?: { team?: string; oncall?: string; channel?: string; [k: string]: unknown }[] };
+                                 [k: string]: unknown };
+export type SkillProposal = { skill_key: string; status: string; decision_id: string; consent_id: string; diff: string; origin: string;
+                              live: { ok: boolean; checks?: { sli?: string; signal?: string; returns_data?: boolean; plausible?: boolean; note?: string }[]; error?: string } | null;
+                              review: { by?: string; note?: string } | null; document: string };
+export const healthSkillsUrl = () => `${VIGIL}/health-skills`;
+export const healthSkillUrl = (key: string) => `${VIGIL}/health-skills/${enc(key)}`;
+export const healthSkillDemoUrl = () => `${VIGIL}/health-skills/demo`;
+export const healthSkillSchemaUrl = () => `${VIGIL}/health-skills/schema`;
+
+/** A health skill's investigation context for a problem's services: what root cause reads. */
+export function skillContextFor(model: HealthSkillModel | null | undefined, services: string[]) {
+  const inv = model?.investigate ?? {};
+  const mine = (e: { service?: string } | string) => typeof e === "string" || !e.service || e.service === "*" || services.includes(e.service);
+  return { repos: (inv.repos ?? []).filter(mine), logs: (inv.logs ?? []).filter(mine), hosts: (inv.hosts ?? []).filter(mine),
+           runbooks: (inv.runbooks ?? []).filter(mine), owners: (inv.owners ?? []).filter((o) => mine(o as { service?: string })) };
 }

@@ -21,6 +21,7 @@ import { automatedChecksLine, ChecksFailing, checksFailingOf, failingGateLabels,
 import { architectureDocOf } from "../lib/architecture";
 import { AreaLink } from "./area-link";
 import { linkTo, navigate } from "./agents/live-util";
+import { vigilPublishOf } from "../lib/vigil";
 import { designHref } from "./workflows/design-review";
 import { reviewPatch } from "./agents/presence-pill";
 import { useAttention } from "../lib/agents-live";
@@ -1817,6 +1818,8 @@ function DecisionCardDetails({
   // is elsewhere (Govern, Setup), and the engine offers only Dismiss.
   const refusal = decision.kind === "refusal";
   const guidance = decision.guidance ?? null;
+  // A Vigil Confluence publish holds a reference only: the change is shown on its own page.
+  const vigilPublish = vigilPublishOf(decision.recommendation as Record<string, unknown>);
   const estimatedCost =
     typeof decision.costSummary.estimated_usd_micros === "number"
       ? decision.costSummary.estimated_usd_micros
@@ -1941,6 +1944,13 @@ function DecisionCardDetails({
             </a>
           ) : null}
         </div>
+      ) : null}
+      {vigilPublish ? (
+        <p className="dq-effect">
+          <a href={linkTo({ area: "health", view: "reports", run: vigilPublish.runId, publish: vigilPublish.consentId,
+                            decision: isPending ? decision.id : null }, orgId)}
+             data-testid="decision-vigil-publish">See the page change, rendered now from the run's report</a>
+        </p>
       ) : null}
       {preview && !refusal ? <ActionPreview preview={preview} /> : null}
       <HeldArguments recommendation={rec} />

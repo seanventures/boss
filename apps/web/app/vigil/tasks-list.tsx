@@ -26,7 +26,8 @@ import { useIdentity } from "../../components/identity/identity-provider";
 import { vgWrite } from "./write";
 
 export function TasksTab({ selected, onRun, onNew, onSelect }: {
-  projectId: string; selected: string | null; onRun: (runId: string) => void; onNew: () => void; onSelect: (taskId: string | null) => void;
+  projectId: string; selected: string | null; onRun: (runId: string | null, workflowRunId?: string | null) => void; onNew: () => void;
+  onSelect: (taskId: string | null) => void;
 }) {
   const tasks = useVigilRead<{ tasks: VigilTask[] }>(tasksUrl(), 15_000);
   const all = tasks.data?.tasks ?? [];
@@ -107,7 +108,7 @@ function RunNow({ task, onChanged }: { task: VigilTask; onChanged: () => void })
 }
 
 function TaskDetail({ taskId, onBack, onRun, onChanged }: {
-  taskId: string; onBack: () => void; onRun: (runId: string) => void; onChanged: () => void;
+  taskId: string; onBack: () => void; onRun: (runId: string | null, workflowRunId?: string | null) => void; onChanged: () => void;
 }) {
   const here = useHere();
   const task = useVigilRead<{ task: VigilTask }>(taskUrl(taskId), 15_000);
@@ -193,8 +194,8 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
               <thead><tr><th>Started</th><th>Why</th><th>Period</th><th>State</th><th>Found</th><th /></tr></thead>
               <tbody>
                 {(runs.data?.runs ?? []).map((r) => (
-                  <tr key={r.workflow_run_id} data-testid={`vg-task-run-${r.workflow_run_id}`} data-clickable={r.vigil_run_id ? "true" : undefined}
-                      onClick={() => { if (r.vigil_run_id) onRun(r.vigil_run_id); }}>
+                  <tr key={r.workflow_run_id} data-testid={`vg-task-run-${r.workflow_run_id}`} data-clickable="true"
+                      onClick={() => onRun(r.vigil_run_id, r.workflow_run_id)}>
                     <td className="vg-mono vg-nowrap">{r.created_at?.replace("T", " ").slice(0, 16) ?? "—"}</td>
                     <td>{{ schedule: "Schedule", run_now: "Run now", rerun: "Rerun", dry_run: "Dry run" }[r.trigger] ?? r.trigger}
                       <div className="vg-s">{r.trigger === "schedule" ? "on schedule" : `by ${who(r.actor)}`} · v{r.task_version}</div></td>
@@ -203,9 +204,8 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
                       {r.vigil_status ?? r.workflow_status ?? "starting"}</Pill></td>
                     <td className="vg-s">{r.vigil_status === "complete" ? countsText(r.counts) : "—"}</td>
                     <td onClick={(e) => e.stopPropagation()}>
-                      {r.vigil_run_id ? <Btn icon={ArrowRight} testId={`vg-task-run-open-${r.workflow_run_id}`} onClick={() => onRun(r.vigil_run_id as string)}>Open</Btn>
-                        : <a className="button secondary vg-sm" href={here({ area: "delivery_workflows", wfr: r.workflow_run_id, view: null, task: null })}
-                             title="Every step of this run, its time and tokens, in Workflows"><FlowArrow size={15} aria-hidden />Workflow run</a>}
+                      <Btn icon={ArrowRight} testId={`vg-task-run-open-${r.workflow_run_id}`} title="Its steps, time, tokens and region lanes, live while it runs"
+                           onClick={() => onRun(r.vigil_run_id, r.workflow_run_id)}>Open</Btn>
                     </td>
                   </tr>
                 ))}

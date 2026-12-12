@@ -17,13 +17,13 @@ import {
 } from "@phosphor-icons/react";
 
 import {
-  SOURCE_KINDS, getIn, groupsUrl, regionsUrl, scheduleOf, selectorText, settingsUrl, signalSetsUrl, sourcesUrl, storeHealthUrl,
+  SOURCE_KINDS, getIn, groupsUrl, healthSkillsUrl, regionsUrl, scheduleOf, selectorText, settingsUrl, signalSetsUrl, sourcesUrl, storeHealthUrl,
   taskRunsUrl, taskUrl, tasksUrl, timezoneSuspect, withSuspect,
   type RegionSelector, type ResolvedSelector, type SettingsView, type SignalDraft, type SignalSet, type SourceKind, type TaskDefinition,
-  type TaskRun, type VigilGroup, type VigilRegion, type VigilSource, type VigilTask,
+  type HealthSkillItem, type TaskRun, type VigilGroup, type VigilRegion, type VigilSource, type VigilTask,
 } from "../../lib/vigil";
-import { Btn, Card, Chip, Pill, useHere, useVigilRead } from "./kit";
-import { HEALTH_SKILL_KIND, draftWithBoss } from "./health-models";
+import { Btn, Card, Chip, Pill, ReadError, useHere, useVigilRead } from "./kit";
+import { DraftSheet } from "./skill-editor";
 import { vgWrite } from "./write";
 import { useTimezoneSuspects } from "./health-home";
 
@@ -60,6 +60,8 @@ export type Draft = {
   retentionDays: number | null;
   budget: number | null;
   periodDays: number;
+  /** Health skills attached (S5: references to the Operations project's skills, current version at each run). */
+  skills: string[];
   /** Set once the task exists (Try it makes it, on demand, so the dry run has something to run). */
   taskId: string | null;
   taskVersion: number | null;
@@ -71,7 +73,7 @@ export function definitionOf(d: Draft): TaskDefinition {
     ? { space: d.confluenceSpace.trim(), ...(d.confluenceTitle.trim() ? { title: d.confluenceTitle.trim() } : {}) } : null;
   return {
     name: d.name.trim(), description: d.purpose.trim(), signal_set_id: d.signalSet?.id ?? "", source_id: d.sourceId || undefined,
-    region_selector: d.selector, health_model: { standard: true, skills: [] }, period: { days: d.periodDays },
+    region_selector: d.selector, health_model: { standard: true, skills: (d.skills ?? []).map((k) => ({ skill_key: k })) }, period: { days: d.periodDays },
     outputs: { internal: true, confluence: conf }, retention_days: d.retentionDays, budget_usd: d.budget,
     run_as: "service", approval: { publish: conf ? "person" : "auto" }, schedule: scheduleOf(d.schedule),
   };
@@ -98,7 +100,7 @@ export function NewTask({ projectId, onClose, onCreated }: {
   const [d, setD] = useState<Draft>({
     name: "Weekly health & anomaly report", purpose: "", dashboard: "", sourceId: "", signalSet: null,
     selector: { groups: [] }, schedule: { kind: "weekly", time: "07:00", day: 0, tz },
-    confluence: false, confluenceSpace: "", confluenceTitle: "", retentionDays: null, budget: null, periodDays: 7,
+    confluence: false, confluenceSpace: "", confluenceTitle: "", retentionDays: null, budget: null, periodDays: 7, skills: [],
     taskId: null, taskVersion: null,
   });
   const patch = (p: Partial<Draft>) => setD((cur) => ({ ...cur, ...p }));
@@ -402,19 +404,28 @@ function RegionsStep({ d, patch }: StepProps) {
   );
 }
 
-function ModelStep({ projectId }: StepProps & { projectId: string }) {
-  const skills = useVigilRead<{ items: { id: string; kind: string; description: string }[] }>(
-    projectId ? `/v1/skills?project_id=${encodeURIComponent(projectId)}` : null, 300_000);
-  const mine = (skills.data?.items ?? []).filter((s) => s.kind === HEALTH_SKILL_KIND);
+function ModelStep({ d, patch }: StepProps & { projectId: string }) {
+  // S5: the Operations project's health skills; a task holds references, read at each run's scope.
+  const skills = useVigilRead<{ skills: HealthSkillItem[] }>(healthSkillsUrl(), 300_000);
+  const [drafting, setDrafting] = useState(false);
+  const mine = (skills.data?.skills ?? []).filter((s) => s.enabled);
+  const on = d.skills ?? [];
+  const toggle = (k: string) => patch({ skills: on.includes(k) ? on.filter((x) => x !== k) : [...on, k] });
   return (
     <Card title="4 · Health model" testId="vg-new-model">
       <div className="vg-chips">
         <Chip on title="Availability first: weights and grades from Vigil settings">Standard (availability first)</Chip>
-        {mine.map((s) => <Chip key={s.id} on={false} disabled title={s.description}>skill: {s.id}</Chip>)}
-        <Chip on={false} testId="vg-new-skill-draft" onClick={() => draftWithBoss()}><Plus size={12} aria-hidden /> Draft a skill with BOSS</Chip>
+        {mine.map((s) => (
+          <Chip key={s.skill_key} on={on.includes(s.skill_key)} onClick={() => toggle(s.skill_key)} testId={`vg-new-skill-${s.skill_key}`}
+                title={`${s.summary}${s.version ? ` · v${s.version}, the current version at every run` : ""}`}>
+            skill: {s.name ?? s.skill_key}{s.services && s.services !== "*" ? ` · ${s.services.join(", ")}` : ""}</Chip>
+        ))}
+        <Chip on={false} testId="vg-new-skill-draft" onClick={() => setDrafting(true)}><Plus size={12} aria-hidden /> Draft a skill with BOSS</Chip>
       </div>
+      <ReadError error={skills.error} onRetry={skills.refresh} what="Health skills" />
       <p className="vg-note">A health skill overrides availability for the services it names and adds the repos, log sources and hosts root cause uses.
-        {mine.length ? " Approved skills attach to a task once their content is published to it." : " Everything uses the standard model until one is approved."}</p>
+        {mine.length ? " Each run reads the skill's current approved version and records it in the report." : " Everything uses the standard model until one is approved."}</p>
+      {drafting ? <DraftSheet onClose={() => setDrafting(false)} onProposed={skills.refresh} /> : null}
     </Card>
   );
 }

@@ -17,7 +17,10 @@
  * panel; the AI SRE tab is the capability ledger and the noise report. Both are drawn on the
  * server (their feeds are server reads), so opening one is a navigation, not a client tab switch.
  */
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { useGate } from "../../components/gated";
+import { PublishReview } from "./confluence";
+import { CreateFix, FeedbackBar, InvestigateButton, SkillContextCard, reposFor, skillsFor } from "./problem-actions";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft, ArrowRight, ArrowSquareOut, ChatCircleDots, FileText, Heartbeat, ListChecks, Lock, LockOpen, Plus,
@@ -28,8 +31,8 @@ import { openDockAbout } from "../../lib/dock-subject";
 import {
   GRADE_TONE, LEARNING_BASELINE_TIP, availText, contentReadError, dayLabel, isLearningBaseline, keptText, manifestUrl,
   openProblems, periodText, reportUrl, runFileUrl, runsUrl, setLegalHold, severityOf, shortDate, tasksUrl,
-  suspectsFromReport, timezoneNote,
-  type ReportDoc, type ReportProblem, type Sparkline, type TimezoneSuspect, type VigilManifest, type VigilRun,
+  suspectsFromReport, timezoneSuspect,
+  type HealthSkillModel, type ReportDoc, type ReportProblem, type Sparkline, type TimezoneSuspect, type VigilManifest, type VigilRun,
 } from "../../lib/vigil";
 import {
   Btn, Card, GradeLegend, GradeTile, Heatmap, Pill, ReadError, Spark, StoreLine, gradeOfAny, here, useHere, useVigilRead,
@@ -44,11 +47,14 @@ const VIEWS: HealthView[] = ["health", "reports", "problems", "incidents", "sre"
 /** Tabs drawn on the server: a press navigates so the server reads their feeds. */
 const SERVER_TABS = new Set<HealthView>(["incidents", "sre"]);
 
-export type HealthUrl = { view: HealthView; run: string | null; problem: string | null };
+export type HealthUrl = { view: HealthView; run: string | null; problem: string | null;
+  /** A pending Confluence publish of the run's report (its consent id) and the decision answering it. */
+  publish: string | null; decision: string | null };
 export function readHealthUrl(search: string): HealthUrl {
   const q = new URLSearchParams(search);
   const v = (q.get("view") ?? "health") as HealthView;
-  return { view: VIEWS.includes(v) ? v : "health", run: q.get("run"), problem: q.get("problem") };
+  return { view: VIEWS.includes(v) ? v : "health", run: q.get("run"), problem: q.get("problem"),
+           publish: q.get("publish"), decision: q.get("decision") };
 }
 
 /** A dry run's index row carries its task id with `-dry` (vigil/tasks.py DRY_SUFFIX): never a report. */
@@ -76,12 +82,20 @@ export function useTimezoneSuspects(): Record<string, TimezoneSuspect> {
  *  see restricted regions (the API leaves such runs out rather than saying they exist). */
 export const HIDDEN_RUN = "This run is not there: it was removed, or it covers restricted regions you are not allowed to see.";
 
-export function HealthHome({ incidents, sre }: {
+export function HealthHome({ actor, incidents, sre }: {
   projectId: string; actor: string; incidents?: React.ReactNode; sre?: React.ReactNode;
 }) {
   const router = useRouter();
   const [url, reread] = useUrlState(readHealthUrl);
-  const runs = useVigilRead<{ runs: VigilRun[] }>(runsUrl({ limit: 100 }), 30_000);
+  // EACH TAB ON ITS OWN PERMISSION (review of #541): the Vigil tabs need vigil:read, the folded
+  // Incidents and AI SRE tabs reliability:read, so a role that read Reliability keeps it here.
+  const canVigil = useGate("vigil:read").allowed;
+  const canReliability = useGate("reliability:read").allowed;
+  const runs = useVigilRead<{ runs: VigilRun[] }>(canVigil ? runsUrl({ limit: 100 }) : null, 30_000);
+  const landOnIncidents = !canVigil && canReliability && !SERVER_TABS.has(url.view);
+  useEffect(() => {
+    if (landOnIncidents) router.replace(here({ area: "health", view: "incidents", run: null, problem: null }));
+  }, [landOnIncidents, router]);
   const all = (runs.data?.runs ?? []).filter((r) => !isDryRun(r));
   const readable = all.filter((r) => r.status === "complete" && r.available);
   const latest = latestReadable(all);
@@ -99,15 +113,16 @@ export function HealthHome({ incidents, sre }: {
       router.push(here({ area: "health", view, run: null, problem: null }));
       return;
     }
-    go({ view: view === "health" ? null : view, problem: null, ...(view === "reports" ? { run: null } : {}) });
+    go({ view: view === "health" ? null : view, problem: null, publish: null, decision: null, ...(view === "reports" ? { run: null } : {}) });
   };
-  const tabs: HeadTab[] = [
+  const allTabs: HeadTab[] = [
     { key: "health", label: "Health", tip: "Fleet health for the latest period: grade, availability, groups, regions" },
     { key: "reports", label: "Reports", tip: "Every rendered report, kept until its retention date", count: readable.length || undefined },
     { key: "problems", label: "Problems", tip: "Grouped anomalies from the latest report", count: problems.length || undefined },
     { key: "incidents", label: "Incidents", tip: "On-call, the incident board, learning and autonomy policy (was Reliability)" },
     { key: "sre", label: "AI SRE", tip: "The AI SRE capability ledger and noise report (was AI SRE)" },
   ];
+  const tabs = allTabs.filter((t) => (SERVER_TABS.has(t.key as HealthView) ? canReliability : canVigil));
   const model = doc?.appendix.health_models?.[0];
 
   return (
@@ -126,27 +141,34 @@ export function HealthHome({ incidents, sre }: {
       <AreaHead area="vg" title="Health & Reports" tabs={tabs} active={url.view} onTab={setTab} />
       <ReadError error={runs.error} onRetry={runs.refresh} what="The run index" />
       {url.run && !focus && !waiting ? <p className="vg-note" role="status" data-testid="vg-run-hidden">{HIDDEN_RUN}</p> : null}
-      {url.view === "health" ? (
+      {landOnIncidents ? <Skeleton testId="vg-health-moving" /> : null}
+      {!canVigil && !SERVER_TABS.has(url.view) ? null : url.view === "health" ? (
         waiting ? <Skeleton testId="vg-health-loading" />
           : focus && doc ? (
             <FleetOverview run={focus} doc={doc} onOpenReport={() => go({ view: "reports", run: focus.run_id })}
                            onOpenProblem={(id) => go({ view: "problems", problem: id, run: focus.run_id })} />
           ) : focus ? <NoReportDoc run={focus} error={report.error} onRetry={report.refresh} /> : <NoReportsYet />
       ) : null}
-      {url.view === "reports" ? (
-        url.run && focus ? <ReportView run={focus} doc={doc} versions={all.filter((r) => r.task_id === focus.task_id && r.period_start === focus.period_start)}
+      {canVigil && url.view === "reports" ? (
+        url.run && url.publish ? <PublishReview runId={url.run} consentId={url.publish} decisionId={url.decision} actor={actor}
+                                                onBack={() => go({ publish: null, decision: null })} />
+        : url.run && focus ? <ReportView run={focus} doc={doc} versions={all.filter((r) => r.task_id === focus.task_id && r.period_start === focus.period_start)}
                                        onBack={() => go({ run: null })} onVersion={(id) => go({ run: id })} onChanged={runs.refresh} />
           : <ReportsList runs={all} loading={runs.loading} onOpen={(id) => go({ run: id })} onChanged={runs.refresh} />
       ) : null}
-      {url.view === "problems" ? (
+      {canVigil && url.view === "problems" ? (
         waiting ? <Skeleton testId="vg-problems-loading" /> : !focus ? <NoReportsYet />
-          : <ProblemsView run={focus} doc={doc} error={report.error} selected={url.problem} onSelect={(id) => go({ problem: id })} />
+          : <ProblemsView run={focus} doc={doc} error={report.error} selected={url.problem} onSelect={(id) => go({ problem: id })}
+                          onChanged={() => { runs.refresh(); report.refresh(); }} />
       ) : null}
     </div>
     {/* The folded tabs render beside the Vigil frame, not inside it: exactly the sections and
         styles they had as their own areas. */}
-    {url.view === "incidents" ? (incidents ?? <Skeleton testId="vg-incidents-loading" />) : null}
-    {url.view === "sre" ? (sre ?? <Skeleton testId="vg-sre-loading" />) : null}
+    {url.view === "incidents" && canReliability ? (incidents ?? <Skeleton testId="vg-incidents-loading" />) : null}
+    {url.view === "sre" && canReliability ? (sre ?? <Skeleton testId="vg-sre-loading" />) : null}
+    {SERVER_TABS.has(url.view) && !canReliability ? (
+      <p className="vg-note" data-testid="vg-no-reliability">Incidents and AI SRE need permission to read reliability (reliability:read).</p>
+    ) : null}
     </>
   );
 }
@@ -357,12 +379,13 @@ export function ProblemCard({ p, onOpen }: { p: ReportProblem; onOpen: () => voi
   );
 }
 
-function ProblemsView({ run, doc, error, selected, onSelect }: {
-  run: VigilRun; doc: ReportDoc | null; error: string | null; selected: string | null; onSelect: (id: string | null) => void;
+function ProblemsView({ run, doc, error, selected, onSelect, onChanged }: {
+  run: VigilRun; doc: ReportDoc | null; error: string | null; selected: string | null; onSelect: (id: string | null) => void; onChanged: () => void;
 }) {
   const problems = openProblems(doc);
   const one = selected ? problems.find((p) => p.id === selected) ?? null : null;
-  if (one) return <ProblemDetail run={run} p={one} onBack={() => onSelect(null)} />;
+  if (one) return <ProblemDetail run={run} p={one} onBack={() => onSelect(null)} suspects={suspectsFromReport(doc)}
+                                models={skillsFor(doc?.appendix.health_models, one.services)} onChanged={onChanged} />;
   return (
     <div className="vg-col" data-testid="vg-problems">
       <ReadError error={error} what="This run's problems" />
@@ -380,7 +403,11 @@ function ProblemsView({ run, doc, error, selected, onSelect }: {
 
 /** Screen 7: one problem. Its findings in the order they started, each with its validation
  *  checks; tickets; the root cause and the way to ask for one. */
-function ProblemDetail({ run, p, onBack }: { run: VigilRun; p: ReportProblem; onBack: () => void }) {
+function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged = () => {} }: {
+  run: VigilRun; p: ReportProblem; onBack: () => void; suspects?: Record<string, TimezoneSuspect>;
+  /** The health skills covering this problem's services (report appendix), for its context and fix. */
+  models?: HealthSkillModel[]; onChanged?: () => void;
+}) {
   const sev = severityOf(p.severity);
   const v = VERDICT[p.verdict] ?? VERDICT.unvalidated;
   const spark = sparkProps(p.sparkline);
@@ -396,6 +423,7 @@ function ProblemDetail({ run, p, onBack }: { run: VigilRun; p: ReportProblem; on
         <Pill tone={sev.tone}>{sev.word} · {p.severity}</Pill>
         <Pill tone={v.tone}>{v.word}</Pill>
       </div>
+      {run.tombstone || isDryRun(run) ? null : <FeedbackBar runId={run.run_id} p={p} hasCause={steps.length > 0} onDone={onChanged} />}
       <div className="vg-row">
         <Card title="Regions, in the order it started" testId="vg-problem-regions">
           {spark ? <Spark {...spark} label={`${p.sparkline?.signal ?? "signal"} in ${findings[0]?.region ?? "the origin region"}`} /> : null}
@@ -409,8 +437,9 @@ function ProblemDetail({ run, p, onBack }: { run: VigilRun; p: ReportProblem; on
                   {f.z !== null ? <Pill tone={f.severity >= 60 ? "bad" : "warn"}>z {f.z.toFixed(1)}</Pill> : null}
                   <Pill tone={(VERDICT[f.verdict] ?? VERDICT.unvalidated).tone}>{(VERDICT[f.verdict] ?? VERDICT.unvalidated).word}</Pill>
                   {isLearningBaseline(f) ? <LearningPill testId={`vg-finding-learning-${f.id}`} /> : null}
-                  {f.notes.some((n) => timezoneNote(n)) ? (
-                    <Pill tone="warn" title={f.notes.find((n) => timezoneNote(n))} testId={`vg-finding-tz-${f.id}`}>Timezone?</Pill>
+                  {f.region && suspects[f.region] ? (
+                    <Pill tone="warn" testId={`vg-finding-tz-${f.id}`}
+                          title={timezoneSuspect({ timezone: "UTC", timezone_suspect: suspects[f.region] })?.text}>Timezone?</Pill>
                   ) : null}
                 </span>
               </div>
@@ -442,15 +471,26 @@ function ProblemDetail({ run, p, onBack }: { run: VigilRun; p: ReportProblem; on
               <div className="vg-rca">
                 {steps.map(([k, val], i) => <React.Fragment key={k}>{i ? <i aria-hidden>→</i> : null}<span><b>{k}</b> · {val}</span></React.Fragment>)}
               </div>
+              {typeof p.root_cause?.suggested_fix === "string" && p.root_cause.suggested_fix
+                ? <p className="vg-note" data-testid="vg-rca-fix"><b>Suggested fix:</b> {p.root_cause.suggested_fix as string}</p> : null}
+              {p.root_cause?.engine ? <span className="vg-sub">{String(p.root_cause.engine)}{p.root_cause.model ? ` · ${String(p.root_cause.model)}` : ""}</span> : null}
+              {run.tombstone ? null : (
+                <div className="vg-acts">
+                  <CreateFix runId={run.run_id} p={p} repos={reposFor(models, p.services)} />
+                  <InvestigateButton runId={run.run_id} problemId={p.id} again onDone={onChanged} />
+                </div>
+              )}
             </>
           ) : (
             <>
-              <p className="vg-note">No root cause yet. Critical problems get one on their own (at most 3 a run); the rest wait for a click.</p>
+              <p className="vg-note">{p.root_cause?.status === "failed" ? String(p.root_cause.summary ?? "Root cause could not run.")
+                : "No root cause yet. Critical problems get one on their own (at most 3 a run); the rest wait for a click."}</p>
               <div className="vg-acts">
-                <Btn icon={ChatCircleDots} primary testId="vg-problem-ask-rca"
-                     title="A BOSS agent investigates with the repos, logs and hosts the health skill names"
+                {run.tombstone ? null : <InvestigateButton runId={run.run_id} problemId={p.id} onDone={onChanged} />}
+                <Btn icon={ChatCircleDots} testId="vg-problem-ask-rca"
+                     title="Talk it through with a BOSS agent instead: it can look at the repos, logs and hosts the health skill names"
                      onClick={() => ask(`Find the root cause of Vigil problem "${p.title}" (run ${run.run_id}, problem ${p.id}), using the health skill's repos, logs and hosts.`)}>
-                  Find the root cause</Btn>
+                  Ask BOSS</Btn>
               </div>
             </>
           )}
@@ -464,6 +504,7 @@ function ProblemDetail({ run, p, onBack }: { run: VigilRun; p: ReportProblem; on
           )) : <p className="vg-note">No tickets in the window share a service, region or error signature.</p>}
         </Card>
       </div>
+      <SkillContextCard models={models} services={p.services} />
       <StoreLine run={run} />
     </div>
   );

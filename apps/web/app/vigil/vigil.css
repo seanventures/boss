@@ -93,7 +93,10 @@ a.button.vg-sm, a.button.vg-sm:hover { text-decoration: none; }
 .vg-gval[data-tone="mut"] { color: var(--muted); }
 
 /* heatmap: regions x days */
-.vg-hm-wrap { overflow-x: auto; }
+/* PHONE WIDTH: the heatmap scrolls inside its own box; `contain: inline-size` keeps its 420px
+   minimum from sizing the card, the area and the shell's grid track, so the page never scrolls
+   sideways (review of #541). */
+.vg-hm-wrap { overflow-x: auto; max-width: 100%; min-width: 0; contain: inline-size; overscroll-behavior-x: contain; }
 .vg-hm { display: grid; gap: 3px; font-size: 11.5px; align-items: center; min-width: 420px; }
 .vg-hm .vg-hm-h { color: var(--faint); font: 600 10px var(--sans); letter-spacing: 0.08em; text-transform: uppercase; text-align: center; }
 .vg-hm .vg-hm-rn { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -172,6 +175,11 @@ a.button.vg-sm, a.button.vg-sm:hover { text-decoration: none; }
 .vg-code { font: 12px/1.55 var(--mono); background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
   padding: 10px 12px; white-space: pre; overflow-x: auto; color: var(--muted); margin: 0; }
 .vg-code b { color: var(--accent-text); font-weight: 500; }
+.vg-diff { max-height: 60vh; overflow: auto; contain: inline-size; }
+.vg-diff span { display: block; }
+.vg-diff .vg-d-add { color: var(--green); background: color-mix(in srgb, var(--green) 10%, transparent); }
+.vg-diff .vg-d-del { color: var(--red); background: color-mix(in srgb, var(--red) 10%, transparent); }
+.vg-diff .vg-d-hunk { color: var(--faint); }
 
 /* settings */
 .vg-knob { display: grid; grid-template-columns: minmax(160px, 220px) minmax(0, 1fr); gap: 4px 14px; align-items: start;

@@ -6,14 +6,76 @@
  * shows what changed (added, changed, removed panels) and applies only when a person says so.
  */
 import React, { useState } from "react";
-import { ArrowsClockwise, Check, Plus } from "@phosphor-icons/react";
+import { ArrowsClockwise, Check, PencilSimple, Plus } from "@phosphor-icons/react";
 
-import { Empty, Skeleton } from "../infra/kit";
-import { shortDate, signalSetUrl, signalSetsUrl, type SignalDiff, type SignalDraft, type SignalSet } from "../../lib/vigil";
-import { Btn, Card, Pill, ReadError, useVigilRead } from "./kit";
+import { Drawer, DrawerSection, Empty, Skeleton } from "../infra/kit";
+import {
+  SIGNAL_DIRECTIONS, SIGNAL_KINDS, shortDate, signalPath, signalSetUrl, signalSetsUrl, type SignalDiff, type SignalDraft, type SignalSet,
+} from "../../lib/vigil";
+import { Btn, Card, Chip, Pill, ReadError, useVigilRead } from "./kit";
 import { vgWrite } from "./write";
 
 const DIRECTION: Record<string, string> = { up_bad: "higher is bad", down_bad: "lower is bad", both: "both" };
+const PLANES: { key: string | null; label: string; tip: string }[] = [
+  { key: "data", label: "data plane", tip: "Serves customers: its failures are customer-facing" },
+  { key: "control", label: "control plane", tip: "Manages the service (deploys, config): customers notice later, if at all" },
+  { key: null, label: "not said", tip: "Neither: read on its own" }];
+
+/**
+ * CORRECT ONE SIGNAL (S4 PATCH /signal-sets/{set}/signals/{signal}): a person sets the kind, the
+ * direction and the plane the import guessed; the signal stops needing review and the set gets a
+ * new version, so tasks pinned to the old one are unchanged.
+ */
+export function SignalFix({ setId, signal, onClose, onSaved }: {
+  setId: string; signal: SignalDraft; onClose: () => void; onSaved: (set: SignalSet) => void;
+}) {
+  const [kind, setKind] = useState(signal.kind);
+  const [direction, setDirection] = useState(signal.direction);
+  const [plane, setPlane] = useState<string | null>(signal.plane);
+  const [busy, setBusy] = useState(false);
+  const changes: Record<string, string | null> = {};
+  if (kind !== signal.kind) changes.kind = kind;
+  if (direction !== signal.direction) changes.direction = direction;
+  if (plane !== signal.plane) changes.plane = plane;
+  // Confirming as it is still clears "needs you": send what it is.
+  const body = Object.keys(changes).length ? changes : { kind, direction };
+  const save = async () => {
+    setBusy(true);
+    const got = await vgWrite<{ signal_set: SignalSet }>(signalPath(setId, signal.id), body, "Save the signal", "PATCH",
+                                                        { done: "Signal saved: a new version of the set" });
+    setBusy(false);
+    if (got.ok && got.body) onSaved(got.body.signal_set);
+  };
+  return (
+    <Drawer label={`Signal ${signal.panel_title || signal.title}`} testId="vg-signal-fix" onClose={onClose}
+            head={<span className="vg-head"><b>{signal.panel_title || signal.title}</b>{signal.needs_review ? <Pill tone="warn">needs you</Pill> : null}</span>}>
+      {signal.reasons.length ? (
+        <DrawerSection label="Why it was guessed this way" testId="vg-signal-fix-why">
+          <ul className="vg-col" style={{ gap: 2, margin: 0, paddingLeft: 18 }}>{signal.reasons.slice(-4).map((r, i) => <li key={i} className="vg-note">{r}</li>)}</ul>
+        </DrawerSection>
+      ) : null}
+      <DrawerSection label="Kind" testId="vg-signal-fix-kind">
+        <p className="vg-note">Which detectors read it, and how it counts toward health.</p>
+        <div className="vg-tags">{SIGNAL_KINDS.map((k) => (
+          <Chip key={k} on={kind === k} onClick={() => setKind(k)} testId={`vg-signal-kind-${k}`}>{k}</Chip>))}</div>
+      </DrawerSection>
+      <DrawerSection label="Direction" testId="vg-signal-fix-direction">
+        <p className="vg-note">Which way is bad: a drop in availability, a rise in latency.</p>
+        <div className="vg-tags">{SIGNAL_DIRECTIONS.map((d) => (
+          <Chip key={d.key} on={direction === d.key} onClick={() => setDirection(d.key)} testId={`vg-signal-dir-${d.key}`}>{d.label}</Chip>))}</div>
+      </DrawerSection>
+      <DrawerSection label="Plane" testId="vg-signal-fix-plane">
+        <div className="vg-tags">{PLANES.map((p) => (
+          <Chip key={p.key ?? "none"} on={plane === p.key} title={p.tip} onClick={() => setPlane(p.key)}
+                testId={`vg-signal-plane-${p.key ?? "none"}`}>{p.label}</Chip>))}</div>
+      </DrawerSection>
+      <div className="vg-acts">
+        <Btn icon={Check} primary busy={busy} permission="vigil:manage" onClick={save} testId="vg-signal-fix-save"
+             title="Saves a new version of the signal set">{Object.keys(changes).length ? "Save" : "Confirm as it is"}</Btn>
+      </div>
+    </Drawer>
+  );
+}
 
 export function SignalsTab({ onNew }: { projectId: string; onNew: () => void }) {
   const sets = useVigilRead<{ signal_sets: SignalSet[] }>(signalSetsUrl(), 60_000);
@@ -57,6 +119,7 @@ function SignalSetView({ id, onChanged }: { id: string; onChanged: () => void })
   const [text, setText] = useState("");
   const [diff, setDiff] = useState<SignalDiff | null>(null);
   const [busy, setBusy] = useState(false);
+  const [fixing, setFixing] = useState<SignalDraft | null>(null);
   const ss = one.data?.signal_set;
   const reimport = async (apply: boolean) => {
     const t = text.trim();
@@ -80,7 +143,7 @@ function SignalSetView({ id, onChanged }: { id: string; onChanged: () => void })
       <Card title={ss.name} sub={`v${ss.version}${ss.region_variable ? ` · $${ss.region_variable} → region` : ""}`}>
         <div className="vg-table-wrap">
           <table className="vg-table">
-            <thead><tr><th>Panel</th><th>Kind</th><th>Direction</th><th>Query</th></tr></thead>
+            <thead><tr><th>Panel</th><th>Kind</th><th>Direction</th><th>Query</th><th /></tr></thead>
             <tbody>
               {(ss.signals ?? []).map((x: SignalDraft) => (
                 <tr key={x.id} data-testid={`vg-signal-${x.id}`}>
@@ -89,12 +152,16 @@ function SignalSetView({ id, onChanged }: { id: string; onChanged: () => void })
                     {x.needs_review ? <Pill tone="warn" title={x.reasons.join("; ")}>needs you</Pill> : null}</span></td>
                   <td>{DIRECTION[x.direction] ?? x.direction}</td>
                   <td className="vg-mono vg-s" style={{ maxWidth: 360, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={x.query}>{x.query}</td>
+                  <td><Btn icon={PencilSimple} testId={`vg-signal-edit-${x.id}`} permission="vigil:manage"
+                           title="Correct its kind, direction or plane" onClick={() => setFixing(x)}>{x.needs_review ? "Review" : "Correct"}</Btn></td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       </Card>
+      {fixing ? <SignalFix setId={id} signal={fixing} onClose={() => setFixing(null)}
+                           onSaved={() => { setFixing(null); one.refresh(); onChanged(); }} /> : null}
       <Card title="Re-import" sub="see what changed on the dashboard before anything is replaced" testId="vg-set-reimport">
         <textarea className="textarea" rows={3} value={text} placeholder={ss.imported_from === "grafana" ? "empty: read it again from Grafana; or paste a newer JSON" : "paste the newer dashboard JSON"}
                   onChange={(e) => { setText(e.target.value); setDiff(null); }} data-testid="vg-set-reimport-input" />

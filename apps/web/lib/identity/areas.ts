@@ -14,7 +14,9 @@ import type { AreaId } from "../area-ids";
 import type { Permission } from "./permissions.gen";
 
 export type AreaAccess =
-  | { readonly permission: Permission }
+  /** `alsoBy`: the area also opens for any of these (an area that folded others in keeps their
+   *  audience: Health & Reports opens with reliability:read for Reliability's old readers). */
+  | { readonly permission: Permission; readonly alsoBy?: readonly Permission[] }
   | { readonly authenticated: true };
 
 const p = (permission: Permission): AreaAccess => ({ permission });
@@ -46,7 +48,9 @@ export const AREA_ACCESS: Readonly<Record<AreaId, AreaAccess>> = {
   // Operation Vigil (BOSSAPP-1678). The Incidents and AI SRE tabs inside Health & Reports (what
   // Reliability and AI SRE were) gate on reliability:read themselves.
   tasks: p("vigil:read"),
-  health: p("vigil:read"),
+  // Health & Reports holds what Reliability and AI SRE were: whoever could read those still opens
+  // it (their tabs), even without vigil:read (review of #541).
+  health: { permission: "vigil:read", alsoBy: ["reliability:read"] },
   reliability: p("reliability:read"), // legacy id, redirects to Health & Reports › Incidents
   "ai-sre": p("reliability:read"), // legacy id, redirects to Health & Reports › AI SRE
   reports: p("activity:read"),

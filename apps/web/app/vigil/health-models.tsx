@@ -15,17 +15,16 @@
  * it against live data, proposes every change as a diff), so "Draft with BOSS" opens that agent.
  */
 import React, { useState } from "react";
-import { ArrowSquareOut, ChatCircleDots, GitBranch, Plus, SlidersHorizontal } from "@phosphor-icons/react";
+import { ChatCircleDots, FileArrowUp, GitBranch, PencilSimple, Plus, SlidersHorizontal } from "@phosphor-icons/react";
 
 import { Empty, Sheet, Skeleton } from "../infra/kit";
 import { openDockAbout } from "../../lib/dock-subject";
 import {
-  GRADE_TONE, getIn, settingsUrl, type Cutoffs, type SettingsView,
+  GRADE_TONE, getIn, healthSkillsUrl, settingsUrl, type Cutoffs, type HealthSkillItem, type SettingsView,
 } from "../../lib/vigil";
 import { Btn, Card, Pill, ReadError, useHere, useVigilRead } from "./kit";
+import { DraftSheet, RepoSheet, SkillEditor } from "./skill-editor";
 
-type SkillItem = { id: string; kind: string; enabled: boolean; source: string; description: string;
-                   provenance?: Record<string, unknown>; publisher?: Record<string, unknown> };
 
 export const HEALTH_SKILL_KIND = "health_model";
 const WEIGHT_WORDS: [string, string][] = [
@@ -46,11 +45,13 @@ export function draftWithBoss(question = DRAFT_QUESTION): void {
 export function HealthModelsTab({ projectId }: { projectId: string }) {
   const here = useHere();
   const settings = useVigilRead<SettingsView>(settingsUrl(), 120_000);
-  const skills = useVigilRead<{ items: SkillItem[] }>(projectId ? `/v1/skills?project_id=${encodeURIComponent(projectId)}` : null, 120_000);
+  // S5: the health skills of the org's Operations project, each with its current version.
+  const skills = useVigilRead<{ skills: HealthSkillItem[] }>(healthSkillsUrl(), 120_000);
   const [adding, setAdding] = useState(false);
+  const [sheet, setSheet] = useState<null | { kind: "draft"; name?: string } | { kind: "file"; key: string | null } | { kind: "repo" }>(null);
   const health = (getIn(settings.data?.effective, "health") ?? null) as null | {
     weights: Record<string, number>; grades: Cutoffs; availability_cap: number | null };
-  const mine = (skills.data?.items ?? []).filter((s) => s.kind === HEALTH_SKILL_KIND);
+  const mine = skills.data?.skills ?? [];
   const max = Math.max(...WEIGHT_WORDS.map(([k]) => Number(health?.weights?.[k] ?? 0)), 0.0001);
   const c = health?.grades;
 
@@ -62,8 +63,8 @@ export function HealthModelsTab({ projectId }: { projectId: string }) {
         <span className="vg-spacer" />
         <Btn icon={ChatCircleDots} testId="vg-draft-with-boss"
              title="A BOSS agent drafts it with you: it can read your metrics, dashboards, repos and logs, and proposes the skill as a diff"
-             onClick={() => draftWithBoss()}>Draft with BOSS</Btn>
-        <Btn icon={Plus} primary permission="skill:manage" testId="vg-add-skill" title="Add a health skill" onClick={() => setAdding(true)}>Health skill</Btn>
+             onClick={() => setSheet({ kind: "draft" })}>Draft with BOSS</Btn>
+        <Btn icon={Plus} primary permission="vigil:manage" testId="vg-add-skill" title="Add a health skill" onClick={() => setAdding(true)}>Health skill</Btn>
       </div>
       <div className="vg-row">
         <Card title="Standard model" testId="vg-standard-model"
@@ -101,30 +102,36 @@ export function HealthModelsTab({ projectId }: { projectId: string }) {
           )}
         </Card>
         <section className="vg-card vg-pad vg-col" style={{ flex: "2 1 520px" }} data-testid="vg-skills">
-          <div className="vg-head"><h3 className="vg-h3">Health skills</h3><span className="vg-sub">{mine.length} in this project</span></div>
+          <div className="vg-head"><h3 className="vg-h3">Health skills</h3><span className="vg-sub">{mine.length} in the Operations project</span></div>
           <ReadError error={skills.error} onRetry={skills.refresh} what="Health skills" />
           {skills.loading ? <Skeleton testId="vg-skills-loading" /> : !mine.length ? (
             <Empty testId="vg-skills-empty">
               No health skills yet: every service uses the standard model. A skill overrides availability for the services it
               names and tells root cause where to look (repos, logs, hosts by vault reference, runbook, owner).
               <div className="vg-acts" style={{ marginTop: 10 }}>
-                <Btn icon={ChatCircleDots} primary testId="vg-draft-empty" onClick={() => draftWithBoss()}>Draft with BOSS</Btn>
+                <Btn icon={ChatCircleDots} primary testId="vg-draft-empty" onClick={() => setSheet({ kind: "draft" })}>Draft with BOSS</Btn>
+                <Btn icon={FileArrowUp} testId="vg-file-empty" onClick={() => setSheet({ kind: "file", key: null })}>From a file</Btn>
               </div>
             </Empty>
           ) : (
             <div className="vg-table-wrap">
               <table className="vg-table">
-                <thead><tr><th>Skill</th><th>Source</th><th>State</th><th /></tr></thead>
+                <thead><tr><th>Skill</th><th>Services</th><th>Version</th><th>State</th><th /></tr></thead>
                 <tbody>
                   {mine.map((s) => (
-                    <tr key={s.id} data-testid={`vg-skill-${s.id}`}>
-                      <td><div className="vg-t">{s.id}</div><div className="vg-s">{s.description}</div></td>
-                      <td className="vg-s">{s.source}</td>
+                    <tr key={s.skill_key} data-testid={`vg-skill-${s.skill_key}`}>
+                      <td><div className="vg-t">{s.name ?? s.skill_key}</div><div className="vg-s">{s.summary}</div></td>
+                      <td className="vg-s">{s.services === "*" || !s.services ? "every service" : s.services.join(", ")}</td>
+                      <td className="vg-mono">{s.version ? `v${s.version}` : "—"}</td>
                       <td><Pill tone={s.enabled ? "ok" : "mut"}>{s.enabled ? "In use" : "Off"}</Pill></td>
                       <td>
-                        <Btn icon={ChatCircleDots} testId={`vg-skill-change-${s.id}`}
-                             title="Ask the skill's BOSS agent for a change: it proposes a diff you approve"
-                             onClick={() => draftWithBoss(`Propose a change to the health skill ${s.id}: `)}>Change with BOSS</Btn>
+                        <span className="vg-acts" style={{ flexWrap: "nowrap" }}>
+                          <Btn icon={PencilSimple} permission="vigil:manage" testId={`vg-skill-edit-${s.skill_key}`}
+                               title="Edit its text: checked, then proposed as a diff you approve" onClick={() => setSheet({ kind: "file", key: s.skill_key })}>Edit</Btn>
+                          <Btn icon={ChatCircleDots} permission="vigil:manage" testId={`vg-skill-change-${s.skill_key}`}
+                               title="Tell BOSS's skill author what to change: it redrafts and proposes a diff"
+                               onClick={() => setSheet({ kind: "draft", name: s.name ?? s.skill_key })}>Change with BOSS</Btn>
+                        </span>
                       </td>
                     </tr>
                   ))}
@@ -135,24 +142,24 @@ export function HealthModelsTab({ projectId }: { projectId: string }) {
           <p className="vg-note">Each report records the model version it used, so a definition change never reads as a health change.</p>
         </section>
       </div>
-      {adding ? <AddSkillSheet onClose={() => setAdding(false)} /> : null}
+      {adding ? <AddSkillSheet onClose={() => setAdding(false)} onPick={(k) => { setAdding(false); setSheet(k === "file" ? { kind: "file", key: null } : { kind: k }); }} /> : null}
+      {sheet?.kind === "draft" ? <DraftSheet name={sheet.name} onClose={() => setSheet(null)} onProposed={skills.refresh} /> : null}
+      {sheet?.kind === "file" ? <SkillEditor skillKey={sheet.key} onClose={() => setSheet(null)} onProposed={skills.refresh} /> : null}
+      {sheet?.kind === "repo" ? <RepoSheet onClose={() => setSheet(null)} onProposed={skills.refresh} /> : null}
     </div>
   );
 }
 
-/** + Health skill: the three ways in (decision 9). Whatever the origin, a BOSS agent owns it. */
-function AddSkillSheet({ onClose }: { onClose: () => void }) {
-  const here = useHere();
+/** + Health skill: the three ways in (decision 9). Whatever the origin, BOSS checks it and proposes a diff. */
+function AddSkillSheet({ onClose, onPick }: { onClose: () => void; onPick: (k: "draft" | "file" | "repo") => void }) {
   return (
     <Sheet title="Add a health skill" testId="vg-add-skill-sheet" onClose={onClose}>
       <div className="vg-col">
-        <p className="vg-note">Whatever the origin, a BOSS agent owns the skill: it normalises it, checks it against live data, and proposes it as a diff for you to approve.</p>
+        <p className="vg-note">Whatever the origin, BOSS normalises it, checks it against live data, and proposes it as a diff for you to approve.</p>
         <div className="vg-acts">
-          <Btn icon={ChatCircleDots} primary testId="vg-add-skill-draft" onClick={() => { onClose(); draftWithBoss(); }}>Draft with BOSS</Btn>
-          <a className="button secondary vg-sm" data-testid="vg-add-skill-repo" title="Skills from a repository: Skills & MCP › Library › sources"
-             href={here({ area: "skills", tab: "library", view: null })}>
-            <GitBranch size={15} aria-hidden />From a repository <ArrowSquareOut size={12} aria-hidden />
-          </a>
+          <Btn icon={ChatCircleDots} primary testId="vg-add-skill-draft" onClick={() => onPick("draft")}>Draft with BOSS</Btn>
+          <Btn icon={FileArrowUp} testId="vg-add-skill-file" onClick={() => onPick("file")}>Paste or upload</Btn>
+          <Btn icon={GitBranch} testId="vg-add-skill-repo" onClick={() => onPick("repo")}>From a repository</Btn>
         </div>
       </div>
     </Sheet>

@@ -632,7 +632,8 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   const openable = (area: string) => {
     if (identityUnavailable || !isAreaId(area)) return true;
     const access = accessForArea(area);
-    return !("permission" in access) || checkWith(orgSnap, projectSnap, activeProjectId, access.permission).allowed;
+    return !("permission" in access) || [access.permission, ...(access.alsoBy ?? [])]
+      .some((p) => checkWith(orgSnap, projectSnap, activeProjectId, p).allowed);
   };
   // A SOFT MOVE RENDERS AND READS ONLY THE AREA ASKED FOR (1.4.1-pre: 11 of 13 moves over 2 s
   // waited on this render, which fetched every feed of the asked area AND of every kept

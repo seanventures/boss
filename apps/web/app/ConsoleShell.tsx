@@ -585,7 +585,12 @@ function ConsoleShellInner({
   /** Can the viewer open this area? S2's declaration, else the draft (lib/identity/area-access). */
   const areaCan = useCallback((id: AreaId) => {
     const access = accessForArea(id);
-    return "permission" in access ? check(access.permission) : { allowed: true, reason: "", needsStepUp: false };
+    if (!("permission" in access)) return { allowed: true, reason: "", needsStepUp: false };
+    const first = check(access.permission);
+    if (first.allowed) return first;
+    // An area that folded others in opens for their readers too (lib/identity/areas.ts alsoBy).
+    for (const p of access.alsoBy ?? []) { const got = check(p); if (got.allowed) return got; }
+    return first;
   }, [check]);
   const resolvedEdition = normalizeEditionId(editionId);
   const community = isCommunityEdition(resolvedEdition);

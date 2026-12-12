@@ -3,100 +3,135 @@
 /**
  * RUN VIEW (wireframe screen 5; DESIGN §3.3, §7).
  *
- *   Checkout weekly health & anomaly · Dec 1–7   ● Running · 7 at once            [Rerun a period]
- *   [● Scope 3 s 37 regions 0 tok] › [● Collect + Detect 29/37] › [Peers + Group] › … › [Root cause max 3]
+ *   Checkout weekly health & anomaly · Dec 1–7   ● Running · 7 at once            [Workflow run]
+ *   [● Scope 3 s 0 tok] › [● Collect + Detect 29/37] › [Peers + Group + Health] › … › [Root cause]
  *   Regions   Big-6 · tier 0   ■■■■■■   6/6        (one square per region, tier order)
  *             Standard · tier 2 ■■■■■□□  14/22 · 1 failed
  *   ▣ Data: vigil://… · 47 files · 61 MB · kept until Dec 29 · not in the database
  *
- * Every state here is read from what the run wrote to its folder (the sealed manifest), so it
- * shows exactly what exists: a step with files is done, a region with collected files is done.
- * Pressing a step shows its evidence: the files it wrote, each opened through the API.
+ * The steps and region lanes come from S4's pipeline view (GET /v1/vigil/tasks/{task}/runs/
+ * {workflow run}/pipeline): each step's status, time, tokens and cost, and one lane per region,
+ * live while the run is still writing. Pressing a step shows its evidence: its error and attempts,
+ * and once the folder is sealed, the files it wrote (each opened through the API). A run S4 does
+ * not show this viewer (restricted) reads as 404 and is said plainly, never hinted at.
  */
 import React, { useState } from "react";
-import { ArrowLeft } from "@phosphor-icons/react";
+import { ArrowLeft, FlowArrow } from "@phosphor-icons/react";
 
 import { Empty, Skeleton } from "../infra/kit";
 import {
-  contentReadError, fmtBytes, groupsUrl, lanesFor, periodText, regionsInScope, regionsUrl, runFileUrl, runUrl, settingsUrl, stepsFromFiles,
-  type SettingsView, type StepKey, type VigilGroup, type VigilRegion, type VigilRun,
+  contentReadError, fmtBytes, groupsUrl, lanesFor, lanesFromPipeline, periodText, pipelineNodes, regionsInScope, regionsUrl,
+  runFileUrl, runUrl, settingsUrl, stepsFromFiles, taskPipelineUrl, taskRunsUrl,
+  type PipelineView, type SettingsView, type TaskRun, type VigilGroup, type VigilRegion, type VigilRun,
 } from "../../lib/vigil";
-import { Btn, Card, Lanes, Pill, Pipeline, ReadError, StoreLine, useVigilRead } from "./kit";
+import { Btn, Card, Lanes, Pill, Pipeline, ReadError, StoreLine, useHere, useVigilRead } from "./kit";
 import { HIDDEN_RUN, RunState, countsText, useRunJson, useRunManifest, useTaskNames } from "./health-home";
 
-export function RunView({ runId, onBack }: { runId: string; projectId: string; onBack: () => void }) {
-  const run = useVigilRead<{ run: VigilRun }>(runUrl(runId), 10_000);
+/** The file-derived step that holds each pipeline step's evidence once the folder is sealed. */
+const EVIDENCE: Record<string, string> = {
+  scope: "scope", collect_region: "collect", fan_in: "group", validate: "validate", render: "render", publish: "render",
+  root_cause: "rca",
+};
+
+export function RunView({ runId, workflowRunId, taskId, onBack }: {
+  runId: string | null; workflowRunId?: string | null; taskId?: string | null; projectId: string; onBack: () => void;
+}) {
+  const here = useHere();
+  const names = useTaskNames();
+  const run = useVigilRead<{ run: VigilRun }>(runId ? runUrl(runId) : null, 10_000);
   const r = run.data?.run ?? null;
-  const sealed = r && r.status !== "running" && r.available;
-  const manifest = useRunManifest(sealed ? runId : null);
-  const scope = useRunJson<unknown>(sealed ? runId : null, "scope.json");
+  const task = taskId ?? r?.task_id?.replace(/-dry$/, "") ?? null;
+  // The workflow run that made it: named in the link, else found among the task's runs.
+  const taskRuns = useVigilRead<{ runs: TaskRun[] }>(task && !workflowRunId ? taskRunsUrl(task, 100) : null, 30_000);
+  const wfr = workflowRunId ?? (taskRuns.data?.runs ?? []).find((x) => x.vigil_run_id === runId)?.workflow_run_id ?? null;
+  const live = !r || r.status === "running";
+  const pipeline = useVigilRead<{ pipeline: PipelineView }>(task && wfr ? taskPipelineUrl(task, wfr) : null, live ? 5_000 : 60_000);
+  const pv = pipeline.data?.pipeline ?? null;
+  const sealed = Boolean(r && r.status !== "running" && r.available);
+  const manifest = useRunManifest(sealed && runId ? runId : null);
+  const scope = useRunJson<unknown>(sealed && !pv ? runId : null, "scope.json");
   const regions = useVigilRead<{ regions: VigilRegion[] }>(regionsUrl(), 300_000);
   const groups = useVigilRead<{ groups: VigilGroup[] }>(groupsUrl(), 300_000);
   const settings = useVigilRead<SettingsView>(settingsUrl(), 300_000);
-  const [step, setStep] = useState<StepKey | null>(null);
-  const names = useTaskNames();
-  if (run.loading) return <Skeleton testId="vg-run-loading" />;
-  if (!r) {
+  const [step, setStep] = useState<string | null>(null);
+
+  if ((runId && run.loading) || (!r && wfr && pipeline.loading)) return <Skeleton testId="vg-run-loading" />;
+  if (!r && !pv) {
+    const hidden = run.errorStatus === 404 || pipeline.errorStatus === 404 || (!run.error && !pipeline.error);
     return (
       <>
         <Btn icon={ArrowLeft} onClick={onBack} testId="vg-run-back" title="Back">Tasks</Btn>
-        {run.errorStatus === 404 || !run.error ? <Empty testId="vg-run-missing">{HIDDEN_RUN}</Empty>
-          : <ReadError error={run.error} onRetry={run.refresh} what="This run" />}
+        {hidden ? <Empty testId="vg-run-missing">{HIDDEN_RUN}</Empty>
+          : <ReadError error={run.error ?? pipeline.error} onRetry={() => { run.refresh(); pipeline.refresh(); }} what="This run" />}
       </>
     );
   }
 
   const files = manifest.data?.manifest.files ?? [];
   const paths = files.map((f) => f.path);
-  const steps = stepsFromFiles(paths, r.status);
-  const atOnce = Number((settings.data?.effective as { parallelism?: { cap?: number } } | undefined)?.parallelism?.cap ?? 1);
-  const inScope = regionsInScope(scope.data, paths, regions.data?.regions ?? []);
   const tiers = Object.fromEntries((groups.data?.groups ?? []).map((g) => [g.name, g.tier]));
-  const lanes = lanesFor(inScope, paths, tiers, r.status, atOnce);
-  const failed = lanes.flatMap((l) => l.regions.filter((x) => x.state === "failed").map((x) => x.key));
-  const shown = step ? steps.find((s) => s.key === step) : null;
+  const catalogue = regions.data?.regions ?? [];
+  const atOnce = Number((settings.data?.effective as { parallelism?: { cap?: number } } | undefined)?.parallelism?.cap ?? 1);
+  const status = r?.status ?? pv?.vigil_status ?? pv?.workflow_status ?? "running";
+  const fileSteps = stepsFromFiles(paths, r?.status ?? "running");
+  const nodes = pv ? pipelineNodes(pv) : fileSteps.map((s) => ({
+    key: s.key as string, name: s.name, state: s.state, model: s.model, tok: s.tok, error: null as string | null, attempts: 0,
+    meta: s.files.length ? `${s.files.length} file${s.files.length === 1 ? "" : "s"}` : s.state === "todo" && status === "complete" ? "not run" : "—",
+    count: undefined as string | undefined,
+  }));
+  const lanes = pv ? lanesFromPipeline(pv.lanes, catalogue, tiers)
+    : lanesFor(regionsInScope(scope.data, paths, catalogue), paths, tiers, r?.status ?? "running", atOnce);
+  const notCollected: { region: string | null; reason: string | null }[] = pv
+    ? pv.lanes.filter((l) => /fail|not_collected/i.test(l.status)).map((l) => ({ region: l.region, reason: l.reason }))
+    : lanes.flatMap((l) => l.regions.filter((x) => x.state === "failed").map((x) => ({ region: x.key, reason: null })));
+  const shown = step ? nodes.find((n) => n.key === step) ?? null : null;
+  const evidence = shown ? fileSteps.find((s) => s.key === (EVIDENCE[shown.key] ?? shown.key)) ?? null : null;
+  const counts = r?.counts ?? pv?.counts ?? {};
+  const title = names[task ?? ""] ?? "Run";
 
   return (
     <div className="vg-col" data-testid="vg-run">
       <div className="vg-head">
         <Btn icon={ArrowLeft} onClick={onBack} testId="vg-run-back" title="Back">Tasks</Btn>
-        <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>{names[r.task_id] ?? "Run"} · {periodText(r.period_start, r.period_end)}</h2>
-        <RunState run={r} />
-        {r.status === "running" ? <Pill tone="info">up to {atOnce} at once</Pill> : null}
-        <span className="vg-sub">v{r.version} · {countsText(r.counts)}</span>
+        <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>{title}{r ? ` · ${periodText(r.period_start, r.period_end)}` : ""}</h2>
+        {r ? <RunState run={r} /> : <Pill tone="info">{status}</Pill>}
+        {status === "running" ? <Pill tone="info">up to {atOnce} at once</Pill> : null}
+        {pv?.dry_run ? <Pill tone="mut">Dry run</Pill> : null}
+        <span className="vg-sub" data-testid="vg-run-totals">{r ? `v${r.version} · ` : ""}{status === "complete" ? countsText(counts) : "—"}
+          {pv ? ` · ${pv.totals.tokens.toLocaleString()} tokens · $${pv.totals.cost_usd.toFixed(2)}` : ""}</span>
+        <span className="vg-spacer" />
+        {wfr ? (
+          <a className="button secondary vg-sm" href={here({ area: "delivery_workflows", wfr, view: null, run: null, task: null })}
+             title="Every step of this run, its inputs and outputs, in Workflows"><FlowArrow size={15} aria-hidden />Workflow run</a>
+        ) : null}
       </div>
-      {r.status === "running" ? (
-        <p className="vg-note">This run is still writing. Its files can be read once it is sealed; the steps fill in then.</p>
-      ) : null}
+      <ReadError error={pipeline.errorStatus === 404 ? null : pipeline.error} onRetry={pipeline.refresh} what="The run's steps" />
       <ReadError error={contentReadError(manifest.errorStatus, manifest.error)} onRetry={manifest.refresh} what="This run's files" />
-      <Pipeline nodes={steps.map((s) => ({
-        key: s.key, name: s.name, state: s.state, model: s.model, tok: s.tok,
-        meta: s.files.length ? `${s.files.length} file${s.files.length === 1 ? "" : "s"}` : s.state === "todo" && r.status === "complete" ? "not run" : "—",
-        count: s.key === "collect" && inScope.length ? `${inScope.length - failed.length} / ${inScope.length} regions`
-          : s.key === "scope" && inScope.length ? `${inScope.length} regions` : undefined,
-      }))} selected={step} onSelect={(k) => setStep((cur) => (cur === k ? null : k as StepKey))} />
+      <Pipeline nodes={nodes} selected={step} onSelect={(k) => setStep((cur) => (cur === k ? null : k))} />
       {shown ? (
         <Card title={`${shown.name}: evidence`} sub={shown.model ? "may call a model" : "no model"} testId="vg-run-evidence">
-          {shown.files.length ? (
+          {shown.error ? <p className="vg-err" role="alert">{shown.error}</p> : null}
+          {shown.attempts > 1 ? <p className="vg-note">{shown.attempts} attempts.</p> : null}
+          {evidence?.files.length && runId ? (
             <div className="vg-tags">
-              {shown.files.slice(0, 60).map((p) => {
+              {evidence.files.slice(0, 60).map((p) => {
                 const f = files.find((x) => x.path === p);
-                return <a key={p} className="vg-tag" href={runFileUrl(r.run_id, p)} target="_blank" rel="noreferrer"
+                return <a key={p} className="vg-tag" href={runFileUrl(runId, p)} target="_blank" rel="noreferrer"
                           title={f ? `${fmtBytes(f.bytes)} · sha256 ${f.sha256.slice(0, 12)}…` : p}>{p}</a>;
               })}
-              {shown.files.length > 60 ? <span className="vg-tag">+{shown.files.length - 60} more</span> : null}
+              {evidence.files.length > 60 ? <span className="vg-tag">+{evidence.files.length - 60} more</span> : null}
             </div>
-          ) : <p className="vg-note">This step wrote nothing in this run.</p>}
+          ) : <p className="vg-note">{sealed ? "This step wrote no files in this run." : "Its files can be opened once the run is sealed."}</p>}
         </Card>
       ) : null}
       <Card title="Regions" testId="vg-run-regions">
-        {lanes.length ? <Lanes lanes={lanes} /> : <p className="vg-note">{sealed ? "This run names no regions." : "The regions show once the run is sealed."}</p>}
-        {failed.length ? (
-          <p className="vg-note">{failed.slice(0, 3).join(", ")}{failed.length > 3 ? ` and ${failed.length - 3} more` : ""}: not collected. Their health shows as Unknown, never healthy.</p>
+        {lanes.length ? <Lanes lanes={lanes} /> : <p className="vg-note">The regions show once the run has scoped them.</p>}
+        {notCollected.length ? (
+          <p className="vg-note">{notCollected.slice(0, 3).map((l) => `${l.region ?? "a region"}${l.reason ? ` (${l.reason})` : ""}`).join(", ")}
+            {notCollected.length > 3 ? ` and ${notCollected.length - 3} more` : ""}: not collected. Their health shows as Unknown, never healthy.</p>
         ) : null}
       </Card>
-      {manifest.loading && sealed ? <Skeleton testId="vg-run-files-loading" /> : null}
-      <StoreLine run={r} />
+      {r ? <StoreLine run={r} /> : null}
     </div>
   );
 }

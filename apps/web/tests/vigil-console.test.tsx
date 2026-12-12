@@ -18,10 +18,13 @@ import { isCommunityPrimaryNavVisible } from "../lib/edition";
 import {
   availText, enginesFrom, gradeOf, gradeText, keptText, lanesFor, overridesFrom, paramDoc, parseRegionInput,
   periodText, regionsInScope, reportFiles, ruleMatches, ruleText, setIn, stepsFromFiles, trafficShares,
-  contentReadError, isLearningBaseline, suspectsFromReport, timezoneNote, timezoneSuspect, withSuspect,
+  contentReadError, isLearningBaseline, suspectsFromReport, timezoneSuspect, pipelineNodes, lanesFromPipeline, vigilPublishOf, skillContextFor, withSuspect,
   type SettingsRegistry, type VigilRegion,
 } from "../lib/vigil";
 import { definitionOf, draftProblems, scheduleCron, scheduleText, type Draft } from "../app/vigil/new-task";
+import { reposFor, skillsFor } from "../app/vigil/problem-actions";
+import { editableText } from "../app/vigil/skill-editor";
+import { diffLines } from "../app/vigil/confluence";
 import { countsText, heatRowsFromReport, isDryRun, latestReadable, sparkProps } from "../app/vigil/health-home";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -197,20 +200,40 @@ describe("what the engine doubts", () => {
     expect(timezoneSuspect({ timezone: null, timezone_suspect: { suggested_offset: "+05:00" } })?.suggest).toBeNull();
   });
 
-  it("reads S2's suspect-timezone note into the region it is about, and stops once the region has a zone", () => {
-    // detect/suite.py _suspect_text, verbatim.
-    const note = "timezone suspect: this region is read in UTC but its busy hours and weekends fit Asia/Kolkata much better; set the region's timezone";
-    expect(timezoneNote(note)).toEqual({ suggested_timezone: "Asia/Kolkata" });
-    expect(timezoneNote("timezone suspect: this region is read in UTC but its busy hours and weekends fit UTC+8 much better; set the region's timezone"))
-      .toEqual({ suggested_offset_h: 8 });
-    expect(timezoneNote("counter reset handled")).toBeNull();
-    const doc = { problems: { new: [{ findings: [{ region: "ap-south-1", notes: [note] }] }], ongoing: [], recurring: [] },
-                  pattern_shifts: [], appendix: { rejected: [], inconclusive: [] } } as never;
+  it("reads the report's structured timezone_suspect notices into the region, and stops once the region has a zone", () => {
+    // report.py "notices" (S4 pipeline._notice): structured, no text parsing.
+    const doc = { notices: [
+      { kind: "timezone_suspect", region: "ap-south-1", suggested_timezone: "Asia/Kolkata", suggested_offset_h: 5.5, gain: 0.4 },
+      { kind: "timezone_suspect", region: "ap-east-1", suggested_offset_h: 8 },
+      { kind: "something_else", region: "eu-west-1" },
+    ] } as never;
     const suspects = suspectsFromReport(doc);
-    expect(suspects).toEqual({ "ap-south-1": { suggested_timezone: "Asia/Kolkata" } });
+    expect(suspects).toEqual({ "ap-south-1": { suggested_timezone: "Asia/Kolkata", suggested_offset_h: 5.5 },
+                               "ap-east-1": { suggested_timezone: null, suggested_offset_h: 8 } });
+    expect(suspectsFromReport({} as never)).toEqual({});
     expect(timezoneSuspect(withSuspect({ key: "ap-south-1", timezone: "UTC", timezone_suspect: null }, suspects))?.suggest).toBe("Asia/Kolkata");
     expect(withSuspect({ key: "ap-south-1", timezone: "Asia/Kolkata", timezone_suspect: null }, suspects).timezone_suspect).toBeNull();
     expect(timezoneSuspect({ timezone: "UTC", timezone_suspect: { suggested_offset_h: -3 } })?.text).toContain("-3h from UTC");
+  });
+
+  it("draws S4's pipeline view: time, tokens and cost per step, and lanes while the run writes", () => {
+    const pv = { steps: [
+      { step_id: "scope", kind: "x", status: "completed", started_at: null, completed_at: null, duration_s: 3, tokens: 0, cost_usd: 0, attempts: 1, items: 1, last_error: null },
+      { step_id: "collect_region", kind: "x", status: "running", started_at: null, completed_at: null, duration_s: 250, tokens: 0, cost_usd: 0, attempts: 1, items: 3, last_error: null },
+      { step_id: "validate", kind: "x", status: "completed", started_at: null, completed_at: null, duration_s: 12, tokens: 2400, cost_usd: 0.031, attempts: 2, items: 1, last_error: null },
+    ], lanes: [
+      { region: "us-east-1", tier: 0, index: 0, status: "done", series: 10, findings: 1, reason: null, seconds: 30 },
+      { region: "eu-west-1", tier: 2, index: 1, status: "running", series: null, findings: null, reason: null, seconds: null },
+      { region: "ap-south-1", tier: 2, index: 2, status: "queued", series: null, findings: null, reason: null, seconds: null },
+    ] } as never;
+    const nodes = pipelineNodes(pv);
+    expect(nodes.map((n) => [n.name, n.state, n.meta])).toEqual([["Scope", "done", "3 s"], ["Collect + Detect", "running", "4 m 10 s"], ["Validate", "done", "12 s"]]);
+    expect(nodes[1].count).toBe("1 / 3 regions");
+    expect(nodes[2].tok).toBe("2.4k tok · $0.03");
+    const lanes = lanesFromPipeline((pv as { lanes: never }).lanes, [], {});
+    expect(lanes.map((l) => [l.name, l.regions.map((r) => r.state)])).toEqual([["Tier 0", ["done"]], ["Tier 2", ["running", "queued"]]]);
+    expect(vigilPublishOf({ vigil_run_id: "vr_1", consent_id: "ccn_1" })).toEqual({ runId: "vr_1", consentId: "ccn_1" });
+    expect(vigilPublishOf({ consent_id: "ccn_1" })).toBeNull();
   });
 
   it("marks a finding from a series still learning its baseline", () => {
@@ -243,7 +266,7 @@ describe("New task", () => {
     signalSet: { id: "vss_1", name: "Checkout SLO", source_id: "vs_1", dashboard_uid: null, imported_from: "upload", region_variable: "region",
                  region_label: "region", version: 1, signal_count: 5, updated_at: null },
     selector: { groups: ["Big-6"], exclude: ["ap-east-2"] }, schedule: { kind: "weekly", time: "07:30", day: 0, tz: "Europe/London" },
-    confluence: false, confluenceSpace: "", confluenceTitle: "", retentionDays: null, budget: 6, periodDays: 7, taskId: null, taskVersion: null, ...p,
+    confluence: false, confluenceSpace: "", confluenceTitle: "", retentionDays: null, budget: 6, periodDays: 7, skills: [], taskId: null, taskVersion: null, ...p,
   });
 
   it("sends S4 the task definition it validates", () => {
@@ -274,7 +297,8 @@ describe("the rail", () => {
     expect(isCommunityPrimaryNavVisible("reliability")).toBe(false);
     expect(isCommunityPrimaryNavVisible("ai-sre")).toBe(false);
     expect(AREA_ACCESS.tasks).toEqual({ permission: "vigil:read" });
-    expect(AREA_ACCESS.health).toEqual({ permission: "vigil:read" });
+    // Reliability's old readers keep Health & Reports (its Incidents and AI SRE tabs) without vigil:read.
+    expect(AREA_ACCESS.health).toEqual({ permission: "vigil:read", alsoBy: ["reliability:read"] });
   });
 
   it("sends Reliability and AI SRE links to their tab in Health & Reports, keeping the rest", () => {
@@ -586,5 +610,43 @@ describe("a deep link to a problem", () => {
     expect(host.querySelector('[data-testid="vg-health-empty"]')).toBeNull();
     expect(host.querySelector('[data-testid="vg-problem"]')?.textContent).toContain("nginx-edge");
     expect(host.querySelector('[data-testid="vg-finding-learning-f1"]')).not.toBeNull();
+  });
+});
+
+describe("S5: health skills, root cause and feedback", () => {
+  const model = { name: "checkout", version: "4", skill_key: "health-checkout", services: ["checkout-api", "payments"],
+    investigate: { repos: [{ repo: "acme/checkout", path: "src/", service: "checkout-api" }, { repo: "acme/payments", service: "payments" }],
+                   logs: [{ source: "loki", query: "{app=\"checkout\"}" }], hosts: [{ name: "co-1", kind: "vm", secret_ref: "sr_1", service: "checkout-api" }],
+                   runbooks: ["https://runbooks.example/checkout"], owners: [{ team: "Checkout", oncall: "co-oncall" }] } };
+
+  const draft = (p: Partial<Draft> = {}): Draft => ({
+    name: "t", purpose: "", dashboard: "", sourceId: "", signalSet: null, selector: { groups: [], exclude: [] },
+    schedule: { kind: "on_demand", time: "07:00", day: 0, tz: "UTC" }, confluence: false, confluenceSpace: "", confluenceTitle: "",
+    retentionDays: null, budget: null, periodDays: 7, skills: [], taskId: null, taskVersion: null, ...p,
+  }) as Draft;
+
+  it("attaches the chosen health skills to a task as references", () => {
+    expect(definitionOf(draft({ skills: ["health-checkout"] })).health_model).toEqual({ standard: true, skills: [{ skill_key: "health-checkout" }] });
+    expect(definitionOf(draft()).health_model).toEqual({ standard: true, skills: [] });
+  });
+
+  it("shows where root cause looks for a problem's services, never a secret", () => {
+    expect(skillsFor([model, { name: "other", services: ["search"], investigate: {} }], ["checkout-api"]).map((m) => m.name)).toEqual(["checkout"]);
+    expect(skillsFor([{ name: "all", services: "*", investigate: {} }], ["x"]).length).toBe(1);
+    const c = skillContextFor(model, ["checkout-api"]);
+    expect(c.repos.map((r) => r.repo)).toEqual(["acme/checkout"]);
+    expect(c.hosts).toHaveLength(1);
+    expect(reposFor([model], ["payments"])).toEqual(["acme/payments"]);
+  });
+
+  it("edits a skill as text S5's parser takes back (BOSS keeps the key and version)", () => {
+    const text = editableText(model);
+    expect(JSON.parse(text)).not.toHaveProperty("skill_key");
+    expect(JSON.parse(text)).not.toHaveProperty("version");
+    expect(JSON.parse(text).name).toBe("checkout");
+  });
+
+  it("marks each line of a page change", () => {
+    expect(diffLines("--- current\n+++ new\n@@ -1 +1 @@\n-old\n+new\n same").map((l) => l.kind)).toEqual(["hunk", "del", "add", "ctx"]);
   });
 });
