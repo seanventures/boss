@@ -19516,6 +19516,15 @@ CREATE TABLE IF NOT EXISTS vigil_task_runs (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_vigil_task_runs_rerun ON vigil_task_runs (org_id, rerun_key)
   WHERE rerun_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_vigil_task_runs_task ON vigil_task_runs (task_id, created_at DESC);
+-- The region groups a run's scope covered (names only, configuration), so "restricted" is decided
+-- when the run is READ, against the groups restricted NOW (vigil/runs.py RESTRICTED_SQL): a group
+-- marked restricted later hides its older runs too.
+CREATE TABLE IF NOT EXISTS vigil_run_groups (
+  run_id TEXT NOT NULL REFERENCES vigil_runs(run_id) ON DELETE CASCADE,
+  group_name TEXT NOT NULL,
+  PRIMARY KEY (run_id, group_name)
+);
+CREATE INDEX IF NOT EXISTS idx_vigil_run_groups_group ON vigil_run_groups (group_name);
 -- END Operation Vigil S4 -----------------------------------------------------------------------
 
 -- ── THE BACKUP ROLE RUNS NO SECURITY DEFINER FUNCTION (keep this block LAST) ─────────────────────

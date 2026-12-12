@@ -58,9 +58,6 @@ log = logging.getLogger(__name__)
 
 HARD_P = fdr.P_MIN
 BaselineArg = Union[None, Mapping[SeriesKey, Series], Sequence[Series]]
-# kind -> the direction in which a window means lost availability or traffic: never explained
-# away by a weekly pattern shift
-LOSS_DIRECTION = {"traffic": "down", "availability": "down", "errors": "up", "latency": "up"}
 PATTERN_LEVEL_BAND = (0.8, 1.25)
 
 
@@ -308,30 +305,77 @@ class _SeriesRun:
 
     def _explain(self, out: list[_Pending], pr) -> None:
         """Daily windows that merely trace a reshaped week are explained by the pattern shift:
-        kept (they are real deviations) but out of the headline. Never when the level moved out
-        of its normal range, and never for windows that mean lost availability or traffic."""
+        kept as findings, but out of the headline, out of problems and out of health.
+
+        Only when the week's level stayed in its normal range (0.8-1.25x). Traffic and
+        availability windows going down are explained only when the reshape is **balanced**:
+        the traffic missing from some hours turned up in others, so the week's net is within
+        ``pattern.balance_tol`` (5%) of the expected total. An unbalanced reshape (day x0.5,
+        night x1.6) loses users, so its downward windows stay incidents. Error and latency
+        windows are never explained: those hurt users whatever the shape of the week."""
         lo, hi = PATTERN_LEVEL_BAND
         if not (math.isfinite(pr.level_ratio) and lo <= pr.level_ratio <= hi):
             return
-        loss = LOSS_DIRECTION.get(self.kind)
-        if self.meta.direction == "down_bad":
-            loss = "down"
+        if self.kind in ("errors", "latency"):
+            return
+        net = self._net_change()
+        tol = self.rs.p("pattern", "balance_tol")
+        balanced = net is not None and abs(net) <= tol
+        loss_dir = "down" if (self.kind in ("traffic", "availability")
+                              or self.meta.direction == "down_bad") else None
         ratio = self.rs.p("counts", "ratio")
 
         def is_loss(q: _Pending) -> bool:
-            if q.direction != loss:
+            if loss_dir is None or q.direction != loss_dir or balanced:
                 return False
             if self.kind != "traffic":
-                return True            # errors, latency, availability: always a loss
-            # traffic: lost when it fell beyond the count-test ratio
+                return True
             return not (math.isfinite(q.observed) and math.isfinite(q.expected)
                         and q.expected > 0 and q.observed / q.expected >= ratio)
 
         daily = [q for q in out if q.kind == "anomaly" and not q.hard and not is_loss(q)]
         if len(daily) >= 3:
             for q in daily:
-                q.notes.append("part of the weekly pattern shift")
+                if balanced:
+                    q.notes.append("part of the weekly pattern shift: traffic moved between "
+                                   "hours, the week's total is normal")
+                else:
+                    q.notes.append("part of the weekly pattern shift")
                 q.explained = True
+        if not balanced and net is not None and loss_dir:
+            for q in out:
+                if q.kind == "anomaly" and q.direction == loss_dir and not q.explained:
+                    q.notes.append(f"the reshaped week is {abs(net):.0%} "
+                                   f"{'short of' if net < 0 else 'above'} its expected total")
+
+    def _net_change(self) -> Optional[float]:
+        """How far the report period's total is from a normal week's, as a share.
+
+        Compares the report's total with the median total of the full baseline weeks over the
+        same stretch of the week (exact for a week-long report), so the median-of-weeks
+        expected value's own bias at sharp peaks does not count as a loss. Falls back to the
+        expected values when there are no full baseline weeks."""
+        p = self.prep
+        x = p.report
+        n_rep = x.shape[0]
+        week = bh.WEEK_S // self.step
+        nh = p.n_hist
+        totals = []
+        for k in range(1, nh // week + 1):
+            seg = p.x[nh - k * week:nh - k * week + n_rep]
+            if seg.shape[0] == n_rep and np.mean(np.isfinite(seg)) >= 0.9:
+                ok = np.isfinite(seg) & np.isfinite(x)
+                totals.append((float(np.sum(x[ok])), float(np.sum(seg[ok]))))
+        if totals:
+            ratios = [a / b for a, b in totals if b > 0]
+            if ratios:
+                return float(np.median(ratios)) - 1.0
+        b = self._expected()
+        ok = np.isfinite(x) & np.isfinite(b)
+        tot = float(np.sum(b[ok]))
+        if not ok.any() or tot <= 0:
+            return None
+        return float(np.sum(x[ok] - b[ok])) / tot
 
     def _latency_cands(self) -> list[Candidate]:
         rs = self.rs
@@ -462,7 +506,23 @@ class _SeriesRun:
             pk = s + int(np.argmax(seg)) if np.isfinite(seg).any() else \
                 max(cl.members, key=lambda c: c.score).peak
             hard = tuple(cl.hard) if rs.hard_rules else ()
-            if hard:
+            kind = "anomaly"
+            chronic = None
+            if hard == ("burn_rate_page",) and self.budget_ratio is not None and not any(
+                    c.hard is None and c.detector != "cusum" for c in cl.members):
+                if not hasattr(self, "_chronic"):
+                    self._chronic = errors.chronic_burn(self.xt, self.prep.n_hist, self.step,
+                                                        self.budget_ratio[2])
+                status, why_burn = self._chronic
+                chronic = why_burn if status == "chronic" else None
+                worsening = why_burn if status == "worsening" else None
+            else:
+                worsening = None
+            if chronic:
+                # the same burn every baseline week: SLO risk and alert hygiene, not an incident
+                kind, hard = "chronic_burn", ()
+                pval = HARD_P
+            elif hard:
                 pval = HARD_P
             else:
                 seg_z = self.cal_z[s:e + 1]
@@ -483,9 +543,13 @@ class _SeriesRun:
                 budget = errors.budget_consumed(r, v, s, e, self.step, slo)
                 if budget > 0:
                     notes.append(f"used {budget:.1%} of the 30-day error budget")
+            if chronic:
+                notes.append(chronic)
+            if worsening:
+                notes.append(worsening)
             out.append(self._pending(cl.direction, s, e, pk, cl.votes, applicable, pval,
-                                     "anomaly", hard=hard, fdr_on=not hard, notes=notes,
-                                     budget=budget))
+                                     kind, hard=hard, fdr_on=not hard and not chronic,
+                                     notes=notes, budget=budget))
         return out
 
     def _window_notes(self, s: int, e: int) -> list[str]:
@@ -734,8 +798,8 @@ def _finding(p: _Pending) -> Finding:
                          voted=len(p.votes), applicable=p.applicable, kind=p.meta.kind,
                          direction=p.direction, plane=p.meta.plane, budget_consumed=p.budget,
                          traffic_share=p.traffic_share, hard=p.hard)
-    if p.kind == "pattern_shift" or p.explained:
-        sev = min(sev, 44)   # a pattern shift is worth knowing, never critical
+    if p.kind in ("pattern_shift", "chronic_burn") or p.explained:
+        sev = min(sev, 44)   # a standing condition is worth knowing, never critical
     if math.isfinite(p.observed) and math.isfinite(p.expected):
         mag = (p.observed - p.expected) / max(abs(p.expected), 1e-12)
     else:
@@ -749,4 +813,4 @@ def _finding(p: _Pending) -> Finding:
                    band_lo=p.band_lo, band_hi=p.band_hi, z=float(p.z), p_value=float(p.p),
                    magnitude_rel=float(mag), duration_s=int(dur),
                    detectors={k: float(v) for k, v in sorted(p.votes.items())}, severity=sev,
-                   notes=notes, learning_baseline=p.learning)
+                   notes=notes, learning_baseline=p.learning, explained=p.explained)

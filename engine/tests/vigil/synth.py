@@ -231,12 +231,18 @@ def gradual_decline(case: Case, rng, floor: float = 0.3, ramp_h: int = 10,
 
 
 def pattern_change(case: Case, rng, shift_h: float = 10.0) -> Case:
-    """The daily peak moves by ``shift_h`` hours for the whole report period."""
+    """The daily peak moves by ``shift_h`` hours for the whole report period.
+
+    A balanced reshape: the week's total is kept (the series' own amplitude may differ from
+    the kind's default, so the reshaped values are rescaled to the original total).
+    """
     s = case.series
     p = KIND_DEFAULTS[s.meta.kind]
     old = _shape(s.t, p["daily_amp"], p["weekly_amp"])
     new = _shape(s.t - int(shift_h * 3600), p["daily_amp"], p["weekly_amp"])
+    total = float(np.nansum(s.v))
     s.v[:] = s.v * new / old
+    s.v[:] *= total / float(np.nansum(s.v))
     return _label(case, "pattern_change", 0, len(s) - 1, "pattern_shift")
 
 

@@ -23,6 +23,8 @@ STATE: dict[str, tuple[str, str, str, str]] = {
         ''),
     'apps/api/app/identity_guard.py:_TWINS': ('process', '', 'warn-once set for writing-GET twins seen by this process',
         ''),
+    'engine/boss_engine/vigil/sources/table.py:_BOSS_FINGERPRINTS': ('cache', '', "BOSS's own database fingerprint (postmaster start, name) per settings URL; re-read on fresh=True and changes only on a restart",
+        ''),
     'apps/api/app/main.py:_db_health_cache': ('cache', '', 'DB reachability for /health, refreshed every 15s; per-process liveness by design',
         ''),
     'apps/api/app/request_metrics.py:_LAST': ('process', '', 'last 50 request timing records of this process (Server-Timing debug)',
@@ -428,6 +430,8 @@ STATE: dict[str, tuple[str, str, str, str]] = {
     'engine/boss_engine/templates/run_ref.py:_ENV': ('process', '', 'template env per run this process executes',
         ''),
     'engine/boss_engine/tools/builtin.py:_BOSS_ROOT_ORIGIN': ('process', '', 'origin of BOSS source roots this process mirrored',
+        ''),
+    'engine/boss_engine/vigil/sources/table.py:_BOSS_FINGERPRINTS': ('cache', '', "the BOSS database server's identity (start time, name) per database URL, so a table source can tell BOSS's own database; read from the server, re-checked live when stale (fresh=True)",
         ''),
 }
 

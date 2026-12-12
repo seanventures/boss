@@ -242,10 +242,17 @@ def checked_addresses(host: str, port: int) -> list[tuple]:
     infos = _resolve(h, port, 0, socket.SOCK_STREAM)
     if not infos:
         raise BlockedAddress(f"{h}: resolves to no address")
+    policy = _POLICY.get()
     for family, _type, _proto, _canon, sockaddr in infos:
         if _ip_blocked(str(sockaddr[0])):
             raise BlockedAddress(f"{h} resolves to {sockaddr[0]}: a metadata or link-local "
                                  "address is never a metric source")
+        if policy is not None:
+            # THE ALLOWLIST AT CONNECT TIME: the address actually connected to is the one
+            # checked (a DNS answer that changed since the request was checked is refused).
+            why = policy.refuses(h, str(sockaddr[0]))
+            if why:
+                raise BlockedAddress(why)
     return [(f, t, p, sa) for f, t, p, _c, sa in infos]
 
 
@@ -308,6 +315,19 @@ _OPENER_CACHE = None
 def http_json(url: str, *, method: str = "GET", body: Optional[dict[str, Any]] = None,
               headers: Optional[dict[str, str]] = None, timeout_s: float = 20.0,
               source: str = "", allowed_hosts: Optional[Sequence[str]] = None) -> Any:
+    """One JSON request; see :func:`_http_json`. The allowlist policy a request sets for its own
+    connection never outlives it."""
+    before = _POLICY.get()
+    try:
+        return _http_json(url, method=method, body=body, headers=headers, timeout_s=timeout_s,
+                          source=source, allowed_hosts=allowed_hosts)
+    finally:
+        _POLICY.set(before)
+
+
+def _http_json(url: str, *, method: str = "GET", body: Optional[dict[str, Any]] = None,
+               headers: Optional[dict[str, str]] = None, timeout_s: float = 20.0,
+               source: str = "", allowed_hosts: Optional[Sequence[str]] = None) -> Any:
     """One JSON request (tests monkeypatch this). Never follows a redirect (the request may
     carry a credential). Maps every failure to a typed SourceError; the message names the
     status and the host path, never a header."""
@@ -320,8 +340,10 @@ def http_json(url: str, *, method: str = "GET", body: Optional[dict[str, Any]] =
     refuse_metadata_host(url, source=source)
     if allowed_hosts is not None:
         # A user-configured source (vigil.sources_config): its host must still be allowed, and
-        # still resolve to allowed addresses, at the moment of every request.
+        # the connection is checked against the same allowlist (SourcePolicy, connect time).
+        policy = SourcePolicy.of(allowed_hosts)
         check_source_url(url, allowed_hosts, source=source)
+        _POLICY.set(policy)
     req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
     try:
         with _opener().open(req, timeout=timeout_s) as r:  # noqa: S310 — operator-configured URL
@@ -391,45 +413,143 @@ def operator_source_hosts() -> list[str]:
     return sorted({h for hosts in env_refs._operator_host_overrides().values() for h in hosts})
 
 
+#: Operator-only: the networks (CIDRs) a Vigil source may reach that are NOT public addresses
+#: (loopback, RFC 1918, ULA, CGNAT, the install's own). Never an org setting.
+PRIVATE_SOURCES_VAR = "BOSS_VIGIL_PRIVATE_SOURCES"
+
+
+def _addr(ip: Any) -> Any:
+    import ipaddress
+
+    a = ipaddress.ip_address(str(ip).split("%", 1)[0])
+    mapped = getattr(a, "ipv4_mapped", None)
+    return mapped if mapped is not None else a
+
+
+def is_public(ip: Any) -> bool:
+    """A globally routable address: not loopback, private (RFC 1918, ULA), CGNAT, link-local,
+    reserved, multicast or unspecified."""
+    try:
+        return bool(_addr(ip).is_global) and not _ip_blocked(str(ip))
+    except ValueError:
+        return False
+
+
+def operator_private_networks() -> list[Any]:
+    import ipaddress
+    import os
+
+    out = []
+    for raw in (os.environ.get(PRIVATE_SOURCES_VAR) or "").replace(";", ",").split(","):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            out.append(ipaddress.ip_network(raw, strict=False))
+        except ValueError:
+            continue                      # a name here would unlock nothing: networks only
+    return out
+
+
+@dataclass(frozen=True)
+class SourcePolicy:
+    """Where a user-configured source may connect.
+
+    - A PUBLIC address is allowed when the host matches an allowed name (the org's
+      ``sources.allowed_hosts`` or the operator's BOSS_CREDENTIAL_HOSTS) or the address lies in
+      an allowed public network.
+    - A NON-PUBLIC address (loopback, private, ULA, CGNAT, the install's own) is allowed ONLY
+      inside a network the operator lists in BOSS_VIGIL_PRIVATE_SOURCES. A name match never
+      unlocks it, and no org setting can.
+    - Metadata and link-local addresses are never allowed.
+    """
+    names: tuple[str, ...]
+    nets: tuple[Any, ...]
+    private_nets: tuple[Any, ...]
+
+    @classmethod
+    def of(cls, allowed: Sequence[str]) -> "SourcePolicy":
+        import ipaddress
+
+        names, nets = [], []
+        for e in [*allowed, *operator_source_hosts()]:
+            e = str(e).strip().lower().rstrip(".")
+            if not e:
+                continue
+            try:
+                net = ipaddress.ip_network(e, strict=False)
+            except ValueError:
+                names.append(e)
+                continue
+            from ..settings import _NON_PUBLIC
+
+            # A network that is or overlaps non-public space unlocks nothing here.
+            if net.is_global and not any(net.overlaps(x) for x in _NON_PUBLIC
+                                         if x.version == net.version):
+                nets.append(net)
+        return cls(tuple(names), tuple(nets), tuple(operator_private_networks()))
+
+    def refuses(self, host: str, ip: str) -> Optional[str]:
+        """Why connecting to ``ip`` for ``host`` is refused, or None."""
+        from ...services import env_refs
+
+        try:
+            a = _addr(ip)
+        except ValueError:
+            return f"{host}: {ip!r} is not an address"
+        if _ip_blocked(str(a)) or str(a) in env_refs._BLOCKED_HTTP_HOSTS:
+            return (f"{host} resolves to {a}, a metadata or link-local address, which is never "
+                    "a metric source")
+        if not is_public(a):
+            if any(a in n for n in self.private_nets if n.version == a.version):
+                return None
+            return (f"{host} resolves to {a}, a private, loopback or internal address: only the "
+                    f"operator can allow one, by listing its network in {PRIVATE_SOURCES_VAR}")
+        if any(env_refs._host_matches(host, n) for n in self.names):
+            return None
+        if any(a in n for n in self.nets if n.version == a.version):
+            return None
+        return (f"{host} is not on the source allowlist: add it to Vigil settings "
+                f"(sources.allowed_hosts) or the operator's {env_refs.HOSTS_VAR}")
+
+
+import contextvars as _contextvars  # noqa: E402
+
+#: The policy of the request being made on this thread (http_json sets it, checked_addresses
+#: applies it to every address it is about to connect to).
+_POLICY: "_contextvars.ContextVar[Optional[SourcePolicy]]" = _contextvars.ContextVar(
+    "vigil_source_policy", default=None)
+
+
 def check_source_url(url: str, allowed: Sequence[str], *, source: str = "",
                      resolve: Optional[Callable] = None) -> list[str]:
-    """THE SOURCE ALLOWLIST (BOSSAPP-1676). A user-configured source URL is allowed when its host
-    matches an allowed host name (``prom.example.com`` or ``*.example.com``) or every address it
-    resolves to lies in an allowed network (``10.20.0.0/16``). ``allowed`` is the org's list;
-    the operator's BOSS_CREDENTIAL_HOSTS are always added. No resolved address may be a
-    metadata, link-local, multicast or unspecified one, whatever the list says. Returns the
-    resolved addresses; raises SourceUnreachable naming why."""
-    import ipaddress
+    """THE SOURCE ALLOWLIST (BOSSAPP-1676), checked when a source is saved, when a run builds
+    it, and before every request; the same :class:`SourcePolicy` is applied again to the
+    address actually connected to (checked_addresses). Returns the resolved addresses; raises
+    SourceUnreachable naming why."""
     from urllib.parse import urlsplit
-
-    from ...services import env_refs
 
     refuse_metadata_host(url, source=source)
     parts = urlsplit(url or "")
     host = (parts.hostname or "").lower().rstrip(".")
     if parts.scheme not in ("http", "https") or not host:
         raise SourceUnreachable(f"{url[:80]!r} is not an http(s) URL with a host", source=source)
-    entries = [str(h).strip().lower().rstrip(".") for h in [*allowed, *operator_source_hosts()]
-               if str(h).strip()]
-    nets, names = [], []
-    for e in entries:
-        try:
-            nets.append(ipaddress.ip_network(e, strict=False))
-        except ValueError:
-            names.append(e)
-    ips = _resolved_ips(host, resolve)
-    for ip in ips:
-        if _ip_blocked(str(ip)) or str(ip) in env_refs._BLOCKED_HTTP_HOSTS:
-            raise SourceUnreachable(f"{host} resolves to {ip}, a metadata or link-local "
-                                    "address, which is never a metric source", source=source)
-    by_name = any(env_refs._host_matches(host, n) for n in names)
-    by_net = bool(ips) and all(any(ip in n for n in nets) for ip in ips)
-    if not (by_name or by_net):
+    policy = SourcePolicy.of(allowed)
+    from ...services import env_refs
+
+    if not policy.nets and not policy.private_nets and \
+            not any(env_refs._host_matches(host, n) for n in policy.names):
+        # Decided before any lookup: a host on no list is refused whatever it resolves to.
         raise SourceUnreachable(
             f"{host} is not on the source allowlist: add it to Vigil settings "
             f"(sources.allowed_hosts) or the operator's {env_refs.HOSTS_VAR}", source=source)
+    ips = _resolved_ips(host, resolve)
     if not ips:
         raise SourceUnreachable(f"{host} does not resolve", source=source)
+    for ip in ips:
+        why = policy.refuses(host, str(ip))
+        if why:
+            raise SourceUnreachable(why, source=source)
     return [str(ip) for ip in ips]
 
 
@@ -793,6 +913,7 @@ __all__ = [
     "apply_dims_promql", "as_signal_query", "check_label_name", "check_source_url",
     "chunk_ranges", "dim_matchers", "expand_variables", "fmt_duration", "grid", "http_json",
     "matches_dims", "merge_chunks", "operator_origin_allows", "operator_source_hosts",
+    "SourcePolicy", "is_public",
     "points_to_series", "rate_interval_s", "refuse_metadata_host", "secret_ref_auth",
     "secret_ref_destination_problem", "series_key", "to_float", "unresolved_variables",
 ]

@@ -130,6 +130,13 @@ class TaskBody(BaseModel):
     expected_version: Optional[int] = None
 
 
+class SignalPatch(BaseModel):
+    kind: Optional[str] = None
+    direction: Optional[str] = None
+    #: "control", "data", or null to clear it.
+    plane: Optional[str] = None
+
+
 class PeriodBody(BaseModel):
     #: {start?, end}: epoch seconds or ISO date-times. Run now without one covers the latest period.
     period: Optional[dict[str, Any]] = None
@@ -680,14 +687,28 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         except Exception as error:  # noqa: BLE001
             _fail(error)
 
+    @router.patch("/signal-sets/{set_id}/signals/{signal_id}")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def patch_signal(request: Request, set_id: str, signal_id: str,
+                     body: SignalPatch) -> dict[str, Any]:
+        """Correct an imported signal's kind, direction or plane; the set takes a new version."""
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"signal_set": tasks.patch_signal(
+                    c, org, set_id, signal_id, body.model_dump(exclude_unset=True),
+                    actor=_who(request))}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
     # ── tasks ───────────────────────────────────────────────────────────────────────────────
     @router.get("/tasks")
     @permit(P.VIGIL_READ, scope=Scope.org())
     def list_tasks(request: Request, include_archived: bool = False) -> dict[str, Any]:
         org = _org(request)
         with begin(engine) as c:
-            tasks.reconcile(c, settings(), org)
-            return {"tasks": tasks.list_tasks(c, org, include_archived=include_archived)}
+            return {"tasks": tasks.list_tasks(c, org, include_archived=include_archived,
+                                              may_see_restricted=_restricted_ok(request, c, org))}
 
     @router.post("/tasks", status_code=201)
     @permit(P.VIGIL_MANAGE, scope=Scope.org())
@@ -799,8 +820,24 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         org = _org(request)
         with begin(engine) as c:
             _task_or_404(c, org, task_id)
-            tasks.reconcile(c, settings(), org)
-            return {"runs": tasks.task_runs(c, org, task_id, limit=limit)}
+            return {"runs": tasks.task_runs(c, org, task_id, limit=limit,
+                                            may_see_restricted=_restricted_ok(request, c, org))}
+
+    @router.get("/tasks/{task_id}/runs/{workflow_run_id}/pipeline")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def task_run_pipeline(request: Request, task_id: str, workflow_run_id: str
+                          ) -> dict[str, Any]:
+        """The run view while it runs: per-step status, duration, tokens and cost, and one lane
+        per region, from the workflow's step rows and the run index (never the unsealed
+        folder). A restricted run is 404 for a caller without vigil:restricted_read."""
+        org = _org(request)
+        with begin(engine) as c:
+            got = tasks.pipeline_view(c, org, task_id, workflow_run_id,
+                                      may_see_restricted=_restricted_ok(request, c, org),
+                                      app_settings=settings())
+        if got is None:
+            raise HTTPException(status_code=404, detail="no such run of this task")
+        return {"pipeline": got}
 
     @router.get("/tasks/{task_id}/reports")
     @permit(P.VIGIL_READ, scope=Scope.org())
@@ -811,9 +848,10 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         try:
             with begin(engine) as c:
                 _task_or_404(c, org, task_id)
-                return {"reports": tasks.reports(c, org, task_id, period_start=period_start,
-                                                 period_end=period_end,
-                                                 include_dry=include_dry_runs)}
+                return {"reports": tasks.reports(
+                    c, org, task_id, period_start=period_start, period_end=period_end,
+                    include_dry=include_dry_runs,
+                    may_see_restricted=_restricted_ok(request, c, org))}
         except HTTPException:
             raise
         except Exception as error:  # noqa: BLE001
@@ -834,6 +872,22 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
                                 "confluence")
         row = _run_row(run_id)
         return _stream(request, run_id, f"report/v{int(row['version'])}.{ext}")
+
+    @router.get("/runs/{run_id}/confluence/{consent_id}")
+    @permit(P.RUN_CONTENT_READ, scope=Scope.of("vigil_run", path="run_id"))
+    def confluence_publish_view(request: Request, run_id: str, consent_id: str
+                                ) -> dict[str, Any]:
+        """The approver's view of a pending Confluence publish of this run's report: the diff,
+        rendered now from the store against the page as it is, or ``report_expired``. The
+        consent and the decision hold a reference only (vigil/publish.py)."""
+        from boss_engine.vigil import publish
+
+        _content_row(request, run_id)
+        with begin(engine) as c:
+            got = publish.view(c, settings(), consent_id, run_id=run_id)
+        if got is None:
+            raise HTTPException(status_code=404, detail="no such publish of this run")
+        return {"publish": got}
 
     # ── the store and the Operations project ────────────────────────────────────────────────
     @router.get("/store/health")

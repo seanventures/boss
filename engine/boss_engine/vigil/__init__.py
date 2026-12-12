@@ -5,9 +5,9 @@ and root-cause notes are customer data and NEVER go into Postgres. They are file
 store (`vigil.store`), kept 21 days by default. Postgres holds configuration (regions, groups,
 settings) and an index of runs: ids, status, counts, the folder URI, checksums and expiry.
 
-The detection modules below are pure computation on numpy,
-scipy, statsmodels, ruptures and pyarrow: no database, no network, no model calls. The same
-input and the same settings always give the same output.
+The statistical heart (S2) is pure computation on numpy, scipy, statsmodels, ruptures and
+pyarrow: no database, no network, no model calls. The same input and the same settings always
+give the same output.
 
 Modules:
 
@@ -22,4 +22,18 @@ Modules:
 - ``health``: the standard availability-first health model, health-skill overrides and the
   service -> region -> group -> fleet roll-up.
 - ``replay``: precision and recall of the whole suite against labelled series.
+- ``sources``: metric sources (Prometheus with push-down, Grafana, tables, MCP, BOSS's floor)
+  and region discovery; these do network and database I/O, the rest of the package does not.
+- ``grafana_import``: dashboard JSON -> signal drafts, and the re-import diff.
+- ``demo``: the seeded demo fleet, its labels and its dashboard.
+- ``store``: the Vigil file store (local or S3), manifests and leased retention (S1).
+- ``runs``: the run index (vigil_runs: ids, status, counts, URI, checksum, expiry; no content).
+- ``regions``: the region catalogue, groups, rules, discovery and selector resolution.
+- ``settings_store``: the org's Vigil settings in Postgres, versioned, with history.
+- ``operations``: the repo-less Operations project per org.
+- ``pipeline``, ``capabilities``, ``catalogue``: the workflow's steps (S4), each on the run folder.
+- ``tasks``, ``sources_config``, ``publish``: tasks and runs, configured sources (allowlisted),
+  Confluence publishing by reference (S4).
+- ``report``, ``render``, ``verify``, ``impact``, ``engines``: the report and its formats, the
+  deterministic validation checks, ticket matching (S5) and the agents' engines (S4).
 """

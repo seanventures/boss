@@ -47,13 +47,13 @@ DECLARATIONS: tuple[dict[str, Any], ...] = (
          summary="Pull the region's 5-minute aggregates and baseline weeks, profile each series "
                  "and run the detectors. A region that fails twice more is marked not collected.",
          risk_tier=0, optional_inputs=("region", "vigil_run_id"),
-         produces=("region", "status", "series", "findings", "reason"),
+         produces=("index", "status", "series", "findings", "reason"),
          typical_minutes=2, **_COMMON),
     dict(key="vigil.fan_in", label="Group problems and rate health",
          summary="Compare regions with their peers, group findings into problems and score "
                  "health per service, region, group and fleet.",
          risk_tier=0, optional_inputs=("vigil_run_id",),
-         produces=("findings", "problems", "fleet_grade", "fleet_score"),
+         produces=("findings", "problems"),
          typical_minutes=1, **_COMMON),
     dict(key="vigil.validate", label="Validate the findings",
          summary="Deterministic checks on every finding: re-query, coverage, alternate source, "
@@ -69,7 +69,7 @@ DECLARATIONS: tuple[dict[str, Any], ...] = (
          summary="The report as JSON, a self-contained HTML page, Confluence storage format and "
                  "Markdown, as version N of the period.",
          risk_tier=0, optional_inputs=("vigil_run_id",),
-         produces=("report", "html", "report_version", "fleet_grade"),
+         produces=("report", "html", "report_version"),
          typical_minutes=1, **_COMMON),
     dict(key="vigil.publish", label="Publish the report",
          summary="Internal publishing is automatic; a Confluence page is proposed as a diff a "
@@ -164,11 +164,14 @@ def _collect_step(connection, app_settings, project_id, context, inputs) -> dict
     from . import runs, tasks
 
     run_id = _vigil_run_id(context, inputs)
-    region = inputs.get("region") or context.get("item")
-    if not isinstance(region, Mapping) or not region.get("key"):
+    item = inputs.get("region") or context.get("item")
+    if not isinstance(item, Mapping) or "index" not in item:
         raise ValueError("collect_region runs once per region: start it from the for_each")
     folder = _folder(connection, app_settings, run_id)
     scope = _scope(folder)
+    index = int(item["index"])
+    region = (scope.get("regions") or [])[index]
+    slot = take_cpu_slot(connection, _settings_of(scope), index=index)
     t0 = time.monotonic()
     try:
         source = tasks.source_for_scope(connection, app_settings, scope)
@@ -179,20 +182,80 @@ def _collect_step(connection, app_settings, project_id, context, inputs) -> dict
             folder.put(f"coverage/{pl.fs_name(region['key'])}.json", pl.dumps(cov))
             findings = []
         else:
-            detected = pl.detect_region(region, got["series"], got["baseline"],
-                                        _settings_of(scope))
+            settings = _settings_of(scope)
+            detected = pl.detect_region(region, got["series"], got["baseline"], settings)
             findings = detected["findings"]
-            cov = pl.write_region(folder, region["key"], got, detected)
+            health = pl.region_health(got["series"], got["baseline"], findings, settings, scope)
+            cov = pl.write_region(folder, region["key"], got, detected, health)
     except Exception as error:  # noqa: BLE001 — a region never fails the run (DESIGN §3.3)
+        # The full reason is in the run's folder (coverage/<region>.json), never a step row.
         cov = pl.not_collected(folder, region, f"{type(error).__name__}: {error}")
+        cov["error_class"] = type(error).__name__
         findings = []
     collected = cov["status"] == "collected"
     runs.increment_counts(connection, run_id, {
         "regions_collected" if collected else "regions_not_collected": 1,
         "series": int(cov.get("series") or 0), "region_findings": len(findings)})
-    return {"region": region["key"], "status": "succeeded", "collected": collected,
+    return {"index": index, "status": "succeeded", "collected": collected,
             "series": int(cov.get("series") or 0), "findings": len(findings),
-            "reason": cov.get("reason"), "seconds": round(time.monotonic() - t0, 2)}
+            "reason": None if collected else _error_class(cov), "cpu_slot": slot,
+            "seconds": round(time.monotonic() - t0, 2)}
+
+
+#: The advisory-lock namespace of the install-wide collect budget (two-int form: key, slot).
+CPU_SLOT_KEY = 0x56474C   # "VGL"
+
+
+def cpu_budget(settings: Any, host: Any = None) -> int:
+    """How many region collects the whole install runs at once: the configured budget
+    (``parallelism.cap`` less ``parallelism.cpu_reserve``), within for_each's ceiling. It is
+    configuration, not this host's core count, so every API and worker process agrees on it.
+    (``host`` is kept for callers; it is not read.)"""
+    del host
+    cap = int(settings.parallelism.cap)
+    reserve = int(settings.parallelism.cpu_reserve)
+    return max(1, min(20, cap - reserve))
+
+
+#: How long a collect that found every slot taken waits before trying again (seconds, before
+#: jitter). It waits as a workflow WAIT, not an attempt, holding no database connection.
+SLOT_WAIT_S = 5
+
+
+def take_cpu_slot(connection: Any, settings: Any, *, host: Any = None,
+                  index: int = 0) -> int:
+    """A slot of the install-wide budget, held for this step's transaction (a lease the database
+    releases on commit, rollback or a crashed worker). Never blocks: when every slot is taken
+    it raises the runner's CapabilityWaitError, so the step's transaction ends, its connection
+    goes back to the pool, and the step is tried again after a short jittered wait.
+
+    Roughly FIFO: a region tries the slots starting at its own index's turn, so the items of
+    one run spread over the slots instead of all contending for slot 0 first."""
+    import random
+
+    from sqlalchemy import text
+
+    from ..services.workflow_capability_runner import CapabilityWaitError
+
+    n = cpu_budget(settings)
+    for k in range(n):
+        i = (int(index) + k) % n
+        if connection.execute(text("SELECT pg_try_advisory_xact_lock(:k, :i)"),
+                              {"k": CPU_SLOT_KEY, "i": i}).scalar():
+            return i
+    raise CapabilityWaitError(
+        f"all {n} Vigil collect slots are in use; this region waits its turn",
+        wait_seconds=SLOT_WAIT_S + random.randint(0, SLOT_WAIT_S), kind="vigil_cpu_slot")
+
+
+def _error_class(cov: Mapping[str, Any]) -> str:
+    """A short class for a step row (never the raw text, which stays in the folder)."""
+    if cov.get("error_class"):
+        return str(cov["error_class"])[:60]
+    failed = cov.get("signals_failed") or []
+    if failed:
+        return f"source_{failed[0].get('reason') or 'error'}"[:60]
+    return "no_data"
 
 
 def _fan_in_step(connection, app_settings, project_id, context, inputs) -> dict[str, Any]:
@@ -204,10 +267,11 @@ def _fan_in_step(connection, app_settings, project_id, context, inputs) -> dict[
     scope = _scope(folder)
     previous = tasks.previous_problems(connection, app_settings, scope)
     got = pl.fan_in(folder, scope, _settings_of(scope), previous=previous)
-    runs.add_counts(connection, run_id, {k: v for k, v in got.items()
-                                         if isinstance(v, (int, float)) and v is not None
-                                         and not isinstance(v, bool)})
-    return got
+    # Counts only: the grade and the score stay in the run's folder (health.json, the report).
+    counts = {k: got[k] for k in ("findings", "peer_findings", "problems", "resolved",
+                                  "regions_collected") if k in got}
+    runs.add_counts(connection, run_id, counts)
+    return counts
 
 
 def _validate_step(connection, app_settings, project_id, context, inputs) -> dict[str, Any]:
@@ -218,8 +282,15 @@ def _validate_step(connection, app_settings, project_id, context, inputs) -> dic
     folder = _folder(connection, app_settings, run_id)
     scope = _scope(folder)
     requery = tasks.requery_for_scope(connection, app_settings, scope)
-    got = pl.validate(folder, scope, _settings_of(scope), requery=requery,
-                      adjudicate=ADJUDICATOR)
+    settings = _settings_of(scope)
+    adjudicate = None
+    if ADJUDICATOR is not None and settings.validator.adjudicate:
+        from . import engines
+
+        engines.agent_engine("validator", settings)       # refuses a real model in tests
+        adjudicate = ADJUDICATOR
+
+    got = pl.validate(folder, scope, settings, requery=requery, adjudicate=adjudicate)
     runs.add_counts(connection, run_id, got)
     return got
 
@@ -250,13 +321,10 @@ def _render_step(connection, app_settings, project_id, context, inputs) -> dict[
     runs.add_counts(connection, run_id, got["counts"])
     return {"report": got["report"], "html": got["html"], "markdown": got["markdown"],
             "confluence": got["confluence"], "report_version": int(row.get("version") or 1),
-            "fleet_grade": got["fleet_grade"],
             "problems_new": got["counts"]["problems_new"]}
 
 
 def _publish_step(connection, app_settings, project_id, context, inputs) -> dict[str, Any]:
-    from . import pipeline as pl
-
     run_id = _vigil_run_id(context, inputs)
     folder = _folder(connection, app_settings, run_id)
     scope = _scope(folder)
@@ -266,29 +334,17 @@ def _publish_step(connection, app_settings, project_id, context, inputs) -> dict
         return {**out, "published": [], "note": "dry run: nothing is published"}
     conf = outputs.get("confluence") or None
     if conf:
-        from ..services import confluence_publish
+        from . import publish
 
         version = int(scope.get("report_version") or 1)
-        md = folder.store.read(pl_join(folder, f"report/v{version}.md")).decode()
-        title = str(conf.get("title") or f"{(scope.get('task') or {}).get('name')} "
-                    f"{(scope.get('period_label') or '')}").strip()
         try:
-            filed = confluence_publish.propose(
-                connection, app_settings, project_id=project_id, actor="vigil",
-                space=str(conf.get("space") or ""), title=title, markdown=md,
-                page_id=str(conf.get("page_id") or ""), parent_id=str(conf.get("parent_id") or ""),
-                note=f"Vigil report v{version} for {title}.")
+            filed = publish.propose(connection, app_settings, project_id=project_id,
+                                    folder=folder, scope=scope, conf=conf, version=version)
             out["confluence"] = {k: filed.get(k) for k in ("status", "decision_id",
                                                            "consent_id", "operation")}
-        except Exception as error:  # noqa: BLE001 — the internal report stands; say why
-            out["confluence"] = {"status": "failed", "error": str(error)[:300]}
+        except Exception as error:  # noqa: BLE001 — the internal report stands; say which way
+            out["confluence"] = {"status": "failed", "error": type(error).__name__}
     return out
-
-
-def pl_join(folder: Any, path: str) -> str:
-    from .store import join
-
-    return join(folder.prefix, path)
 
 
 def _root_cause_step(connection, app_settings, project_id, context, inputs) -> dict[str, Any]:
@@ -309,6 +365,9 @@ def _root_cause_step(connection, app_settings, project_id, context, inputs) -> d
     if scope.get("dry_run"):
         auto = []
     if ROOT_CAUSE is not None and auto:
+        from . import engines
+
+        engines.agent_engine("root_cause", settings)       # refuses a real model in tests
         return ROOT_CAUSE(connection, app_settings, folder, scope, auto)
     return {"candidates": auto, "engine": settings.root_cause.engine,
             "model": settings.root_cause.model, "status": "succeeded",

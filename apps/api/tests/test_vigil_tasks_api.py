@@ -30,6 +30,14 @@ def org(engine):
     wipe()
 
 
+@pytest.fixture(autouse=True)
+def _no_model(monkeypatch):
+    """Starting a run here never reaches a model: step staffing's judgment is off and Vigil's
+    agents are the scripted conformance engine's."""
+    monkeypatch.setenv("BOSS_SCRIPTED_ENGINE", "1")
+    monkeypatch.setattr(get_settings(), "step_staffing_judgment_enabled", False, raising=False)
+
+
 @pytest.fixture()
 def store(tmp_path, monkeypatch):
     monkeypatch.setattr(get_settings(), "vigil_store", "local")
@@ -56,10 +64,27 @@ def _setup(client):
 
 
 def test_sources_are_allowlisted_and_never_hold_a_credential(client, org, monkeypatch):
+    import socket
+
+    from boss_engine.vigil.sources import base
+
+    # A stubbed resolver: the test never depends on real DNS (any machine, CI).
+    table = {"prom.example.com": "93.184.216.34", "a": "93.184.216.35"}
+    monkeypatch.setattr(base, "_resolve", lambda host, *_a: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", (table[host], 0))] if host in table
+        else (_ for _ in ()).throw(socket.gaierror("no such host")))
     monkeypatch.delenv("BOSS_CREDENTIAL_HOSTS", raising=False)
+    monkeypatch.delenv(base.PRIVATE_SOURCES_VAR, raising=False)
     refused = client.post("/v1/vigil/sources", json={
         "name": "Prom", "kind": "prometheus", "config": {"base_url": "https://prom.example.com"}})
     assert refused.status_code == 422 and "allowlist" in refused.text
+    # Allowed by the org, the same host is accepted (it resolves to a public address).
+    assert client.put("/v1/vigil/settings", json={"settings": {
+        "sources": {"allowed_hosts": ["prom.example.com"]}}}).status_code == 200
+    ok = client.post("/v1/vigil/sources", json={
+        "name": "Prom", "kind": "prometheus", "config": {"base_url": "https://prom.example.com"}})
+    assert ok.status_code == 201, ok.text
+    assert "secret" not in ok.json()["source"]["config"] and not ok.json()["source"]["has_secret"]
     meta = client.post("/v1/vigil/sources", json={
         "name": "Meta", "kind": "prometheus", "config": {"base_url": "http://169.254.169.254"}})
     assert meta.status_code == 422
@@ -89,6 +114,28 @@ def test_a_signal_set_imports_and_reimports_as_a_diff(client, org, store):
     assert applied["applied"] and applied["version"] == 2
     assert client.get(f"/v1/vigil/signal-sets/{sset['id']}").json()["signal_set"][
         "signal_count"] == 6
+    # A person corrects what the import guessed: kind, direction, plane.
+    url = f"/v1/vigil/signal-sets/{sset['id']}/signals/control-plane-request-rate"
+    fixed = client.patch(url, json={"kind": "business", "direction": "both", "plane": None})
+    assert fixed.status_code == 200, fixed.text
+    got = fixed.json()["signal_set"]
+    sig = next(s for s in got["signals"] if s["id"] == "control-plane-request-rate")
+    assert (sig["kind"], sig["direction"], sig["plane"]) == ("business", "both", None)
+    assert got["version"] == 3 and sig["edited_by"]
+    assert client.patch(url, json={"kind": "magic"}).status_code == 422
+    assert client.patch(url, json={"query": "up"}).status_code == 422
+    assert client.patch(f"/v1/vigil/signal-sets/{sset['id']}/signals/nope",
+                        json={"kind": "other"}).status_code == 404
+
+
+def test_a_task_over_the_demo_fleet_is_graded_against_the_demo_objectives(client, org, store):
+    _ops, src, sset = _setup(client)
+    task = client.post("/v1/vigil/tasks", json={"definition": {
+        "name": "Demo", "signal_set_id": sset["id"], "source_id": src["id"],
+        "region_selector": {"all": True}}}).json()["task"]
+    d = task["definition"]
+    assert d["health_model"]["skills"][0]["name"] == "vigil-demo-fleet"
+    assert d["settings"]["health"]["availability_target"] == 0.995
 
 
 def test_tasks_are_versioned_scheduled_paused_and_restored(client, org, store):
@@ -149,6 +196,35 @@ def test_runs_start_rerun_is_idempotent_and_a_dry_run_is_flagged(client, org, st
     assert sorted(r["trigger"] for r in runs) == ["dry_run", "rerun", "run_now"]
     assert [r for r in runs if r["dry_run"]][0]["trigger"] == "dry_run"
     assert client.get(f"/v1/vigil/tasks/{tid}/reports").json()["reports"] == []
+    # The run view's data, before any step ran: steps and their timings, lanes once scoped.
+    view = client.get(f"/v1/vigil/tasks/{tid}/runs/{now['workflow_run_id']}/pipeline")
+    assert view.status_code == 200, view.text
+    pv = view.json()["pipeline"]
+    assert pv["trigger"] == "run_now" and pv["totals"] == {"tokens": 0, "cost_usd": 0.0}
+    assert all({"duration_s", "tokens", "cost_usd", "status"} <= set(s) for s in pv["steps"])
+    assert client.get(f"/v1/vigil/tasks/{tid}/runs/wfr_nope/pipeline").status_code == 404
+    # STATUS AT READ TIME: the workflow ended, so the run reads "failed" at once, no write.
+    from datetime import datetime, timedelta, timezone
+
+    from boss_engine.db import begin
+    from boss_engine.vigil import runs as vruns
+    from boss_engine.vigil.store import store_from_settings
+
+    t_end = datetime.now(timezone.utc).replace(microsecond=0)
+    with begin() as c:
+        folder = vruns.open_run(c, store_from_settings(get_settings()), org_id=org,
+                                project_id=_ops, task_id=tid,
+                                period_start=t_end - timedelta(days=7), period_end=t_end)
+        c.execute(text("UPDATE vigil_task_runs SET vigil_run_id = :r WHERE workflow_run_id = :w"),
+                  {"r": folder.manifest.run_id, "w": now["workflow_run_id"]})
+        c.execute(text("UPDATE workflow_runs SET status = 'cancelled' WHERE id = :w"),
+                  {"w": now["workflow_run_id"]})
+    got = client.get(f"/v1/vigil/runs/{folder.manifest.run_id}").json()["run"]
+    assert got["status"] == "failed"
+    with begin() as c:
+        stored = c.execute(text("SELECT status FROM vigil_runs WHERE run_id = :r"),
+                           {"r": folder.manifest.run_id}).scalar()
+    assert stored == "running"                       # nothing was written by the read
     assert client.get("/v1/vigil/tasks/vt_nosuchtask000/reports").status_code == 404
     assert client.get("/v1/vigil/reports/vr_nosuch/html").status_code in (403, 404)
 

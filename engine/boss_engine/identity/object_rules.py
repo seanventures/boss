@@ -207,6 +207,8 @@ def check_named(values: RequestValues, *, org_id: str, project_id: Optional[str]
 #: here too: any project of the org may name them, another org's is not found.
 ORG_SHARED_KINDS = frozenset({
     "deployment_host",
+    # Operation Vigil's metric sources and signal sets: the org's configuration (S4).
+    "vigil_source", "vigil_signal_set",
     "agent_host", "agent_host_join_token", "director_node", "factory_launch_attachment",
     "github_repo", "org_execution_environment", "org_llm_gateway", "org_skill_policy_rule", "remote_agent_profile",
     "workspace",

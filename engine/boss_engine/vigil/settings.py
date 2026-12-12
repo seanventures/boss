@@ -28,7 +28,12 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
 
-from .series import KINDS, SeriesKey
+from typing import TYPE_CHECKING
+
+from .kinds import KINDS
+
+if TYPE_CHECKING:  # numpy-free at import: settings load at API boot (vigil.kinds)
+    from .series import SeriesKey
 
 DEFAULT_SENSITIVITY = 4.0
 SENSITIVITY_MIN, SENSITIVITY_MAX = 0.1, 10.0
@@ -162,6 +167,11 @@ PARAMS: dict[str, dict[str, ParamSpec]] = {
                           "with the usual shape; a correlation below this is a change..."),
         "shift": ParamSpec(0.25, 0, 10, "fraction", "...when the typical hour also moved by at "
                            "least this share. Reported as a pattern shift, never an incident."),
+        "balance_tol": ParamSpec(0.05, 0, 0.5, "fraction", "A reshaped week explains its "
+                                 "traffic drops only when it is balanced: the traffic missing "
+                                 "from some hours turned up in others, so the week's total is "
+                                 "within this share of normal. Otherwise the drops are lost "
+                                 "users and stay incidents."),
     },
     "peers": {
         "z": ParamSpec(4, 1, 20, "robust z", "A region is an outlier when it is this many robust "
@@ -562,6 +572,23 @@ def _check_agent(role: str, cfg: Any, p: list[str]) -> None:
                  "engine's default")
 
 
+_INTERNAL_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa", ".svc",
+                      ".cluster.local")
+
+
+def _non_public() -> list:
+    import ipaddress
+
+    return [ipaddress.ip_network(n) for n in (
+        "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+        "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4",
+        "240.0.0.0/4", "::/128", "::1/128", "::ffff:0:0/96", "64:ff9b::/96", "fc00::/7",
+        "fe80::/10", "ff00::/8")]
+
+
+_NON_PUBLIC = _non_public()
+
+
 def _check_hosts(hosts: Any, p: list[str]) -> None:
     import ipaddress
 
@@ -571,13 +598,25 @@ def _check_hosts(hosts: Any, p: list[str]) -> None:
     for h in hosts:
         text = str(h).strip().lower() if isinstance(h, str) else ""
         try:
-            ipaddress.ip_network(text, strict=False)
-            continue
+            net = ipaddress.ip_network(text, strict=False)
         except ValueError:
-            pass
+            net = None
+        if net is not None:
+            # An org may allow PUBLIC networks only. Loopback, private (RFC 1918), ULA, CGNAT,
+            # link-local and the like are the operator's to allow (BOSS_VIGIL_PRIVATE_SOURCES).
+            if not net.is_global or any(net.overlaps(x) for x in _NON_PUBLIC
+                                        if x.version == net.version):
+                p.append(f"sources.allowed_hosts: {text} includes private, loopback or internal "
+                         "addresses; only the operator can allow those "
+                         "(BOSS_VIGIL_PRIVATE_SOURCES)")
+            continue
         if not text or len(text) > 253 or not _HOST_RE.fullmatch(text):
             p.append(f"sources.allowed_hosts: {str(h)[:60]!r} is not a host name, *.domain or "
                      "IP network")
+        elif "." not in text.lstrip("*.") or text.endswith(_INTERNAL_SUFFIXES) or \
+                text.lstrip("*.") in ("localhost",):
+            p.append(f"sources.allowed_hosts: {text} is an internal name; only the operator can "
+                     "allow internal sources (BOSS_VIGIL_PRIVATE_SOURCES)")
 
 
 def _check_detector(path: str, name: str, params: Mapping[str, Any], p: list[str]) -> None:
