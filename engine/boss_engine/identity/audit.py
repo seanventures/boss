@@ -100,6 +100,9 @@ EVENT_TYPES: frozenset[str] = frozenset({
     # ... and every opening of a run's content (its manifest or a file) under run_content:read:
     # the run, the path and the size, never the content
     "vigil.content.read",
+    # ... and a person's standing grant linked to a Vigil task's schedule (its scheduled runs'
+    # agents act under it): who, which grant, which schedule
+    "vigil.schedule.grant_linked",
    
     # authorization
     "authz.denied", "authz.shadow_deny", "authz.allowed_critical", "authz.mode_changed",

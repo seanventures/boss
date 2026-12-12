@@ -1043,6 +1043,22 @@ export type HealthSkillModel = { name?: string; version?: string | number; servi
 export type SkillProposal = { skill_key: string; status: string; decision_id: string; consent_id: string; diff: string; origin: string;
                               live: { ok: boolean; checks?: { sli?: string; signal?: string; returns_data?: boolean; plausible?: boolean; note?: string }[]; error?: string } | null;
                               review: { by?: string; note?: string } | null; document: string };
+/** A Draft with BOSS / import / repo job: the skill-author agent runs on the worker (S5, N-2). */
+export type SkillJob = { job_id: string | null; status: "running" | "proposed" | "failed"; agent_run_status?: string;
+                         proposal?: SkillProposal; error?: string; problems?: string[];
+                         cost?: { tokens?: number; usd?: number; engine?: string; model?: string } };
+export const healthSkillJobUrl = (id: string) => `${VIGIL}/health-skills/jobs/${enc(id)}`;
+/** The newest Draft with BOSS / import / repo jobs and how each ended (#549 re-test P-2). */
+export type RecentSkillJob = { job_id: string; status: "running" | "proposed" | "failed"; agent_run_status?: string;
+                               name?: string | null; origin?: string | null; draft?: boolean; error?: string | null;
+                               problems?: string[]; consent_id?: string | null; created_at?: string | null };
+export const healthSkillJobsUrl = () => `${VIGIL}/health-skills/jobs`;
+/** A problem's root-cause card and every attempt, newest first (S5, N-3). */
+export type RootCauseAttempt = { status?: string; summary?: string; agent_reason?: string; engine?: string; model?: string;
+                                 agent_run_id?: string; agent_run_status?: string; generated_at?: number;
+                                 cost?: { tokens?: number; usd?: number } };
+export const problemRootCauseUrl = (runId: string, problemId: string, agentRunId = "") =>
+  `${VIGIL}/runs/${enc(runId)}/problems/${enc(problemId)}/root-cause${agentRunId ? `?agent_run_id=${enc(agentRunId)}` : ""}`;
 export const healthSkillsUrl = () => `${VIGIL}/health-skills`;
 export const healthSkillUrl = (key: string) => `${VIGIL}/health-skills/${enc(key)}`;
 export const healthSkillDemoUrl = () => `${VIGIL}/health-skills/demo`;

@@ -23,7 +23,7 @@ import { PublishReview } from "./confluence";
 import { GettingStarted } from "./getting-started";
 import { FailedRun, endedWithoutReport, newerFailure } from "./failed-run";
 import { NotConnected, useConnections } from "./connections";
-import { CreateFix, FeedbackBar, InvestigateButton, SkillContextCard, reposFor, skillsFor } from "./problem-actions";
+import { CreateFix, FeedbackBar, InvestigateButton, RootCauseAttempts, SkillContextCard, reposFor, skillsFor } from "./problem-actions";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft, ArrowRight, ArrowSquareOut, ChatCircleDots, FileText, Heartbeat, ListChecks, Lock, LockOpen, Plus,
@@ -560,6 +560,9 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
               </div>
             </>
           )}
+          {/* One card (S5 N-3 with S6): the report's card above; every attempt, newest first, with its
+              reason and a link to the agent run's turns, here. */}
+          {run.tombstone ? null : <RootCauseAttempts runId={run.run_id} problemId={p.id} />}
         </Card>
         <Card title="Customer impact" testId="vg-problem-tickets">
           {p.tickets.length ? p.tickets.map((t, i) => (

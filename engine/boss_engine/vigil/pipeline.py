@@ -766,7 +766,14 @@ def validate(folder: Any, scope: Mapping[str, Any], settings: Any, *,
                      baseline_weeks_pulled=int(scope.get("baseline_weeks") or 4),
                      up=up, resets=resets, changes=feed,
                      holidays=tuple(getattr(settings, "holidays", ()) or ()))
-    verdicts = vf.verify(findings, ctx)
+    # THE CHECKS RUN ONCE PER RUN: a step that waits on the validator agents re-enters here on
+    # every tick, and re-querying every finding each time would be minutes of source calls.
+    cached = read_jsonl(folder, "validation.checks.jsonl")
+    if cached and {c.get("finding_id") for c in cached} == {f.id for f in findings}:
+        verdicts = [vf.Verdict.from_dict(c) for c in cached]
+    else:
+        verdicts = vf.verify(findings, ctx)
+        folder.put("validation.checks.jsonl", jsonl(v.as_dict() for v in verdicts))
     open_ = vf.disagreements(verdicts)
     adjudicated = 0
     tokens, usd = 0, 0.0
@@ -821,7 +828,7 @@ def impact(folder: Any, scope: Mapping[str, Any],
     srcs = list(ctx.get("sources") or im.sources_for({**ctx, "scope": scope}))
     tickets, notes = im.fetch({**ctx, "scope": scope}, srcs, lo, hi)
     ctx.update(tickets=tickets, ticket_notes=notes, sources=srcs)
-    hashes = name_hashes([n for t in tickets for n in t.names()] + skill_names(skills))
+    hashes = name_hashes([n for t in tickets for n in t.people()] + skill_names(skills))
     if ctx.get("connection") is not None and skills:
         ranked = sorted(problems, key=lambda p: (-int(p.get("severity") or 0), p["id"]))
         for p in ranked[:LOGS_MAX_PROBLEMS]:
