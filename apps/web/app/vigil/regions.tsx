@@ -5,7 +5,7 @@
  *
  *   Regions   214 regions · 6 groups        [Discover from metrics] [Import CSV] [+ Group rule]
  *   Region      Groups        Tier        Traffic share  Status      │ Group rules
- *   us-east-1   Big-6 US      0 Critical  14.2%          ● Active    │ Big-6   top 6 by traffic
+ *   us-east-1   Highest traffic US      0 Critical  14.2%          ● Active    │ Highest traffic   top 6 by traffic
  *   …                                                                │ EU      region =~ ^eu-
  *                                                                    │ Manual edits win over rules.
  *
@@ -442,7 +442,7 @@ function GroupRuleSheet({ group, regions, existing, onClose, onDone }: {
       <div className="vg-col">
         <div className="vg-form">
           <label className="field"><span>Group</span>
-            <input className="input" value={name} disabled={Boolean(group)} placeholder="Big-6" data-testid="vg-rule-name"
+            <input className="input" value={name} disabled={Boolean(group)} placeholder="Highest traffic" data-testid="vg-rule-name"
                    onChange={(e) => setName(e.target.value)} />
           </label>
           <label className="field" title="Regions in this group take this tier unless set by hand"><span>Tier</span>

@@ -175,7 +175,7 @@ export const enginesUrl = () => `${VIGIL}/engines`;
 
 // ── words ──────────────────────────────────────────────────────────────────────────────────────
 
-export const TIER_WORDS = ["Critical", "High", "Standard", "Low"] as const;
+export const TIER_WORDS = ["Critical", "High", "Normal", "Low"] as const;
 export function tierLabel(tier: number | null | undefined): string {
   if (tier === null || tier === undefined || !Number.isFinite(tier)) return "—";
   return `${tier} ${TIER_WORDS[tier] ?? ""}`.trim();
@@ -241,7 +241,7 @@ export function pct(v: number, digits = 1): string {
   return `${v.toFixed(digits)}%`;
 }
 
-/** How many live regions each group holds: the chips' counts ("Big-6 (6)"). */
+/** How many live regions each group holds: the chips' counts ("Highest traffic (6)"). */
 export function groupCounts(regions: Pick<VigilRegion, "groups" | "status">[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const r of regions) {
@@ -669,6 +669,11 @@ export type SignalDraft = {
   id: string; title: string; query: string; datasource: Record<string, string>; kind: string; direction: string;
   unit: string | null; plane: string | null; quantile: number | null; confidence: number; counter: boolean;
   needs_review: boolean; reasons: string[]; panel_id: number | null; panel_title: string;
+  /** S2 (P1): the signal's Sev2/Sev3 lines, the way that is bad, how long a breach must last, and
+   *  where they came from (the panel's lines, a Grafana alert rule, or a person). */
+  thresholds?: SignalThresholds | null;
+  /** The service the panel watches, when the import could tell. */
+  service?: string | null;
 };
 export type SignalSet = {
   id: string; name: string; source_id: string | null; dashboard_uid: string | null; imported_from: string;
@@ -725,7 +730,7 @@ export function scheduleOf(s: { kind: "on_demand" | "daily" | "weekly"; time: st
     : { cadence: "weekly", hour: h, minute: m, weekday: s.day, timezone: s.tz };
 }
 
-/** A region selector in words, as the Tasks list shows it ("Big-6, Frontier · tier ≤ 1"). */
+/** A region selector in words, as the Tasks list shows it ("Highest traffic, Newest regions · tier ≤ 1"). */
 export function selectorText(sel: RegionSelector | null | undefined): string {
   if (!sel) return "—";
   if (sel.all) return `All active${sel.exclude?.length ? `, not ${sel.exclude.join(", ")}` : ""}`;
@@ -1369,4 +1374,128 @@ export function turnView(t: AgentTurn, i: number): TurnView {
   return { n: typeof t.step === "number" ? t.step : i + 1, role: ROLE_WORDS[kind] ?? kind.replace(/_/g, " "), tool,
            args: argsText(t.args), result: failed && t.error ? resultText(t.error) : resultText(t.summary ?? t.result_preview ?? t.preview),
            tokens: typeof t.tokens === "number" ? t.tokens : null, failed, raw: JSON.stringify(t, null, 2) };
+}
+
+
+// ── P1: Grafana thresholds (Sev2/Sev3), noise profiles, dashboard-first onboarding ────────────────
+
+export type ThresholdSource = { kind: "panel" | "alert_rule" | "person" | string; detail?: string | null; by?: string | null; at?: string | null };
+export type SignalThresholds = {
+  sev2: number | null; sev3: number | null; direction?: "up_bad" | "down_bad" | string | null;
+  /** N of M consecutive points past the line ({n, m}), or a duration in minutes (an alert rule's `for:`). */
+  persistence?: { n: number; m: number } | number | null;
+  source?: ThresholdSource | null;
+  /** The import could not tell which way is bad, or which colour means which severity. */
+  needs_review?: boolean;
+};
+
+export const NOISE_PROFILES: { key: "strict" | "balanced" | "sensitive"; name: string; rule: string; words: string }[] = [
+  { key: "strict", name: "Strict", rule: "4 of 5 points · 25 min · z 5",
+    words: "Only long, clear deviations: a breach must hold for 4 of 5 points (25 minutes). Fewest alerts." },
+  { key: "balanced", name: "Balanced", rule: "3 of 4 points · 15 min · z 4",
+    words: "The default: a breach must hold for 3 of 4 points (15 minutes). One-bucket spikes are ignored." },
+  { key: "sensitive", name: "Sensitive", rule: "2 of 3 points · 10 min · z 3",
+    words: "Catches shorter deviations: 2 of 3 points (10 minutes). More to review." },
+];
+
+export function thresholdWords(t: SignalThresholds | null | undefined, unit?: string | null): string {
+  if (!t || (t.sev2 === null && t.sev3 === null) || (t.sev2 === undefined && t.sev3 === undefined)) return "no thresholds";
+  const op = t.direction === "down_bad" ? "≤" : "≥";
+  const u = unit === "percent" || unit === "percentunit" ? "%" : unit ? ` ${unit}` : "";
+  const fmt = (v: number) => (unit === "percentunit" ? `${+(v * 100).toFixed(3)}` : `${+v.toFixed(3)}`);
+  return [t.sev2 !== null && t.sev2 !== undefined ? `Sev2 ${op} ${fmt(t.sev2)}${u}` : "",
+          t.sev3 !== null && t.sev3 !== undefined ? `Sev3 ${op} ${fmt(t.sev3)}${u}` : ""].filter(Boolean).join(" · ");
+}
+
+export function thresholdSourceWords(src: ThresholdSource | null | undefined): string {
+  if (!src) return "pack default";
+  if (src.kind === "panel") return `the panel's lines${src.detail ? ` (${src.detail})` : ""}`;
+  if (src.kind === "alert_rule") return `alert rule${src.detail ? ` "${src.detail}"` : ""}`;
+  if (src.kind === "person") return `set by ${src.by ? src.by : "a person"}`;
+  return String(src.kind);
+}
+
+export function persistenceWords(p: SignalThresholds["persistence"]): string {
+  if (p === null || p === undefined) return "pack default";
+  if (typeof p === "number") return `${p} min`;
+  return `${p.n} of ${p.m} points`;
+}
+
+/** The services a dashboard's signals watch: the import's own, else the query's service/app/job label. */
+export function servicesOf(signals: SignalDraft[]): string[] {
+  const out = new Set<string>();
+  for (const s of signals) {
+    if (s.service) { out.add(s.service); continue; }
+    const m = /\b(?:service|app|job|svc)\s*=~?\s*"([^"$]+)"/.exec(s.query ?? "");
+    if (m) out.add(m[1]);
+  }
+  return [...out].sort();
+}
+
+export type Understood = {
+  sets: { id: string; name: string; signals: number }[];
+  services: string[]; kinds: [string, number][];
+  thresholds: { signal: string; text: string; source: string; needs: boolean }[];
+  regionVariables: string[]; needsYou: number;
+};
+
+/** "Here's what we understood" from the imported dashboards (no model): services, kinds, the
+ *  thresholds found with their source, the region variables, and how many things need a person. */
+export function understood(sets: SignalSet[]): Understood {
+  const signals = sets.flatMap((s) => s.signals ?? []);
+  const kinds = new Map<string, number>();
+  for (const s of signals) kinds.set(s.kind, (kinds.get(s.kind) ?? 0) + 1);
+  const thresholds = signals.filter((s) => s.thresholds && (s.thresholds.sev2 != null || s.thresholds.sev3 != null)).map((s) => ({
+    signal: s.panel_title || s.title, text: thresholdWords(s.thresholds, s.unit), source: thresholdSourceWords(s.thresholds?.source),
+    needs: Boolean(s.thresholds?.needs_review) || !s.thresholds?.direction,
+  }));
+  const regionVariables = [...new Set(sets.map((s) => s.region_variable).filter(Boolean) as string[])];
+  const needsYou = signals.filter((s) => s.needs_review).length + thresholds.filter((t) => t.needs).length
+    + (regionVariables.length ? 0 : 1) + (servicesOf(signals).length ? 0 : 1);
+  return { sets: sets.map((s) => ({ id: s.id, name: s.name, signals: s.signal_count ?? (s.signals ?? []).length })),
+           services: servicesOf(signals), kinds: [...kinds.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])), thresholds, regionVariables, needsYou };
+}
+
+/** One threshold breach in a report (S4: `threshold_breaches`). */
+export type ThresholdBreach = { signal: string; signal_title?: string | null; service?: string | null; region?: string | null;
+                                band: "sev2" | "sev3" | string; start?: string | null; end?: string | null; minutes?: number | null;
+                                peak?: number | null; spike?: boolean; kind?: string };
+export type SignalPreview = { signal: string; title: string; state: "green" | "amber" | "red"; worst: string | null;
+                              breaches: ThresholdBreach[]; spikesIgnored: number; thresholds: SignalThresholds | null; unit: string | null };
+
+/** The report's threshold breaches, whatever list shape S4 writes (a list, or {breaches, spikes}). */
+export function breachesOf(doc: unknown): { breaches: ThresholdBreach[]; spikes: ThresholdBreach[] } {
+  const raw = (doc as { threshold_breaches?: unknown } | null)?.threshold_breaches;
+  const list = Array.isArray(raw) ? raw : Array.isArray((raw as { breaches?: unknown })?.breaches) ? (raw as { breaches: unknown[] }).breaches : [];
+  const extra = Array.isArray((raw as { spikes?: unknown })?.spikes) ? (raw as { spikes: unknown[] }).spikes : [];
+  const all = [...list, ...extra].filter((x): x is ThresholdBreach => Boolean(x) && typeof x === "object");
+  return { breaches: all.filter((b) => !b.spike && b.kind !== "spike"), spikes: all.filter((b) => b.spike || b.kind === "spike") };
+}
+
+const STATE_RANK: Record<SignalPreview["state"], number> = { red: 0, amber: 1, green: 2 };
+
+/** Each signal against its own thresholds (wireframe screen 2): red with a Sev2 breach, amber with a
+ *  Sev3 one, green otherwise; its breaches longest first, and the one-bucket spikes ignored. */
+export function signalPreviews(signals: SignalDraft[], doc: unknown): SignalPreview[] {
+  const { breaches, spikes } = breachesOf(doc);
+  const key = (b: ThresholdBreach) => b.signal;
+  return signals.map((s) => {
+    const mine = breaches.filter((b) => key(b) === s.id || b.signal_title === (s.panel_title || s.title))
+      .sort((a, b) => (b.minutes ?? 0) - (a.minutes ?? 0));
+    const sev2 = mine.some((b) => b.band === "sev2");
+    const sev3 = mine.some((b) => b.band === "sev3");
+    const state: SignalPreview["state"] = sev2 ? "red" : sev3 ? "amber" : "green";
+    return { signal: s.id, title: s.panel_title || s.title, state,
+             worst: sev2 ? "Sev2" : sev3 ? "Sev3" : null, breaches: mine,
+             spikesIgnored: spikes.filter((b) => key(b) === s.id || b.signal_title === (s.panel_title || s.title)).length,
+             thresholds: s.thresholds ?? null, unit: s.unit };
+  }).sort((a, b) => STATE_RANK[a.state] - STATE_RANK[b.state] || a.title.localeCompare(b.title));
+}
+
+export function breachWords(b: ThresholdBreach, unit?: string | null): string {
+  const when = b.start ? `${b.start.slice(5, 10).replace("-", "/")} ${b.start.slice(11, 16)}${b.end ? `–${b.end.slice(11, 16)}` : ""}` : "";
+  const peak = b.peak !== null && b.peak !== undefined
+    ? `, peak ${unit === "percentunit" ? `${+(b.peak * 100).toFixed(2)}%` : +b.peak.toFixed(3)}` : "";
+  return `${b.band === "sev2" ? "Sev2" : b.band === "sev3" ? "Sev3" : b.band} crossed${b.region ? ` · ${b.region}` : ""}${when ? ` · ${when}` : ""}`
+    + (b.minutes ? ` (${b.minutes} min${peak})` : peak ? ` (${peak.slice(2)})` : "");
 }

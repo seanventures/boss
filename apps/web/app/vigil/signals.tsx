@@ -10,7 +10,7 @@ import { ArrowsClockwise, Check, PencilSimple, Plus } from "@phosphor-icons/reac
 
 import { Drawer, DrawerSection, Empty, Skeleton } from "../infra/kit";
 import {
-  SIGNAL_DIRECTIONS, SIGNAL_KINDS, shortDate, signalPath, signalSetUrl, signalSetsUrl, type SignalDiff, type SignalDraft, type SignalSet,
+  SIGNAL_DIRECTIONS, SIGNAL_KINDS, persistenceWords, shortDate, thresholdSourceWords, thresholdWords, type SignalThresholds, signalPath, signalSetUrl, signalSetsUrl, type SignalDiff, type SignalDraft, type SignalSet,
 } from "../../lib/vigil";
 import { Btn, Card, Chip, Pill, ReadError, useVigilRead } from "./kit";
 import { vgWrite } from "./write";
@@ -26,6 +26,24 @@ const PLANES: { key: string | null; label: string; tip: string }[] = [
  * direction and the plane the import guessed; the signal stops needing review and the set gets a
  * new version, so tasks pinned to the old one are unchanged.
  */
+/** How long a breach must last before it counts (DESIGN §7): the pack's noise profile, or N of M points. */
+const PERSISTENCE: { key: string; label: string; tip: string }[] = [
+  { key: "default", label: "Pack default", tip: "The noise profile's rule (Balanced: 3 of 4 points, 15 minutes)" },
+  { key: "2/3", label: "2 of 3 points", tip: "About 10 minutes at 5-minute points" },
+  { key: "3/4", label: "3 of 4 points", tip: "About 15 minutes at 5-minute points" },
+  { key: "4/5", label: "4 of 5 points", tip: "About 25 minutes at 5-minute points" },
+];
+function persistKey(p: SignalThresholds["persistence"] | undefined): string {
+  if (!p || typeof p === "number") return p ? `m${p}` : "default";
+  return `${p.n}/${p.m}`;
+}
+function persistValue(k: string): SignalThresholds["persistence"] {
+  if (k === "default") return null;
+  if (k.startsWith("m")) return Number(k.slice(1));
+  const [n, m] = k.split("/").map(Number);
+  return { n, m };
+}
+
 export function SignalFix({ setId, signal, onClose, onSaved }: {
   setId: string; signal: SignalDraft; onClose: () => void; onSaved: (set: SignalSet) => void;
 }) {
@@ -33,13 +51,27 @@ export function SignalFix({ setId, signal, onClose, onSaved }: {
   const [direction, setDirection] = useState(signal.direction);
   const [plane, setPlane] = useState<string | null>(signal.plane);
   const [busy, setBusy] = useState(false);
-  const changes: Record<string, string | null> = {};
+  // THRESHOLDS (P1, screen 6): Sev2/Sev3, which way is bad, how long a breach must last.
+  const t0 = signal.thresholds ?? null;
+  const [sev2, setSev2] = useState(t0?.sev2 != null ? String(t0.sev2) : "");
+  const [sev3, setSev3] = useState(t0?.sev3 != null ? String(t0.sev3) : "");
+  const [tdir, setTdir] = useState<string>(t0?.direction ?? signal.direction ?? "up_bad");
+  const [persist, setPersist] = useState<string>(persistKey(t0?.persistence));
+  const changes: Record<string, unknown> = {};
   if (kind !== signal.kind) changes.kind = kind;
   if (direction !== signal.direction) changes.direction = direction;
   if (plane !== signal.plane) changes.plane = plane;
+  const num = (v: string) => (v.trim() === "" ? null : Number(v));
+  const nextT = { sev2: num(sev2), sev3: num(sev3), direction: tdir, persistence: persistValue(persist) };
+  const badT = [nextT.sev2, nextT.sev3].some((v) => v !== null && !Number.isFinite(v))
+    ? "Sev2 and Sev3 are numbers in the signal's own unit." : null;
+  const thresholdsChanged = JSON.stringify(nextT) !== JSON.stringify({ sev2: t0?.sev2 ?? null, sev3: t0?.sev3 ?? null,
+    direction: t0?.direction ?? signal.direction ?? "up_bad", persistence: t0?.persistence ?? null });
+  if (thresholdsChanged) changes.thresholds = nextT;
   // Confirming as it is still clears "needs you": send what it is.
   const body = Object.keys(changes).length ? changes : { kind, direction };
   const save = async () => {
+    if (badT) return;
     setBusy(true);
     const got = await vgWrite<{ signal_set: SignalSet }>(signalPath(setId, signal.id), body, "Save the signal", "PATCH",
                                                         { done: "Signal saved: a new version of the set" });
@@ -68,6 +100,21 @@ export function SignalFix({ setId, signal, onClose, onSaved }: {
         <div className="vg-tags">{PLANES.map((p) => (
           <Chip key={p.key ?? "none"} on={plane === p.key} title={p.tip} onClick={() => setPlane(p.key)}
                 testId={`vg-signal-plane-${p.key ?? "none"}`}>{p.label}</Chip>))}</div>
+      </DrawerSection>
+      <DrawerSection label="Thresholds" testId="vg-signal-fix-thresholds">
+        <p className="vg-note">From {thresholdSourceWords(t0?.source)}{t0?.needs_review ? "; the import could not tell which colour means which severity, so check them" : ""}.
+          A breach opens only when the signal stays past a line for the persistence below.</p>
+        <div className="vg-form">
+          <label className="field"><span>Sev2 line{signal.unit ? ` (${signal.unit})` : ""}</span>
+            <input className="input" inputMode="decimal" value={sev2} onChange={(e) => setSev2(e.target.value)} placeholder="none" data-testid="vg-signal-sev2" /></label>
+          <label className="field"><span>Sev3 line{signal.unit ? ` (${signal.unit})` : ""}</span>
+            <input className="input" inputMode="decimal" value={sev3} onChange={(e) => setSev3(e.target.value)} placeholder="none" data-testid="vg-signal-sev3" /></label>
+        </div>
+        <div className="vg-chips">{SIGNAL_DIRECTIONS.filter((x) => x.key !== "both").map((x) => (
+          <Chip key={x.key} on={tdir === x.key} onClick={() => setTdir(x.key)} testId={`vg-signal-tdir-${x.key}`}>{x.label}</Chip>))}</div>
+        <div className="vg-chips" aria-label="Persistence">{PERSISTENCE.map((x) => (
+          <Chip key={x.key} on={persist === x.key} title={x.tip} onClick={() => setPersist(x.key)} testId={`vg-signal-persist-${x.key}`}>{x.label}</Chip>))}</div>
+        {badT ? <p className="vg-err" role="alert">{badT}</p> : null}
       </DrawerSection>
       <div className="vg-acts">
         <Btn icon={Check} primary busy={busy} permission="vigil:manage" onClick={save} testId="vg-signal-fix-save"
@@ -143,7 +190,7 @@ function SignalSetView({ id, onChanged }: { id: string; onChanged: () => void })
       <Card title={ss.name} sub={`v${ss.version}${ss.region_variable ? ` · $${ss.region_variable} → region` : ""}`}>
         <div className="vg-table-wrap">
           <table className="vg-table">
-            <thead><tr><th>Panel</th><th>Kind</th><th>Direction</th><th>Query</th><th /></tr></thead>
+            <thead><tr><th>Panel</th><th>Kind</th><th>Direction</th><th>Thresholds</th><th>Query</th><th /></tr></thead>
             <tbody>
               {(ss.signals ?? []).map((x: SignalDraft) => (
                 <tr key={x.id} data-testid={`vg-signal-${x.id}`}>
@@ -151,6 +198,11 @@ function SignalSetView({ id, onChanged }: { id: string; onChanged: () => void })
                   <td><span className="vg-tags"><span className="vg-tag">{x.kind}{x.plane ? ` · ${x.plane}` : ""}</span>
                     {x.needs_review ? <Pill tone="warn" title={x.reasons.join("; ")}>needs you</Pill> : null}</span></td>
                   <td>{DIRECTION[x.direction] ?? x.direction}</td>
+                  <td data-testid={`vg-signal-thresholds-${x.id}`}>
+                    <span>{thresholdWords(x.thresholds, x.unit)}</span>
+                    {x.thresholds ? <div className="vg-s">{persistenceWords(x.thresholds.persistence)} · {thresholdSourceWords(x.thresholds.source)}</div> : null}
+                    {x.thresholds?.needs_review ? <Pill tone="warn">needs you</Pill> : null}
+                  </td>
                   <td className="vg-mono vg-s" style={{ maxWidth: 360, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={x.query}>{x.query}</td>
                   <td><Btn icon={PencilSimple} testId={`vg-signal-edit-${x.id}`} permission="vigil:manage"
                            title="Correct its kind, direction or plane" onClick={() => setFixing(x)}>{x.needs_review ? "Review" : "Correct"}</Btn></td>

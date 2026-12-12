@@ -9,6 +9,8 @@
  * flow; `run=<id>` a run's view. Regions, Health models and Settings read the org's catalogue and
  * settings (/v1/vigil); tasks, signal sets and runs are the Operations project's.
  */
+import { StartFromDashboardButton } from "./start-dashboard";
+import { GettingStartedButton } from "./getting-started";
 import { ClockCountdown, Plus } from "@phosphor-icons/react";
 
 import { AreaHead, useUrlState, writeUrl, type HeadTab } from "../infra/kit";
@@ -25,12 +27,15 @@ import "./vigil.css";
 
 export type TasksView = "tasks" | "regions" | "models" | "signals" | "settings";
 const VIEWS: TasksView[] = ["tasks", "regions", "models", "signals", "settings"];
-export type TasksUrl = { view: TasksView; creating: boolean; run: string | null; task: string | null; wfr: string | null };
+export type TasksUrl = { view: TasksView; creating: boolean; run: string | null; task: string | null; wfr: string | null;
+  /** Start from a dashboard (P1): New task prefilled with the imported signal set, its source and the noise profile. */
+  from: string | null; set: string | null; source: string | null; noise: string | null };
 
 export function readTasksUrl(search: string): TasksUrl {
   const q = new URLSearchParams(search);
   const v = (q.get("view") ?? "tasks") as TasksView;
-  return { view: VIEWS.includes(v) ? v : "tasks", creating: q.get("new") === "1", run: q.get("run"), task: q.get("task"), wfr: q.get("wfr") };
+  return { view: VIEWS.includes(v) ? v : "tasks", creating: q.get("new") === "1", run: q.get("run"), task: q.get("task"), wfr: q.get("wfr"),
+           from: q.get("from"), set: q.get("set"), source: q.get("source"), noise: q.get("noise") };
 }
 
 export function TasksHome({ projectId, actor }: { projectId: string; actor: string }) {
@@ -48,8 +53,9 @@ export function TasksHome({ projectId, actor }: { projectId: string; actor: stri
   if (url.creating) {
     return (
       <div className="inf vg" data-testid="vg-tasks">
-        <NewTask projectId={projectId} actor={actor} onClose={() => go({ new: null })}
-                 onCreated={(taskId) => go({ new: null, view: null, task: taskId })} />
+        <NewTask projectId={projectId} actor={actor} onClose={() => go({ new: null, from: null, set: null, source: null, noise: null })}
+                 prefill={url.from === "dashboard" ? { setId: url.set, sourceId: url.source, noise: url.noise } : null}
+                 onCreated={(taskId) => go({ new: null, from: null, set: null, source: null, noise: null, view: null, task: taskId })} />
       </div>
     );
   }
@@ -70,6 +76,8 @@ export function TasksHome({ projectId, actor }: { projectId: string; actor: stri
           <span>Scheduled health and anomaly reviews across your regions, at zero model cost until root cause</span>
         </div>
         <div className="vg-acts">
+          <GettingStartedButton />
+          <StartFromDashboardButton />
           <Btn icon={Plus} primary permission="workflow:create" testId="vg-new-task"
                title="Start from a Grafana dashboard you already watch" onClick={() => go({ new: "1" })}>New task</Btn>
         </div>

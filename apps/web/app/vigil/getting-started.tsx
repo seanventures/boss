@@ -30,21 +30,24 @@ export const gettingStartedUrl = () => "/v1/vigil/getting-started";
 
 const LOADING = new Set(["queued", "pending", "running", "leased", "waiting"]);
 export function demoLoading(g: GettingStartedView | null | undefined): boolean {
-  return Boolean(g?.demo.load_run && LOADING.has(g.demo.load_run.status.toLowerCase()) && !g.demo.loaded);
+  const run = g?.demo?.load_run;
+  return Boolean(run && LOADING.has(String(run.status ?? "").toLowerCase()) && !g?.demo?.loaded);
 }
 /** Which of the three steps are done, and the one to do next. */
 export function startSteps(g: GettingStartedView | null | undefined) {
   const project = Boolean(g?.project);
-  const data = Boolean(g && (g.demo.loaded || g.counts.sources > 0));
-  const task = Boolean(g && g.counts.tasks > 0);
+  const data = Boolean(g && (g.demo?.loaded || (g.counts?.sources ?? 0) > 0));
+  const task = Boolean(g && (g.counts?.tasks ?? 0) > 0);
   return { project, data, task, next: !project ? "project" : !data ? "data" : !task ? "task" : null } as const;
 }
 
 /** Shown while the org has no task: the three steps as a flow, each with its one action. */
-export function GettingStarted({ onNewTask, testId = "vg-start", fallback = null }: {
+export function GettingStarted({ onNewTask, testId = "vg-start", fallback = null, always = false }: {
   onNewTask?: () => void; testId?: string;
   /** What shows once every step is done, or when the getting-started read is not there. */
   fallback?: React.ReactNode;
+  /** Show the steps even when all are done (the header's Getting started: never gone, P1). */
+  always?: boolean;
 }) {
   const here = useHere();
   const [busy, setBusy] = useState<"project" | "demo" | null>(null);
@@ -57,7 +60,7 @@ export function GettingStarted({ onNewTask, testId = "vg-start", fallback = null
   if (!g) return first.errorStatus === 404 || !first.error ? <>{fallback}</>
     : <><ReadError error={first.error} onRetry={first.refresh} what="Getting started" />{fallback}</>;
   const st = startSteps(g);
-  if (!st.next) return <>{fallback}</>;
+  if (!st.next && !always) return <>{fallback}</>;
   const refresh = () => { first.refresh(); live.refresh(); };
   const setUp = async () => {
     setBusy("project");
@@ -73,7 +76,7 @@ export function GettingStarted({ onNewTask, testId = "vg-start", fallback = null
     setBusy(null);
     if (got.ok) refresh();
   };
-  const run = g.demo.load_run;
+  const run = g.demo?.load_run ?? null;
   const node = (n: number, done: boolean, on: boolean, title: string, body: React.ReactNode, testIdPart: string) => (
     <section className="vg-card vg-pad vg-col vg-start-step" data-done={done || undefined} data-next={on || undefined}
              data-testid={`${testId}-${testIdPart}`} style={{ flex: "1 1 220px", gap: 8 }}>
@@ -104,9 +107,9 @@ export function GettingStarted({ onNewTask, testId = "vg-start", fallback = null
         {node(2, st.data, st.next === "data", "Metrics",
           st.data ? (
             <span className="vg-s"><Database size={13} aria-hidden />{" "}
-              {g.demo.loaded ? `The demo fleet: ${g.demo.series.toLocaleString()} series` : ""}
-              {g.demo.loaded && g.counts.sources ? " · " : ""}
-              {g.counts.sources ? `${g.counts.sources} metric source${g.counts.sources === 1 ? "" : "s"}` : ""}</span>
+              {g.demo?.loaded ? `The demo fleet: ${(g.demo?.series ?? 0).toLocaleString()} series` : ""}
+              {g.demo?.loaded && g.counts?.sources ? " · " : ""}
+              {g.counts?.sources ? `${g.counts.sources} metric source${g.counts.sources === 1 ? "" : "s"}` : ""}</span>
           ) : loading && run ? (
             <>
               <span className="vg-s" role="status" data-testid={`${testId}-demo-loading`}>Loading the demo fleet ({run.status}): 12 regions × 4 services, about two minutes.</span>
@@ -143,5 +146,23 @@ export function GettingStarted({ onNewTask, testId = "vg-start", fallback = null
         </Sheet>
       ) : null}
     </div>
+  );
+}
+
+
+/** The header's Getting started (P1): the three steps, reachable on every visit, not only while the
+ *  org has no task. */
+export function GettingStartedButton({ testId = "vg-getting-started" }: { testId?: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Btn icon={Rocket} testId={testId} title="Set up Operations, load data or connect a source, and make a task" onClick={() => setOpen(true)}>
+        Getting started</Btn>
+      {open ? (
+        <Sheet title="Getting started" testId={`${testId}-sheet`} onClose={() => setOpen(false)} wide>
+          <GettingStarted testId="vg-start-again" always />
+        </Sheet>
+      ) : null}
+    </>
   );
 }

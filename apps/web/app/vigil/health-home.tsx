@@ -6,7 +6,7 @@
  *
  *   Health & Reports   Week of Dec 1–7 · <task> · health model v4      [Health] [Reports 12] [Problems 7] [Incidents] [AI SRE]
  *   ┌ Watch · 84 ┐ 99.93% available (traffic-weighted) ▼ 0.04 vs last week   36 / 37 regions collected   [Open report]
- *   Big-6 · tier 0  Unhealthy 58 │ Frontier · tier 1  Healthy 93 │ …       (groups in priority order)
+ *   Highest traffic · tier 0  Unhealthy 58 │ Newest regions · tier 1  Healthy 93 │ …       (groups in priority order)
  *   Region health by day        (a region not collected is grey, never green)
  *
  * Everything here is the run's report document (anomaly_report.v1, GET /v1/vigil/reports/{run}/json),
@@ -20,7 +20,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useGate } from "../../components/gated";
 import { PublishReview } from "./confluence";
-import { GettingStarted } from "./getting-started";
+import { GettingStarted, GettingStartedButton } from "./getting-started";
+import { StartFromDashboardButton } from "./start-dashboard";
 import { FailedRun, endedWithoutReport, newerFailure } from "./failed-run";
 import { NotConnected, useConnections } from "./connections";
 import { CreateFix, FeedbackBar, InvestigateButton, RootCauseAttempts, SkillContextCard, projectsFor, reposFor, skillsFor } from "./problem-actions";
@@ -32,7 +33,7 @@ import {
 import { AreaHead, Empty, Skeleton, useUrlState, writeUrl, type HeadTab } from "../infra/kit";
 import { openDockAbout } from "../../lib/dock-subject";
 import {
-  GRADE_TONE, LEARNING_BASELINE_TIP, availText, contentReadError, dayLabel, isLearningBaseline, keptText, manifestUrl,
+  GRADE_TONE, LEARNING_BASELINE_TIP, availText, breachWords, breachesOf, contentReadError, dayLabel, isLearningBaseline, keptText, manifestUrl,
   openProblems, periodText, reportUrl, reportVersions, reportVersionsUrl, runFileUrl, type ReportVersion, runsUrl, setLegalHold, severityOf, shortDate, tasksUrl,
   suspectsFromReport, timezoneSuspect, validationRows,
   type HealthSkillModel, type ReportDoc, type ReportProblem, type Sparkline, type TimezoneSuspect, type VigilManifest, type VigilRun,
@@ -141,6 +142,10 @@ export function HealthHome({ projectId, actor, incidents, sre }: {
             {doc ? <>Period {periodText(doc.period.start, doc.period.end)} · {doc.task.name}{model?.version ? ` · health model ${model.name ?? ""} v${model.version}` : ""}</>
               : "Scheduled health and anomaly reviews of your fleet"}
           </span>
+        </div>
+        <div className="vg-acts" style={{ marginLeft: "auto" }}>
+          <GettingStartedButton />
+          <StartFromDashboardButton />
         </div>
       </div>
       <AreaHead area="vg" title="Health & Reports" tabs={tabs} active={url.view} onTab={setTab} />
@@ -302,6 +307,26 @@ function FleetOverview({ run, doc, onOpenReport, onOpenProblem }: {
           </div>
         </Card>
       ) : <p className="vg-note" data-testid="vg-no-problems">No open problems in this period.</p>}
+      {(() => {
+        // THRESHOLD BREACHES (P1, S4's report section): each signal past its own Sev2/Sev3 line,
+        // longest first; one-bucket spikes counted apart, never as incidents.
+        const { breaches, spikes } = breachesOf(doc);
+        if (!breaches.length && !spikes.length) return null;
+        const sorted = [...breaches].sort((x, y) => (x.band === y.band ? (y.minutes ?? 0) - (x.minutes ?? 0) : x.band === "sev2" ? -1 : 1));
+        return (
+          <Card title="Threshold breaches" sub="against each signal's own Sev2/Sev3 lines, sustained only" testId="vg-threshold-breaches">
+            {sorted.slice(0, 8).map((b, i) => (
+              <div key={i} className="vg-head" style={{ gap: 8 }}>
+                <Pill tone={b.band === "sev2" ? "bad" : "warn"}>{b.band === "sev2" ? "Sev2" : "Sev3"}</Pill>
+                <b>{b.signal_title || b.signal}</b>
+                <span className="vg-s">{breachWords(b).replace(/^Sev[23] crossed · ?/, "")}</span>
+              </div>
+            ))}
+            {sorted.length > 8 ? <span className="vg-sub">+{sorted.length - 8} more</span> : null}
+            {spikes.length ? <span className="vg-sub">{spikes.length} one-bucket spike{spikes.length === 1 ? "" : "s"} ignored</span> : null}
+          </Card>
+        );
+      })()}
       {doc.customer_impact_spikes?.length ? (
         <Card title="Ticket spikes no problem explains" sub="customers felt something the metrics did not show" testId="vg-ticket-spikes">
           {doc.customer_impact_spikes.slice(0, 5).map((s) => (
@@ -338,7 +363,7 @@ export function heatRowsFromReport(doc: Pick<ReportDoc, "groups" | "regions" | "
   const out: HeatRow[] = [];
   for (const g of doc.groups) {
     out.push({ name: `${g.name} · tier ${g.tier}`, group: true, days: [], week: g.score });
-    // A region in several groups (eu-west-1: Big-6 and EU) shows once, under the first of them
+    // A region in several groups (eu-west-1: Highest traffic and EU) shows once, under the first of them
     // in priority order; the later group keeps its own week score.
     const members = g.regions.filter((m) => !used.has(m)).sort((a, b) => (region(a).week ?? -1) - (region(b).week ?? -1));
     for (const m of members) { out.push(region(m)); used.add(m); }
@@ -492,6 +517,8 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
                   {f.z !== null ? <Pill tone={f.severity >= 60 ? "bad" : "warn"}>z {f.z.toFixed(1)}</Pill> : null}
                   <Pill tone={(VERDICT[f.verdict] ?? VERDICT.unvalidated).tone}>{(VERDICT[f.verdict] ?? VERDICT.unvalidated).word}</Pill>
                   {isLearningBaseline(f) ? <LearningPill testId={`vg-finding-learning-${f.id}`} /> : null}
+                  {f.kind === "threshold" ? <Pill tone={(f as { band?: string }).band === "sev3" ? "warn" : "bad"} testId={`vg-finding-threshold-${f.id}`}
+                                                  title="Past the signal's own Grafana line, sustained">{(f as { band?: string }).band === "sev3" ? "Sev3" : "Sev2"} line</Pill> : null}
                   {f.region && suspects[f.region] ? (
                     <Pill tone="warn" testId={`vg-finding-tz-${f.id}`}
                           title={timezoneSuspect({ timezone: "UTC", timezone_suspect: suspects[f.region] })?.text}>Timezone?</Pill>

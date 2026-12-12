@@ -5,8 +5,8 @@
  *
  *   Checkout weekly health & anomaly · Dec 1–7   ● Running · 7 at once            [Workflow run]
  *   [● Scope 3 s 0 tok] › [● Collect + Detect 29/37] › [Peers + Group + Health] › … › [Root cause]
- *   Regions   Big-6 · tier 0   ■■■■■■   6/6        (one square per region, tier order)
- *             Standard · tier 2 ■■■■■□□  14/22 · 1 failed
+ *   Regions   Highest traffic · tier 0   ■■■■■■   6/6        (one square per region, tier order)
+ *             All other regions · tier 2 ■■■■■□□  14/22 · 1 failed
  *   ▣ Data: vigil://… · 47 files · 61 MB · kept until Dec 29 · not in the database
  *
  * The steps and region lanes come from S4's pipeline view (GET /v1/vigil/tasks/{task}/runs/
