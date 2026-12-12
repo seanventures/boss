@@ -11,9 +11,9 @@ How it works, in plain words:
    15 minutes). An alert rule's ``for:`` replaces it: the line must hold for that long.
 4. A breach is a **hard rule**: it does not need the statistical detectors to agree. Its
    severity starts at critical when it reached the Sev2 line, major for Sev3.
-5. **Spike filter**: a single point past the line is dropped, unless it is extreme (beyond twice
-   the Sev2 line, or half of it when lower is bad); then it is reported as a ``spike``, shown
-   but never an incident.
+5. **Spike filter**: a single point past the line is dropped, unless it is extreme: past the
+   Sev2 line by the Sev3-to-Sev2 gap again (twice the line, or half of it when lower is bad,
+   when there is no Sev3); then it is reported as a ``spike``, shown but never an incident.
 
 The statistical detectors keep running beside it, so a slow drift that never reaches the line
 is still found; it is marked "below threshold".
@@ -68,7 +68,12 @@ class Lines:
         return self.sev3 if self.sev3 is not None else self.sev2
 
     def extreme(self) -> Optional[float]:
-        """The spike filter's bar: twice the Sev2 line (half of it when lower is bad)."""
+        """The spike filter's bar: past the Sev2 line by the Sev3-to-Sev2 gap again,
+        ``sev2 + (sev2 - sev3)``, which works the same way up and down (99.9% / 99% availability
+        gives 98%; 0.5 s / 1 s latency gives 1.5 s). Without a Sev3 line: twice the line (half
+        of it when lower is bad)."""
+        if self.sev2 is not None and self.sev3 is not None and self.sev2 != self.sev3:
+            return self.sev2 + (self.sev2 - self.sev3)
         ref = self.sev2 if self.sev2 is not None else self.sev3
         if ref is None:
             return None

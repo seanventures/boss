@@ -290,3 +290,93 @@ def test_demo_dashboard_thresholds_flag_the_5xx_burst_and_nothing_else():
     lab = next(lb for lb in p.labels if lb.type == "error_burst")
     assert th and all(x.key.region == lab.region for x in th)
     assert any(x.sev == "sev2" and x.start < lab.end and x.end > lab.start for x in th)
+
+
+# --- review of #555 ------------------------------------------------------------------------
+
+def test_spike_bar_is_the_sev_gap_past_sev2_in_both_directions():
+    avail = thr.Lines(sev2=0.99, sev3=0.999, direction="down")
+    lat = thr.Lines(sev2=1.0, sev3=0.5, direction="up")
+    assert avail.extreme() == pytest.approx(0.981)
+    assert lat.extreme() == pytest.approx(1.5)
+    assert thr.Lines(sev2=300.0, sev3=None, direction="up").extreme() == 600.0
+    assert thr.Lines(sev2=0.99, sev3=None, direction="down").extreme() == pytest.approx(0.495)
+
+
+def _one_point(kind, lines, values, **make_kw):
+    c = synth.make(11, kind, missing=0.0, **make_kw)
+    s, b = _with_lines(c, **lines)
+    for i, v in values.items():
+        s.v[i] = v
+    return [x.kind for x in detect([s], baseline=[b]) if x.kind in ("threshold", "spike")]
+
+
+def test_availability_spike_counts_near_the_ceiling():
+    lines = dict(sev2=0.99, sev3=0.999, threshold_direction="down")
+    flat = dict(base=0.9995, daily_amp=0.0, weekly_amp=0.0, noise=0.0001, jitter=False,
+                heavy_tails=False)
+    assert _one_point("other", lines, {700: 0.97}, **flat) == ["spike"]       # below 98.1%
+    assert _one_point("other", lines, {700: 0.985}, **flat) == []            # past Sev2 only
+
+
+def test_latency_spike_uses_the_same_rule():
+    lines = dict(sev2=1000.0, sev3=500.0, threshold_direction="up")
+    assert _one_point("latency", lines, {700: 1600.0}) == ["spike"]           # past 1.5 s
+    assert _one_point("latency", lines, {700: 1200.0}) == []
+
+
+def test_a_parameter_set_to_its_default_still_counts_as_set():
+    s = VigilSettings.from_dict({"noise": {"profile": "strict"}, "detectors": {
+        "other": {"baseline_how": {"params": {"z_open": 4, "min_dur_s": 900}}}}})
+    r = s.resolve(SeriesKey("x"), "other")
+    assert (r.p("baseline_how", "z_open"), r.min_dur_s) == (4, 900)      # not the profile's
+    assert set(s.detectors["other"]["baseline_how"].set) == {"z_open", "min_dur_s"}
+    again = VigilSettings.from_dict(s.to_dict())                          # survives storage
+    assert again.resolve(SeriesKey("x"), "other").min_dur_s == 900
+    plain = VigilSettings.from_dict({"noise": {"profile": "strict"}})
+    assert plain.resolve(SeriesKey("x"), "other").min_dur_s == 1500
+
+
+def test_settings_stored_before_set_tracking_still_load():
+    d = VigilSettings().to_dict()
+    for kind in d["detectors"].values():
+        for cfg in kind.values():
+            cfg.pop("set")
+    d["detectors"]["other"]["baseline_how"]["params"]["min_dur_s"] = 1200
+    s = VigilSettings.from_dict(d)
+    assert s.detectors["other"]["baseline_how"].set == frozenset({"min_dur_s"})
+
+
+def test_alert_rule_payloads_are_capped():
+    big = json.dumps([{"uid": f"r{i}", "data": []} for i in range(gi.ALERT_RULES_MAX + 1)])
+    with pytest.raises(ValueError, match="more than"):
+        gi.alert_rules_from_payload(big)
+    with pytest.raises(ValueError, match="larger than"):
+        gi.alert_rules_from_payload("x" * (gi.ALERT_RULES_MAX_BYTES + 1))
+
+
+def test_the_grafana_rules_request_refuses_an_oversized_response(monkeypatch):
+    from boss_engine.vigil.sources import base
+
+    class Resp:
+        def __init__(self, n):
+            self.n = n
+
+        def read(self, k=-1):
+            return b"[" + b" " * (self.n if k < 0 else min(k, self.n))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class Opener:
+        def open(self, req, timeout):
+            return Resp(gi.ALERT_RULES_MAX_BYTES + 10)
+
+    monkeypatch.setattr(base, "_opener", lambda: Opener())
+    monkeypatch.setattr(base, "refuse_metadata_host", lambda *a, **k: None)
+    with pytest.raises(base.SourceBadQuery, match="larger than"):
+        base.http_json("http://grafana.example/api/v1/provisioning/alert-rules",
+                       max_bytes=gi.ALERT_RULES_MAX_BYTES)

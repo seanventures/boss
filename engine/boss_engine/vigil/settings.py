@@ -247,12 +247,16 @@ def z_scale(sensitivity: float) -> float:
 
 @dataclass
 class DetectorConfig:
-    """One detector for one signal kind: on or off, and its parameters."""
+    """One detector for one signal kind: on or off, and its parameters. ``set`` names the
+    parameters someone set (org or task), even to the default value: those win over noise
+    profiles and tier defaults; the rest follow them."""
     enabled: bool = True
     params: dict[str, float] = field(default_factory=dict)
+    set: frozenset = frozenset()
 
     def to_dict(self) -> dict:
-        return {"enabled": self.enabled, "params": dict(sorted(self.params.items()))}
+        return {"enabled": self.enabled, "params": dict(sorted(self.params.items())),
+                "set": sorted(self.set)}
 
 
 def _default_detectors() -> dict[str, dict[str, DetectorConfig]]:
@@ -506,7 +510,24 @@ class VigilSettings:
         """
         base = self.to_dict()
         problems: list[str] = []
-        _deep_merge(base, dict(overrides or {}), "", problems, _shape_template())
+        overrides = dict(overrides or {})
+        _deep_merge(base, overrides, "", problems, _shape_template())
+        # Every parameter a (partial) override names is explicitly set, whatever its value.
+        # A stored settings dict carries its own "set" list; one stored before set-ness was
+        # tracked names every parameter, so only the values that differ from the default count.
+        for kind, dets in (overrides.get("detectors") or {}).items():
+            for name, cfg in (dets or {}).items() if isinstance(dets, Mapping) else ():
+                params = (cfg or {}).get("params") if isinstance(cfg, Mapping) else None
+                slot = (base.get("detectors") or {}).get(kind, {}).get(name)
+                if not isinstance(params, Mapping) or not isinstance(slot, dict) or \
+                        "set" in cfg or name not in PARAMS:
+                    continue
+                if set(PARAMS[name]) <= set(params):          # a full, pre-tracking dict
+                    named = {k for k, v in params.items()
+                             if k in PARAMS[name] and v != PARAMS[name][k].default}
+                else:
+                    named = set(params)
+                slot["set"] = sorted(set(slot.get("set") or []) | named)
         if problems:
             raise SettingsError(problems)
         out = _from_full_dict(base)
@@ -613,6 +634,7 @@ class VigilSettings:
         """Settings for one series: kind defaults, then tier, then matching series overrides."""
         kind = kind if kind in self.detectors else "other"
         dets = {n: (c.enabled, dict(c.params)) for n, c in self.detectors[kind].items()}
+        was_set = {n: set(c.set) for n, c in self.detectors[kind].items()}
         sens = self.sensitivity
         profile_name = self.noise.profile
         for ov in self.series_overrides:
@@ -621,14 +643,13 @@ class VigilSettings:
         prof = NOISE_PROFILES.get(profile_name, NOISE_PROFILES[DEFAULT_NOISE_PROFILE])
         default_dur = PARAMS["baseline_how"]["min_dur_s"].default
         min_dur = dets["baseline_how"][1].get("min_dur_s", default_dur)
-        explicit = min_dur != default_dur
+        explicit = "min_dur_s" in was_set["baseline_how"]
         if not explicit:
             min_dur = prof.min_dur_s
-        # the profile's opening z replaces the defaults it governs (explicit values win)
+        # the profile's opening z replaces the values it governs, unless someone set them
         for det, par in (("baseline_how", "z_open"), ("mstl", "z"), ("peers", "z")):
-            prm = dets[det][1]
-            if prm.get(par, PARAMS[det][par].default) == PARAMS[det][par].default:
-                prm[par] = prof.z
+            if par not in was_set[det]:
+                dets[det][1][par] = prof.z
         if tier is not None and tier in self.tiers:
             t = self.tiers[tier]
             if "sensitivity" in t:  # relative to the default, so the org knob still matters
@@ -876,9 +897,15 @@ def _from_full_dict(d: dict) -> VigilSettings:
                 problems.append(f"detectors.{kind}.{name}.enabled: must be true or false, "
                                 f"got {en!r}")
                 continue
+            given = dict(c.get("params") or {})
+            if "set" in c:
+                was_set = frozenset(str(k) for k in c.get("set") or [] if k in PARAMS[name])
+            else:   # stored before set-ness was tracked: what differs from the default
+                was_set = frozenset(k for k, v in given.items()
+                                    if k in PARAMS[name] and v != PARAMS[name][k].default)
             dets[kind][name] = DetectorConfig(enabled=en,
-                                              params={**default_params(name),
-                                                      **dict(c.get("params") or {})})
+                                              params={**default_params(name), **given},
+                                              set=was_set)
     for path, v in (("hard_rules", d.get("hard_rules")),
                     ("validator.adjudicate", (d.get("validator") or {}).get("adjudicate"))):
         if not isinstance(v, bool):
