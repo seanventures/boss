@@ -23,7 +23,7 @@ import {
 } from "../lib/vigil";
 import { definitionOf, draftProblems, scheduleCron, scheduleText, type Draft } from "../app/vigil/new-task";
 import { reposFor, skillsFor } from "../app/vigil/problem-actions";
-import { editableText } from "../app/vigil/skill-editor";
+import { editableText, proposalState } from "../app/vigil/skill-editor";
 import { diffLines } from "../app/vigil/confluence";
 import { countsText, heatRowsFromReport, isDryRun, latestReadable, sparkProps } from "../app/vigil/health-home";
 
@@ -710,6 +710,12 @@ describe("S5: health skills, root cause and feedback", () => {
     expect(JSON.parse(text)).not.toHaveProperty("skill_key");
     expect(JSON.parse(text)).not.toHaveProperty("version");
     expect(JSON.parse(text).name).toBe("checkout");
+  });
+
+  it("says where a skill proposal stands, following its decision", () => {
+    expect(proposalState("pending")).toMatchObject({ word: "Waiting for approval", waiting: true });
+    expect(proposalState("approved")).toMatchObject({ word: "Approved: in use", waiting: false });
+    expect(proposalState("rejected").word).toBe("Rejected");
   });
 
   it("marks each line of a page change", () => {

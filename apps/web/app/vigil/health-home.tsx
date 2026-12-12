@@ -498,10 +498,13 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
             </>
           ) : (
             <>
-              <p className="vg-note">{p.root_cause?.status === "failed" ? String(p.root_cause.summary ?? "Root cause could not run.")
+              <p className="vg-note" data-testid="vg-rca-none">{p.root_cause
+                ? `${p.root_cause.status === "failed" ? "The investigation could not run" : "The investigation found no root cause"}`
+                  + `${typeof p.root_cause.summary === "string" && p.root_cause.summary ? `: ${p.root_cause.summary}` : "."}`
+                  + `${p.root_cause.engine ? ` (${String(p.root_cause.engine)}${p.root_cause.model ? ` · ${String(p.root_cause.model)}` : ""})` : ""}`
                 : "No root cause yet. Critical problems get one on their own (at most 3 a run); the rest wait for a click."}</p>
               <div className="vg-acts">
-                {run.tombstone ? null : <InvestigateButton runId={run.run_id} problemId={p.id} onDone={onChanged} />}
+                {run.tombstone ? null : <InvestigateButton runId={run.run_id} problemId={p.id} again={Boolean(p.root_cause)} onDone={onChanged} />}
                 <Btn icon={ChatCircleDots} testId="vg-problem-ask-rca"
                      title="Talk it through with a BOSS agent instead: it can look at the repos, logs and hosts the health skill names"
                      onClick={() => ask(`Find the root cause of Vigil problem "${p.title}" (run ${run.run_id}, problem ${p.id}), using the health skill's repos, logs and hosts.`)}>

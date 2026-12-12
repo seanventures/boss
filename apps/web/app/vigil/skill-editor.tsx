@@ -75,17 +75,31 @@ function LiveChecks({ live }: { live: Live }) {
   );
 }
 
-/** What came back from proposing: it waits as a diff for a person. */
+/** A skill proposal's decision status in words. */
+export function proposalState(status: string | undefined): { word: string; tone: "warn" | "ok" | "bad" | "mut"; waiting: boolean } {
+  const s = (status ?? "pending").toLowerCase();
+  if (["approved", "applied", "answered", "accepted", "resolved"].includes(s)) return { word: "Approved: in use", tone: "ok", waiting: false };
+  if (["rejected", "declined"].includes(s)) return { word: "Rejected", tone: "bad", waiting: false };
+  if (["expired", "cancelled", "superseded"].includes(s)) return { word: s[0].toUpperCase() + s.slice(1), tone: "mut", waiting: false };
+  return { word: "Waiting for approval", tone: "warn", waiting: true };
+}
+
+/** What came back from proposing: it waits as a diff for a person (unless a policy approved it). */
 export function ProposalView({ p }: { p: SkillProposal }) {
   const here = useHere();
   const lines = diffLines(p.diff || "");
+  // The decision as it is now: a policy may approve a low-risk change at once (walk r11).
+  const decision = useVigilRead<{ status?: string }>(p.decision_id ? `/v1/decisions/${encodeURIComponent(p.decision_id)}` : null, 5_000);
+  const st = proposalState(decision.data?.status ?? p.status);
   return (
     <div className="vg-col" data-testid="vg-skill-proposal">
       <div className="vg-head">
-        <Pill tone="warn">Waiting for approval</Pill><span className="vg-sub">{p.skill_key} · from {p.origin}</span>
+        <Pill tone={st.tone} testId="vg-skill-proposal-status">{st.word}</Pill><span className="vg-sub">{p.skill_key} · from {p.origin}</span>
         <span className="vg-spacer" />
-        <a className="button vg-sm" href={here({ area: "approvals", view: null })} data-testid="vg-skill-to-approvals">
-          <ArrowSquareOut size={15} aria-hidden />Answer in Approvals</a>
+        {st.waiting ? (
+          <a className="button vg-sm" href={here({ area: "approvals", view: null })} data-testid="vg-skill-to-approvals">
+            <ArrowSquareOut size={15} aria-hidden />Answer in Approvals</a>
+        ) : null}
       </div>
       {p.review ? <p className="vg-note"><b>{p.review.by ?? "Reviewer"}:</b> {p.review.note}</p> : null}
       <LiveChecks live={p.live} />
