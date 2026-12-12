@@ -26,6 +26,7 @@ import {
 import { Btn, Card, Chip, Pill } from "./kit";
 import { showToast } from "../client-forms";
 import { couldNot } from "../../lib/action-result";
+import { AgentRunSheet } from "./problem-actions";
 
 const POLL_MS = 2_000;
 
@@ -136,6 +137,7 @@ export function RunLogPanel({ state, testId = "vg-run-log" }: { state: RunLogSta
   const box = useRef<HTMLDivElement>(null);
   // An earlier page, read on demand and shown frozen in place of the live tail (never merged into it).
   const [earlier, setEarlier] = useState<LogLine[] | null>(null);
+  const [sheet, setSheet] = useState<string | null>(null);
   const [earlierMore, setEarlierMore] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const loadEarlier = async () => {
@@ -223,11 +225,16 @@ export function RunLogPanel({ state, testId = "vg-run-log" }: { state: RunLogSta
             <span className="vg-log-t">{clockText(l.t)}</span>
             <span className="vg-log-s">{STEP_LABEL[l.step] ?? l.step}</span>
             <span className="vg-log-m">{l.msg}
-              {typeof l.agent_run === "string" && l.agent_run ? <span className="vg-log-a" title={`Agent run ${l.agent_run}: its turns, tools and tokens`}> · agent run {l.agent_run.slice(0, 14)}…</span> : null}
+              {typeof l.agent_run === "string" && l.agent_run ? (
+                <> · <button type="button" className="linklike vg-log-a" data-testid="vg-log-agent-run"
+                             title="Its turns: each tool, its arguments, what came back, tokens" onClick={() => setSheet(l.agent_run as string)}>
+                  agent run {l.agent_run.slice(0, 14)}…</button></>
+              ) : null}
             </span>
           </div>
         )) : <span className="vg-sub">{state.loaded ? (state.lines.length ? "No line matches these filters." : "No lines yet: the steps write here as they work.") : "Reading the log…"}</span>}
       </div>
+      {sheet ? <AgentRunSheet id={sheet} onClose={() => setSheet(null)} /> : null}
     </Card>
   );
 }

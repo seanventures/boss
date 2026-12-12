@@ -251,3 +251,41 @@ def test_a_schedule_says_whether_it_can_act(monkeypatch):
     monkeypatch.setattr(grants, "load", lambda gid, db=None: None)
     assert tasks.schedule_authority(None, "dlg_1", "usr_1")["state"] == "expired"
 
+
+
+def test_an_ended_agent_runs_tools_are_summarised_into_its_runs_log(folder, monkeypatch):
+    from contextlib import contextmanager
+
+    from boss_engine.vigil import jobs, runs
+
+    store, prefix = folder
+    transcript = [{"kind": "tool_call", "tool": "kg_blast_radius", "args": {"service": "nginx-edge", "depth": 2}},
+                  {"kind": "tool_result", "preview": "{\"nodes\": [1, 2]}"},
+                  {"kind": "tool_call", "tool": "vigil_series", "args": {"finding_id": "F-7"}},
+                  {"kind": "assistant", "preview": "done"}]
+
+    class Row(dict):
+        pass
+
+    class Conn:
+        def execute(self, *a, **k):
+            return type("R", (), {"mappings": lambda self: type("M", (), {"first": lambda self: Row(
+                status="completed", transcript=transcript,
+                usage={"prompt_tokens": 900, "completion_tokens": 100, "cost_usd_micros": 47000})})()})()
+
+    class Engine:
+        @contextmanager
+        def begin(self):
+            yield Conn()
+
+    monkeypatch.setattr(runs, "row", lambda c, rid, **k: {"run_id": rid, "deleted_at": None})
+    monkeypatch.setattr(runs, "folder_of", lambda settings, r, **k: (store, prefix))
+    n = jobs.log_turns(Engine(), "arun_1", "operations", {"vigil_key": "vr_1:rc:P-1"})
+    assert n == 3
+    lines = runlog.read(store, prefix)["lines"]
+    assert [r["msg"] for r in lines] == [
+        "root cause P-1 · tool kg_blast_radius · service=nginx-edge · depth=2",
+        "root cause P-1 · tool vigil_series · finding_id=F-7",
+        "root cause P-1 · agent run completed · 2 tool calls · 1,000 tok · $0.047"]
+    assert all(r["agent_run"] == "arun_1" for r in lines)
+    assert jobs.log_turns(Engine(), "arun_2", "operations", {"vigil_key": "skill:x"}) == 0

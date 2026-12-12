@@ -264,3 +264,21 @@ describe("an agent run's turns read as turns, not JSON", () => {
   });
 });
 
+
+describe("the log links an agent run to its turns", () => {
+  it("opens the agent-run sheet with readable turns", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ agent_run: { id: "arun_1", status: "completed", role: "root_cause", engine: "codex", model: "gpt-6-astra",
+      tokens: 1000, usd: 0.05, turns: [{ step: 1, kind: "tool_call", tool: "kg_blast_radius", args: { service: "nginx-edge" }, result_preview: "{\"nodes\": [1, 2]}" }] } }),
+      { status: 200, headers: { "content-type": "application/json" } })));
+    const { RunLogPanel } = await import("../app/vigil/run-log");
+    root = createRoot(host);
+    const state = { lines: [L(1, "a", "root_cause", "root cause P-1 · tool kg_blast_radius", { agent_run: "arun_1" })], running: false, error: null, denied: false, truncated: false, loaded: true };
+    await act(async () => { root!.render(<RunLogPanel state={state} />); });
+    await act(async () => { (host.querySelector('[data-testid="vg-log-agent-run"]') as HTMLButtonElement).click(); });
+    for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    const turn = document.querySelector('[data-testid="vg-agent-turn"]')?.textContent ?? "";
+    expect(turn).toContain("kg_blast_radius");
+    expect(turn).toContain("service: nginx-edge");
+    expect(turn).toContain("2 nodes");
+  });
+});
