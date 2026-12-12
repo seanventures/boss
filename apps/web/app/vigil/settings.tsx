@@ -20,7 +20,7 @@
  */
 import React, { useEffect, useMemo, useState } from "react";
 import {
-  ArrowCounterClockwise, ClockCounterClockwise, Database, FloppyDisk, Gauge, Heartbeat, Robot, SlidersHorizontal, Stack, X,
+  ArrowCounterClockwise, ClockCounterClockwise, Database, FloppyDisk, Gauge, Heartbeat, Robot, SlidersHorizontal, Stack, Ticket, X,
 } from "@phosphor-icons/react";
 
 import { Skeleton } from "../infra/kit";
@@ -122,6 +122,7 @@ export function SettingsTab({ projectId }: { projectId: string }) {
       <HealthCard {...ctx} />
       <ModelsCard {...ctx} engines={engines} enginesError={engineList.error} />
       <GroupingCard {...ctx} />
+      <ImpactCard {...ctx} />
       <DataCard {...ctx} />
 
       {dirty ? (
@@ -189,6 +190,20 @@ function NumberIn({ path, ctx, nullable, unit, testId }: { path: string; ctx: Ct
              onChange={(e) => { const n = num(e.target.value); if (n !== null || nullable) ctx.set(path, n); }} />
       {unit ?? doc?.unit ? <span className="vg-sub">{unit ?? doc?.unit}</span> : null}
     </>
+  );
+}
+
+/** A comma-separated list knob: the text stays as typed (a trailing comma included) and is
+ *  stored as the list it names; a change from elsewhere (reset, reload) replaces the text. */
+function ListIn({ path, ctx, placeholder, testId }: { path: string; ctx: Ctx; placeholder: string; testId: string }) {
+  const list = ((getIn(ctx.edited, path) ?? []) as string[]).join(", ");
+  const [text, setText] = useState(list);
+  const parse = (t: string) => t.split(",").map((x) => x.trim()).filter(Boolean);
+  useEffect(() => { setText((cur) => (parse(cur).join(", ") === list ? cur : list)); }, [list]);
+  return (
+    <input className="input vg-mono" style={{ maxWidth: 420 }} disabled={!ctx.canEdit} data-testid={testId}
+           value={text} placeholder={placeholder} aria-label={knobDoc(ctx.reg, path)?.label ?? path}
+           onChange={(e) => { setText(e.target.value); ctx.set(path, parse(e.target.value)); }} />
   );
 }
 
@@ -480,7 +495,6 @@ function ModelsCard(ctx: Ctx & { engines: EngineOption[]; enginesError: string |
 // ── grouping, sources, per-series tuning ─────────────────────────────────────────────────────
 
 function GroupingCard(ctx: Ctx) {
-  const hosts = (getIn(ctx.edited, "sources.allowed_hosts") ?? []) as string[];
   const series = (getIn(ctx.edited, "series_overrides") ?? []) as unknown[];
   return (
     <Card title={<><Stack size={15} aria-hidden /> Problems and sources</>} sub="how findings become problems, and where metrics may come from" testId="vg-set-grouping">
@@ -488,13 +502,26 @@ function GroupingCard(ctx: Ctx) {
         <Knob key={k} path={k} ctx={ctx}><NumberIn path={k} ctx={ctx} /></Knob>
       ))}
       <Knob path="sources.allowed_hosts" ctx={ctx}>
-        <input className="input vg-mono" style={{ maxWidth: 420 }} disabled={!ctx.canEdit} data-testid="vg-in-allowed-hosts"
-               value={hosts.join(", ")} placeholder="prometheus.example.com, *.grafana.example.com"
-               aria-label="Metric hosts Vigil may call"
-               onChange={(e) => ctx.set("sources.allowed_hosts", e.target.value.split(",").map((h) => h.trim()).filter(Boolean))} />
+        <ListIn path="sources.allowed_hosts" ctx={ctx} testId="vg-in-allowed-hosts" placeholder="prometheus.example.com, *.grafana.example.com" />
       </Knob>
       <Knob path="series_overrides" ctx={ctx}>
         <span className="vg-sub" data-testid="vg-series-overrides">{series.length ? `${series.length} series tuned` : "none yet"}</span>
+      </Knob>
+    </Card>
+  );
+}
+
+// ── customer impact and holidays (S5) ────────────────────────────────────────────────────────
+
+function ImpactCard(ctx: Ctx) {
+  return (
+    <Card title={<><Ticket size={15} aria-hidden /> Customer impact</>} sub="which tickets count as a problem's impact, and the days traffic is expected to drop" testId="vg-set-impact">
+      {["impact.follow_s", "impact.min_score", "impact.spike_factor", "impact.max_tickets"].map((k) => (
+        <Knob key={k} path={k} ctx={ctx}><NumberIn path={k} ctx={ctx} /></Knob>
+      ))}
+      <Knob path="impact.embedding_similarity" ctx={ctx}><Toggle path="impact.embedding_similarity" ctx={ctx} on="On" off="Off" /></Knob>
+      <Knob path="holidays" ctx={ctx}>
+        <ListIn path="holidays" ctx={ctx} testId="vg-in-holidays" placeholder="2026-12-25, 2027-01-01" />
       </Knob>
     </Card>
   );

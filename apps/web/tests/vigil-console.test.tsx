@@ -503,6 +503,28 @@ describe("Vigil settings", () => {
       tiers: { "0": { sensitivity: 5, min_dur_s: 300 }, "1": { sensitivity: 4.5, min_dur_s: 900 } } } });
   });
 
+  it("types a list knob (holidays) comma by comma and saves it as a list", async () => {
+    routes["/v1/vigil/settings"] = { effective: defaults, defaults, org: { version: 1, settings: {}, updated_by: null, updated_at: null } };
+    routes["/v1/vigil/settings/registry"] = registry;
+    routes["/v1/vigil/engines"] = { engines: [] };
+    routes["PUT /v1/vigil/settings"] = { org: { version: 2, settings: {} }, effective: defaults };
+    const { SettingsTab } = await import("../app/vigil/settings");
+    await mount(<SettingsTab projectId="p1" />);
+    const box = host.querySelector('[data-testid="vg-in-holidays"]') as HTMLInputElement;
+    expect(box).not.toBeNull();
+    const type = async (v: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, v);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await type("2026-12-25,");
+    expect(box.value).toBe("2026-12-25,");
+    await type("2026-12-25, 2027-01-01");
+    await act(async () => { (host.querySelector('[data-testid="vg-settings-save"]') as HTMLButtonElement).click(); });
+    for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    const put = calls.find((c) => c.method === "PUT" && c.url.includes("/v1/vigil/settings"));
+    expect(put?.body).toEqual({ expected_version: 1, settings: { holidays: ["2026-12-25", "2027-01-01"] } });
+  });
+
   it("will not turn off the last detector a signal kind runs", async () => {
     routes["/v1/vigil/settings"] = { effective: defaults, defaults, org: { version: 0, settings: {}, updated_by: null, updated_at: null } };
     routes["/v1/vigil/settings/registry"] = registry;

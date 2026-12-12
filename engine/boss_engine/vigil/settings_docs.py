@@ -145,6 +145,32 @@ KNOBS: dict[str, dict[str, Any]] = {
         "label": "Metric hosts Vigil may call",
         "doc": "Host names (or *.domain) a metric source may point at. Empty: any host the "
                "network allows, except internal addresses."},
+    "impact.follow_s": {
+        "label": "Tickets count for a problem until", "unit": "seconds after it ends", "lo": 0,
+        "hi": 604800, "step": 3600,
+        "doc": "A ticket opened during a problem, or this long after it ended, can be its "
+               "customer impact. It also has to share a service, region or error signature."},
+    "impact.min_score": {
+        "label": "Ticket match needed", "lo": 0, "hi": 1, "step": 0.05,
+        "doc": "How sure the match between a ticket and a problem must be before the ticket "
+               "is shown as the problem's customer impact. Higher shows fewer, surer tickets."},
+    "impact.embedding_similarity": {
+        "label": "Also match ticket wording",
+        "doc": "Also compare a ticket's title with the problem's log messages, with a small "
+               "local model (no cost, nothing leaves BOSS). Off: match on service, region and "
+               "error signature only."},
+    "impact.spike_factor": {
+        "label": "A ticket burst is", "unit": "× the usual hourly rate", "lo": 1, "hi": 100,
+        "step": 0.5,
+        "doc": "An hour with this many times its usual number of tickets, which no problem "
+               "explains, is reported on its own: customers felt something the metrics missed."},
+    "impact.max_tickets": {
+        "label": "Tickets read per run", "lo": 1, "hi": 5000, "step": 50,
+        "doc": "At most this many tickets are read for a period, newest first."},
+    "holidays": {
+        "label": "Public holidays",
+        "doc": "Dates (YYYY-MM-DD) when lower traffic is expected. A drop on one of these days "
+               "is read as the holiday, not an incident."},
     "series_overrides": {
         "label": "Per-series tuning",
         "doc": "Detector settings for single series (a signal in a region or service), "
