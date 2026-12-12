@@ -24,6 +24,7 @@ import {
 import { definitionOf, draftProblems, scheduleCron, scheduleText, type Draft } from "../app/vigil/new-task";
 import { reposFor, skillsFor } from "../app/vigil/problem-actions";
 import { startSteps } from "../app/vigil/getting-started";
+import { endedWithoutReport, failureReason, newerFailure } from "../app/vigil/failed-run";
 import { editableText, proposalState } from "../app/vigil/skill-editor";
 import { diffLines } from "../app/vigil/confluence";
 import { countsText, heatRowsFromReport, isDryRun, latestReadable, rcaReason, sparkProps } from "../app/vigil/health-home";
@@ -845,6 +846,47 @@ describe("getting started from the console (acceptance D-17)", () => {
     expect(host.querySelector('[data-testid="vg-start-demo-loading"]')?.textContent).toContain("Loading the demo fleet");
     expect(startSteps(gs({ project: { project_id: "o", name: "O" }, demo: { loaded: true, series: 624, end: null, load_run: null },
       counts: { regions: 12, sources: 1, signal_sets: 1, tasks: 1 } }) as never).next).toBeNull();
+  });
+});
+
+describe("a run that failed never reads as no problems (N-4)", () => {
+  const FAILED = { ...RUN, run_id: "vr_bad", status: "failed", available: false, file_count: 3, created_at: "2026-12-15T07:00:00Z",
+                   period_start: "2026-12-08T00:00:00Z", period_end: "2026-12-15T00:00:00Z" };
+
+  it("knows a run with no readable report, and only a newer one counts as the latest failure", () => {
+    expect(endedWithoutReport(FAILED as never)).toBe(true);
+    expect(endedWithoutReport(RUN as never)).toBe(false);
+    expect(newerFailure([FAILED, RUN] as never, RUN as never)?.run_id).toBe("vr_bad");
+    expect(newerFailure([RUN, { ...FAILED, created_at: "2026-12-01T00:00:00Z" }] as never, RUN as never)).toBeNull();
+    expect(failureReason({ steps: [{ step_id: "collect_region", status: "failed", last_error: "prometheus answered 503" }] } as never))
+      .toEqual({ step: "collect region", reason: "prometheus answered 503" });
+  });
+
+  it("says the newest run failed, with its reason, a link and Rerun, above the last good report", async () => {
+    routes["/v1/vigil/runs"] = { runs: [FAILED, RUN] };
+    routes["/v1/vigil/reports/vr_1/json"] = reportDoc();
+    routes["/v1/vigil/tasks/vt_checkout/runs"] = { runs: [{ workflow_run_id: "wfr_bad", vigil_run_id: "vr_bad", workflow_status: "failed" }] };
+    routes["/v1/vigil/tasks/vt_checkout/runs/wfr_bad/pipeline"] = { pipeline: { workflow_status: "failed", steps: [
+      { step_id: "collect_region", status: "failed", last_error: "prometheus answered 503" }], lanes: [], totals: { tokens: 0, cost_usd: 0 } } };
+    const { HealthHome } = await import("../app/vigil/health-home");
+    await mount(<HealthHome projectId="p1" actor="ceo" />);
+    for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    const card = host.querySelector('[data-testid="vg-failed-run"]')?.textContent ?? "";
+    expect(card).toContain("failed: it wrote no report");
+    expect(card).toContain("prometheus answered 503");
+    expect(card).toContain("unknown, not healthy");
+    expect(host.querySelector('[data-testid="vg-failed-run-rerun"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="vg-failed-run-open"]')?.getAttribute("href")).toContain("wfr=wfr_bad");
+  });
+
+  it("a deep link to the failed run's problems says it failed, not that there are none", async () => {
+    routes["/v1/vigil/runs"] = { runs: [FAILED, RUN] };
+    window.history.replaceState(null, "", "/?area=health&view=problems&run=vr_bad");
+    const { HealthHome } = await import("../app/vigil/health-home");
+    await mount(<HealthHome projectId="p1" actor="ceo" />);
+    for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    expect(host.querySelector('[data-testid="vg-focus-failed"]')).not.toBeNull();
+    expect(host.textContent).not.toContain("No open problems");
   });
 });
 

@@ -21,6 +21,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { useGate } from "../../components/gated";
 import { PublishReview } from "./confluence";
 import { GettingStarted } from "./getting-started";
+import { FailedRun, endedWithoutReport, newerFailure } from "./failed-run";
 import { NotConnected, useConnections } from "./connections";
 import { CreateFix, FeedbackBar, InvestigateButton, SkillContextCard, reposFor, skillsFor } from "./problem-actions";
 import { useRouter } from "next/navigation";
@@ -102,6 +103,8 @@ export function HealthHome({ projectId, actor, incidents, sre }: {
   const readable = all.filter((r) => r.status === "complete" && r.available);
   const latest = latestReadable(all);
   const focus = url.run ? all.find((r) => r.run_id === url.run) ?? null : latest;
+  // N-4: the newest run failed or was stopped, after the last good report. Said on every Vigil tab.
+  const failure = url.run ? null : newerFailure(all, latest);
   const report = useReport(focus?.available && focus.status === "complete" ? focus.run_id : null);
   const doc = report.data;
   // ONE WAITING STATE for a deep link: the run index comes first (no run yet is not "no
@@ -144,12 +147,14 @@ export function HealthHome({ projectId, actor, incidents, sre }: {
       <ReadError error={runs.error} onRetry={runs.refresh} what="The run index" />
       {url.run && !focus && !waiting ? <p className="vg-note" role="status" data-testid="vg-run-hidden">{HIDDEN_RUN}</p> : null}
       {landOnIncidents ? <Skeleton testId="vg-health-moving" /> : null}
+      {canVigil && failure && !SERVER_TABS.has(url.view) ? <FailedRun run={failure} lastGood={latest} /> : null}
       {!canVigil && !SERVER_TABS.has(url.view) ? null : url.view === "health" ? (
         waiting ? <Skeleton testId="vg-health-loading" />
           : focus && doc ? (
             <FleetOverview run={focus} doc={doc} onOpenReport={() => go({ view: "reports", run: focus.run_id })}
                            onOpenProblem={(id) => go({ view: "problems", problem: id, run: focus.run_id })} />
-          ) : focus ? <NoReportDoc run={focus} error={report.error} onRetry={report.refresh} /> : <NoReportsYet />
+          ) : focus && endedWithoutReport(focus) ? <FailedRun run={focus} testId="vg-focus-failed" />
+          : focus ? <NoReportDoc run={focus} error={report.error} onRetry={report.refresh} /> : failure ? null : <NoReportsYet />
       ) : null}
       {canVigil && url.view === "reports" ? (
         url.run && url.publish ? <PublishReview runId={url.run} consentId={url.publish} decisionId={url.decision} actor={actor}
@@ -159,7 +164,8 @@ export function HealthHome({ projectId, actor, incidents, sre }: {
           : <ReportsList runs={all} loading={runs.loading} onOpen={(id) => go({ run: id })} onChanged={runs.refresh} />
       ) : null}
       {canVigil && url.view === "problems" ? (
-        waiting ? <Skeleton testId="vg-problems-loading" /> : !focus ? <NoReportsYet />
+        waiting ? <Skeleton testId="vg-problems-loading" /> : !focus ? (failure ? null : <NoReportsYet />)
+          : endedWithoutReport(focus) ? <FailedRun run={focus} testId="vg-focus-failed" />
           : <ProblemsView run={focus} doc={doc} error={report.error} selected={url.problem} onSelect={(id) => go({ problem: id })}
                           onChanged={() => { runs.refresh(); report.refresh(); }} projectId={projectId} />
       ) : null}
@@ -399,6 +405,15 @@ function ProblemsView({ run, doc, error, selected, onSelect, onChanged, projectI
 }) {
   const problems = openProblems(doc);
   const one = selected ? problems.find((p) => p.id === selected) ?? null : null;
+  // No report, no claim: "no open problems" needs a report that says so (N-4).
+  if (!doc) {
+    return (
+      <div className="vg-col" data-testid="vg-problems">
+        <ReadError error={error} what="This run's problems" />
+        {error ? null : <NoReportDoc run={run} error={null} onRetry={() => {}} />}
+      </div>
+    );
+  }
   if (one) return <ProblemDetail run={run} p={one} onBack={() => onSelect(null)} suspects={suspectsFromReport(doc)}
                                 models={skillsFor(doc?.appendix.health_models, one.services)} onChanged={onChanged} projectId={projectId} />;
   return (
