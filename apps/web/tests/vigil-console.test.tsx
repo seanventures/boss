@@ -23,7 +23,7 @@ import {
 } from "../lib/vigil";
 import { definitionOf, draftProblems, scheduleCron, scheduleText, type Draft } from "../app/vigil/new-task";
 import { reposFor, skillsFor } from "../app/vigil/problem-actions";
-import { startSteps } from "../app/vigil/getting-started";
+import { demoLoading, startSteps } from "../app/vigil/getting-started";
 import { endedWithoutReport, failureReason, newerFailure } from "../app/vigil/failed-run";
 import { editableText, proposalState } from "../app/vigil/skill-editor";
 import { diffLines } from "../app/vigil/confluence";
@@ -75,7 +75,7 @@ describe("the region catalogue", () => {
   it("says each group rule in words", () => {
     expect(ruleText({ kind: "top_traffic", n: 6 })).toBe("top 6 by traffic");
     expect(ruleText({ kind: "regex", pattern: "^eu-" })).toBe("region =~ ^eu-");
-    expect(ruleText({ kind: "label", label: "launch_wave", equals: "frontier" })).toBe('label launch_wave = "frontier"');
+    expect(ruleText({ kind: "label", label: "launch_wave", equals: "new" })).toBe('label launch_wave = "new"');
     expect(ruleText({ kind: "status", in: ["building"] })).toBe("status = building");
     expect(ruleText(null)).toBe("by hand");
   });
@@ -187,7 +187,7 @@ describe("runs", () => {
       groups: [g("Highest traffic", 58, ["us-east-1", "eu-west-1"])], regions: [r("us-east-1", 76), r("eu-west-1", 58), r("lone-1", null)],
       heatmap: { days: ["2026-12-01", "2026-12-02"], rows: [{ region: "eu-west-1", tier: 0, groups: [], cells: [
         { day: "2026-12-01", grade: "Healthy", score: 95 }, { day: "2026-12-02", grade: "Unhealthy", score: 41 }] }] } });
-    expect(rows.map((x) => `${x.group ? "G" : ""}${x.name}`)).toEqual(["GHighest traffic · tier 0", "eu-west-1", "us-east-1", "GNo group", "lone-1"]);
+    expect(rows.map((x) => `${x.group ? "G" : ""}${x.name}`)).toEqual(["GHighest traffic · priority 0", "eu-west-1", "us-east-1", "GNo group", "lone-1"]);
     expect(rows[1].days).toEqual([95, 41]);
     // A region with no day cells is grey every day, never green.
     expect(rows[2].days).toEqual([null, null]);
@@ -253,7 +253,7 @@ describe("what the engine doubts", () => {
     expect(pipelineNodes(finishedRun)[0].count).toBe("3 / 3 regions");
     expect(pipelineNodes(finishedRun)[0].meta).toBe("3 m 30 s");
     const lanes = lanesFromPipeline((pv as { lanes: never }).lanes, [], {});
-    expect(lanes.map((l) => [l.name, l.regions.map((r) => r.state)])).toEqual([["Tier 0", ["done"]], ["Tier 2", ["running", "queued"]]]);
+    expect(lanes.map((l) => [l.name, l.regions.map((r) => r.state)])).toEqual([["Priority 0", ["done"]], ["Priority 2", ["running", "queued"]]]);
     expect(vigilPublishOf({ vigil_run_id: "vr_1", consent_id: "ccn_1" })).toEqual({ runId: "vr_1", consentId: "ccn_1" });
     expect(vigilPublishOf({ consent_id: "ccn_1" })).toBeNull();
   });
@@ -396,7 +396,7 @@ describe("Regions", () => {
       region("ap-south-2", { traffic_weight: 0, timezone: "UTC", timezone_suspect: { suggested_timezone: "Asia/Kolkata", suggested_offset: 5.5 } })] };
     routes["/v1/vigil/groups"] = { groups: [
       { name: "Highest traffic", tier: 0, restricted: false, rule: { kind: "top_traffic", n: 6 }, sort: 0, updated_at: null },
-      { name: "Restricted", tier: 1, restricted: true, rule: { kind: "regex", pattern: "gov|sov" }, sort: 1, updated_at: null }] };
+      { name: "Restricted", tier: 1, restricted: true, rule: { kind: "regex", pattern: "gov|restricted" }, sort: 1, updated_at: null }] };
     const { RegionsTab } = await import("../app/vigil/regions");
     await mount(<RegionsTab />);
     expect(host.querySelector('[data-testid="vg-regions-count"]')?.textContent).toBe("4 regions · 2 groups");
@@ -509,7 +509,7 @@ describe("Vigil settings", () => {
     });
     await act(async () => { (host.querySelector('[data-testid="vg-in-ensemble-majority"]') as HTMLButtonElement).click(); });
     // Tier 0 minimum duration: tiers are saved whole.
-    const tier0 = host.querySelector('[aria-label="Tier 0 minimum duration in seconds"]') as HTMLInputElement;
+    const tier0 = host.querySelector('[aria-label="Priority 0 minimum duration in seconds"]') as HTMLInputElement;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(tier0, "300");
       tier0.dispatchEvent(new Event("input", { bubbles: true }));
@@ -836,6 +836,11 @@ describe("getting started from the console (acceptance D-17)", () => {
     const { HealthHome } = await import("../app/vigil/health-home");
     await mount(<HealthHome projectId="p1" actor="ceo" />);
     expect(host.querySelector('[data-testid="vg-start-demo-loading"]')?.textContent).toContain("Loading the demo fleet");
+    // The API never sends null now: no project is {exists: false}, no load run is {}.
+    const none = gs({ project: { exists: false, project_id: "", name: "Operations" }, demo: { loaded: false, series: 0, end: "", load_run: {} } });
+    expect(startSteps(none).next).toBe("project");
+    expect(demoLoading(none)).toBe(false);
+    expect(demoLoading(gs({ project: { exists: true, project_id: "o", name: "O" }, demo: { loaded: false, series: 0, end: "", load_run: { workflow_run_id: "w", status: "running" } } }))).toBe(true);
     expect(startSteps(gs({ project: { project_id: "o", name: "O" }, demo: { loaded: true, series: 624, end: null, load_run: null },
       counts: { regions: 12, sources: 1, signal_sets: 1, tasks: 1 } }) as never).next).toBeNull();
   });

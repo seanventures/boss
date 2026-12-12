@@ -22,8 +22,8 @@ import {
 import { Drawer, DrawerSection, Empty, FindBox, Sheet, Skeleton } from "../infra/kit";
 import {
   REGION_STATUSES, STATUS_TONE, STATUS_WORD, TIER_WORDS, groupsUrl, parseRegionInput, pct, sourcesUrl, timezoneSuspect, validRegionKey, withSuspect,
-  regionsUrl, ruleMatches, ruleText, tierLabel, trafficShares,
-  type DiscoverResult, type GroupRule, type RegionStatus, type VigilGroup, type VigilRegion, type VigilSource,
+  groupSamplesUrl, regionsUrl, ruleMatches, ruleText, tierLabel, trafficShares,
+  type DiscoverResult, type GroupRule, type GroupSample, type RegionStatus, type VigilGroup, type VigilRegion, type VigilSource,
 } from "../../lib/vigil";
 import { Btn, Card, Chip, Pill, ReadError, useVigilRead } from "./kit";
 import { vgWrite } from "./write";
@@ -85,12 +85,12 @@ export function RegionsTab() {
           ) : (
             <div className="vg-table-wrap">
               <table className="vg-table" data-testid="vg-regions-table">
-                <thead><tr><th>Region</th><th>Groups</th><th>Tier</th><th title="Days and hours of week are counted in this zone">Timezone</th><th title="Share of the catalogue's request volume, last 4 weeks">Traffic share</th><th>Status</th></tr></thead>
+                <thead><tr><th>Region</th><th>Groups</th><th>Priority</th><th title="Days and hours of week are counted in this zone">Timezone</th><th title="Share of the catalogue's request volume, last 4 weeks">Traffic share</th><th>Status</th></tr></thead>
                 <tbody>
                   {shown.map((r) => (
                     <tr key={r.key} data-clickable="true" tabIndex={0} data-testid={`vg-region-${r.key}`}
                         onClick={() => setEditing(r.key)} onKeyDown={(e) => { if (e.key === "Enter") setEditing(r.key); }}
-                        title="Open to edit its groups, tier and status">
+                        title="Open to edit its groups, priority and status">
                       <td className="vg-nowrap"><span className="vg-mono">{r.key}</span>{r.display_name !== r.key ? <div className="vg-s">{r.display_name}</div> : null}</td>
                       <td><span className="vg-tags">{r.groups.length ? r.groups.map((g) => <span key={g} className="vg-tag">{g}</span>) : <span className="vg-s">—</span>}</span></td>
                       <td className="vg-nowrap">{tierLabel(r.tier)}{r.manual_fields.includes("tier") ? <span className="vg-s" title="Set by hand: rules leave it alone"> ✎</span> : null}</td>
@@ -156,7 +156,7 @@ function GroupRules({ groups, loading, error, onRetry, onOpen, onApplied }: {
                     data-testid={`vg-group-${g.name}`} onClick={() => onOpen(g)} title="Edit this group and its rule">
               <span className="vg-head" style={{ gap: 8 }}>
                 <b>{g.name}</b>
-                {g.tier !== null ? <span className="vg-s">tier {g.tier}</span> : null}
+                {g.tier !== null ? <span className="vg-s">priority {g.tier}</span> : null}
                 {g.restricted ? <Pill tone="info" title="Only people allowed to see restricted regions see this group">Restricted view</Pill> : null}
                 {g.timezone ? <span className="vg-s vg-mono" title="Its members' timezone, unless set by hand">{g.timezone}</span> : null}
                 <span className="vg-spacer" /><PencilSimple size={13} aria-hidden />
@@ -166,7 +166,7 @@ function GroupRules({ groups, loading, error, onRetry, onOpen, onApplied }: {
           ))}
         </div>
       )}
-      <p className="vg-note">Manual edits win over rules. A region in several groups takes the tier of the first group in priority order, unless its tier is set by hand.</p>
+      <p className="vg-note">Manual edits win over rules. A region in several groups takes the priority of the first group in order, unless its priority is set by hand.</p>
     </Card>
   );
 }
@@ -219,7 +219,7 @@ function RegionDrawer({ region, groups, onClose, onSaved }: {
           <label className="field"><span>Display name</span>
             <input className="input" value={display} onChange={(e) => setDisplay(e.target.value)} data-testid="vg-region-display" />
           </label>
-          <label className="field" title="Sets run order, thresholds and weight in the health score"><span>Tier</span>
+          <label className="field" title="Sets run order, thresholds and weight in the health score"><span>Priority</span>
             <select className="input" value={tier} onChange={(e) => setTier(Number(e.target.value))} data-testid="vg-region-tier">
               {TIER_WORDS.map((w, i) => <option key={w} value={i}>{i} {w}</option>)}
             </select>
@@ -269,7 +269,7 @@ function RegionDrawer({ region, groups, onClose, onSaved }: {
              onClick={save}>Save</Btn>
         {region.manual_fields.length ? (
           <Btn icon={ArrowsClockwise} permission="vigil:manage" busy={busy} testId="vg-region-handback"
-               title="Forget the hand edits; let the group rules set groups and tier again" onClick={handBack}>Back to rules</Btn>
+               title="Forget the hand edits; let the group rules set groups and priority again" onClick={handBack}>Back to rules</Btn>
         ) : null}
         <span className="vg-spacer" />
         <Btn icon={Trash} permission="vigil:manage" busy={busy} testId="vg-region-delete" title="Remove from the catalogue" onClick={remove}>Remove</Btn>
@@ -412,13 +412,31 @@ function GroupRuleSheet({ group, regions, existing, onClose, onDone }: {
   const [equals, setEquals] = useState(r0?.kind === "label" ? (r0.in?.join(", ") ?? r0.equals ?? "") : "");
   const [n, setN] = useState(r0?.kind === "top_traffic" ? r0.n : 6);
   const [statuses, setStatuses] = useState<RegionStatus[]>(r0?.kind === "status" ? r0.in : ["building"]);
+  const [days, setDays] = useState(r0?.kind === "launched_within" ? r0.days : 180);
+  const [launchLabel, setLaunchLabel] = useState(r0?.kind === "launched_within" ? (r0.label ?? "launched") : "launched");
+  const [keys, setKeys] = useState(r0?.kind === "list" ? r0.keys.join(", ") : "");
+  const samples = useVigilRead<{ fleets: GroupSample[] }>(group ? null : groupSamplesUrl(), 3_600_000);
+  const fromSample = (sample: GroupSample) => {
+    const r = sample.rule;
+    setName(sample.name); setTier(String(sample.tier)); setRestricted(sample.restricted); setKind(r.kind);
+    if (r.kind === "regex") setPattern(r.pattern);
+    if (r.kind === "label") { setLabel(r.label); setEquals(r.in?.join(", ") ?? r.equals ?? ""); }
+    if (r.kind === "top_traffic") setN(r.n);
+    if (r.kind === "status") setStatuses(r.in);
+    if (r.kind === "launched_within") { setDays(r.days); setLaunchLabel(r.label ?? "launched"); }
+    if (r.kind === "list") setKeys(r.keys.join(", "));
+  };
   const [busy, setBusy] = useState(false);
   const rule: GroupRule | null = kind === "none" ? null
     : kind === "regex" ? (pattern ? { kind, pattern } : null)
     : kind === "label" ? (label ? (equals.includes(",") ? { kind, label, in: equals.split(",").map((s) => s.trim()).filter(Boolean) } : { kind, label, equals }) : null)
     : kind === "top_traffic" ? { kind, n }
+    : kind === "launched_within" ? { kind, label: launchLabel.trim() || "launched", days }
+    : kind === "list" ? (keys.trim() ? { kind, keys: keys.split(",").map((k) => k.trim()).filter(Boolean) } : null)
+    : kind === "others" ? { kind }
     : { kind, in: statuses };
-  const matches = ruleMatches(rule, regions);
+  const matches = ruleMatches(rule, regions, Date.now(),
+    existing.filter((g) => g.name !== group?.name).map((g) => g.rule).filter((x): x is GroupRule => Boolean(x)));
   const nameTaken = !group && existing.some((g) => g.name === name.trim());
   const save = async () => {
     setBusy(true);
@@ -440,14 +458,22 @@ function GroupRuleSheet({ group, regions, existing, onClose, onDone }: {
   return (
     <Sheet title={group ? `Group ${group.name}` : "New group rule"} testId="vg-rule-sheet" onClose={onClose}>
       <div className="vg-col">
+        {!group && samples.data?.fleets?.length ? (
+          <div className="vg-chips" aria-label="Start from a sample" data-testid="vg-rule-samples">
+            <span className="vg-sub">Start from a sample:</span>
+            {samples.data.fleets.map((f) => (
+              <Chip key={f.name} on={name === f.name} title={f.why} testId={`vg-rule-sample-${f.sort}`} onClick={() => fromSample(f)}>{f.name}</Chip>
+            ))}
+          </div>
+        ) : null}
         <div className="vg-form">
           <label className="field"><span>Group</span>
             <input className="input" value={name} disabled={Boolean(group)} placeholder="Highest traffic" data-testid="vg-rule-name"
                    onChange={(e) => setName(e.target.value)} />
           </label>
-          <label className="field" title="Regions in this group take this tier unless set by hand"><span>Tier</span>
+          <label className="field" title="Regions in this group take this priority unless set by hand"><span>Priority</span>
             <select className="input" value={tier} onChange={(e) => setTier(e.target.value)} data-testid="vg-rule-tier">
-              <option value="">No tier</option>
+              <option value="">No priority</option>
               {TIER_WORDS.map((w, i) => <option key={w} value={i}>{i} {w}</option>)}
             </select>
           </label>
@@ -460,6 +486,9 @@ function GroupRuleSheet({ group, regions, existing, onClose, onDone }: {
               <option value="regex">Region key matches</option>
               <option value="label">A label equals</option>
               <option value="top_traffic">Top N by traffic</option>
+              <option value="launched_within">Launched recently</option>
+              <option value="list">An explicit list</option>
+              <option value="others">All other regions</option>
               <option value="status">By status</option>
               <option value="none">By hand only</option>
             </select>
@@ -477,9 +506,24 @@ function GroupRuleSheet({ group, regions, existing, onClose, onDone }: {
                 <input className="input vg-mono" value={label} placeholder="launch_wave" data-testid="vg-rule-label" onChange={(e) => setLabel(e.target.value)} />
               </label>
               <label className="field" title="One value, or several separated by commas"><span>Equals</span>
-                <input className="input vg-mono" value={equals} placeholder="frontier" data-testid="vg-rule-equals" onChange={(e) => setEquals(e.target.value)} />
+                <input className="input vg-mono" value={equals} placeholder="restricted" data-testid="vg-rule-equals" onChange={(e) => setEquals(e.target.value)} />
               </label>
             </>
+          ) : null}
+          {kind === "launched_within" ? (
+            <>
+              <label className="field" title="The region label holding its launch date (YYYY-MM-DD)"><span>Launch label</span>
+                <input className="input vg-mono" value={launchLabel} data-testid="vg-rule-launch-label" onChange={(e) => setLaunchLabel(e.target.value)} />
+              </label>
+              <label className="field" title="Regions launched within this many days"><span>Days</span>
+                <input className="input" type="number" min={1} max={3650} value={days} data-testid="vg-rule-days" onChange={(e) => setDays(Number(e.target.value) || 1)} />
+              </label>
+            </>
+          ) : null}
+          {kind === "list" ? (
+            <label className="field" title="Region keys, separated by commas"><span>Regions</span>
+              <input className="input vg-mono" value={keys} placeholder="us-east-1, eu-west-1" data-testid="vg-rule-keys" onChange={(e) => setKeys(e.target.value)} />
+            </label>
           ) : null}
           {kind === "top_traffic" ? (
             <label className="field" title="The heaviest regions by 4-week request volume"><span>How many</span>
@@ -496,7 +540,7 @@ function GroupRuleSheet({ group, regions, existing, onClose, onDone }: {
         ) : null}
         <label className="check-row" title="Only people allowed to see restricted regions (vigil:restricted_read) see this group and its regions">
           <input type="checkbox" checked={restricted} onChange={() => setRestricted((v) => !v)} data-testid="vg-rule-restricted" />
-          <span>Restricted view (for example sovereign regions)</span>
+          <span>Restricted view (for example regions under a data-residency rule)</span>
         </label>
         <p className="vg-note" data-testid="vg-rule-preview">
           {rule ? <>Matches <b>{matches.length}</b> region{matches.length === 1 ? "" : "s"} now{matches.length ? `: ${matches.slice(0, 8).join(", ")}${matches.length > 8 ? "…" : ""}` : ""}.</> : "Assigned by hand only."}

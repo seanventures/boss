@@ -101,8 +101,15 @@ def test_getting_started_says_what_is_set_up_and_only_a_manager_loads_the_demo(
     assert seen.status_code == 200, seen.text
     first = seen.json()
     assert first["can_manage"] is False
-    assert set(first["counts"]) == {"regions", "sources", "signal_sets", "tasks"}
+    assert {"regions", "sources", "signal_sets", "tasks", "skills", "reports"} <= set(first["counts"])
     assert first["demo"]["loaded"] is False
+    # Never null: no project is {exists: false}; every step has a status and the next thing to do.
+    assert first["project"]["exists"] in (True, False) and first["demo"]["load_run"] is not None
+    assert [s["key"] for s in first["steps"]] == ["sources", "regions", "signals", "skills",
+                                                 "task", "first_run"]
+    assert all(s["status"] in ("done", "todo", "optional") for s in first["steps"])
+    assert first["next"] and all(isinstance(x, str) and x for x in first["next"])
+    assert "null" not in json.dumps(first)
     # A viewer and an operator may not set Vigil up (vigil:manage is owner/admin).
     for who in (world.viewer, world.operator):
         assert _call(world, who, client, "POST", "/v1/vigil/demo-fleet",
@@ -129,3 +136,27 @@ def test_getting_started_says_what_is_set_up_and_only_a_manager_loads_the_demo(
     with engine.begin() as c:
         c.execute(text("UPDATE workflow_runs SET status = 'cancelled' WHERE id = :r"),
                   {"r": one["workflow_run_id"]})
+
+
+def test_getting_started_stays_useful_once_tasks_exist_and_ignores_archived_ones(
+        engine, world, client):
+    from boss_engine.vigil import operations
+
+    with engine.begin() as c:
+        ops = operations.ensure(c, get_settings(), world.org, actor="test")["project_id"]
+        c.execute(text("INSERT INTO vigil_sources (org_id, id, name, kind, config, created_by) "
+                       "VALUES (:o, :i, 'Floor', 'boss_floor', CAST(:c AS jsonb), 'test') "
+                       "ON CONFLICT DO NOTHING"),
+                  {"o": world.org, "i": f"vs_{uuid.uuid4().hex[:12]}",
+                   "c": json.dumps({"project_id": ops})})
+        tid = f"vt_{uuid.uuid4().hex[:16]}"
+        c.execute(text("INSERT INTO vigil_tasks (org_id, id, project_id, name, created_by, "
+                       "status) VALUES (:o, :i, :p, 'Old', 'test', 'archived')"),
+                  {"o": world.org, "i": tid, "p": ops})
+    got = _call(world, world.owner, client, "GET", "/v1/vigil/getting-started").json()
+    steps = {s["key"]: s for s in got["steps"]}
+    assert got["project"]["exists"] is True
+    assert steps["sources"]["status"] == "done" and got["counts"]["sources"] >= 1
+    assert steps["task"]["status"] == "todo" and got["counts"]["tasks_archived"] >= 1
+    assert steps["task"]["next"] in got["next"]
+    assert got["progress"]["of"] == 5 and got["complete"] is False

@@ -376,17 +376,17 @@ function RegionsStep({ d, patch }: StepProps) {
           <Chip on={sel.all === true} testId="vg-sel-all" onClick={() => patch({ selector: sel.all ? { groups: [] } : { all: true, exclude: sel.exclude } })}>All active</Chip>
           {gs.map((g) => (
             <Chip key={g.name} on={!sel.all && (sel.groups ?? []).includes(g.name)} testId={`vg-sel-${g.name}`}
-                  title={g.tier !== null ? `tier ${g.tier}` : undefined} onClick={() => toggle("groups", g.name)}>
+                  title={g.tier !== null ? `priority ${g.tier}` : undefined} onClick={() => toggle("groups", g.name)}>
               {g.name} ({counts[g.name] ?? 0})
             </Chip>
           ))}
           {!gs.length ? <span className="vg-sub">No region groups yet: pick all, or add group rules under Regions.</span> : null}
         </div>
-        <div className="vg-chips" aria-label="Tiers">
+        <div className="vg-chips" aria-label="Priorities">
           {[0, 1, 2, 3].map((t) => (
             <Chip key={t} on={(sel.tiers ?? []).includes(t)} testId={`vg-sel-tier-${t}`}
                   onClick={() => { const cur = sel.tiers ?? []; patch({ selector: { ...sel, tiers: cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t] } }); }}>
-              tier {t}
+              priority {t}
             </Chip>
           ))}
         </div>
@@ -401,7 +401,7 @@ function RegionsStep({ d, patch }: StepProps) {
           <dd data-testid="vg-sel-result">{error ? <span className="vg-err">{error}</span> : resolved ? (
             <><b>{resolved.count} region{resolved.count === 1 ? "" : "s"}</b>
               {Object.keys(resolved.by_group).length ? <> · {Object.entries(resolved.by_group).map(([g, n]) => `${n} ${g}`).join(", ")}</> : null}
-              {" "}· tier 0 first, then by traffic</>
+              {" "}· priority 0 first, then by traffic</>
           ) : "…"}</dd>
           {doubtful.length ? (
             <>
