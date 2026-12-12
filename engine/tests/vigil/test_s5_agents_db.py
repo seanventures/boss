@@ -53,9 +53,12 @@ def _work(pg) -> int:
             job = jobs.claim_job(c, "w_vigil_db", ["agent.run"], 120)
         if not job:
             return n
-        agent_run_worker.execute(pg, get_settings(), kind=job["kind"], job_id=job["id"],
-                                 run_id=job["payload"]["run_id"], worker_id="w_vigil_db",
-                                 lease_token=job["lease_token"])
+        result = agent_run_worker.execute(pg, get_settings(), kind=job["kind"], job_id=job["id"],
+                                         run_id=job["payload"]["run_id"], worker_id="w_vigil_db",
+                                         lease_token=job["lease_token"])
+        if not result.get("job_deferred"):          # as the worker finishes its job
+            with pg.begin() as c:
+                jobs.complete(c, "w_vigil_db", job["id"], job["lease_token"], result)
         n += 1
     return n
 

@@ -116,9 +116,12 @@ def _work(eng) -> int:
             job = jobs.claim_job(c, "w_vigil_test", ["agent.run"], 120)
         if not job:
             return n
-        agent_run_worker.execute(eng, get_settings(), kind=job["kind"], job_id=job["id"],
-                                 run_id=job["payload"]["run_id"], worker_id="w_vigil_test",
-                                 lease_token=job["lease_token"])
+        result = agent_run_worker.execute(eng, get_settings(), kind=job["kind"], job_id=job["id"],
+                                         run_id=job["payload"]["run_id"], worker_id="w_vigil_test",
+                                         lease_token=job["lease_token"])
+        if not result.get("job_deferred"):          # as the worker finishes its job
+            with eng.begin() as c:
+                jobs.complete(c, "w_vigil_test", job["id"], job["lease_token"], result)
         n += 1
     return n
 
@@ -250,7 +253,15 @@ def test_the_demo_task_runs_end_to_end_with_agents_tickets_root_cause_and_feedba
         steps = {r["step_id"]: dict(r) for r in c.execute(text(
             "SELECT step_id, status, last_error, output FROM workflow_step_runs "
             "WHERE workflow_run_id = :r AND iteration = 0"), {"r": wrun}).mappings()}
-    assert status == "completed", {k: (v["status"], v["last_error"]) for k, v in steps.items()}
+    if status != "completed":
+        with engine.begin() as c:
+            agents_seen = c.execute(text(
+                "SELECT a.finalize_ctx->'agent_step'->>'vigil_key' AS k, a.status, "
+                "(SELECT string_agg(j.status, ',') FROM jobs j WHERE j.payload->>'run_id' = a.id) "
+                "FROM agent_runs a WHERE a.project_id = :p"), {"p": ops}).all()
+    assert status == "completed", ({k: (v["status"], v["last_error"]) for k, v in steps.items()
+                                    if v["status"] not in ("succeeded", "pending")},
+                                   [tuple(r) for r in agents_seen])
     vrid = steps["scope"]["output"]["vigil_run_id"]
     rc_out = steps["root_cause"]["output"]
     assert rc_out["investigated"] and rc_out["report_version"] == 2, rc_out

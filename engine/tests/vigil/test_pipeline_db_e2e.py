@@ -116,9 +116,12 @@ def _work(eng) -> None:
             job = jobs.claim_job(c, "w_vigil_e2e", ["agent.run"], 120)
         if not job:
             return
-        agent_run_worker.execute(eng, get_settings(), kind=job["kind"], job_id=job["id"],
-                                 run_id=job["payload"]["run_id"], worker_id="w_vigil_e2e",
-                                 lease_token=job["lease_token"])
+        result = agent_run_worker.execute(eng, get_settings(), kind=job["kind"], job_id=job["id"],
+                                         run_id=job["payload"]["run_id"], worker_id="w_vigil_e2e",
+                                         lease_token=job["lease_token"])
+        if not result.get("job_deferred"):          # as the worker finishes its job
+            with eng.begin() as c:
+                jobs.complete(c, "w_vigil_e2e", job["id"], job["lease_token"], result)
 
 
 def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
