@@ -20,6 +20,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useGate } from "../../components/gated";
 import { PublishReview } from "./confluence";
+import { GettingStarted } from "./getting-started";
 import { NotConnected, useConnections } from "./connections";
 import { CreateFix, FeedbackBar, InvestigateButton, SkillContextCard, reposFor, skillsFor } from "./problem-actions";
 import { useRouter } from "next/navigation";
@@ -31,7 +32,7 @@ import { AreaHead, Empty, Skeleton, useUrlState, writeUrl, type HeadTab } from "
 import { openDockAbout } from "../../lib/dock-subject";
 import {
   GRADE_TONE, LEARNING_BASELINE_TIP, availText, checkRows, contentReadError, dayLabel, isLearningBaseline, keptText, manifestUrl,
-  openProblems, periodText, reportUrl, reportVersions, runFileUrl, runsUrl, setLegalHold, severityOf, shortDate, tasksUrl,
+  openProblems, periodText, reportUrl, reportVersions, reportVersionsUrl, runFileUrl, type ReportVersion, runsUrl, setLegalHold, severityOf, shortDate, tasksUrl,
   suspectsFromReport, timezoneSuspect,
   type HealthSkillModel, type ReportDoc, type ReportProblem, type Sparkline, type TimezoneSuspect, type VigilManifest, type VigilRun,
 } from "../../lib/vigil";
@@ -189,6 +190,7 @@ export function useRunJson<T>(runId: string | null, path: string) {
 function NoReportsYet() {
   const here = useHere();
   return (
+    <GettingStarted testId="vg-start" fallback={
     <Empty testId="vg-health-empty">
       <div className="vg-col" style={{ alignItems: "flex-start" }}>
         <b>No health report yet.</b>
@@ -201,7 +203,7 @@ function NoReportsYet() {
             <ListChecks size={15} aria-hidden />Regions</a>
         </div>
       </div>
-    </Empty>
+    </Empty>} />
   );
 }
 
@@ -418,7 +420,7 @@ function ProblemsView({ run, doc, error, selected, onSelect, onChanged, projectI
  *  checks; tickets; the root cause and the way to ask for one. */
 /** The agent's own reason a root cause failed or came back empty (S5: `reason`/`error`, else the summary). */
 export function rcaReason(card: Record<string, unknown>): string {
-  for (const k of ["reason", "error", "agent_reason", "detail", "summary"]) {
+  for (const k of ["agent_reason", "reason", "error", "detail", "summary"]) {
     const v = card[k];
     if (typeof v === "string" && v.trim()) return v.trim();
   }
@@ -439,6 +441,7 @@ export function RcaMeta({ card }: { card: Record<string, unknown> | null }) {
       {run ? (href
         ? <a className="vg-tag" href={href} data-testid="vg-rca-agent-run" title="What the agent read and did, turn by turn">agent run {run.slice(0, 14)}…</a>
         : <span className="vg-tag vg-mono" data-testid="vg-rca-agent-run" title={`Agent run ${run}`}>agent run {run.slice(0, 14)}…</span>) : null}
+      {run && typeof card.agent_run_status === "string" && card.agent_run_status ? <span className="vg-tag">{card.agent_run_status.replace(/_/g, " ")}</span> : null}
     </div>
   );
 }
@@ -454,7 +457,7 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
   const findings = [...p.findings].sort((a, b) => a.start_ts - b.start_ts);
   const t0 = findings[0]?.start_ts;
   const steps = rootCauseSteps(p.root_cause);
-  const checks = checkRows(findings);
+  const checks = checkRows(findings, p.validation);
   const conn = useConnections(projectId);
   const ask = (question: string) => openDockAbout({ subject: null, question, role: null, history: "push" });
   return (
@@ -669,17 +672,23 @@ function ReportView({ run, doc, versions, onBack, onVersion, onChanged }: {
 }) {
   // EVERY VERSION OF THIS RUN'S REPORT (acceptance D-10): v1, then v2 after root cause, ... each
   // opened from the run's sealed files (report/vN.*) through the same sandboxed run-file route.
-  const manifest = useRunManifest(run.available ? run.run_id : null);
+  // S4's versions route; before it, the run's manifest.
+  const listed = useVigilRead<{ versions: ReportVersion[] }>(run.available ? reportVersionsUrl(run.run_id) : null, 300_000);
+  const manifest = useRunManifest(run.available && listed.errorStatus === 404 ? run.run_id : null);
   const [picked, setPicked] = useState<number | null>(null);
-  const own = reportVersions(manifest.data?.manifest ?? null);
+  const own = listed.data ? listed.data.versions.map((v) => v.version) : reportVersions(manifest.data?.manifest ?? null);
   const latest = own[0] ?? run.version;
   const ver = picked !== null && own.includes(picked) ? picked : latest;
   const old = ver !== latest;
-  const oldDoc = useRunJson<ReportDoc>(old ? run.run_id : null, `report/v${ver}.json`);
+  const viaApi = Boolean(listed.data);
+  const oldDoc = useVigilRead<ReportDoc>(old ? (viaApi ? `${reportUrl(run.run_id, "json")}?version=${ver}` : runFileUrl(run.run_id, `report/v${ver}.json`)) : null, 300_000);
   const shown = old ? oldDoc.data ?? null : doc;
   const f = shown?.fleet;
-  const fileOf = (ext: "html" | "md" | "confluence.xml") => (old ? runFileUrl(run.run_id, `report/v${ver}.${ext}`)
-    : reportUrl(run.run_id, ext === "md" ? "markdown" : ext === "confluence.xml" ? "confluence" : "html"));
+  const fileOf = (ext: "html" | "md" | "confluence.xml") => {
+    const fmt = ext === "md" ? "markdown" : ext === "confluence.xml" ? "confluence" : "html";
+    if (!old) return reportUrl(run.run_id, fmt);
+    return viaApi ? `${reportUrl(run.run_id, fmt)}?version=${ver}` : runFileUrl(run.run_id, `report/v${ver}.${ext}`);
+  };
   const sorted = [...versions].sort((a, b) => b.version - a.version);
   return (
     <div className="vg-col" data-testid="vg-report-view">

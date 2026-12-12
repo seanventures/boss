@@ -751,6 +751,9 @@ export type ReportProblem = {
   origin: { finding_id: string | null; reason: string }; verdict: string; findings: ReportFinding[];
   sparkline: Sparkline | null; tickets: { key?: string; title?: string; url?: string; [k: string]: unknown }[];
   root_cause: Record<string, unknown> | null;
+  /** S4: one row per deterministic check over the whole problem (report.problem_validation). */
+  validation?: { check: string; result: "agree" | "disagree" | "skipped"; agree: number; disagree: number; skipped: number;
+                 detail: string; regions: string[] }[];
 };
 export type ReportDoc = {
   schema: "anomaly_report.v1"; version: number; dry_run: boolean;
@@ -888,7 +891,9 @@ export function withSuspect<R extends Pick<VigilRegion, "key" | "timezone" | "ti
 // ── S4: the run's pipeline while it runs, signal corrections, the Confluence approval view ────
 
 export type PipelineStep = { step_id: string; kind: string; status: string; started_at: string | null; completed_at: string | null;
-                             duration_s: number; tokens: number; cost_usd: number; attempts: number; items: number; last_error: string | null };
+                             duration_s: number | null; tokens: number; cost_usd: number; attempts: number; items: number; last_error: string | null;
+                             /** S4: regions collected and in scope, for the fanned-out collect step. */
+                             regions_done?: number; regions_total?: number };
 export type PipelineLane = { region: string | null; tier: number | null; index: number; status: "queued" | "running" | string;
                              series: number | null; findings: number | null; reason: string | null; seconds: number | null };
 export type PipelineView = { workflow_run_id: string; vigil_run_id: string | null; workflow_status: string | null; vigil_status: string | null;
@@ -932,13 +937,14 @@ export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes">) {
     const w = STEP_WORDS[s.step_id] ?? { name: s.step_id.replace(/_/g, " "), model: false };
     const tok = s.tokens > 0 ? `${s.tokens >= 1000 ? `${(s.tokens / 1000).toFixed(1)}k` : s.tokens} tok · $${s.cost_usd.toFixed(2)}`
       : w.model ? (s.step_id === "root_cause" ? "capped · 0 tok" : "model on ties · 0 tok") : "0 tok";
-    const done = s.step_id === "collect_region" ? view.lanes.filter((l) => laneState(l.status) === "done").length : null;
+    const done = s.regions_done ?? (s.step_id === "collect_region" ? view.lanes.filter((l) => laneState(l.status) === "done").length : null);
+    const total = s.regions_total ?? view.lanes.length;
     // Wall-clock time where the step's start and end are known: a fanned-out step's own
     // duration sums its shards (acceptance D-08: "11 m 37 s" on a 3.5-minute run).
     const wall = s.started_at && s.completed_at ? (Date.parse(s.completed_at) - Date.parse(s.started_at)) / 1000 : NaN;
     return { key: s.step_id, name: w.name, state: stepState(s.status), model: w.model, tok,
              meta: durationText(Number.isFinite(wall) && wall >= 0 ? wall : s.duration_s),
-             count: s.step_id === "collect_region" && view.lanes.length ? `${done} / ${view.lanes.length} regions` : s.items > 1 ? `${s.items} items` : undefined,
+             count: s.step_id === "collect_region" && total ? `${done} / ${total} regions` : s.items > 1 ? `${s.items} items` : undefined,
              error: s.last_error, attempts: s.attempts };
   });
 }
@@ -1124,7 +1130,20 @@ function resultOf(c: ReportFinding["checks"][number]): CheckResult {
 }
 const RESULT_WORDS: Record<CheckResult, string> = { agree: "supports it", disagree: "argues against it", skipped: "not run" };
 
-export function checkRows(findings: Pick<ReportFinding, "region" | "checks">[]): CheckRow[] {
+export function checkRows(findings: Pick<ReportFinding, "region" | "checks">[],
+                          rows?: ReportProblem["validation"]): CheckRow[] {
+  if (rows?.length) {
+    // The report's own rows (S4): already one per check with counts.
+    const rank0 = (k: string) => { const i = CHECK_ORDER.indexOf(k); return i < 0 ? CHECK_ORDER.length : i; };
+    return [...rows].sort((a, b) => rank0(a.check) - rank0(b.check)).map((r) => {
+      const w = CHECK_WORDS[r.check] ?? { name: r.check.replace(/_/g, " "), tip: "" };
+      const ran = r.agree + r.disagree;
+      const mixed = r.agree > 0 && r.disagree > 0;
+      return { check: r.check, name: w.name, tip: w.tip, result: mixed ? "mixed" : r.result,
+               words: mixed ? `supports it in ${r.agree} of ${ran}` : RESULT_WORDS[r.result] ?? r.result,
+               detail: r.detail + (r.regions.length ? ` (${r.regions.join(", ")})` : ""), per: [] };
+    });
+  }
   const by = new Map<string, CheckRow["per"]>();
   for (const f of findings) {
     for (const c of f.checks ?? []) {
@@ -1155,3 +1174,6 @@ export function reportVersions(manifest: Pick<VigilManifest, "files"> | null | u
   }
   return [...out].sort((a, b) => b - a);
 }
+
+export type ReportVersion = { version: number; current: boolean; formats: Record<string, { bytes: number; url: string }> };
+export const reportVersionsUrl = (runId: string) => `${VIGIL}/reports/${enc(runId)}/versions`;

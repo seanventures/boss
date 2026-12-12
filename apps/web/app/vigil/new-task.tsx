@@ -268,11 +268,13 @@ function SignalsStep({ d, patch }: StepProps) {
 
 /** + Add a source: a name, a kind and where it is; a credential only as a stored secret
  *  reference (never the credential itself). */
-export function AddSource({ onDone }: { onDone: (sourceId: string | null) => void }) {
+export function AddSource({ onDone, defaultProject = "" }: { onDone: (sourceId: string | null) => void;
+  /** BOSS metrics' project, prefilled (the Operations project, where the demo fleet lands): never typed by hand. */
+  defaultProject?: string }) {
   const [kind, setKind] = useState<SourceKind>("prometheus");
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
-  const [project, setProject] = useState("");
+  const [project, setProject] = useState(defaultProject);
   const [secret, setSecret] = useState("");
   const [busy, setBusy] = useState(false);
   const save = async () => {

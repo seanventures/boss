@@ -11,7 +11,7 @@
  *   [From a repository] owner/repo/path@ref → proposed
  *   → Proposed: live checks ✓✓✗ · reviewer's note · the diff · answer it in Approvals
  */
-import React, { useEffect, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import { ArrowSquareOut, Check, ChatCircleDots, FileArrowUp, GitBranch, ListChecks, PaperPlaneTilt } from "@phosphor-icons/react";
 
 import { Sheet } from "../infra/kit";
@@ -39,17 +39,11 @@ function LiveData({ source, setSource, signalSet, setSignalSet }: {
   const sources = useVigilRead<{ sources: VigilSource[] }>(sourcesUrl(), 300_000);
   const sets = useVigilRead<{ signal_sets: SignalSet[] }>(signalSetsUrl(), 300_000);
   const metric = (sources.data?.sources ?? []).filter((s) => s.kind !== "grafana");
-  // The live check is the default (VIGIL_AGENTS.md: BOSS checks every skill against live data):
-  // the first metric source is chosen once the list arrives; "No live check" is a choice.
-  const [picked, setPicked] = useState(false);
-  useEffect(() => {
-    if (!picked && !source && metric.length) { setPicked(true); setSource(metric[0].id); }
-  }, [picked, source, metric, setSource]);
   return (
     <div className="vg-col" style={{ gap: 6 }}>
       <span className="vg-sub">Check against live data (the last 4 weeks)</span>
       <div className="vg-chips">
-        <Chip on={!source} onClick={() => { setPicked(true); setSource(""); }} testId="vg-skill-src-none">No live check</Chip>
+        <Chip on={!source} onClick={() => setSource("")} testId="vg-skill-src-none">No live check</Chip>
         {metric.map((s) => <Chip key={s.id} on={source === s.id} onClick={() => setSource(s.id)} testId={`vg-skill-src-${s.id}`}>{s.name}</Chip>)}
       </div>
       {source && (sets.data?.signal_sets ?? []).length ? (

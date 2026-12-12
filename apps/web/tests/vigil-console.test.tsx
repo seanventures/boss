@@ -23,6 +23,7 @@ import {
 } from "../lib/vigil";
 import { definitionOf, draftProblems, scheduleCron, scheduleText, type Draft } from "../app/vigil/new-task";
 import { reposFor, skillsFor } from "../app/vigil/problem-actions";
+import { startSteps } from "../app/vigil/getting-started";
 import { editableText, proposalState } from "../app/vigil/skill-editor";
 import { diffLines } from "../app/vigil/confluence";
 import { countsText, heatRowsFromReport, isDryRun, latestReadable, rcaReason, sparkProps } from "../app/vigil/health-home";
@@ -696,7 +697,7 @@ describe("a deep link to a problem", () => {
     routes["/v1/vigil/runs"] = { runs: [RUN] };
     const doc = reportDoc() as { problems: { new: { findings: { checks: unknown[] }[] }[] } };
     doc.problems.new[0].findings[0].checks = [{ check: "peers", result: "agree", detail: "0 of 4 peers moved" }];
-    (doc.problems.new[0] as { tickets: unknown[] }).tickets = [];
+    (doc.problems.new[0] as unknown as { tickets: unknown[] }).tickets = [];
     routes["/v1/vigil/reports/vr_1/json"] = doc;
     routes["/v1/docs-connections"] = { connections: [] };
     routes["/v1/ticket-systems"] = { connections: [{ id: "t1", provider: "jira", status: "disconnected" }] };
@@ -801,3 +802,34 @@ describe("acceptance round (BOSSAPP-1679)", () => {
     expect(nodes[0].count).toBe("1 / 1 regions");
   });
 });
+
+describe("getting started from the console (acceptance D-17)", () => {
+  const gs = (p: Record<string, unknown> = {}) => ({ project: null, demo: { loaded: false, series: 0, end: null, load_run: null },
+    counts: { regions: 0, sources: 0, signal_sets: 0, tasks: 0 }, can_manage: true, ...p });
+
+  it("walks a first visit through Set up Operations, then data, then the first task", async () => {
+    routes["/v1/vigil/runs"] = { runs: [] };
+    routes["/v1/vigil/getting-started"] = gs();
+    routes["POST /v1/vigil/operations-project"] = { project: { project_id: "operations", name: "Operations" } };
+    const { HealthHome } = await import("../app/vigil/health-home");
+    await mount(<HealthHome projectId="p1" actor="ceo" />);
+    expect(host.querySelector('[data-testid="vg-start-project"]')?.getAttribute("data-next")).toBe("true");
+    expect((host.querySelector('[data-testid="vg-start-demo-btn"]') as HTMLButtonElement).disabled).toBe(true);
+    expect(host.querySelector('[data-testid="vg-health-empty"]')).toBeNull();
+    await act(async () => { (host.querySelector('[data-testid="vg-start-project-btn"]') as HTMLButtonElement).click(); });
+    for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/v1/vigil/operations-project"))).toBe(true);
+  });
+
+  it("loads the demo fleet and shows it loading; with data and a task it steps aside", async () => {
+    routes["/v1/vigil/runs"] = { runs: [] };
+    routes["/v1/vigil/getting-started"] = gs({ project: { project_id: "operations", name: "Operations" },
+      demo: { loaded: false, series: 0, end: null, load_run: { workflow_run_id: "wfr_1", status: "running", started_at: null, updated_at: null } } });
+    const { HealthHome } = await import("../app/vigil/health-home");
+    await mount(<HealthHome projectId="p1" actor="ceo" />);
+    expect(host.querySelector('[data-testid="vg-start-demo-loading"]')?.textContent).toContain("Loading the demo fleet");
+    expect(startSteps(gs({ project: { project_id: "o", name: "O" }, demo: { loaded: true, series: 624, end: null, load_run: null },
+      counts: { regions: 12, sources: 1, signal_sets: 1, tasks: 1 } }) as never).next).toBeNull();
+  });
+});
+

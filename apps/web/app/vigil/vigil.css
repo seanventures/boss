@@ -232,3 +232,9 @@ a.button.vg-sm, a.button.vg-sm:hover { text-decoration: none; }
   .vg-lane { grid-template-columns: 1fr; gap: 4px; }
   .vg-weights { grid-template-columns: 90px 1fr 40px; }
 }
+
+/* Getting started: three steps as a flow; the next one is outlined, done ones are quiet. */
+.vg-start-flow > .vg-start-step[data-next] { border-color: var(--accent-line); box-shadow: 0 0 0 1px var(--accent-line) inset; }
+.vg-start-flow > .vg-start-step[data-done] { opacity: 0.8; }
+.vg-start-n { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 999px; font: 600 11px var(--mono);
+  border: 1px solid var(--border-strong); color: var(--muted); }
