@@ -69,12 +69,22 @@ transaction:
 - **A failed run's "Done — retry" card** is withdrawn only when exactly the same work completed
   later: the same workflow version, the same input (a scheduled firing's time included) and,
   for a Vigil run, the same period. Another week or another version never supersedes it.
-- **One automatic root cause at a time per run** (parallel sessions of one engine account hit
-  its rate limit). A run that ends on a transient provider refusal (429, overload) is run again,
-  at most twice (`<key>:r1`, `:r2`); the caller keeps the first run's id. A final-answer turn is
-  told what the run found: its notes and every tool result, summarised and capped.
-- **Stuck jobs.** Reading the Drafts and imports list sweeps first: a job whose agent run ended is
-  finished; one with no live run for 6 hours is failed with why.
+- **Engine slots.** Each engine runs at most `parallelism.agent_slots[engine]` Vigil agent runs at
+  once, install-wide, across the validator, root cause and skill author (default 1 for CLI engines
+  such as Codex and Claude Code, whose one account is rate-limited; 4 otherwise). The count is
+  taken under an advisory lock in the admitting transaction. A full engine starts nothing: a
+  workflow step waits, Investigate and Draft answer 409 "try again in a minute". One automatic
+  root cause of a run is in flight at a time.
+- **Transient refusals** (429, overload) are run again at most twice (`<key>:r1`, `:r2`) after a
+  growing backoff (60 s, 120 s; the provider's Retry-After when it gives one); the caller keeps the
+  first run's id. A final-answer turn is told what the run found — its notes and every tool
+  result, summarised, capped, redacted and fenced as untrusted reference data.
+- **Stuck jobs.** The leased retention pass settles health-skill jobs left without an outcome: an
+  ended run is finished; one with no live run for 6 hours is failed with why. No GET writes.
+- **Separation of duties.** A health-skill proposal's requester is the person who pressed Draft,
+  Import or From a repo (a repo sync: who linked the source); the agent is recorded as its
+  author. In a multi-person org someone else approves it; the only person of an install may
+  approve their own, recorded as the exception. The card says which.
 - **Spend.** `vigil_runs.counts` holds the run's agent spend, always recomputed from its agent
   runs: `agent_usd`, `agent_tokens`, `agent_runs` (every agent of the run, Investigate included)
   and per kind `validator_usd`/`_tokens`, `root_cause_usd`/`_tokens`, `investigate_usd`/`_tokens`.

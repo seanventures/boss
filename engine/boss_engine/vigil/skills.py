@@ -669,8 +669,8 @@ def resolve(connection: Any, project_id: str, ref: Any) -> dict[str, Any]:
 
 def propose(connection: Any, app_settings: Any, org_id: str, project_id: str, doc: Mapping,
             *, actor: str, origin: str, live: Optional[Mapping[str, Any]] = None,
-            review: Optional[Mapping[str, Any]] = None, source_meta: Optional[Mapping] = None
-            ) -> dict[str, Any]:
+            review: Optional[Mapping[str, Any]] = None, source_meta: Optional[Mapping] = None,
+            authored_by: str = "") -> dict[str, Any]:
     """Validate a normalised document and park it as a diff a person approves. Refused (422)
     when the schema or the no-secrets rule fails; live-data problems are shown in the proposal
     for the person to weigh (a new service may have no data yet)."""
@@ -701,9 +701,11 @@ def propose(connection: Any, app_settings: Any, org_id: str, project_id: str, do
         warnings.append("WARNING: no SLI of this skill returns any data from the metric "
                         "source: approved as is it would score nothing. Check its signal "
                         "names against the signal set before approving.")
+    sod = _sod_words(connection, project_id, actor)
     note = " ".join(x for x in (
         *warnings,
         f"Health skill from {origin}.",
+        sod,
         (f"Reviewed by {review.get('by')}: {review.get('note')}" if review else ""),
         (f"The agent's review cost {int((review.get('cost') or {}).get('tokens') or 0):,} tokens, "
          f"${float((review.get('cost') or {}).get('usd') or 0):.2f}"
@@ -720,8 +722,8 @@ def propose(connection: Any, app_settings: Any, org_id: str, project_id: str, do
         from ..services import skill_policy
 
         skill_policy.check(connection, project_id, action="edit" if exists else "create",
-                           skill_key=key, risk_tier=0, actor=actor, actor_kind="agent",
-                           role_key=None)
+                           skill_key=key, risk_tier=0, actor=authored_by or actor,
+                           actor_kind="agent" if authored_by else None, role_key=None)
         parked = propose_change(connection, project_id=project_id, actor=actor,
                                 prepared=prepared, mode="update" if exists else "create",
                                 reason="vigil_health_skill", meta=dict(source_meta or {}),
@@ -789,7 +791,8 @@ investigate:
 SKILL_FIX_ASK = ("SKILL AUTHOR, ONE CORRECTION. The health skill you wrote does not pass BOSS's "
                  "checks. Fix ONLY these problems and answer the whole corrected YAML as "
                  "skill_yaml (and notes). Do not call tools. Do not add fields that are not in "
-                 "the schema.\n\nPROBLEMS:\n{problems}\n\nYOUR YAML:\n{yaml}\n\n{schema}")
+                 "the schema. Your YAML is vigil_existing in the reference data below."
+                 "\n\nPROBLEMS:\n{problems}\n\n{schema}")
 #: A finish that keeps failing (a bug, a store outage) is retried this many times, then the job
 #: is marked failed with the reason (#549 re-test P-2: it was retried 143 times, "running").
 MAX_FINISH_TRIES = 3
@@ -831,6 +834,8 @@ def start_review(connection: Any, app_settings: Any, org_id: str, project_id: st
                          engine=engine, model=model, ask=SKILL_ASK.format(brief=brief, schema=SCHEMA_GUIDE),
                          facts=dict(facts), produces=SKILL_FIELDS, max_steps=20, job=job,
                          actor=actor)
+    except jobs.EngineBusy as busy:
+        raise SkillError(f"not started: {busy}; try again in a minute", 409) from None
     except Exception as error:  # noqa: BLE001 — no agent: a draft cannot exist, an import can
         if draft:
             raise SkillError(f"BOSS could not start the skill-author agent: {str(error)[:200]}",
@@ -939,13 +944,17 @@ def finish_job(engine_db: Any, app_settings: Any, project_id: str, job: Mapping[
                 problems = no_data_problems(live)
         if problems and fix["status"] == "none":
             text = str(answer.fields.get("skill_yaml") or "")
-            jobs.admit(c, app_settings, project_id, key=f"{base_key}:fix", role="skill_author",
-                       engine=str(job.get("engine") or ""), model=str(job.get("model") or ""),
-                       ask=SKILL_FIX_ASK.format(problems="\n".join(f"- {x}" for x in
-                                                                   problems[:20]),
-                                                yaml=text[-6000:], schema=SCHEMA_GUIDE),
-                       facts={}, produces=SKILL_FIELDS, max_steps=jobs.FINAL_STEPS,
-                       actor=str(job.get("actor") or "vigil"), job=job)
+            try:
+                jobs.admit(c, app_settings, project_id, key=f"{base_key}:fix",
+                           role="skill_author", engine=str(job.get("engine") or ""),
+                           model=str(job.get("model") or ""),
+                           ask=SKILL_FIX_ASK.format(problems="\n".join(
+                               f"- {x}" for x in problems[:20]), schema=SCHEMA_GUIDE),
+                           facts={"existing": text[-6000:]}, produces=SKILL_FIELDS,
+                           max_steps=jobs.FINAL_STEPS,
+                           actor=str(job.get("actor") or "vigil"), job=job)
+            except jobs.EngineBusy:
+                return                  # the engine is full: the next poll or sweep starts it
             return
         try:
             if job.get("draft") and not review.get("answered"):
@@ -1088,6 +1097,18 @@ def sweep_stale_jobs(engine_db: Any, project_id: str, *, now: Any = None) -> int
                                  f"{int(age.total_seconds() // 3600)} h; start it again"})
             failed += 1
     return failed
+
+
+def sweep_all_stale(engine_db: Any) -> int:
+    """Every Operations project's stale skill jobs (the leased retention pass)."""
+    from sqlalchemy import text as sql
+
+    with engine_db.begin() as c:
+        projects = c.execute(sql(
+            "SELECT DISTINCT project_id FROM agent_runs WHERE finalize_ctx->'agent_step'->"
+            "'vigil_job'->>'kind' = 'skill' AND created_at > now() - interval '30 days'")
+        ).scalars().all()
+    return sum(sweep_stale_jobs(engine_db, str(p)) for p in projects)
 
 
 def recent_jobs(connection: Any, project_id: str, limit: int = 8) -> list[dict[str, Any]]:
@@ -1343,9 +1364,11 @@ def _finish(connection: Any, app_settings: Any, org_id: str, project_id: str, do
     if live is None:
         live = live_for(connection, app_settings, org_id, doc, source_id=source_id,
                         signal_set_id=signal_set_id, now=now)
+    # The REQUESTER is the person who pressed Draft / Import / From a repo (separation of
+    # duties reads it); the agent that wrote or fixed it is recorded as its author.
     return propose(connection, app_settings, org_id, project_id, doc,
-                   actor=f"agent:{_author_key()}" if by_agent else actor, origin=origin,
-                   live=live, review=review,
+                   actor=actor, authored_by=f"agent:{_author_key()}" if by_agent else "",
+                   origin=origin, live=live, review=review,
                    source_meta=source_meta)
 
 
@@ -1377,6 +1400,26 @@ def no_data_problems(live: Optional[Mapping[str, Any]]) -> list[str]:
                    f"the metric source ({note or 'no data'}); use one of the signal ids in "
                    "vigil_signal_sets, exactly as written")
     return out
+
+
+def _sod_words(connection: Any, project_id: str, requester: str) -> str:
+    """The card says honestly who may approve (#550 review): the person who asked for this skill
+    never also approves it, unless they are the only person here (that is allowed and recorded,
+    separation_of_duties' single-person exception)."""
+    from ..services import separation_of_duties as sod
+    from ..services.agent_identity import is_person
+
+    try:
+        if not is_person(requester, connection, project_id):
+            return ""
+        people = sod.active_people(connection, project_id)
+    except Exception:  # noqa: BLE001 — a courtesy line; the rule itself is enforced on approval
+        return ""
+    if people <= 1:
+        return ("Asked for by the only person here: they may approve it themselves, and that "
+                "approval is recorded as a separation-of-duties exception.")
+    return ("Asked for by a person: someone else approves it (separation of duties: whoever "
+            "asks for a change never also approves it).")
 
 
 def _author_key() -> str:
@@ -1413,7 +1456,12 @@ def sync_proposal(connection: Any, app_settings: Any, project_id: str, *, knowle
         "AND v.version = t.current_version WHERE t.org_id = :o AND v.definition::text LIKE :k "
         "ORDER BY t.updated_at DESC LIMIT 1"), {"o": org_id, "k": f'%"{key}"%'}).scalar()
     d = row if isinstance(row, dict) else {}
-    return import_text(connection, app_settings, str(org_id), actor="skill_sync", text=knowledge,
+    # The requester of a synced change is the person who linked the source (From a repo):
+    # separation of duties then keeps them from approving it alone in a multi-person org.
+    linked_by = connection.execute(sql("SELECT created_by FROM skill_sources WHERE id = :i"),
+                                   {"i": source_id}).scalar()
+    return import_text(connection, app_settings, str(org_id),
+                       actor=str(linked_by or "skill_sync"), text=knowledge,
                        source_id=str(d.get("source_id") or ""),
                        signal_set_id=str(d.get("signal_set_id") or ""),
                        origin=f"an upstream change to {locator}@{upstream_sha[:12]}",

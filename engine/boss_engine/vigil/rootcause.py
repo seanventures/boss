@@ -543,6 +543,8 @@ def on_demand(connection: Any, app_settings: Any, org_id: str, run_id: str, prob
                          facts=facts, produces=list(FIELDS), skills=health_skill_keys(scope),
                          max_steps=MAX_STEPS, actor=actor, job=job,
                          lock_name=mine, reuse=in_flight)
+    except jobs.EngineBusy as busy:
+        raise RootCauseError(f"not started: {busy}; try again in a minute", 409) from None
     except Exception as error:  # noqa: BLE001 — said, never a silent failure
         raise RootCauseError(f"the root-cause agent could not start: {str(error)[:200]}",
                              422) from None

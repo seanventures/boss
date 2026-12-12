@@ -796,7 +796,9 @@ def propose_change(
         connection, project_id=project_id, subject_kind="skill", subject_key=key,
         base_hash=base, proposed=proposed, diff=full or diff, requested_by=actor,
         question=question, action="activate_authored_skill",
-        recommendation={"skill_key": key, "mode": mode,
+        # WHO ASKED, on the card itself: separation_of_duties.requesters reads it, so the person
+        # who asked for a skill change never also approves it (an agent asking is no conflict).
+        recommendation={"skill_key": key, "mode": mode, "requested_by": actor,
                         "diff": diff, "unified_diff": full,
                         "proposed": {**proposed, "skill_key": key, "trusted": trusted},
                         **({"note": note} if note else {})},

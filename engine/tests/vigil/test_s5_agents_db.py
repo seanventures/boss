@@ -370,6 +370,9 @@ def _drop_jobs(pg, *run_ids):
     with pg.begin() as c:
         c.execute(text("UPDATE jobs SET status = 'cancelled' WHERE kind = 'agent.run' AND "
                        "payload->>'run_id' = ANY(:r)"), {"r": [r for r in run_ids if r]})
+        # ...and their runs ended, so they hold no engine slot (jobs.take_engine_slot).
+        c.execute(text("UPDATE agent_runs SET status = 'cancelled' WHERE id = ANY(:r)"),
+                  {"r": [r for r in run_ids if r]})
 
 
 def _job_identity(pg, run_id):
@@ -758,6 +761,14 @@ def test_a_rate_limited_root_cause_runs_again_then_its_final_turn_is_told_its_fi
         base = _recorded_run(c, pid, key, error=RATE_LIMITED, messages=FOUND)
     kw = dict(key=key, role="root_cause", engine="scripted", model="", ask="ROOT CAUSE. Find.",
               facts={}, produces=["cause", "first_failure", "impact"])
+    # It just ended: the retry WAITS its backoff (60 s, or the provider's Retry-After).
+    with pg.connect() as c:
+        st = jobs.step(c, get_settings(), pid, **kw)
+    assert st["status"] == "pending" and st.get("backoff") == jobs.BACKOFF_S, st
+    with pg.begin() as c:
+        assert jobs.find(c, pid, f"{key}:r1") is None
+        c.execute(text("UPDATE agent_runs SET updated_at = now() - interval '2 minutes' "
+                       "WHERE id = :i"), {"i": base})
     with pg.connect() as c:
         st = jobs.step(c, get_settings(), pid, **kw)
     assert st["status"] == "pending" and st["run_id"] == base, st
@@ -779,7 +790,7 @@ def test_a_rate_limited_root_cause_runs_again_then_its_final_turn_is_told_its_fi
             {"p": pid, "k": f"{key}:r1:final"}).mappings().one()
         assert jobs.find(c, pid, f"{key}:r2") is None              # not transient: no retry
     told = _j.dumps(final["messages"])
-    assert "4.1%" in told and "WHAT YOU FOUND" in told, told[:2000]
+    assert "4.1%" in told and "REFERENCE DATA" in told, told[:2000]
     _drop_jobs(pg, final["id"])
 
 
@@ -836,3 +847,71 @@ def test_a_stuck_draft_is_failed_by_the_sweep(pg, ops):
     assert got["status"] == "failed" and "stopped without an outcome" in got["error"]
     assert listed[rid]["status"] == "failed"
     assert hs.sweep_stale_jobs(pg, pid) == 0                     # once
+
+
+def test_an_engine_runs_at_most_its_slots_of_vigil_agents_at_once(pg, ops):
+    """#550 review: an install-wide slot per engine across every Vigil agent (validator, root
+    cause, skill author), counted under an advisory lock; a full engine starts nothing — a
+    workflow step waits, a person is told."""
+    from boss_engine.vigil import jobs, settings_store
+
+    oid, pid = ops
+    with pg.begin() as c:
+        settings_store.put_org(c, oid, {"parallelism": {"agent_slots": {"scripted": 1}}},
+                               actor="test", check_engines=False)
+        # Other tests' runs on this database hold no scripted slot from here on.
+        c.execute(text("UPDATE agent_runs SET status = 'cancelled' WHERE status NOT IN "
+                       "('completed', 'failed', 'cancelled', 'rolled_back', 'denied', 'stopped', "
+                       "'drained') AND lower(finalize_ctx->'agent_step'->'engine_pin'->>'engine') "
+                       "= 'scripted'"))
+    kw = dict(role="validator", engine="scripted", model="", ask="VALIDATOR. Decide.",
+              facts=_facts(), produces=["verdict", "reason"])
+    vr = f"vr_{uuid.uuid4().hex[:20]}"
+    with pg.connect() as c:
+        first = jobs.admit(c, get_settings(), pid, key=f"{vr}:val:f1", **kw)
+        with pytest.raises(jobs.EngineBusy, match="limit at once \\(1\\)"):
+            jobs.admit(c, get_settings(), pid, key=f"{vr}:val:f2", **kw)
+        st = jobs.step(c, get_settings(), pid, key=f"{vr}:val:f2", **kw)
+    assert st["status"] == "pending" and st.get("queued") and st["run_id"] is None, st
+    _drop_jobs(pg, first)                                   # the first ended: a slot is free
+    with pg.connect() as c:
+        st = jobs.step(c, get_settings(), pid, key=f"{vr}:val:f2", **kw)
+    assert st["status"] == "pending" and st["run_id"] and not st.get("queued"), st
+    _drop_jobs(pg, st["run_id"])
+
+
+def _people(c, oid, n):
+    return [_person(c, oid) for _ in range(n)]
+
+
+@pytest.mark.parametrize("people", [1, 2])
+def test_a_drafted_skill_is_never_approved_by_the_person_who_asked_for_it(pg, ops, people):
+    """#550 review: the person who pressed Draft / Import / From a repo is the proposal's
+    requester. In a multi-person org they may not approve it (someone else does); in a
+    single-person install they may, recorded as the separation-of-duties exception — and the
+    card says which, honestly."""
+    from boss_engine.services import separation_of_duties as sod
+    from boss_engine.vigil import settings_store
+    from boss_engine.vigil import skills as hs
+
+    oid, pid = ops
+    with pg.begin() as c:
+        who = _people(c, oid, people)
+        settings_store.put_org(c, oid, {"validator": {"engine": "scripted", "model": ""}},
+                               actor="test", check_engines=False)
+        got = hs.import_text(c, get_settings(), oid, actor=who[0], text=hs.demo_skill_text())
+        dec = dict(c.execute(text("SELECT * FROM decisions WHERE id = :d"),
+                             {"d": got["proposal"]["decision_id"]}).mappings().one())
+        assert sod.requesters(c, dec) == [who[0]]
+        said = sod.refusal(c, dec, [who[0]], actor=who[0])
+        waived = c.execute(text("SELECT count(*) FROM events WHERE project_id = :p AND "
+                                "event_type = :e AND entity_id = :d"),
+                           {"p": pid, "e": sod.WAIVED_EVENT, "d": dec["id"]}).scalar()
+        if people > 1:
+            assert said and "someone else approves it" in said
+            assert sod.refusal(c, dec, [who[1]], actor=who[1]) is None
+            assert "someone else approves it" in str(dec["recommendation"])
+            assert waived == 0
+        else:
+            assert said is None and waived == 1             # allowed, and recorded
+            assert "the only person here" in str(dec["recommendation"])

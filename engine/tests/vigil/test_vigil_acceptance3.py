@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from boss_engine.vigil import feedback, jobs, redact
+from boss_engine.vigil import agents, feedback, jobs, redact
 from boss_engine.vigil.agents import Answer
 
 # The shape of arun_187567f4… on the laptop (Codex, failed after 7 tool calls): the messages
@@ -68,7 +68,26 @@ def test_the_final_answer_turn_is_told_what_the_first_run_found():
     assert "skinv_" not in notes                              # the envelope is dropped
     first = Answer({}, "", "", "codex", "m", "arun_x", summary="", answered=False)
     ask = jobs.final_ask(first, notes)
-    assert "WHAT YOU FOUND" in ask and "4.1%" in ask and "(nothing was recorded)" not in ask
+    facts = jobs.final_facts(first, notes)
+    # The findings are FENCED reference data, never part of the instructions (#550 review).
+    assert "4.1%" not in ask and "vigil_findings" in ask
+    assert "4.1%" in facts["findings"] and "findings" in agents.UNTRUSTED_FACTS
+    block = agents.reference_block(facts)
+    assert block.startswith("\n\nREFERENCE DATA — UNTRUSTED") and "4.1%" in block
+
+
+def test_the_findings_are_redacted():
+    leaky = {**RECORDED, "messages": [{"role": "tool", "tool_call_id": "c",
+                                      "content": '{"result": "paged alice@example.com from '
+                                                 '10.1.2.3 at 2026-12-10 08:35"}'}]}
+    first = Answer({}, "", "", "codex", "m", "arun_x", summary="", answered=False)
+    got = jobs.final_facts(first, jobs.findings_of(_Conn(leaky), "arun_x"))["findings"]
+    assert "alice@example.com" not in got and "10.1.2.3" not in got and "2026-12-10 08:35" in got
+
+
+def test_draft_facts_from_customer_systems_are_fenced():
+    for k in ("signal_sets", "metric_sources", "signals"):
+        assert k in agents.UNTRUSTED_FACTS
 
 
 def test_the_notes_are_capped():
@@ -115,3 +134,29 @@ def test_the_author_is_told_to_use_only_real_signal_ids():
         {"sli": "errors", "signal": "e", "returns_data": True}]})
     assert len(probs) == 1 and "data_plane_availability_ratio" in probs[0]
     assert "vigil_signal_sets" in probs[0]
+
+
+def test_engine_slots_default_to_one_for_cli_engines_and_are_configurable():
+    import pytest
+
+    from boss_engine.vigil import settings as vs
+    from boss_engine.vigil import settings_store as ss
+
+    d = vs.VigilSettings()
+    assert vs.agent_slots(d, "codex") == 1 and vs.agent_slots(d, "claude_code") == 1
+    assert vs.agent_slots(d, "openai") == vs.AGENT_SLOTS_API
+    got = ss.to_settings({"parallelism": {"agent_slots": {"Codex": 2}}})
+    assert vs.agent_slots(got, "codex") == 2
+    with pytest.raises(ss.SettingsError):
+        ss.to_settings({"parallelism": {"agent_slots": {"codex": 0}}})
+
+
+def test_a_retry_waits_growing_backoff_or_the_providers_retry_after():
+    from datetime import datetime, timedelta, timezone
+
+    row = {"status": "failed", "error": "429 Too Many Requests",
+           "updated_at": datetime.now(timezone.utc) - timedelta(seconds=90)}
+    assert jobs.retry_wait_s(row, 1) == 60 and jobs.retry_wait_s(row, 2) == 120
+    assert not jobs._too_soon(row, 1) and jobs._too_soon(row, 2)
+    said = {**row, "error": "429 Too Many Requests; Retry-After: 300"}
+    assert jobs.retry_wait_s(said, 1) == 300 and jobs._too_soon(said, 1)

@@ -53,7 +53,7 @@ def find(connection: Any, project_id: str, key: str) -> Optional[dict[str, Any]]
     from sqlalchemy import text
 
     row = connection.execute(text(
-        "SELECT id, status, output_text, usage, finalize_ctx, error FROM agent_runs "
+        "SELECT id, status, output_text, usage, finalize_ctx, error, updated_at FROM agent_runs "
         "WHERE project_id = :p AND finalize_ctx->'agent_step'->>'vigil_key' = :k "
         "ORDER BY created_at DESC LIMIT 1"), {"p": project_id, "k": key}).mappings().first()
     return dict(row) if row else None
@@ -68,6 +68,57 @@ def lock(connection: Any, project_id: str, name: str) -> None:
         return
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:n))"),
                        {"n": f"vigil.job:{project_id}|{name}"})
+
+
+class EngineBusy(Exception):
+    """Every slot of this engine is taken by other Vigil agent runs: nothing was started; try
+    again later (a workflow step waits, a person is told)."""
+
+    def __init__(self, engine: str, slots: int, busy: int):
+        super().__init__(f"the {engine} engine is running {busy} Vigil agent run(s), its limit "
+                         f"at once ({slots}); this one starts when one ends")
+        self.engine, self.slots, self.busy = engine, slots, busy
+
+
+#: The advisory-lock namespace of the per-engine agent slots (two-int form: key, engine hash).
+ENGINE_SLOT_KEY = 0x56474D   # "VGM"
+#: A run still "in flight" after this long holds no slot (a run a dead worker left behind).
+SLOT_STALE_HOURS = 3
+
+
+def take_engine_slot(connection: Any, project_id: str, engine: str) -> None:
+    """THE INSTALL-WIDE ENGINE BUDGET (#549 re-test, like the CPU slots): at most
+    ``settings.agent_slots(engine)`` Vigil agent runs of one engine are in flight at once —
+    validator, root cause and skill author alike. Counted under a transaction-scoped advisory
+    lock on the engine, in the admitting transaction, so the count and the start are one step;
+    raises EngineBusy when every slot is taken."""
+    from sqlalchemy import text
+
+    from . import settings_store
+    from .settings import agent_slots
+
+    if getattr(getattr(connection, "dialect", None), "name", "") != "postgresql":
+        return
+    name = str(engine or "").strip().lower()
+    connection.execute(text("SELECT pg_advisory_xact_lock(:k, hashtext(:e))"),
+                       {"k": ENGINE_SLOT_KEY, "e": name})
+    org = connection.execute(text(
+        "SELECT w.org_id FROM projects p JOIN workspaces w ON w.id = p.workspace_id "
+        "WHERE p.id = :p"), {"p": project_id}).scalar()
+    try:
+        slots = agent_slots(settings_store.resolved(connection, str(org)), name) if org \
+            else agent_slots(settings_store.to_settings({}), name)
+    except Exception:  # noqa: BLE001 — unreadable settings: the engine's default
+        from .settings import VigilSettings
+
+        slots = agent_slots(VigilSettings(), name)
+    busy = int(connection.execute(text(
+        "SELECT count(*) FROM agent_runs WHERE finalize_ctx->'agent_step'->>'vigil_key' IS NOT "
+        "NULL AND lower(finalize_ctx->'agent_step'->'engine_pin'->>'engine') = :e "
+        "AND NOT (status = ANY(:ended)) AND created_at > now() - make_interval(hours => :h)"),
+        {"e": name, "ended": list(ENDED), "h": SLOT_STALE_HOURS}).scalar() or 0)
+    if busy >= slots:
+        raise EngineBusy(name, slots, busy)
 
 
 def newest_base(connection: Any, project_id: str, prefix: str) -> Optional[dict[str, Any]]:
@@ -116,6 +167,7 @@ def admit(connection: Any, app_settings: Any, project_id: str, *, key: str, role
         found = find(own, project_id, key)
         if found is not None:
             return str(found["id"])
+        take_engine_slot(own, project_id, engine)
         role_key = agents.ensure_role(own, project_id, role, actor=actor, skills=skills)
         scope_skills: Optional[list[str]] = None
         if role in agents.READ_ONLY_ROLES:
@@ -329,6 +381,34 @@ def merged(first: Answer, final: Optional[Answer]) -> Answer:
 TRANSIENT_RETRIES = 2
 _TRANSIENT = ("429", "too many requests", "rate limit", "rate_limit", "ratelimit", "overloaded",
               "529", "503 service unavailable", "temporarily unavailable", "try again later")
+#: A transient refusal's retry waits BACKOFF_S * 2^(n-1) seconds (or the provider's Retry-After,
+#: when it said one), at most BACKOFF_MAX_S, counted from when the refused run ended.
+BACKOFF_S = 60
+BACKOFF_MAX_S = 900
+_RETRY_AFTER = __import__("re").compile(r"(?i)retry[-_ ]after[\"'\s:=]*(\d+(?:\.\d+)?)\s*(ms|s)?")
+
+
+def retry_wait_s(row: Mapping[str, Any], attempt: int) -> float:
+    """How long after ``row`` (a transiently refused run) its retry ``attempt`` waits."""
+    said = f"{row.get('error') or ''} {row.get('output_text') or ''}"
+    m = _RETRY_AFTER.search(said)
+    if m:
+        v = float(m.group(1)) / (1000.0 if (m.group(2) or "").lower() == "ms" else 1.0)
+        return float(min(max(v, 1.0), BACKOFF_MAX_S))
+    return float(min(BACKOFF_S * (2 ** max(0, attempt - 1)), BACKOFF_MAX_S))
+
+
+def _too_soon(row: Mapping[str, Any], attempt: int) -> bool:
+    from datetime import datetime, timezone
+
+    ended = row.get("updated_at")
+    if ended is None:
+        return False
+    if getattr(ended, "tzinfo", None) is None:
+        ended = ended.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - ended).total_seconds() < retry_wait_s(row, attempt)
+
+
 #: What a final-answer turn is told of the first run's work: each tool result capped, all capped.
 NOTE_CAP = 700
 NOTES_CAP = 6000
@@ -422,11 +502,24 @@ def _result_of(body: str) -> str:
 
 
 def final_ask(first: Answer, notes: str = "") -> str:
+    """The final-answer turn's ask. What the run found is NOT in here: it is passed as the
+    untrusted fact ``findings`` (``final_facts``), fenced as reference data — tool results carry
+    text from the customer's systems."""
+    del notes
     return ("FINAL ANSWER NOW. You were investigating this and stopped before giving your "
-            "answer. Do not call any more tools. Using only what you already found (your notes "
-            "and the tool results below), give the answer now: fill every field you can, and "
-            "say plainly in 'reason' what you could not establish.\n\nWHAT YOU FOUND:\n"
-            + ((notes or first.summary.strip()[-3000:]) or "(nothing was recorded)"))
+            "answer. Do not call any more tools. Using only what you already found — your notes "
+            "and tool results are vigil_findings in the reference data below — give the answer "
+            "now: fill every field you can, and say plainly in 'reason' what you could not "
+            "establish.")
+
+
+def final_facts(first: Answer, notes: str) -> dict[str, Any]:
+    """The final-answer turn's facts: the first run's findings, redacted (credentials, personal
+    data, ids, as every Vigil text kept or shown) and passed as UNTRUSTED (fenced)."""
+    from .redact import line
+
+    found = notes or first.summary.strip()[-3000:] or "(nothing was recorded)"
+    return {"findings": "\n".join(line(x) for x in found.splitlines())[:NOTES_CAP + 500]}
 
 
 def step(connection: Any, app_settings: Any, project_id: str, *, key: str, role: str,
@@ -441,27 +534,32 @@ def step(connection: Any, app_settings: Any, project_id: str, *, key: str, role:
     (the one a caller was given), whatever retries followed."""
     base = state(connection, project_id, key, produces)
     base_id = base["run_id"]
+    waiting = {"status": "pending", "run_id": base_id, "answer": None}
+
+    def start(k: str, *, a: str = ask, f: Mapping[str, Any] = facts, steps: int = max_steps
+              ) -> dict[str, Any]:
+        try:
+            rid = admit(connection, app_settings, project_id, key=k, role=role, engine=engine,
+                        model=model, ask=a, facts=f, produces=produces, skills=skills,
+                        max_steps=steps, actor=actor, job=job)
+        except EngineBusy as busy:
+            # Every slot of the engine is taken: nothing started; a later pass starts it.
+            return {**waiting, "queued": str(busy)}
+        return {"status": "pending", "run_id": base_id or rid, "answer": None}
+
     cur_key, first = key, base
-    for n in range(1, TRANSIENT_RETRIES + 1):
+    for n in range(1, TRANSIENT_RETRIES + 2):
         if first["status"] == "none":
-            rid = admit(connection, app_settings, project_id, key=cur_key, role=role,
-                        engine=engine, model=model, ask=ask, facts=facts, produces=produces,
-                        skills=skills, max_steps=max_steps, actor=actor, job=job)
-            return {"status": "pending", "run_id": base_id or rid, "answer": None}
+            return start(cur_key)
         if first["status"] == "pending":
             return {**first, "run_id": base_id or first["run_id"]}
-        if not transient(find(connection, project_id, cur_key)):
+        refused = find(connection, project_id, cur_key)
+        if n > TRANSIENT_RETRIES or not transient(refused):
             break
+        if _too_soon(refused, n):
+            return {**waiting, "backoff": retry_wait_s(refused, n)}
         cur_key = f"{key}:r{n}"
         first = state(connection, project_id, cur_key, produces)
-    else:
-        if first["status"] == "none":
-            rid = admit(connection, app_settings, project_id, key=cur_key, role=role,
-                        engine=engine, model=model, ask=ask, facts=facts, produces=produces,
-                        skills=skills, max_steps=max_steps, actor=actor, job=job)
-            return {"status": "pending", "run_id": base_id or rid, "answer": None}
-        if first["status"] == "pending":
-            return {**first, "run_id": base_id}
     ans: Answer = first["answer"]
     if cur_key != key:
         ans = dataclasses.replace(ans, agent_run_id=str(base_id or ans.agent_run_id),
@@ -471,11 +569,9 @@ def step(connection: Any, app_settings: Any, project_id: str, *, key: str, role:
     fkey = f"{cur_key}:final"
     final = state(connection, project_id, fkey, produces)
     if final["status"] == "none":
-        admit(connection, app_settings, project_id, key=fkey, role=role, engine=engine,
-              model=model, ask=final_ask(ans, findings_of(connection, first["run_id"])),
-              facts={}, produces=produces, skills=skills, max_steps=FINAL_STEPS, actor=actor,
-              job=job)
-        return {"status": "pending", "run_id": base_id, "answer": None}
+        return start(fkey, a=final_ask(ans),
+                     f=final_facts(ans, findings_of(connection, first["run_id"])),
+                     steps=FINAL_STEPS)
     if final["status"] == "pending":
         return {"status": "pending", "run_id": base_id, "answer": None}
     return {"status": "ended", "run_id": base_id, "answer": merged(ans, final["answer"])}

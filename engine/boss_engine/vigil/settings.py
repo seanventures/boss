@@ -337,6 +337,27 @@ class RetentionSettings:
 class ParallelismSettings:
     cap: int = 12
     cpu_reserve: int = 1
+    #: How many Vigil agent runs (validator, root cause, skill author) each ENGINE runs at once,
+    #: install-wide: ``{"codex": 1, "claude_code": 1}``. An engine not named gets
+    #: ``AGENT_SLOTS_CLI`` when it is a CLI engine (one signed-in account: parallel sessions hit
+    #: its rate limit, #549 re-test) and ``AGENT_SLOTS_API`` otherwise.
+    agent_slots: dict[str, int] = field(default_factory=dict)
+
+
+#: Engines that run as one signed-in CLI account.
+CLI_ENGINES = frozenset({"codex", "claude_code", "claude", "cursor", "gemini_cli", "opencode"})
+AGENT_SLOTS_CLI = 1
+AGENT_SLOTS_API = 4
+AGENT_SLOTS_MAX = 16
+
+
+def agent_slots(settings: "VigilSettings", engine: str) -> int:
+    """How many Vigil agent runs ``engine`` runs at once, install-wide (see agent_slots)."""
+    name = str(engine or "").strip().lower()
+    got = (settings.parallelism.agent_slots or {}).get(name)
+    if isinstance(got, int) and not isinstance(got, bool) and 1 <= got <= AGENT_SLOTS_MAX:
+        return got
+    return AGENT_SLOTS_CLI if name in CLI_ENGINES else AGENT_SLOTS_API
 
 
 @dataclass
@@ -521,6 +542,11 @@ class VigilSettings:
             p.append(f"retention.ceiling_days: at most {RETENTION_HARD_MAX_DAYS} days")
         if not 1 <= self.parallelism.cap <= PARALLELISM_HARD_MAX or self.parallelism.cpu_reserve < 0:
             p.append(f"parallelism: cap must be 1-{PARALLELISM_HARD_MAX} and cpu_reserve >= 0")
+        slots = self.parallelism.agent_slots
+        if not isinstance(slots, dict) or any(
+                not isinstance(k, str) or isinstance(v, bool) or not isinstance(v, int)
+                or not 1 <= v <= AGENT_SLOTS_MAX for k, v in (slots or {}).items()):
+            p.append(f"parallelism.agent_slots: engine -> 1-{AGENT_SLOTS_MAX} runs at once")
         for role in ("validator", "root_cause"):
             _check_agent(role, getattr(self, role), p)
         _check_hosts(self.sources.allowed_hosts, p)
@@ -751,6 +777,14 @@ def _deep_merge(base: dict, over: Mapping, path: str, problems: list[str], tmpl:
         if isinstance(tmpl, dict) and k not in tmpl and path.split(".")[0] not in _FREE_FORM \
                 and here != "tiers":
             problems.append(f"{here}: unknown setting")
+            continue
+        if here == "parallelism.agent_slots":
+            # engine -> slots: any engine name (validate() checks the values).
+            if not isinstance(v, Mapping):
+                problems.append(f"{here}: must be an object of engine -> runs at once")
+                continue
+            base[k] = {**(base.get(k) or {}), **{str(e).strip().lower(): n
+                                                for e, n in v.items()}}
             continue
         if here in _FREE_FORM:
             if here == "tiers":

@@ -307,7 +307,10 @@ def _why_no_answer(got: Mapping[str, Any], summary: str) -> str:
 #: Facts whose content came from the customer's systems (change titles, log lines, ticket
 #: titles, a skill file a person or a repository supplied): handed to the agent as REFERENCE
 #: DATA, never as instructions.
-UNTRUSTED_FACTS = frozenset({"changes", "logs", "tickets", "existing", "investigate"})
+#: Facts that carry text from the customer's systems or an earlier agent's tool results: always
+#: fenced as reference data (``reference_block``), never part of the instructions.
+UNTRUSTED_FACTS = frozenset({"changes", "logs", "tickets", "existing", "investigate",
+                             "findings", "signal_sets", "metric_sources", "signals"})
 
 
 def reference_block(facts: Mapping[str, Any]) -> str:
