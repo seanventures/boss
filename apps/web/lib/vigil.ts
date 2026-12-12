@@ -1156,8 +1156,9 @@ export const reportVersionsUrl = (runId: string) => `${VIGIL}/reports/${enc(runI
 
 export type LogLine = { t: number; id: string; step: string; level: "info" | "warn" | "error"; msg: string;
                         region?: string; finding?: string; problem?: string; agent_run?: string; [k: string]: unknown };
-export type LogPage = { run_id: string; status: string; running: boolean; cursor: number; truncated: boolean; lines: LogLine[] };
-export const runLogUrl = (runId: string, after = 0) => `${VIGIL}/runs/${enc(runId)}/log${after ? `?after=${after}` : ""}`;
+/** `cursor`: each writer's last chunk already returned (`nonce.seq,…`), opaque to the console. */
+export type LogPage = { run_id: string; status: string; running: boolean; cursor: string; truncated: boolean; lines: LogLine[] };
+export const runLogUrl = (runId: string, after = "") => `${VIGIL}/runs/${enc(runId)}/log${after ? `?after=${enc(after)}` : ""}`;
 
 /** New lines into the panel's list: repeats (the API's grace window) dropped by id, time order, capped. */
 export function mergeLog(prev: LogLine[], incoming: LogLine[], cap = 5000): LogLine[] {

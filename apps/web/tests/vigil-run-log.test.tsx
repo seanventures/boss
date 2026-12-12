@@ -106,8 +106,8 @@ describe("the panel", () => {
   it("the hook reads by cursor while the run runs and stops when it ends", async () => {
     const calls: string[] = [];
     const pages = [
-      { run_id: "vr_1", status: "running", running: true, cursor: 100, truncated: false, lines: [L(1, "a", "scope", "scope · 3 regions")] },
-      { run_id: "vr_1", status: "complete", running: false, cursor: 200, truncated: false, lines: [L(1, "a", "scope", "scope · 3 regions"), L(5, "b", "learn", "learn · sealing the run folder")] },
+      { run_id: "vr_1", status: "running", running: true, cursor: "0123456789ab.1", truncated: false, lines: [L(1, "a", "scope", "scope · 3 regions")] },
+      { run_id: "vr_1", status: "complete", running: false, cursor: "0123456789ab.1,ba9876543210.1", truncated: false, lines: [L(1, "a", "scope", "scope · 3 regions"), L(5, "b", "learn", "learn · sealing the run folder")] },
     ];
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       calls.push(String(url));
@@ -124,7 +124,7 @@ describe("the panel", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
     vi.useRealTimers();
     expect(calls[0]).toBe("/v1/vigil/runs/vr_1/log");
-    expect(calls[1]).toBe("/v1/vigil/runs/vr_1/log?after=100");
+    expect(calls[1]).toBe("/v1/vigil/runs/vr_1/log?after=0123456789ab.1");
     expect(calls).toHaveLength(2);                       // the run ended: no more polls
     expect(seen.map((l) => l.id)).toEqual(["a", "b"]);
   });

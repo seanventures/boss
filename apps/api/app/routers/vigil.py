@@ -586,11 +586,13 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
 
     @router.get("/runs/{run_id}/log")
     @permit(P.RUN_CONTENT_READ, scope=Scope.of("vigil_run", path="run_id"))
-    def get_run_log(request: Request, run_id: str, after: int = Query(0, ge=0),
+    def get_run_log(request: Request, run_id: str,
+                    after: Optional[str] = Query(None, max_length=40_000),
                     limit: int = Query(2000, ge=1, le=5000)) -> dict[str, Any]:
         """The run's live log (vigil/runlog.py): the lines every step wrote to the run's folder
         (log/<shard>/*.jsonl), merged by time. ``after`` is the ``cursor`` of the previous answer
-        (0 on the first read, which returns the newest ``limit`` lines). Lines can carry findings
+        (each writer's last chunk already returned; none on the first read, which returns the
+        newest ``limit`` lines): no clock is involved, so a late chunk is never lost. Lines can carry findings
         and values, so this is run content: run_content:read, the restricted check, and the read
         audit, once per session (a panel polls every two seconds; the audit is not a poll log)."""
         from boss_engine.vigil import runlog
@@ -598,7 +600,7 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         row = _content_row(request, run_id)
         try:
             store, prefix = runs.folder_of(settings(), row)
-            got = runlog.read(store, prefix, after=int(after), limit=int(limit))
+            got = runlog.read(store, prefix, after=after, limit=int(limit))
         except HTTPException:
             raise
         except Exception as error:  # noqa: BLE001
@@ -610,21 +612,23 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
 
     def _audit_log_once(request: Request, row: dict[str, Any], size: int) -> None:
         """Audit the first read of a run's log in a session (or, without a session, by the same
-        caller within 12 hours): the audit says who opened the run's content, and a panel that
-        polls must not write a row every two seconds. The check reads the audit itself (no
-        process state: the API is stateless across workers)."""
+        caller within 12 hours; with identity off, once per run per 12 hours from callers with
+        no identity, never suppressed by someone else's read): the audit says who opened the
+        run's content, and a panel that polls must not write a row every two seconds. The check
+        reads the audit itself (no process state: the API is stateless across workers)."""
         from sqlalchemy import text as _sql
 
         ctx = _ctx(request)
         session = getattr(getattr(ctx, "session", None), "id", None) if ctx is not None else None
         actor = getattr(getattr(ctx, "principal", None), "id", None) if ctx is not None else None
         with begin(engine) as c:
+            # Plain = / IS NULL (not IS NOT DISTINCT FROM): the (org, actor, ts) index serves it.
+            who = "actor_principal_id = :a" if actor is not None else "actor_principal_id IS NULL"
+            sess = "session_ref = :s" if session is not None else "session_ref IS NULL"
             seen = c.execute(_sql(
-                "SELECT 1 FROM identity_security_events WHERE org_id = :o "
-                "AND (CAST(:a AS text) IS NULL OR actor_principal_id = :a) "
+                "SELECT 1 FROM identity_security_events WHERE org_id = :o AND " + who + " "
                 "AND ts > now() - interval '12 hours' AND event_type = 'vigil.content.read' "
-                "AND target_id = :r AND details->>'path' = 'log' "
-                "AND (CAST(:s AS text) IS NULL OR session_ref = :s) LIMIT 1"),
+                "AND target_id = :r AND details->>'path' = 'log' AND " + sess + " LIMIT 1"),
                 {"o": str(row["org_id"]), "a": actor, "r": str(row["run_id"]),
                  "s": session}).first()
         if seen is None:

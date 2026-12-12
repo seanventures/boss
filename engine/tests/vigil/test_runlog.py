@@ -1,4 +1,5 @@
-"""The run log (vigil/runlog.py): chunks in the run's folder, merged by time, read by cursor."""
+"""The run log (vigil/runlog.py): chunks in the run's folder, merged by time, read by a lossless
+cursor (#548 review: no lost lines, no clocks, list only log/, redacted text)."""
 from __future__ import annotations
 
 import json
@@ -18,9 +19,25 @@ class Clock:
         return self.t
 
 
+class CountingStore(LocalStore):
+    """A local store that records what each listing asked for."""
+
+    def __init__(self, root) -> None:
+        super().__init__(root)
+        self.listed: list[tuple[str, str]] = []
+
+    def list(self, prefix, sub=""):
+        self.listed.append((prefix, sub))
+        return super().list(prefix, sub)
+
+
 @pytest.fixture()
 def folder(tmp_path):
-    return LocalStore(tmp_path), run_prefix("o", "t", "p", "vr_1")
+    return CountingStore(tmp_path), run_prefix("o", "t", "p", "vr_1")
+
+
+def _keys(store, prefix):
+    return [x.key for x in store.list(prefix, "log")]
 
 
 def test_a_writer_flushes_chunks_into_the_run_folder_and_never_on_every_line(folder):
@@ -29,58 +46,87 @@ def test_a_writer_flushes_chunks_into_the_run_folder_and_never_on_every_line(fol
     log = runlog.RunLog(store, prefix, "collect_region", region="us-east-1", clock=clock)
     for i in range(3):
         log.line(f"query availability_{i} · 12 series")
-    assert [k for k in (x.key for x in store.list(prefix)) if "/log/" in k] == []   # buffered
+    assert _keys(store, prefix) == []                    # buffered
     log.flush()
-    keys = [x.key for x in store.list(prefix) if "/log/" in x.key]
+    keys = _keys(store, prefix)
     assert len(keys) == 1 and "/log/collect_region.us-east-1/" in keys[0]
     lines = [json.loads(r) for r in store.read(keys[0]).decode().splitlines()]
     assert [r["msg"] for r in lines] == [f"query availability_{i} · 12 series" for i in range(3)]
     assert all(r["region"] == "us-east-1" and r["step"] == "collect_region" for r in lines)
-    # Size and time both flush.
-    for i in range(runlog.FLUSH_LINES):
+    for _ in range(runlog.FLUSH_LINES):                   # size flushes
         log.line("x")
-    assert len([x for x in store.list(prefix) if "/log/" in x.key]) == 2
+    assert len(_keys(store, prefix)) == 2
     log.line("y")
-    clock.t += runlog.FLUSH_S + 0.1
+    clock.t += runlog.FLUSH_S + 0.1                       # time flushes
     log.line("z")
-    assert len([x for x in store.list(prefix) if "/log/" in x.key]) == 3
+    assert len(_keys(store, prefix)) == 3
 
 
-def test_exception_text_is_clipped_to_one_short_line():
-    err = ValueError("first line of the reason\n  Traceback (most recent call last):\n  secret payload")
-    assert runlog.error_words(err) == "ValueError: first line of the reason"
-    assert len(runlog.clip("a" * 1000)) == runlog.MAX_LINE
-    assert "\n" not in runlog.clip("one\ntwo")
-
-
-def test_shards_written_by_separate_workers_merge_by_time_and_the_cursor_moves_on(folder):
+def test_writers_on_one_shard_in_one_millisecond_never_overwrite_or_share_ids(folder):
     store, prefix = folder
-    clock = Clock()
-    a = runlog.RunLog(store, prefix, "collect_region", region="eu-west-1", clock=clock)
-    b = runlog.RunLog(store, prefix, "collect_region", region="na-east-1", clock=clock)
+    clock = Clock()                                       # every writer: the same millisecond
+    writers = [runlog.RunLog(store, prefix, "collect_region", clock=clock) for _ in range(3)]
+    for i, w in enumerate(writers):
+        w.line(f"line {i}a")
+        w.line(f"line {i}b")
+        w.flush()
+    got = runlog.read(store, prefix)["lines"]
+    assert sorted(r["msg"] for r in got) == sorted(f"line {i}{s}" for i in range(3) for s in "ab")
+    assert len({r["id"] for r in got}) == 6
+    assert len(_keys(store, prefix)) == 3
+
+
+def test_exception_and_log_text_are_redacted_and_one_short_line():
+    err = ValueError("auth failed for token=abcd1234efgh\n  Traceback (most recent call last):\n  payload")
+    words = runlog.error_words(err)
+    assert words.startswith("ValueError: auth failed for token=") and "abcd1234efgh" not in words
+    assert "Traceback" not in words
+    long = runlog.clip("word " * 400)
+    assert len(long) == runlog.MAX_LINE and long.endswith("…")
+    assert "user@example.com" not in runlog.clip("mailed user@example.com")
+
+
+def test_ids_in_line_fields_are_kept_while_the_message_is_redacted(folder):
+    store, prefix = folder
+    log = runlog.RunLog(store, prefix, "root_cause", clock=Clock())
+    log.line("root cause P-1 · asked user@example.com", agent_run="arun_0123456789abcdef0123", problem="P-1")
+    log.flush()
+    rec = runlog.read(store, prefix)["lines"][0]
+    assert rec["agent_run"] == "arun_0123456789abcdef0123" and rec["problem"] == "P-1"
+    assert "user@example.com" not in rec["msg"]
+
+
+def test_the_cursor_is_lossless_whatever_the_writers_clocks_say(folder):
+    store, prefix = folder
+    now = Clock()
+    a = runlog.RunLog(store, prefix, "collect_region", region="eu-west-1", clock=now)
     a.line("collect eu-west-1 · started")
-    clock.t += 1
-    b.line("collect na-east-1 · started")
-    clock.t += 1
-    a.line("collect eu-west-1 · 36 series · 4 findings")
-    b.flush()
     a.flush()
     first = runlog.read(store, prefix)
-    assert [r["msg"] for r in first["lines"]] == [
-        "collect eu-west-1 · started", "collect na-east-1 · started",
-        "collect eu-west-1 · 36 series · 4 findings"]
-    assert first["cursor"] > 0
-    clock.t += 30
-    b.line("collect na-east-1 · not collected (no_data)", level="warn")
-    b.flush()
+    assert [r["msg"] for r in first["lines"]] == ["collect eu-west-1 · started"]
+    # A worker whose clock lags by an hour writes AFTER the first read: still returned.
+    lagging = runlog.RunLog(store, prefix, "collect_region", region="na-east-1", clock=Clock(now.t - 3600))
+    lagging.line("collect na-east-1 · started")
+    lagging.flush()
+    a.line("collect eu-west-1 · 36 series · 4 findings")
+    a.flush()
     nxt = runlog.read(store, prefix, after=first["cursor"])
-    seen = {r["id"] for r in first["lines"]}
-    # The grace window may bring back recent lines; their ids let the reader drop them.
-    assert [r["msg"] for r in nxt["lines"] if r["id"] not in seen] == ["collect na-east-1 · not collected (no_data)"]
-    assert nxt["cursor"] > first["cursor"]
-    # Nothing new: no lines, the same cursor.
-    again = runlog.read(store, prefix, after=nxt["cursor"] + runlog.GRACE_MS + 1)
-    assert again["lines"] == []
+    assert sorted(r["msg"] for r in nxt["lines"]) == ["collect eu-west-1 · 36 series · 4 findings",
+                                                      "collect na-east-1 · started"]
+    # Nothing is sent twice, and nothing new means nothing.
+    assert runlog.read(store, prefix, after=nxt["cursor"])["lines"] == []
+    assert runlog.parse_cursor("garbage,0123456789ab.3") == {"0123456789ab": 3}
+
+
+def test_polling_lists_only_the_log_not_the_run_folder(folder):
+    store, prefix = folder
+    store.put(f"{prefix}/series/eu-west-1/s1.parquet", b"x" * 10)
+    log = runlog.RunLog(store, prefix, "render", clock=Clock())
+    log.line("render v1")
+    log.flush()
+    store.listed.clear()
+    runlog.read(store, prefix)
+    assert store.listed == [(prefix, "log")]
 
 
 def test_a_first_read_of_a_long_log_returns_the_newest_lines_and_says_so(folder):
@@ -92,6 +138,7 @@ def test_a_first_read_of_a_long_log_returns_the_newest_lines_and_says_so(folder)
     got = runlog.read(store, prefix, limit=10)
     assert got["truncated"] is True and [r["msg"] for r in got["lines"]][-1] == "line 29"
     assert len(got["lines"]) == 10
+    assert runlog.read(store, prefix, after=got["cursor"])["lines"] == []     # none sent twice
 
 
 def test_say_writes_only_inside_a_step(folder):
@@ -103,30 +150,52 @@ def test_say_writes_only_inside_a_step(folder):
     assert [r["msg"] for r in runlog.read(store, prefix)["lines"]] == ["render v2"]
 
 
-def test_the_step_wrapper_logs_start_end_and_error(folder, monkeypatch):
+def _ctx():
+    return type("Ctx", (), {"settings": object()})()
+
+
+def test_the_step_wrapper_logs_start_end_and_error_and_a_wait_tick_logs_nothing(folder, monkeypatch):
+    from boss_engine.services.workflow_capability_runner import CapabilityWaitError
+
     store, prefix = folder
-    opened = []
 
     def fake_open(connection, app_settings, key, context, inputs, run_id=None):
-        log = runlog.RunLog(store, prefix, key.split(".", 1)[1], clock=Clock())
-        opened.append(log)
-        return log
+        return runlog.RunLog(store, prefix, key.split(".", 1)[1])   # a new writer every call
 
     monkeypatch.setattr(capabilities, "_open_log", fake_open)
     monkeypatch.setitem(capabilities._HANDLERS, "vigil.render",
                         lambda *a: {"report_version": 2, "problems_new": 3, "status": "succeeded"})
-    capabilities.run("vigil.render", None, type("Ctx", (), {"settings": object()})(), "p", {}, {}, {})
+    capabilities.run("vigil.render", None, _ctx(), "p", {}, {}, {})
     msgs = [r["msg"] for r in runlog.read(store, prefix)["lines"]]
     assert msgs[0] == "render started" and msgs[1].startswith("render v2 · 3 new problems")
+
+    # Three wait ticks, then the step runs: "started" once, and nothing from the ticks.
+    ticks = {"n": 0}
+
+    def waits_then_runs(*a):
+        runlog.say("impact · reading the windows")
+        ticks["n"] += 1
+        if ticks["n"] <= 3:
+            raise CapabilityWaitError("waiting for a slot", wait_seconds=1, kind="test")
+        return {"status": "succeeded"}
+
+    monkeypatch.setitem(capabilities._HANDLERS, "vigil.impact", waits_then_runs)
+    for _ in range(3):
+        with pytest.raises(CapabilityWaitError):
+            capabilities.run("vigil.impact", None, _ctx(), "p", {}, {}, {})
+    capabilities.run("vigil.impact", None, _ctx(), "p", {}, {}, {})
+    impact = [r["msg"] for r in runlog.read(store, prefix)["lines"] if r["step"] == "impact"]
+    assert impact.count("impact started") == 1
+    assert impact.count("impact · reading the windows") == 1
 
     def boom(*a):
         raise RuntimeError("the source answered 503\nwith a long body")
 
-    monkeypatch.setitem(capabilities._HANDLERS, "vigil.impact", boom)
+    monkeypatch.setitem(capabilities._HANDLERS, "vigil.publish", boom)
     with pytest.raises(RuntimeError):
-        capabilities.run("vigil.impact", None, type("Ctx", (), {"settings": object()})(), "p", {}, {}, {})
-    last = [r for r in runlog.read(store, prefix)["lines"] if r["step"] == "impact"][-1]
-    assert last["level"] == "error" and last["msg"] == "impact failed · RuntimeError: the source answered 503"
+        capabilities.run("vigil.publish", None, _ctx(), "p", {}, {}, {})
+    last = [r for r in runlog.read(store, prefix)["lines"] if r["step"] == "publish"][-1]
+    assert last["level"] == "error" and last["msg"] == "publish failed · RuntimeError: the source answered 503"
 
 
 def test_summaries_say_counts_not_content():
@@ -145,4 +214,3 @@ def test_a_fanned_out_step_is_running_until_every_region_is_done():
     assert _step_status(["succeeded", "succeeded"]) == "succeeded"
     assert _step_status(["succeeded", "failed"]) == "failed"
     assert _step_status(["waiting"]) == "waiting"
-

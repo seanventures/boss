@@ -12,7 +12,8 @@
  *   14:02:40  validate             validate F-7 → agent (claude_code/sonnet) · 1 of 3
  *
  * The log is read from the run's folder (GET /v1/vigil/runs/{run}/log, by cursor, every 2 s while
- * the run runs; run content, so it needs run_content:read). The header reads S4's pipeline view
+ * the run runs; run content, so it needs run_content:read). The cursor is the server's own mark of
+ * what it has returned (no clocks), so a late chunk is never lost. The header reads S4's pipeline view
  * for the steps and lanes, and the newest log line for what the step is doing now.
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -32,9 +33,9 @@ export type RunLogState = { lines: LogLine[]; running: boolean; error: string | 
 /** The run's log, followed by cursor while the run runs; one last read when it ends. */
 export function useRunLog(runId: string | null, live: boolean): RunLogState {
   const [state, setState] = useState<RunLogState>({ lines: [], running: live, error: null, denied: false, truncated: false, loaded: false });
-  const cursor = useRef(0);
+  const cursor = useRef("");
   useEffect(() => {
-    cursor.current = 0;
+    cursor.current = "";
     setState({ lines: [], running: live, error: null, denied: false, truncated: false, loaded: false });
   }, [runId]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -56,7 +57,7 @@ export function useRunLog(runId: string | null, live: boolean): RunLogState {
         }
         if (!r.ok) throw new Error(`the API answered ${r.status}`);
         const page = (await r.json()) as LogPage;
-        cursor.current = Math.max(cursor.current, page.cursor || 0);
+        cursor.current = page.cursor || cursor.current;
         more = page.running;
         setState((s) => ({ lines: mergeLog(s.lines, page.lines ?? []), running: page.running, error: null, denied: false,
                            truncated: s.loaded ? s.truncated : page.truncated, loaded: true }));

@@ -76,10 +76,12 @@ def test_the_log_is_read_by_cursor_while_the_run_writes(engine, world, client, s
     b = runlog.for_folder(folder, "validate")
     b.line("validate F-7 → agent (claude_code/sonnet)")
     b.flush()
-    nxt = _get(world, world.operator, client, f"/v1/vigil/runs/{rid}/log?after={body['cursor']}").json()
-    seen = {ln["id"] for ln in body["lines"]}
-    assert [ln["msg"] for ln in nxt["lines"] if ln["id"] not in seen] == ["validate F-7 → agent (claude_code/sonnet)"]
-    assert nxt["cursor"] >= body["cursor"]
+    with world.acting_as(world.ctx(world.operator, mfa=True)):
+        nxt = client.get(f"/v1/vigil/runs/{rid}/log", params={"after": body["cursor"]}).json()
+    # The cursor marks what was returned: exactly the new line, nothing twice.
+    assert [ln["msg"] for ln in nxt["lines"]] == ["validate F-7 → agent (claude_code/sonnet)"]
+    with world.acting_as(world.ctx(world.operator, mfa=True)):
+        assert client.get(f"/v1/vigil/runs/{rid}/log", params={"after": nxt["cursor"]}).json()["lines"] == []
 
 
 def test_the_log_is_run_content(engine, world, client, store):

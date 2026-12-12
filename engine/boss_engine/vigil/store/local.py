@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Iterator, Optional
 
 from .base import (CHUNK, MAX_FILE_DEPTH, BadKey, Body, Listed, NotFound, Stored, StoreError,
-                   _FILE_PART, check_prefix, chunks, part)
+                   _FILE_PART, check_prefix, chunks, file_path, part)
 
 DIR_MODE = 0o700
 FILE_MODE = 0o600
@@ -130,8 +130,10 @@ class LocalStore:
         except BadKey:
             return False
 
-    def list(self, prefix: str) -> list[Listed]:
+    def list(self, prefix: str, sub: str = "") -> list[Listed]:
         folder = self._path(check_prefix(prefix))
+        if sub:
+            folder = folder / file_path(sub)
         if not folder.is_dir():
             return []
         base = self.root.resolve()
