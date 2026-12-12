@@ -517,8 +517,11 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
                   {f.z !== null ? <Pill tone={f.severity >= 60 ? "bad" : "warn"}>z {f.z.toFixed(1)}</Pill> : null}
                   <Pill tone={(VERDICT[f.verdict] ?? VERDICT.unvalidated).tone}>{(VERDICT[f.verdict] ?? VERDICT.unvalidated).word}</Pill>
                   {isLearningBaseline(f) ? <LearningPill testId={`vg-finding-learning-${f.id}`} /> : null}
-                  {f.kind === "threshold" ? <Pill tone={(f as { band?: string }).band === "sev3" ? "warn" : "bad"} testId={`vg-finding-threshold-${f.id}`}
-                                                  title="Past the signal's own Grafana line, sustained">{(f as { band?: string }).band === "sev3" ? "Sev3" : "Sev2"} line</Pill> : null}
+                  {f.kind === "threshold" ? (() => {
+                    const sev = String((f as { sev?: string; band?: string }).sev ?? (f as { band?: string }).band ?? "sev2");
+                    return <Pill tone={sev === "sev3" ? "warn" : "bad"} testId={`vg-finding-threshold-${f.id}`}
+                                 title="Past the signal's own Grafana line, sustained">{sev === "sev3" ? "Sev3" : "Sev2"} line</Pill>;
+                  })() : null}
                   {f.region && suspects[f.region] ? (
                     <Pill tone="warn" testId={`vg-finding-tz-${f.id}`}
                           title={timezoneSuspect({ timezone: "UTC", timezone_suspect: suspects[f.region] })?.text}>Timezone?</Pill>

@@ -10,7 +10,7 @@ import { ArrowsClockwise, Check, PencilSimple, Plus } from "@phosphor-icons/reac
 
 import { Drawer, DrawerSection, Empty, Skeleton } from "../infra/kit";
 import {
-  SIGNAL_DIRECTIONS, SIGNAL_KINDS, persistenceWords, shortDate, thresholdSourceWords, thresholdWords, type SignalThresholds, signalPath, signalSetUrl, signalSetsUrl, type SignalDiff, type SignalDraft, type SignalSet,
+  SIGNAL_DIRECTIONS, SIGNAL_KINDS, persistenceWords, shortDate, thresholdPatch, thresholdSourceWords, thresholdWords, thresholdsOf, type SignalThresholds, signalPath, signalSetUrl, signalSetsUrl, type SignalDiff, type SignalDraft, type SignalSet,
 } from "../../lib/vigil";
 import { Btn, Card, Chip, Pill, ReadError, useVigilRead } from "./kit";
 import { vgWrite } from "./write";
@@ -28,20 +28,19 @@ const PLANES: { key: string | null; label: string; tip: string }[] = [
  */
 /** How long a breach must last before it counts (DESIGN §7): the pack's noise profile, or N of M points. */
 const PERSISTENCE: { key: string; label: string; tip: string }[] = [
-  { key: "default", label: "Pack default", tip: "The noise profile's rule (Balanced: 3 of 4 points, 15 minutes)" },
-  { key: "2/3", label: "2 of 3 points", tip: "About 10 minutes at 5-minute points" },
-  { key: "3/4", label: "3 of 4 points", tip: "About 15 minutes at 5-minute points" },
-  { key: "4/5", label: "4 of 5 points", tip: "About 25 minutes at 5-minute points" },
+  { key: "default", label: "Noise profile", tip: "The noise profile's rule (Balanced: 3 of 4 points, about 15 minutes)" },
+  { key: "m10", label: "10 min", tip: "Past the line for at least 10 minutes" },
+  { key: "m15", label: "15 min", tip: "Past the line for at least 15 minutes" },
+  { key: "m25", label: "25 min", tip: "Past the line for at least 25 minutes" },
+  { key: "m30", label: "30 min", tip: "Past the line for at least 30 minutes (a slow alert rule)" },
 ];
 function persistKey(p: SignalThresholds["persistence"] | undefined): string {
-  if (!p || typeof p === "number") return p ? `m${p}` : "default";
-  return `${p.n}/${p.m}`;
+  if (p === null || p === undefined) return "default";
+  if (typeof p === "number") return `m${p}`;
+  return "default";
 }
-function persistValue(k: string): SignalThresholds["persistence"] {
-  if (k === "default") return null;
-  if (k.startsWith("m")) return Number(k.slice(1));
-  const [n, m] = k.split("/").map(Number);
-  return { n, m };
+function persistValue(k: string): number | null {
+  return k.startsWith("m") ? Number(k.slice(1)) : null;
 }
 
 export function SignalFix({ setId, signal, onClose, onSaved }: {
@@ -52,7 +51,7 @@ export function SignalFix({ setId, signal, onClose, onSaved }: {
   const [plane, setPlane] = useState<string | null>(signal.plane);
   const [busy, setBusy] = useState(false);
   // THRESHOLDS (P1, screen 6): Sev2/Sev3, which way is bad, how long a breach must last.
-  const t0 = signal.thresholds ?? null;
+  const t0 = thresholdsOf(signal);
   const [sev2, setSev2] = useState(t0?.sev2 != null ? String(t0.sev2) : "");
   const [sev3, setSev3] = useState(t0?.sev3 != null ? String(t0.sev3) : "");
   const [tdir, setTdir] = useState<string>(t0?.direction ?? signal.direction ?? "up_bad");
@@ -62,12 +61,12 @@ export function SignalFix({ setId, signal, onClose, onSaved }: {
   if (direction !== signal.direction) changes.direction = direction;
   if (plane !== signal.plane) changes.plane = plane;
   const num = (v: string) => (v.trim() === "" ? null : Number(v));
-  const nextT = { sev2: num(sev2), sev3: num(sev3), direction: tdir, persistence: persistValue(persist) };
+  const nextT = { sev2: num(sev2), sev3: num(sev3), direction: tdir, persistence: persistValue(persist) as number | null };
   const badT = [nextT.sev2, nextT.sev3].some((v) => v !== null && !Number.isFinite(v))
     ? "Sev2 and Sev3 are numbers in the signal's own unit." : null;
   const thresholdsChanged = JSON.stringify(nextT) !== JSON.stringify({ sev2: t0?.sev2 ?? null, sev3: t0?.sev3 ?? null,
     direction: t0?.direction ?? signal.direction ?? "up_bad", persistence: t0?.persistence ?? null });
-  if (thresholdsChanged) changes.thresholds = nextT;
+  if (thresholdsChanged) Object.assign(changes, thresholdPatch({ sev2: nextT.sev2, sev3: nextT.sev3, direction: tdir, minutes: nextT.persistence }));
   // Confirming as it is still clears "needs you": send what it is.
   const body = Object.keys(changes).length ? changes : { kind, direction };
   const save = async () => {
@@ -199,9 +198,9 @@ function SignalSetView({ id, onChanged }: { id: string; onChanged: () => void })
                     {x.needs_review ? <Pill tone="warn" title={x.reasons.join("; ")}>needs you</Pill> : null}</span></td>
                   <td>{DIRECTION[x.direction] ?? x.direction}</td>
                   <td data-testid={`vg-signal-thresholds-${x.id}`}>
-                    <span>{thresholdWords(x.thresholds, x.unit)}</span>
-                    {x.thresholds ? <div className="vg-s">{persistenceWords(x.thresholds.persistence)} · {thresholdSourceWords(x.thresholds.source)}</div> : null}
-                    {x.thresholds?.needs_review ? <Pill tone="warn">needs you</Pill> : null}
+                    <span>{thresholdWords(thresholdsOf(x), x.unit)}</span>
+                    {thresholdsOf(x) ? <div className="vg-s">{persistenceWords(thresholdsOf(x)?.persistence)} · {thresholdSourceWords(thresholdsOf(x)?.source)}</div> : null}
+                    {thresholdsOf(x)?.needs_review ? <Pill tone="warn">needs you</Pill> : null}
                   </td>
                   <td className="vg-mono vg-s" style={{ maxWidth: 360, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={x.query}>{x.query}</td>
                   <td><Btn icon={PencilSimple} testId={`vg-signal-edit-${x.id}`} permission="vigil:manage"

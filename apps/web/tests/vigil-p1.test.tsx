@@ -9,7 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  breachesOf, persistenceWords, signalPreviews, thresholdSourceWords, thresholdWords, understood,
+  breachesOf, thresholdPatch, thresholdsOf, persistenceWords, signalPreviews, thresholdSourceWords, thresholdWords, understood,
   type SignalDraft, type SignalSet,
 } from "../lib/vigil";
 import { definitionOf, type Draft } from "../app/vigil/new-task";
@@ -140,3 +140,31 @@ describe("Start from a dashboard", () => {
     expect(host.querySelector('[data-testid="vg-getting-started"]')?.textContent).toContain("Getting started");
   });
 });
+
+describe("S2's own threshold shapes", () => {
+  it("reads the import's threshold object and the stored flat fields the same way", () => {
+    const fromImport = sig("x", { threshold: { sev2: 2, sev3: 1, direction: "up", persistence_s: 600, source: "alert", why: "p99-latency" } });
+    expect(thresholdsOf(fromImport)).toEqual({ sev2: 2, sev3: 1, direction: "up_bad", persistence: 10,
+                                               source: { kind: "alert_rule", detail: "p99-latency" }, needs_review: false });
+    const stored = sig("y", { sev2: 98, sev3: null, threshold_direction: "down", threshold_persistence_s: null });
+    expect(thresholdsOf(stored)).toMatchObject({ sev2: 98, sev3: null, direction: "down_bad", persistence: null });
+    expect(thresholdsOf(sig("z", { threshold: { sev2: 5, direction: null, source: "steps", conflict: true } }))?.needs_review).toBe(true);
+    expect(thresholdsOf(sig("none"))).toBeNull();
+  });
+
+  it("sends the PATCH body S2 takes, and clears with null", () => {
+    expect(thresholdPatch({ sev2: 2, sev3: 1, direction: "down_bad", minutes: 15 })).toEqual(
+      { threshold: { sev2: 2, sev3: 1, direction: "down", persistence: 900 } });
+    expect(thresholdPatch({ sev2: null, sev3: null, direction: "up_bad", minutes: null })).toEqual({ threshold: null });
+  });
+
+  it("finds breaches in the report's threshold findings when the report has no breaches section", () => {
+    const doc = { problems: { new: [{ findings: [
+      { kind: "threshold", sev: "sev2", signal: "loss", region: "eu-west-1", start_ts: 0, end_ts: 2100, observed: 3.1 },
+      { kind: "spike", sev: "sev2", signal: "loss" }] }], ongoing: [], recurring: [] } };
+    const got = breachesOf(doc);
+    expect(got.breaches).toEqual([expect.objectContaining({ signal: "loss", band: "sev2", minutes: 35, peak: 3.1 })]);
+    expect(got.spikes).toHaveLength(1);
+  });
+});
+

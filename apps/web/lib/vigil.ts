@@ -672,6 +672,11 @@ export type SignalDraft = {
   /** S2 (P1): the signal's Sev2/Sev3 lines, the way that is bad, how long a breach must last, and
    *  where they came from (the panel's lines, a Grafana alert rule, or a person). */
   thresholds?: SignalThresholds | null;
+  /** S2's own shapes: the import's `threshold` ({sev2, sev3, direction up|down, persistence_s,
+   *  source steps|legacy|alert|manual, why, conflict}) and the flat fields on the stored signal. */
+  threshold?: { sev2?: number | null; sev3?: number | null; direction?: string | null; persistence_s?: number | null;
+                source?: string | null; why?: string | null; conflict?: boolean } | null;
+  sev2?: number | null; sev3?: number | null; threshold_direction?: string | null; threshold_persistence_s?: number | null;
   /** The service the panel watches, when the import could tell. */
   service?: string | null;
 };
@@ -1445,9 +1450,9 @@ export function understood(sets: SignalSet[]): Understood {
   const signals = sets.flatMap((s) => s.signals ?? []);
   const kinds = new Map<string, number>();
   for (const s of signals) kinds.set(s.kind, (kinds.get(s.kind) ?? 0) + 1);
-  const thresholds = signals.filter((s) => s.thresholds && (s.thresholds.sev2 != null || s.thresholds.sev3 != null)).map((s) => ({
-    signal: s.panel_title || s.title, text: thresholdWords(s.thresholds, s.unit), source: thresholdSourceWords(s.thresholds?.source),
-    needs: Boolean(s.thresholds?.needs_review) || !s.thresholds?.direction,
+  const thresholds = signals.map((s) => ({ s, t: thresholdsOf(s) })).filter((x) => x.t).map(({ s, t }) => ({
+    signal: s.panel_title || s.title, text: thresholdWords(t, s.unit), source: thresholdSourceWords(t?.source),
+    needs: Boolean(t?.needs_review) || !t?.direction,
   }));
   const regionVariables = [...new Set(sets.map((s) => s.region_variable).filter(Boolean) as string[])];
   const needsYou = signals.filter((s) => s.needs_review).length + thresholds.filter((t) => t.needs).length
@@ -1468,7 +1473,17 @@ export function breachesOf(doc: unknown): { breaches: ThresholdBreach[]; spikes:
   const raw = (doc as { threshold_breaches?: unknown } | null)?.threshold_breaches;
   const list = Array.isArray(raw) ? raw : Array.isArray((raw as { breaches?: unknown })?.breaches) ? (raw as { breaches: unknown[] }).breaches : [];
   const extra = Array.isArray((raw as { spikes?: unknown })?.spikes) ? (raw as { spikes: unknown[] }).spikes : [];
-  const all = [...list, ...extra].filter((x): x is ThresholdBreach => Boolean(x) && typeof x === "object");
+  let all = [...list, ...extra].filter((x): x is ThresholdBreach => Boolean(x) && typeof x === "object");
+  if (!all.length) {
+    const probs = (doc as { problems?: Record<string, { findings?: Record<string, unknown>[] }[]> } | null)?.problems ?? {};
+    all = (["new", "ongoing", "recurring"] as const).flatMap((k) => (Array.isArray(probs[k]) ? probs[k] : []))
+      .flatMap((p) => p.findings ?? []).filter((f) => f.kind === "threshold" || f.kind === "spike").map((f) => ({
+        signal: String(f.signal ?? ""), region: (f.region as string) ?? null, band: String(f.sev ?? f.band ?? "sev2"),
+        start: (f.start as string) ?? null, end: (f.end as string) ?? null,
+        minutes: typeof f.start_ts === "number" && typeof f.end_ts === "number" ? Math.round(((f.end_ts as number) - (f.start_ts as number)) / 60) : null,
+        peak: typeof f.observed === "number" ? (f.observed as number) : null, kind: String(f.kind),
+      }));
+  }
   return { breaches: all.filter((b) => !b.spike && b.kind !== "spike"), spikes: all.filter((b) => b.spike || b.kind === "spike") };
 }
 
@@ -1488,7 +1503,7 @@ export function signalPreviews(signals: SignalDraft[], doc: unknown): SignalPrev
     return { signal: s.id, title: s.panel_title || s.title, state,
              worst: sev2 ? "Sev2" : sev3 ? "Sev3" : null, breaches: mine,
              spikesIgnored: spikes.filter((b) => key(b) === s.id || b.signal_title === (s.panel_title || s.title)).length,
-             thresholds: s.thresholds ?? null, unit: s.unit };
+             thresholds: thresholdsOf(s), unit: s.unit };
   }).sort((a, b) => STATE_RANK[a.state] - STATE_RANK[b.state] || a.title.localeCompare(b.title));
 }
 
@@ -1498,4 +1513,31 @@ export function breachWords(b: ThresholdBreach, unit?: string | null): string {
     ? `, peak ${unit === "percentunit" ? `${+(b.peak * 100).toFixed(2)}%` : +b.peak.toFixed(3)}` : "";
   return `${b.band === "sev2" ? "Sev2" : b.band === "sev3" ? "Sev3" : b.band} crossed${b.region ? ` · ${b.region}` : ""}${when ? ` · ${when}` : ""}`
     + (b.minutes ? ` (${b.minutes} min${peak})` : peak ? ` (${peak.slice(2)})` : "");
+}
+
+
+const SOURCE_KIND: Record<string, ThresholdSource["kind"]> = { steps: "panel", legacy: "panel", alert: "alert_rule", manual: "person" };
+
+/** A signal's thresholds in one shape, whichever way S2 wrote them (`threshold`, the flat fields,
+ *  or `thresholds`): direction up_bad/down_bad, persistence in minutes, the source as words. */
+export function thresholdsOf(s: SignalDraft): SignalThresholds | null {
+  if (s.thresholds) return s.thresholds;
+  const t = s.threshold ?? null;
+  const sev2 = t?.sev2 ?? s.sev2 ?? null;
+  const sev3 = t?.sev3 ?? s.sev3 ?? null;
+  if (sev2 === null && sev3 === null) return null;
+  const dir = t?.direction ?? s.threshold_direction ?? null;
+  const secs = t?.persistence_s ?? s.threshold_persistence_s ?? null;
+  const src = t?.source ? { kind: SOURCE_KIND[t.source] ?? t.source, detail: t.why ?? null } : null;
+  return { sev2, sev3, direction: dir === "up" ? "up_bad" : dir === "down" ? "down_bad" : null,
+           persistence: secs === null ? null : Math.round(secs / 60), source: src,
+           needs_review: Boolean(t?.conflict) || !dir };
+}
+
+/** The PATCH body S2 takes for a signal's thresholds: {threshold: {sev2, sev3, direction up|down,
+ *  persistence seconds}} (null clears them). */
+export function thresholdPatch(t: { sev2: number | null; sev3: number | null; direction: string | null; minutes: number | null }) {
+  if (t.sev2 === null && t.sev3 === null) return { threshold: null };
+  return { threshold: { sev2: t.sev2, sev3: t.sev3, direction: t.direction === "down_bad" ? "down" : "up",
+                        persistence: t.minutes === null ? null : t.minutes * 60 } };
 }
