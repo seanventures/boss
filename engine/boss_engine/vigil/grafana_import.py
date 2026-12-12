@@ -688,6 +688,10 @@ def threshold_of_panel(panel: dict[str, Any],
 # Grafana unified alert rules
 # --------------------------------------------------------------------------- #
 
+#: Alert rules are context, not data: refuse a response or payload past these before parsing.
+ALERT_RULES_MAX_BYTES = 5 * 1024 * 1024
+ALERT_RULES_MAX = 5000
+
 _SEV2_LABELS = {"critical", "sev1", "sev2", "page", "p1", "p2", "high", "error"}
 _SEV3_LABELS = {"warning", "warn", "sev3", "ticket", "p3", "p4", "minor", "medium", "low", "info"}
 
@@ -726,6 +730,8 @@ def alert_rules_from_payload(payload: Any) -> list[dict[str, Any]]:
                 add(x)
 
     if isinstance(payload, (bytes, str)):
+        if len(payload) > ALERT_RULES_MAX_BYTES:
+            raise ValueError(f"alert rules larger than {ALERT_RULES_MAX_BYTES} bytes; refused")
         payload = json.loads(payload)
     if isinstance(payload, list):
         for r in payload:
@@ -738,6 +744,9 @@ def alert_rules_from_payload(payload: Any) -> list[dict[str, Any]]:
             for groups in payload.values():
                 for g in groups if isinstance(groups, list) else []:
                     add(g)
+    if len(out) > ALERT_RULES_MAX:
+        raise ValueError(f"more than {ALERT_RULES_MAX} alert rules; refused (import one folder "
+                         "or dashboard's rules at a time)")
     return out
 
 

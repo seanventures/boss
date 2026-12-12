@@ -314,20 +314,23 @@ _OPENER_CACHE = None
 
 def http_json(url: str, *, method: str = "GET", body: Optional[dict[str, Any]] = None,
               headers: Optional[dict[str, str]] = None, timeout_s: float = 20.0,
-              source: str = "", allowed_hosts: Optional[Sequence[str]] = None) -> Any:
+              source: str = "", allowed_hosts: Optional[Sequence[str]] = None,
+              max_bytes: Optional[int] = None) -> Any:
     """One JSON request; see :func:`_http_json`. The allowlist policy a request sets for its own
-    connection never outlives it."""
+    connection never outlives it. ``max_bytes`` refuses a larger response before parsing it."""
     before = _POLICY.get()
+    extra = {"max_bytes": int(max_bytes)} if max_bytes else {}
     try:
         return _http_json(url, method=method, body=body, headers=headers, timeout_s=timeout_s,
-                          source=source, allowed_hosts=allowed_hosts)
+                          source=source, allowed_hosts=allowed_hosts, **extra)
     finally:
         _POLICY.set(before)
 
 
 def _http_json(url: str, *, method: str = "GET", body: Optional[dict[str, Any]] = None,
                headers: Optional[dict[str, str]] = None, timeout_s: float = 20.0,
-               source: str = "", allowed_hosts: Optional[Sequence[str]] = None) -> Any:
+               source: str = "", allowed_hosts: Optional[Sequence[str]] = None,
+               max_bytes: Optional[int] = None) -> Any:
     """One JSON request (tests monkeypatch this). Never follows a redirect (the request may
     carry a credential). Maps every failure to a typed SourceError; the message names the
     status and the host path, never a header."""
@@ -347,7 +350,14 @@ def _http_json(url: str, *, method: str = "GET", body: Optional[dict[str, Any]] 
     req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
     try:
         with _opener().open(req, timeout=timeout_s) as r:  # noqa: S310 — operator-configured URL
-            raw = r.read().decode()
+            if max_bytes:
+                blob = r.read(max_bytes + 1)
+                if len(blob) > max_bytes:
+                    raise SourceBadQuery(f"{where}: the response is larger than {max_bytes} "
+                                         "bytes; refused before parsing", source=source)
+                raw = blob.decode()
+            else:
+                raw = r.read().decode()
     except urllib.error.HTTPError as exc:
         detail = _error_detail(exc)
         if exc.code in (401, 403):

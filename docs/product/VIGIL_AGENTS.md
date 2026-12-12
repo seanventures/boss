@@ -4,6 +4,27 @@ Slice S5 of Operation Vigil (BOSSAPP-1677, epic BOSSAPP-1670). Detection, groupi
 cost no tokens; models are used only where this page says, each on the engine and model the org
 chose, through BOSS's agent step (so budgets, the ledger, audit and the engine contract apply).
 
+## Operation Vigil: getting started
+
+Everything below is done in the console; no API call or CLI is needed.
+
+1. **Load data.**
+   - **Try it first:** Health & Reports › Getting started › **Set up Operations**, then **Load the demo fleet**. That loads 12 regions and 4 services with labelled incidents, in about two minutes on the worker.
+   - **Or your own:** **Connect a metrics source** (Prometheus, Mimir or VictoriaMetrics by URL; Grafana through a Grafana source; BOSS metrics for data BOSS stores). A credential is stored as a vault reference, never in the task.
+2. **Import a dashboard.** New task › Signals: paste a Grafana dashboard URL (through the Grafana source) or upload its JSON. Each panel becomes a signal with a kind, a direction and a plane. Correct any that say "needs you" in Tasks › Signals; a correction makes a new version of the signal set.
+3. **Set up regions.** Tasks › Regions: **Discover** reads the region label (for example `region`) from the source. Add groups by rule, for example the top 6 by traffic, a label, or a name pattern. Give each group a tier (0 is checked first) and each region its time zone. "Timezone?" marks a region whose busy hours fit another zone; **Use** sets it.
+4. **Draft a health skill, and have a second person approve it.**
+   - Tasks › Health models › **Draft with BOSS**: name the services and say what healthy means; the skill-author agent writes the skill from your signals. **Paste or upload** a YAML file instead, or read one **from a repository**.
+   - BOSS checks the skill against the last 4 weeks of data and proposes it as a diff in the **Operations** project's Approvals.
+   - **Another person approves it.** Separation of duties stops whoever proposed it from approving it; a single-person install records the exception. Until it is approved, the skill is not offered to tasks.
+5. **Create a task.** Tasks › **New task**: pick the signal set, the regions (groups or a selector), the health model (Standard plus any approved skills), then **Try it**. The dry run covers 3 regions and shows series, findings, problems and cost. Then choose when it runs (weekly, daily or on demand), where the report goes (HTML always; Confluence needs a connection and a person's approval), and how long its data is kept.
+6. **Give scheduled runs their authority.** Run now and Investigate act as you. A **scheduled** run acts under a standing grant:
+   1. In **My account › Agents for me**, give **Vigil Validator** and **Vigil Root Cause** a standing grant for the **Operations** project.
+   2. Open the task and press **Renew authority**. The task page then shows "Scheduled runs act under" with the grant's purpose, scope and end date.
+7. **Pick the root-cause engine and model.** Tasks › Settings › Models: choose the validator's and the root-cause agent's engine and model separately; Codex is a good choice for root cause (see below). Settings › Data & parallelism › **Agent runs at once** sets how many runs each engine takes at once; a CLI engine signed in as one account defaults to 1.
+
+Then press **Run now** on the task. The run view shows each step, its time and cost, the regions as they finish, and a live run log. The report lands in Health & Reports.
+
 ## The agents
 
 | Agent (role in the Operations project) | When it runs | Engine and model |
