@@ -1336,8 +1336,27 @@ def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: s
             "report_version": link["version"], "trigger": link["trigger"],
             "dry_run": bool(link["dry_run"]), "counts": dict(link["counts"] or {}),
             "steps": list(steps.values()), "lanes": lanes,
-            "totals": {"tokens": sum(s["tokens"] for s in steps.values()),
-                       "cost_usd": round(sum(s["cost_usd"] for s in steps.values()), 6)}}
+            "totals": _totals(steps, dict(link["counts"] or {}))}
+
+
+def _totals(steps: Mapping[str, Mapping[str, Any]], counts: Mapping[str, Any]) -> dict[str, Any]:
+    """The run's totals for its header: every step's agent spend PLUS what was spent on it
+    after the run (on-demand Investigates, which belong to no step) — the same total as the
+    run's ``agent_usd`` (#549 re-test D-07). Per kind too, for the breakdown."""
+    def num(k: str) -> float:
+        try:
+            return float(counts.get(k) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    tokens = sum(int(s.get("tokens") or 0) for s in steps.values()) + int(num(
+        "investigate_tokens"))
+    usd = sum(float(s.get("cost_usd") or 0) for s in steps.values()) + num("investigate_usd")
+    return {"tokens": max(tokens, int(num("agent_tokens"))),
+            "cost_usd": round(max(usd, num("agent_usd")), 6),
+            "investigate_tokens": int(num("investigate_tokens")),
+            "investigate_usd": round(num("investigate_usd"), 6),
+            "agent_tokens": int(num("agent_tokens")), "agent_usd": round(num("agent_usd"), 6)}
 
 
 def reports(connection: Any, org_id: str, task_id: str, *, period_start: Any = None,

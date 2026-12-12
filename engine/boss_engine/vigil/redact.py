@@ -132,12 +132,43 @@ def drop_names(text: str, hashes: Iterable[str], names: Iterable[str] = (),
     return _TOKEN.sub(one, text)
 
 
+#: Tokens that only LOOK like a phone number or a bare number: dates and times (ISO or
+#: "2026-12-09 08:35"), versions and release names (r2026.12, v1.2.3, 1.2.3). Kept intact
+#: through the personal-data masks (#549 re-test: a date was masked as [PHONE]) and the
+#: learnings' number masking ("r2026.12" became "r2<n>").
+_KEEP = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?"
+    r"|\b\d{1,2}:\d{2}(?::\d{2})?(?:\s?(?:UTC|Z))?\b"
+    r"|\b[A-Za-z][A-Za-z_-]*\d[\w.-]*\d\b|\b[A-Za-z][A-Za-z_-]*\d\b"
+    r"|\b[vV]\d+(?:\.\d+){1,3}(?:[-+][\w.]+)?\b"
+    r"|(?<![\d.])\b\d+\.\d+(?:\.\d+)?(?:-[A-Za-z][\w.]*)?\b(?!\.\d)")
+_SLOT = "\u2063K{}\u2063"
+
+
+def protect(text: str) -> tuple[str, list[str]]:
+    """``text`` with its dates, times, versions and release names swapped for placeholders."""
+    kept: list[str] = []
+
+    def one(m: "re.Match[str]") -> str:
+        kept.append(m.group(0))
+        return _SLOT.format(len(kept) - 1)
+
+    return _KEEP.sub(one, str(text or "")), kept
+
+
+def restore(text: str, kept: Sequence[str]) -> str:
+    return re.sub("\u2063K(\\d+)\u2063", lambda m: kept[int(m.group(1))]
+                  if int(m.group(1)) < len(kept) else "", text)
+
+
 def line(text: str, *, hashes: Iterable[str] = (), names: Iterable[str] = ()) -> str:
     """A log line or ticket title, safe to keep: credentials, personal data, IPs (v4 and v6),
-    session/request ids, long ids and known names masked."""
+    session/request ids, long ids and known names masked. Dates, times, versions and release
+    names are never mistaken for a phone number."""
     from ..services.redaction import redact
 
-    out = redact(str(text or ""))[0]
+    shielded, kept = protect(str(text or ""))
+    out = restore(redact(shielded)[0], kept)
     out = _IPV6_CAND.sub(_ipv6, out)
     out = _SESSION.sub(lambda m: f"{m.group(1)}=[ID]", out)
     out = _LONG_HEX.sub("[ID]", out)

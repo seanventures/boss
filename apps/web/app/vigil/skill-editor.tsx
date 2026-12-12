@@ -140,6 +140,7 @@ export function ProposalView({ p }: { p: SkillProposal }) {
           </span>
         ) : null}
       </div>
+      {(p.warnings ?? []).map((w) => <p key={w} className="vg-err" role="status" data-testid="vg-skill-proposal-warning">{w}</p>)}
       {refused ? <p className="vg-err" role="alert" data-testid="vg-skill-answer-refused">{refused}</p> : null}
       {p.review ? <p className="vg-note"><b>{p.review.by ?? "Reviewer"}:</b> {p.review.note}</p> : null}
       <LiveChecks live={p.live} />

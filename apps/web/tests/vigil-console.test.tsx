@@ -905,3 +905,13 @@ describe("a failed draft or import says why (#549 re-test P-2)", () => {
     expect(host.querySelector('[data-testid="vg-skill-job-problems"]')?.textContent).toContain("weights.foo");
   });
 });
+
+describe("a proposal whose SLIs return no data says so (#549 re-test 2)", () => {
+  it("shows the warning above the diff", async () => {
+    const { ProposalView } = await import("../app/vigil/skill-editor");
+    await mount(<ProposalView p={{ skill_key: "health_edge", status: "pending", decision_id: "", consent_id: "c", diff: "", origin: "a draft with BOSS",
+      live: { ok: false, checks: [{ sli: "availability", signal: "invented", returns_data: false, note: "no data" }] }, review: null, document: "kind: health_model",
+      warnings: ["WARNING: no SLI of this skill returns any data from the metric source"] }} />);
+    expect(host.querySelector('[data-testid="vg-skill-proposal-warning"]')?.textContent).toContain("no SLI");
+  });
+});

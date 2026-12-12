@@ -1213,6 +1213,8 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             found = ops_mod.find(c, org)
             if found is None:
                 return {"jobs": []}
+            # Read-only: jobs left without an outcome are settled by the leased retention pass
+            # (vigil/store/retention.tick -> skills.sweep_all_stale), never by a GET.
             return {"jobs": hs.recent_jobs(c, found["project_id"])}
 
     @router.get("/health-skills/{skill_key}")

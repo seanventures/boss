@@ -197,6 +197,16 @@ def tick(engine: Any, settings: Any, *, lease_s: float,
             out["runs_closed"] = closed
     except Exception:  # noqa: BLE001 — the next pass tries again
         _log.warning("vigil: closing ended runs failed", exc_info=True)
+    # ...and settle the health-skill jobs left without an outcome (an ended run is finished; one
+    # stale for hours is failed with why), so no GET writes (#550 review).
+    try:
+        from ..skills import sweep_all_stale
+
+        failed = sweep_all_stale(engine)
+        if isinstance(out, dict):
+            out["skill_jobs_failed"] = failed
+    except Exception:  # noqa: BLE001 — the next pass tries again
+        _log.warning("vigil: sweeping stale skill jobs failed", exc_info=True)
     return out
 
 
