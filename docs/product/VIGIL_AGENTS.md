@@ -69,6 +69,12 @@ transaction:
 - **A failed run's "Done — retry" card** is withdrawn only when exactly the same work completed
   later: the same workflow version, the same input (a scheduled firing's time included) and,
   for a Vigil run, the same period. Another week or another version never supersedes it.
+- **One automatic root cause at a time per run** (parallel sessions of one engine account hit
+  its rate limit). A run that ends on a transient provider refusal (429, overload) is run again,
+  at most twice (`<key>:r1`, `:r2`); the caller keeps the first run's id. A final-answer turn is
+  told what the run found: its notes and every tool result, summarised and capped.
+- **Stuck jobs.** Reading the Drafts and imports list sweeps first: a job whose agent run ended is
+  finished; one with no live run for 6 hours is failed with why.
 - **Spend.** `vigil_runs.counts` holds the run's agent spend, always recomputed from its agent
   runs: `agent_usd`, `agent_tokens`, `agent_runs` (every agent of the run, Investigate included)
   and per kind `validator_usd`/`_tokens`, `root_cause_usd`/`_tokens`, `investigate_usd`/`_tokens`.
@@ -159,6 +165,9 @@ file's own problems. A draft that fails BOSS's checks gets one correction turn (
 the exact schema), then is proposed or failed with the reason; the Health models page lists the
 newest drafts and imports and how each ended (`GET /v1/vigil/health-skills/jobs`). The skill
 author runs on the validator's engine and model (or the root-cause model on the same engine).
+The skill author is shown the org's real signal sets (signal ids, kinds, queries) and metric
+sources and must use those ids; an SLI the live check finds no data for goes back to it as a
+correction, and a skill none of whose SLIs returns data is proposed only with a warning.
 The live check runs off the request thread with a statement timeout and ends within 20 s; a
 query that did not answer in time is a check that says so. Whatever the way in, BOSS refuses
 any literal credential;

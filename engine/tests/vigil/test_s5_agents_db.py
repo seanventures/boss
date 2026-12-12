@@ -717,3 +717,122 @@ def test_a_schedule_links_the_narrowest_covering_grant_and_audits_it(pg, ops, mo
     assert (row["on_behalf_of"], row["grant_id"]) == (person, "dlg_narrow"), row
     assert len(ev) == 1 and ev[0]["actor_principal_id"] == person
     assert ev[0]["target_id"] == sched["id"] and ev[0]["details"]["grant_id"] == "dlg_narrow"
+
+
+# ── #549 re-test round 3 ─────────────────────────────────────────────────────────────────────
+
+def _recorded_run(c, pid, key, *, status="failed", error="", messages=None):
+    """An agent run as the laptop recorded it (status, error, messages), under a Vigil key."""
+    import json as _j
+
+    rid = f"arun_{uuid.uuid4().hex[:16]}"
+    c.execute(text(
+        "INSERT INTO agent_runs (id, project_id, status, messages, transcript, usage, "
+        "output_text, finalize_ctx, error) VALUES (:i, :p, :s, CAST(:m AS jsonb), '[]'::jsonb, "
+        "'{}'::jsonb, '', CAST(:f AS jsonb), :e)"),
+        {"i": rid, "p": pid, "s": status, "e": error or None,
+         "m": _j.dumps(messages or []),
+         "f": _j.dumps({"agent_step": {"vigil_key": key, "vigil_role": "root_cause"}})})
+    return rid
+
+
+RATE_LIMITED = ('RuntimeError: codex CLI exited 1: {"type":"error","message":"exceeded retry '
+                'limit, last status: 429 Too Many Requests"}')
+FOUND = [{"role": "assistant", "content": "Reading the series.", "tool_calls": [
+             {"id": "c1", "function": {"name": "vigil_series", "arguments": "{}"}}]},
+         {"role": "tool", "tool_call_id": "c1", "content": '{"id": "skinv_1", "result": '
+          '{"summary": "5xx rose from 0.2% to 4.1% at 08:35"}}'}]
+
+
+def test_a_rate_limited_root_cause_runs_again_then_its_final_turn_is_told_its_findings(pg, ops):
+    """#549 re-test 1a, from the recorded run shape: an agent run that ended failed on "429 Too
+    Many Requests" is run again (``:r1``), the caller keeps the first run's id; a run that then
+    fails for another reason gets its final-answer turn, told what it found."""
+    import json as _j
+
+    from boss_engine.vigil import jobs
+
+    oid, pid = ops
+    key = f"vr_{uuid.uuid4().hex[:20]}:rc:p1"
+    with pg.begin() as c:
+        base = _recorded_run(c, pid, key, error=RATE_LIMITED, messages=FOUND)
+    kw = dict(key=key, role="root_cause", engine="scripted", model="", ask="ROOT CAUSE. Find.",
+              facts={}, produces=["cause", "first_failure", "impact"])
+    with pg.connect() as c:
+        st = jobs.step(c, get_settings(), pid, **kw)
+    assert st["status"] == "pending" and st["run_id"] == base, st
+    with pg.begin() as c:
+        retry = jobs.find(c, pid, f"{key}:r1")
+        assert retry is not None
+        c.execute(text("UPDATE agent_runs SET status = 'failed', error = 'RuntimeError: the '"
+                       "'tool layer broke', messages = CAST(:m AS jsonb) WHERE id = :i"),
+                  {"i": retry["id"], "m": _j.dumps(FOUND)})
+        c.execute(text("UPDATE jobs SET status = 'cancelled' WHERE kind = 'agent.run' AND "
+                       "payload->>'run_id' = :r"), {"r": retry["id"]})
+    with pg.connect() as c:
+        st = jobs.step(c, get_settings(), pid, **kw)
+    assert st["status"] == "pending" and st["run_id"] == base
+    with pg.begin() as c:
+        final = c.execute(text(
+            "SELECT id, messages FROM agent_runs WHERE project_id = :p AND "
+            "finalize_ctx->'agent_step'->>'vigil_key' = :k"),
+            {"p": pid, "k": f"{key}:r1:final"}).mappings().one()
+        assert jobs.find(c, pid, f"{key}:r2") is None              # not transient: no retry
+    told = _j.dumps(final["messages"])
+    assert "4.1%" in told and "WHAT YOU FOUND" in told, told[:2000]
+    _drop_jobs(pg, final["id"])
+
+
+def test_a_draft_whose_signals_return_no_data_is_corrected_then_warned(pg, ops, monkeypatch):
+    """#549 re-test 2: the live check's no-data SLIs feed the correction turn; a skill still
+    returning no data is proposed only with a warning."""
+    from boss_engine.vigil import scripted, settings_store
+    from boss_engine.vigil import skills as hs
+
+    oid, pid = ops
+    asks = []
+    monkeypatch.setattr(scripted, "reply", lambda prompt: (asks.append(
+        "ONE CORRECTION" in prompt), "Scripted.\n" + __import__("json").dumps({
+            "outcome": "completed", "notes": "n", "skill_yaml":
+            "kind: health_model\nname: edge live\nslis:\n  availability: {signal: invented}\n"
+            "targets: {availability: 0.99}\n"}))[1])
+    monkeypatch.setattr(hs, "live_for", lambda *a, **k: {"ok": False, "checks": [
+        {"sli": "availability", "signal": "invented", "returns_data": False,
+         "plausible": False, "note": "no data"}]})
+    with pg.begin() as c:
+        settings_store.put_org(c, oid, {"validator": {"engine": "scripted", "model": ""}},
+                               actor="test", check_engines=False)
+        job = hs.draft_with_boss(c, get_settings(), oid, actor="person:test",
+                                 brief="Draft it.", name="edge live", services=["nginx-edge"])
+    done = _job(pg, pid, job)
+    assert asks == [False, True], asks                     # the no-data finding was corrected
+    assert done["status"] == "proposed", done
+    assert done["proposal"]["warnings"] and "no SLI" in done["proposal"]["warnings"][0]
+
+
+def test_a_stuck_draft_is_failed_by_the_sweep(pg, ops):
+    """#549 re-test 3: a draft whose agent run never finished (a broken build's) is failed with
+    the reason once it is stale, instead of "Working" for ever."""
+    import json as _j
+    from datetime import datetime, timedelta, timezone
+
+    from boss_engine.vigil import skills as hs
+
+    oid, pid = ops
+    rid = f"arun_{uuid.uuid4().hex[:16]}"
+    with pg.begin() as c:
+        c.execute(text(
+            "INSERT INTO agent_runs (id, project_id, status, messages, transcript, usage, "
+            "output_text, finalize_ctx, created_at) VALUES (:i, :p, 'running', '[]'::jsonb, "
+            "'[]'::jsonb, '{}'::jsonb, '', CAST(:f AS jsonb), :t)"),
+            {"i": rid, "p": pid, "t": datetime.now(timezone.utc) - timedelta(hours=9),
+             "f": _j.dumps({"agent_step": {"vigil_key": f"skill:{oid}:health_edge:1",
+                                           "vigil_job": {"kind": "skill", "org_id": oid,
+                                                         "draft": True}}})})
+    assert hs.sweep_stale_jobs(pg, pid) == 1
+    with pg.begin() as c:
+        got = hs.job_status(c, pid, rid)
+        listed = {j["job_id"]: j for j in hs.recent_jobs(c, pid)}
+    assert got["status"] == "failed" and "stopped without an outcome" in got["error"]
+    assert listed[rid]["status"] == "failed"
+    assert hs.sweep_stale_jobs(pg, pid) == 0                     # once

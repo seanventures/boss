@@ -693,7 +693,16 @@ def propose(connection: Any, app_settings: Any, org_id: str, project_id: str, do
                         f"{len(bad)} problem(s): " + "; ".join(
                             f"{c.get('sli')} ({c.get('signal')}): {c.get('note')}"
                             for c in bad[:4]) if bad else str(live.get("error") or "not run")))
+    warnings: list[str] = []
+    checks = list((live or {}).get("checks") or [])
+    if live is not None and checks and not any(c.get("returns_data") for c in checks):
+        # NEVER PROPOSED SILENTLY (#549 re-test): a skill none of whose SLIs returns data
+        # would score nothing; the person sees that before approving.
+        warnings.append("WARNING: no SLI of this skill returns any data from the metric "
+                        "source: approved as is it would score nothing. Check its signal "
+                        "names against the signal set before approving.")
     note = " ".join(x for x in (
+        *warnings,
         f"Health skill from {origin}.",
         (f"Reviewed by {review.get('by')}: {review.get('note')}" if review else ""),
         (f"The agent's review cost {int((review.get('cost') or {}).get('tokens') or 0):,} tokens, "
@@ -721,6 +730,7 @@ def propose(connection: Any, app_settings: Any, org_id: str, project_id: str, do
         raise SkillError(str(error), 409 if "already" in str(error) else 422) from None
     return {"skill_key": key, "status": parked["status"], "decision_id": parked["decision_id"],
             "consent_id": parked["consent_id"], "diff": parked["diff"], "origin": origin,
+            "warnings": warnings,
             "live": dict(live) if live is not None else None,
             "review": dict(review) if review is not None else None, "document": dump(doc)}
 
@@ -916,6 +926,17 @@ def finish_job(engine_db: Any, app_settings: Any, project_id: str, job: Mapping[
         out: dict[str, Any] = {"job_id": job_id, "cost": answer.cost()}
         problems = (validate(normalise(doc)) + substance_problems(normalise(doc))
                     if review.get("answered") else [])
+        live = None
+        if review.get("answered") and not problems:
+            # The LIVE CHECK FEEDS THE CORRECTION TOO (#549 re-test): an SLI whose signal returns
+            # no data is a problem the author can fix before a person ever sees it.
+            with c.begin_nested():
+                live = live_for(c, app_settings, str(job["org_id"]), normalise(doc),
+                                source_id=str(job.get("source_id") or ""),
+                                signal_set_id=str(job.get("signal_set_id") or ""),
+                                now=job.get("now"))
+            if fix["status"] == "none":
+                problems = no_data_problems(live)
         if problems and fix["status"] == "none":
             text = str(answer.fields.get("skill_yaml") or "")
             jobs.admit(c, app_settings, project_id, key=f"{base_key}:fix", role="skill_author",
@@ -929,6 +950,8 @@ def finish_job(engine_db: Any, app_settings: Any, project_id: str, job: Mapping[
         try:
             if job.get("draft") and not review.get("answered"):
                 raise SkillError(f"BOSS could not draft the skill: {review.get('note')}")
+            problems = [p for p in problems if not p.startswith("slis.") or
+                        "returns no data" not in p]           # shown as a warning instead
             if problems and not job.get("draft"):
                 # The person's file was refused only because of what the agent changed: say
                 # what is wrong with THEIR file (it was checked before the agent saw it).
@@ -942,7 +965,8 @@ def finish_job(engine_db: Any, app_settings: Any, project_id: str, job: Mapping[
                                    origin=str(job.get("origin") or ""), review=review,
                                    source_id=str(job.get("source_id") or ""),
                                    signal_set_id=str(job.get("signal_set_id") or ""),
-                                   now=job.get("now"), source_meta=job.get("source_meta"))
+                                   now=job.get("now"), source_meta=job.get("source_meta"),
+                                   live=live)
             sid = (job.get("source_meta") or {}).get("source_id")
             if sid:
                 from sqlalchemy import text as sql
@@ -1001,6 +1025,71 @@ def done_event(connection: Any, project_id: str, job_id: str) -> Optional[dict[s
     return dict(row) if isinstance(row, dict) else (json.loads(row) if row else None)
 
 
+#: A draft/import job with no live agent run and no outcome after this long is failed with the
+#: reason (#549 re-test: a draft from a broken build showed "Working" for ever).
+STALE_HOURS = 6
+
+
+def sweep_stale_jobs(engine_db: Any, project_id: str, *, now: Any = None) -> int:
+    """Settle every skill job left without an outcome: one whose agent run ENDED is finished
+    (idempotent, the same finish the worker's hook does); one older than STALE_HOURS whose run
+    is not live (no queued or leased job) is failed, saying why. One sweeper at a time (a
+    transaction-scoped try-lock); returns how many it failed."""
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import text as sql
+
+    from ..services.core import emit_event
+    from . import jobs
+
+    now = now or datetime.now(timezone.utc)
+    with engine_db.begin() as c:
+        if c.dialect.name == "postgresql" and not c.execute(sql(
+                "SELECT pg_try_advisory_xact_lock(hashtext(:k))"),
+                {"k": f"vigil.skill_sweep:{project_id}"}).scalar():
+            return 0
+        rows = c.execute(sql(
+            "SELECT r.id, r.status, r.created_at, r.finalize_ctx->'agent_step'->>'vigil_key' AS k, "
+            "r.finalize_ctx->'agent_step'->'vigil_job' AS job FROM agent_runs r "
+            "WHERE r.project_id = :p AND r.finalize_ctx->'agent_step'->'vigil_job'->>'kind' = "
+            "'skill' AND r.created_at > :since "
+            "AND NOT EXISTS (SELECT 1 FROM events e WHERE e.project_id = r.project_id AND "
+            "  e.event_type = 'vigil.skill_job.finished' AND e.entity_type = 'agent_run' "
+            "  AND e.entity_id = r.id) ORDER BY r.created_at LIMIT 50"),
+            {"p": project_id, "since": now - timedelta(days=30)}).mappings().all()
+    failed = 0
+    for r in rows:
+        key = str(r["k"] or "")
+        if key != _base_key(key) or re.search(r":r\d+$", key):
+            continue                                     # follow-ups belong to their job
+        if str(r["status"] or "") in jobs.ENDED:
+            jobs.on_agent_run_settled(engine_db, str(r["id"]))
+        with engine_db.begin() as c:
+            if done_event(c, project_id, str(r["id"])):
+                continue
+            live = c.execute(sql(
+                "SELECT 1 FROM jobs j JOIN agent_runs a ON a.id = j.payload->>'run_id' "
+                "WHERE j.kind = 'agent.run' AND a.project_id = :p AND starts_with("
+                "a.finalize_ctx->'agent_step'->>'vigil_key', :k) AND j.status NOT IN "
+                "('succeeded', 'failed', 'cancelled', 'deadlettered', 'completed') LIMIT 1"),
+                {"p": project_id, "k": key}).first()
+            age = now - r["created_at"]
+            if live or age < timedelta(hours=STALE_HOURS):
+                continue
+            jobs.lock(c, project_id, f"finish:{key}")
+            if done_event(c, project_id, str(r["id"])):
+                continue
+            job = r["job"] if isinstance(r["job"], dict) else {}
+            emit_event(c, project_id, "vigil.skill_job.finished", str(job.get("actor") or "vigil"),
+                       "agent_run", str(r["id"]),
+                       {"job_id": str(r["id"]), "status": "failed", "problems": [],
+                        "error": f"this job stopped without an outcome: its agent run is "
+                                 f"{r['status'] or 'gone'} and nothing has run for it in "
+                                 f"{int(age.total_seconds() // 3600)} h; start it again"})
+            failed += 1
+    return failed
+
+
 def recent_jobs(connection: Any, project_id: str, limit: int = 8) -> list[dict[str, Any]]:
     """The newest Draft with BOSS / import / repo jobs and how each ended (#549 re-test P-2: a
     failed draft was visible only to whoever polled its job): running, proposed (with its
@@ -1012,10 +1101,11 @@ def recent_jobs(connection: Any, project_id: str, limit: int = 8) -> list[dict[s
         "finalize_ctx->'agent_step'->>'vigil_key' AS vkey FROM agent_runs "
         "WHERE project_id = :p AND finalize_ctx->'agent_step'->'vigil_job'->>'kind' = 'skill' "
         "AND NOT (finalize_ctx->'agent_step'->>'vigil_key' LIKE :fin "
-        "         OR finalize_ctx->'agent_step'->>'vigil_key' LIKE :fix) "
+        "         OR finalize_ctx->'agent_step'->>'vigil_key' LIKE :fix "
+        "         OR finalize_ctx->'agent_step'->>'vigil_key' ~ :retry) "
         "ORDER BY created_at DESC LIMIT :n"),
         {"p": project_id, "n": int(max(1, min(limit, 50))), "fin": "%:final",
-         "fix": "%:fix"}).mappings().all()
+         "fix": "%:fix", "retry": ":r[0-9]+$"}).mappings().all()
     out = []
     for r in rows:
         job = r["job"] if isinstance(r["job"], dict) else {}
@@ -1062,14 +1152,40 @@ def job_status(connection: Any, project_id: str, job_id: str) -> dict[str, Any]:
     return {"job_id": job_id, "status": "running", "agent_run_status": run["status"]}
 
 
+#: How much of the org's signal catalogue a skill author is shown (signal sets, signals each).
+FACT_SETS = 6
+FACT_SIGNALS = 60
+
+
 def _facts(connection: Any, org_id: str, *, signal_set_id: str, existing: Any = None,
            name: str = "", services: Sequence[str] = ()) -> dict[str, Any]:
+    """What the skill author writes FROM: the org's real signal sets (their exact signal ids,
+    titles, kinds and queries) and metric sources. An SLI's ``signal`` must be one of these ids
+    (#549 re-test: a draft invented ``p99_latency_ms`` and every live check said "no data")."""
+    from . import sources_config as sc
     from . import tasks as tk
 
-    sset = tk.get_signal_set(connection, org_id, signal_set_id) if signal_set_id else None
-    sigs = [{k: s.get(k) for k in ("id", "title", "kind", "direction", "unit", "query", "plane")}
-            for s in (sset or {}).get("signals") or []]
+    def signals_of(sset: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        return [{k: s.get(k) for k in ("id", "title", "kind", "direction", "unit", "query",
+                                       "plane")}
+                for s in (sset or {}).get("signals") or []][:FACT_SIGNALS]
+
+    chosen = tk.get_signal_set(connection, org_id, signal_set_id) if signal_set_id else None
+    sets = []
+    for row in ([chosen] if chosen else
+                [tk.get_signal_set(connection, org_id, str(x["id"]))
+                 for x in tk.list_signal_sets(connection, org_id)[:FACT_SETS]]):
+        if row:
+            sets.append({"signal_set_id": row.get("id"), "name": row.get("name"),
+                         "signals": signals_of(row)})
+    sources = [{"source_id": x.get("id"), "name": x.get("name"), "kind": x.get("kind")}
+               for x in sc.list_sources(connection, org_id)][:10]
+    sigs = [s for st in sets for s in st["signals"]][:FACT_SIGNALS]
     return {"org_id": org_id, "name": name, "services": list(services), "signals": sigs,
+            "signal_sets": sets, "metric_sources": sources,
+            "signal_rule": ("Every SLI's signal MUST be one of the signal ids listed in "
+                            "vigil_signal_sets (exactly as written); never invent a signal name. "
+                            "If no listed signal fits, leave that SLI out and say so in notes."),
             "existing": existing or None}
 
 
@@ -1219,25 +1335,48 @@ def default_source(connection: Any, org_id: str, skill_key: str = "") -> tuple[s
 def _finish(connection: Any, app_settings: Any, org_id: str, project_id: str, doc: Mapping, *,
             actor: str, origin: str, review: Mapping, source_id: str, signal_set_id: str,
             now: Optional[int], source_meta: Optional[Mapping] = None,
-            by_agent: bool = True) -> dict[str, Any]:
+            by_agent: bool = True, live: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     doc = normalise(doc)
     problems = validate(doc) + substance_problems(doc)
     if problems:
         raise SkillError(f"the health skill is not valid: {problems[0]}", problems=problems)
-    # THE LIVE CHECK IS ON BY DEFAULT: with no source named, the source of a task that uses the
-    # skill (else the org's) is checked; only an org with no metric source at all skips it.
-    if not source_id:
-        source_id, found_set = default_source(connection, org_id,
-                                              skill_key_for(str(doc.get("name") or "")))
-        signal_set_id = signal_set_id or found_set
-    live = (validate_live(connection, app_settings, org_id, doc, source_id=source_id,
-                          signal_set_id=signal_set_id, now=now) if source_id else
-            {"ok": False, "checks": [], "error": "no metric source to check against: add one "
-                                                 "in Signals first"})
+    if live is None:
+        live = live_for(connection, app_settings, org_id, doc, source_id=source_id,
+                        signal_set_id=signal_set_id, now=now)
     return propose(connection, app_settings, org_id, project_id, doc,
                    actor=f"agent:{_author_key()}" if by_agent else actor, origin=origin,
                    live=live, review=review,
                    source_meta=source_meta)
+
+
+def live_for(connection: Any, app_settings: Any, org_id: str, doc: Mapping[str, Any], *,
+             source_id: str = "", signal_set_id: str = "", now: Optional[int] = None
+             ) -> dict[str, Any]:
+    """THE LIVE CHECK IS ON BY DEFAULT: with no source named, the source of a task that uses the
+    skill (else the org's) is checked; only an org with no metric source at all skips it."""
+    if not source_id:
+        source_id, found_set = default_source(connection, org_id,
+                                              skill_key_for(str(doc.get("name") or "")))
+        signal_set_id = signal_set_id or found_set
+    if not source_id:
+        return {"ok": False, "checks": [], "error": "no metric source to check against: add one "
+                                                    "in Signals first"}
+    return validate_live(connection, app_settings, org_id, doc, source_id=source_id,
+                         signal_set_id=signal_set_id, now=now)
+
+
+def no_data_problems(live: Optional[Mapping[str, Any]]) -> list[str]:
+    """The live check's SLIs that returned no data, as problems the author can fix (a signal
+    that is not in the signal set, a query that matches nothing). A timeout is not one."""
+    out = []
+    for c in (live or {}).get("checks") or []:
+        note = str(c.get("note") or "")
+        if c.get("returns_data") or note.startswith(("timed out", "not checked")):
+            continue
+        out.append(f"slis.{c.get('sli')}: the signal {c.get('signal')!r} returns no data from "
+                   f"the metric source ({note or 'no data'}); use one of the signal ids in "
+                   "vigil_signal_sets, exactly as written")
+    return out
 
 
 def _author_key() -> str:

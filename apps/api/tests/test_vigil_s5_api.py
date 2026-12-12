@@ -394,6 +394,8 @@ def test_the_demo_task_runs_end_to_end_with_agents_tickets_root_cause_and_feedba
     with engine.begin() as c:
         tot = runs.row(c, vrid)["counts"]
     assert int(tot.get("investigate_tokens") or 0) > 0, tot
+    with engine.begin() as c:
+        assert int(tot["report_version"]) == int(runs.row(c, vrid)["version"]) == 3, tot
     assert int(tot["agent_tokens"]) >= int(tot["investigate_tokens"]) + int(
         tot.get("root_cause_tokens") or 0), tot
     view = client.get(f"/v1/vigil/agent-runs/{arun}")

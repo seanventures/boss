@@ -321,6 +321,11 @@ def _key(scope: Mapping[str, Any], pid: str) -> str:
     return f"{scope.get('vigil_run_id')}:rc:{pid}"
 
 
+#: How many automatic root causes of one run are in flight at once. One: an engine's account is
+#: shared, and parallel sessions hit its rate limit (a transient refusal is also retried, jobs.py).
+AUTO_CONCURRENCY = 1
+
+
 def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[str, Any],
                 problem_ids: Sequence[str], *, actor: str = "vigil") -> dict[str, Any]:
     """ONE PASS of the automatic root causes (``vigil.root_cause``), never waiting on a model:
@@ -361,6 +366,12 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
         key = _key(scope, pid)
         if jobs.find(connection, project_id, key) is None:
             in_flight = len(pending)
+            if in_flight >= AUTO_CONCURRENCY:
+                # ONE AT A TIME (#549 re-test 1a): three Codex sessions at once were refused
+                # "429 Too Many Requests" and every card came back incomplete. The next one is
+                # admitted on a later tick, once this one has ended.
+                pending.append(pid)
+                continue
             if float(rc.budget_usd) >= 0 and (
                     spent["usd"] + ESTIMATE_USD * (in_flight + 1) > float(rc.budget_usd)):
                 skipped.append({"problem_id": pid,

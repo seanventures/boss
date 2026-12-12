@@ -108,6 +108,13 @@ def execute(engine: Any, settings: Any, *, kind: str, job_id: str, run_id: str, 
                     c.execute(text("UPDATE agent_runs SET status = 'failed', error = :e, "
                                    "updated_at = now() WHERE id = :r"),
                               {"r": run_id, "e": f"{type(exc).__name__}: {exc}"[:2000]})
+                else:
+                    # The kernel already settled it 'failed' (its mirror), without saying why:
+                    # the reason is recorded too, so a reader (and a retry decision) can see it.
+                    c.execute(text("UPDATE agent_runs SET error = :e, updated_at = now() "
+                                   "WHERE id = :r AND status = 'failed' AND "
+                                   "COALESCE(error, '') = ''"),
+                              {"r": run_id, "e": f"{type(exc).__name__}: {exc}"[:2000]})
                 thread_runs.finish(c, run_id, "failed")
                 _settled_hooks(c, run_id)
             _after_commit(engine, run_id)

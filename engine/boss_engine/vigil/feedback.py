@@ -58,11 +58,26 @@ def learning_text(text: str, *, names: tuple[str, ...] = (), name_hashes: tuple 
     from ..services.redaction import redact
     from .redact import drop_names, metric_free
 
-    out = redact(str(text or ""))[0]
+    # VERSIONS AND RELEASE NAMES STAY WHOLE (#549 re-test: "r2026.12" became "r2<n>"): a
+    # release or version (r2026.12, v1.2.3, 1.2.3) is shielded from the masks; plain numbers
+    # (5%, 420 ms) still become <n>, and metric names are still replaced.
+    kept: list[str] = []
+
+    def keep(m: "re.Match[str]") -> str:
+        kept.append(m.group(0))
+        return f"\u2063V{len(kept) - 1}\u2063"
+
+    out = _VERSION.sub(keep, str(text or ""))
+    out = redact(out)[0]
     out = drop_names(out, name_hashes, names)
     out = metric_free(out, metric_names)
     out = _NUM.sub("<n>", out)
+    out = re.sub("\u2063V(\\d+)\u2063", lambda m: kept[int(m.group(1))], out)
     return re.sub(r"\s+", " ", out).strip()[:400]
+
+
+_VERSION = re.compile(r"\b(?:[rRvV]|rel|release-?)\d+(?:\.\d+)+(?:-[A-Za-z][\w.]*)?\b"
+                      r"|(?<![\d.])\b\d+\.\d+\.\d+\b(?!\.\d)")
 
 
 def run_vocabulary(connection: Any, app_settings: Any, folder: Any) -> dict[str, tuple]:

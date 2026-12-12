@@ -1042,7 +1042,9 @@ export type HealthSkillModel = { name?: string; version?: string | number; servi
                                  [k: string]: unknown };
 export type SkillProposal = { skill_key: string; status: string; decision_id: string; consent_id: string; diff: string; origin: string;
                               live: { ok: boolean; checks?: { sli?: string; signal?: string; returns_data?: boolean; plausible?: boolean; note?: string }[]; error?: string } | null;
-                              review: { by?: string; note?: string } | null; document: string };
+                              review: { by?: string; note?: string } | null; document: string;
+                              /** Said before approving, e.g. "no SLI returns any data" (#549 re-test). */
+                              warnings?: string[] };
 /** A Draft with BOSS / import / repo job: the skill-author agent runs on the worker (S5, N-2). */
 export type SkillJob = { job_id: string | null; status: "running" | "proposed" | "failed"; agent_run_status?: string;
                          proposal?: SkillProposal; error?: string; problems?: string[];

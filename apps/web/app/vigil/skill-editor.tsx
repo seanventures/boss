@@ -104,6 +104,7 @@ export function ProposalView({ p }: { p: SkillProposal }) {
             <ArrowSquareOut size={15} aria-hidden />Answer in Approvals</a>
         ) : null}
       </div>
+      {(p.warnings ?? []).map((w) => <p key={w} className="vg-err" role="status" data-testid="vg-skill-proposal-warning">{w}</p>)}
       {p.review ? <p className="vg-note"><b>{p.review.by ?? "Reviewer"}:</b> {p.review.note}</p> : null}
       <LiveChecks live={p.live} />
       {p.document ? (

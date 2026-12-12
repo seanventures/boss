@@ -1141,8 +1141,15 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         org = _org(request)
         with begin(engine) as c:
             found = ops_mod.find(c, org)
-            if found is None:
-                return {"jobs": []}
+        if found is None:
+            return {"jobs": []}
+        # Jobs left without an outcome are settled first (one sweeper at a time): an ended run
+        # is finished, one stale for hours is failed with why — never "Working" for ever.
+        try:
+            hs.sweep_stale_jobs(engine, found["project_id"])
+        except Exception:  # noqa: BLE001 — the list is still read; the next read sweeps again
+            pass
+        with begin(engine) as c:
             return {"jobs": hs.recent_jobs(c, found["project_id"])}
 
     @router.get("/health-skills/{skill_key}")

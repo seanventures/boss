@@ -283,7 +283,7 @@ def test_the_root_cause_step_never_waits_on_a_model_and_reuses_cards(tmp_path, m
     folder = RunFolder(LocalStore(tmp_path), run_prefix("o", "t", "p", "vr_1"), run_id="vr_1",
                        org_id="o", task_id="t", period="p", created_at=now, expires_at=now)
     probs = [{"id": f"p{i}", "start": 0, "end": 60, "services": ["s"], "regions": ["r"]}
-             for i in (1, 2, 3)]
+             for i in (1, 2, 3, 4)]
     folder.put("problems.json", pl.dumps({"problems": probs}))
     folder.put("report/v1.json", pl.dumps({"problems": {"new": [
         {"id": p["id"], "title": p["id"], "severity": 90, "verdict": "confirmed",
@@ -308,14 +308,20 @@ def test_the_root_cause_step_never_waits_on_a_model_and_reuses_cards(tmp_path, m
     scope = {"settings": VigilSettings.from_dict({"root_cause": {
         "engine": "scripted", "budget_usd": 5.0}}).to_dict(), "report_version": 1,
         "vigil_run_id": "vr_1", "project_id": "ops"}
-    with pytest.raises(CapabilityWaitError, match="1 root-cause agent run"):
+    with pytest.raises(CapabilityWaitError, match="2 root-cause agent run"):
         rootcause.run_step(None, None, folder, scope, ["p1", "p2", "p3"])
-    assert steps == ["vr_1:rc:p2", "vr_1:rc:p3"]               # p1's card is reused
+    # p1's card is reused; p2 is in flight, so p3 waits its turn (one at a time, #549 re-test:
+    # parallel Codex sessions were rate-limited).
+    assert steps == ["vr_1:rc:p2"]
+    states["vr_1:rc:p2"] = None                                # p2 ended: p3 is admitted
+    monkeypatch.setattr(rootcause, "rerender", lambda *a, **k: {"report_version": 2})
+    rootcause.run_step(None, None, folder, scope, ["p1", "p2", "p3"])
+    assert steps == ["vr_1:rc:p2", "vr_1:rc:p2", "vr_1:rc:p3"]
     assert pl.read_json(folder, "rca/p3.json")["status"] == "proposed"
     hist = pl.read_json(folder, "rca/history/p3.json")["attempts"]
     assert hist[0]["agent_run_id"] == "arun_p3"
     # Over budget (the run's cumulative spend counts): nothing new is admitted.
     tight = {**scope, "settings": VigilSettings.from_dict({"root_cause": {
         "engine": "scripted", "budget_usd": 1.0}}).to_dict()}
-    got = rootcause.investigate(None, None, folder, tight, ["p2"])
+    got = rootcause.investigate(None, None, folder, tight, ["p4"])
     assert got["skipped"] and "$1.20 spent" in got["skipped"][0]["why"]

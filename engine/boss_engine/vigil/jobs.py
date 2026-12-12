@@ -25,6 +25,7 @@ is the result "no answer", with the reason and the partial findings.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import Any, Callable, Mapping, Optional, Sequence
 
@@ -220,7 +221,10 @@ def acting_for_key(connection: Any, project_id: str, key: str) -> Any:
 
     from ..identity import lineage
 
-    suffix = next((x for x in (":final", ":fix") if key.endswith(x)), "")
+    import re as _re
+
+    m = _re.search(r"(:final|:fix|:r\d+)$", key)
+    suffix = m.group(1) if m else ""
     if suffix:
         first = find(connection, project_id, key[:-len(suffix)])
         if first is not None:
@@ -233,7 +237,7 @@ def acting_for_key(connection: Any, project_id: str, key: str) -> Any:
                 if got is not None and not got.system and \
                         got.principal_id != lineage.SYSTEM_PRINCIPAL:
                     return got
-        key = key[:-len(suffix)]
+        return acting_for_key(connection, project_id, key[:-len(suffix)])
     if key.startswith("vr_"):
         return acting_for_run(connection, key.split(":", 1)[0])
     return None
@@ -319,43 +323,162 @@ def merged(first: Answer, final: Optional[Answer]) -> Answer:
                   ran_as={"final_answer_run_id": final.agent_run_id})
 
 
-def final_ask(first: Answer) -> str:
+#: A run that ended on a TRANSIENT provider refusal (rate limit, overload) is run again, at most
+#: this many times, keyed ``<key>:r1``, ``<key>:r2`` (#549 re-test 1a: three Codex sessions at
+#: once got "429 Too Many Requests" and every card came back incomplete).
+TRANSIENT_RETRIES = 2
+_TRANSIENT = ("429", "too many requests", "rate limit", "rate_limit", "ratelimit", "overloaded",
+              "529", "503 service unavailable", "temporarily unavailable", "try again later")
+#: What a final-answer turn is told of the first run's work: each tool result capped, all capped.
+NOTE_CAP = 700
+NOTES_CAP = 6000
+
+
+def transient(row: Optional[Mapping[str, Any]]) -> bool:
+    """Did this run end on a provider's transient refusal (a rate limit, an overload)?"""
+    if not row or str(row.get("status") or "") != "failed":
+        return False
+    said = f"{row.get('error') or ''} {row.get('output_text') or ''}".lower()
+    return any(t in said for t in _TRANSIENT)
+
+
+def findings_of(connection: Any, run_id: str) -> str:
+    """What a run found before it stopped, for its final-answer turn: its own notes (the text it
+    wrote between tool calls) and every tool it called with what came back — summarised, each
+    capped at NOTE_CAP and the whole at NOTES_CAP. A failed run has no output text; its work is
+    in its messages (#549 re-test 1a: the follow-up was told "(none)")."""
+    from sqlalchemy import text
+
+    if connection is None or not run_id:
+        return ""
+    row = connection.execute(text(
+        "SELECT messages, transcript, output_text FROM agent_runs WHERE id = :i"),
+        {"i": run_id}).mappings().first()
+    if row is None:
+        return ""
+    msgs = _jsonb(row["messages"]) if not isinstance(row["messages"], list) else row["messages"]
+    names: dict[str, str] = {}
+    parts: list[str] = []
+    for m in msgs if isinstance(msgs, list) else []:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        if role == "assistant":
+            for call in m.get("tool_calls") or []:
+                fn = (call or {}).get("function") or {}
+                names[str((call or {}).get("id") or "")] = (
+                    f"{fn.get('name') or '?'}({str(fn.get('arguments') or '')[:160]})")
+            said = _text_of(m.get("content"))
+            if said.strip():
+                parts.append("NOTE: " + said.strip()[:NOTE_CAP])
+        elif role == "tool":
+            body = _text_of(m.get("content"))
+            parts.append(f"TOOL {names.get(str(m.get('tool_call_id') or ''), m.get('name') or '?')}"
+                         f" -> {_result_of(body)[:NOTE_CAP]}")
+    if not parts:
+        for t in _jsonb(row["transcript"]) if not isinstance(row["transcript"], list) \
+                else row["transcript"]:
+            if isinstance(t, dict) and (t.get("tool") or t.get("tool_name")):
+                parts.append(f"TOOL {t.get('tool') or t.get('tool_name')}"
+                             f"({json.dumps(t.get('args') or {})[:160]}) -> "
+                             f"{_result_of(str(t.get('result_preview') or t.get('preview') or ''))[:NOTE_CAP]}")
+    if str(row["output_text"] or "").strip():
+        parts.append("NOTE: " + str(row["output_text"]).strip()[-NOTE_CAP:])
+    out, used = [], 0
+    for p in parts:
+        if used + len(p) > NOTES_CAP:
+            out.append(f"... ({len(parts) - len(out)} more not shown)")
+            break
+        out.append(p)
+        used += len(p) + 1
+    return "\n".join(out)
+
+
+def _text_of(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(str(c.get("text") or "") for c in content if isinstance(c, dict))
+    return str(content or "")
+
+
+def _result_of(body: str) -> str:
+    """A tool's answer without the invocation envelope (a skill invocation's ``result``)."""
+    try:
+        got = json.loads(body)
+    except (TypeError, ValueError):
+        return body
+    if isinstance(got, dict):
+        for k in ("result", "output", "data"):
+            if got.get(k) not in (None, "", {}, []):
+                inner = got[k]
+                if isinstance(inner, dict) and "summary" in inner:
+                    inner = {"summary": inner["summary"], **{x: inner[x] for x in list(inner)[:6]
+                                                             if x != "summary"}}
+                return json.dumps(inner, default=str)
+        if got.get("error") or got.get("reason"):
+            return f"failed: {got.get('error') or got.get('reason')}"
+    return json.dumps(got, default=str)
+
+
+def final_ask(first: Answer, notes: str = "") -> str:
     return ("FINAL ANSWER NOW. You were investigating this and stopped before giving your "
             "answer. Do not call any more tools. Using only what you already found (your notes "
-            "are below), give the answer now: fill every field you can, and say plainly in "
-            "'reason' what you could not establish.\n\nYOUR NOTES SO FAR:\n"
-            + (first.summary.strip()[-3000:] or "(none)"))
+            "and the tool results below), give the answer now: fill every field you can, and "
+            "say plainly in 'reason' what you could not establish.\n\nWHAT YOU FOUND:\n"
+            + ((notes or first.summary.strip()[-3000:]) or "(nothing was recorded)"))
 
 
 def step(connection: Any, app_settings: Any, project_id: str, *, key: str, role: str,
          engine: str, model: str, ask: str, facts: Mapping[str, Any],
          produces: Sequence[str], skills: Sequence[str] = (), max_steps: int = 12,
          actor: str = "vigil", job: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
-    """One agent's progress for a workflow step, idempotent: admit if not yet admitted; when it
-    ended without an answer, admit its final-answer run; report pending or the (merged) answer.
-    Returns {"status": pending | ended, "answer": Answer | None, "run_id"}."""
-    first = state(connection, project_id, key, produces)
-    if first["status"] == "none":
-        rid = admit(connection, app_settings, project_id, key=key, role=role, engine=engine,
-                    model=model, ask=ask, facts=facts, produces=produces, skills=skills,
-                    max_steps=max_steps, actor=actor, job=job)
-        return {"status": "pending", "run_id": rid, "answer": None}
-    if first["status"] == "pending":
-        return first
+    """One agent's progress for a workflow step, idempotent: admit if not yet admitted; a run
+    that ended on a transient provider refusal is run again (``:r1``, ``:r2``); when the run
+    ended without an answer, admit its final-answer run, told what the run found; report
+    pending or the (merged) answer. Returns {"status": pending | ended, "answer": Answer |
+    None, "run_id"} — ``run_id`` and the answer's ``agent_run_id`` are always the FIRST run's
+    (the one a caller was given), whatever retries followed."""
+    base = state(connection, project_id, key, produces)
+    base_id = base["run_id"]
+    cur_key, first = key, base
+    for n in range(1, TRANSIENT_RETRIES + 1):
+        if first["status"] == "none":
+            rid = admit(connection, app_settings, project_id, key=cur_key, role=role,
+                        engine=engine, model=model, ask=ask, facts=facts, produces=produces,
+                        skills=skills, max_steps=max_steps, actor=actor, job=job)
+            return {"status": "pending", "run_id": base_id or rid, "answer": None}
+        if first["status"] == "pending":
+            return {**first, "run_id": base_id or first["run_id"]}
+        if not transient(find(connection, project_id, cur_key)):
+            break
+        cur_key = f"{key}:r{n}"
+        first = state(connection, project_id, cur_key, produces)
+    else:
+        if first["status"] == "none":
+            rid = admit(connection, app_settings, project_id, key=cur_key, role=role,
+                        engine=engine, model=model, ask=ask, facts=facts, produces=produces,
+                        skills=skills, max_steps=max_steps, actor=actor, job=job)
+            return {"status": "pending", "run_id": base_id or rid, "answer": None}
+        if first["status"] == "pending":
+            return {**first, "run_id": base_id}
     ans: Answer = first["answer"]
+    if cur_key != key:
+        ans = dataclasses.replace(ans, agent_run_id=str(base_id or ans.agent_run_id),
+                                  ran_as={**ans.ran_as, "retried_as": first["run_id"]})
     if ans.answered or ans.status in ("cancelled", "denied"):
-        return first
-    fkey = f"{key}:final"
+        return {"status": "ended", "run_id": base_id, "answer": ans}
+    fkey = f"{cur_key}:final"
     final = state(connection, project_id, fkey, produces)
     if final["status"] == "none":
         admit(connection, app_settings, project_id, key=fkey, role=role, engine=engine,
-              model=model, ask=final_ask(ans), facts={}, produces=produces, skills=skills,
-              max_steps=FINAL_STEPS, actor=actor, job=job)
-        return {"status": "pending", "run_id": first["run_id"], "answer": None}
+              model=model, ask=final_ask(ans, findings_of(connection, first["run_id"])),
+              facts={}, produces=produces, skills=skills, max_steps=FINAL_STEPS, actor=actor,
+              job=job)
+        return {"status": "pending", "run_id": base_id, "answer": None}
     if final["status"] == "pending":
-        return {"status": "pending", "run_id": first["run_id"], "answer": None}
-    return {"status": "ended", "run_id": first["run_id"],
-            "answer": merged(ans, final["answer"])}
+        return {"status": "pending", "run_id": base_id, "answer": None}
+    return {"status": "ended", "run_id": base_id, "answer": merged(ans, final["answer"])}
 
 
 def spent_on(connection: Any, project_id: str, prefix: str) -> dict[str, float]:
