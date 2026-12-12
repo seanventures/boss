@@ -569,10 +569,27 @@ def _link_standing(connection: Any, project_id: str, schedule_id: str, ctx: Any)
                                   db=connection)]
     if not standing:
         return
-    g = sorted(standing, key=lambda x: (x.expires_at is None, x.expires_at))[-1]
-    connection.execute(text(
+    # THE NARROWEST grant that covers Vigil's agents: fewest agents, permissions, projects and
+    # resources, then the soonest to expire — never a broader authority than the schedule needs.
+    def breadth(x: Any) -> tuple:
+        far = datetime.max.replace(tzinfo=timezone.utc)
+        return (len(x.agent_ids), len(x.permissions), len(x.project_ids) or 10_000,
+                len(json.dumps(dict(x.resources or {}), default=str)), x.expires_at or far,
+                x.id)
+
+    g = sorted(standing, key=breadth)[0]
+    linked = connection.execute(text(
         "UPDATE workflow_schedules SET on_behalf_of = :o, grant_id = :g WHERE id = :i "
-        "AND on_behalf_of IS NULL"), {"o": ctx.principal.id, "g": g.id, "i": schedule_id})
+        "AND on_behalf_of IS NULL"), {"o": ctx.principal.id, "g": g.id, "i": schedule_id}).rowcount
+    if linked:
+        from ..identity import audit
+
+        audit.record(audit.SecurityEvent.from_context(
+            ctx, "vigil.schedule.grant_linked", audit.Outcome.SUCCESS,
+            target_type="workflow_schedule", target_id=schedule_id,
+            scope=f"project:{project_id}",
+            details={"schedule_id": schedule_id, "grant_id": g.id, "project_id": project_id,
+                     "linked_by": str(ctx.principal.id)}), db=connection)
 
 
 def create_task(connection: Any, app_settings: Any, org_id: str, definition: Mapping[str, Any],

@@ -384,6 +384,13 @@ def enforce(monkeypatch):
     monkeypatch.setattr(get_settings(), "authz_mode", "enforce")
 
 
+def _person(c, oid, status="active"):
+    pid_ = f"usr_{uuid.uuid4().hex[:12]}"
+    c.execute(text("INSERT INTO identity_principals (id, org_id, kind, status, display_name) "
+                   "VALUES (:i, :o, 'user', :s, 'Vigil tester')"), {"i": pid_, "o": oid, "s": status})
+    return pid_
+
+
 def test_a_run_now_runs_its_agents_for_the_person_who_pressed_it(pg, ops, enforce):
     """#549 re-test P-1: the root cause of a Run now is admitted on the worker, where nobody is
     acting; it acts for the person who pressed Run now (recorded at start), never for nobody.
@@ -392,7 +399,8 @@ def test_a_run_now_runs_its_agents_for_the_person_who_pressed_it(pg, ops, enforc
 
     oid, pid = ops
     with pg.begin() as c:
-        vrid = _vigil_run(c, oid, pid, trigger="run_now", obo="usr_pressed")
+        pressed = _person(c, oid)
+        vrid = _vigil_run(c, oid, pid, trigger="run_now", obo=pressed)
     with pg.connect() as c:
         rid = jobs.admit(c, get_settings(), pid, key=f"{vrid}:rc:p1", role="root_cause",
                          engine="scripted", model="", ask="ROOT CAUSE. Find it.",
@@ -402,8 +410,18 @@ def test_a_run_now_runs_its_agents_for_the_person_who_pressed_it(pg, ops, enforc
                          facts={}, produces=["cause"])
     for r in (rid, fid):
         got = _job_identity(pg, r)
-        assert got["on_behalf_of"] == "usr_pressed" and not got["on_behalf_system"], got
+        assert got["on_behalf_of"] == pressed and not got["on_behalf_system"], got
     _drop_jobs(pg, rid, fid)
+    # Re-checked at every admission: a person no longer active is no longer acted for.
+    from boss_engine.vigil import agents
+
+    with pg.begin() as c:
+        c.execute(text("UPDATE identity_principals SET status = 'disabled' WHERE id = :i"),
+                  {"i": pressed})
+    with pg.connect() as c, pytest.raises(agents.AgentError, match="no longer an active member"):
+        jobs.admit(c, get_settings(), pid, key=f"{vrid}:rc:p2", role="root_cause",
+                   engine="scripted", model="", ask="ROOT CAUSE. Find it.", facts={},
+                   produces=["cause"])
 
 
 def test_a_run_with_nobody_behind_it_is_refused_saying_so(pg, ops, enforce):
@@ -589,37 +607,113 @@ def test_an_invalid_file_the_agent_cannot_fix_fails_with_the_files_own_problems(
         "the health skill is not valid: exclude_signals"), done
 
 
-def test_a_failed_runs_card_is_closed_when_a_newer_run_of_the_same_work_completed(pg, ops):
-    """#549 re-test: a stale "Done — retry" card would re-run work a newer run already did. A
-    failed workflow run superseded by a newer completed run of the same work (same workflow,
-    same input, a schedule's firing time aside) is settled, and its card withdrawn."""
+def test_a_failed_runs_card_is_closed_only_when_the_same_work_completed_later(pg, ops):
+    """#549 re-test / review: a stale "Done — retry" card would re-run work a newer run already
+    did. Superseded means EXACTLY the same work completed later: the same workflow version, the
+    same input (a scheduled firing's time included) and, for a Vigil run, the same period. A
+    newer run for another week, or on another version, never supersedes it."""
     from boss_engine.services import failure_owner as fo
+    from boss_engine.vigil import tasks
 
     oid, pid = ops
     with pg.begin() as c:
-        defn = c.execute(text("SELECT id FROM workflow_definitions WHERE project_id = :p "
-                              "LIMIT 1"), {"p": pid}).scalar()
-        if defn is None:
-            from boss_engine.vigil import tasks
+        tasks.ensure_workflow(c, pid)
+        defn, version = c.execute(text(
+            "SELECT id, active_version_id FROM workflow_definitions WHERE project_id = :p "
+            "AND workflow_key = :k"), {"p": pid, "k": tasks.WORKFLOW_KEY}).one()
+        other_version = c.execute(text(
+            "INSERT INTO workflow_versions (id, workflow_definition_id, project_id, version, "
+            "spec, status, content_hash, created_by) SELECT :i, workflow_definition_id, "
+            "project_id, version + 100, spec, status, content_hash || '-other', created_by "
+            "FROM workflow_versions WHERE id = :v RETURNING id"),
+            {"i": f"wfv_{uuid.uuid4().hex[:12]}", "v": version}).scalar()
+        tid = f"vt_{uuid.uuid4().hex[:10]}"
+        c.execute(text("INSERT INTO vigil_tasks (org_id, id, project_id, name, created_by) "
+                       "VALUES (:o, :i, :p, 'edge', 'test')"), {"o": oid, "i": tid, "p": pid})
+        n = iter(range(100))
 
-            tasks.ensure_workflow(c, pid)
-            defn = c.execute(text("SELECT id FROM workflow_definitions WHERE project_id = :p "
-                                  "LIMIT 1"), {"p": pid}).scalar()
-        version = c.execute(text("SELECT active_version_id FROM workflow_definitions "
-                                 "WHERE id = :d"), {"d": defn}).scalar()
-        ids = []
-        for i, (status, fired) in enumerate((("failed", "t1"), ("completed", "t2"),
-                                             ("failed", "t3"))):
+        def run(status, inp, *, ver=version, week=None):
             rid = f"wfr_{uuid.uuid4().hex[:12]}"
-            ids.append(rid)
             c.execute(text(
                 "INSERT INTO workflow_runs (id, project_id, workflow_definition_id, "
                 "workflow_version_id, status, input, actor, created_at) VALUES (:i, :p, :d, :v, "
                 ":s, CAST(:in AS jsonb), 'test', now() + make_interval(secs => :n))"),
-                {"i": rid, "p": pid, "d": defn, "v": version, "s": status, "n": i,
-                 "in": '{"task_id": "vt_same", "fired_at": "%s"}' % fired})
-        old, newer, latest = ids
-        assert fo.superseded_by(c, old) == newer
-        assert fo.superseded_by(c, latest) is None          # nothing completed after it
-        assert fo.WorkflowRuns().still_failed(c, {"id": old}) is False
-        assert fo.WorkflowRuns().still_failed(c, {"id": latest}) is True
+                {"i": rid, "p": pid, "d": defn, "v": ver, "s": status, "n": next(n),
+                 "in": __import__("json").dumps(inp)})
+            if week is not None:
+                c.execute(text(
+                    "INSERT INTO vigil_task_runs (workflow_run_id, org_id, task_id, task_version, "
+                    "trigger, period_start, period_end, dry_run, actor) VALUES (:w, :o, :t, 1, "
+                    "'run_now', make_timestamptz(2026, 12, 1, 0, 0, 0) + make_interval(weeks => "
+                    ":k), make_timestamptz(2026, 12, 8, 0, 0, 0) + make_interval(weeks => :k), "
+                    "false, 'test')"), {"w": rid, "o": oid, "t": tid, "k": week})
+            return rid
+
+        sched = {"task_id": tid, "fired_at": "2026-12-07T00:00:00Z"}
+        failed_w49 = run("failed", sched)
+        run("completed", {**sched, "fired_at": "2026-12-14T00:00:00Z"})      # week 50
+        assert fo.superseded_by(c, failed_w49) is None                         # another week
+        assert fo.WorkflowRuns().still_failed(c, {"id": failed_w49}) is True
+
+        now_49 = run("failed", {"task_id": tid}, week=0)
+        run("completed", {"task_id": tid}, week=1)                            # another period
+        run("completed", {"task_id": tid}, ver=other_version, week=0)        # another version
+        assert fo.superseded_by(c, now_49) is None
+        same = run("completed", {"task_id": tid}, week=0)                     # the same work
+        assert fo.superseded_by(c, now_49) == same
+        assert fo.WorkflowRuns().still_failed(c, {"id": now_49}) is False
+
+        never_scoped = run("failed", {"task_id": tid})                         # no period known
+        run("completed", {"task_id": tid}, week=0)
+        assert fo.superseded_by(c, never_scoped) is None
+
+
+def test_a_schedule_links_the_narrowest_covering_grant_and_audits_it(pg, ops, monkeypatch):
+    """#549 review: saving a Vigil task's schedule links the saver's NARROWEST standing grant
+    that covers Vigil's agents (never the broadest or longest-lived), and the link is written to
+    the org's security log: who, which grant, which schedule."""
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace as NS
+
+    from boss_engine.identity import consent, grants
+    from boss_engine.services import workflow_schedules as ws
+    from boss_engine.vigil import tasks
+
+    oid, pid = ops
+    with pg.begin() as c:
+        person = _person(c, oid)
+        tasks.ensure_workflow(c, pid)
+        sched = ws.create(c, project_id=pid, workflow_key=tasks.WORKFLOW_KEY, name="Vigil: edge",
+                          cadence="daily", minute=0, actor="test",
+                          input_data={"task_id": "vt_x", "fired_at": "{{fired_at}}"},
+                          enabled=False)
+    later = datetime.now(timezone.utc) + timedelta(days=400)
+
+    def grant(gid, agents, perms, projects, expires):
+        return NS(id=gid, agent_ids=tuple(agents), permissions=frozenset(perms),
+                  project_ids=tuple(projects), resources={}, expires_at=expires,
+                  task_run_id=None, authority_kind=None)
+
+    broad = grant("dlg_broad", ["agt_v", "agt_r", "agt_x", "agt_y"], ["a", "b", "c"], [], later)
+    narrow = grant("dlg_narrow", ["agt_v", "agt_r"], ["a"], [pid],
+                   datetime.now(timezone.utc) + timedelta(days=30))
+    monkeypatch.setattr(grants, "for_person", lambda pid_, db=None: [broad, narrow])
+    monkeypatch.setattr(grants, "covers", lambda g, **k: True)
+    monkeypatch.setattr(grants, "is_boss_kept_authority", lambda g: False)
+    monkeypatch.setattr(consent, "_agents", lambda c, p, keys: [NS(agent_id="agt_v"),
+                                                                NS(agent_id="agt_r")])
+    ctx = NS(principal=NS(id=person, org_id=oid, kind=NS(value="user")), run_token=None,
+             on_behalf_of=None, chain=NS(to_boss_chain=lambda: []), credential=None,
+             session=None, ip=None, user_agent=None, request_id=None, is_human_session=True)
+    with pg.begin() as c:
+        tasks._link_standing(c, pid, sched["id"], ctx)
+    with pg.begin() as c:
+        row = c.execute(text("SELECT on_behalf_of, grant_id FROM workflow_schedules WHERE id = :i"),
+                        {"i": sched["id"]}).mappings().one()
+        ev = c.execute(text(
+            "SELECT actor_principal_id, target_id, details FROM identity_security_events WHERE "
+            "org_id = :o AND event_type = 'vigil.schedule.grant_linked'"), {"o": oid}
+        ).mappings().all()
+    assert (row["on_behalf_of"], row["grant_id"]) == (person, "dlg_narrow"), row
+    assert len(ev) == 1 and ev[0]["actor_principal_id"] == person
+    assert ev[0]["target_id"] == sched["id"] and ev[0]["details"]["grant_id"] == "dlg_narrow"

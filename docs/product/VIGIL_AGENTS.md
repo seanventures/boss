@@ -62,8 +62,13 @@ transaction:
   final-answer or correction turn) acts for the run's authority: Run now / rerun / dry run → the
   person who pressed it (`vigil_task_runs.on_behalf_of`, with their grant when their session had
   one); a scheduled run → its schedule's standing grant (`consent.schedule_acting`, re-checked at
-  the admission). Saving a task's schedule while signed in links the person's standing grant that
-  covers Vigil's agents. A run with nobody behind it is refused, saying so — never run as nobody.
+  the admission). A person acted for without a grant is re-checked at every admission (still an
+  active member of the org). Saving a task's schedule while signed in links the person's
+  NARROWEST standing grant that covers Vigil's agents, audited as `vigil.schedule.grant_linked`.
+  A run with nobody behind it is refused, saying so — never run as nobody.
+- **A failed run's "Done — retry" card** is withdrawn only when exactly the same work completed
+  later: the same workflow version, the same input (a scheduled firing's time included) and,
+  for a Vigil run, the same period. Another week or another version never supersedes it.
 - **Spend.** `vigil_runs.counts` holds the run's agent spend, always recomputed from its agent
   runs: `agent_usd`, `agent_tokens`, `agent_runs` (every agent of the run, Investigate included)
   and per kind `validator_usd`/`_tokens`, `root_cause_usd`/`_tokens`, `investigate_usd`/`_tokens`.

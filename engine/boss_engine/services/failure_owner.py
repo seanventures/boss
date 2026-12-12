@@ -629,17 +629,24 @@ def _refused_by_a_person(output: Any) -> Any:
 
 
 def superseded_by(c: Any, run_id: str) -> Optional[str]:
-    """A NEWER run of the same work that completed: the same workflow, the same input (a
-    schedule's firing time aside), started after this one. Its failed predecessor is not owed a
-    retry — pressing "Done — retry" on it would re-run work already done (#549 re-test: a
-    Vigil run's lease-expired card stayed pending after the task's next run completed)."""
+    """A NEWER run of EXACTLY the same work that completed: the same workflow VERSION, the same
+    input (a scheduled firing's time included: another week is other work), started after this
+    one — and, for a Vigil task's run, the same reporting period (derived at its scope step;
+    a run that never reached it is never superseded). Its failed predecessor is not owed a
+    retry: pressing "Done — retry" would re-run work already done (#549 re-test). A failed run
+    for a period or version nothing else covers keeps its card."""
     return c.execute(text(
         "SELECT n.id FROM workflow_runs o JOIN workflow_runs n ON n.project_id = o.project_id "
-        "AND n.workflow_definition_id = o.workflow_definition_id AND n.id <> o.id "
+        "AND n.workflow_definition_id = o.workflow_definition_id "
+        "AND n.workflow_version_id = o.workflow_version_id AND n.id <> o.id "
         "AND n.created_at > o.created_at AND n.status = 'completed' "
-        "AND (COALESCE(n.input, '{}'::jsonb) - 'fired_at') = "
-        "    (COALESCE(o.input, '{}'::jsonb) - 'fired_at') "
-        "WHERE o.id = :r ORDER BY n.created_at DESC LIMIT 1"), {"r": run_id}).scalar()
+        "AND COALESCE(n.input, '{}'::jsonb) = COALESCE(o.input, '{}'::jsonb) "
+        "LEFT JOIN vigil_task_runs vo ON vo.workflow_run_id = o.id "
+        "LEFT JOIN vigil_task_runs vn ON vn.workflow_run_id = n.id "
+        "WHERE o.id = :r AND ((vo.workflow_run_id IS NULL AND vn.workflow_run_id IS NULL) "
+        "  OR (vo.period_start IS NOT NULL AND vo.period_end IS NOT NULL "
+        "      AND vn.period_start = vo.period_start AND vn.period_end = vo.period_end)) "
+        "ORDER BY n.created_at DESC LIMIT 1"), {"r": run_id}).scalar()
 
 
 class WorkflowRuns(Surface):

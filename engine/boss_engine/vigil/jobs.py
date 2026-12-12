@@ -186,6 +186,13 @@ def acting_for_run(connection: Any, vigil_run_id: str) -> Any:
                                                  db=connection):
             raise AgentError("the grant of the person who started this run has ended; "
                              "start the run again")
+        if not row["grant_id"]:
+            # No grant: the person's own standing in the org is what is acted on — re-checked
+            # at every admission (a person removed since pressing Run now is no longer acted for).
+            who = grants.principal(connection, str(row["on_behalf_of"]))
+            if who is None or not who.active or str(who.org_id) != str(row["org_id"]):
+                raise AgentError("the person who started this run is no longer an active "
+                                 "member of the organization; start the run again")
         return Acting(principal_id=str(row["on_behalf_of"]), org_id=str(row["org_id"]),
                       grant_id=row["grant_id"] or None)
     if row["trigger"] == "schedule":
