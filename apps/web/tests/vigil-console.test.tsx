@@ -29,6 +29,16 @@ import { countsText, heatRowsFromReport, isDryRun, latestReadable, sparkProps } 
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+// Permissions a test takes away (the real gate otherwise): Health's tabs each need their own.
+const gates = vi.hoisted(() => ({ denied: new Set<string>() }));
+vi.mock("../components/gated", async (orig) => {
+  const real = await orig<typeof import("../components/gated")>();
+  return { ...real, useGate: (p: Parameters<typeof real.useGate>[0], pid?: string | null) => {
+    const g = real.useGate(p, pid);
+    return gates.denied.has(p) ? { ...g, allowed: false } : g;
+  } };
+});
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
   useSearchParams: () => new URLSearchParams(window.location.search),
@@ -542,6 +552,28 @@ function reportDoc() {
 }
 
 describe("Health & Reports", () => {
+  it("keeps Incidents and AI SRE for a role with reliability:read but not vigil:read, and reads no Vigil data for it", async () => {
+    gates.denied = new Set(["vigil:read"]);
+    try {
+      const { HealthHome } = await import("../app/vigil/health-home");
+      await mount(<HealthHome projectId="p1" actor="ceo" incidents={<p data-testid="inc">incidents</p>} />);
+      const tabs = [...host.querySelectorAll('[role="tab"]')].map((t) => t.getAttribute("data-testid"));
+      expect(tabs).toEqual(["vg-tab-incidents", "vg-tab-sre"]);
+      expect(calls.some((c) => c.url.includes("/v1/vigil/"))).toBe(false);
+    } finally { gates.denied = new Set(); }
+  });
+
+  it("hides Incidents and AI SRE from a role without reliability:read", async () => {
+    gates.denied = new Set(["reliability:read"]);
+    routes["/v1/vigil/runs"] = { runs: [] };
+    try {
+      const { HealthHome } = await import("../app/vigil/health-home");
+      await mount(<HealthHome projectId="p1" actor="ceo" />);
+      const tabs = [...host.querySelectorAll('[role="tab"]')].map((t) => t.getAttribute("data-testid"));
+      expect(tabs).toEqual(["vg-tab-health", "vg-tab-reports", "vg-tab-problems"]);
+    } finally { gates.denied = new Set(); }
+  });
+
   it("with no run yet, says so and offers New task", async () => {
     routes["/v1/vigil/runs"] = { runs: [] };
     const { HealthHome } = await import("../app/vigil/health-home");
