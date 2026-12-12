@@ -27,7 +27,7 @@ import { Skeleton } from "../infra/kit";
 import { useGate } from "../../components/gated";
 import { showToast } from "../client-forms";
 import {
-  TIER_WORDS, enginesFrom, enginesUrl, getIn, knobDoc, knobProblem, overridesFrom, settingsProblems, settingsServerErrors, paramDoc, registryUrl, setIn, settingsHistoryUrl,
+  NOISE_PROFILES, TIER_WORDS, enginesFrom, enginesUrl, getIn, knobDoc, knobProblem, overridesFrom, settingsProblems, settingsServerErrors, paramDoc, registryUrl, setIn, settingsHistoryUrl,
   settingsUrl, storeHealthUrl,
   type EngineOption, type SettingsHistory, type SettingsObject, type SettingsRegistry, type SettingsView,
 } from "../../lib/vigil";
@@ -266,6 +266,19 @@ function DetectionCard(ctx: Ctx) {
                aria-label="Sensitivity" onChange={(e) => ctx.set("sensitivity", Number(e.target.value))} />
         <b className="vg-mono" data-testid="vg-sensitivity-value">{sens.toFixed(1)}</b>
         <span className="vg-sub">{sens > 4 ? "more findings" : sens < 4 ? "fewer findings" : "the default"} · thresholds ×{Math.sqrt(4 / sens).toFixed(2)}</span>
+      </Knob>
+      <Knob path="noise.profile" ctx={ctx} label={knobDoc(ctx.reg, "noise.profile")?.label ?? "Noise profile"}>
+        <div className="vg-col" style={{ gap: 6 }}>
+          <div className="vg-chips" data-testid="vg-in-noise">
+            {NOISE_PROFILES.map((p) => (
+              <Chip key={p.key} on={String(getIn(ctx.edited, "noise.profile") ?? "balanced") === p.key} disabled={!ctx.canEdit}
+                    testId={`vg-in-noise-${p.key}`} title={p.rule} onClick={() => ctx.set("noise.profile", p.key)}>{p.name} · {p.rule}</Chip>
+            ))}
+          </div>
+          <span className="vg-sub" data-testid="vg-noise-words">
+            {NOISE_PROFILES.find((p) => p.key === String(getIn(ctx.edited, "noise.profile") ?? "balanced"))?.words}
+            {" "}Every detector needs a sustained deviation; a single-bucket spike is shown as a spike, never as an incident.</span>
+        </div>
       </Knob>
       <Knob path="fdr_q" ctx={ctx}><NumberIn path="fdr_q" ctx={ctx} /></Knob>
       <Knob path="ensemble" ctx={ctx}>

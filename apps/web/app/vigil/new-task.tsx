@@ -17,12 +17,13 @@ import {
 } from "@phosphor-icons/react";
 
 import {
-  SOURCE_KINDS, getIn, groupsUrl, healthSkillsUrl, runCost, regionsUrl, scheduleOf, selectorText, settingsUrl, signalSetsUrl, sourcesUrl, storeHealthUrl,
+  NOISE_PROFILES, SOURCE_KINDS, breachWords, getIn, groupsUrl, healthSkillsUrl, reportUrl, runCost, signalPreviews, signalSetUrl, thresholdWords,
+  type ReportDoc, type ReportProblem, regionsUrl, scheduleOf, selectorText, settingsUrl, signalSetsUrl, sourcesUrl, storeHealthUrl,
   taskRunsUrl, taskUrl, tasksUrl, timezoneSuspect, withSuspect,
   type RegionSelector, type ResolvedSelector, type SettingsView, type SignalDraft, type SignalSet, type SourceKind, type TaskDefinition,
   type HealthSkillItem, type TaskRun, type VigilGroup, type VigilRegion, type VigilSource, type VigilTask,
 } from "../../lib/vigil";
-import { Btn, Card, Chip, Pill, ReadError, useHere, useVigilRead } from "./kit";
+import { Btn, Card, Chip, Pill, ReadError, Spark, useHere, useVigilRead } from "./kit";
 import { DraftSheet } from "./skill-editor";
 import { NotConnected, useConnections } from "./connections";
 import { vgWrite } from "./write";
@@ -61,6 +62,8 @@ export type Draft = {
   retentionDays: number | null;
   budget: number | null;
   periodDays: number;
+  /** The task's noise profile (P1: strict, balanced or sensitive), when it differs from the org's. */
+  noise?: string | null;
   /** Health skills attached (S5: references to the Operations project's skills, current version at each run). */
   skills: string[];
   /** Set once the task exists (Try it makes it, on demand, so the dry run has something to run). */
@@ -77,6 +80,7 @@ export function definitionOf(d: Draft): TaskDefinition {
     region_selector: d.selector, health_model: { standard: true, skills: (d.skills ?? []).map((k) => ({ skill_key: k })) }, period: { days: d.periodDays },
     outputs: { internal: true, confluence: conf }, retention_days: d.retentionDays, budget_usd: d.budget,
     run_as: "service", approval: { publish: conf ? "person" : "auto" }, schedule: scheduleOf(d.schedule),
+    ...(d.noise ? { settings: { noise: { profile: d.noise } } } : {}),
   };
 }
 
@@ -92,10 +96,12 @@ export function draftProblems(d: Draft): string[] {
   return out;
 }
 
-export function NewTask({ projectId, onClose, onCreated }: {
+export function NewTask({ projectId, onClose, onCreated, prefill = null }: {
   projectId: string; actor: string; onClose: () => void; onCreated: (taskId: string) => void;
+  /** From Start from a dashboard: the imported signal set, its source, the noise profile; opens at Try it. */
+  prefill?: { setId: string | null; sourceId: string | null; noise: string | null } | null;
 }) {
-  const [step, setStep] = useState(0);
+  const [step, setStep] = useState(prefill?.setId ? 4 : 0);
   const [done, setDone] = useState<Set<number>>(new Set());
   const tz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" : "UTC";
   const [d, setD] = useState<Draft>({
@@ -105,6 +111,18 @@ export function NewTask({ projectId, onClose, onCreated }: {
     taskId: null, taskVersion: null,
   });
   const patch = (p: Partial<Draft>) => setD((cur) => ({ ...cur, ...p }));
+  // Prefilled from a dashboard: the signal set (read once it arrives), its source, every region
+  // (fleets come later), and the noise profile chosen in "what we understood".
+  const pre = useVigilRead<{ signal_set: SignalSet }>(prefill?.setId ? signalSetUrl(prefill.setId) : null, 600_000);
+  const [prefilled, setPrefilled] = useState(false);
+  useEffect(() => {
+    const ss = pre.data?.signal_set;
+    if (prefilled || !ss) return;
+    setPrefilled(true);
+    setDone(new Set([0, 1, 2, 3]));
+    patch({ signalSet: ss, sourceId: prefill?.sourceId || ss.source_id || "", selector: { all: true },
+            noise: prefill?.noise || null, name: `${ss.name}: weekly health` });
+  }, [pre.data, prefilled]); // eslint-disable-line react-hooks/exhaustive-deps
   const next = () => { setDone((s) => new Set(s).add(step)); setStep((s) => Math.min(STEP_NAMES.length - 1, s + 1)); };
   const back = () => setStep((s) => Math.max(0, s - 1));
 
@@ -452,6 +470,16 @@ function TryStep({ d, patch }: StepProps) {
   const mine = (runs.data?.runs ?? []).find((r) => r.workflow_run_id === started) ?? null;
   const here = useHere();
   const problems = draftProblems(d);
+  const rerun = async (profile: string) => {
+    setBusy(true);
+    const task = await saveTask({ ...d, noise: profile }, patch, { schedule: false });
+    if (task) {
+      const got = await vgWrite<{ run: { workflow_run_id: string } }>(`${taskUrl(task.id)}/dry-run`, { sample: 3 }, "Preview again", "POST",
+                                                                     { done: `Preview again with the ${profile} noise profile` });
+      if (got.ok && got.body) setStarted(got.body.run.workflow_run_id);
+    }
+    setBusy(false);
+  };
   const dry = async () => {
     setBusy(true);
     const task = await saveTask(d, patch, { schedule: false });
@@ -478,7 +506,81 @@ function TryStep({ d, patch }: StepProps) {
         ) : null}
       </div>
       {started && mine ? <DryRunNumbers counts={mine.counts ?? {}} done={mine.vigil_status === "complete"} /> : null}
+      {started && mine?.vigil_status === "complete" && mine.vigil_run_id && d.signalSet ? (
+        <ThresholdPreview runId={mine.vigil_run_id} signals={d.signalSet.signals ?? []} noise={d.noise ?? null}
+                          onNoise={async (p) => { patch({ noise: p }); await rerun(p); }} busy={busy} />
+      ) : null}
     </Card>
+  );
+}
+
+/**
+ * PREVIEW AGAINST YOUR OWN THRESHOLDS (wireframe screen 2): each signal green, amber or red against
+ * its Grafana lines, a sparkline with the Sev2/Sev3 lines, its breaches by duration, and the
+ * one-bucket spikes the noise rule ignored. "Too noisy?" changes the task's noise profile and runs
+ * the preview again.
+ */
+function ThresholdPreview({ runId, signals, noise, onNoise, busy }: {
+  runId: string; signals: SignalDraft[]; noise: string | null; onNoise: (profile: string) => void; busy: boolean;
+}) {
+  const report = useVigilRead<ReportDoc>(reportUrl(runId, "json"), 600_000);
+  const doc = report.data;
+  const previews = signalPreviews(signals, doc);
+  const sparkOf = (signalId: string) => {
+    for (const bucket of ["new", "ongoing", "recurring"] as const) {
+      for (const pr of (doc?.problems as unknown as Record<string, ReportProblem[]> | undefined)?.[bucket] ?? []) {
+        if (pr.sparkline && pr.sparkline.signal === signalId) return pr.sparkline;
+      }
+    }
+    return null;
+  };
+  const current = noise ?? "balanced";
+  return (
+    <div className="vg-col" data-testid="vg-new-preview" style={{ gap: 8 }}>
+      <div className="vg-head">
+        <b>Against your thresholds</b>
+        <span className="vg-sub">each signal read against its own Sev2/Sev3 lines; breaches must be sustained</span>
+        <span className="vg-spacer" />
+        <span className="vg-sub">Too noisy?</span>
+        <span className="vg-chips" data-testid="vg-new-noise">{NOISE_PROFILES.map((p) => (
+          <Chip key={p.key} on={current === p.key} title={`${p.rule}. ${p.words}`} disabled={busy}
+                testId={`vg-new-noise-${p.key}`} onClick={() => { if (p.key !== current) onNoise(p.key); }}>{p.name}</Chip>))}</span>
+      </div>
+      {report.error ? <p className="vg-err" role="alert">Couldn't read the preview's report: {report.error}</p> : null}
+      {!doc && !report.error ? <p className="vg-note">Reading the preview…</p> : null}
+      {doc ? (
+        <div className="vg-table-wrap">
+          <table className="vg-table" data-testid="vg-new-preview-table">
+            <thead><tr><th>Signal</th><th>Week</th><th>Against thresholds</th><th>Breaches (sustained)</th></tr></thead>
+            <tbody>
+              {previews.map((x) => {
+                const sp = sparkOf(x.signal);
+                const lines = [x.thresholds?.sev2 != null ? { value: x.thresholds.sev2, band: "sev2" as const } : null,
+                               x.thresholds?.sev3 != null ? { value: x.thresholds.sev3, band: "sev3" as const } : null]
+                  .filter((l): l is { value: number; band: "sev2" | "sev3" } => Boolean(l));
+                return (
+                  <tr key={x.signal} data-testid={`vg-preview-${x.signal}`} data-state={x.state}>
+                    <td><b>{x.title}</b><div className="vg-s">{thresholdWords(x.thresholds, x.unit)}</div></td>
+                    <td style={{ minWidth: 160 }}>{sp ? <Spark values={sp.v} label={`${x.title} this week`} lines={lines} /> : <span className="vg-s">no chart</span>}</td>
+                    <td>
+                      <Pill tone={x.state === "red" ? "bad" : x.state === "amber" ? "warn" : "ok"} testId={`vg-preview-state-${x.signal}`}>
+                        {x.worst ? `${x.worst} crossed` : x.thresholds ? "Within" : "No thresholds"}</Pill>
+                    </td>
+                    <td className="vg-col" style={{ gap: 2 }}>
+                      {x.breaches.slice(0, 3).map((b, i) => <span key={i} className="vg-s">{breachWords(b, x.unit)}</span>)}
+                      {x.breaches.length > 3 ? <span className="vg-s">+{x.breaches.length - 3} more</span> : null}
+                      {x.spikesIgnored ? <span className="vg-s" data-testid={`vg-preview-spikes-${x.signal}`}>
+                        {x.spikesIgnored} one-bucket spike{x.spikesIgnored === 1 ? "" : "s"} ignored</span> : null}
+                      {!x.breaches.length && !x.spikesIgnored ? <span className="vg-s">—</span> : null}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
