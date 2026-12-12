@@ -110,9 +110,22 @@ def _signal_set_row(r: Mapping[str, Any], *, full: bool = True) -> dict[str, Any
     return out
 
 
+def _alert_rules(built: Any) -> Any:
+    """The Grafana source's unified alert rules where reachable (rules API), else None: an
+    install whose token cannot read alert rules still imports the dashboard."""
+    fetch = getattr(built, "fetch_alert_rules", None)
+    if fetch is None:
+        return None
+    try:
+        return fetch()
+    except Exception:  # noqa: BLE001 — alert rules are optional context
+        return None
+
+
 def _dashboard(connection: Any, app_settings: Any, org_id: str, *,
                dashboard: Optional[Mapping[str, Any]], source_id: Optional[str],
-               url: Optional[str]) -> tuple[dict[str, Any], str]:
+               url: Optional[str], rules_out: Optional[list] = None
+               ) -> tuple[dict[str, Any], str]:
     from . import grafana_import as gi
     from . import sources_config as sc
 
@@ -125,21 +138,33 @@ def _dashboard(connection: Any, app_settings: Any, org_id: str, *,
     if src is None or src["kind"] != "grafana":
         raise TaskError("that is not a configured Grafana source", 404)
     built = sc.build(connection, app_settings, org_id, source_id)
-    return gi.unwrap(built.fetch_dashboard(str(url))), "grafana"
+    dash = gi.unwrap(built.fetch_dashboard(str(url)))
+    if rules_out is not None:
+        got = _alert_rules(built)
+        if got:
+            rules_out.append(got)
+    return dash, "grafana"
 
 
 def import_signal_set(connection: Any, app_settings: Any, org_id: str, *, actor: str,
                       name: Optional[str] = None, dashboard: Optional[Mapping] = None,
-                      source_id: Optional[str] = None, url: Optional[str] = None
-                      ) -> dict[str, Any]:
+                      source_id: Optional[str] = None, url: Optional[str] = None,
+                      alert_rules: Any = None) -> dict[str, Any]:
     """A Grafana dashboard (uploaded JSON, or fetched through a configured Grafana source) ->
-    a stored signal set. Nothing is queried; the import is rules only (grafana_import)."""
+    a stored signal set. Nothing is queried; the import is rules only (grafana_import).
+
+    Thresholds: each signal takes its panel's Sev2/Sev3 lines; Grafana alert rules (given as
+    ``alert_rules``, or read through the source's rules API where it is reachable) set a
+    signal's line and persistence from the alert's threshold and ``for:``."""
     from . import grafana_import as gi
 
+    rules: list = []
     dash, origin = _dashboard(connection, app_settings, org_id, dashboard=dashboard,
-                              source_id=source_id, url=url)
+                              source_id=source_id, url=url, rules_out=rules)
+    if alert_rules is not None:
+        rules.insert(0, alert_rules)
     try:
-        res = gi.import_dashboard(dash)
+        res = gi.import_dashboard(dash, alert_rules=_flat_rules(rules))
     except ValueError as error:
         raise TaskError(f"the dashboard could not be read: {error}") from None
     if not res.signals:
@@ -157,7 +182,17 @@ def import_signal_set(connection: Any, app_settings: Any, org_id: str, *, actor:
     got = get_signal_set(connection, org_id, sid)
     got["needs_review"] = [s.id for s in res.needs_review]
     got["skipped"] = list(res.skipped)
+    got["alert_rules"] = res.alert_rules
     return got
+
+
+def _flat_rules(chunks: list) -> Optional[list]:
+    from . import grafana_import as gi
+
+    out: list = []
+    for c in chunks:
+        out += gi.alert_rules_from_payload(c)
+    return out or None
 
 
 def _var(v: Any) -> dict[str, Any]:
@@ -190,17 +225,19 @@ def reimport_signal_set(connection: Any, app_settings: Any, org_id: str, set_id:
     cur = get_signal_set(connection, org_id, set_id)
     if cur is None:
         raise TaskError("no such signal set", 404)
+    rules: list = []
     dash, _origin = _dashboard(connection, app_settings, org_id, dashboard=dashboard,
                                source_id=cur["source_id"] if dashboard is None else None,
-                               url=url or cur["dashboard_uid"])
-    d = gi.diff(cur["signals"], dash)
+                               url=url or cur["dashboard_uid"], rules_out=rules)
+    kw = {"alert_rules": _flat_rules(rules)}
+    d = gi.diff(cur["signals"], dash, **kw)
     out = {"added": [s.as_dict() for s in d.added], "removed": [s.as_dict() for s in d.removed],
            "changed": [{"id": c["id"], "new_id": c["new_id"], "fields": c["fields"],
                         "new": c["new"].as_dict()} for c in d.changed],
            "unchanged": list(d.unchanged), "empty": d.empty, "applied": False,
            "version": cur["version"]}
     if apply and not d.empty:
-        res = gi.import_dashboard(dash)
+        res = gi.import_dashboard(dash, **kw)
         connection.execute(text(
             "UPDATE vigil_signal_sets SET signals = CAST(:s AS jsonb), variables = "
             "CAST(:v AS jsonb), region_variable = :rv, region_label = :rl, version = version + 1, "
@@ -213,13 +250,47 @@ def reimport_signal_set(connection: Any, app_settings: Any, org_id: str, set_id:
     return out
 
 
-SIGNAL_EDITABLE = ("kind", "direction", "plane")
+SIGNAL_EDITABLE = ("kind", "direction", "plane", "threshold")
+THRESHOLD_FIELDS = ("sev2", "sev3", "direction", "persistence")
+
+
+def check_threshold(th: Any) -> Optional[dict[str, Any]]:
+    """A person's threshold edit -> the stored form, or a TaskError naming what is wrong.
+    ``{sev2, sev3, direction: up|down, persistence: seconds}``; null clears the threshold."""
+    if th is None:
+        return None
+    if not isinstance(th, Mapping) or not th or set(th) - set(THRESHOLD_FIELDS):
+        raise TaskError("threshold is {" + ", ".join(THRESHOLD_FIELDS) + "}, or null")
+    out: dict[str, Any] = {"source": "manual", "why": "set by a person"}
+    for k in ("sev2", "sev3"):
+        v = th.get(k)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))
+                              or v != v or v in (float("inf"), float("-inf"))):
+            raise TaskError(f"threshold.{k} is a number in the signal's unit, or null")
+        out[k] = None if v is None else float(v)
+    if out["sev2"] is None and out["sev3"] is None:
+        raise TaskError("a threshold needs a sev2 or a sev3 line (or send null to clear it)")
+    d = th.get("direction", "up")
+    if d not in ("up", "down"):
+        raise TaskError("threshold.direction is up (higher is bad) or down (lower is bad)")
+    out["direction"] = d
+    s2, s3 = out["sev2"], out["sev3"]
+    if s2 is not None and s3 is not None and ((d == "up" and s2 < s3) or (d == "down" and s2 > s3)):
+        raise TaskError("the sev2 line must be past the sev3 line in the bad direction")
+    per = th.get("persistence")
+    if per is not None and (isinstance(per, bool) or not isinstance(per, int)
+                            or not 0 <= per <= 86400):
+        raise TaskError("threshold.persistence is whole seconds (0-86400), or null for the "
+                        "noise profile's rule")
+    out["persistence_s"] = per
+    return out
 
 
 def patch_signal(connection: Any, org_id: str, set_id: str, signal_id: str,
                  changes: Mapping[str, Any], *, actor: str) -> dict[str, Any]:
-    """Correct an imported signal's kind, direction or plane (the import's rules guessed it);
-    the signal set takes a new version and the signal is marked as edited by a person."""
+    """Correct an imported signal's kind, direction or plane (the import's rules guessed it),
+    or set its Sev2/Sev3 threshold; the signal set takes a new version and the signal is marked
+    as edited by a person."""
     from .series import DIRECTIONS, KINDS, PLANES
 
     unknown = sorted(set(changes) - set(SIGNAL_EDITABLE))
@@ -232,6 +303,8 @@ def patch_signal(connection: Any, org_id: str, set_id: str, signal_id: str,
         raise TaskError(f"direction is one of {', '.join(DIRECTIONS)}")
     if "plane" in changes and changes["plane"] is not None and changes["plane"] not in PLANES:
         raise TaskError(f"plane is one of {', '.join(PLANES)}, or null")
+    if "threshold" in changes:
+        changes = {**changes, "threshold": check_threshold(changes["threshold"])}
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
                        {"k": f"vigil.signal_set:{set_id}"})
     cur = get_signal_set(connection, org_id, set_id)
@@ -245,12 +318,20 @@ def patch_signal(connection: Any, org_id: str, set_id: str, signal_id: str,
     hit["needs_review"] = False
     hit["edited_by"] = str(actor)[:200]
     hit["reasons"] = list(hit.get("reasons") or []) + [
-        "edited by a person: " + ", ".join(f"{k}={changes[k]}" for k in sorted(changes))]
+        "edited by a person: " + ", ".join(
+            f"{k}={_brief(changes[k])}" for k in sorted(changes))]
     connection.execute(text(
         "UPDATE vigil_signal_sets SET signals = CAST(:s AS jsonb), version = version + 1, "
         "updated_at = now() WHERE org_id = :o AND id = :i"),
         {"s": json.dumps(signals), "o": org_id, "i": set_id})
     return get_signal_set(connection, org_id, set_id)
+
+
+def _brief(v: Any) -> str:
+    if isinstance(v, Mapping):
+        return "{" + ", ".join(f"{k}={v[k]}" for k in ("sev2", "sev3", "direction",
+                                                        "persistence_s") if k in v) + "}"
+    return str(v)
 
 
 # ── definitions ───────────────────────────────────────────────────────────────────────────────

@@ -118,6 +118,17 @@ class GrafanaMetricSource:
         model = ((got or {}).get("result") or {}).get("model")
         return model if isinstance(model, dict) else None
 
+    def fetch_alert_rules(self) -> Any:
+        """Grafana unified alert rules (provisioning API). Read-only; the caller treats a
+        refusal (no alerting permission, older Grafana, a response over
+        ``ALERT_RULES_MAX_BYTES``) as "no rules"."""
+        from ..grafana_import import ALERT_RULES_MAX_BYTES
+
+        self._limiter.acquire(self.name)
+        return http_json(f"{self.base}/api/v1/provisioning/alert-rules", headers=self._headers(),
+                         timeout_s=self._caps.timeout_s, source=self.name,
+                         max_bytes=ALERT_RULES_MAX_BYTES, **self._allow())
+
     def search_dashboards(self, query: str = "", limit: int = 50) -> list[dict[str, Any]]:
         got = self._call("/api/search", params=[("type", "dash-db"), ("query", query),
                                                 ("limit", int(limit))])

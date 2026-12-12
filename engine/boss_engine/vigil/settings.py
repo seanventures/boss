@@ -247,12 +247,16 @@ def z_scale(sensitivity: float) -> float:
 
 @dataclass
 class DetectorConfig:
-    """One detector for one signal kind: on or off, and its parameters."""
+    """One detector for one signal kind: on or off, and its parameters. ``set`` names the
+    parameters someone set (org or task), even to the default value: those win over noise
+    profiles and tier defaults; the rest follow them."""
     enabled: bool = True
     params: dict[str, float] = field(default_factory=dict)
+    set: frozenset = frozenset()
 
     def to_dict(self) -> dict:
-        return {"enabled": self.enabled, "params": dict(sorted(self.params.items()))}
+        return {"enabled": self.enabled, "params": dict(sorted(self.params.items())),
+                "set": sorted(self.set)}
 
 
 def _default_detectors() -> dict[str, dict[str, DetectorConfig]]:
@@ -368,6 +372,37 @@ class SourceSettings:
     allowed_hosts: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class NoiseProfile:
+    """How sustained a deviation must be before Vigil reports it (DESIGN-team-packs §7)."""
+    n: int              # at least this many points past the line...
+    m: int              # ...within this many consecutive points
+    min_dur_s: int      # minimum window length
+    z: float            # the statistical detectors' opening threshold
+    doc: str
+
+
+#: Noise profiles. ``balanced`` is today's behaviour.
+NOISE_PROFILES: dict[str, NoiseProfile] = {
+    "strict": NoiseProfile(4, 5, 1500, 5.0, "Fewest findings: a deviation must hold for 4 of 5 "
+                           "consecutive 5-minute points, last at least 25 minutes, and open at "
+                           "z 5. For noisy signals or teams that only want the clear cases."),
+    "balanced": NoiseProfile(3, 4, 900, 4.0, "The default: 3 of 4 consecutive points (about 15 "
+                             "minutes) past the line, at least 15 minutes long, opening at z 4. "
+                             "A 1-minute spike never qualifies."),
+    "sensitive": NoiseProfile(2, 3, 600, 3.0, "Most findings: 2 of 3 consecutive points, at "
+                              "least 10 minutes, opening at z 3. For critical signals where an "
+                              "early, shorter deviation matters."),
+}
+DEFAULT_NOISE_PROFILE = "balanced"
+
+
+@dataclass
+class NoiseSettings:
+    """Which noise profile applies (org default, per task; per signal via series_overrides)."""
+    profile: str = DEFAULT_NOISE_PROFILE
+
+
 @dataclass
 class GroupSettings:
     """Problem grouping: findings within ``tau_s`` of each other may join one problem."""
@@ -390,6 +425,8 @@ class ResolvedSettings:
     hard_rules: bool
     params: dict[str, dict[str, float]] = field(default_factory=dict)  # every detector, on or off
     timezone: str = "UTC"
+    noise_profile: str = DEFAULT_NOISE_PROFILE
+    persistence: tuple[int, int] = (3, 4)    # (N, M): N of M consecutive points past the line
 
     @property
     def primary(self) -> Optional[str]:
@@ -423,6 +460,7 @@ class VigilSettings:
     retention: RetentionSettings = field(default_factory=RetentionSettings)
     parallelism: ParallelismSettings = field(default_factory=ParallelismSettings)
     group: GroupSettings = field(default_factory=GroupSettings)
+    noise: NoiseSettings = field(default_factory=NoiseSettings)
     sources: SourceSettings = field(default_factory=SourceSettings)
     impact: ImpactSettings = field(default_factory=ImpactSettings)
     #: Public holidays as ISO dates (``2026-12-25``): the validator's known-changes check reads a
@@ -452,6 +490,7 @@ class VigilSettings:
             "retention": vars(self.retention).copy(),
             "parallelism": vars(self.parallelism).copy(),
             "group": vars(self.group).copy(),
+            "noise": {"profile": self.noise.profile},
             "sources": {"allowed_hosts": list(self.sources.allowed_hosts)},
             "impact": vars(self.impact).copy(),
             "holidays": list(self.holidays),
@@ -471,7 +510,24 @@ class VigilSettings:
         """
         base = self.to_dict()
         problems: list[str] = []
-        _deep_merge(base, dict(overrides or {}), "", problems, _shape_template())
+        overrides = dict(overrides or {})
+        _deep_merge(base, overrides, "", problems, _shape_template())
+        # Every parameter a (partial) override names is explicitly set, whatever its value.
+        # A stored settings dict carries its own "set" list; one stored before set-ness was
+        # tracked names every parameter, so only the values that differ from the default count.
+        for kind, dets in (overrides.get("detectors") or {}).items():
+            for name, cfg in (dets or {}).items() if isinstance(dets, Mapping) else ():
+                params = (cfg or {}).get("params") if isinstance(cfg, Mapping) else None
+                slot = (base.get("detectors") or {}).get(kind, {}).get(name)
+                if not isinstance(params, Mapping) or not isinstance(slot, dict) or \
+                        "set" in cfg or name not in PARAMS:
+                    continue
+                if set(PARAMS[name]) <= set(params):          # a full, pre-tracking dict
+                    named = {k for k, v in params.items()
+                             if k in PARAMS[name] and v != PARAMS[name][k].default}
+                else:
+                    named = set(params)
+                slot["set"] = sorted(set(slot.get("set") or []) | named)
         if problems:
             raise SettingsError(problems)
         out = _from_full_dict(base)
@@ -552,6 +608,9 @@ class VigilSettings:
         _check_hosts(self.sources.allowed_hosts, p)
         if self.group.tau_s < 0 or not 0 < self.group.match_jaccard <= 1:
             p.append("group: tau_s must be >= 0 and match_jaccard in (0, 1]")
+        if self.noise.profile not in NOISE_PROFILES:
+            p.append(f"noise.profile: one of {', '.join(NOISE_PROFILES)}, got "
+                     f"{self.noise.profile!r}")
         for i, ov in enumerate(self.series_overrides):
             _check_series_override(f"series_overrides[{i}]", ov, p)
         im = self.impact
@@ -575,15 +634,29 @@ class VigilSettings:
         """Settings for one series: kind defaults, then tier, then matching series overrides."""
         kind = kind if kind in self.detectors else "other"
         dets = {n: (c.enabled, dict(c.params)) for n, c in self.detectors[kind].items()}
+        was_set = {n: set(c.set) for n, c in self.detectors[kind].items()}
         sens = self.sensitivity
-        min_dur = dets["baseline_how"][1].get("min_dur_s", 900)
-        explicit = min_dur != PARAMS["baseline_how"]["min_dur_s"].default
+        profile_name = self.noise.profile
+        for ov in self.series_overrides:
+            if _matches(ov.get("match") or {}, key) and (ov.get("noise") or {}).get("profile"):
+                profile_name = ov["noise"]["profile"]
+        prof = NOISE_PROFILES.get(profile_name, NOISE_PROFILES[DEFAULT_NOISE_PROFILE])
+        default_dur = PARAMS["baseline_how"]["min_dur_s"].default
+        min_dur = dets["baseline_how"][1].get("min_dur_s", default_dur)
+        explicit = "min_dur_s" in was_set["baseline_how"]
+        if not explicit:
+            min_dur = prof.min_dur_s
+        # the profile's opening z replaces the values it governs, unless someone set them
+        for det, par in (("baseline_how", "z_open"), ("mstl", "z"), ("peers", "z")):
+            if par not in was_set[det]:
+                dets[det][1][par] = prof.z
         if tier is not None and tier in self.tiers:
             t = self.tiers[tier]
             if "sensitivity" in t:  # relative to the default, so the org knob still matters
                 sens = sens * t["sensitivity"] / DEFAULT_SENSITIVITY
             if "min_dur_s" in t and not explicit:   # an explicit min_dur_s beats the tier's
-                min_dur = t["min_dur_s"]
+                # tier durations are written for the balanced profile; scale for the others
+                min_dur = int(round(t["min_dur_s"] * prof.min_dur_s / default_dur))
         for ov in self.series_overrides:
             if not _matches(ov.get("match") or {}, key):
                 continue
@@ -608,7 +681,8 @@ class VigilSettings:
                                 fdr_q=self.fdr_q, ensemble=self.ensemble,
                                 hard_rules=self.hard_rules,
                                 params={n: p for n, (_, p) in dets.items()},
-                                timezone=self.timezone)
+                                timezone=self.timezone, noise_profile=profile_name,
+                                persistence=(prof.n, prof.m))
 
     def excluded(self, key: SeriesKey, start: int, end: int) -> Optional[dict]:
         """The exclusion window (S5 feedback: "not an anomaly") a finding on ``key`` over
@@ -721,10 +795,15 @@ def _check_series_override(path: str, ov: Any, p: list[str]) -> None:
     if not isinstance(ov, Mapping):
         p.append(f"{path}: must be an object")
         return
-    extra = set(ov) - {"match", "detectors", "sensitivity", "exclude", "note"}
+    extra = set(ov) - {"match", "detectors", "sensitivity", "exclude", "note", "noise"}
     if extra:
         p.append(f"{path}: unknown fields {sorted(extra)} (a series may override match, "
-                 "detectors, sensitivity, exclude, note)")
+                 "detectors, sensitivity, exclude, note, noise)")
+    if "noise" in ov:
+        nz = ov["noise"]
+        if not isinstance(nz, Mapping) or set(nz) - {"profile"} or \
+                nz.get("profile") not in NOISE_PROFILES:
+            p.append(f"{path}.noise: {{profile: {' | '.join(NOISE_PROFILES)}}}")
     for j, w in enumerate(ov.get("exclude") or []):
         ok = isinstance(w, Mapping) and set(w) <= {"start", "end", "reason", "every"} and all(
             isinstance(w.get(k), int) and not isinstance(w.get(k), bool) for k in ("start", "end"))
@@ -818,9 +897,15 @@ def _from_full_dict(d: dict) -> VigilSettings:
                 problems.append(f"detectors.{kind}.{name}.enabled: must be true or false, "
                                 f"got {en!r}")
                 continue
+            given = dict(c.get("params") or {})
+            if "set" in c:
+                was_set = frozenset(str(k) for k in c.get("set") or [] if k in PARAMS[name])
+            else:   # stored before set-ness was tracked: what differs from the default
+                was_set = frozenset(k for k, v in given.items()
+                                    if k in PARAMS[name] and v != PARAMS[name][k].default)
             dets[kind][name] = DetectorConfig(enabled=en,
-                                              params={**default_params(name),
-                                                      **dict(c.get("params") or {})})
+                                              params={**default_params(name), **given},
+                                              set=was_set)
     for path, v in (("hard_rules", d.get("hard_rules")),
                     ("validator.adjudicate", (d.get("validator") or {}).get("adjudicate"))):
         if not isinstance(v, bool):
@@ -855,6 +940,8 @@ def _from_full_dict(d: dict) -> VigilSettings:
             retention=RetentionSettings(**d["retention"]),
             parallelism=ParallelismSettings(**d["parallelism"]),
             group=GroupSettings(**d["group"]),
+            noise=NoiseSettings(profile=str((d.get("noise") or {}).get("profile")
+                                            or DEFAULT_NOISE_PROFILE)),
             impact=ImpactSettings(**(d.get("impact") or {})),
             holidays=[str(x) for x in d.get("holidays") or []],
             sources=SourceSettings(allowed_hosts=[str(h).strip().lower() for h in

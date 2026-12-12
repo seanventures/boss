@@ -1,0 +1,21 @@
+[
+  {"uid": "r-req", "title": "Request rate too low", "condition": "C", "for": "10m",
+   "labels": {"severity": "critical"},
+   "annotations": {"__dashboardUid__": "thr-demo", "__panelId__": "6"},
+   "data": [
+     {"refId": "A", "datasourceUid": "prom1", "model": {"refId": "A", "expr": "sum by (region) (rate(http_requests_total{region=\"$region\"}[5m]))"}},
+     {"refId": "B", "datasourceUid": "__expr__", "model": {"type": "reduce", "expression": "A", "reducer": "last"}},
+     {"refId": "C", "datasourceUid": "__expr__", "model": {"type": "threshold", "expression": "B",
+       "conditions": [{"evaluator": {"type": "lt", "params": [100]}}]}}]},
+  {"uid": "r-p99", "title": "p99 above 800 ms", "condition": "C", "for": "5m",
+   "labels": {"severity": "warning"},
+   "annotations": {"__dashboardUid__": "thr-demo", "__panelId__": "3"},
+   "data": [
+     {"refId": "A", "datasourceUid": "prom1", "model": {"refId": "A", "expr": "histogram_quantile(0.99, sum by (le) (rate(x_bucket[5m])))"}},
+     {"refId": "C", "datasourceUid": "__expr__", "model": {"type": "classic_conditions",
+       "conditions": [{"evaluator": {"type": "gt", "params": [0.8]}}]}}]},
+  {"uid": "r-orphan", "title": "Some other dashboard", "condition": "C", "for": "1m",
+   "annotations": {"__dashboardUid__": "elsewhere", "__panelId__": "1"},
+   "data": [{"refId": "C", "datasourceUid": "__expr__", "model": {"type": "threshold",
+       "conditions": [{"evaluator": {"type": "gt", "params": [1]}}]}}]}
+]
