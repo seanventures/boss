@@ -86,3 +86,25 @@ def test_a_sparkline_draws_the_lines_and_keeps_them_in_view():
     y = float(svg.split('class="spark-sev2"')[1].split('y1="')[1].split('"')[0])
     assert 0 <= y <= sparkline.HEIGHT
     assert "spark-sev" not in sparkline.svg(t, v)
+
+
+def test_the_watched_threshold_wins_and_a_conflicting_one_is_not_drawn():
+    """S2 (#555): the signal's ``threshold`` (sev2, sev3) is what the detector watches."""
+    sig = {"id": "s", "threshold": {"sev2": 500, "sev3": 300, "direction": "up"},
+           "thresholds": [{"value": 1, "color": "red"}]}
+    assert sparkline.signal_lines(sig) == [{"sev": 2, "value": 500.0}, {"sev": 3, "value": 300.0}]
+    conflict = {**sig, "threshold": {**sig["threshold"], "conflict": True}}
+    assert sparkline.signal_lines(conflict) == [{"sev": 2, "value": 1.0}]
+
+
+def test_s2s_finding_shape_is_read_as_it_is_written():
+    """#555's Finding: ``sev`` "sev2"/"sev3", ``line``, ``duration_s``; the peak is the observed
+    value. A spike is never a breach."""
+    f = {"id": "t1", "kind": "threshold", "direction": "up", "sev": "sev3", "line": 300.0,
+         "duration_s": 1200, "observed": 420.0, "peak_ts": 3 * DAY + 600, "start": 3 * DAY,
+         "end": 3 * DAY + 1200, "key": {"signal": "p99", "region": "eu-west-1",
+                                       "service": "checkout-api"}, "severity": 70}
+    spike = {**f, "id": "s1", "kind": "spike", "sev": "sev2"}
+    b = _doc([f, spike])["threshold_breaches"]["breaches"]
+    assert [(x["id"], x["sev"], x["peak"], x["line"], x["duration_s"]) for x in b] == \
+        [("t1", 3, 420.0, 300.0, 1200)]

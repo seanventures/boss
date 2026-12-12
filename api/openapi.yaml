@@ -63514,7 +63514,9 @@ paths:
       tags:
       - vigil
       summary: Patch Signal
-      description: Correct an imported signal's kind, direction or plane; the set takes a new version.
+      description: 'Correct an imported signal''s kind, direction or plane, or set its Sev2/Sev3
+
+        threshold; the set takes a new version.'
       operationId: patch_v1_vigil_signal_sets_set_id_signals_signal_id_2dc086f9
       parameters:
       - name: set_id
@@ -129083,6 +129085,12 @@ components:
           - type: string
           - type: 'null'
           title: Plane
+        threshold:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Threshold
       type: object
       title: SignalPatch
     SignalSetImportBody:
@@ -129108,6 +129116,11 @@ components:
           - type: string
           - type: 'null'
           title: Url
+        alert_rules:
+          anyOf:
+          - {}
+          - type: 'null'
+          title: Alert Rules
       type: object
       title: SignalSetImportBody
     SignalSetReimportBody:

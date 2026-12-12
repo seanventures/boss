@@ -872,11 +872,11 @@ def render(folder: Any, scope: Mapping[str, Any], *, version: int, expires_at: s
     coverage = [read_json(folder, f"coverage/{fs_name(r['key'])}.json")
                 or {"region": r["key"], "status": "not_collected", "reason": "no coverage"}
                 for r in scope.get("regions") or []]
-    from .render.sparkline import threshold_lines
+    from .render.sparkline import signal_lines
 
     # The Sev2/Sev3 lines each signal's thresholds give (DESIGN-team-packs §6), drawn on its
     # sparklines.
-    lines_of = {str(s.get("id")): threshold_lines(s.get("thresholds"))
+    lines_of = {str(s.get("id")): signal_lines(s)
                 for s in scope.get("signals") or [] if isinstance(s, Mapping)}
     sparks = {}
     for f in findings:

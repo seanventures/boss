@@ -28,9 +28,22 @@ SEV_BY_COLOUR = {"red": 2, "dark-red": 2, "semi-dark-red": 2, "light-red": 2, "#
                  "#ff9830": 3, "#fade2a": 3, "#fa6400": 3}
 
 
+def signal_lines(signal: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A signal's Sev2/Sev3 lines: its watched ``threshold`` (S2's sev2/sev3, the same lines the
+    threshold detector uses; one drawn the wrong way round, ``conflict``, is not used), else its
+    raw Grafana steps by colour."""
+    th = signal.get("threshold") if isinstance(signal.get("threshold"), Mapping) else None
+    if th is not None and not th.get("conflict"):
+        got = [{"sev": s, "value": float(th[f"sev{s}"])} for s in (2, 3)
+               if _finite(th.get(f"sev{s}"))]
+        if got:
+            return got
+    return threshold_lines(signal.get("thresholds"))
+
+
 def threshold_lines(thresholds: Optional[Sequence[Mapping[str, Any]]]) -> list[dict[str, Any]]:
     """A signal's Sev2 and Sev3 lines from its thresholds: ``{"sev": 2|3, "value": x}``, one per
-    severity (the strictest value wins when several steps share one), Sev2 first."""
+    severity (the first step of a severity wins), Sev2 first."""
     best: dict[int, float] = {}
     for th in thresholds or []:
         if not isinstance(th, Mapping) or not _finite(th.get("value")):
