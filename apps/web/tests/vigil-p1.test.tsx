@@ -150,6 +150,8 @@ describe("S2's own threshold shapes", () => {
     expect(thresholdsOf(stored)).toMatchObject({ sev2: 98, sev3: null, direction: "down_bad", persistence: null });
     expect(thresholdsOf(sig("z", { threshold: { sev2: 5, direction: null, source: "steps", conflict: true } }))?.needs_review).toBe(true);
     expect(thresholdsOf(sig("none"))).toBeNull();
+    // On main a signal's `thresholds` is the panel's raw Grafana steps: not lines (walk P1).
+    expect(thresholdsOf(sig("raw", { thresholds: [{ value: null, color: "green" }, { value: 80, color: "red" }] as never }))).toBeNull();
   });
 
   it("sends the PATCH body S2 takes, and clears with null", () => {

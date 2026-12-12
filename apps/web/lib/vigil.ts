@@ -1521,7 +1521,10 @@ const SOURCE_KIND: Record<string, ThresholdSource["kind"]> = { steps: "panel", l
 /** A signal's thresholds in one shape, whichever way S2 wrote them (`threshold`, the flat fields,
  *  or `thresholds`): direction up_bad/down_bad, persistence in minutes, the source as words. */
 export function thresholdsOf(s: SignalDraft): SignalThresholds | null {
-  if (s.thresholds) return s.thresholds;
+  // `thresholds` on main is the panel's raw Grafana steps (a list): only an object with a line counts.
+  const own = s.thresholds as unknown;
+  if (own && typeof own === "object" && !Array.isArray(own)
+      && ((own as SignalThresholds).sev2 != null || (own as SignalThresholds).sev3 != null)) return own as SignalThresholds;
   const t = s.threshold ?? null;
   const sev2 = t?.sev2 ?? s.sev2 ?? null;
   const sev3 = t?.sev3 ?? s.sev3 ?? null;
