@@ -4,7 +4,7 @@
 // misspelt permission anywhere in apps/web is a type error.
 
 export const CATALOGUE_VERSION = 1 as const;
-export const CATALOGUE_FINGERPRINT = "f5d0537fbe921973";
+export const CATALOGUE_FINGERPRINT = "e66595ff9c2712e2";
 
 export const PERMISSIONS = [
   "directory:read",
@@ -447,7 +447,7 @@ export const PERMISSION_META: Readonly<Record<Permission, PermissionMeta>> = {
   "reliability:manage": { key: "reliability:manage", title: "Manage reliability", description: "Change on-call policies, sources, schedules; run chaos.", category: "Operations and assurance", roles: ["owner", "admin"], scope: "project", stepUp: true, delegable: false, critical: false, systemOnly: false },
   "vigil:read": { key: "vigil:read", title: "View Operation Vigil", description: "See the region catalogue, Vigil settings and the run index (ids, status, counts, expiry). Opening a run's manifest and files needs run_content:read; restricted region groups need vigil:restricted_read too.", category: "Operations and assurance", roles: ["owner", "admin", "operator", "viewer", "auditor"], scope: "project", stepUp: false, delegable: true, critical: false, systemOnly: false },
   "vigil:manage": { key: "vigil:manage", title: "Manage Operation Vigil", description: "Change regions, region groups and their rules, discover regions, set the org's Vigil settings (detection, retention, models) and set up the Operations project.", category: "Operations and assurance", roles: ["owner", "admin"], scope: "org", stepUp: false, delegable: false, critical: false, systemOnly: false },
-  "vigil:restricted_read": { key: "vigil:restricted_read", title: "See restricted regions", description: "See region groups marked restricted (e.g. sovereign regions) and the regions in them, in the catalogue and in region selectors.", category: "Operations and assurance", roles: ["owner", "admin"], scope: "org", stepUp: false, delegable: false, critical: false, systemOnly: false },
+  "vigil:restricted_read": { key: "vigil:restricted_read", title: "See restricted regions", description: "See region groups marked restricted (e.g. restricted regions) and the regions in them, in the catalogue and in region selectors.", category: "Operations and assurance", roles: ["owner", "admin"], scope: "org", stepUp: false, delegable: false, critical: false, systemOnly: false },
   "vigil:legal_hold": { key: "vigil:legal_hold", title: "Hold Vigil data", description: "Put a run's files on legal hold, or release it: held files are never deleted by retention. Every change is audited.", category: "Operations and assurance", roles: ["owner", "admin"], scope: "org", stepUp: true, delegable: false, critical: false, systemOnly: false },
   "assurance:read": { key: "assurance:read", title: "View assurance", description: "See assurance cases, gates and security scans.", category: "Operations and assurance", roles: ["owner", "admin", "operator", "viewer", "auditor"], scope: "project", stepUp: false, delegable: true, critical: false, systemOnly: false },
   "assurance:manage": { key: "assurance:manage", title: "Manage assurance", description: "Add claims, evidence, policies; evaluate and transfer surfaces.", category: "Operations and assurance", roles: ["owner", "admin"], scope: "project", stepUp: false, delegable: false, critical: false, systemOnly: false },

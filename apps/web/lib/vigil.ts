@@ -49,7 +49,14 @@ export type GroupRule =
   | { kind: "regex"; pattern: string }
   | { kind: "label"; label: string; equals?: string; in?: string[] }
   | { kind: "top_traffic"; n: number }
-  | { kind: "status"; in: RegionStatus[] };
+  | { kind: "status"; in: RegionStatus[] }
+  | { kind: "launched_within"; label?: string; days: number }
+  | { kind: "list"; keys: string[] }
+  | { kind: "others" };
+
+/** The neutral sample fleets and rules (GET /v1/vigil/groups/samples; vigil/regions.py SAMPLE_*). */
+export type GroupSample = { name: string; tier: number; sort: number; restricted: boolean; rule: GroupRule; why: string };
+export const groupSamplesUrl = () => "/v1/vigil/groups/samples";
 
 export type VigilGroup = {
   name: string;
@@ -175,7 +182,7 @@ export const enginesUrl = () => `${VIGIL}/engines`;
 
 // ── words ──────────────────────────────────────────────────────────────────────────────────────
 
-export const TIER_WORDS = ["Critical", "High", "Standard", "Low"] as const;
+export const TIER_WORDS = ["Critical", "High", "Normal", "Low"] as const;
 export function tierLabel(tier: number | null | undefined): string {
   if (tier === null || tier === undefined || !Number.isFinite(tier)) return "—";
   return `${tier} ${TIER_WORDS[tier] ?? ""}`.trim();
@@ -224,6 +231,9 @@ export function ruleText(rule: GroupRule | null | undefined): string {
     case "label": return rule.in?.length ? `label ${rule.label} in ${rule.in.join(", ")}` : `label ${rule.label} = "${rule.equals ?? ""}"`;
     case "top_traffic": return `top ${rule.n} by traffic`;
     case "status": return `status = ${rule.in.join(" | ")}`;
+    case "launched_within": return `launched in the last ${rule.days} days`;
+    case "list": return rule.keys.join(", ");
+    case "others": return "every region no other rule placed";
     default: return "by hand";
   }
 }
@@ -241,7 +251,7 @@ export function pct(v: number, digits = 1): string {
   return `${v.toFixed(digits)}%`;
 }
 
-/** How many live regions each group holds: the chips' counts ("Big-6 (6)"). */
+/** How many live regions each group holds: the chips' counts ("Highest traffic (6)"). */
 export function groupCounts(regions: Pick<VigilRegion, "groups" | "status">[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const r of regions) {
@@ -421,7 +431,8 @@ export function runFolder(run: Pick<VigilRun, "task_id" | "run_id" | "period_sta
  * matching as the engine (regions.py `_matches`); the engine's answer after Apply is the truth.
  * An invalid regex picks nothing.
  */
-export function ruleMatches(rule: GroupRule | null, regions: Pick<VigilRegion, "key" | "labels" | "status" | "traffic_weight">[]): string[] {
+export function ruleMatches(rule: GroupRule | null, regions: Pick<VigilRegion, "key" | "labels" | "status" | "traffic_weight">[],
+                            now: number = Date.now(), otherRules: GroupRule[] = []): string[] {
   if (!rule) return [];
   const live = regions.filter((r) => r.status !== "retired");
   switch (rule.kind) {
@@ -441,6 +452,18 @@ export function ruleMatches(rule: GroupRule | null, regions: Pick<VigilRegion, "
         .slice(0, Math.max(0, rule.n)).map((r) => r.key);
     case "status":
       return regions.filter((r) => rule.in.includes(r.status)).map((r) => r.key);
+    case "launched_within":
+      return regions.filter((r) => {
+        const v = r.labels?.[rule.label ?? "launched"];
+        const at = v === undefined ? NaN : /^\d+(\.\d+)?$/.test(v) ? Number(v) * 1000 : Date.parse(v);
+        return Number.isFinite(at) && now - at >= 0 && now - at <= rule.days * 86_400_000;
+      }).map((r) => r.key);
+    case "list":
+      return regions.filter((r) => rule.keys.includes(r.key)).map((r) => r.key);
+    case "others": {
+      const placed = new Set(otherRules.filter((o) => o.kind !== "others").flatMap((o) => ruleMatches(o, regions, now)));
+      return regions.filter((r) => !placed.has(r.key)).map((r) => r.key);
+    }
     default:
       return [];
   }
@@ -635,7 +658,7 @@ export function lanesFor(regions: RegionInScope[], paths: string[], groupTiers: 
   let runningLeft = status === "running" ? Math.max(1, atOnce) : 0;
   for (const r of ordered) {
     const group = [...r.groups].sort((a, b) => (groupTiers[a] ?? 9) - (groupTiers[b] ?? 9) || a.localeCompare(b))[0];
-    const name = group ?? `Tier ${r.tier}`;
+    const name = group ?? `Priority ${r.tier}`;
     const lane = lanes.get(name) ?? { name, tier: group ? (groupTiers[group] ?? r.tier) : r.tier, regions: [] };
     let state: "done" | "running" | "queued" | "failed";
     if (collected.has(r.key)) state = "done";
@@ -725,13 +748,13 @@ export function scheduleOf(s: { kind: "on_demand" | "daily" | "weekly"; time: st
     : { cadence: "weekly", hour: h, minute: m, weekday: s.day, timezone: s.tz };
 }
 
-/** A region selector in words, as the Tasks list shows it ("Big-6, Frontier · tier ≤ 1"). */
+/** A region selector in words, as the Tasks list shows it ("Highest traffic, Newest regions · priority ≤ 1"). */
 export function selectorText(sel: RegionSelector | null | undefined): string {
   if (!sel) return "—";
   if (sel.all) return `All active${sel.exclude?.length ? `, not ${sel.exclude.join(", ")}` : ""}`;
   const parts = [...(sel.groups ?? [])];
-  if (sel.tiers?.length) parts.push(`tier ${sel.tiers.join(", ")}`);
-  if (sel.max_tier !== undefined) parts.push(`tier ≤ ${sel.max_tier}`);
+  if (sel.tiers?.length) parts.push(`priority ${sel.tiers.join(", ")}`);
+  if (sel.max_tier !== undefined) parts.push(`priority ≤ ${sel.max_tier}`);
   if (sel.include?.length) parts.push(...sel.include);
   return (parts.join(", ") || "—") + (sel.exclude?.length ? ` (not ${sel.exclude.join(", ")})` : "");
 }
@@ -1030,7 +1053,7 @@ export function lanesFromPipeline(lanes: PipelineLane[], catalogue: Pick<VigilRe
     const groups = cat.get(key)?.groups ?? [];
     const tier = l.tier ?? cat.get(key)?.tier ?? 2;
     const group = [...groups].sort((a, b) => (groupTiers[a] ?? 9) - (groupTiers[b] ?? 9) || a.localeCompare(b))[0];
-    const name = group ?? `Tier ${tier}`;
+    const name = group ?? `Priority ${tier}`;
     const lane = out.get(name) ?? { name, tier: group ? (groupTiers[group] ?? tier) : tier, regions: [] };
     const state = laneState(l.status);
     lane.regions.push({ key, state });
@@ -1142,7 +1165,7 @@ export function settingsProblems(reg: SettingsRegistry | null | undefined, edite
       for (const t of Object.keys((edited.tiers as Record<string, unknown>) ?? {})) {
         const p = `tiers.${t}.${field}`;
         const text = knobProblem(reg, p, getIn(edited, p));
-        if (text) out.push({ path: p, label: `Tier ${t}: ${doc.label}`, text });
+        if (text) out.push({ path: p, label: `Priority ${t}: ${doc.label}`, text });
       }
       continue;
     }

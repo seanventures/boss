@@ -51,6 +51,7 @@ flex-wrap:wrap}.sev{font-weight:700}.tags span{display:inline-block;margin:2px 4
 padding:0 6px;border-radius:4px;background:var(--bg);border:1px solid var(--line);font-size:12px}
 .spark{display:block;max-width:100%}.spark-line{fill:none;stroke:var(--spark);stroke-width:1.4}
 .spark-band{fill:var(--band);stroke:none}.spark-window{fill:var(--window)}
+.spark-sev2{stroke:#d64545;stroke-width:1;stroke-dasharray:3 2}.spark-sev3{stroke:#d9822b;stroke-width:1;stroke-dasharray:3 2}
 .spark-empty{fill:var(--muted);font-size:11px}
 .banner{background:color-mix(in srgb,var(--watch) 18%,transparent);border:1px solid var(--watch);
 border-radius:8px;padding:8px 12px;margin:12px 0}
@@ -96,7 +97,8 @@ def _spark(sp: Optional[Mapping[str, Any]], title: str) -> str:
         return ""
     return sparkline.svg(sp.get("t") or [], sp.get("v") or [], band_lo=sp.get("band_lo"),
                          band_hi=sp.get("band_hi"),
-                         window=tuple(sp["window"]) if sp.get("window") else None, title=title)
+                         window=tuple(sp["window"]) if sp.get("window") else None, title=title,
+                         lines=sp.get("threshold_lines"))
 
 
 def root_cause_html(rc: Any) -> str:
@@ -189,6 +191,20 @@ def render(doc: Mapping[str, Any]) -> str:
             f"{_e(n['region'])} ({_e(n['reason'])})" for n in f["not_collected"]) + "</p>")
     if f.get("why"):
         out.append('<p class="muted">' + _e("; ".join(f["why"])) + "</p>")
+
+    # 1b. Threshold breaches (Sev2/Sev3 lines crossed), right after the KPIs
+    from . import breaches as br
+
+    out.append(f'<h2 id="threshold-breaches">{_e(br.HEADING)}</h2>'
+               f'<p class="muted">{_e(br.summary(doc))}</p>')
+    got = br.rows(doc)
+    if got:
+        out.append('<div class="scroll"><table><tr>' + "".join(
+            f"<th>{_e(c)}</th>" for c in br.COLUMNS) + "</tr>" + "".join(
+            "<tr>" + "".join(f"<td>{_e(v)}</td>" for v in r) + "</tr>" for r in got)
+            + "</table></div>")
+    else:
+        out.append(f'<p class="muted">{_e(br.EMPTY)}</p>')
 
     # 2. Region groups
     out.append("<h2>Region groups</h2><div class=\"scroll\"><table><tr><th>Group</th>"

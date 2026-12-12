@@ -36,18 +36,18 @@ SEED = 1674
 
 # key, display, groups, tier, base rps (edge), utc offset hours (diurnal phase)
 REGIONS: tuple[tuple[str, str, tuple[str, ...], int, float, int], ...] = (
-    ("na-east-1", "North America East 1", ("Big-6",), 0, 2400.0, -5),
-    ("na-west-1", "North America West 1", ("Big-6",), 0, 1900.0, -8),
-    ("eu-west-1", "Europe West 1", ("Big-6", "EU"), 0, 2100.0, 0),
-    ("eu-central-1", "Europe Central 1", ("Big-6", "EU"), 0, 1700.0, 1),
-    ("ap-east-1", "Asia Pacific East 1", ("Big-6",), 0, 1500.0, 8),
-    ("ap-south-1", "Asia Pacific South 1", ("Big-6",), 0, 1300.0, 5),
-    ("sa-east-1", "South America East 1", ("Frontier",), 2, 160.0, -3),
-    ("me-central-1", "Middle East Central 1", ("Frontier",), 2, 90.0, 4),
-    ("af-south-1", "Africa South 1", ("Frontier",), 3, 60.0, 2),
-    ("na-central-1", "North America Central 1", ("Standard",), 1, 420.0, -6),
-    ("eu-north-1", "Europe North 1", ("Standard", "EU"), 1, 380.0, 1),
-    ("ap-southeast-2", "Asia Pacific Southeast 2", ("Standard",), 1, 340.0, 10),
+    ("na-east-1", "North America East 1", ("Highest traffic",), 0, 2400.0, -5),
+    ("na-west-1", "North America West 1", ("Highest traffic",), 0, 1900.0, -8),
+    ("eu-west-1", "Europe West 1", ("Highest traffic", "EU"), 0, 2100.0, 0),
+    ("eu-central-1", "Europe Central 1", ("Highest traffic", "EU"), 0, 1700.0, 1),
+    ("ap-east-1", "Asia Pacific East 1", ("Highest traffic",), 0, 1500.0, 8),
+    ("ap-south-1", "Asia Pacific South 1", ("Highest traffic",), 0, 1300.0, 5),
+    ("sa-east-1", "South America East 1", ("Newest regions",), 2, 160.0, -3),
+    ("me-central-1", "Middle East Central 1", ("Newest regions",), 2, 90.0, 4),
+    ("af-south-1", "Africa South 1", ("Newest regions",), 3, 60.0, 2),
+    ("na-central-1", "North America Central 1", ("All other regions",), 1, 420.0, -6),
+    ("eu-north-1", "Europe North 1", ("All other regions", "EU"), 1, 380.0, 1),
+    ("ap-southeast-2", "Asia Pacific Southeast 2", ("All other regions",), 1, 340.0, 10),
 )
 
 # service: share of edge traffic, control-plane share, median latency s, log-sigma, 5xx ratio,
@@ -124,11 +124,29 @@ def _region(key: str):
     raise KeyError(key)
 
 
-def regions_catalogue() -> list[dict[str, Any]]:
-    """The demo regions as catalogue rows (S1's regions table can import these)."""
+#: How long ago each of the newest demo regions launched (days): its `launched` label, which the
+#: "Newest regions" sample fleet (launched_within 180 days) reads.
+LAUNCHED_DAYS_AGO = {"sa-east-1": 150, "me-central-1": 90, "af-south-1": 40}
+
+
+def regions_catalogue(now: Optional[float] = None) -> list[dict[str, Any]]:
+    """The demo regions as catalogue rows (S1's regions table can import these). The groups are
+    the neutral sample fleets (regions.SAMPLE_FLEETS); traffic weights are shares of the fleet;
+    the newest regions carry a `launched` date label."""
+    import time as _time
+    from datetime import datetime, timezone
+
+    now = _time.time() if now is None else float(now)
     total = sum(r[4] for r in REGIONS)
+
+    def labels(key: str) -> dict[str, str]:
+        if key not in LAUNCHED_DAYS_AGO:
+            return {}
+        at = datetime.fromtimestamp(now - LAUNCHED_DAYS_AGO[key] * DAY, tz=timezone.utc)
+        return {"launched": at.date().isoformat()}
+
     return [{"key": k, "display_name": d, "groups": list(g), "tier": tier,
-             "traffic_weight": round(rps / total, 4), "status": "active"}
+             "traffic_weight": round(rps / total, 4), "status": "active", "labels": labels(k)}
             for k, d, g, tier, rps, _tz in REGIONS]
 
 

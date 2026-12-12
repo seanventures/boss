@@ -169,6 +169,58 @@ def problem_validation(findings: Sequence[Mapping[str, Any]]) -> list[dict[str, 
     return sorted(out, key=lambda r: (order_.get(r["check"], 99), r["check"]))
 
 
+def threshold_sev(f: Mapping[str, Any]) -> Optional[int]:
+    """A threshold finding's severity band (2 or 3): ``sev`` on the finding, or in its
+    ``threshold`` details (the S2 threshold detector's shape)."""
+    for v in (f.get("sev"), (f.get("threshold") or {}).get("sev")):
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and int(v) in (2, 3):
+            return int(v)
+        if isinstance(v, str) and v.strip().lower().lstrip("sev") in ("2", "3"):
+            return int(v.strip().lower().lstrip("sev"))
+    return None
+
+
+def threshold_breaches(findings: Sequence[Mapping[str, Any]],
+                       verdicts: Mapping[str, Mapping[str, Any]],
+                       tiers: Mapping[str, int]) -> dict[str, Any]:
+    """The Sev2 and Sev3 breaches: every ``kind=threshold`` finding (S2's hard-rule detector:
+    the signal crossed a Grafana threshold line and stayed over it), as service, region, start,
+    duration, peak and the line it crossed. Sev2 first, then by region priority and start. A
+    rejected breach (the re-query found no crossing) is left out, as it is everywhere else."""
+    rows = []
+    for f in findings:
+        if f.get("kind") != "threshold":
+            continue
+        if verdicts.get(f.get("id"), {}).get("verdict") == "rejected":
+            continue
+        th = dict(f.get("threshold") or {})
+        sev = threshold_sev(f)
+        key = f.get("key") or {}
+        start, end = f.get("start"), f.get("end")
+        dur = f.get("duration_s", th.get("duration_s"))
+        if dur is None and start is not None and end is not None:
+            dur = int(end) - int(start)
+        line = f.get("line", th.get("line"))
+        peak = f.get("peak", th.get("peak", f.get("observed")))
+        rows.append({
+            "id": f.get("id"), "sev": sev, "service": key.get("service"),
+            "region": key.get("region"), "signal": key.get("signal"),
+            "start": iso(start) if start is not None else None,
+            "start_ts": int(start) if start is not None else None,
+            "duration_s": int(dur) if isinstance(dur, (int, float)) else None,
+            "peak": _num(peak if isinstance(peak, (int, float)) else None),
+            "peak_at": iso(f.get("peak_ts")) if f.get("peak_ts") is not None else None,
+            "line": _num(line if isinstance(line, (int, float)) else None),
+            "direction": f.get("direction", th.get("direction")),
+            "unit": f.get("unit", th.get("unit")),
+            "verdict": verdicts.get(f.get("id"), {}).get("verdict", "unvalidated")})
+    rows.sort(key=lambda r: (r["sev"] or 9, tiers.get(r["region"] or "", 3), r["start_ts"] or 0,
+                             str(r["id"])))
+    return {"breaches": rows,
+            "counts": {"sev2": sum(1 for r in rows if r["sev"] == 2),
+                       "sev3": sum(1 for r in rows if r["sev"] == 3)}}
+
+
 def _finding_row(f: Mapping[str, Any], verdict: Mapping[str, Any]) -> dict[str, Any]:
     key = f.get("key") or {}
     return {"id": f["id"], "kind": f["kind"], "direction": f["direction"],
@@ -357,7 +409,10 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
                    "end_ts": int(period[1])},
         "generated_at": iso(generated_at), "available_until": expires_at,
         "run": dict(run or {}), "summary": summary,
-        "fleet": fleet_out, "groups": group_rows, "regions": region_rows,
+        "fleet": fleet_out,
+        # Right after the KPI block: the Sev2/Sev3 lines a signal crossed (DESIGN §6).
+        "threshold_breaches": threshold_breaches(findings, verdicts, tiers),
+        "groups": group_rows, "regions": region_rows,
         "heatmap": dict(heatmap),
         "notices": [dict(n) for c in coverage for n in c.get("notices") or []],
         "problems": {**cards, "resolved": [dict(r) for r in resolved],
@@ -411,4 +466,6 @@ def counts(doc: Mapping[str, Any]) -> dict[str, int]:
             "rejected": len(doc["appendix"]["rejected"]),
             "inconclusive": len(doc["appendix"]["inconclusive"]),
             "regions_not_collected": len(doc["fleet"]["not_collected"]),
+            "threshold_breaches": len((doc.get("threshold_breaches") or {}).get("breaches")
+                                      or []),
             "report_version": int(doc["version"])}

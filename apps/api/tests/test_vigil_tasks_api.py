@@ -48,10 +48,10 @@ def _setup(client):
     from boss_engine.vigil.demo import demo_dashboard
 
     ops = client.post("/v1/vigil/operations-project").json()["project"]["project_id"]
-    for name, tier in (("Big-6", 0), ("Frontier", 2)):
+    for name, tier in (("Highest traffic", 0), ("Newest regions", 2)):
         assert client.post("/v1/vigil/groups", json={"name": name, "tier": tier}).status_code == 201
-    for key, tier, groups in (("na-east-1", 0, ["Big-6"]), ("eu-west-1", 0, ["Big-6"]),
-                              ("sa-east-1", 2, ["Frontier"])):
+    for key, tier, groups in (("na-east-1", 0, ["Highest traffic"]), ("eu-west-1", 0, ["Highest traffic"]),
+                              ("sa-east-1", 2, ["Newest regions"])):
         assert client.post("/v1/vigil/regions", json={"key": key, "tier": tier,
                                                       "groups": groups}).status_code == 201
     src = client.post("/v1/vigil/sources", json={"name": "Floor", "kind": "boss_floor",
@@ -141,7 +141,7 @@ def test_a_task_over_the_demo_fleet_is_graded_against_the_demo_objectives(client
 def test_tasks_are_versioned_scheduled_paused_and_restored(client, org, store):
     _ops, src, sset = _setup(client)
     definition = {"name": "Weekly health", "signal_set_id": sset["id"], "source_id": src["id"],
-                  "region_selector": {"groups": ["Big-6"]},
+                  "region_selector": {"groups": ["Highest traffic"]},
                   "schedule": {"cadence": "weekly", "weekday": 0, "hour": 6, "minute": 0}}
     bad = client.post("/v1/vigil/tasks", json={"definition": {**definition,
                                                               "retention_days": 120}})
@@ -168,7 +168,7 @@ def test_tasks_are_versioned_scheduled_paused_and_restored(client, org, store):
     versions = client.get(f"/v1/vigil/tasks/{tid}/versions").json()["versions"]
     assert [v["version"] for v in versions] == [2, 1]
     back = client.post(f"/v1/vigil/tasks/{tid}/versions/1/restore").json()["task"]
-    assert back["version"] == 3 and back["definition"]["region_selector"] == {"groups": ["Big-6"]}
+    assert back["version"] == 3 and back["definition"]["region_selector"] == {"groups": ["Highest traffic"]}
     paused = client.post(f"/v1/vigil/tasks/{tid}/pause").json()["task"]
     assert paused["status"] == "paused" and not paused["schedule"]["enabled"]
     resumed = client.post(f"/v1/vigil/tasks/{tid}/resume").json()["task"]
@@ -200,7 +200,8 @@ def test_runs_start_rerun_is_idempotent_and_a_dry_run_is_flagged(client, org, st
     view = client.get(f"/v1/vigil/tasks/{tid}/runs/{now['workflow_run_id']}/pipeline")
     assert view.status_code == 200, view.text
     pv = view.json()["pipeline"]
-    assert pv["trigger"] == "run_now" and pv["totals"] == {"tokens": 0, "cost_usd": 0.0}
+    assert pv["trigger"] == "run_now"
+    assert pv["totals"]["tokens"] == 0 and pv["totals"]["cost_usd"] == 0.0
     assert all({"duration_s", "tokens", "cost_usd", "status"} <= set(s) for s in pv["steps"])
     assert client.get(f"/v1/vigil/tasks/{tid}/runs/wfr_nope/pipeline").status_code == 404
     # STATUS AT READ TIME: the workflow ended, so the run reads "failed" at once, no write.

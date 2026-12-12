@@ -47,6 +47,16 @@ def render(doc: Mapping[str, Any]) -> str:
                f"{_pct(f['availability_4w_avg'])})</td></tr>"
                f"<tr><th>Regions collected</th><td>{f['regions_collected']} of "
                f"{f['regions_total']}</td></tr></tbody></table>")
+    from . import breaches as br
+
+    got = br.rows(doc)
+    out.append(f"<h2>{_e(br.HEADING)}</h2><p>{_e(br.summary(doc))}</p>")
+    if got:
+        out.append("<table><tbody><tr>" + "".join(f"<th>{_e(c)}</th>" for c in br.COLUMNS)
+                   + "</tr>" + "".join("<tr>" + "".join(f"<td>{_e(v)}</td>" for v in r)
+                                       + "</tr>" for r in got) + "</tbody></table>")
+    else:
+        out.append(f"<p>{_e(br.EMPTY)}</p>")
     out.append("<h2>Region groups</h2><table><tbody><tr><th>Group</th><th>Grade</th>"
                "<th>Score</th><th>Worst region</th><th>Data plane</th><th>Control plane</th></tr>")
     for g in doc["groups"]:

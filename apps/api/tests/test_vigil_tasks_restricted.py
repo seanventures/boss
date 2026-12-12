@@ -54,7 +54,7 @@ def test_a_restricted_run_is_hidden_from_a_task_s_runs_and_reports(engine, world
     tid = f"vt_{uuid.uuid4().hex[:16]}"
     with engine.begin() as c:
         c.execute(text("INSERT INTO vigil_tasks (org_id, id, project_id, name, created_by) "
-                       "VALUES (:o, :i, :p, 'Sovereign weekly', 'test')"),
+                       "VALUES (:o, :i, :p, 'Restricted weekly', 'test')"),
                   {"o": world.org, "i": tid, "p": world.project_a})
         ids = {}
         for restricted, days in ((False, 14), (True, 7)):

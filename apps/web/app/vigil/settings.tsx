@@ -399,10 +399,10 @@ function DetectorsCard(ctx: Ctx) {
 function TiersCard(ctx: Ctx) {
   const doc = knobDoc(ctx.reg, "tiers");
   return (
-    <Card title={<><Gauge size={15} aria-hidden /> Tier overrides</>} sub={doc?.doc} testId="vg-set-tiers">
+    <Card title={<><Gauge size={15} aria-hidden /> Priority overrides</>} sub={doc?.doc} testId="vg-set-tiers">
       <div className="vg-table-wrap">
         <table className="vg-table">
-          <thead><tr><th>Tier</th><th title={knobDoc(ctx.reg, "tiers.sensitivity")?.doc}>Sensitivity</th><th title={knobDoc(ctx.reg, "tiers.min_dur_s")?.doc}>Minimum duration (s)</th></tr></thead>
+          <thead><tr><th>Priority</th><th title={knobDoc(ctx.reg, "tiers.sensitivity")?.doc}>Sensitivity</th><th title={knobDoc(ctx.reg, "tiers.min_dur_s")?.doc}>Minimum duration (s)</th></tr></thead>
           <tbody>
             {TIER_WORDS.map((w, t) => {
               const s = getIn(ctx.edited, `tiers.${t}.sensitivity`);
@@ -411,10 +411,10 @@ function TiersCard(ctx: Ctx) {
                 <tr key={w} data-testid={`vg-tier-${t}`}>
                   <td>{t} {w}</td>
                   <td><input className="input" type="number" min={0.1} max={10} step={0.1} style={{ maxWidth: 110 }} disabled={!ctx.canEdit}
-                             value={s === undefined || s === null ? "" : String(s)} placeholder="org" aria-label={`Tier ${t} sensitivity`}
+                             value={s === undefined || s === null ? "" : String(s)} placeholder="org" aria-label={`Priority ${t} sensitivity`}
                              onChange={(e) => ctx.set(`tiers.${t}.sensitivity`, num(e.target.value) ?? undefined)} /></td>
                   <td><input className="input vg-mono" type="number" min={0} max={86400} step={60} style={{ maxWidth: 110 }} disabled={!ctx.canEdit}
-                             value={d === undefined || d === null ? "" : String(d)} placeholder="900" aria-label={`Tier ${t} minimum duration in seconds`}
+                             value={d === undefined || d === null ? "" : String(d)} placeholder="900" aria-label={`Priority ${t} minimum duration in seconds`}
                              onChange={(e) => ctx.set(`tiers.${t}.min_dur_s`, num(e.target.value) ?? undefined)} />
                       {typeof d === "number" ? <span className="vg-s"> {Math.round(d / 60)} min</span> : null}</td>
                 </tr>

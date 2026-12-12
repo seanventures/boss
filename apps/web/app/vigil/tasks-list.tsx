@@ -4,7 +4,7 @@
  * TASKS LIST (wireframe screen 2) and one task.
  *
  *   Task                                 Regions            Schedule        Last run                   Next run   Outputs        Budget
- *   Checkout weekly health & anomaly     Big-6, Frontier    Mondays 07:00   Watch 84 · 3 problems      Dec 15     HTML Confluence  $6   [Run now]
+ *   Checkout weekly health & anomaly     Highest traffic, Newest regions    Mondays 07:00   Watch 84 · 3 problems      Dec 15     HTML Confluence  $6   [Run now]
  *
  * Tasks are S4's (GET /v1/vigil/tasks): each owns a workflow schedule in the org's Operations
  * project. A row's last grade is its last report's (GET /v1/vigil/reports/{run}/json). One task

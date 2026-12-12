@@ -3,7 +3,7 @@ real database (runs under ~/boss-ops/testdb.sh).
 
 The demo fleet is loaded into an Operations project's own metric floor (S3's ``load_demo``), read
 back through the BOSS floor source (promql_lite). A task is made from the demo Grafana dashboard
-(imported as its signal set) over the Big-6, Frontier and Standard regions, and a rerun of the
+(imported as its signal set) over the Highest traffic, Newest regions and All other regions regions, and a rerun of the
 demo's final week is driven step by step through ``vigil_health_anomaly_report``: scope, a
 for_each over the regions, fan-in, validation, render, publish, root cause, learn.
 
@@ -139,7 +139,7 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
     loaded_s = time.monotonic() - t0
     p = plan(END, regions=regs, services=svcs)
     with pg.begin() as c:
-        for name, tier in (("Big-6", 0), ("Frontier", 2), ("Standard", 1), ("EU", None)):
+        for name, tier in (("Highest traffic", 0), ("Newest regions", 2), ("All other regions", 1), ("EU", None)):
             regions.create_group(c, org, {"name": name, "tier": tier})
         for r in regions_catalogue():
             if r["key"] in p.regions:
@@ -153,7 +153,7 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
                                        name="Demo fleet")
         task = tasks.create_task(c, settings, org, {
             "name": "Weekly fleet health", "signal_set_id": sset["id"], "source_id": src["id"],
-            "region_selector": {"groups": ["Big-6", "Frontier", "Standard"]},
+            "region_selector": {"groups": ["Highest traffic", "Newest regions", "All other regions"]},
             "health_model": {"standard": True, "skills": [demo_health_model()]},
             "settings": demo_task_settings(),
             "schedule": {"cadence": "weekly", "weekday": 0, "hour": 6, "minute": 0}},
@@ -241,13 +241,13 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
     # Health is graded for the fleet, every group and every region.
     grades = ("Healthy", "Watch", "At risk", "Unhealthy", "Unknown")
     assert doc["fleet"]["grade"] in grades
-    assert {g["name"] for g in doc["groups"]} >= {"Big-6"}
+    assert {g["name"] for g in doc["groups"]} >= {"Highest traffic"}
     assert all(r["grade"] in grades for r in doc["regions"])
     assert len(doc["regions"]) == len(p.regions)
     assert doc["heatmap"]["days"] and len(doc["heatmap"]["rows"]) == len(p.regions)
     assert "kept until" in doc["appendix"]["retention"]
     # Each group shows its OWN saved tier, even where groups overlap (acceptance D-06).
-    saved = {"Big-6": 0, "Frontier": 2, "Standard": 1}
+    saved = {"Highest traffic": 0, "Newest regions": 2, "All other regions": 1}
     for g in doc["groups"]:
         if g["name"] in saved:
             assert g["tier"] == saved[g["name"]], (g["name"], g["tier"])

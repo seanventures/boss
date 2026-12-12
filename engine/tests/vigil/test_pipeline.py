@@ -92,7 +92,7 @@ def test_the_pipeline_finds_the_leak_as_one_problem_and_not_the_scrape_gap(tmp_p
     assert holding[0]["sparkline"]["t"] and holding[0]["sparkline"]["window"]
     # grades for the fleet, the groups and each region; the heatmap is regions x days
     assert doc["fleet"]["grade"] in ("Healthy", "Watch", "At risk", "Unhealthy", "Unknown")
-    assert {g["name"] for g in doc["groups"]} >= {"Big-6"}
+    assert {g["name"] for g in doc["groups"]} >= {"Highest traffic"}
     assert len(doc["heatmap"]["days"]) == 7 and len(doc["heatmap"]["rows"]) == len(REGIONS)
     # every grade says why, in the JSON and the page
     assert doc["fleet"]["why"] and all(g["why"] for g in doc["groups"])

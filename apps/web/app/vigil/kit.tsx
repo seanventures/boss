@@ -203,7 +203,7 @@ export function Lanes({ lanes, testId = "vg-lanes" }: { lanes: Lane[]; testId?: 
           const failed = l.regions.filter((r) => r.state === "failed").length;
           return (
             <div key={l.name} className="vg-lane" data-testid={`vg-lane-${l.name}`}>
-              <span><b>{l.name}</b>{l.tier !== null ? ` · tier ${l.tier}` : ""}</span>
+              <span><b>{l.name}</b>{l.tier !== null ? ` · priority ${l.tier}` : ""}</span>
               <span className="vg-bar">
                 {l.regions.map((r) => <i key={r.key} className={`vg-r-${r.state}`} title={`${r.key}: ${LANE_WORD[r.state]}`} />)}
               </span>
