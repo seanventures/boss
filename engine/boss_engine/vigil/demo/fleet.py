@@ -199,6 +199,23 @@ def incident_labels(end: int, regions: tuple[str, ...] = tuple(r[0] for r in REG
     return [lab for lab in out if lab.region in regions and lab.service in services]
 
 
+#: SHORT 5xx BLIPS beside the burst (P1 acceptance B2): the noise profile visibly matters on
+#: the demo. ``(offset from the burst's start in s, minutes, 5xx ratio)``. Read through the
+#: dashboard's rate() over $__rate_interval (20 minutes on 5-minute data), the 10-minute blip
+#: stays past the Sev3 line (1%) for 3 points (Balanced and Sensitive report it, Strict's
+#: 4 of 5 does not), and the 15-minute one for 2 points (only Sensitive's 2 of 3).
+ERROR_BLIPS: tuple[tuple[int, int, float], ...] = (
+    (-2 * DAY, 10, 0.0225),
+    (-2 * DAY + 6 * 3600, 15, 0.015),
+)
+
+
+def blip_windows(lab: "IncidentLabel") -> list[tuple[int, int, float]]:
+    """The blips an error burst brings, as (start, end, 5xx ratio)."""
+    return [(lab.start + off, lab.start + off + mins * 60, ratio)
+            for off, mins, ratio in ERROR_BLIPS]
+
+
 def secondary_labels(labels: list[IncidentLabel]) -> list[IncidentLabel]:
     """What each injected incident ALSO moves, by how the generator builds the series: real
     consequences a good report may show, folded into the incident's problem. A finding there is
@@ -206,7 +223,8 @@ def secondary_labels(labels: list[IncidentLabel]) -> list[IncidentLabel]:
 
     - a data-plane traffic drop or a pattern shift moves the control plane's traffic too (it is
       a share of the same traffic);
-    - a 5xx burst is an availability drop (availability = 1 - the 5xx ratio);
+    - a 5xx burst is an availability drop (availability = 1 - the 5xx ratio), and it brings
+      two short blips (``ERROR_BLIPS``) that only the more sensitive noise profiles report;
     - a scrape gap empties every series of the service in that region, so every finding there
       must be rejected, like the primary one.
     """
@@ -220,6 +238,14 @@ def secondary_labels(labels: list[IncidentLabel]) -> list[IncidentLabel]:
         elif lab.type == "scrape_gap":
             also = [(sig, "none") for sig in (SIG_DATA_ERRORS, SIG_DATA_P99, SIG_AVAIL,
                                                SIG_CTRL_TRAFFIC, SIG_CTRL_ERRORS, SIG_MEMORY)]
+        if lab.type == "error_burst":
+            for i, (a, b, _ratio) in enumerate(blip_windows(lab)):
+                for sig in (SIG_DATA_ERRORS, SIG_AVAIL):
+                    out.append(IncidentLabel(
+                        id=f"{lab.id}:blip{i + 1}:{sig}", type=lab.type, finding_kind="threshold",
+                        expected="detect", signal=sig, service=lab.service, region=lab.region,
+                        start=a, end=b, direction="down" if sig == SIG_AVAIL else "up",
+                        note=f"short 5xx blip {i + 1} beside {lab.id}"))
         for sig, kind in also:
             out.append(IncidentLabel(
                 id=f"{lab.id}:{sig}", type=lab.type, finding_kind=kind, expected=lab.expected,
@@ -319,6 +345,8 @@ def generate(p: DemoPlan, region: str, service: str) -> list[RawSeries]:
     for lab in labs:
         if lab.type == "error_burst":
             err[_window(t, lab.start, lab.end)] = 0.08
+            for a, b, ratio in blip_windows(lab):
+                err[_window(t, a, b)] = ratio
     # Its normal error rate is the service's own, within its objective: a control plane that
     # burned its error budget five-fold all the time would page every hour of every week.
     ctrl_err = np.full(n, cfg["err"]) * (1 + rng.normal(0, 0.3, n)).clip(0.2)

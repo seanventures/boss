@@ -639,6 +639,26 @@ describe("Health & Reports", () => {
     expect(host.querySelector('[data-testid="vg-health-new-task"]')?.getAttribute("href")).toContain("area=tasks");
   });
 
+  it("labels each threshold breach from the engine's own record (sev 2, line 0.05) as Sev2, in percent (P1 acceptance B1)", async () => {
+    // The exact shape report.threshold_breaches writes (engine/boss_engine/vigil/report.py).
+    const rec = { id: "f9", sev: 2, service: "checkout-api", region: "eu-central-1", signal: "data-plane-5xx-ratio",
+                  start: "2026-12-10T21:40:00Z", start_ts: 1797026400, duration_s: 2400, peak: 0.0821, peak_at: null,
+                  line: 0.05, direction: "up", unit: "percentunit", verdict: "confirmed" };
+    routes["/v1/vigil/runs"] = { runs: [RUN] };
+    routes["/v1/vigil/reports/vr_1/json"] = { ...reportDoc(), threshold_breaches: {
+      breaches: [rec, { ...rec, id: "f10", sev: 3, line: 0.01, peak: 0.0125, duration_s: 900, start: "2026-12-08T21:40:00Z" }],
+      spikes: [], counts: { sev2: 1, sev3: 1, spikes: 0 } } };
+    const { HealthHome } = await import("../app/vigil/health-home");
+    await mount(<HealthHome projectId="p1" actor="ceo" />);
+    const card = host.querySelector('[data-testid="vg-threshold-breaches"]')?.textContent ?? "";
+    expect(card).not.toContain("undefined");
+    expect(host.querySelector('[data-testid="vg-breach-sev-0"]')?.textContent).toBe("Sev2");
+    expect(host.querySelector('[data-testid="vg-breach-sev-1"]')?.textContent).toBe("Sev3");
+    expect(host.querySelector('[data-testid="vg-breach-detail-0"]')?.textContent).toBe("eu-central-1 · 12/10 21:40 (40 min, peak 8.2%, above 5%)");
+    expect(host.querySelector('[data-testid="vg-breach-detail-1"]')?.textContent).toBe("eu-central-1 · 12/08 21:40 (15 min, peak 1.3%, above 1%)");
+    expect(host.querySelector('[data-testid="vg-breach-spikes"]')?.textContent).toBe("0 one-bucket spikes ignored");
+  });
+
   it("shows hours of tickets that no problem explains", async () => {
     routes["/v1/vigil/runs"] = { runs: [RUN] };
     routes["/v1/vigil/reports/vr_1/json"] = { ...reportDoc(), customer_impact_spikes: [

@@ -828,8 +828,22 @@ export function validationRows(p: Pick<ReportProblem, "findings" | "validation">
     return { ...r, label: CHECK_WORDS[r.check] ?? r.check.replace(/_/g, " "), word };
   });
 }
+/** A dry run's preview (P1 acceptance B2): which regions it read and why, and one chart per signal. */
+export type PreviewDoc = {
+  picked_by?: "you" | "breaches" | "traffic" | string; regions?: string[]; candidates?: string[];
+  scores?: Record<string, number>;
+  signals?: Record<string, { region?: string | null; service?: string | null; t: number[]; v: (number | null)[];
+                             unit?: string | null; threshold_lines?: { sev: number; value: number }[] }>;
+};
+
+export const PREVIEW_PICKED_WORDS: Record<string, string> = {
+  you: "the regions you picked",
+  breaches: "the regions whose signals crossed their own lines most this period",
+  traffic: "no region crossed a line this period, so the busiest regions",
+};
+
 export type ReportDoc = {
-  schema: "anomaly_report.v1"; version: number; dry_run: boolean;
+  schema: "anomaly_report.v1"; version: number; dry_run: boolean; preview?: PreviewDoc;
   task: { id: string; name: string; version: number }; period: { start: string; end: string; start_ts: number; end_ts: number };
   generated_at: string; available_until: string; summary: string;
   fleet: { grade: string; score: number | null; availability: number | null; availability_last_week: number | null;
@@ -1484,10 +1498,48 @@ export function understood(sets: SignalSet[]): Understood {
            services: servicesOf(signals), kinds: [...kinds.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])), thresholds, regionVariables, needsYou };
 }
 
-/** One threshold breach in a report (S4: `threshold_breaches`). */
+/** One threshold breach in a report (S4: `threshold_breaches`), normalised by `breachesOf`: the
+ *  engine writes `sev: 2|3`, `duration_s`, `line`, `direction` and `unit`; `band` and `minutes`
+ *  are derived from them. */
 export type ThresholdBreach = { signal: string; signal_title?: string | null; service?: string | null; region?: string | null;
                                 band: "sev2" | "sev3" | string; start?: string | null; end?: string | null; minutes?: number | null;
-                                peak?: number | null; spike?: boolean; kind?: string };
+                                peak?: number | null; spike?: boolean; kind?: string;
+                                sev?: number | string | null; duration_s?: number | null; line?: number | null;
+                                direction?: string | null; unit?: string | null };
+
+/** A percentage in words, as the report writes it: one decimal (8.2%), two near 0 or 100 (99.95%). */
+function percentText(pct: number): string {
+  const places = Math.abs(pct) < 1 || Math.abs(100 - pct) < 1 ? 2 : 1;
+  // Half up on the decimal digits (the report's rule, render/breaches.percent_text): 1.25 → 1.3.
+  const rounded = Number(`${Math.round(Number(`${pct}e${places}`))}e-${places}`);
+  return `${(Number.isFinite(rounded) ? rounded : pct).toFixed(places).replace(/\.?0+$/, "") || "0"}%`;
+}
+
+/** A value in its unit, the same rule as the report (`render/breaches.value_text`): Grafana's
+ *  `percentunit` (a 0-1 share) and `percent` as a percentage, so 0.0821 reads 8.2%. */
+export function valueWords(v: number | null | undefined, unit?: string | null): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  if (unit === "percentunit") return percentText(v * 100);
+  if (unit === "percent") return percentText(v);
+  const text = Math.abs(v) < 1e6 ? `${+v.toPrecision(4)}` : Math.round(v).toLocaleString("en-US");
+  return unit ? `${text} ${unit}` : text;
+}
+
+function bandOf(x: Record<string, unknown>): string {
+  if (typeof x.band === "string" && x.band) return x.band;
+  const sev = x.sev;
+  if (typeof sev === "number" && (sev === 2 || sev === 3)) return `sev${sev}`;
+  if (typeof sev === "string" && /^(sev)?[23]$/i.test(sev.trim())) return `sev${sev.trim().slice(-1)}`;
+  return "sev2";
+}
+
+/** One breach record in the console's shape, whatever the engine wrote. */
+export function normBreach(raw: Record<string, unknown>, spike = false): ThresholdBreach {
+  const b = raw as unknown as ThresholdBreach;
+  const minutes = typeof b.minutes === "number" ? b.minutes
+    : typeof b.duration_s === "number" ? Math.max(1, Math.round(b.duration_s / 60)) : null;
+  return { ...b, band: bandOf(raw), minutes, spike: spike || Boolean(b.spike) || b.kind === "spike" };
+}
 export type SignalPreview = { signal: string; title: string; state: "green" | "amber" | "red"; worst: string | null;
                               breaches: ThresholdBreach[]; spikesIgnored: number; thresholds: SignalThresholds | null; unit: string | null };
 
@@ -1496,7 +1548,8 @@ export function breachesOf(doc: unknown): { breaches: ThresholdBreach[]; spikes:
   const raw = (doc as { threshold_breaches?: unknown } | null)?.threshold_breaches;
   const list = Array.isArray(raw) ? raw : Array.isArray((raw as { breaches?: unknown })?.breaches) ? (raw as { breaches: unknown[] }).breaches : [];
   const extra = Array.isArray((raw as { spikes?: unknown })?.spikes) ? (raw as { spikes: unknown[] }).spikes : [];
-  let all = [...list, ...extra].filter((x): x is ThresholdBreach => Boolean(x) && typeof x === "object");
+  const isObj = (x: unknown): x is Record<string, unknown> => Boolean(x) && typeof x === "object";
+  let all = [...list.filter(isObj).map((x) => normBreach(x)), ...extra.filter(isObj).map((x) => normBreach(x, true))];
   if (!all.length) {
     const probs = (doc as { problems?: Record<string, { findings?: Record<string, unknown>[] }[]> } | null)?.problems ?? {};
     all = (["new", "ongoing", "recurring"] as const).flatMap((k) => (Array.isArray(probs[k]) ? probs[k] : []))
@@ -1530,12 +1583,30 @@ export function signalPreviews(signals: SignalDraft[], doc: unknown): SignalPrev
   }).sort((a, b) => STATE_RANK[a.state] - STATE_RANK[b.state] || a.title.localeCompare(b.title));
 }
 
-export function breachWords(b: ThresholdBreach, unit?: string | null): string {
+export function sevWords(b: ThresholdBreach): string {
+  return b.band === "sev2" ? "Sev2" : b.band === "sev3" ? "Sev3" : String(b.band);
+}
+
+/** A breach's line in words: "above 5%" (the line it crossed, in the signal's unit). */
+export function lineWords(b: ThresholdBreach, unit?: string | null): string {
+  if (b.line === null || b.line === undefined) return "";
+  const way = b.direction === "down" || b.direction === "down_bad" ? "below" : b.direction === "up" || b.direction === "up_bad" ? "above" : "past";
+  return `${way} ${valueWords(b.line, unit ?? b.unit)}`;
+}
+
+/** Where, when and how much, without the severity: "eu-central-1 · 12/10 21:40 (40 min, peak 8.2%, above 5%)".
+ *  The Health card and the preview both use it, so the two never disagree. */
+export function breachDetail(b: ThresholdBreach, unit?: string | null): string {
+  const u = unit ?? b.unit ?? null;
   const when = b.start ? `${b.start.slice(5, 10).replace("-", "/")} ${b.start.slice(11, 16)}${b.end ? `–${b.end.slice(11, 16)}` : ""}` : "";
-  const peak = b.peak !== null && b.peak !== undefined
-    ? `, peak ${unit === "percentunit" ? `${+(b.peak * 100).toFixed(2)}%` : +b.peak.toFixed(3)}` : "";
-  return `${b.band === "sev2" ? "Sev2" : b.band === "sev3" ? "Sev3" : b.band} crossed${b.region ? ` · ${b.region}` : ""}${when ? ` · ${when}` : ""}`
-    + (b.minutes ? ` (${b.minutes} min${peak})` : peak ? ` (${peak.slice(2)})` : "");
+  const extra = [b.minutes ? `${b.minutes} min` : "", b.peak !== null && b.peak !== undefined ? `peak ${valueWords(b.peak, u)}` : "",
+                 lineWords(b, u)].filter(Boolean).join(", ");
+  return [b.region ?? "", when].filter(Boolean).join(" · ") + (extra ? ` (${extra})` : "");
+}
+
+export function breachWords(b: ThresholdBreach, unit?: string | null): string {
+  const detail = breachDetail(b, unit);
+  return `${sevWords(b)} crossed${detail ? ` · ${detail}` : ""}`;
 }
 
 

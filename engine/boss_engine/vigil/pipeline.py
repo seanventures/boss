@@ -146,6 +146,101 @@ def scope_regions(resolved: Mapping[str, Any], *, dry_run: bool = False,
     return regions[:max(1, int(sample))] if dry_run else regions
 
 
+#: The preview's ranking pre-pass reads each region's lined signals at this coarse step.
+PREVIEW_RANK_STEP_S = 900
+#: ... over at most this many regions (in run order) and lined signals, so it stays cheap.
+PREVIEW_RANK_MAX_REGIONS = 40
+PREVIEW_RANK_MAX_SIGNALS = 10
+
+
+def region_breach_score(source: Any, scope: Mapping[str, Any], region: str,
+                        start: int, end: int) -> float:
+    """How far a region's signals crossed their own Sev2/Sev3 lines over the period, at a coarse
+    step: a point past the Sev2 line counts 2, past only the Sev3 line 1. Signals without lines
+    add nothing. A query that fails counts nothing (the ranking is a hint, never a failure)."""
+    import numpy as np
+
+    from .detect.threshold import Lines
+
+    step = max(PREVIEW_RANK_STEP_S, int(getattr(source.capabilities(), "min_step_s", 60)))
+    score = 0.0
+    lined = 0
+    for sig in scope.get("signals") or []:
+        _draft, meta = _meta_of(sig)
+        if meta.sev2 is None and meta.sev3 is None:
+            continue
+        lined += 1
+        if lined > PREVIEW_RANK_MAX_SIGNALS:
+            break
+        d = meta.threshold_direction or ("down" if meta.direction == "down_bad" else "up")
+        lines = Lines(sev2=meta.sev2, sev3=meta.sev3, direction=d)
+        try:
+            got = source.query_range(signal_query(sig, region, scope), int(start), int(end), step,
+                                     {scope.get("region_label") or "region": region})
+        except Exception:  # noqa: BLE001
+            continue
+        for s in got or []:
+            x = np.asarray(s.v, dtype=float)
+            past2 = lines.past(x, lines.sev2)
+            past3 = lines.past(x, lines.sev3) & ~past2
+            score += 2.0 * float(past2.sum()) + float(past3.sum())
+    return score
+
+
+def preview_regions(regions: Sequence[Mapping[str, Any]], *, sample: int,
+                    asked: Sequence[str] = (), source: Any = None,
+                    scope: Optional[Mapping[str, Any]] = None, private: Iterable[str] = ()
+                    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """A dry run's regions (P1 acceptance B2): the ones the person picked (in the task's scope),
+    else the regions whose signals crossed their own lines most this period (a cheap pre-pass),
+    else the first ``sample`` in run order (tier, then traffic). Returns the regions and how they
+    were picked, for the preview to say.
+
+    ``private``: region keys in a restricted group. They are never scored, picked
+    automatically or named in what is returned (the preview lands in an unrestricted run's
+    report); a person may still pick one by name, which makes the run restricted."""
+    regions = [dict(r) for r in regions]
+    n = max(1, int(sample))
+    hidden = {str(k) for k in private}
+    by_key = {str(r.get("key")): r for r in regions}
+    keys = [k for k in (str(r.get("key")) for r in regions) if k not in hidden]
+    picked = [by_key[k] for k in dict.fromkeys(str(a) for a in asked) if k in by_key]
+    if picked:
+        return picked, {"picked_by": "you", "candidates": keys, "scores": {}}
+    if not keys:                     # every region is restricted: the run is restricted anyway
+        return regions[:n], {"picked_by": "traffic", "candidates": [], "scores": {}}
+    scores: dict[str, float] = {}
+    if source is not None and scope is not None:
+        period = scope.get("period") or {}
+        for k in keys[:PREVIEW_RANK_MAX_REGIONS]:
+            scores[k] = region_breach_score(source, scope, k, int(period.get("start") or 0),
+                                            int(period.get("end") or 0))
+    hot = sorted((k for k in keys if scores.get(k, 0) > 0), key=lambda k: -scores[k])
+    order = hot + [k for k in keys if k not in hot]
+    return ([by_key[k] for k in order[:n]],
+            {"picked_by": "breaches" if hot else "traffic", "candidates": keys,
+             "scores": {k: round(v, 1) for k, v in scores.items() if v}})
+
+
+def public_scope(scope: Mapping[str, Any], hidden_groups: Iterable[str],
+                 private: Iterable[str]) -> dict[str, Any]:
+    """An UNRESTRICTED run's scope without a trace of the restricted regions (#557 review): its
+    scope.json and report go to anyone with run_content:read. Drops the restricted groups from
+    ``by_group`` and ``group_tiers`` and the restricted region keys from the preview's
+    ``candidates`` and ``scores``. A restricted run keeps everything (it is hidden whole)."""
+    hidden, keys = set(hidden_groups), {str(k) for k in private}
+    out = dict(scope)
+    out["by_group"] = {g: n for g, n in (scope.get("by_group") or {}).items() if g not in hidden}
+    out["group_tiers"] = {g: t for g, t in (scope.get("group_tiers") or {}).items()
+                          if g not in hidden}
+    if isinstance(scope.get("preview"), Mapping):
+        pv = dict(scope["preview"])
+        pv["candidates"] = [k for k in pv.get("candidates") or [] if str(k) not in keys]
+        pv["scores"] = {k: v for k, v in (pv.get("scores") or {}).items() if str(k) not in keys}
+        out["preview"] = pv
+    return out
+
+
 def groups_of(regions: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for r in regions:
@@ -915,6 +1010,12 @@ def render(folder: Any, scope: Mapping[str, Any], *, version: int, expires_at: s
                    findings=[f.to_dict() for f in findings], verdicts=verdicts,
                    sparklines=sparks, impact=read_json(folder, "impact.json") or {},
                    root_causes=rcas, dry_run=bool(scope.get("dry_run")), run=run)
+    if scope.get("dry_run"):
+        # EVERY SIGNAL GETS A CHART IN THE PREVIEW (P1 acceptance B2c), not only those with a
+        # problem: its region nearest its own line, with the Sev2/Sev3 lines drawn on it.
+        doc["preview"] = {**dict(scope.get("preview") or {}),
+                          "regions": [r.get("key") for r in scope.get("regions") or []],
+                          "signals": signal_series(folder, scope, lines_of)}
     base = f"report/v{int(version)}"
     folder.put(f"{base}.json", dumps(doc))
     folder.put(f"{base}.html", html.render(doc).encode())
@@ -923,6 +1024,51 @@ def render(folder: Any, scope: Mapping[str, Any], *, version: int, expires_at: s
     return {"report": f"{base}.json", "html": f"{base}.html", "markdown": f"{base}.md",
             "confluence": f"{base}.confluence.xml", "counts": rp.counts(doc),
             "fleet_grade": doc["fleet"]["grade"]}
+
+
+def signal_series(folder: Any, scope: Mapping[str, Any],
+                  lines_of: Mapping[str, list]) -> dict[str, dict[str, Any]]:
+    """Per signal, the one series of the period to chart in the preview: the one that went
+    furthest toward (or past) its own line, else the one furthest from its own median."""
+    import numpy as np
+
+    from .render.sparkline import downsample
+    from .series import from_parquet_bytes
+    from .store import NotFound, join
+
+    out: dict[str, dict[str, Any]] = {}
+    for sig in scope.get("signals") or []:
+        sid = str(sig.get("id"))
+        _draft, meta = _meta_of(sig)
+        d = meta.threshold_direction or ("down" if meta.direction == "down_bad" else "up")
+        line = meta.sev3 if meta.sev3 is not None else meta.sev2
+        best, best_score = None, -np.inf
+        for r in scope.get("regions") or []:
+            path = f"collect/{fs_name(r['key'])}/{fs_name(sid)}.parquet"
+            try:
+                data = folder.store.read(join(folder.prefix, path))
+            except NotFound:
+                continue
+            for s in from_parquet_bytes(data):
+                x = np.asarray(s.v, dtype=float)
+                x = x[np.isfinite(x)]
+                if not x.size:
+                    continue
+                worst = float(x.max() if d == "up" else x.min())
+                if line:
+                    sc = worst / line if d == "up" else line / worst if worst else np.inf
+                else:
+                    med = float(np.median(x)) or 1e-12
+                    sc = abs(worst - med) / abs(med)
+                if sc > best_score:
+                    best, best_score = s, sc
+        if best is None:
+            continue
+        t, v = downsample(best.t.tolist(), best.v.tolist(), SPARK_POINTS)
+        out[sid] = {"region": best.key.region, "service": best.key.service, "t": t,
+                    "v": _rounded(v), "unit": best.meta.unit,
+                    "threshold_lines": list(lines_of.get(sid) or [])}
+    return out
 
 
 def report_cost(verdicts: Iterable[Mapping[str, Any]], rcas: Iterable[Mapping[str, Any]]

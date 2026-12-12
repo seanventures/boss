@@ -9,7 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  breachesOf, thresholdPatch, thresholdsOf, persistenceWords, signalPreviews, thresholdSourceWords, thresholdWords, understood,
+  breachDetail, breachWords, breachesOf, thresholdPatch, valueWords, thresholdsOf, persistenceWords, signalPreviews, thresholdSourceWords, thresholdWords, understood,
   type SignalDraft, type SignalSet,
 } from "../lib/vigil";
 import { definitionOf, type Draft } from "../app/vigil/new-task";
@@ -72,8 +72,9 @@ describe("the preview against each signal's own thresholds", () => {
     const p = signalPreviews(SET.signals!, doc);
     expect(p.map((x) => [x.signal, x.state])).toEqual([["loss", "red"], ["p99", "amber"], ["backends", "green"]]);
     expect(p[0].spikesIgnored).toBe(2);
-    expect(breachesOf({ threshold_breaches: [{ signal: "a", band: "sev3" }, { signal: "a", band: "sev2", kind: "spike" }] }))
-      .toEqual({ breaches: [{ signal: "a", band: "sev3" }], spikes: [{ signal: "a", band: "sev2", kind: "spike" }] });
+    const got = breachesOf({ threshold_breaches: [{ signal: "a", band: "sev3" }, { signal: "a", band: "sev2", kind: "spike" }] });
+    expect(got.breaches).toMatchObject([{ signal: "a", band: "sev3", spike: false }]);
+    expect(got.spikes).toMatchObject([{ signal: "a", band: "sev2", kind: "spike", spike: true }]);
     expect(breachesOf({})).toEqual({ breaches: [], spikes: [] });
   });
 
@@ -176,5 +177,77 @@ describe("a dashboard upload is capped (#554 review)", () => {
     const { uploadRefusal, MAX_DASHBOARD_BYTES } = await import("../app/vigil/start-dashboard");
     expect(uploadRefusal({ name: "big.json", size: MAX_DASHBOARD_BYTES + 1 })).toMatch(/big\.json is 5\.0 MB; a dashboard can be at most 5 MB/);
     expect(uploadRefusal({ name: "ok.json", size: 40_000 })).toBeNull();
+  });
+});
+
+describe("P1 acceptance walk: breaches from the engine's own record, and a preview that shows something", () => {
+  // The exact shape report.threshold_breaches writes (engine/boss_engine/vigil/report.py).
+  const REC = { id: "f9", sev: 2, service: "checkout-api", region: "eu-central-1", signal: "loss", start: "2026-12-10T21:40:00Z",
+                start_ts: 1797026400, duration_s: 2400, peak: 0.0821, peak_at: null, line: 0.05, direction: "up", unit: "percentunit",
+                verdict: "confirmed" };
+
+  it("reads sev 2 and the line from the record: Sev2, red, 40 min, in percent", () => {
+    const doc = { threshold_breaches: { breaches: [REC, { ...REC, id: "f10", sev: 3, line: 0.01, peak: 0.0125, duration_s: 900 }],
+                                        spikes: [{ ...REC, id: "s1", duration_s: 300, spike: true }], counts: { sev2: 1, sev3: 1, spikes: 1 } } };
+    const { breaches, spikes } = breachesOf(doc);
+    expect(breaches.map((b) => [b.band, b.minutes])).toEqual([["sev2", 40], ["sev3", 15]]);
+    expect(spikes).toHaveLength(1);
+    expect(breachWords(breaches[0])).toBe("Sev2 crossed · eu-central-1 · 12/10 21:40 (40 min, peak 8.2%, above 5%)");
+    expect(breachDetail(breaches[1])).toBe("eu-central-1 · 12/10 21:40 (15 min, peak 1.3%, above 1%)");
+    const prev = signalPreviews(SET.signals ?? [], doc).find((x) => x.signal === "loss")!;
+    expect([prev.state, prev.worst, prev.spikesIgnored]).toEqual(["red", "Sev2", 1]);
+    expect([valueWords(0.0821, "percentunit"), valueWords(0.999, "percentunit"), valueWords(99.5, "percent"), valueWords(0.4, "s")])
+      .toEqual(["8.2%", "99.9%", "99.5%", "0.4 s"]);
+  });
+
+  it("draws a chart with its lines for every signal, says which regions it read, and counts spikes even at 0", async () => {
+    const chart = (region: string) => ({ region, t: [1, 2, 3, 4], v: [0.002, 0.08, 0.003, 0.002], unit: "percentunit",
+                                         threshold_lines: [{ sev: 2, value: 0.05 }, { sev: 3, value: 0.01 }] });
+    const doc = { threshold_breaches: { breaches: [REC], spikes: [], counts: { sev2: 1, sev3: 0, spikes: 0 } }, problems: {},
+                  preview: { picked_by: "breaches", regions: ["eu-central-1", "na-east-1", "na-west-1"],
+                             signals: Object.fromEntries((SET.signals ?? []).map((x) => [x.id, chart("eu-central-1")])) } };
+    vi.stubGlobal("fetch", vi.fn(async () => json(doc)));
+    const { ThresholdPreview } = await import("../app/vigil/new-task");
+    root = createRoot(host);
+    await act(async () => { root!.render(<ThresholdPreview runId="vr_dry" signals={SET.signals ?? []} noise={null} onNoise={() => {}} busy={false} />); });
+    await settle();
+    for (const x of SET.signals ?? []) {
+      expect(host.querySelector(`[data-testid="vg-preview-spark-${x.id}"] svg`), x.id).not.toBeNull();
+    }
+    expect(host.querySelector('[data-testid="vg-preview-state-loss"]')?.textContent).toBe("Sev2 crossed");
+    expect(host.querySelector('[data-testid="vg-preview-spikes-loss"]')?.textContent).toBe("0 one-bucket spikes ignored");
+    expect(host.querySelector('[data-testid="vg-new-preview-read"]')?.textContent)
+      .toBe("Read eu-central-1, na-east-1, na-west-1: the regions whose signals crossed their own lines most this period.");
+  });
+
+  it("lets the person pick the preview regions, and sends them with the dry run", async () => {
+    const posts: { url: string; body: unknown }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (init?.method === "POST" || init?.method === "PUT") {
+        posts.push({ url: u, body: JSON.parse(String(init.body)) });
+        if (u.endsWith("/dry-run")) return json({ run: { workflow_run_id: "wfr_1" } }, 202);
+        return json({ task: { id: "vt_1", version: 1 } }, 201);
+      }
+      if (u.includes("/v1/vigil/regions")) return json({ regions: [
+        { key: "na-east-1", display_name: "NA East", tier: 0, traffic_weight: 2400, status: "active" },
+        { key: "eu-central-1", display_name: "EU Central", tier: 0, traffic_weight: 1700, status: "active" }] });
+      return json({ runs: [] });
+    }));
+    const { TryStep } = await import("../app/vigil/new-task");
+    const d = { name: "t", purpose: "", dashboard: "", sourceId: "vs", signalSet: SET, selector: { all: true },
+                schedule: { kind: "on_demand", time: "07:00", day: 0, tz: "UTC" }, confluence: false, confluenceSpace: "", confluenceTitle: "",
+                retentionDays: null, budget: null, periodDays: 7, skills: [], taskId: null, taskVersion: null } as unknown as Draft;
+    root = createRoot(host);
+    await act(async () => { root!.render(<TryStep d={d} patch={() => {}} />); });
+    await settle();
+    expect(host.querySelector('[data-testid="vg-new-preview-auto"]')?.getAttribute("aria-pressed") ?? "on").toBeTruthy();
+    expect(host.querySelector('[data-testid="vg-new-dryrun"]')?.textContent).toContain("Dry run on 3 regions");
+    await act(async () => { (host.querySelector('[data-testid="vg-new-preview-region-eu-central-1"]') as HTMLButtonElement).click(); });
+    expect(host.querySelector('[data-testid="vg-new-dryrun"]')?.textContent).toContain("Dry run on 1 region");
+    await act(async () => { (host.querySelector('[data-testid="vg-new-dryrun"]') as HTMLButtonElement).click(); });
+    await settle();
+    const dry = posts.find((x) => x.url.endsWith("/dry-run"));
+    expect(dry?.body).toEqual({ sample: 1, regions: ["eu-central-1"] });
   });
 });

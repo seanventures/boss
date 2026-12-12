@@ -33,7 +33,7 @@ import {
 import { AreaHead, Empty, Skeleton, useUrlState, writeUrl, type HeadTab } from "../infra/kit";
 import { openDockAbout } from "../../lib/dock-subject";
 import {
-  GRADE_TONE, LEARNING_BASELINE_TIP, availText, breachWords, breachesOf, contentReadError, dayLabel, isLearningBaseline, keptText, manifestUrl,
+  GRADE_TONE, LEARNING_BASELINE_TIP, availText, breachDetail, breachesOf, contentReadError, dayLabel, sevWords, isLearningBaseline, keptText, manifestUrl,
   openProblems, periodText, reportUrl, reportVersions, reportVersionsUrl, runFileUrl, type ReportVersion, runsUrl, setLegalHold, severityOf, shortDate, tasksUrl,
   suspectsFromReport, timezoneSuspect, validationRows,
   type HealthSkillModel, type ReportDoc, type ReportProblem, type Sparkline, type TimezoneSuspect, type VigilManifest, type VigilRun,
@@ -317,13 +317,14 @@ function FleetOverview({ run, doc, onOpenReport, onOpenProblem }: {
           <Card title="Threshold breaches" sub="against each signal's own Sev2/Sev3 lines, sustained only" testId="vg-threshold-breaches">
             {sorted.slice(0, 8).map((b, i) => (
               <div key={i} className="vg-head" style={{ gap: 8 }}>
-                <Pill tone={b.band === "sev2" ? "bad" : "warn"}>{b.band === "sev2" ? "Sev2" : "Sev3"}</Pill>
+                <Pill tone={b.band === "sev2" ? "bad" : "warn"} testId={`vg-breach-sev-${i}`}>{sevWords(b)}</Pill>
                 <b>{b.signal_title || b.signal}</b>
-                <span className="vg-s">{breachWords(b).replace(/^Sev[23] crossed · ?/, "")}</span>
+                {b.service ? <span className="vg-s">{b.service}</span> : null}
+                <span className="vg-s" data-testid={`vg-breach-detail-${i}`}>{breachDetail(b)}</span>
               </div>
             ))}
             {sorted.length > 8 ? <span className="vg-sub">+{sorted.length - 8} more</span> : null}
-            {spikes.length ? <span className="vg-sub">{spikes.length} one-bucket spike{spikes.length === 1 ? "" : "s"} ignored</span> : null}
+            <span className="vg-sub" data-testid="vg-breach-spikes">{spikes.length} one-bucket spike{spikes.length === 1 ? "" : "s"} ignored</span>
           </Card>
         );
       })()}

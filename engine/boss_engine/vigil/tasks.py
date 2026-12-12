@@ -26,7 +26,7 @@ import json
 import re
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from sqlalchemy import text
 
@@ -831,8 +831,10 @@ def _event(connection: Any, project_id: str, kind: str, actor: str, task_id: str
 
 def start(connection: Any, app_settings: Any, org_id: str, task_id: str, *, actor: str,
           trigger: str = "run_now", period: Optional[Mapping[str, Any]] = None,
-          sample: Optional[int] = None) -> dict[str, Any]:
-    """Start a run: run now, rerun a period (idempotent), or a dry run on a sample."""
+          sample: Optional[int] = None,
+          regions: Optional[Sequence[str]] = None) -> dict[str, Any]:
+    """Start a run: run now, rerun a period (idempotent), or a dry run on a sample. A dry run
+    can name its preview regions; otherwise it picks them (``pipeline.preview_regions``)."""
     from ..services import workflows
 
     if trigger not in ("run_now", "rerun", "dry_run"):
@@ -870,6 +872,9 @@ def start(connection: Any, app_settings: Any, org_id: str, task_id: str, *, acto
         run_input.update({"period_start": int(ps), "period_end": int(pe)})
     if trigger == "dry_run":
         run_input.update({"dry_run": True, "sample": int(sample or 3)})
+        picked = [str(r) for r in regions or [] if str(r).strip()][:MAX_PREVIEW_REGIONS]
+        if picked:
+            run_input["preview_regions"] = picked
     run = workflows.start_run(connection, project_id=task["project_id"], actor=actor,
                               input_data=run_input,
                               dedupe_key=key or f"vigil:{trigger}:{task_id}:{uuid.uuid4().hex}",
@@ -940,6 +945,8 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
     resolved = rg.resolve_selector(connection, org_id, d.get("region_selector") or {},
                                    may_see_restricted=True)
     regions = pl.scope_regions(resolved, dry_run=dry, sample=sample)
+    asked = [str(r) for r in (inputs.get("preview_regions") or run_input.get("preview_regions")
+                              or [])]
     sset = get_signal_set(connection, org_id, str(d.get("signal_set_id") or "")) or {}
     signals = list(sset.get("signals") or [])
     variables = {v.get("name"): "$__all" for v in sset.get("variables") or []
@@ -973,6 +980,20 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
         raise TaskError("the task's signal set has no signals")
     source = source_for_scope(connection, app_settings, scope)
     caps = source.capabilities()
+    if dry:
+        # THE PREVIEW SHOWS WHAT MATTERS (P1 acceptance B2): the regions the person picked, else
+        # the ones whose signals crossed their own lines most this period, else traffic order.
+        # A restricted region is never scored, picked automatically or named in the preview
+        # (#557 review): an unrestricted dry run's scope.json and report go to anyone with
+        # run_content:read. A person can still pick one by name, which restricts the run.
+        secret = {g["name"] for g in rg.list_groups(connection, org_id, may_see_restricted=True)
+                  if g["restricted"]}
+        private = {str(r.get("key")) for r in resolved.get("regions") or []
+                   if secret & set(r.get("groups") or [])}
+        regions, preview = pl.preview_regions(list(resolved.get("regions") or []), sample=sample,
+                                              asked=asked, source=source, scope=scope,
+                                              private=private)
+        scope.update(regions=regions, groups=pl.groups_of(regions), preview=preview)
     scope["concurrency"] = pl.plan_concurrency(cap=int(settings.parallelism.cap),
                                                cpu_reserve=int(settings.parallelism.cpu_reserve),
                                                rate_limit_per_s=float(caps.rate_limit_per_s))
@@ -982,6 +1003,10 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
               if g["restricted"]}
     restricted = bool(hidden & {g for reg in regions for g in reg.get("groups") or []})
     scope["restricted"] = restricted
+    if not restricted:
+        scope = pl.public_scope(scope, hidden, {
+            str(r.get("key")) for r in resolved.get("regions") or []
+            if hidden & set(r.get("groups") or [])})
     store = store_from_settings(app_settings)
     folder = None
     for _attempt in range(3):
@@ -1040,6 +1065,9 @@ def source_for_scope(connection: Any, app_settings: Any, scope: Mapping[str, Any
     return sc.build(connection, app_settings, str(scope["org_id"]), str(scope["source_id"]),
                     operations_project=str(scope.get("project_id") or ""))
 
+
+#: At most this many regions a person can pick for a dry run's preview.
+MAX_PREVIEW_REGIONS = 10
 
 REQUERY_STEP_S = 60
 REQUERY_MAX_S = 6 * 3600

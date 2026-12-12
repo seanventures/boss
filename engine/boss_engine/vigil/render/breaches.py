@@ -19,10 +19,27 @@ def duration_text(seconds: Optional[float]) -> str:
     return f"{h} h {m} min" if m else f"{h} h"
 
 
+def percent_text(pct: float) -> str:
+    """A percentage in words: one decimal (8.2%), two near 0 or 100 (0.05%, 99.95%)."""
+    from decimal import ROUND_HALF_UP, Decimal
+
+    places = 2 if abs(pct) < 1 or abs(100 - pct) < 1 else 1
+    # Half up, as the console rounds (JS toFixed), so 1.25% reads 1.3% in both.
+    q = Decimal(repr(float(pct))).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP)
+    text = f"{q:f}".rstrip("0").rstrip(".")
+    return f"{text or '0'}%"
+
+
 def value_text(x: Optional[float], unit: Optional[str] = None) -> str:
+    """A value in its unit: Grafana's ``percentunit`` (a 0-1 share) and ``percent`` (0-100) as
+    a percentage, so a 5xx ratio of 0.0821 reads "8.2%", not "0.0821"."""
     if x is None:
         return "—"
     v = float(x)
+    if unit == "percentunit":
+        return percent_text(v * 100)
+    if unit == "percent":
+        return percent_text(v)
     text = f"{v:.4g}" if abs(v) < 1e6 else f"{v:,.0f}"
     return f"{text} {unit}".strip() if unit else text
 

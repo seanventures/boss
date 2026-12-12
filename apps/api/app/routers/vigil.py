@@ -201,6 +201,8 @@ class PeriodBody(BaseModel):
     #: {start?, end}: epoch seconds or ISO date-times. Run now without one covers the latest period.
     period: Optional[dict[str, Any]] = None
     sample: Optional[int] = Field(default=None, ge=1, le=50)
+    #: A dry run's preview regions, picked by the person (region keys in the task's scope).
+    regions: Optional[list[str]] = Field(default=None, max_length=10)
 
 
 class FeedbackBody(BaseModel):
@@ -1016,7 +1018,8 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             with begin(engine) as c:
                 return {"run": tasks.start(c, settings(), org, task_id, actor=_who(request),
                                            trigger=trigger, period=body.period,
-                                           sample=body.sample)}
+                                           sample=body.sample,
+                                           regions=body.regions if trigger == "dry_run" else None)}
         except Exception as error:  # noqa: BLE001
             _fail(error)
 

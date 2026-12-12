@@ -117889,6 +117889,14 @@ components:
             minimum: 1.0
           - type: 'null'
           title: Sample
+        regions:
+          anyOf:
+          - items:
+              type: string
+            type: array
+            maxItems: 10
+          - type: 'null'
+          title: Regions
       type: object
       title: PeriodBody
     PersonalDataBody:
