@@ -75,7 +75,7 @@ describe("the region catalogue", () => {
   it("says each group rule in words", () => {
     expect(ruleText({ kind: "top_traffic", n: 6 })).toBe("top 6 by traffic");
     expect(ruleText({ kind: "regex", pattern: "^eu-" })).toBe("region =~ ^eu-");
-    expect(ruleText({ kind: "label", label: "launch_wave", equals: "frontier" })).toBe('label launch_wave = "frontier"');
+    expect(ruleText({ kind: "label", label: "launch_wave", equals: "new" })).toBe('label launch_wave = "new"');
     expect(ruleText({ kind: "status", in: ["building"] })).toBe("status = building");
     expect(ruleText(null)).toBe("by hand");
   });
@@ -396,7 +396,7 @@ describe("Regions", () => {
       region("ap-south-2", { traffic_weight: 0, timezone: "UTC", timezone_suspect: { suggested_timezone: "Asia/Kolkata", suggested_offset: 5.5 } })] };
     routes["/v1/vigil/groups"] = { groups: [
       { name: "Highest traffic", tier: 0, restricted: false, rule: { kind: "top_traffic", n: 6 }, sort: 0, updated_at: null },
-      { name: "Restricted", tier: 1, restricted: true, rule: { kind: "regex", pattern: "gov|sov" }, sort: 1, updated_at: null }] };
+      { name: "Restricted", tier: 1, restricted: true, rule: { kind: "regex", pattern: "gov|restricted" }, sort: 1, updated_at: null }] };
     const { RegionsTab } = await import("../app/vigil/regions");
     await mount(<RegionsTab />);
     expect(host.querySelector('[data-testid="vg-regions-count"]')?.textContent).toBe("4 regions · 2 groups");
