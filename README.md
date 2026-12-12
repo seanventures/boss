@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/seanventures/boss/releases/tag/v1.4.0"><img alt="Release v1.4.0" src="https://img.shields.io/badge/release-v1.4.0-1aa89a?style=flat-square"></a>
+  <a href="https://github.com/seanventures/boss/releases/tag/v1.5.0"><img alt="Release v1.5.0" src="https://img.shields.io/badge/release-v1.5.0-1aa89a?style=flat-square"></a>
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-101820?style=flat-square"></a>
   <img alt="Self-hosted" src="https://img.shields.io/badge/deploy-self--hosted-101820?style=flat-square">
   <img alt="Interfaces: web, terminal, CLI, MCP" src="https://img.shields.io/badge/interfaces-web%20%C2%B7%20terminal%20%C2%B7%20CLI%20%C2%B7%20MCP-101820?style=flat-square">
@@ -32,14 +32,14 @@ You need Git on the install machine. If GitHub asks you to sign in, use an accou
 ```bash
 (
   set -e
-  git clone --branch v1.4.0 https://github.com/seanventures/boss.git boss-release
+  git clone --branch v1.5.0 https://github.com/seanventures/boss.git boss-release
   cd boss-release
   BOSS_RELEASE_COMMIT="$(git rev-parse HEAD)"
   ./install.sh --dir "$PWD" --ref "$BOSS_RELEASE_COMMIT"
 )
 ```
 
-That is the latest release, [v1.4.0](https://github.com/seanventures/boss/releases/tag/v1.4.0). Use a new directory named `boss-release`. The command stops if the clone fails, and it pins the install to that commit. Continue from `cd boss-release`. Services listen on the machine itself. Add `--console-origin https://boss.example.com`, with your hostname, when the console will be opened from somewhere else. Omit it to open `http://localhost:3000` on the install machine.
+That is the latest release, [v1.5.0](https://github.com/seanventures/boss/releases/tag/v1.5.0). Use a new directory named `boss-release`. The command stops if the clone fails, and it pins the install to that commit. Continue from `cd boss-release`. Services listen on the machine itself. Add `--console-origin https://boss.example.com`, with your hostname, when the console will be opened from somewhere else. Omit it to open `http://localhost:3000` on the install machine.
 
 `boss upgrade` writes a backup (database, keys, artifacts, and the local repositories volume that holds unpublished local projects' code), then moves to a later release. `boss upgrade --to REF` picks the release. `boss uninstall` stops BOSS and keeps the data. Ports, flags, and recovery are in the [installer guide](scripts/install/README.md).
 
@@ -47,7 +47,7 @@ Upgrade note: BOSS acts on its own approval cards in development and asks you in
 
 The copy at [boss.sean.network/install.sh](https://boss.sean.network/install.sh) is published separately. This page does not treat it as the release above. The manual in this repository is the source. The [hosted docs](https://boss.sean.network/docs/) are published separately too.
 
-The installer targets Ubuntu 22.04/24.04 and Debian 12/13, and it can set up Docker. The [BOSS Community 1.4.0 release notes](docs/community/RELEASE_NOTES_v1.4.0.md) say what it adds. What the release gate passed on 2026-12-09, on a laptop install upgraded to main `2e98d08d9` (the code in this release): plumbing 20/20, engines 21/21, journeys 2/2, onboarding_chain 30/30. Read the notes, and what they say was not checked, before you rely on a path.
+The installer targets Ubuntu 22.04/24.04 and Debian 12/13, and it can set up Docker. The [BOSS Community 1.5.0 release notes](docs/community/RELEASE_NOTES_v1.5.0.md) say what it adds. Release gate 2026-12-12: plumbing 20/20, engines 21/21, onboarding_chain 30/30 on main 7f051d9d6; Vigil acceptance on a laptop with real Codex and Claude. Read the notes, and what they say was not checked, before you rely on a path.
 
 Disk: a first install needs about 21 GB free, and the installer checks this before it starts. A running install uses about 20–30 GB and cleans up after itself; `boss doctor` shows where the space goes. See [the disk budget](docs/operations/DISK_BUDGET.md).
 
