@@ -80,6 +80,12 @@ LIVE_WEEKS = 4
 LIVE_STEP_S = 3 * 3600
 #: An SLI whose target was met in fewer hours than this, over the last 4 weeks, is implausible.
 MET_MIN = 0.5
+#: The whole live check ends within this many seconds (#549 re-test P-4: a 4-week read of a slow
+#: source hung an API worker until it was recycled). Every query it did not finish in time is a
+#: check that says so; nothing waits past it. Well under the proxy's request timeout.
+LIVE_DEADLINE_S = 20.0
+#: Each SQL read a database-backed source makes for the live check is cut off at this.
+LIVE_STATEMENT_MS = 15_000
 
 _FENCE = re.compile(r"```ya?ml[^\n]*\n(.*?)```", re.S)
 _SECRET_KEY = re.compile(r"(pass(word|wd)?|secret|token|api[_-]?key|private[_-]?key|"
@@ -299,8 +305,33 @@ def secret_problems(doc: Any, path: str = "") -> list[str]:
     return out
 
 
-def validate(doc: Mapping[str, Any]) -> list[str]:
-    """Every problem with a (normalised) health-skill document; empty when it can go live."""
+def _listed(value: Any, where: str, shape: str, p: list[str]) -> list[Any]:
+    """``value`` as a list to check item by item; any other shape is a problem, not a crash."""
+    if value in (None, "", {}, []):
+        return []
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    p.append(f"{where}: a list of {shape}, not {type(value).__name__}")
+    return []
+
+
+def validate(doc: Any) -> list[str]:
+    """Every problem with a (normalised) health-skill document; empty when it can go live.
+
+    TOTAL (#549 re-test P-2): whatever shape a document has (an agent's draft is untrusted),
+    the answer is a list of problems naming the field and the shape it needs — never an
+    exception, which used to leave a job retrying its finish forever."""
+    if not isinstance(doc, Mapping):
+        return [f"the health skill must be an object (kind: health_model, name, ...), not "
+                f"{type(doc).__name__}"]
+    try:
+        return _validate(doc)
+    except Exception as error:  # noqa: BLE001 — the last guard: a refusal, never a crash
+        return [f"the health skill could not be read ({type(error).__name__}); check every "
+                "field has the shape the health_model schema gives it"]
+
+
+def _validate(doc: Mapping[str, Any]) -> list[str]:
     from .health_schema import validate_skill
 
     p: list[str] = []
@@ -310,13 +341,13 @@ def validate(doc: Mapping[str, Any]) -> list[str]:
         p.append(f"schema: {SCHEMA}")
     if not isinstance(doc.get("name"), str) or not skill_key_for(doc.get("name") or ""):
         p.append("name: required (letters, digits, spaces, - or _)")
-    extra = set(doc) - _TOP
+    extra = set(map(str, doc)) - _TOP
     if extra:
         p.append(f"unknown fields {sorted(extra)} (see the health_model schema)")
     p += validate_skill(to_model(doc))
     planes = doc.get("planes") or {}
-    if not isinstance(planes, Mapping) or any(v not in ("control", "data")
-                                              for v in planes.values()):
+    if not isinstance(planes, Mapping) or any(not isinstance(v, str) or v not in (
+            "control", "data") for v in planes.values()):
         p.append("planes: signal -> control | data")
     dep = doc.get("depends_on") or {}
     if not isinstance(dep, Mapping) or not all(
@@ -325,7 +356,7 @@ def validate(doc: Mapping[str, Any]) -> list[str]:
     out = doc.get("outage")
     if out is not None and not isinstance(out, Mapping):
         p.append("outage: {rule, errors_above?, for_minutes?}")
-    for i, w in enumerate(doc.get("maintenance") or []):
+    for i, w in enumerate(_listed(doc.get("maintenance"), "maintenance", "windows", p)):
         from .changes import _ts
 
         if not isinstance(w, Mapping) or _ts(w.get("start")) is None or _ts(w.get("end")) is None \
@@ -337,16 +368,16 @@ def validate(doc: Mapping[str, Any]) -> list[str]:
     if not isinstance(inv, Mapping):
         p.append("investigate: an object")
         inv = {}
-    if set(inv) - _INVESTIGATE:
-        p.append(f"investigate: unknown fields {sorted(set(inv) - _INVESTIGATE)}")
-    for i, r in enumerate(inv.get("repos") or []):
+    if set(map(str, inv)) - _INVESTIGATE:
+        p.append(f"investigate: unknown fields {sorted(set(map(str, inv)) - _INVESTIGATE)}")
+    for i, r in enumerate(_listed(inv.get("repos"), "investigate.repos", "{repo: owner/name}", p)):
         if not isinstance(r, Mapping) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",
                                                          str(r.get("repo") or "")):
             p.append(f"investigate.repos[{i}]: {{repo: owner/name, service?, paths?, project?}}")
-    for i, lg in enumerate(inv.get("logs") or []):
+    for i, lg in enumerate(_listed(inv.get("logs"), "investigate.logs", "{source, query?}", p)):
         if not isinstance(lg, Mapping) or not (lg.get("source") or lg.get("name")):
             p.append(f"investigate.logs[{i}]: {{source: <telemetry source id>, query?, service?}}")
-    for i, h in enumerate(inv.get("hosts") or []):
+    for i, h in enumerate(_listed(inv.get("hosts"), "investigate.hosts", "host references", p)):
         if not isinstance(h, Mapping):
             p.append(f"investigate.hosts[{i}]: an object")
             continue
@@ -432,17 +463,46 @@ def plausibility(component: str, values: Any, target: Optional[float]) -> dict[s
     return {**out, "plausible": True, "note": f"met in {met:.0%} of hours"}
 
 
+def _bounded_connect(engine_db: Any):
+    """``connect()`` for a source used by the live check: a connection of its own (the check's
+    queries run off the request's thread) whose every statement is cut off at
+    LIVE_STATEMENT_MS."""
+    import contextlib
+
+    from sqlalchemy import text as sql
+
+    @contextlib.contextmanager
+    def connect():
+        with engine_db.connect() as c:
+            c.execute(sql(f"SET statement_timeout = {int(LIVE_STATEMENT_MS)}"))
+            try:
+                yield c
+            finally:
+                c.rollback()
+
+    return connect
+
+
 def validate_live(connection: Any, app_settings: Any, org_id: str, doc: Mapping[str, Any], *,
                   source_id: str, signal_set_id: str = "", now: Optional[int] = None,
-                  source: Any = None) -> dict[str, Any]:
+                  source: Any = None, deadline_s: Optional[float] = None) -> dict[str, Any]:
     """Against the last 4 weeks of the metric source: every SLI query returns data, and every
     target is plausible. ``{ok, checks: [...]}``; a source that cannot be read is said, not
-    passed."""
+    passed.
+
+    BOUNDED (#549 re-test P-4): the queries run off the caller's thread, on connections of their
+    own with a statement timeout, and the whole check ends by ``deadline_s`` (LIVE_DEADLINE_S);
+    a query still running then is a check that says it timed out, and the rest say they were
+    not checked. No request ever waits on a source past the deadline."""
+    import concurrent.futures as cf
     import time as _time
 
     from . import pipeline as pl
+    from . import sources_config as sc
     from . import tasks as tk
 
+    budget = float(LIVE_DEADLINE_S if deadline_s is None else deadline_s)
+    t0 = _time.monotonic()
     sset = tk.get_signal_set(connection, org_id, signal_set_id) if signal_set_id else None
     sigs = {s["id"]: s for s in (sset or {}).get("signals") or []}
     end = int(now or _time.time())
@@ -453,15 +513,21 @@ def validate_live(connection: Any, app_settings: Any, org_id: str, doc: Mapping[
              "region_label": (sset or {}).get("region_label") or "region",
              "service_label": "service", "project_id": ""}
     if source is None:
+        engine_db = getattr(connection, "engine", None)
         try:
             with _savepoint(connection):
-                source = tk.source_for_scope(connection, app_settings, scope)
+                source = sc.build(connection, app_settings, org_id, source_id,
+                                  connect=_bounded_connect(engine_db) if engine_db is not None
+                                  else None)
         except Exception as error:  # noqa: BLE001
             return {"ok": False, "checks": [], "error": f"the metric source cannot be read: "
                                                          f"{str(error)[:200]}"}
-    targets = doc.get("targets") or {}
-    checks = []
-    for comp, sli in (doc.get("slis") or {}).items():
+    targets = doc.get("targets") if isinstance(doc.get("targets"), Mapping) else {}
+    lat_targets = targets.get("latency") if isinstance(targets.get("latency"), Mapping) else {}
+    slis = doc.get("slis") if isinstance(doc.get("slis"), Mapping) else {}
+    checks: list[dict[str, Any]] = []
+    plan: list[tuple[dict[str, Any], Any, Optional[float], str]] = []
+    for comp, sli in slis.items():
         if not isinstance(sli, Mapping):
             continue
         sig_id = str(sli.get("signal") or "")
@@ -476,42 +542,60 @@ def validate_live(connection: Any, app_settings: Any, org_id: str, doc: Mapping[
             continue
         target = targets.get(comp) if comp == "availability" else (
             targets.get("error_slo") if comp == "errors" else
-            (targets.get("latency") or {}).get(sig_id) if comp == "latency" else None)
-        try:
-            sq = pl.signal_query(sig, "$__all", scope)
-            sq.variables[scope["region_variable"]] = "$__all"
-            with _savepoint(connection):
-                got = source.query_range(sq, start, end, LIVE_STEP_S, None)
-        except Exception as error:  # noqa: BLE001 — a query that fails is a failed check
-            checks.append({"sli": comp, "signal": sig_id, "returns_data": False,
-                           "plausible": False, "note": f"query failed: {str(error)[:160]}"})
-            continue
-        import numpy as np
-
-        vals = np.concatenate([g.v for g in got]) if got else np.array([])
-        res = plausibility(comp, vals, float(target) if target is not None else None)
-        checks.append({"sli": comp, "signal": sig_id, "series": len(got), **res})
-    for sig_id, tgt in ((targets.get("latency") or {}).items()):
-        if any(c["signal"] == sig_id for c in checks):
+            lat_targets.get(sig_id) if comp == "latency" else None)
+        plan.append(({"sli": comp, "signal": sig_id}, sig, target, comp))
+    for sig_id, tgt in lat_targets.items():
+        if any(c["signal"] == sig_id for c, *_ in plan) or any(
+                c["signal"] == sig_id for c in checks):
             continue
         sig = sigs.get(sig_id)
         if not sig:
             checks.append({"sli": "latency", "signal": sig_id, "returns_data": False,
                            "plausible": False, "note": "not a signal of the signal set"})
             continue
-        try:
-            with _savepoint(connection):
-                got = source.query_range(pl.signal_query(sig, "$__all", scope), start, end,
-                                         LIVE_STEP_S, None)
-        except Exception as error:  # noqa: BLE001
-            checks.append({"sli": "latency", "signal": sig_id, "returns_data": False,
-                           "plausible": False, "note": f"query failed: {str(error)[:160]}"})
-            continue
-        import numpy as np
+        plan.append(({"sli": "latency", "signal": sig_id}, dict(sig), tgt, "latency"))
 
-        vals = np.concatenate([g.v for g in got]) if got else np.array([])
-        checks.append({"sli": "latency", "signal": sig_id, "series": len(got),
-                       **plausibility("latency", vals, float(tgt))})
+    def one(sig: Mapping[str, Any]) -> Any:
+        sq = pl.signal_query(sig, "$__all", scope)
+        sq.variables[scope["region_variable"]] = "$__all"
+        return source.query_range(sq, start, end, LIVE_STEP_S, None)
+
+    pool = cf.ThreadPoolExecutor(max_workers=1, thread_name_prefix="vigil-live-check")
+    try:
+        for n, (head, sig, target, comp) in enumerate(plan):
+            left = budget - (_time.monotonic() - t0)
+            if left <= 0:
+                for h, *_ in plan[n:]:
+                    checks.append({**h, "returns_data": False, "plausible": False,
+                                   "note": f"not checked: the live check stops after "
+                                           f"{budget:.0f} s"})
+                break
+            fut = pool.submit(one, sig)
+            try:
+                got = fut.result(timeout=left)
+            except cf.TimeoutError:
+                checks.append({**head, "returns_data": False, "plausible": False,
+                               "note": f"timed out: the source did not answer within the live "
+                                       f"check's {budget:.0f} s"})
+                for h, *_ in plan[n + 1:]:
+                    checks.append({**h, "returns_data": False, "plausible": False,
+                                   "note": f"not checked: the live check stops after "
+                                           f"{budget:.0f} s"})
+                break
+            except Exception as error:  # noqa: BLE001 — a query that fails is a failed check
+                checks.append({**head, "returns_data": False, "plausible": False,
+                               "note": f"query failed: {str(error)[:160]}"})
+                continue
+            import numpy as np
+
+            vals = np.concatenate([g.v for g in got]) if got else np.array([])
+            try:
+                tv = float(target) if target is not None else None
+            except (TypeError, ValueError):
+                tv = None
+            checks.append({**head, "series": len(got), **plausibility(comp, vals, tv)})
+    finally:
+        pool.shutdown(wait=False)        # a query past the deadline is left to finish alone
     ok = bool(checks) and all(c.get("returns_data") and c.get("plausible") for c in checks)
     for c in checks:
         for k, v in list(c.items()):
@@ -648,22 +732,76 @@ SKILL_ASK = ("SKILL AUTHOR. {brief} Write the health skill as ONE YAML document 
              "(repos, logs, hosts by reference only, runbooks, owners, ticket mapping). Use the "
              "MCP servers you hold to look at the dashboards, metrics, repos and logs. Never "
              "write a credential. Answer skill_yaml (the YAML) and notes (one line: what you "
-             "checked).")
+             "checked).\n\n" + "{schema}")
 SKILL_FIELDS = ("skill_yaml", "notes")
+
+#: The exact schema the skill author writes to, with an example (#549 re-test P-2: a draft wrote
+#: ``slis`` as a list). Top-level fields are ONLY these; nothing else is accepted.
+SCHEMA_GUIDE = """THE SCHEMA (exact; use ONLY these top-level fields, never add others):
+kind: health_model            # always
+schema: vigil.health_model/v1 # always
+name: <text>
+description: <one line>
+services: "*" | [<service>, ...]
+planes: {<signal>: control | data}
+slis: {availability|latency|errors|saturation: {signal: <signal id>, query?: <query>, source?: request|probe|time}}   # an OBJECT keyed by component, never a list
+targets: {availability?: 0.5-0.999, error_slo?: 0.5-0.999, latency_share?: 0.5-0.999, latency?: {<signal>: <positive number>}}
+weights: {availability|latency|errors|saturation|anomaly: <number >= 0>}
+grades: {healthy: n, watch: n, at_risk: n}     # healthy > watch > at_risk, in (0, 100]
+availability_cap: 0-100
+outage: {rule: <text>, errors_above?: n, for_minutes?: n}
+maintenance: [{start: <ISO time>, end: <ISO time>, every?: day|week, title?, services?, regions?}]
+depends_on: {<service>: [<service>, ...]}
+exclude_signals: [<signal>, ...]
+investigate:
+  repos: [{repo: owner/name, service?, paths?, project?}]
+  logs: [{source: <telemetry source id>, query?, service?}]
+  hosts: [{name?, service?, kind?, mcp_server | host_id | kubectl_context, secret_ref?, notes?}]
+  runbooks: [<url or title>]
+  owners: [<team or channel>]
+  tickets: {services: {<svc>: {components?, labels?, ci?, keywords?}}, regions: {<region>: [<alias>]}}
+  alternates: {<signal>: <query>}
+EXAMPLE:
+kind: health_model
+schema: vigil.health_model/v1
+name: checkout
+services: [checkout-api]
+slis:
+  availability: {signal: http_success_ratio}
+  latency: {signal: p95_latency_ms}
+targets: {availability: 0.995, latency: {p95_latency_ms: 400}}
+weights: {availability: 2, latency: 1, errors: 1}
+investigate:
+  repos: [{repo: example-org/checkout, service: checkout-api}]
+  logs: [{source: loki-main, query: '{app="checkout-api"} |= "error"'}]
+"""
+
+SKILL_FIX_ASK = ("SKILL AUTHOR, ONE CORRECTION. The health skill you wrote does not pass BOSS's "
+                 "checks. Fix ONLY these problems and answer the whole corrected YAML as "
+                 "skill_yaml (and notes). Do not call tools. Do not add fields that are not in "
+                 "the schema.\n\nPROBLEMS:\n{problems}\n\nYOUR YAML:\n{yaml}\n\n{schema}")
+#: A finish that keeps failing (a bug, a store outage) is retried this many times, then the job
+#: is marked failed with the reason (#549 re-test P-2: it was retried 143 times, "running").
+MAX_FINISH_TRIES = 3
 
 
 def _author_engine(connection: Any, org_id: str) -> tuple[str, str]:
     from . import settings_store
 
     st = settings_store.to_settings(settings_store.get_org(connection, org_id)["settings"])
-    return st.validator.engine, st.validator.model
+    # The validator's engine and model (never an engine's own default, such as its largest
+    # model, #549 re-test P-3); with no validator model set, the root-cause model when the two
+    # share an engine.
+    model = st.validator.model or (st.root_cause.model if st.root_cause.engine ==
+                                   st.validator.engine else "")
+    return st.validator.engine, model
 
 
 def start_review(connection: Any, app_settings: Any, org_id: str, project_id: str, *,
                  given: Mapping[str, Any], brief: str, facts: Mapping[str, Any], origin: str,
                  draft: bool, actor: str, source_id: str = "", signal_set_id: str = "",
-                 now: Optional[int] = None, source_meta: Optional[Mapping] = None
-                 ) -> dict[str, Any]:
+                 now: Optional[int] = None, source_meta: Optional[Mapping] = None,
+                 given_problems: Sequence[str] = ()) -> dict[str, Any]:
     """Start the skill-author agent ON THE WORKER for a draft or a normalisation (N-2: never
     inside the HTTP request). Returns {"job_id", "status": "running"} at once; the proposal is
     made when the run ends (``finish_job``) and ``job_status`` reports it."""
@@ -677,10 +815,10 @@ def start_review(connection: Any, app_settings: Any, org_id: str, project_id: st
     job = {"kind": "skill", "org_id": org_id, "project_id": project_id, "origin": origin,
            "draft": bool(draft), "given": dict(given), "actor": actor, "source_id": source_id,
            "signal_set_id": signal_set_id, "now": now, "source_meta": dict(source_meta or {}),
-           "engine": engine, "model": model}
+           "engine": engine, "model": model, "given_problems": list(given_problems)[:20]}
     try:
         rid = jobs.admit(connection, app_settings, project_id, key=key, role="skill_author",
-                         engine=engine, model=model, ask=SKILL_ASK.format(brief=brief),
+                         engine=engine, model=model, ask=SKILL_ASK.format(brief=brief, schema=SCHEMA_GUIDE),
                          facts=dict(facts), produces=SKILL_FIELDS, max_steps=20, job=job,
                          actor=actor)
     except Exception as error:  # noqa: BLE001 — no agent: a draft cannot exist, an import can
@@ -720,17 +858,39 @@ def review_of(answer: Any, given: Mapping[str, Any]) -> tuple[dict, dict]:
         return dict(given), review
     if given.get("name"):
         drafted["name"] = given["name"]
+    # THE AGENT NEVER ADDS A FIELD THE SCHEMA DOES NOT HAVE (#549 re-test P-3: it added "org"
+    # to a valid file): unknown top-level or investigate fields it introduced are dropped; ones
+    # the person's own document had stay, so validation still names them.
+    for k in [k for k in drafted if k not in _TOP and k not in given]:
+        drafted.pop(k)
+    inv = drafted.get("investigate")
+    if isinstance(inv, Mapping):
+        mine = given.get("investigate") if isinstance(given.get("investigate"), Mapping) else {}
+        drafted["investigate"] = {k: v for k, v in inv.items()
+                                  if k in _INVESTIGATE or k in mine}
     return ({**dict(given), **drafted} if given else drafted), review
+
+
+def _base_key(key: str) -> str:
+    for suffix in (":final", ":fix"):
+        if key.endswith(suffix):
+            return key[:-len(suffix)]
+    return key
 
 
 def finish_job(engine_db: Any, app_settings: Any, project_id: str, job: Mapping[str, Any], *,
                key: str) -> None:
-    """When the skill author's run (or its final-answer follow-up) has ended: propose the diff,
-    or record why not. The outcome is an audited event the job's status reads."""
+    """When the skill author's run (or its final-answer or correction follow-up) has ended:
+    propose the diff, or record why not. The outcome is an audited event the job's status reads.
+
+    TOTAL (#549 re-test P-2): whatever the agent wrote, the job ends proposed or failed with the
+    reason — a malformed draft is refused by ``validate`` (never an exception). A draft that
+    fails BOSS's checks gets ONE correction turn (``<key>:fix``: the problems and the schema);
+    an import whose agent output still fails is failed with the ORIGINAL file's problems."""
     from ..services.core import emit_event
     from . import jobs
 
-    base_key = key[:-len(":final")] if key.endswith(":final") else key
+    base_key = _base_key(key)
     with engine_db.begin() as c:
         # The hook and a poll (a lost hook) may both finish it: one at a time; the second
         # finds the done event.
@@ -742,14 +902,40 @@ def finish_job(engine_db: Any, app_settings: Any, project_id: str, job: Mapping[
         if st["status"] != "ended":
             return                               # its final-answer run is on the way
         first = jobs.find(c, project_id, base_key) or {}
-        if done_event(c, project_id, str(first.get("id") or "")):
+        job_id = str(first.get("id") or "")
+        if done_event(c, project_id, job_id):
             return                               # already finished (a re-delivered hook)
         answer = st["answer"]
-        doc, review = review_of(answer, job.get("given") or {})
-        out: dict[str, Any] = {"job_id": str(first.get("id") or ""), "cost": answer.cost()}
+        fix = jobs.state(c, project_id, f"{base_key}:fix", SKILL_FIELDS)
+        if fix["status"] == "pending":
+            return                               # its correction turn is on the way
+        if fix["status"] == "ended":
+            answer = jobs.merged(answer, fix["answer"])
+        given = job.get("given") or {}
+        doc, review = review_of(answer, given)
+        out: dict[str, Any] = {"job_id": job_id, "cost": answer.cost()}
+        problems = (validate(normalise(doc)) + substance_problems(normalise(doc))
+                    if review.get("answered") else [])
+        if problems and fix["status"] == "none":
+            text = str(answer.fields.get("skill_yaml") or "")
+            jobs.admit(c, app_settings, project_id, key=f"{base_key}:fix", role="skill_author",
+                       engine=str(job.get("engine") or ""), model=str(job.get("model") or ""),
+                       ask=SKILL_FIX_ASK.format(problems="\n".join(f"- {x}" for x in
+                                                                   problems[:20]),
+                                                yaml=text[-6000:], schema=SCHEMA_GUIDE),
+                       facts={}, produces=SKILL_FIELDS, max_steps=jobs.FINAL_STEPS,
+                       actor=str(job.get("actor") or "vigil"), job=job)
+            return
         try:
             if job.get("draft") and not review.get("answered"):
                 raise SkillError(f"BOSS could not draft the skill: {review.get('note')}")
+            if problems and not job.get("draft"):
+                # The person's file was refused only because of what the agent changed: say
+                # what is wrong with THEIR file (it was checked before the agent saw it).
+                theirs = list(job.get("given_problems") or [])
+                if theirs:
+                    raise SkillError(f"the health skill is not valid: {theirs[0]}",
+                                     problems=theirs)
             with c.begin_nested():
                 proposal = _finish(c, app_settings, str(job["org_id"]), project_id, doc,
                                    actor=str(job.get("actor") or ""),
@@ -765,9 +951,44 @@ def finish_job(engine_db: Any, app_settings: Any, project_id: str, job: Mapping[
                           {"c": proposal["consent_id"], "i": sid})
             out.update(status="proposed", proposal=proposal)
         except SkillError as error:
-            out.update(status="failed", error=str(error), problems=error.problems)
+            out.update(status="failed", error=str(error), problems=list(error.problems))
+        except Exception as error:  # noqa: BLE001 — a refusal with the reason, never a retry loop
+            out.update(status="failed", error=f"BOSS could not check the skill: "
+                                              f"{type(error).__name__}: {str(error)[:200]}",
+                       problems=[])
         emit_event(c, project_id, "vigil.skill_job.finished", str(job.get("actor") or "vigil"),
-                   "agent_run", out["job_id"], out)
+                   "agent_run", job_id, out)
+
+
+def finish_failed(engine_db: Any, project_id: str, job: Mapping[str, Any], *, key: str,
+                  error: BaseException) -> None:
+    """A finish raised (outside the checks: the database, the store). Counted; after
+    MAX_FINISH_TRIES the job is marked failed with the reason, so it never stays "running"."""
+    from sqlalchemy import text as sql
+
+    from ..services.core import emit_event
+    from . import jobs
+
+    base_key = _base_key(key)
+    with engine_db.begin() as c:
+        jobs.lock(c, project_id, f"finish:{base_key}")
+        first = jobs.find(c, project_id, base_key) or {}
+        job_id = str(first.get("id") or "")
+        if not job_id or done_event(c, project_id, job_id):
+            return
+        reason = f"{type(error).__name__}: {str(error)[:200]}"
+        emit_event(c, project_id, "vigil.skill_job.finish_error", str(job.get("actor") or "vigil"),
+                   "agent_run", job_id, {"error": reason})
+        tries = c.execute(sql(
+            "SELECT count(*) FROM events WHERE project_id = :p AND event_type = "
+            "'vigil.skill_job.finish_error' AND entity_type = 'agent_run' AND entity_id = :i"),
+            {"p": project_id, "i": job_id}).scalar() or 0
+        if int(tries) >= MAX_FINISH_TRIES:
+            emit_event(c, project_id, "vigil.skill_job.finished", str(job.get("actor") or "vigil"),
+                       "agent_run", job_id,
+                       {"job_id": job_id, "status": "failed", "problems": [],
+                        "error": f"BOSS could not finish this job after {int(tries)} tries: "
+                                 f"{reason}"})
 
 
 def done_event(connection: Any, project_id: str, job_id: str) -> Optional[dict[str, Any]]:
@@ -778,6 +999,36 @@ def done_event(connection: Any, project_id: str, job_id: str) -> Optional[dict[s
         "'vigil.skill_job.finished' AND entity_type = 'agent_run' AND entity_id = :i "
         "ORDER BY created_at DESC LIMIT 1"), {"p": project_id, "i": job_id}).scalar()
     return dict(row) if isinstance(row, dict) else (json.loads(row) if row else None)
+
+
+def recent_jobs(connection: Any, project_id: str, limit: int = 8) -> list[dict[str, Any]]:
+    """The newest Draft with BOSS / import / repo jobs and how each ended (#549 re-test P-2: a
+    failed draft was visible only to whoever polled its job): running, proposed (with its
+    consent) or failed (with why and the problems)."""
+    from sqlalchemy import text as sql
+
+    rows = connection.execute(sql(
+        "SELECT id, status, created_at, finalize_ctx->'agent_step'->'vigil_job' AS job, "
+        "finalize_ctx->'agent_step'->>'vigil_key' AS vkey FROM agent_runs "
+        "WHERE project_id = :p AND finalize_ctx->'agent_step'->'vigil_job'->>'kind' = 'skill' "
+        "AND NOT (finalize_ctx->'agent_step'->>'vigil_key' LIKE :fin "
+        "         OR finalize_ctx->'agent_step'->>'vigil_key' LIKE :fix) "
+        "ORDER BY created_at DESC LIMIT :n"),
+        {"p": project_id, "n": int(max(1, min(limit, 50))), "fin": "%:final",
+         "fix": "%:fix"}).mappings().all()
+    out = []
+    for r in rows:
+        job = r["job"] if isinstance(r["job"], dict) else {}
+        done = done_event(connection, project_id, str(r["id"])) or {}
+        out.append({"job_id": str(r["id"]), "status": done.get("status") or "running",
+                    "agent_run_status": r["status"],
+                    "name": str((job.get("given") or {}).get("name") or "") or None,
+                    "origin": str(job.get("origin") or "") or None,
+                    "draft": bool(job.get("draft")),
+                    "error": done.get("error"), "problems": list(done.get("problems") or [])[:5],
+                    "consent_id": ((done.get("proposal") or {}).get("consent_id")),
+                    "created_at": r["created_at"].isoformat() if r["created_at"] else None})
+    return out
 
 
 def job_status(connection: Any, project_id: str, job_id: str) -> dict[str, Any]:
@@ -843,9 +1094,14 @@ def draft_with_boss(connection: Any, app_settings: Any, org_id: str, *, actor: s
 def import_text(connection: Any, app_settings: Any, org_id: str, *, actor: str, text: str,
                 source_id: str = "", signal_set_id: str = "", now: Optional[int] = None,
                 origin: str = "a file", source_meta: Optional[Mapping] = None) -> dict[str, Any]:
-    """Import from a file (YAML, or markdown holding the YAML). Refused at once when it is
-    not a valid, substantive, secret-free health skill; otherwise the agent normalises it on
-    the worker and the proposal is made when it ends (the job is returned now)."""
+    """Import from a file (YAML, or markdown holding the YAML).
+
+    (#549 re-test P-3) A file that is ALREADY a valid, substantive, secret-free health skill is
+    proposed AS IS — no agent reads or rewrites it (it once added fields and broke a valid file).
+    Only a file with problems goes to the skill-author agent (on the worker; the job is returned
+    now), which may fix those problems but never add a field the schema does not have; if its
+    output still fails, the job fails with the FILE's problems. A credential is refused before
+    anything else."""
     from . import operations
 
     project_id = operations.ensure(connection, app_settings, org_id, actor=actor)["project_id"]
@@ -855,15 +1111,28 @@ def import_text(connection: Any, app_settings: Any, org_id: str, *, actor: str, 
         # Refused BEFORE any agent reads it: a credential never travels further.
         raise SkillError(f"the health skill is not valid: {early[0]}", problems=early)
     problems = validate(given) + substance_problems(given)
-    if problems:
+    if not problems:
+        review = {"by": "BOSS", "answered": False, "agent_run_id": None, "cost": None,
+                  "note": "valid as given: proposed as is, no agent changed it"}
+        with connection.begin_nested():
+            proposal = _finish(connection, app_settings, org_id, project_id, given, actor=actor,
+                               origin=origin, review=review, source_id=source_id,
+                               signal_set_id=signal_set_id, now=now, source_meta=source_meta,
+                               by_agent=False)
+        return {"status": "proposed", "job_id": None, "proposal": proposal,
+                "skill_key": proposal.get("skill_key")}
+    if any("defines nothing" in p for p in problems) and len(problems) == 1:
+        # Nothing to fix: an agent would have to invent the skill. Said at once.
         raise SkillError(f"the health skill is not valid: {problems[0]}", problems=problems)
     facts = _facts(connection, org_id, signal_set_id=signal_set_id, existing=dump(given),
                    name=str(given.get("name") or ""))
     return start_review(connection, app_settings, org_id, project_id, given=given,
-                        brief="Normalise this health skill (vigil_existing) and complete what is "
-                              "missing; keep its intent.", facts=facts, origin=origin,
-                        draft=False, actor=actor, source_id=source_id,
-                        signal_set_id=signal_set_id, now=now, source_meta=source_meta)
+                        brief=("Fix ONLY these problems in this health skill (vigil_existing), "
+                               "keeping everything else exactly as it is; never add a field the "
+                               "schema does not have. Problems: " + "; ".join(problems[:10])),
+                        facts=facts, origin=origin, draft=False, actor=actor,
+                        source_id=source_id, signal_set_id=signal_set_id, now=now,
+                        source_meta=source_meta, given_problems=problems)
 
 
 def from_repo(connection: Any, app_settings: Any, org_id: str, *, actor: str, kind: str,
@@ -905,6 +1174,10 @@ def from_repo(connection: Any, app_settings: Any, org_id: str, *, actor: str, ki
                       source_id=source_id, signal_set_id=signal_set_id, now=now,
                       origin=f"{kind}:{locator}@{str(shown['sha'])[:12]}",
                       source_meta={"source_id": sid, "upstream_sha": shown["sha"]})
+    if out.get("status") == "proposed" and (out.get("proposal") or {}).get("consent_id"):
+        # Proposed as is (a valid file): the source waits on that diff, as after an agent's.
+        connection.execute(sql("UPDATE skill_sources SET pending_consent_id = :c WHERE id = :i"),
+                           {"c": out["proposal"]["consent_id"], "i": sid})
     return {**out, "skill_source_id": sid}
 
 
@@ -945,7 +1218,8 @@ def default_source(connection: Any, org_id: str, skill_key: str = "") -> tuple[s
 
 def _finish(connection: Any, app_settings: Any, org_id: str, project_id: str, doc: Mapping, *,
             actor: str, origin: str, review: Mapping, source_id: str, signal_set_id: str,
-            now: Optional[int], source_meta: Optional[Mapping] = None) -> dict[str, Any]:
+            now: Optional[int], source_meta: Optional[Mapping] = None,
+            by_agent: bool = True) -> dict[str, Any]:
     doc = normalise(doc)
     problems = validate(doc) + substance_problems(doc)
     if problems:
@@ -961,7 +1235,8 @@ def _finish(connection: Any, app_settings: Any, org_id: str, project_id: str, do
             {"ok": False, "checks": [], "error": "no metric source to check against: add one "
                                                  "in Signals first"})
     return propose(connection, app_settings, org_id, project_id, doc,
-                   actor=f"agent:{_author_key()}", origin=origin, live=live, review=review,
+                   actor=f"agent:{_author_key()}" if by_agent else actor, origin=origin,
+                   live=live, review=review,
                    source_meta=source_meta)
 
 

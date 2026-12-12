@@ -338,17 +338,33 @@ def increment_counts(connection: Any, run_id: str, deltas: Mapping[str, Any]) ->
             "WHERE run_id = :r AND status = 'running'"), {"k": name, "d": delta, "r": run_id})
 
 
-def add_spend(connection: Any, run_id: str, *, usd: float, tokens: int, kind: str) -> None:
-    """Add agent spend made AFTER the run (an on-demand Investigate) to its totals: numbers
-    only, on a running or complete run (the run index's counts; the content stays on the
-    store). ``kind``: investigate | ..."""
-    for name, delta in ((f"{kind}_usd", float(usd or 0)), (f"{kind}_tokens", int(tokens or 0)),
-                        ("agent_usd", float(usd or 0)), ("agent_tokens", int(tokens or 0))):
-        connection.execute(text(
-            "UPDATE vigil_runs SET counts = counts || jsonb_build_object(CAST(:k AS text), "
-            "COALESCE((counts->>CAST(:k AS text))::numeric, 0) + :d) "
-            "WHERE run_id = :r AND status IN ('running', 'complete')"),
-            {"k": name, "d": delta, "r": run_id})
+#: The run's agent spend in ``vigil_runs.counts`` (numbers only): every agent of the run, and
+#: per kind. Always RECOMPUTED from the agent runs themselves (jobs.spent_on: cumulative across
+#: attempts, retries, final-answer and correction turns), never incremented, so nothing is
+#: counted twice and an Investigate made after the run is in the totals.
+SPEND_KINDS = (("agent", ""), ("validator", "val:"), ("root_cause", "rc:"),
+               ("investigate", "investigate:"))
+
+
+def refresh_spend(connection: Any, project_id: str, run_id: str) -> dict[str, Any]:
+    """Set ``agent_usd``/``agent_tokens``/``agent_runs`` and ``validator_*``, ``root_cause_*``,
+    ``investigate_*`` (``_usd``, ``_tokens``) on a running or complete run from its agent runs."""
+    from . import jobs
+
+    out: dict[str, Any] = {}
+    if connection is None:
+        return out
+    for kind, part in SPEND_KINDS:
+        got = jobs.spent_on(connection, project_id, f"{run_id}:{part}")
+        out[f"{kind}_usd"] = round(float(got["usd"]), 6)
+        out[f"{kind}_tokens"] = int(got["tokens"])
+        if kind == "agent":
+            out["agent_runs"] = int(got["runs"])
+    connection.execute(text(
+        "UPDATE vigil_runs SET counts = counts || CAST(:c AS jsonb) "
+        "WHERE run_id = :r AND status IN ('running', 'complete')"),
+        {"c": json.dumps(out), "r": run_id})
+    return out
 
 
 def held_in_project(connection: Any, project_id: str) -> list[str]:

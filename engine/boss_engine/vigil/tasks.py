@@ -525,7 +525,54 @@ def _sync_schedule(connection: Any, task: Mapping[str, Any], definition: Mapping
                      tz_name=sched.get("timezone") or "UTC", cron_expr=sched.get("cron"),
                      input_data={"task_id": task["id"], "fired_at": "{{fired_at}}"},
                      enabled=enabled, concurrency_policy="skip_if_active", catch_up="one")
+    if not made.get("on_behalf_of"):
+        _link_schedule(connection, project_id, str(made["id"]))
     return str(made["id"])
+
+
+def _link_schedule(connection: Any, project_id: str, schedule_id: str) -> None:
+    """A scheduled run acts under its schedule's STANDING GRANT (#549 re-test P-1): its agents
+    (validator, root cause) are admitted on the worker under it (consent.schedule_acting,
+    re-checked at every firing and every admission). The Vigil workflow names no agents on its
+    steps, so the schedule service links none; this links the saving person's standing grant
+    that covers Vigil's agents in this project, the longest-lived — as an agent trigger does.
+    None found: the schedule stays unlinked (under enforcement a firing then pauses it with
+    "Renew authority", never running as nobody)."""
+    from ..identity import lineage
+
+    ctx = lineage.current_context()
+    if ctx is None or not ctx.is_human_session:
+        return
+    try:
+        with connection.begin_nested():
+            _link_standing(connection, project_id, schedule_id, ctx)
+    except Exception:  # noqa: BLE001 — no link is the unlinked rule, never a failed save
+        import logging
+
+        logging.getLogger("boss.vigil.tasks").info("vigil schedule %s not linked",
+                                                  schedule_id, exc_info=True)
+
+
+def _link_standing(connection: Any, project_id: str, schedule_id: str, ctx: Any) -> None:
+    from ..identity import consent, grants
+    from . import agents as va
+    keys = [va.ensure_role(connection, project_id, r, actor=str(ctx.principal.id))
+            for r in ("validator", "root_cause")]
+    found = consent._agents(connection, project_id, keys)  # noqa: SLF001
+    if not found:
+        return
+    ids = [a.agent_id for a in found]
+    standing = [g for g in grants.for_person(ctx.principal.id, db=connection)
+                if not g.task_run_id and not grants.is_boss_kept_authority(g)
+                and grants.covers(g, agent_ids=ids, permissions=frozenset(),
+                                  project_id=project_id, repos=(), run_id=None,
+                                  db=connection)]
+    if not standing:
+        return
+    g = sorted(standing, key=lambda x: (x.expires_at is None, x.expires_at))[-1]
+    connection.execute(text(
+        "UPDATE workflow_schedules SET on_behalf_of = :o, grant_id = :g WHERE id = :i "
+        "AND on_behalf_of IS NULL"), {"o": ctx.principal.id, "g": g.id, "i": schedule_id})
 
 
 def create_task(connection: Any, app_settings: Any, org_id: str, definition: Mapping[str, Any],
@@ -662,13 +709,22 @@ def start(connection: Any, app_settings: Any, org_id: str, task_id: str, *, acto
                               input_data=run_input,
                               dedupe_key=key or f"vigil:{trigger}:{task_id}:{uuid.uuid4().hex}",
                               workflow_version_id=active)
+    # WHO THIS RUN ACTS FOR (#549 re-test P-1): the person who pressed it, as the request
+    # carries them (never an id a caller sends). The run's agents are admitted on the worker,
+    # where nobody is acting, under this (vigil/jobs.acting_for_run).
+    from ..identity import lineage
+
+    who = lineage.current()
+    obo = None if who is None or who.system or who.org_id not in ("", org_id) else who
     connection.execute(text(
         "INSERT INTO vigil_task_runs (workflow_run_id, org_id, task_id, task_version, trigger, "
-        "period_start, period_end, rerun_key, dry_run, actor) VALUES (:w, :o, :t, :v, :tr, :ps, "
-        ":pe, :k, :d, :a) ON CONFLICT (workflow_run_id) DO NOTHING"),
+        "period_start, period_end, rerun_key, dry_run, actor, on_behalf_of, grant_id) VALUES "
+        "(:w, :o, :t, :v, :tr, :ps, :pe, :k, :d, :a, :obo, :g) "
+        "ON CONFLICT (workflow_run_id) DO NOTHING"),
         {"w": run["id"], "o": org_id, "t": task_id, "v": task["version"], "tr": trigger,
          "ps": _dt(ps) if ps is not None else None, "pe": _dt(pe) if pe is not None else None,
-         "k": key, "d": trigger == "dry_run", "a": str(actor)[:200]})
+         "k": key, "d": trigger == "dry_run", "a": str(actor)[:200],
+         "obo": obo.principal_id if obo else None, "g": obo.grant_id if obo else None})
     _event(connection, task["project_id"], "vigil.task.run_started", actor, task_id,
            {"trigger": trigger, "workflow_run_id": run["id"], "task_version": task["version"]})
     return {"workflow_run_id": run["id"], "vigil_run_id": None, "duplicate": False,

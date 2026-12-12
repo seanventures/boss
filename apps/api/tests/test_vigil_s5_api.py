@@ -219,17 +219,12 @@ def test_the_demo_task_runs_end_to_end_with_agents_tickets_root_cause_and_feedba
     got = client.post("/v1/vigil/health-skills/import", json={
         "text": text_, "source_id": src["id"], "signal_set_id": sset["id"], "as_of": END})
     assert got.status_code == 202, got.text
+    # #549 re-test P-3: a VALID file is proposed as is: no agent reads or rewrites it.
     job = got.json()["job"]
-    assert job["status"] == "running" and job["job_id"]          # N-2: answered at once
-    assert client.get(f"/v1/vigil/health-skills/jobs/{job['job_id']}").json()["job"][
-        "status"] == "running"
-    _work(engine)
-    done = client.get(f"/v1/vigil/health-skills/jobs/{job['job_id']}").json()["job"]
-    assert done["status"] == "proposed", done
-    assert done["cost"]["engine"] == "scripted"                    # the normaliser's spend
-    proposal = done["proposal"]
+    assert job["status"] == "proposed" and job["job_id"] is None, job
+    proposal = got.json()["proposal"]
     assert proposal["status"] == "pending" and proposal["skill_key"] == "health_demo_fleet"
-    assert proposal["review"]["by"].startswith("agent:vigil_skill_author")
+    assert proposal["review"]["by"] == "BOSS", proposal["review"]
     live = {c["sli"]: c for c in proposal["live"]["checks"]}
     assert live["availability"]["returns_data"] and live["latency"]["returns_data"], live
     assert client.get("/v1/vigil/health-skills").json()["skills"] == []
@@ -394,6 +389,13 @@ def test_the_demo_task_runs_end_to_end_with_agents_tickets_root_cause_and_feedba
     again_seen = client.get(url).json()                    # idempotent: no second version
     assert again_seen["report_version"] == 3 and len(again_seen["attempts"]) == len(
         seen["attempts"])
+    # #549 re-test D-07: the run's totals include the Investigate's spend (recomputed from the
+    # agent runs, so nothing is counted twice).
+    with engine.begin() as c:
+        tot = runs.row(c, vrid)["counts"]
+    assert int(tot.get("investigate_tokens") or 0) > 0, tot
+    assert int(tot["agent_tokens"]) >= int(tot["investigate_tokens"]) + int(
+        tot.get("root_cause_tokens") or 0), tot
     view = client.get(f"/v1/vigil/agent-runs/{arun}")
     assert view.status_code == 200 and view.json()["agent_run"]["status"] == "completed"
     js = client.get(f"/v1/vigil/reports/{vrid}/json").json()

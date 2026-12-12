@@ -1048,6 +1048,11 @@ export type SkillJob = { job_id: string | null; status: "running" | "proposed" |
                          proposal?: SkillProposal; error?: string; problems?: string[];
                          cost?: { tokens?: number; usd?: number; engine?: string; model?: string } };
 export const healthSkillJobUrl = (id: string) => `${VIGIL}/health-skills/jobs/${enc(id)}`;
+/** The newest Draft with BOSS / import / repo jobs and how each ended (#549 re-test P-2). */
+export type RecentSkillJob = { job_id: string; status: "running" | "proposed" | "failed"; agent_run_status?: string;
+                               name?: string | null; origin?: string | null; draft?: boolean; error?: string | null;
+                               problems?: string[]; consent_id?: string | null; created_at?: string | null };
+export const healthSkillJobsUrl = () => `${VIGIL}/health-skills/jobs`;
 /** A problem's root-cause card and every attempt, newest first (S5, N-3). */
 export type RootCauseAttempt = { status?: string; summary?: string; agent_reason?: string; engine?: string; model?: string;
                                  agent_run_id?: string; agent_run_status?: string; generated_at?: number;

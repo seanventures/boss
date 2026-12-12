@@ -19516,6 +19516,11 @@ CREATE TABLE IF NOT EXISTS vigil_task_runs (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_vigil_task_runs_rerun ON vigil_task_runs (org_id, rerun_key)
   WHERE rerun_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_vigil_task_runs_task ON vigil_task_runs (task_id, created_at DESC);
+-- Who a Run now / rerun / dry run acts for (the person who pressed it, and their grant when their
+-- session carried one): the run's agents (validator, root cause) are admitted on the worker under
+-- it. A scheduled run acts under its schedule's standing grant instead (consent.schedule_acting).
+ALTER TABLE vigil_task_runs ADD COLUMN IF NOT EXISTS on_behalf_of TEXT;
+ALTER TABLE vigil_task_runs ADD COLUMN IF NOT EXISTS grant_id TEXT;
 -- The region groups a run's scope covered (names only, configuration), so "restricted" is decided
 -- when the run is READ, against the groups restricted NOW (vigil/runs.py RESTRICTED_SQL): a group
 -- marked restricted later hides its older runs too.

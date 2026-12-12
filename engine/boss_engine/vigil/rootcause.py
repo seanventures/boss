@@ -588,14 +588,69 @@ def finish_investigation(engine_db: Any, app_settings: Any, job: Mapping[str, An
                                )["report_version"]
         runs.amend_close(c, folder)
         cost = card.get("cost") or {}
-        runs.add_spend(c, str(job["run_id"]), usd=float(cost.get("usd") or 0),
-                       tokens=int(cost.get("tokens") or 0), kind="investigate")
+        runs.refresh_spend(c, project_id, str(job["run_id"]))
         emit_event(c, project_id, "vigil.root_cause_investigated", str(job.get("actor") or ""),
                    "vigil_run", str(job["run_id"]),
                    {"problem_id": pid, "agent_run_id": st["run_id"],
                     "engine": card.get("engine"), "model": card.get("model"),
                     "usd": cost.get("usd"), "tokens": cost.get("tokens"),
                     "status": card.get("status"), "report_version": version})
+
+
+#: An Investigate whose finish keeps raising (the store, the database) is tried this many times,
+#: then written as a failed attempt with the reason — never "running" for ever.
+MAX_FINISH_TRIES = 3
+
+
+def finish_failed(engine_db: Any, job: Mapping[str, Any], *, key: str,
+                  error: BaseException) -> None:
+    """Count a failed finish of an Investigate; after MAX_FINISH_TRIES write a failed attempt."""
+    from datetime import datetime, timezone
+
+    from sqlalchemy import text
+
+    from ..services.core import emit_event
+    from . import jobs, runs
+
+    base_key = key[:-len(":final")] if key.endswith(":final") else key
+    with engine_db.begin() as c:
+        row = runs.row(c, str(job["run_id"]), org_id=str(job["org_id"]))
+        if row is None:
+            return
+        project_id = str(row["project_id"])
+        jobs.lock(c, project_id, f"finish:{base_key}")
+        first = jobs.find(c, project_id, base_key) or {}
+        rid = str(first.get("id") or "")
+        store, prefix = runs.folder_of(app_settings_of(), row)
+        from .store import RunFolder
+
+        folder = RunFolder(store, prefix, run_id=row["run_id"], org_id=row["org_id"],
+                           task_id=row["task_id"], period=prefix.split("/")[2],
+                           created_at=row["created_at"], expires_at=row["expires_at"])
+        pid = str(job["problem_id"])
+        if not rid or any(a.get("agent_run_id") == rid for a in attempts(folder, pid)["attempts"]):
+            return
+        reason = f"{type(error).__name__}: {str(error)[:200]}"
+        emit_event(c, project_id, "vigil.root_cause_finish_error", str(job.get("actor") or ""),
+                   "agent_run", rid, {"error": reason, "problem_id": pid})
+        tries = c.execute(text(
+            "SELECT count(*) FROM events WHERE project_id = :p AND event_type = "
+            "'vigil.root_cause_finish_error' AND entity_type = 'agent_run' AND entity_id = :i"),
+            {"p": project_id, "i": rid}).scalar() or 0
+        if int(tries) < MAX_FINISH_TRIES:
+            return
+        msg = f"BOSS could not write this attempt after {int(tries)} tries: {reason}"
+        _write_attempt(folder, pid, {
+            "id": pid, "status": "failed", "summary": msg, "agent_reason": msg,
+            "engine": job.get("engine"), "model": job.get("model"), "agent_run_id": rid,
+            "agent_run_status": str(first.get("status") or ""),
+            "generated_at": datetime.now(timezone.utc).isoformat()})
+
+
+def app_settings_of() -> Any:
+    from ..config import get_settings
+
+    return get_settings()
 
 
 def investigation(connection: Any, app_settings: Any, org_id: str, run_id: str,

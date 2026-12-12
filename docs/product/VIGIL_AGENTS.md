@@ -54,7 +54,19 @@ transaction:
 - Two admits of one key never start two runs (an advisory lock on project + key). Investigate runs
   one at a time per problem: a second click gets the run already in flight.
 - If the worker dies between an agent's settlement and its after-commit hook, the next poll (the
-  root-cause poll or the skill-job poll) finishes the job; finishing is idempotent and locked.
+  root-cause poll or the skill-job poll) finishes the job; finishing is idempotent and locked. A
+  finish that keeps raising is tried 3 times, then the job (or the attempt) is failed with the
+  reason; it never stays "running".
+- **Who an agent acts for.** An agent admitted inside a request (Investigate, Draft with BOSS)
+  acts for that person. One admitted on the worker (a run's validator and root cause, a
+  final-answer or correction turn) acts for the run's authority: Run now / rerun / dry run → the
+  person who pressed it (`vigil_task_runs.on_behalf_of`, with their grant when their session had
+  one); a scheduled run → its schedule's standing grant (`consent.schedule_acting`, re-checked at
+  the admission). Saving a task's schedule while signed in links the person's standing grant that
+  covers Vigil's agents. A run with nobody behind it is refused, saying so — never run as nobody.
+- **Spend.** `vigil_runs.counts` holds the run's agent spend, always recomputed from its agent
+  runs: `agent_usd`, `agent_tokens`, `agent_runs` (every agent of the run, Investigate included)
+  and per kind `validator_usd`/`_tokens`, `root_cause_usd`/`_tokens`, `investigate_usd`/`_tokens`.
 
 ## Choosing the engine: Codex for root cause
 
@@ -134,8 +146,17 @@ shows it, `GET /v1/vigil/health-skills/demo` returns the demo fleet's). Three wa
    file holding the YAML fence); the source keeps the link for later syncs.
 
 Health-skill YAML is parsed without anchors or aliases and within node, depth and size caps.
-Whatever the way in — including every later upstream sync of a repo-sourced skill, even with
-auto-update on — the skill-author agent normalises it; BOSS refuses any literal credential;
+Validation is total: any shape gets a problem naming the field and the shape it needs, never an
+exception. A file (or an upstream sync) that is already valid is proposed **as is** — no agent
+rewrites it. Only a file with problems goes to the skill-author agent, which may fix those but
+never add a field the schema does not have; if its output still fails, the job fails with the
+file's own problems. A draft that fails BOSS's checks gets one correction turn (the problems and
+the exact schema), then is proposed or failed with the reason; the Health models page lists the
+newest drafts and imports and how each ended (`GET /v1/vigil/health-skills/jobs`). The skill
+author runs on the validator's engine and model (or the root-cause model on the same engine).
+The live check runs off the request thread with a statement timeout and ends within 20 s; a
+query that did not answer in time is a check that says so. Whatever the way in, BOSS refuses
+any literal credential;
 BOSS checks it against live data (every SLI returns data; every target is plausible against the
 last 4 weeks); and it is proposed as a diff. Nothing goes live until a person approves the
 decision; each approval is a new version. Tasks reference skills by key (and optionally a

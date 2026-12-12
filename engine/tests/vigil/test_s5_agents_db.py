@@ -203,9 +203,10 @@ def test_a_repo_sourced_health_skill_update_goes_through_the_agent_and_a_person(
                                actor="test", check_engines=False)
         started = hs.from_repo(c, get_settings(), oid, actor="person:test", kind="github",
                                locator="example-org/health/skills/demo", fetcher=fetcher)
-    first = {**_job(pg, pid, started)["proposal"],
-             "skill_source_id": started["skill_source_id"]}
-    assert first["review"]["by"].startswith("agent:vigil_skill_author")
+    # A valid file is proposed as is (#549 re-test P-3): no agent rewrites it.
+    assert started["status"] == "proposed" and started["job_id"] is None, started
+    first = {**started["proposal"], "skill_source_id": started["skill_source_id"]}
+    assert first["review"]["by"] == "BOSS"
     with pg.begin() as c:
         row = dict(c.execute(text("SELECT * FROM decisions WHERE id = :d"),
                              {"d": first["decision_id"]}).mappings().one())
@@ -215,15 +216,17 @@ def test_a_repo_sourced_health_skill_update_goes_through_the_agent_and_a_person(
         assert [s["version"] for s in hs.list_skills(c, pid)] == [1]
     sha.update(v="b" * 40, text=sha["text"].replace("availability: 0.995", "availability: 0.99"))
     parked = ss.sync_one(pg, get_settings(), first["skill_source_id"], fetcher=fetcher)
-    assert parked["outcome"] == "parked" and parked["job_id"], parked
-    with pg.begin() as c:
-        assert [s["version"] for s in hs.list_skills(c, pid)] == [1]   # the agent is working
-    got = _job(pg, pid, {"status": "running", "job_id": parked["job_id"]})["proposal"]
+    assert parked["outcome"] == "parked", parked
     with pg.begin() as c:
         assert [s["version"] for s in hs.list_skills(c, pid)] == [1]   # not applied by itself
-        note = c.execute(text("SELECT recommendation FROM decisions WHERE id = :d"),
-                         {"d": got["decision_id"]}).scalar()
-    assert "vigil_skill_author" in str(note)
+        pending = c.execute(text("SELECT pending_consent_id FROM skill_sources WHERE id = :i"),
+                            {"i": first["skill_source_id"]}).scalar()
+        open_ = c.execute(text("SELECT count(*) FROM decisions WHERE project_id = :p AND "
+                               "status IN ('pending', 'open', 'waiting') AND id <> :d"),
+                          {"p": pid, "d": first["decision_id"]}).scalar()
+    # The valid upstream change waits as a diff a person approves, even with auto-update on.
+    assert pending and pending != first["consent_id"], (pending, first)
+    assert open_ >= 1
 
 
 def test_vigil_agents_commit_their_own_runs_and_two_in_one_step_both_answer(pg, ops):
@@ -341,3 +344,282 @@ def test_a_lost_after_commit_hook_is_finished_by_the_poll(pg, ops, monkeypatch):
                            "'vigil.skill_job.finished' AND entity_id = :i"),
                       {"p": pid, "i": job["job_id"]}).scalar()
     assert again["status"] == "proposed" and n == 1
+
+
+# ── #549 laptop re-test ─────────────────────────────────────────────────────────────────────────
+
+def _vigil_run(c, oid, pid, *, trigger, obo=None, grant=None, schedule_id=None, dedupe=None):
+    """A Vigil task and one of its runs (index rows only), as tasks.start / the scope step
+    leave them; returns the Vigil run id."""
+    tid = f"vt_{uuid.uuid4().hex[:12]}"
+    vrid = f"vr_{uuid.uuid4().hex[:20]}"
+    wfr = f"wfr_{uuid.uuid4().hex[:12]}"
+    c.execute(text("INSERT INTO vigil_tasks (org_id, id, project_id, name, created_by, "
+                   "schedule_id) VALUES (:o, :i, :p, 'edge', 'test', :s)"),
+              {"o": oid, "i": tid, "p": pid, "s": schedule_id})
+    c.execute(text("INSERT INTO vigil_task_runs (workflow_run_id, org_id, task_id, task_version, "
+                   "vigil_run_id, trigger, dry_run, actor, on_behalf_of, grant_id) VALUES "
+                   "(:w, :o, :t, 1, :v, :tr, false, 'test', :obo, :g)"),
+              {"w": wfr, "o": oid, "t": tid, "v": vrid, "tr": trigger, "obo": obo, "g": grant})
+    return vrid
+
+
+def _drop_jobs(pg, *run_ids):
+    """These tests only look at how a job was stamped; their runs (fake principals) are never
+    executed, so a later test's worker loop does not pick them up."""
+    with pg.begin() as c:
+        c.execute(text("UPDATE jobs SET status = 'cancelled' WHERE kind = 'agent.run' AND "
+                       "payload->>'run_id' = ANY(:r)"), {"r": [r for r in run_ids if r]})
+
+
+def _job_identity(pg, run_id):
+    with pg.begin() as c:
+        return c.execute(text("SELECT on_behalf_of, grant_id, on_behalf_system FROM jobs WHERE "
+                              "kind = 'agent.run' AND payload->>'run_id' = :r"),
+                         {"r": run_id}).mappings().one()
+
+
+@pytest.fixture()
+def enforce(monkeypatch):
+    monkeypatch.setattr(get_settings(), "authz_mode", "enforce")
+
+
+def test_a_run_now_runs_its_agents_for_the_person_who_pressed_it(pg, ops, enforce):
+    """#549 re-test P-1: the root cause of a Run now is admitted on the worker, where nobody is
+    acting; it acts for the person who pressed Run now (recorded at start), never for nobody.
+    A final-answer turn acts for whoever its first run acted for."""
+    from boss_engine.vigil import jobs
+
+    oid, pid = ops
+    with pg.begin() as c:
+        vrid = _vigil_run(c, oid, pid, trigger="run_now", obo="usr_pressed")
+    with pg.connect() as c:
+        rid = jobs.admit(c, get_settings(), pid, key=f"{vrid}:rc:p1", role="root_cause",
+                         engine="scripted", model="", ask="ROOT CAUSE. Find it.",
+                         facts={}, produces=["cause"])
+        fid = jobs.admit(c, get_settings(), pid, key=f"{vrid}:rc:p1:final", role="root_cause",
+                         engine="scripted", model="", ask="ROOT CAUSE. Answer now.",
+                         facts={}, produces=["cause"])
+    for r in (rid, fid):
+        got = _job_identity(pg, r)
+        assert got["on_behalf_of"] == "usr_pressed" and not got["on_behalf_system"], got
+    _drop_jobs(pg, rid, fid)
+
+
+def test_a_run_with_nobody_behind_it_is_refused_saying_so(pg, ops, enforce):
+    from boss_engine.vigil import agents, jobs
+
+    oid, pid = ops
+    with pg.begin() as c:
+        vrid = _vigil_run(c, oid, pid, trigger="run_now")
+    with pg.connect() as c, pytest.raises(agents.AgentError, match="acts for nobody"):
+        jobs.admit(c, get_settings(), pid, key=f"{vrid}:val:f1", role="validator",
+                   engine="scripted", model="", ask="VALIDATOR. Decide.", facts=_facts(),
+                   produces=["verdict", "reason"])
+
+
+def test_a_scheduled_run_acts_under_its_schedules_standing_grant(pg, ops, enforce, monkeypatch):
+    """#549 re-test P-1: a scheduled run's agents act under the schedule's standing grant,
+    re-checked at the admission (consent.schedule_acting); an ended grant is said."""
+    from boss_engine.identity import consent
+    from boss_engine.identity.lineage import Acting
+    from boss_engine.services import workflow_schedules as ws
+    from boss_engine.vigil import agents, jobs, tasks
+
+    oid, pid = ops
+    with pg.begin() as c:
+        tasks.ensure_workflow(c, pid)
+        sched = ws.create(c, project_id=pid, workflow_key=tasks.WORKFLOW_KEY, name="Vigil: edge",
+                          cadence="daily", minute=0, actor="test",
+                          input_data={"task_id": "vt_x", "fired_at": "{{fired_at}}"},
+                          enabled=False)
+        c.execute(text("UPDATE workflow_schedules SET on_behalf_of = 'usr_owner', grant_id = "
+                       "'dgr_standing' WHERE id = :i"), {"i": sched["id"]})
+        vrid = _vigil_run(c, oid, pid, trigger="schedule", schedule_id=sched["id"])
+    seen = []
+
+    def schedule_acting(db, row):
+        seen.append((row["on_behalf_of"], row["grant_id"]))
+        if row["grant_id"] == "dgr_ended":
+            raise consent.AuthorityLost("grant_revoked")
+        return Acting(principal_id=row["on_behalf_of"], org_id=oid, grant_id=row["grant_id"])
+
+    monkeypatch.setattr(consent, "schedule_acting", schedule_acting)
+    with pg.connect() as c:
+        rid = jobs.admit(c, get_settings(), pid, key=f"{vrid}:val:f1", role="validator",
+                         engine="scripted", model="", ask="VALIDATOR. Decide.", facts=_facts(),
+                         produces=["verdict", "reason"])
+    got = _job_identity(pg, rid)
+    _drop_jobs(pg, rid)
+    assert (got["on_behalf_of"], got["grant_id"]) == ("usr_owner", "dgr_standing"), got
+    assert seen == [("usr_owner", "dgr_standing")]
+    with pg.begin() as c:
+        c.execute(text("UPDATE workflow_schedules SET grant_id = 'dgr_ended' WHERE id = :i"),
+                  {"i": sched["id"]})
+    with pg.connect() as c, pytest.raises(agents.AgentError, match="renew its authority"):
+        jobs.admit(c, get_settings(), pid, key=f"{vrid}:val:f2", role="validator",
+                   engine="scripted", model="", ask="VALIDATOR. Decide.", facts=_facts(),
+                   produces=["verdict", "reason"])
+
+
+def test_a_malformed_draft_gets_one_correction_then_is_proposed(pg, ops, monkeypatch):
+    """#549 re-test P-2: the draft wrote ``slis`` as a list. BOSS refuses it with the reason
+    (never an exception) and gives the author ONE correction turn with the problems and the
+    schema; the corrected draft is proposed."""
+    from boss_engine.vigil import scripted, settings_store
+    from boss_engine.vigil import skills as hs
+
+    oid, pid = ops
+    bad = ("kind: health_model\nschema: vigil.health_model/v1\nname: edge fixed\nslis:\n"
+           "  - component: availability\n    signal: ok_ratio\ntargets: {availability: 0.99}\n")
+    good = bad.replace("slis:\n  - component: availability\n    signal: ok_ratio\n",
+                       "slis:\n  availability: {signal: ok_ratio}\n")
+    asks = []
+
+    def reply(prompt):
+        asks.append("ONE CORRECTION" in prompt)
+        import json as _j
+
+        y = good if "ONE CORRECTION" in prompt else bad
+        return "Scripted.\n" + _j.dumps({"outcome": "completed", "skill_yaml": y, "notes": "n"})
+
+    monkeypatch.setattr(scripted, "reply", reply)
+    with pg.begin() as c:
+        settings_store.put_org(c, oid, {"validator": {"engine": "scripted", "model": ""}},
+                               actor="test", check_engines=False)
+        job = hs.draft_with_boss(c, get_settings(), oid, actor="person:test",
+                                 brief="Draft the edge's health model.", name="edge fixed",
+                                 services=["nginx-edge"])
+    done = _job(pg, pid, job)
+    assert asks == [False, True], asks
+    assert done["status"] == "proposed", done
+
+
+def test_a_draft_that_stays_malformed_fails_with_the_reason(pg, ops, monkeypatch):
+    from boss_engine.vigil import scripted, settings_store
+    from boss_engine.vigil import skills as hs
+
+    oid, pid = ops
+    import json as _j
+
+    monkeypatch.setattr(scripted, "reply", lambda prompt: "Scripted.\n" + _j.dumps({
+        "outcome": "completed", "notes": "n",
+        "skill_yaml": "kind: health_model\nname: edge bad\nslis: [1, 2]\n"}))
+    with pg.begin() as c:
+        settings_store.put_org(c, oid, {"validator": {"engine": "scripted", "model": ""}},
+                               actor="test", check_engines=False)
+        job = hs.draft_with_boss(c, get_settings(), oid, actor="person:test",
+                                 brief="Draft it.", name="edge bad", services=["nginx-edge"])
+    done = _job(pg, pid, job)
+    assert done["status"] == "failed" and "slis: an object" in done["error"], done
+    with pg.begin() as c:
+        listed = hs.recent_jobs(c, pid)
+    assert listed[0]["job_id"] == job["job_id"] and listed[0]["status"] == "failed"
+
+
+def test_a_finish_that_keeps_raising_fails_the_job_after_its_tries(pg, ops, monkeypatch):
+    """#549 re-test P-2: a finish that raises (not a refusal: a bug, the store) was retried on
+    every poll for ever. It is counted, and after MAX_FINISH_TRIES the job is failed with it."""
+    from boss_engine.services import agent_run_worker
+    from boss_engine.vigil import settings_store
+    from boss_engine.vigil import skills as hs
+
+    oid, pid = ops
+    with pg.begin() as c:
+        settings_store.put_org(c, oid, {"validator": {"engine": "scripted", "model": ""}},
+                               actor="test", check_engines=False)
+        job = hs.draft_with_boss(c, get_settings(), oid, actor="person:test",
+                                 brief="Draft it.", name="edge boom", services=["nginx-edge"])
+
+    def boom(*a, **k):
+        raise RuntimeError("the store is down")
+
+    monkeypatch.setattr(hs, "review_of", boom)
+    monkeypatch.setattr(agent_run_worker, "_after_commit", lambda *_a, **_k: None)
+    _work(pg)
+    seen = []
+    for _ in range(hs.MAX_FINISH_TRIES + 1):
+        with pg.begin() as c:
+            seen.append(hs.job_status(c, pid, job["job_id"])["status"])
+    assert seen[:hs.MAX_FINISH_TRIES - 1] == ["running"] * (hs.MAX_FINISH_TRIES - 1), seen
+    assert seen[-1] == "failed", seen
+    with pg.begin() as c:
+        got = hs.job_status(c, pid, job["job_id"])
+    assert "the store is down" in got["error"]
+
+
+def test_a_valid_file_is_proposed_as_is_without_an_agent(pg, ops, monkeypatch):
+    """#549 re-test P-3: a valid file never reaches the normaliser (it once added fields and
+    broke it); it is proposed as is."""
+    from boss_engine.vigil import jobs, settings_store
+    from boss_engine.vigil import skills as hs
+
+    oid, pid = ops
+    admitted = []
+    monkeypatch.setattr(jobs, "admit", lambda *a, **k: admitted.append(k) or "arun_x")
+    with pg.begin() as c:
+        settings_store.put_org(c, oid, {"validator": {"engine": "scripted", "model": ""}},
+                               actor="test", check_engines=False)
+        got = hs.import_text(c, get_settings(), oid, actor="person:test",
+                             text=hs.demo_skill_text())
+    assert admitted == [] and got["status"] == "proposed" and got["job_id"] is None
+    assert got["proposal"]["review"]["by"] == "BOSS"
+
+
+def test_an_invalid_file_the_agent_cannot_fix_fails_with_the_files_own_problems(pg, ops,
+                                                                                 monkeypatch):
+    from boss_engine.vigil import scripted, settings_store
+    from boss_engine.vigil import skills as hs
+
+    oid, pid = ops
+    import json as _j
+
+    text_ = hs.demo_skill_text().replace("availability_cap: 69", "availability_cap: 69\n"
+                                         "exclude_signals: 3", 1)
+    mine = hs.validate(hs.normalise(hs.parse(text_)))
+    assert any(p.startswith("exclude_signals:") for p in mine), mine
+    monkeypatch.setattr(scripted, "reply", lambda prompt: "Scripted.\n" + _j.dumps({
+        "outcome": "completed", "notes": "n", "skill_yaml": "kind: health_model\nslis: []\n"}))
+    with pg.begin() as c:
+        settings_store.put_org(c, oid, {"validator": {"engine": "scripted", "model": ""}},
+                               actor="test", check_engines=False)
+        job = hs.import_text(c, get_settings(), oid, actor="person:test", text=text_)
+    done = _job(pg, pid, job)
+    assert done["status"] == "failed" and done["error"].startswith(
+        "the health skill is not valid: exclude_signals"), done
+
+
+def test_a_failed_runs_card_is_closed_when_a_newer_run_of_the_same_work_completed(pg, ops):
+    """#549 re-test: a stale "Done — retry" card would re-run work a newer run already did. A
+    failed workflow run superseded by a newer completed run of the same work (same workflow,
+    same input, a schedule's firing time aside) is settled, and its card withdrawn."""
+    from boss_engine.services import failure_owner as fo
+
+    oid, pid = ops
+    with pg.begin() as c:
+        defn = c.execute(text("SELECT id FROM workflow_definitions WHERE project_id = :p "
+                              "LIMIT 1"), {"p": pid}).scalar()
+        if defn is None:
+            from boss_engine.vigil import tasks
+
+            tasks.ensure_workflow(c, pid)
+            defn = c.execute(text("SELECT id FROM workflow_definitions WHERE project_id = :p "
+                                  "LIMIT 1"), {"p": pid}).scalar()
+        version = c.execute(text("SELECT active_version_id FROM workflow_definitions "
+                                 "WHERE id = :d"), {"d": defn}).scalar()
+        ids = []
+        for i, (status, fired) in enumerate((("failed", "t1"), ("completed", "t2"),
+                                             ("failed", "t3"))):
+            rid = f"wfr_{uuid.uuid4().hex[:12]}"
+            ids.append(rid)
+            c.execute(text(
+                "INSERT INTO workflow_runs (id, project_id, workflow_definition_id, "
+                "workflow_version_id, status, input, actor, created_at) VALUES (:i, :p, :d, :v, "
+                ":s, CAST(:in AS jsonb), 'test', now() + make_interval(secs => :n))"),
+                {"i": rid, "p": pid, "d": defn, "v": version, "s": status, "n": i,
+                 "in": '{"task_id": "vt_same", "fired_at": "%s"}' % fired})
+        old, newer, latest = ids
+        assert fo.superseded_by(c, old) == newer
+        assert fo.superseded_by(c, latest) is None          # nothing completed after it
+        assert fo.WorkflowRuns().still_failed(c, {"id": old}) is False
+        assert fo.WorkflowRuns().still_failed(c, {"id": latest}) is True

@@ -1130,6 +1130,21 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
 
         return {"text": hs.demo_skill_text()}
 
+    @router.get("/health-skills/jobs")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def recent_health_skill_jobs(request: Request) -> dict[str, Any]:
+        """The newest Draft with BOSS / import / repo jobs and how each ended (running,
+        proposed, or failed with why). Read-only."""
+        from boss_engine.vigil import operations as ops_mod
+        from boss_engine.vigil import skills as hs
+
+        org = _org(request)
+        with begin(engine) as c:
+            found = ops_mod.find(c, org)
+            if found is None:
+                return {"jobs": []}
+            return {"jobs": hs.recent_jobs(c, found["project_id"])}
+
     @router.get("/health-skills/{skill_key}")
     @permit(P.VIGIL_READ, scope=Scope.org())
     def get_health_skill(request: Request, skill_key: str) -> dict[str, Any]:

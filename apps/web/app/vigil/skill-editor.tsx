@@ -130,7 +130,16 @@ export function JobView({ job, onProposal }: { job: SkillJob; onProposal: (p: Sk
   const cost = now.cost && (now.cost.tokens || now.cost.usd)
     ? ` · ${(now.cost.tokens ?? 0).toLocaleString()} tokens, $${Number(now.cost.usd ?? 0).toFixed(2)}` : "";
   if (now.status === "failed") {
-    return <p className="vg-err" data-testid="vg-skill-job-failed">{now.error ?? "The skill could not be proposed."}{cost}</p>;
+    return (
+      <div className="vg-col" data-testid="vg-skill-job-failed">
+        <p className="vg-err" role="status">{now.error ?? "The skill could not be proposed."}{cost}</p>
+        {now.problems && now.problems.length > 1 ? (
+          <ul className="vg-note" data-testid="vg-skill-job-problems">
+            {now.problems.slice(0, 8).map((p) => <li key={p}>{p}</li>)}
+          </ul>
+        ) : null}
+      </div>
+    );
   }
   return (
     <p className="vg-note" data-testid="vg-skill-job-running">

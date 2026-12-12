@@ -828,7 +828,7 @@ def impact(folder: Any, scope: Mapping[str, Any],
     srcs = list(ctx.get("sources") or im.sources_for({**ctx, "scope": scope}))
     tickets, notes = im.fetch({**ctx, "scope": scope}, srcs, lo, hi)
     ctx.update(tickets=tickets, ticket_notes=notes, sources=srcs)
-    hashes = name_hashes([n for t in tickets for n in t.names()] + skill_names(skills))
+    hashes = name_hashes([n for t in tickets for n in t.people()] + skill_names(skills))
     if ctx.get("connection") is not None and skills:
         ranked = sorted(problems, key=lambda p: (-int(p.get("severity") or 0), p["id"]))
         for p in ranked[:LOGS_MAX_PROBLEMS]:

@@ -628,6 +628,20 @@ def _refused_by_a_person(output: Any) -> Any:
     return str(output.get("decision_id") or "") or True
 
 
+def superseded_by(c: Any, run_id: str) -> Optional[str]:
+    """A NEWER run of the same work that completed: the same workflow, the same input (a
+    schedule's firing time aside), started after this one. Its failed predecessor is not owed a
+    retry — pressing "Done — retry" on it would re-run work already done (#549 re-test: a
+    Vigil run's lease-expired card stayed pending after the task's next run completed)."""
+    return c.execute(text(
+        "SELECT n.id FROM workflow_runs o JOIN workflow_runs n ON n.project_id = o.project_id "
+        "AND n.workflow_definition_id = o.workflow_definition_id AND n.id <> o.id "
+        "AND n.created_at > o.created_at AND n.status = 'completed' "
+        "AND (COALESCE(n.input, '{}'::jsonb) - 'fired_at') = "
+        "    (COALESCE(o.input, '{}'::jsonb) - 'fired_at') "
+        "WHERE o.id = :r ORDER BY n.created_at DESC LIMIT 1"), {"r": run_id}).scalar()
+
+
 class WorkflowRuns(Surface):
     """A workflow run that failed or was dead-lettered (its builds and deploys are its own)."""
 
@@ -681,6 +695,10 @@ class WorkflowRuns(Surface):
             return Said(RESOLVED, "A person rejected its approval; the run stopped on their "
                                   "answer.", by="its approver",
                         decision_id=refused if isinstance(refused, str) else None)
+        newer = superseded_by(c, item.id)
+        if newer:
+            return Said(RESOLVED, f"A newer run of the same work ({newer}) completed; this one "
+                                  "is not re-run.", by="its newer run")
         return None
 
     def moving(self, c, item):
@@ -841,7 +859,8 @@ class WorkflowRuns(Surface):
         status = c.execute(text("SELECT status FROM workflow_runs WHERE id = :r"),
                            {"r": ref["id"]}).scalar()
         if status in ("failed", "deadlettered"):
-            return True
+            # Superseded by a newer completed run of the same work: nothing is owed.
+            return False if superseded_by(c, ref["id"]) else True
         return None if status in ("running", "waiting", "paused", "queued") else False
 
 

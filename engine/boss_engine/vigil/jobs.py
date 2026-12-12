@@ -123,25 +123,113 @@ def admit(connection: Any, app_settings: Any, project_id: str, *, key: str, role
                 agents.WRITE_SKILLS]
         trusted = {k: v for k, v in (facts or {}).items() if k not in agents.UNTRUSTED_FACTS}
         untrusted = {k: v for k, v in (facts or {}).items() if k in agents.UNTRUSTED_FACTS}
+        # WHO THE RUN ACTS FOR (#549 re-test P-1). A request (Investigate, Draft with BOSS)
+        # carries its person; a workflow step or an after-commit hook on the worker carries
+        # nobody, so the run's own authority is entered: the person who pressed Run now, the
+        # schedule's standing grant, or the first run's identity for a final-answer turn.
+        from ..identity import lineage
+
+        who = None if lineage.current() is not None else acting_for_key(own, project_id, key)
+        import contextlib
+
         try:
-            got = agent_steps.run(
-                own, app_settings, project_id,
-                instructions=(f"{agents.MARK} {ask}\n\n{budget_note(max_steps)} End with ONE "
-                              f"JSON object holding the outcome and these fields: "
-                              f"{', '.join(produces) or 'reason'}."
-                              + agents.reference_block(untrusted)),
-                role_key=role_key, actor=actor,
-                context={f"vigil_{k}": v for k, v in trusted.items()},
-                max_steps=max_steps, produces=list(produces), skills=scope_skills,
-                # No workflow_run_id: the run is not held on the workflow's row (the admit
-                # happens beside the step's transaction, not inside it).
-                route_ref={"step_id": key[:200], "vigil_key": key, "vigil_role": role,
-                           **({"vigil_job": dict(job)} if job else {})},
-                engine_pin={"engine": str(engine), "model": str(model or "")},
-                on_worker=True)
+            with (lineage.acting(who) if who is not None else contextlib.nullcontext()):
+                got = agent_steps.run(
+                    own, app_settings, project_id,
+                    instructions=(f"{agents.MARK} {ask}\n\n{budget_note(max_steps)} End with ONE "
+                                  f"JSON object holding the outcome and these fields: "
+                                  f"{', '.join(produces) or 'reason'}."
+                                  + agents.reference_block(untrusted)),
+                    role_key=role_key, actor=actor,
+                    context={f"vigil_{k}": v for k, v in trusted.items()},
+                    max_steps=max_steps, produces=list(produces), skills=scope_skills,
+                    # No workflow_run_id: the run is not held on the workflow's row (the admit
+                    # happens beside the step's transaction, not inside it).
+                    route_ref={"step_id": key[:200], "vigil_key": key, "vigil_role": role,
+                               **({"vigil_job": dict(job)} if job else {})},
+                    engine_pin={"engine": str(engine), "model": str(model or "")},
+                    on_worker=True)
         except agent_steps.AgentStepError as error:
             raise agents.AgentError(str(error)) from error
+        except lineage.PrincipalRequired:
+            raise agents.AgentError(
+                "this run acts for nobody: it was not started by a person, and its schedule "
+                "has no standing grant (link one by saving the task's schedule while signed "
+                "in)") from None
         return str(got.get("agent_run_id") or "")
+
+
+def acting_for_run(connection: Any, vigil_run_id: str) -> Any:
+    """The Acting a Vigil run's agents are admitted under on the worker: Run now / rerun / dry
+    run → the person who pressed it (recorded at start, with their grant when their session had
+    one, which must still be usable); a scheduled run → its schedule's standing grant, checked
+    live (consent.schedule_acting); else the workflow run's own recorded authority. None when
+    the run has none (under enforcement the admission is then refused, saying so). Raises
+    AgentError when the authority it had has ended."""
+    from sqlalchemy import text
+
+    from ..identity import consent, grants
+    from ..identity.lineage import Acting
+    from .agents import AgentError
+
+    row = connection.execute(text(
+        "SELECT tr.trigger, tr.on_behalf_of, tr.grant_id, tr.org_id, tr.workflow_run_id, "
+        "wr.dedupe_key, t.schedule_id FROM vigil_task_runs tr "
+        "LEFT JOIN workflow_runs wr ON wr.id = tr.workflow_run_id "
+        "LEFT JOIN vigil_tasks t ON t.id = tr.task_id "
+        "WHERE tr.vigil_run_id = :v ORDER BY tr.created_at DESC LIMIT 1"),
+        {"v": vigil_run_id}).mappings().first()
+    if row is None:
+        return None
+    if row["on_behalf_of"]:
+        if row["grant_id"] and not grants.usable(grants.load(row["grant_id"], db=connection),
+                                                 db=connection):
+            raise AgentError("the grant of the person who started this run has ended; "
+                             "start the run again")
+        return Acting(principal_id=str(row["on_behalf_of"]), org_id=str(row["org_id"]),
+                      grant_id=row["grant_id"] or None)
+    if row["trigger"] == "schedule":
+        dk = str(row["dedupe_key"] or "")
+        sid = dk.split(":")[1] if dk.startswith("schedule:") and dk.count(":") >= 2 else \
+            str(row["schedule_id"] or "")
+        sched = connection.execute(text("SELECT * FROM workflow_schedules WHERE id = :i"),
+                                   {"i": sid}).mappings().first() if sid else None
+        if sched is not None:
+            try:
+                got = consent.schedule_acting(connection, sched)
+            except consent.AuthorityLost as lost:
+                raise AgentError(f"the task's schedule has no live standing grant "
+                                 f"({lost.reason}); renew its authority") from None
+            if got is not None:
+                return got
+    return consent.acting_for_workflow_run(connection, str(row["workflow_run_id"] or ""))
+
+
+def acting_for_key(connection: Any, project_id: str, key: str) -> Any:
+    """The Acting for an admission made where nobody is acting (see ``acting_for_run``): a
+    final-answer turn acts for whoever its first run acted for; a Vigil run's agent for that
+    run's authority; anything else for nobody."""
+    from sqlalchemy import text
+
+    from ..identity import lineage
+
+    suffix = next((x for x in (":final", ":fix") if key.endswith(x)), "")
+    if suffix:
+        first = find(connection, project_id, key[:-len(suffix)])
+        if first is not None:
+            job = connection.execute(text(
+                "SELECT payload, on_behalf_of, grant_id, chain, on_behalf_system FROM jobs "
+                "WHERE kind = 'agent.run' AND payload->>'run_id' = :r "
+                "ORDER BY created_at DESC LIMIT 1"), {"r": str(first["id"])}).mappings().first()
+            if job is not None and job["on_behalf_of"] and not job["on_behalf_system"]:
+                got = lineage.acting_for_job(dict(job))
+                if got is not None and not got.system and \
+                        got.principal_id != lineage.SYSTEM_PRINCIPAL:
+                    return got
+        key = key[:-len(suffix)]
+    if key.startswith("vr_"):
+        return acting_for_run(connection, key.split(":", 1)[0])
+    return None
 
 
 def budget_note(max_steps: int) -> str:
@@ -287,7 +375,17 @@ def spent_on(connection: Any, project_id: str, prefix: str) -> dict[str, float]:
 def on_agent_run_settled(engine_db: Any, run_id: str) -> None:
     """Finish what a Vigil agent run was started for, once it has ended: a health-skill job
     (propose the diff, or record why not) or an on-demand Investigate (write the card, render
-    the next report version when it found a cause). Its own transaction; never raises."""
+    the next report version when it found a cause). Its own transaction; never raises.
+
+    Run in a FRESH context: the worker's after-commit hook runs inside the settled run's own
+    identity (its run token, no longer active), and a poll inside its caller's. A follow-up turn
+    this admits acts for the job's own authority (``acting_for_key``), never whoever is ambient."""
+    import contextvars
+
+    contextvars.Context().run(_settle, engine_db, run_id)
+
+
+def _settle(engine_db: Any, run_id: str) -> None:
     import logging
 
     from sqlalchemy import text
@@ -295,6 +393,9 @@ def on_agent_run_settled(engine_db: Any, run_id: str) -> None:
     from ..config import get_settings
 
     log = logging.getLogger("boss.vigil.jobs")
+    job: Any = None
+    row: Any = None
+    step_ctx: dict[str, Any] = {}
     try:
         with engine_db.begin() as c:
             row = c.execute(text(
@@ -317,8 +418,23 @@ def on_agent_run_settled(engine_db: Any, run_id: str) -> None:
 
             rootcause.finish_investigation(engine_db, get_settings(), job,
                                            key=str(step_ctx.get("vigil_key") or ""))
-    except Exception:  # noqa: BLE001 — the run's settlement stands; the poll says what happened
+    except Exception as error:  # noqa: BLE001 — the run's settlement stands; counted below
         log.warning("vigil: finishing the job of agent run %s failed", run_id, exc_info=True)
+        try:
+            kind = str((job or {}).get("kind") or "") if isinstance(job, dict) else ""
+            if kind == "skill":
+                from . import skills
+
+                skills.finish_failed(engine_db, str(row["project_id"]), job,
+                                     key=str(step_ctx.get("vigil_key") or ""), error=error)
+            elif kind == "investigate":
+                from . import rootcause
+
+                rootcause.finish_failed(engine_db, job, key=str(step_ctx.get("vigil_key") or ""),
+                                        error=error)
+        except Exception:  # noqa: BLE001
+            log.warning("vigil: recording the failed finish of %s failed", run_id,
+                        exc_info=True)
 
 
 def owner(connection: Any, project_id: str, run_id: str) -> Optional[dict[str, Any]]:
