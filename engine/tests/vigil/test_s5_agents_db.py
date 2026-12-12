@@ -996,3 +996,51 @@ def test_signing_a_run_never_waits_on_a_step_row_the_advancer_holds(pg, ops):
     finally:
         advancer.close()
         signer.close()
+
+
+def test_a_closed_act_whose_stamp_was_skipped_is_stamped_by_reconcile(pg, ops):
+    """#552 review: a step already over when its act was opened is signed and CLOSED in one pass;
+    if the advancer held its row then, the stamp was skipped and sync_run (open acts only) never
+    came back. reconcile re-stamps recently closed acts whose step has no act_id."""
+    from boss_engine.services import agent_acts
+    from boss_engine.vigil import tasks
+
+    oid, pid = ops
+    with pg.begin() as c:
+        tasks.ensure_workflow(c, pid)
+        defn, version = c.execute(text(
+            "SELECT id, active_version_id FROM workflow_definitions WHERE project_id = :p "
+            "AND workflow_key = :k"), {"p": pid, "k": tasks.WORKFLOW_KEY}).one()
+        run = f"wfr_{uuid.uuid4().hex[:12]}"
+        step = f"wfs_{uuid.uuid4().hex[:12]}"
+        c.execute(text("INSERT INTO workflow_runs (id, project_id, workflow_definition_id, "
+                       "workflow_version_id, status, actor) VALUES (:i, :p, :d, :v, 'completed', "
+                       "'test')"), {"i": run, "p": pid, "d": defn, "v": version})
+        c.execute(text("INSERT INTO workflow_step_runs (id, workflow_run_id, project_id, step_id, "
+                       "step_kind, status, output) VALUES (:i, :r, :p, 'root_cause', "
+                       "'capability', 'succeeded', '{\"ran_as\": {}}'::jsonb)"),
+                  {"i": step, "r": run, "p": pid})
+        act = agent_acts.open_act(c, project_id=pid, kind="step", role_key="vigil_root_cause",
+                                  how="named", handed_by_kind="boss", accountable="test",
+                                  subject_kind="workflow_step_run", subject_id=step,
+                                  label="Root cause · test", workflow_run_id=run,
+                                  step_id="root_cause")
+        agent_acts.close_act(c, act, status="complete")
+    advancer = pg.connect()
+    try:
+        held = advancer.begin()
+        advancer.execute(text("SELECT 1 FROM workflow_step_runs WHERE id = :i FOR UPDATE"),
+                         {"i": step})
+        with pg.begin() as c:                                # held: skipped, never waits
+            c.execute(text("SET LOCAL lock_timeout = '3s'"))
+            assert agent_acts.restamp_closed(c, pid) == 0
+        held.commit()
+    finally:
+        advancer.close()
+    with pg.begin() as c:
+        agent_acts.reconcile(c, pid)
+        out = c.execute(text("SELECT output FROM workflow_step_runs WHERE id = :i"),
+                        {"i": step}).scalar()
+    assert out["act_id"] == act and out["ran_as"]["act_id"] == act
+    with pg.begin() as c:
+        assert agent_acts.restamp_closed(c, pid) == 0        # once

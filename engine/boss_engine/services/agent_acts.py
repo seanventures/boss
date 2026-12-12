@@ -1082,6 +1082,7 @@ def reconcile(connection: Connection, project_id: str, *, limit: int = 25) -> in
     ).scalars().all()
     for run_id in runs:
         touched += len(sync_run(connection, str(run_id), wait=False))
+    touched += restamp_closed(connection, project_id, limit=limit)
     tasks = connection.execute(
         text("SELECT DISTINCT a.code_task_run_id FROM agent_acts a "
              "JOIN code_task_runs t ON t.id = a.code_task_run_id "
@@ -1102,6 +1103,30 @@ def reconcile(connection: Connection, project_id: str, *, limit: int = 25) -> in
         touched += len(sync_meeting(connection, str(meeting), wait=False))
     touched += prune_chats(connection, project_id)
     return touched
+
+
+#: How far back ``restamp_closed`` looks for a closed step act its step never got stamped with.
+RESTAMP_HOURS = 24
+
+
+def restamp_closed(connection: Connection, project_id: str, *, limit: int = 25) -> int:
+    """Stamp recently CLOSED step acts whose step output has no ``act_id`` (#552 review). The
+    stamp skips a step row someone holds (``_stamp_output``) and ``sync_run`` re-stamps only
+    open acts, so a step that was already over when its act was opened — signed and closed in
+    one pass while the advancer held its row — would otherwise stay unstamped for good. The
+    newest act of each step is the one stamped; never waits."""
+    rows = connection.execute(
+        text("SELECT DISTINCT ON (a.subject_id) a.subject_id, a.act_id FROM agent_acts a "
+             "JOIN workflow_step_runs s ON s.id = a.subject_id "
+             "WHERE a.project_id = :p AND a.kind = 'step' "
+             "AND a.subject_kind = 'workflow_step_run' AND a.ended_at IS NOT NULL "
+             "AND a.ended_at > now() - make_interval(hours => :h) "
+             "AND NOT COALESCE(a.reconstructed, false) AND s.output->>'act_id' IS NULL "
+             "ORDER BY a.subject_id, a.started_at DESC NULLS LAST LIMIT :n"),
+        {"p": project_id, "h": RESTAMP_HOURS, "n": int(limit)},
+    ).mappings().all()
+    return sum(1 for r in rows if _stamp_output(connection, str(r["subject_id"]),
+                                                str(r["act_id"])))
 
 
 #: Chat turns are kept this long (spec §4.3); every other kind of act is kept for ever.
