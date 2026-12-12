@@ -882,7 +882,17 @@ def render(folder: Any, scope: Mapping[str, Any], *, version: int, expires_at: s
         got = read_json(folder, name)
         if isinstance(got, dict) and got.get("problem_id"):
             rcas[got["problem_id"]] = got
-    cost = report_cost(verdicts.values(), rcas.values())
+    # EVERY ATTEMPT'S REAL SPEND COUNTS (#549 final acceptance M2): the root-cause cost is every
+    # attempt of every problem (the automatic ones, retries after a refusal, Investigates), from
+    # their history — the same rule the run header and the run's agent_* totals follow — never
+    # only the card the report happens to show.
+    attempts = []
+    for name in _rca_history_files(folder):
+        got = read_json(folder, name)
+        if isinstance(got, dict):
+            attempts += [{**a, "problem_id": got.get("problem_id")}
+                         for a in got.get("attempts") or [] if isinstance(a, dict)]
+    cost = report_cost(verdicts.values(), attempts or list(rcas.values()))
     feed = (read_json(folder, "changes.json") or {}).get("changes")
     if feed is not None:
         scope = {**scope, "changes": [c for c in feed
@@ -919,10 +929,14 @@ def report_cost(verdicts: Iterable[Mapping[str, Any]], rcas: Iterable[Mapping[st
             out["validator"]["findings"] += 1
             out["validator"]["tokens"] += int(c.get("tokens") or 0)
             out["validator"]["usd"] += float(c.get("usd") or 0)
+    seen: set[Any] = set()
     for r in rcas:
         c = r.get("cost") or {}
         if c:
-            out["root_cause"]["problems"] += 1
+            pid = r.get("problem_id") or id(r)
+            if pid not in seen:
+                seen.add(pid)
+                out["root_cause"]["problems"] += 1
             out["root_cause"]["tokens"] += int(c.get("tokens") or 0)
             out["root_cause"]["usd"] += float(c.get("usd") or 0)
     out["tokens"] = out["validator"]["tokens"] + out["root_cause"]["tokens"]
@@ -930,6 +944,12 @@ def report_cost(verdicts: Iterable[Mapping[str, Any]], rcas: Iterable[Mapping[st
     for k in ("validator", "root_cause"):
         out[k]["usd"] = round(out[k]["usd"], 6)
     return out
+
+
+def _rca_history_files(folder: Any) -> list[str]:
+    base = f"{folder.prefix}/rca/history/"
+    return [i.key[len(folder.prefix) + 1:] for i in folder.store.list(folder.prefix)
+            if i.key.startswith(base) and i.key.endswith(".json")]
 
 
 def _rca_files(folder: Any) -> list[str]:

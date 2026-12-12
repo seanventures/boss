@@ -1287,12 +1287,16 @@ def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: s
                           "index": int(r["iteration"]), "status": state,
                           "series": out.get("series"), "findings": out.get("findings"),
                           "reason": out.get("reason"), "seconds": dur})
+        status = shown_status(str(r["status"]), out)
+        waiting = out.get("waiting") if isinstance(out.get("waiting"), dict) else {}
         agg = steps.setdefault(r["step_id"], {
-            "step_id": r["step_id"], "kind": r["step_kind"], "status": r["status"],
+            "step_id": r["step_id"], "kind": r["step_kind"], "status": status,
             "started_at": None, "completed_at": None, "duration_s": 0.0, "tokens": 0,
             "cost_usd": 0.0, "attempts": 0, "items": 0, "last_error": None})
         agg["items"] += 1
-        agg.setdefault("_statuses", []).append(str(r["status"]))
+        agg.setdefault("_statuses", []).append(status)
+        if status == "running" and waiting.get("reason"):
+            agg["activity"] = str(waiting["reason"])[:300]
         agg["attempts"] += int(r["attempt"] or 0)
         agg["tokens"] += tokens
         agg["cost_usd"] = round(agg["cost_usd"] + cost, 6)
@@ -1337,6 +1341,20 @@ def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: s
             "dry_run": bool(link["dry_run"]), "counts": dict(link["counts"] or {}),
             "steps": list(steps.values()), "lanes": lanes,
             "totals": _totals(steps, dict(link["counts"] or {}))}
+
+
+#: A step parked with one of these wait kinds is working (its agents run on the worker).
+AGENT_WAITS = frozenset({"agent_run"})
+
+
+def shown_status(status: str, output: Mapping[str, Any]) -> str:
+    """A step row's status as the run view shows it: a step parked between ticks while its
+    agents work on the worker (a wait of kind ``agent_run``) is RUNNING, never "waiting to
+    start" (#549 final acceptance M4)."""
+    waiting = output.get("waiting") if isinstance(output.get("waiting"), Mapping) else {}
+    if status in ("ready", "pending", "waiting") and waiting.get("kind") in AGENT_WAITS:
+        return "running"
+    return status
 
 
 def _totals(steps: Mapping[str, Mapping[str, Any]], counts: Mapping[str, Any]) -> dict[str, Any]:

@@ -867,6 +867,8 @@ def sync_run(connection: Connection, workflow_run_id: str, *, wait: bool = True,
                         meeting_run_id=_awaited(output, "meeting"),
                         decision_id=row.get("decision_id"))
             _adopt_build(connection, latest, _awaited(output, "code_task"))
+            if not reconstructed and output.get("act_id") != latest["act_id"]:
+                _stamp_output(connection, row["id"], latest["act_id"])   # skipped earlier
             if terminal:
                 ti, to, cost = _agent_run_usage(connection, output)
                 close_act(connection, latest["act_id"], status=state, tokens_in=ti,
@@ -958,10 +960,18 @@ def _artifacts_of(output: dict[str, Any]) -> list[dict[str, Any]]:
     return found
 
 
-def _stamp_output(connection: Connection, step_run_id: str, act_id: str) -> None:
+def _stamp_output(connection: Connection, step_run_id: str, act_id: str) -> bool:
     """act_id is written into the step's output next to ran_as, so a reader of the run holds
-    the key to its signature without a second query."""
-    connection.execute(
+    the key to its signature without a second query.
+
+    NEVER WAITS ON THE STEP'S ROW (#549 final acceptance M4). Signing runs in the tick's long
+    transaction, which may already hold the run's ``workflow_runs`` row; the advancer holds the
+    STEP row it claimed and then takes the run's row (``_hold_run``). Waiting here was the other
+    half of that cycle: a DeadlockDetected every few seconds while a Vigil step waited on its
+    agents, and the step read "waiting to start". A step row someone holds is skipped (SKIP
+    LOCKED) and stamped by a later sync (``sync_run`` re-stamps an open act whose step lacks
+    it). Returns whether it was stamped."""
+    return bool(connection.execute(
         text(
             """
             UPDATE workflow_step_runs SET output =
@@ -970,11 +980,12 @@ def _stamp_output(connection: Connection, step_run_id: str, act_id: str) -> None
                         THEN jsonb_build_object('ran_as',
                              (output->'ran_as') || jsonb_build_object('act_id', CAST(:a AS text)))
                         ELSE '{}'::jsonb END
-            WHERE id = :i
+            WHERE id = (SELECT id FROM workflow_step_runs WHERE id = :i
+                        FOR UPDATE SKIP LOCKED)
             """
         ),
         {"a": act_id, "i": step_run_id},
-    )
+    ).rowcount)
 
 
 def _record_approval(connection: Connection, run: dict[str, Any], step_act: dict[str, Any],
