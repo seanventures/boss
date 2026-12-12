@@ -646,8 +646,26 @@ def fan_in(folder: Any, scope: Mapping[str, Any], settings: Any, *,
     folder.put("health.json", dumps(health))
     return {"findings": len(findings), "peer_findings": len(peers), "problems": len(problems),
             "resolved": len(resolved), "regions_collected": len(collected),
+            "traffic": region_traffic(folder, scope, collected),
             "fleet_grade": (health.get("fleet") or {}).get("grade"),
             "fleet_score": (health.get("fleet") or {}).get("score")}
+
+
+def region_traffic(folder: Any, scope: Mapping[str, Any],
+                   collected: Sequence[Mapping[str, Any]]) -> dict[str, float]:
+    """Each collected region's measured traffic over the period: the mean requests per second
+    of its traffic signals, summed over its services (from the shards' health summaries). This
+    is what refreshes the catalogue's traffic weights (Top N by traffic, traffic-weighted
+    roll-ups)."""
+    steps = max(1, (int(scope["period"]["end"]) - int(scope["period"]["start"]))
+                // int(scope.get("step_s") or STEP_S))
+    out: dict[str, float] = {}
+    for r in collected:
+        units = (read_json(folder, f"health/{fs_name(r['key'])}.json") or {}).get("units") or []
+        total = sum(float(u.get("traffic") or 0.0) for u in units)
+        if total > 0:
+            out[r["key"]] = round(total / steps, 6)
+    return out
 
 
 def health_from_summaries(folder: Any, scope: Mapping[str, Any],

@@ -225,6 +225,44 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
     assert len(doc["regions"]) == len(p.regions)
     assert doc["heatmap"]["days"] and len(doc["heatmap"]["rows"]) == len(p.regions)
     assert "kept until" in doc["appendix"]["retention"]
+    # Each group shows its OWN saved tier, even where groups overlap (acceptance D-06).
+    saved = {"Big-6": 0, "Frontier": 2, "Standard": 1}
+    for g in doc["groups"]:
+        if g["name"] in saved:
+            assert g["tier"] == saved[g["name"]], (g["name"], g["tier"])
+    # Every problem says each validation check once, with its real result (D-12).
+    for c in cards:
+        names = [v["check"] for v in c["validation"]]
+        assert len(names) == len(set(names)) and names, c["validation"]
+        assert all(v["result"] in ("agree", "disagree", "skipped") for v in c["validation"])
+    assert any(v["result"] == "agree" for c in cards for v in c["validation"])
+
+    with pg.begin() as c:
+        view = tasks.pipeline_view(c, org, task["id"], started["workflow_run_id"],
+                                   app_settings=settings)
+        # The run measured each region's traffic and refreshed its weight (D-05).
+        scope = pl.read_json(folder, "scope.json")
+        measured = pl.region_traffic(folder, scope, scope["regions"])
+        weights = {r["key"]: r["traffic_weight"]
+                   for r in regions.list_regions(c, org, may_see_restricted=True)}
+        # Lifecycle compares with an EARLIER period, never a rerun of this one (D-16).
+        same = {**scope, "period": dict(scope["period"])}
+        later = {**scope, "period": {"start": scope["period"]["end"],
+                                     "end": scope["period"]["end"] + 7 * 86400}}
+        assert tasks.previous_problems(c, settings, same) == []
+        assert len(tasks.previous_problems(c, settings, later)) == len(problems)
+    assert measured and all(weights[k] == pytest.approx(v) for k, v in measured.items()), \
+        (measured, weights)
+    # The run view: collect's progress counts every finished region, its time is wall time,
+    # and model spend is the steps' own (D-07, D-08).
+    by_step = {s["step_id"]: s for s in view["steps"]}
+    collect = by_step["collect_region"]
+    assert collect["regions_done"] == collect["regions_total"] == len(p.regions), collect
+    assert collect["duration_s"] is not None and collect["duration_s"] <= collect["busy_s"] + 1
+    assert collect["duration_s"] <= run_s + 1, (collect["duration_s"], run_s)
+    vt = int((steps["validate"]["output"] or {}).get("validator_tokens") or 0)
+    assert by_step["validate"]["tokens"] == vt
+    assert view["totals"]["tokens"] == sum(s["tokens"] for s in view["steps"])
     print(json.dumps({k: v for k, v in out.items() if k != "score"}, default=str))
     print(json.dumps(score["overall"]), json.dumps(score["per_type"]))
     print(json.dumps({k: v for k, v in score["problems"].items() if k != "false_problems"}))

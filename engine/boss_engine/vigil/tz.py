@@ -82,7 +82,7 @@ def is_weekend(t: np.ndarray, off: Optional[np.ndarray]) -> np.ndarray:
 # can explain a weekly pattern that moves by an hour twice a year.
 SUSPECT_ZONES = ("America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles",
                  "America/Sao_Paulo", "Europe/London", "Europe/Berlin", "Australia/Sydney",
-                 "Asia/Kolkata")
+                 "Asia/Kolkata", "Asia/Dubai", "Asia/Singapore", "Asia/Tokyo")
 SUSPECT_MIN_GAIN = 0.3
 
 
@@ -143,9 +143,20 @@ def suggest_timezone(samples: list[tuple[np.ndarray, np.ndarray]]) -> Optional[d
     if gain < SUSPECT_MIN_GAIN:
         return None
     ht0 = rows[0][0]
+    zone = best[3]
+    if zone is None:
+        # A fixed offset won: name a zone a person can set. A named zone that fits as well (no
+        # daylight-saving change inside the data) is preferred; else the IANA fixed-offset zone
+        # (Etc/GMT-8 is UTC+8: the Etc names have the sign inverted).
+        named = sorted((sc for sc in scores if sc[3] is not None and sc[0] <= best[0] * 1.001),
+                       key=lambda sc: (sc[0], sc[1]))
+        if named:
+            zone = named[0][3]
+        elif int(best[4]) == best[4] and -12 <= int(best[4]) <= 14:
+            zone = f"Etc/GMT{-int(best[4]):+d}"
     if best[3] is not None:
         off_now = utc_offsets(best[3], ht0[-1:])
         off_h = 0.0 if off_now is None else float(off_now[0]) / 3600
     else:
         off_h = float(best[4])
-    return {"suggested_timezone": best[3], "suggested_offset_h": off_h, "gain": round(gain, 3)}
+    return {"suggested_timezone": zone, "suggested_offset_h": off_h, "gain": round(gain, 3)}

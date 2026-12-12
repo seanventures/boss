@@ -106,6 +106,8 @@ def loaded_end(db: Any, project_id: str) -> Optional[int]:
     """The ``end`` the demo was loaded with (its newest sample), or None."""
     from sqlalchemy import text as sql
 
+    if db is None or not project_id:
+        return None
     with _connect_of(db)() as c:
         t = c.execute(sql("SELECT max(s.last_at) FROM metric_series s JOIN monitored_services m "
                           " ON m.id = s.service_id WHERE s.project_id = :p "

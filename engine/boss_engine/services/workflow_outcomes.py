@@ -405,7 +405,8 @@ VERDICTS: dict[str, Callable[[Mapping[str, Any], Mapping[str, Any]], Verdict]] =
     # region that cannot be collected is recorded as such inside a succeeded step, by design.
     **{key: role_agent for key in (
         "vigil.scope", "vigil.collect_region", "vigil.fan_in", "vigil.validate", "vigil.impact",
-        "vigil.render", "vigil.publish", "vigil.root_cause", "vigil.learn")},
+        "vigil.render", "vigil.publish", "vigil.root_cause", "vigil.learn",
+        "vigil.demo_load")},
 }
 
 

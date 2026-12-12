@@ -31,7 +31,7 @@ import { openDockAbout } from "../../lib/dock-subject";
 import {
   GRADE_TONE, LEARNING_BASELINE_TIP, availText, contentReadError, dayLabel, isLearningBaseline, keptText, manifestUrl,
   openProblems, periodText, reportUrl, runFileUrl, runsUrl, setLegalHold, severityOf, shortDate, tasksUrl,
-  suspectsFromReport, timezoneSuspect,
+  suspectsFromReport, timezoneSuspect, validationRows,
   type HealthSkillModel, type ReportDoc, type ReportProblem, type Sparkline, type TimezoneSuspect, type VigilManifest, type VigilRun,
 } from "../../lib/vigil";
 import {
@@ -425,6 +425,7 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
   const findings = [...p.findings].sort((a, b) => a.start_ts - b.start_ts);
   const t0 = findings[0]?.start_ts;
   const steps = rootCauseSteps(p.root_cause);
+  const checkRows = validationRows(p);
   const ask = (question: string) => openDockAbout({ subject: null, question, role: null, history: "push" });
   return (
     <div className="vg-col" data-testid="vg-problem">
@@ -459,17 +460,14 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
           {p.origin.reason ? <p className="vg-note">{p.origin.reason}</p> : null}
         </Card>
         <Card title="Validation" sub="deterministic checks; an agent only settles disagreements" testId="vg-problem-checks">
-          {findings.some((f) => f.checks.length) ? (
+          {checkRows.length ? (
             <div className="vg-col" style={{ gap: 4 }}>
-              {findings.flatMap((f) => f.checks.map((c, i) => {
-                const ok = c.ok ?? c.passed;
-                return (
-                  <div key={`${f.id}-${i}`} className="vg-head" style={{ justifyContent: "space-between", fontSize: 12.5 }}>
-                    <span>{String(c.name ?? c.check ?? "check")}{findings.length > 1 ? ` · ${f.region}` : ""}{c.detail ? <span className="vg-s"> · {String(c.detail)}</span> : null}</span>
-                    <span style={{ color: ok === false ? "var(--red)" : ok === true ? "var(--green)" : "var(--amber)" }}>{ok === false ? "failed" : ok === true ? "passed" : String(c.verdict ?? "—")}</span>
-                  </div>
-                );
-              }))}
+              {checkRows.map((c) => (
+                <div key={c.check} className="vg-head" data-testid={`vg-check-${c.check}`} style={{ justifyContent: "space-between", fontSize: 12.5 }}>
+                  <span title={c.detail || undefined}>{c.label}{c.regions.length ? <span className="vg-s"> · {c.regions.join(", ")}</span> : null}{c.detail ? <span className="vg-s"> · {c.detail}</span> : null}</span>
+                  <span style={{ color: c.ok === false ? "var(--red)" : c.ok === true ? "var(--green)" : "var(--amber)" }}>{c.word}</span>
+                </div>
+              ))}
             </div>
           ) : <p className="vg-note">No validation checks recorded for this problem.</p>}
           {findings.filter((f) => f.adjudicated_by).slice(0, 3).map((f) => (

@@ -166,7 +166,7 @@ function GroupRules({ groups, loading, error, onRetry, onOpen, onApplied }: {
           ))}
         </div>
       )}
-      <p className="vg-note">Manual edits win over rules. A region's tier follows its groups (the lowest group tier) unless set by hand.</p>
+      <p className="vg-note">Manual edits win over rules. A region in several groups takes the tier of the first group in priority order, unless its tier is set by hand.</p>
     </Card>
   );
 }

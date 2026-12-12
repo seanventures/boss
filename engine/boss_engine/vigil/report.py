@@ -134,6 +134,41 @@ def grade_why(r: Mapping[str, Any], units: Sequence[Mapping[str, Any]]) -> list[
     return list(dict.fromkeys(why))
 
 
+#: A check's result in words, and as pass/fail for a reader (skipped is neither).
+CHECK_OK = {"agree": True, "disagree": False, "skipped": None}
+
+
+def problem_validation(findings: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """One row per deterministic check for a whole problem (not one per finding): its result
+    over the problem's findings (agree when every finding that ran it agreed, disagree when any
+    disagreed, skipped when none ran it), how many findings gave each result, and one detail
+    (a disagreeing finding's first, else an agreeing one's)."""
+    rows: dict[str, dict[str, Any]] = {}
+    for f in findings:
+        for c in f.get("checks") or []:
+            name = str(c.get("check") or c.get("name") or "check")
+            row = rows.setdefault(name, {"check": name, "agree": 0, "disagree": 0, "skipped": 0,
+                                         "detail": "", "regions": []})
+            res = str(c.get("result") or "skipped")
+            res = res if res in CHECK_OK else "skipped"
+            row[res] += 1
+            if res == "disagree" and f.get("region") and f["region"] not in row["regions"]:
+                row["regions"].append(f["region"])
+            detail = str(c.get("detail") or "")
+            if detail and (res == "disagree" and not row.get("_d") or not row["detail"]):
+                row["detail"] = detail
+                row["_d"] = res == "disagree"
+    out = []
+    for row in rows.values():
+        row.pop("_d", None)
+        row["result"] = "disagree" if row["disagree"] else "agree" if row["agree"] else "skipped"
+        row["ok"] = CHECK_OK[row["result"]]
+        out.append(row)
+    order_ = {"requery": 0, "changepoint": 1, "coverage": 2, "alternate_source": 3,
+              "baseline": 4, "peers": 5, "changes": 6, "exclusions": 7}
+    return sorted(out, key=lambda r: (order_.get(r["check"], 99), r["check"]))
+
+
 def _finding_row(f: Mapping[str, Any], verdict: Mapping[str, Any]) -> dict[str, Any]:
     key = f.get("key") or {}
     return {"id": f["id"], "kind": f["kind"], "direction": f["direction"],
@@ -144,7 +179,9 @@ def _finding_row(f: Mapping[str, Any], verdict: Mapping[str, Any]) -> dict[str, 
             "magnitude_rel": _num(f.get("magnitude_rel")), "z": _num(f.get("z")),
             "severity": int(f.get("severity") or 0), "detectors": sorted(f.get("detectors") or {}),
             "verdict": verdict.get("verdict", "unvalidated"),
-            "checks": verdict.get("checks", []), "notes": list(f.get("notes") or []),
+            "checks": [{**c, "ok": CHECK_OK.get(str(c.get("result")))}
+                       for c in verdict.get("checks", [])],
+            "notes": list(f.get("notes") or []),
             # S5: the validator agent's word on a disagreement, and the window it settled on.
             "adjudicated_by": verdict.get("adjudicated_by"), "verdict_note": verdict.get("note")
             or "", "adjusted": ({"start": iso(verdict["bounds"]["start"]),
@@ -166,6 +203,7 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
           cost: Optional[Mapping[str, Any]] = None, summary: str = "") -> dict[str, Any]:
     """The report document (see module doc). Pure: same inputs, same output."""
     tiers = {r["key"]: int(r.get("tier", 2)) for r in scope.get("regions") or []}
+    group_tiers = dict(scope.get("group_tiers") or {})
     groups_of = {r["key"]: list(r.get("groups") or []) for r in scope.get("regions") or []}
     by_id = {f["id"]: f for f in findings}
     impact = impact or {}
@@ -215,7 +253,9 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
             "availability_data": avail(members, "data"),
             "availability_control": avail(members, "control"),
             "regions": members, "why": rollup_why(g), "partial": bool(g.get("partial")),
-            "tier": min((tiers.get(m, 3) for m in members), default=3)})
+            # The group's own tier as saved; a group with none takes its best member's.
+            "tier": int(group_tiers[g["name"]]) if group_tiers.get(g["name"]) is not None
+            else min((tiers.get(m, 3) for m in members), default=3)})
     group_rows.sort(key=lambda g: (g["tier"], g["name"]))
 
     units_by_region: dict[str, list[Mapping[str, Any]]] = {}
@@ -263,6 +303,7 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
             "sparkline": spark, "tickets": tickets,
             "root_cause": root_causes.get(p["id"]),
         }
+        card["validation"] = problem_validation(card["findings"])
         if verdict == "rejected":
             rejected_problems.append(card)
             continue

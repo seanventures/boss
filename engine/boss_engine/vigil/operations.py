@@ -10,12 +10,15 @@ reused (an archived project takes no work) and a new live one is made.
 """
 from __future__ import annotations
 
+import uuid
 from typing import Any, Optional
 
 from sqlalchemy import text
 
 NAME = "Operations"
 TYPE = "operations"
+DEMO_KEY = "vigil_demo_fleet"      # = catalogue.DEMO_KEY (kept here so the API needs no numpy)
+MAX_WEEKS = 8                      # = demo.load.MAX_WEEKS
 
 
 def find(connection: Any, org_id: str) -> Optional[dict[str, Any]]:
@@ -70,3 +73,65 @@ def ensure(connection: Any, settings: Any, org_id: str, *, actor: str = "boss") 
                                     "project_type": TYPE, "reason": "vigil.operations"})
     return {**{k: made[k] for k in ("project_id", "name", "slug", "workspace_id", "org_id",
                                     "project_type")}, "created": True}
+
+
+# ── getting started (the console's empty state; POST /v1/vigil/demo-fleet) ──────────────────────
+
+def demo_state(connection: Any, project_id: str) -> dict[str, Any]:
+    """Whether the demo fleet is in the project's metric floor, and its latest load run."""
+    loaded = connection.execute(text(
+        "SELECT count(*), max(s.last_at) FROM metric_series s JOIN monitored_services m "
+        "ON m.id = s.service_id WHERE s.project_id = :p AND s.labels->>'vigil_demo' = '1' "
+        "AND m.onboarding->>'vigil_demo' = 'true'"), {"p": project_id}).first()
+    run = connection.execute(text(
+        "SELECT r.id, r.status, r.created_at, r.updated_at FROM workflow_runs r "
+        "JOIN workflow_definitions d ON d.id = r.workflow_definition_id "
+        "WHERE r.project_id = :p AND d.workflow_key = :k ORDER BY r.created_at DESC LIMIT 1"),
+        {"p": project_id, "k": DEMO_KEY}).mappings().first()
+    return {"loaded": bool(loaded and loaded[0]), "series": int(loaded[0] or 0) if loaded else 0,
+            "end": loaded[1].isoformat() if loaded and loaded[1] else None,
+            "load_run": None if run is None else {
+                "workflow_run_id": run["id"], "status": run["status"],
+                "started_at": run["created_at"].isoformat() if run["created_at"] else None,
+                "updated_at": run["updated_at"].isoformat() if run["updated_at"] else None}}
+
+
+def getting_started(connection: Any, org_id: str) -> dict[str, Any]:
+    """What the console's empty state needs: the Operations project (or none yet), whether the
+    demo fleet is loaded, and the counts that say what is set up."""
+    project = find(connection, org_id)
+    counts = {k: int(connection.execute(text(f"SELECT count(*) FROM {t} WHERE org_id = :o"),
+                                        {"o": org_id}).scalar() or 0)
+              for k, t in (("regions", "vigil_regions"), ("sources", "vigil_sources"),
+                           ("signal_sets", "vigil_signal_sets"), ("tasks", "vigil_tasks"))}
+    return {"project": project, "demo": demo_state(connection, project["project_id"])
+            if project else {"loaded": False, "series": 0, "end": None, "load_run": None},
+            "counts": counts}
+
+
+ACTIVE = ("queued", "validating", "running", "waiting", "paused", "blocked")
+
+
+def load_demo_fleet(connection: Any, settings: Any, org_id: str, *, actor: str,
+                    weeks: int = 5) -> dict[str, Any]:
+    """Ensure the Operations project and start its demo-fleet load (the ``vigil_demo_fleet``
+    workflow, on the worker under a lease). A load already under way is returned, not doubled."""
+    from ..services import workflows
+    from . import tasks
+
+    if isinstance(weeks, bool) or not isinstance(weeks, int) or not 1 <= weeks <= MAX_WEEKS:
+        raise ValueError(f"weeks is a whole number from 1 to {MAX_WEEKS}")
+    project = ensure(connection, settings, org_id, actor=actor)
+    state = demo_state(connection, project["project_id"])
+    run = state["load_run"]
+    if run is not None and run["status"] in ACTIVE:
+        return {"project": project, "workflow_run_id": run["workflow_run_id"],
+                "status": run["status"], "duplicate": True}
+    active = tasks.ensure_workflow(connection, project["project_id"], DEMO_KEY)
+    started = workflows.start_run(connection, project_id=project["project_id"], actor=actor,
+                                  input_data={"weeks": int(weeks)},
+                                  dedupe_key=f"vigil:demo:{project['project_id']}:"
+                                             f"{uuid.uuid4().hex}",
+                                  workflow_version_id=active)
+    return {"project": project, "workflow_run_id": started["id"],
+            "status": started.get("status") or "queued", "duplicate": False}

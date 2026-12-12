@@ -195,7 +195,8 @@ CAPABILITY_PRECHECKS: dict[str, CapabilityPrecheck] = {
         ("vigil.render", "renders the report from the run's folder"),
         ("vigil.publish", "a Confluence page is a proposal a person approves"),
         ("vigil.root_cause", "picks candidates; the agent arrives with S5"),
-        ("vigil.learn", "seals the run's folder"))},
+        ("vigil.learn", "seals the run's folder"),
+        ("vigil.demo_load", "writes the demo fleet into this project's own metric floor"))},
     # Set up monitoring (monitoring_pack): a model proposes the pack, BOSS commits it to the
     # build's branch. The model and GitHub are what it needs; it runs no build sandbox.
     "monitoring_pack": CapabilityPrecheck(("authority.consent", "github.access", "sandbox.model",

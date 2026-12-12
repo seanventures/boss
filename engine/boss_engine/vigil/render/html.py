@@ -60,6 +60,17 @@ border-radius:6px;padding:6px 8px}
 """
 
 
+
+def zone_text(notice: Any) -> str:
+    """A timezone notice's suggested zone in words: "Asia/Singapore (UTC+8)", "UTC+5.5", or ""
+    when it names neither."""
+    zone, off = notice.get("suggested_timezone"), notice.get("suggested_offset_h")
+    offset = f"UTC{float(off):+g}" if isinstance(off, (int, float)) and not isinstance(
+        off, bool) else ""
+    if zone and offset:
+        return f"{zone} ({offset})"
+    return str(zone or offset)
+
 def _e(x: Any) -> str:
     return escape("" if x is None else str(x), quote=True)
 
@@ -201,7 +212,11 @@ def render(doc: Mapping[str, Any]) -> str:
     if doc.get("notices"):
         out.append("<h2>Notices</h2><ul>" + "".join(
             f"<li>{_e(n.get('region'))}: the data looks like local time in "
-            f"{_e(n.get('suggested_timezone'))} (set the region's timezone)</li>"
+            f"{_e(zone_text(n))}; set the region's timezone to it (Regions, then the "
+            "region)</li>"
+            if n.get("kind") == "timezone_suspect" and zone_text(n) else
+            f"<li>{_e(n.get('region'))}: the data looks like local time somewhere other than "
+            "UTC; set the region's timezone (Regions, then the region)</li>"
             if n.get("kind") == "timezone_suspect" else
             f"<li>{_e(n.get('region'))}: {_e(n.get('kind'))}</li>" for n in doc["notices"])
                    + "</ul>")

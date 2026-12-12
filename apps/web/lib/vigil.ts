@@ -750,7 +750,42 @@ export type ReportProblem = {
   origin: { finding_id: string | null; reason: string }; verdict: string; findings: ReportFinding[];
   sparkline: Sparkline | null; tickets: { key?: string; title?: string; url?: string; [k: string]: unknown }[];
   root_cause: Record<string, unknown> | null;
+  /** One row per deterministic check over the whole problem (report.problem_validation). */
+  validation?: ValidationRow[];
 };
+export type ValidationRow = { check: string; result: "agree" | "disagree" | "skipped"; ok: boolean | null; agree: number;
+                              disagree: number; skipped: number; detail: string; regions: string[] };
+
+const CHECK_WORDS: Record<string, string> = {
+  requery: "Re-query", changepoint: "Change point", coverage: "Coverage", alternate_source: "Second source",
+  baseline: "Baseline", peers: "Peers", changes: "Known changes", exclusions: "Exclusions" };
+
+/** The Validation panel: one row per check with its real result, from the report's own
+ *  `validation` rows, or folded from the findings' checks for an older report. */
+export function validationRows(p: Pick<ReportProblem, "findings" | "validation">): (ValidationRow & { label: string; word: string })[] {
+  let rows = p.validation;
+  if (!rows) {
+    const by = new Map<string, ValidationRow>();
+    for (const f of p.findings) for (const c of f.checks) {
+      const name = String(c.check ?? c.name ?? "check");
+      const row = by.get(name) ?? { check: name, result: "skipped", ok: null, agree: 0, disagree: 0, skipped: 0, detail: "", regions: [] };
+      const res = String(c.result ?? (c.ok === true ? "agree" : c.ok === false ? "disagree" : "skipped"));
+      const k = res === "agree" || res === "disagree" ? res : "skipped";
+      row[k] += 1;
+      if (k === "disagree" && f.region && !row.regions.includes(f.region)) row.regions.push(f.region);
+      if (!row.detail && c.detail) row.detail = String(c.detail);
+      by.set(name, row);
+    }
+    rows = [...by.values()].map((r) => ({ ...r, result: r.disagree ? "disagree" : r.agree ? "agree" : "skipped",
+                                          ok: r.disagree ? false : r.agree ? true : null }));
+  }
+  return rows.map((r) => {
+    const ran = r.agree + r.disagree;
+    const word = r.result === "disagree" ? `disagrees${ran > 1 ? ` (${r.disagree} of ${ran})` : ""}`
+      : r.result === "agree" ? `agrees${ran > 1 ? ` (${ran})` : ""}` : "skipped";
+    return { ...r, label: CHECK_WORDS[r.check] ?? r.check.replace(/_/g, " "), word };
+  });
+}
 export type ReportDoc = {
   schema: "anomaly_report.v1"; version: number; dry_run: boolean;
   task: { id: string; name: string; version: number }; period: { start: string; end: string; start_ts: number; end_ts: number };
@@ -887,7 +922,8 @@ export function withSuspect<R extends Pick<VigilRegion, "key" | "timezone" | "ti
 // ── S4: the run's pipeline while it runs, signal corrections, the Confluence approval view ────
 
 export type PipelineStep = { step_id: string; kind: string; status: string; started_at: string | null; completed_at: string | null;
-                             duration_s: number; tokens: number; cost_usd: number; attempts: number; items: number; last_error: string | null };
+                             duration_s: number | null; tokens: number; cost_usd: number; attempts: number; items: number; last_error: string | null;
+                             regions_done?: number; regions_total?: number };
 export type PipelineLane = { region: string | null; tier: number | null; index: number; status: "queued" | "running" | string;
                              series: number | null; findings: number | null; reason: string | null; seconds: number | null };
 export type PipelineView = { workflow_run_id: string; vigil_run_id: string | null; workflow_status: string | null; vigil_status: string | null;
@@ -931,7 +967,9 @@ export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes">) {
     const w = STEP_WORDS[s.step_id] ?? { name: s.step_id.replace(/_/g, " "), model: false };
     const tok = s.tokens > 0 ? `${s.tokens >= 1000 ? `${(s.tokens / 1000).toFixed(1)}k` : s.tokens} tok · $${s.cost_usd.toFixed(2)}`
       : w.model ? (s.step_id === "root_cause" ? "capped · 0 tok" : "model on ties · 0 tok") : "0 tok";
-    const done = s.step_id === "collect_region" ? view.lanes.filter((l) => l.status === "done" || l.status === "completed").length : null;
+    // A lane is finished once it is collected, not collected or failed (the API says "collected").
+    const finished = (st: string) => !["queued", "running", "pending", "ready", "leased", "waiting"].includes(st.toLowerCase());
+    const done = s.step_id === "collect_region" ? (s.regions_done ?? view.lanes.filter((l) => finished(l.status)).length) : null;
     return { key: s.step_id, name: w.name, state: stepState(s.status), model: w.model, tok,
              meta: durationText(s.duration_s),
              count: s.step_id === "collect_region" && view.lanes.length ? `${done} / ${view.lanes.length} regions` : s.items > 1 ? `${s.items} items` : undefined,
