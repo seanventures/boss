@@ -71,10 +71,23 @@ class SignalDraft:
     thresholds: list[dict[str, Any]] = field(default_factory=list)
     target: dict[str, Any] = field(default_factory=dict)
     variables: list[str] = field(default_factory=list)
+    #: The Sev2/Sev3 lines Vigil watches (see :func:`threshold_of_panel`): ``{"sev2", "sev3",
+    #: "direction": "up"|"down", "persistence_s", "source": "steps"|"legacy"|"alert"|"manual",
+    #: "why"}``, or None when the panel draws none Vigil can read.
+    threshold: Optional[dict[str, Any]] = None
 
     def to_meta(self) -> SignalMeta:
+        th = self.threshold or {}
+        if th.get("conflict"):          # drawn the wrong way round for the signal: not used
+            th = {}
         return SignalMeta(kind=self.kind, direction=self.direction, unit=self.unit,  # type: ignore[arg-type]
-                          counter=self.counter, plane=self.plane, quantile=self.quantile)  # type: ignore[arg-type]
+                          counter=self.counter, plane=self.plane, quantile=self.quantile,  # type: ignore[arg-type]
+                          sev2=_num(th.get("sev2")), sev3=_num(th.get("sev3")),
+                          threshold_direction=th.get("direction") if th.get("direction")
+                          in ("up", "down") else None,
+                          threshold_persistence_s=(int(th["persistence_s"])
+                                                   if th.get("persistence_s") is not None
+                                                   else None))
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -112,6 +125,7 @@ class ImportResult:
     region_match: Optional[str] = None
     unresolved_library_panels: list[str] = field(default_factory=list)
     skipped: list[dict[str, Any]] = field(default_factory=list)
+    alert_rules: dict[str, list] = field(default_factory=dict)
 
     @property
     def needs_review(self) -> list[SignalDraft]:
@@ -484,11 +498,315 @@ def _thresholds(panel: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
     for s in th.get("steps") or []:
         if isinstance(s, dict) and s.get("value") is not None:
-            out.append({"value": s.get("value"), "color": s.get("color"), "mode": th.get("mode", "absolute")})
+            out.append({"value": s.get("value"), "color": s.get("color"),
+                        "mode": th.get("mode", "absolute")})
     for t in panel.get("thresholds") or []:  # graph panel
         if isinstance(t, dict) and t.get("value") is not None:
-            out.append({"value": t.get("value"), "color": t.get("colorMode"), "op": t.get("op")})
+            out.append({"value": t.get("value"), "color": t.get("colorMode"), "op": t.get("op"),
+                        "fill": t.get("fillColor"), "line": t.get("lineColor")})
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Thresholds -> Sev2 / Sev3 lines (DESIGN-team-packs §6)
+# --------------------------------------------------------------------------- #
+
+#: Colour band -> severity. Red is Sev2, orange or yellow Sev3; editable per pack.
+DEFAULT_COLOUR_SEV: dict[str, str] = {"red": "sev2", "orange": "sev3", "yellow": "sev3"}
+_SEV_RANK = {"sev2": 2, "sev3": 1}
+_LEGACY_MODES = {"critical": "red", "warning": "orange", "ok": "green"}
+
+
+def _num(v: Any) -> Optional[float]:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f and f not in (float("inf"), float("-inf")) else None
+
+
+def colour_class(colour: Any) -> str:
+    """A Grafana colour (named like ``semi-dark-red``, or ``#F2495C``/``rgb(...)``) -> red,
+    orange, yellow, green or other."""
+    c = str(colour or "").strip().lower()
+    for name in ("red", "orange", "yellow", "green"):
+        if name in c:
+            return name
+    if c in _LEGACY_MODES:
+        return _LEGACY_MODES[c]
+    rgb = None
+    m = re.fullmatch(r"#?([0-9a-f]{6})([0-9a-f]{2})?", c)
+    if m:
+        h = m.group(1)
+        rgb = tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    m = re.fullmatch(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+).*\)", c)
+    if m:
+        rgb = tuple(int(x) / 255 for x in m.groups())
+    if rgb is None:
+        return "other"
+    import colorsys
+    hue, light, sat = colorsys.rgb_to_hls(*rgb)
+    if sat < 0.25 or light < 0.12 or light > 0.92:
+        return "other"
+    deg = hue * 360
+    if deg < 18 or deg >= 330:
+        return "red"
+    if deg < 42:
+        return "orange"
+    if deg < 70:
+        return "yellow"
+    if deg < 170:
+        return "green"
+    return "other"
+
+
+_SEV_VALUE = re.compile(r"\bsev\s*([23])\b\s*(?:>=|<=|>|<|=|:|at|above|below|over|under)?\s*"
+                        r"(-?\d+(?:\.\d+)?)", re.I)
+_SEV_COLOUR = re.compile(r"\b(red|orange|yellow)\b\s*(?:=|is|->|means|:)\s*sev\s*([23])\b", re.I)
+
+
+def text_overrides(*texts: str) -> tuple[dict[str, float], dict[str, str]]:
+    """Severity named in a panel's title or description: ``"Sev2 > 500"`` gives the line's
+    value, ``"orange = Sev2"`` remaps a colour for this panel. These win over colours."""
+    values: dict[str, float] = {}
+    colours: dict[str, str] = {}
+    for t in texts:
+        for m in _SEV_VALUE.finditer(t or ""):
+            values.setdefault(f"sev{m.group(1)}", float(m.group(2)))
+        for m in _SEV_COLOUR.finditer(t or ""):
+            colours[m.group(1).lower()] = f"sev{m.group(2)}"
+    return values, colours
+
+
+def threshold_from_steps(steps: Sequence[dict[str, Any]],
+                         colour_sev: Optional[dict[str, str]] = None) -> Optional[dict[str, Any]]:
+    """Grafana threshold steps (``fieldConfig.defaults.thresholds``) -> Sev2/Sev3 lines.
+
+    Each step colours the band from its value up to the next step's. Bands that get worse as
+    the value rises mean higher is bad (``up``): the Sev3 line is where the first Sev3 band
+    starts, the Sev2 line where the first Sev2 band starts. Bands that get worse as it falls
+    mean lower is bad (``down``): the lines are the upper edges of the bad bands.
+    """
+    cmap = dict(DEFAULT_COLOUR_SEV if colour_sev is None else colour_sev)
+    if any(str(s.get("mode") or "absolute") == "percentage" for s in steps):
+        return None
+    base = [s for s in steps if s.get("value") is None]
+    vals = sorted([s for s in steps if _num(s.get("value")) is not None],
+                  key=lambda s: _num(s["value"]))
+    bands = [(None, base[0].get("color") if base else None)] + \
+        [(_num(s["value"]), s.get("color")) for s in vals]
+    ranks = [_SEV_RANK.get(cmap.get(colour_class(c), ""), 0) for _, c in bands]
+    if len(bands) < 2 or max(ranks) == 0:
+        return None
+    rising = all(a <= b for a, b in zip(ranks, ranks[1:]))
+    falling = all(a >= b for a, b in zip(ranks, ranks[1:]))
+    out: dict[str, Any] = {"sev2": None, "sev3": None, "persistence_s": None, "source": "steps"}
+    if rising and ranks[-1] > 0:
+        out["direction"] = "up"
+        for (edge, _), r in zip(bands, ranks):
+            if r == 1 and out["sev3"] is None:
+                out["sev3"] = edge
+            if r == 2 and out["sev2"] is None:
+                out["sev2"] = edge
+    elif falling and ranks[0] > 0:
+        out["direction"] = "down"
+        for i in range(len(bands) - 1):
+            upper = bands[i + 1][0]
+            if ranks[i] == 2:
+                out["sev2"] = upper
+            if ranks[i] >= 1:
+                out["sev3"] = upper if ranks[i] == 1 or out["sev3"] is None else out["sev3"]
+        if out["sev3"] == out["sev2"]:
+            out["sev3"] = None
+    else:
+        return None
+    if out["sev2"] is None and out["sev3"] is None:
+        return None
+    out["why"] = (f"dashboard colours: {'higher' if out['direction'] == 'up' else 'lower'} is "
+                  "bad")
+    return out
+
+
+def threshold_from_legacy(items: Sequence[dict[str, Any]],
+                          colour_sev: Optional[dict[str, str]] = None) -> Optional[dict[str, Any]]:
+    """Legacy graph-panel thresholds (``{"value", "op": "gt"|"lt", "colorMode"}``)."""
+    cmap = dict(DEFAULT_COLOUR_SEV if colour_sev is None else colour_sev)
+    out: dict[str, Any] = {"sev2": None, "sev3": None, "persistence_s": None, "source": "legacy"}
+    dirs = set()
+    for t in items:
+        v = _num(t.get("value"))
+        op = str(t.get("op") or "gt").lower()
+        if v is None or op not in ("gt", "lt"):
+            continue
+        cls = colour_class(t.get("color"))
+        if cls == "other":
+            cls = colour_class(t.get("line") or t.get("fill"))
+        sev = cmap.get(cls)
+        if sev is None:
+            continue
+        dirs.add("up" if op == "gt" else "down")
+        cur = out[sev]
+        if cur is None or (op == "gt" and v < cur) or (op == "lt" and v > cur):
+            out[sev] = v
+    if len(dirs) != 1 or (out["sev2"] is None and out["sev3"] is None):
+        return None
+    out["direction"] = dirs.pop()
+    out["why"] = "legacy graph thresholds (" + ("gt" if out["direction"] == "up" else "lt") + ")"
+    return out
+
+
+def threshold_of_panel(panel: dict[str, Any],
+                       colour_sev: Optional[dict[str, str]] = None) -> Optional[dict[str, Any]]:
+    """The panel's Sev2/Sev3 lines: from its threshold steps or legacy thresholds, with a
+    severity named in its title or description winning over colours."""
+    values, colours = text_overrides(str(panel.get("title") or ""),
+                                     str(panel.get("description") or ""))
+    cmap = dict(DEFAULT_COLOUR_SEV if colour_sev is None else colour_sev)
+    cmap.update(colours)
+    th = ((panel.get("fieldConfig") or {}).get("defaults") or {}).get("thresholds") or {}
+    steps = [dict(s, mode=th.get("mode", "absolute")) for s in th.get("steps") or []
+             if isinstance(s, dict)]
+    out = threshold_from_steps(steps, cmap) if steps else None
+    if out is None and panel.get("thresholds"):
+        legacy = [{"value": t.get("value"), "op": t.get("op"), "color": t.get("colorMode"),
+                   "line": t.get("lineColor"), "fill": t.get("fillColor")}
+                  for t in panel["thresholds"] if isinstance(t, dict)]
+        out = threshold_from_legacy(legacy, cmap)
+    if values:
+        if out is None:
+            # Sev2 below Sev3 means the value falls into trouble (lower is bad)
+            direction = "down" if ("sev2" in values and "sev3" in values
+                                   and values["sev2"] < values["sev3"]) else "up"
+            out = {"sev2": None, "sev3": None, "persistence_s": None, "direction": direction,
+                   "source": "title", "why": "severity named in the panel text"}
+        out.update(values)
+        out["why"] = (out.get("why") or "") + "; Sev line named in the panel text"
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Grafana unified alert rules
+# --------------------------------------------------------------------------- #
+
+_SEV2_LABELS = {"critical", "sev1", "sev2", "page", "p1", "p2", "high", "error"}
+_SEV3_LABELS = {"warning", "warn", "sev3", "ticket", "p3", "p4", "minor", "medium", "low", "info"}
+
+
+def _duration_s(v: Any) -> Optional[int]:
+    if v is None or v == "":
+        return None
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return int(v) if v < 10 ** 6 else int(v // 10 ** 9)     # seconds, or nanoseconds
+    total, found = 0, False
+    for num, unit in re.findall(r"(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)", str(v)):
+        found = True
+        total += float(num) * {"ms": 0.001, "s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+    return int(total) if found else None
+
+
+def alert_rules_from_payload(payload: Any) -> list[dict[str, Any]]:
+    """Grafana unified alert rules in any of the shapes its APIs and MCP tools return: the
+    provisioning list, the ruler map (folder -> groups -> rules with ``grafana_alert``), or
+    ``{"rules": [...]}``. Each comes back flat: uid, title, condition, data, for, labels,
+    annotations."""
+    out: list[dict[str, Any]] = []
+
+    def add(r: Any) -> None:
+        if not isinstance(r, dict):
+            return
+        if isinstance(r.get("grafana_alert"), dict):
+            g = r["grafana_alert"]
+            out.append({**g, "for": r.get("for", g.get("for")),
+                        "labels": r.get("labels") or g.get("labels") or {},
+                        "annotations": r.get("annotations") or g.get("annotations") or {}})
+        elif "data" in r or "condition" in r:
+            out.append(r)
+        elif isinstance(r.get("rules"), list):
+            for x in r["rules"]:
+                add(x)
+
+    if isinstance(payload, (bytes, str)):
+        payload = json.loads(payload)
+    if isinstance(payload, list):
+        for r in payload:
+            add(r)
+    elif isinstance(payload, dict):
+        if isinstance(payload.get("rules"), list) or "data" in payload \
+                or "grafana_alert" in payload:
+            add(payload)
+        else:                                   # ruler: {folder: [{name, rules: [...]}]}
+            for groups in payload.values():
+                for g in groups if isinstance(groups, list) else []:
+                    add(g)
+    return out
+
+
+def parse_alert_rule(rule: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """One alert rule -> its threshold, direction, ``for:`` persistence, severity and what it
+    watches (panel annotations, the query). None when it has no simple threshold."""
+    data = [d for d in rule.get("data") or [] if isinstance(d, dict)]
+    value = direction = None
+    for d in data:
+        model = d.get("model") or {}
+        if model.get("type") == "threshold" or model.get("type") == "classic_conditions":
+            for cond in model.get("conditions") or []:
+                ev = (cond or {}).get("evaluator") or {}
+                typ = str(ev.get("type") or "").lower()
+                params = ev.get("params") or []
+                if typ in ("gt", "gte") and params:
+                    value, direction = _num(params[0]), "up"
+                elif typ in ("lt", "lte") and params:
+                    value, direction = _num(params[0]), "down"
+                if value is not None:
+                    break
+        if value is not None:
+            break
+    if value is None:
+        return None
+    queries = [str((d.get("model") or {}).get("expr") or "") for d in data
+               if str(d.get("datasourceUid") or "") not in ("__expr__", "-100")]
+    labels = {str(k).lower(): str(v).lower() for k, v in (rule.get("labels") or {}).items()}
+    sev_label = labels.get("severity") or labels.get("sev") or labels.get("priority") or ""
+    sev = "sev3" if sev_label in _SEV3_LABELS else "sev2"
+    ann = rule.get("annotations") or {}
+    panel = ann.get("__panelId__") or rule.get("panelId")
+    return {"uid": rule.get("uid"), "title": rule.get("title"), "value": value,
+            "direction": direction, "sev": sev,
+            "persistence_s": _duration_s(rule.get("for")),
+            "dashboard_uid": ann.get("__dashboardUid__") or rule.get("dashboardUid"),
+            "panel_id": int(panel) if str(panel or "").isdigit() else None,
+            "queries": [q for q in queries if q]}
+
+
+def apply_alert_rules(signals: Sequence[SignalDraft], rules: Any,
+                      dashboard_uid: Optional[str] = None) -> dict[str, list]:
+    """Alert rules -> the signals they watch: an alert's threshold and ``for:`` become that
+    signal's line and persistence (they win over the panel's colours). A rule matches by the
+    same query text, else by the dashboard and panel its annotations name. Returns which rules
+    matched which signals, and which matched none."""
+    parsed = [p for p in (parse_alert_rule(r) for r in alert_rules_from_payload(rules)) if p]
+    matched: list[dict[str, Any]] = []
+    unmatched: list[dict[str, Any]] = []
+    for p in parsed:
+        qs = {_norm_q(q) for q in p["queries"]}
+        hits = [s for s in signals if s.query and _norm_q(s.query) in qs]
+        if not hits and p["panel_id"] is not None and (
+                p["dashboard_uid"] in (None, dashboard_uid)):
+            hits = [s for s in signals if s.panel_id == p["panel_id"]]
+        if not hits:
+            unmatched.append({"uid": p["uid"], "title": p["title"]})
+            continue
+        for s in hits:
+            th = dict(s.threshold or {"sev2": None, "sev3": None})
+            if th.get("direction") not in (None, p["direction"]):
+                th = {"sev2": None, "sev3": None}           # the alert's direction wins
+            th.pop("conflict", None)               # an alert rule is explicit
+            th.update({p["sev"]: p["value"], "direction": p["direction"], "source": "alert",
+                       "persistence_s": p["persistence_s"],
+                       "why": f"Grafana alert rule {p['title'] or p['uid']}"})
+            s.threshold = th
+            matched.append({"uid": p["uid"], "signal": s.id, "sev": p["sev"]})
+    return {"matched": matched, "unmatched": unmatched}
 
 
 _VARREF = re.compile(r"\$\{(\w+)(?::\w+)?\}|\[\[(\w+)\]\]|\$(\w+)")
@@ -522,6 +840,8 @@ def import_dashboard(doc: Any, **kw: Any) -> ImportResult:
 
 
 def _import(doc: Any, *, region_variables: Sequence[str] = REGION_VARIABLES,
+                     colour_sev: Optional[dict[str, str]] = None,
+                     alert_rules: Any = None,
                      service_variables: Sequence[str] = SERVICE_VARIABLES,
                      library_resolver: Optional[Callable[[str], Optional[dict]]] = None,
                      review_below: float = 0.6, max_panels: int = MAX_PANELS,
@@ -549,6 +869,7 @@ def _import(doc: Any, *, region_variables: Sequence[str] = REGION_VARIABLES,
         panel_ds = resolve_datasource(panel.get("datasource"), dash, default_ds)
         unit = _unit_of(panel)
         thresholds = _thresholds(panel)
+        threshold = threshold_of_panel(panel, colour_sev)
         if panel.get("_unresolved_library"):
             lib = panel.get("libraryPanel") or {}
             sid = ids.take(_slug(title or lib.get("name") or "library-panel"))
@@ -607,17 +928,32 @@ def _import(doc: Any, *, region_variables: Sequence[str] = REGION_VARIABLES,
                 review = True
             if conf < review_below:
                 review = True
+            sig_th = copy.deepcopy(threshold)
+            bad = {"up_bad": "up", "down_bad": "down"}.get(cls.direction)
+            if sig_th and bad and sig_th.get("direction") != bad:
+                sig_th["conflict"] = True
+                review = True
+                drawn = "higher" if sig_th["direction"] == "up" else "lower"
+                reasons.append(
+                    f"the panel's colours say {drawn}"
+                    f" is bad, but this {cls.kind} signal is bad when it goes "
+                    f"{'up' if bad == 'up' else 'down'}: the threshold is kept but not used "
+                    "until a person confirms it")
             signals.append(SignalDraft(
                 id=sid, title=name.strip() or sid, query=query, datasource=ds, kind=cls.kind,
                 direction=cls.direction, unit=unit, plane=plane_of(title, row, query),
                 quantile=cls.quantile, confidence=round(conf, 2), counter=cls.counter,
                 needs_review=review, reasons=reasons, panel_id=panel.get("id"),
                 panel_title=title, ref_id=ref, thresholds=thresholds,
+                threshold=sig_th,
                 target={k: v for k, v in tgt.items() if k not in ("datasource",)},
                 variables=refs))
 
+    alerts = apply_alert_rules(signals, alert_rules, dash.get("uid")) if alert_rules else \
+        {"matched": [], "unmatched": []}
     return ImportResult(
         uid=dash.get("uid"), title=str(dash.get("title") or ""), signals=signals,
+        alert_rules=alerts,
         variables=variables, region_variable=region_var.name if region_var else None,
         region_label=(region_var.label_name or region_var.name) if region_var else None,
         region_values=list(region_var.values) if region_var else [],
@@ -649,11 +985,22 @@ class _Ids:
 # Re-import diff
 # --------------------------------------------------------------------------- #
 
-DIFF_FIELDS = ("title", "query", "datasource", "kind", "direction", "unit", "plane", "quantile")
+DIFF_FIELDS = ("title", "query", "datasource", "kind", "direction", "unit", "plane", "quantile",
+               "threshold")
 
 
 def _norm_q(q: str) -> str:
     return re.sub(r"\s+", "", q or "")
+
+
+def _diff_value(s: SignalDraft, f: str) -> Any:
+    v = getattr(s, f)
+    if f == "query":
+        return _norm_q(v)
+    if f == "threshold":     # the lines, direction and persistence; not the explanation
+        v = v or {}
+        return tuple(v.get(k) for k in ("sev2", "sev3", "direction", "persistence_s"))
+    return v
 
 
 def diff(old_signals: Sequence[Any], new_dashboard: Any, **import_kw: Any) -> DiffResult:
@@ -675,9 +1022,7 @@ def diff(old_signals: Sequence[Any], new_dashboard: Any, **import_kw: Any) -> Di
             added.append(n)
             continue
         matched_old.add(o.id)
-        fields = [f for f in DIFF_FIELDS
-                  if (_norm_q(getattr(o, f)) if f == "query" else getattr(o, f))
-                  != (_norm_q(getattr(n, f)) if f == "query" else getattr(n, f))]
+        fields = [f for f in DIFF_FIELDS if _diff_value(o, f) != _diff_value(n, f)]
         if o.id != n.id:
             fields.insert(0, "id")
         if fields:
@@ -689,5 +1034,7 @@ def diff(old_signals: Sequence[Any], new_dashboard: Any, **import_kw: Any) -> Di
 
 
 __all__ = ["DiffResult", "ImportResult", "REGION_VARIABLES", "SignalDraft", "TemplateVariable",
-           "classify", "dashboard_from_mcp", "diff", "import_dashboard", "iter_panels",
+           "alert_rules_from_payload", "apply_alert_rules", "classify", "colour_class",
+           "dashboard_from_mcp", "diff", "import_dashboard", "iter_panels", "parse_alert_rule",
+           "threshold_from_legacy", "threshold_from_steps", "threshold_of_panel",
            "load_dashboard_bytes", "parse_variables", "plane_of", "resolve_datasource", "unwrap"]

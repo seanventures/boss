@@ -1,0 +1,6 @@
+{"Checkout": [{"name": "checkout", "interval": "1m", "rules": [
+  {"for": "15m", "labels": {"severity": "sev3"}, "annotations": {"__dashboardUid__": "thr-demo", "__panelId__": "1"},
+   "grafana_alert": {"uid": "g-5xx", "title": "5xx ratio warning", "condition": "C", "data": [
+     {"refId": "A", "datasourceUid": "prom1", "model": {"expr": "anything"}},
+     {"refId": "C", "datasourceUid": "__expr__", "model": {"type": "threshold", "conditions": [
+       {"evaluator": {"type": "gt", "params": [0.02]}}]}}]}}]}]}

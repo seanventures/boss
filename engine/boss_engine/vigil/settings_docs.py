@@ -230,6 +230,15 @@ KNOBS: dict[str, dict[str, Any]] = {
 }
 
 
+KNOBS["noise.profile"] = {
+    "label": "Noise profile",
+    "options": {name: prof.doc for name, prof in vs.NOISE_PROFILES.items()},
+    "doc": "How sustained a deviation must be before it is reported, for every detector and "
+           "for Grafana thresholds: N of M consecutive points past the line (gaps never count "
+           "as passes), a minimum duration and the opening z. Balanced is the default; a "
+           "single signal can use another profile (per-signal overrides)."}
+
+
 def _detectors() -> dict[str, Any]:
     detectors = {}
     for name, params in vs.PARAMS.items():
@@ -248,5 +257,7 @@ def registry() -> dict[str, Any]:
     """Everything the Settings screen explains: knobs, kinds, detectors and their parameters."""
     return {"knobs": KNOBS, "kinds": KIND_DOCS, "aliases": PARAM_ALIASES,
             "ensembles": list(vs.ENSEMBLE_RULES),
+            "noise_profiles": {name: {"n": p.n, "m": p.m, "min_dur_s": p.min_dur_s, "z": p.z,
+                                      "doc": p.doc} for name, p in vs.NOISE_PROFILES.items()},
             "retention_hard_max_days": settings_store.RETENTION_HARD_MAX_DAYS,
             **_detectors()}

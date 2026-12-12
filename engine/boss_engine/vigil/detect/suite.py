@@ -52,6 +52,7 @@ from . import baseline_how as bh
 from . import changepoint, counts, cusum, ensemble, errors, fdr, latency, leak, mstl, pattern
 from . import peers as peers_mod
 from . import saturation, severity
+from . import threshold as thr
 from .windows import Candidate, Finding, finding_id, sort_findings
 
 log = logging.getLogger(__name__)
@@ -86,6 +87,9 @@ class _Pending:
     notes: list[str] = field(default_factory=list)
     explained: bool = False      # explained by a weekly pattern shift on the same series
     learning: bool = False       # short history: fewer baseline weeks than configured
+    sev: Optional[str] = None    # threshold / spike: which Grafana line
+    line: Optional[float] = None
+    below_threshold: bool = False
 
 
 def _ceil_pts(seconds: float, step: int) -> int:
@@ -277,6 +281,7 @@ class _SeriesRun:
                 cands += self._mstl_cands()
 
         out += self._windows(cands, applicable)
+        out += self._thresholds()
         if not learning and "leak" in self.plan:
             lr = leak.detect(x_rep, self.step, expected=self._expected() if self.bl.mode
                              == "weekly" else None, unit=self.meta.unit,
@@ -295,6 +300,7 @@ class _SeriesRun:
                                         notes=[pr.candidate.note or ""], z=pr.candidate.score,
                                         p=float("nan")))
                 self._explain(out, pr)
+        self._mark_below(out)
         if not learning and rs.on("peers"):
             self.summary = peers_mod.PeerSummary(
                 key=self.key, meta=self.meta, step_s=self.step, t=self.t_rep.copy(),
@@ -302,6 +308,65 @@ class _SeriesRun:
                                     dtype=float).copy(),
                 expected=np.asarray(self._expected(), dtype=float).copy())
         return out
+
+    def _lines(self) -> Optional[thr.Lines]:
+        m = self.meta
+        if m.sev2 is None and m.sev3 is None:
+            return None
+        d = m.threshold_direction or ("down" if m.direction == "down_bad" else "up")
+        return thr.Lines(sev2=m.sev2, sev3=m.sev3, direction=d)
+
+    def _thresholds(self) -> list[_Pending]:
+        """The signal's Grafana lines as a hard rule with persistence, plus extreme spikes;
+        statistical windows that never reached a line are marked below threshold."""
+        lines = self._lines()
+        if lines is None:
+            return []
+        x = self.prep.report
+        n, m = self.rs.persistence
+        pers = self.meta.threshold_persistence_s
+        breaches, spikes = thr.detect(
+            x, lines, n=n, m=m, merge_gap=self.merge_gap,
+            persistence_pts=None if pers is None else _ceil_pts(pers, self.step))
+        out = []
+        word = "higher" if lines.direction == "up" else "lower"
+        for c in breaches:
+            sev, line = thr.parse_note(c.note)
+            mins = (c.e - c.s + 1) * self.step // 60
+            note = (f"past the {sev.upper()} line {line:g} ({word} is bad) for {mins} min, "
+                    f"peak {float(x[c.peak]):g}")
+            out.append(replace(self._pending(c.direction, c.s, c.e, c.peak,
+                                             {"threshold": c.score}, 1, HARD_P, "threshold",
+                                             hard=(c.hard,), fdr_on=False, notes=[note],
+                                             z=c.score if c.direction == "up" else -c.score),
+                               sev=sev, line=line))
+        for c in spikes:
+            ref = lines.sev2 if lines.sev2 is not None else lines.sev3
+            out.append(replace(self._pending(c.direction, c.s, c.e, c.peak,
+                                             {"threshold": c.score}, 1, HARD_P, "spike",
+                                             fdr_on=False,
+                                             notes=[f"one {self.step // 60}-minute point at "
+                                                    f"{float(x[c.peak]):g}, beyond twice the "
+                                                    f"Sev2 line {ref:g}: a spike, not an "
+                                                    "incident"],
+                                             z=c.score if c.direction == "up" else -c.score),
+                               sev="sev2" if lines.sev2 is not None else "sev3", line=ref))
+        return out
+
+    def _mark_below(self, out: list[_Pending]) -> None:
+        lines = self._lines()
+        if lines is None:
+            return
+        x, t0, st = self.prep.report, int(self.t_rep[0]), self.step
+        for q in out:
+            if q.kind != "anomaly" or q.hard:
+                continue
+            a, b = (q.start - t0) // st, (q.end - t0) // st
+            if not lines.past(x[a:b], lines.first).any():
+                q.below_threshold = True
+                which = "Sev3" if lines.sev3 is not None else "Sev2"
+                q.notes.append(f"below threshold: never reached the {which} line "
+                               f"{lines.first:g}")
 
     def _explain(self, out: list[_Pending], pr) -> None:
         """Daily windows that merely trace a reshaped week are explained by the pattern shift:
@@ -502,6 +567,15 @@ class _SeriesRun:
                     max_shift=_ceil_pts(rs.p("pelt", "max_shift_s"), st),
                     penalty_mult=rs.p("pelt", "penalty_mult"))
             sign = 1.0 if cl.direction == "up" else -1.0
+            if not cl.hard:
+                # persistence (noise profile): N of M consecutive points past the line the
+                # window is held at; a gap never counts as a pass
+                n, m = rs.persistence
+                past = np.nan_to_num(sign * self.cal_z[s:e + 1], nan=-np.inf) >= \
+                    self.z_hold * self.bl.strict
+                if not thr.has_persistence(past, n, m):
+                    self.rejected += 1
+                    continue
             seg = np.nan_to_num(sign * self.cal_z[s:e + 1], nan=-np.inf)
             pk = s + int(np.argmax(seg)) if np.isfinite(seg).any() else \
                 max(cl.members, key=lambda c: c.score).peak
@@ -798,8 +872,8 @@ def _finding(p: _Pending) -> Finding:
                          voted=len(p.votes), applicable=p.applicable, kind=p.meta.kind,
                          direction=p.direction, plane=p.meta.plane, budget_consumed=p.budget,
                          traffic_share=p.traffic_share, hard=p.hard)
-    if p.kind in ("pattern_shift", "chronic_burn") or p.explained:
-        sev = min(sev, 44)   # a standing condition is worth knowing, never critical
+    if p.kind in ("pattern_shift", "chronic_burn", "spike") or p.explained:
+        sev = min(sev, 44)   # a standing condition or a spike: worth knowing, never critical
     if math.isfinite(p.observed) and math.isfinite(p.expected):
         mag = (p.observed - p.expected) / max(abs(p.expected), 1e-12)
     else:
@@ -813,4 +887,5 @@ def _finding(p: _Pending) -> Finding:
                    band_lo=p.band_lo, band_hi=p.band_hi, z=float(p.z), p_value=float(p.p),
                    magnitude_rel=float(mag), duration_s=int(dur),
                    detectors={k: float(v) for k, v in sorted(p.votes.items())}, severity=sev,
-                   notes=notes, learning_baseline=p.learning, explained=p.explained)
+                   notes=notes, learning_baseline=p.learning, explained=p.explained,
+                   sev=p.sev, line=p.line, below_threshold=p.below_threshold)

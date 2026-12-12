@@ -8,7 +8,8 @@
     severity = 100 x (0.30 mag + 0.20 rel + 0.15 dur + 0.15 agree + 0.20 impact)
 
 A traffic **drop** counts 1.5x in ``mag`` (drops are the costliest misses). Hard rules set a
-floor: traffic stopped and page-level burn are at least 70 (critical), saturation at least 45.
+floor: traffic stopped, page-level burn and a Grafana Sev2 line are at least 70 (critical);
+saturation and a Sev3 line at least 45 (major).
 Buckets: 70+ critical, 45-69 major, 25-44 minor, below 25 appendix only.
 """
 from __future__ import annotations
@@ -18,7 +19,7 @@ from typing import Optional
 
 WEIGHTS = {"mag": 0.30, "rel": 0.20, "dur": 0.15, "agree": 0.15, "impact": 0.20}
 HARD_FLOORS = {"drop_to_zero": 70, "burn_rate_page": 70, "saturation_limit": 45,
-               "throttling": 45}
+               "throttling": 45, "threshold_sev2": 70, "threshold_sev3": 45}
 USER_FACING_KINDS = frozenset({"traffic", "availability", "errors", "latency"})
 
 

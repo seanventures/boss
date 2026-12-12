@@ -66,6 +66,13 @@ class SignalMeta:
     plane: Optional[Plane] = None
     quantile: Optional[float] = None # 0.95 / 0.99 for latency
     min_volume: Optional[float] = None  # e.g. min requests per bucket for latency
+    # Static lines from the team's dashboard or alert rules (DESIGN-team-packs §6), in the
+    # signal's own unit. ``threshold_direction`` is "up" (higher is bad) or "down";
+    # ``threshold_persistence_s`` is an alert rule's ``for:`` (None = the noise profile's rule).
+    sev2: Optional[float] = None
+    sev3: Optional[float] = None
+    threshold_direction: Optional[str] = None
+    threshold_persistence_s: Optional[int] = None
 
     def to_dict(self) -> dict:
         return asdict(self)
