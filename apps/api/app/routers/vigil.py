@@ -122,6 +122,9 @@ class SignalSetImportBody(BaseModel):
     dashboard: Optional[dict[str, Any]] = None
     source_id: Optional[str] = None
     url: Optional[str] = None
+    #: Grafana unified alert rules (an export, the provisioning list or the ruler map); a
+    #: Grafana source is also asked for them where its token can read them.
+    alert_rules: Optional[Any] = None
 
 
 class SignalSetReimportBody(BaseModel):
@@ -148,6 +151,8 @@ class SignalPatch(BaseModel):
     direction: Optional[str] = None
     #: "control", "data", or null to clear it.
     plane: Optional[str] = None
+    #: {sev2, sev3, direction: up|down, persistence: seconds}, or null to clear it.
+    threshold: Optional[dict[str, Any]] = None
 
 
 class PeriodBody(BaseModel):
@@ -829,7 +834,8 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             with begin(engine) as c:
                 return {"signal_set": tasks.import_signal_set(
                     c, settings(), org, actor=_who(request), name=body.name,
-                    dashboard=body.dashboard, source_id=body.source_id, url=body.url)}
+                    dashboard=body.dashboard, source_id=body.source_id, url=body.url,
+                    alert_rules=body.alert_rules)}
         except SourceError as error:
             raise HTTPException(status_code=502, detail=error.message) from None
         except Exception as error:  # noqa: BLE001
@@ -856,7 +862,8 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
     @permit(P.VIGIL_MANAGE, scope=Scope.org())
     def patch_signal(request: Request, set_id: str, signal_id: str,
                      body: SignalPatch) -> dict[str, Any]:
-        """Correct an imported signal's kind, direction or plane; the set takes a new version."""
+        """Correct an imported signal's kind, direction or plane, or set its Sev2/Sev3
+        threshold; the set takes a new version."""
         org = _org(request)
         try:
             with begin(engine) as c:

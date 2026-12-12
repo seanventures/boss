@@ -118,6 +118,11 @@ class GrafanaMetricSource:
         model = ((got or {}).get("result") or {}).get("model")
         return model if isinstance(model, dict) else None
 
+    def fetch_alert_rules(self) -> Any:
+        """Grafana unified alert rules (provisioning API). Read-only; the caller treats a
+        refusal (no alerting permission, older Grafana) as "no rules"."""
+        return self._call("/api/v1/provisioning/alert-rules")
+
     def search_dashboards(self, query: str = "", limit: int = 50) -> list[dict[str, Any]]:
         got = self._call("/api/search", params=[("type", "dash-db"), ("query", query),
                                                 ("limit", int(limit))])
