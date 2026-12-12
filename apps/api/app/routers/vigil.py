@@ -2,7 +2,8 @@
 
   regions     GET/POST /regions, PATCH/DELETE /regions/{key}, POST /regions/discover,
               POST /regions/resolve (a task's selector → regions in run order, with counts)
-  groups      GET/POST /groups, PATCH/DELETE /groups/{name}, POST /groups/apply-rules
+  groups      GET/POST /groups, PATCH/DELETE /groups/{name}, POST /groups/apply-rules,
+              GET /groups/samples (editable sample rules and neutral sample fleets)
   settings    GET /settings (effective + the org's own), PUT /settings, GET /settings/history,
               GET /settings/registry (what every knob means, in words)
   runs        GET /runs (the index), GET /runs/{run_id}, GET /runs/{run_id}/manifest,
@@ -396,6 +397,15 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         with begin(engine) as c:
             return {"groups": regions.list_groups(
                 c, org, may_see_restricted=_restricted_ok(request, c, org))}
+
+    @router.get("/groups/samples")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def group_samples() -> dict[str, Any]:
+        """Starting points for fleets, all editable: sample rules (by traffic rank, launch age,
+        compliance attribute, geography prefix, explicit list) and the neutral sample fleets
+        (Highest traffic, Newest regions, Restricted, All other regions). Nothing is created
+        until a person adds it with POST /groups."""
+        return regions.samples()
 
     @router.post("/groups", status_code=201)
     @permit(P.VIGIL_MANAGE, scope=Scope.org())

@@ -62828,6 +62828,28 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/groups/samples:
+    get:
+      tags:
+      - vigil
+      summary: Group Samples
+      description: 'Starting points for fleets, all editable: sample rules (by traffic rank, launch age,
+
+        compliance attribute, geography prefix, explicit list) and the neutral sample fleets
+
+        (Highest traffic, Newest regions, Restricted, All other regions). Nothing is created
+
+        until a person adds it with POST /groups.'
+      operationId: get_v1_vigil_groups_samples_889d0902
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Group Samples V1 Vigil Groups Samples Get
   /v1/vigil/groups/{name}:
     delete:
       tags:

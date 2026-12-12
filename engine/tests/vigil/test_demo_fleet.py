@@ -24,8 +24,8 @@ def test_catalogue_has_12_regions_in_three_groups():
     cat = regions_catalogue()
     assert len(cat) == 12
     groups = {g for r in cat for g in r["groups"]}
-    assert {"Big-6", "Frontier", "Standard"} <= groups
-    assert sum(1 for r in cat if "Big-6" in r["groups"]) == 6
+    assert {"Highest traffic", "Newest regions", "All other regions"} <= groups
+    assert sum(1 for r in cat if "Highest traffic" in r["groups"]) == 6
     assert abs(sum(r["traffic_weight"] for r in cat) - 1) < 0.01
 
 

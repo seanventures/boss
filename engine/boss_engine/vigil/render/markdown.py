@@ -34,6 +34,15 @@ def render(doc: Mapping[str, Any]) -> str:
     if f["not_collected"]:
         lines.append("- **Not collected:** " + ", ".join(
             f"{n['region']} ({n['reason']})" for n in f["not_collected"]))
+    from . import breaches as br
+
+    got = br.rows(doc)
+    lines += ["", f"## {br.HEADING}", "", br.summary(doc), ""]
+    if got:
+        lines += ["| " + " | ".join(br.COLUMNS) + " |", "|" + "---|" * len(br.COLUMNS)]
+        lines += ["| " + " | ".join(_cell(v) for v in r) + " |" for r in got]
+    else:
+        lines.append(br.EMPTY)
     lines += ["", "## Region groups", "",
               "| Group | Grade | Score | Worst region | Availability (data) | Availability (control) |",
               "|---|---|---|---|---|---|"]

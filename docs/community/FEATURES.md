@@ -60,7 +60,7 @@ Everything in BOSS Community as of `v1.0-rc8`, grouped by area. Cloud and Enterp
 |---|---|
 | HTTP control-plane API (OpenAPI) | ✅ |
 | CLI | ✅ |
-| MCP server for agent clients | ◐ All 2,676 mounted Community operations are mapped: 2,321 use API policy, 78 need separate exact-request human confirmation, 140 return `operator_only_unavailable`, and 137 protocol/internal routes are excluded. See [MCP coverage](MCP.md) and the [operation matrix](mcp-api-capability-matrix.json). |
+| MCP server for agent clients | ◐ All 2,683 mounted Community operations are mapped: 2,327 use API policy, 78 need separate exact-request human confirmation, 140 return `operator_only_unavailable`, and 137 protocol/internal routes are excluded. See [MCP coverage](MCP.md) and the [operation matrix](mcp-api-capability-matrix.json). |
 | Self-hosted Mission Control console | ✅ |
 | API-first clients (`packages/api-client`) | ✅ |
 

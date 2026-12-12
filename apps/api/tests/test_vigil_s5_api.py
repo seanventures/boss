@@ -164,7 +164,7 @@ def _setup(client, engine, ops):
     from boss_engine.vigil.demo import demo_dashboard, load_demo, regions_catalogue
 
     load_demo(engine, ops, end=END, weeks=5, regions=REGIONS, services=SERVICES)
-    for name, tier in (("Big-6", 0), ("Frontier", 2), ("EU", None)):
+    for name, tier in (("Highest traffic", 0), ("Newest regions", 2), ("EU", None)):
         assert client.post("/v1/vigil/groups", json={"name": name, "tier": tier}).status_code \
             == 201
     for r in regions_catalogue():
@@ -236,7 +236,7 @@ def test_the_demo_task_runs_end_to_end_with_agents_tickets_root_cause_and_feedba
 
     task = client.post("/v1/vigil/tasks", json={"definition": {
         "name": "Weekly fleet health", "signal_set_id": sset["id"], "source_id": src["id"],
-        "region_selector": {"groups": ["Big-6", "Frontier"]},
+        "region_selector": {"groups": ["Highest traffic", "Newest regions"]},
         "health_model": {"standard": True, "skills": [{"skill_key": "health_demo_fleet"}]}}})
     assert task.status_code == 201, task.text
     tid = task.json()["task"]["id"]

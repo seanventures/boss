@@ -23,7 +23,7 @@ import {
 } from "../lib/vigil";
 import { definitionOf, draftProblems, scheduleCron, scheduleText, type Draft } from "../app/vigil/new-task";
 import { reposFor, skillsFor } from "../app/vigil/problem-actions";
-import { startSteps } from "../app/vigil/getting-started";
+import { demoLoading, startSteps } from "../app/vigil/getting-started";
 import { endedWithoutReport, failureReason, newerFailure } from "../app/vigil/failed-run";
 import { editableText, proposalState } from "../app/vigil/skill-editor";
 import { diffLines } from "../app/vigil/confluence";
@@ -153,13 +153,13 @@ describe("runs", () => {
   });
 
   it("draws one lane per group in tier order, a region not collected in red", () => {
-    const inScope = regionsInScope({ regions: [{ key: "us-east-1", tier: 0, groups: ["Big-6"] }, "eu-west-1", "ap-south-2", "ca-west-1"] }, files,
-      [region("eu-west-1", { tier: 0, groups: ["Big-6", "EU"] }), region("ap-south-2", { groups: ["Standard"] }), region("ca-west-1", { groups: ["Standard"] })]);
-    const lanes = lanesFor(inScope, files, { "Big-6": 0, EU: 1, Standard: 2 }, "complete");
-    expect(lanes.map((l) => l.name)).toEqual(["Big-6", "Standard"]);
+    const inScope = regionsInScope({ regions: [{ key: "us-east-1", tier: 0, groups: ["Highest traffic"] }, "eu-west-1", "ap-south-2", "ca-west-1"] }, files,
+      [region("eu-west-1", { tier: 0, groups: ["Highest traffic", "EU"] }), region("ap-south-2", { groups: ["All other regions"] }), region("ca-west-1", { groups: ["All other regions"] })]);
+    const lanes = lanesFor(inScope, files, { "Highest traffic": 0, EU: 1, "All other regions": 2 }, "complete");
+    expect(lanes.map((l) => l.name)).toEqual(["Highest traffic", "All other regions"]);
     expect(lanes[0].regions.map((r) => r.state)).toEqual(["done", "done"]);
     expect(lanes[1].regions).toEqual([{ key: "ap-south-2", state: "failed" }, { key: "ca-west-1", state: "failed" }]);
-    const live = lanesFor(inScope, files, { "Big-6": 0, Standard: 2 }, "running", 1);
+    const live = lanesFor(inScope, files, { "Highest traffic": 0, "All other regions": 2 }, "running", 1);
     expect(live[1].regions.map((r) => r.state)).toEqual(["failed", "running"]);
   });
 
@@ -184,10 +184,10 @@ describe("runs", () => {
       worst_region: null, availability_data: null, availability_control: null, regions, why: [], partial: false, tier });
     const r = (region: string, score: number | null) => ({ region, grade: "", score, availability: null, tier: 0, groups: [], why: [] });
     const rows = heatRowsFromReport({
-      groups: [g("Big-6", 58, ["us-east-1", "eu-west-1"])], regions: [r("us-east-1", 76), r("eu-west-1", 58), r("lone-1", null)],
+      groups: [g("Highest traffic", 58, ["us-east-1", "eu-west-1"])], regions: [r("us-east-1", 76), r("eu-west-1", 58), r("lone-1", null)],
       heatmap: { days: ["2026-12-01", "2026-12-02"], rows: [{ region: "eu-west-1", tier: 0, groups: [], cells: [
         { day: "2026-12-01", grade: "Healthy", score: 95 }, { day: "2026-12-02", grade: "Unhealthy", score: 41 }] }] } });
-    expect(rows.map((x) => `${x.group ? "G" : ""}${x.name}`)).toEqual(["GBig-6 · tier 0", "eu-west-1", "us-east-1", "GNo group", "lone-1"]);
+    expect(rows.map((x) => `${x.group ? "G" : ""}${x.name}`)).toEqual(["GHighest traffic · priority 0", "eu-west-1", "us-east-1", "GNo group", "lone-1"]);
     expect(rows[1].days).toEqual([95, 41]);
     // A region with no day cells is grey every day, never green.
     expect(rows[2].days).toEqual([null, null]);
@@ -253,7 +253,7 @@ describe("what the engine doubts", () => {
     expect(pipelineNodes(finishedRun)[0].count).toBe("3 / 3 regions");
     expect(pipelineNodes(finishedRun)[0].meta).toBe("3 m 30 s");
     const lanes = lanesFromPipeline((pv as { lanes: never }).lanes, [], {});
-    expect(lanes.map((l) => [l.name, l.regions.map((r) => r.state)])).toEqual([["Tier 0", ["done"]], ["Tier 2", ["running", "queued"]]]);
+    expect(lanes.map((l) => [l.name, l.regions.map((r) => r.state)])).toEqual([["Priority 0", ["done"]], ["Priority 2", ["running", "queued"]]]);
     expect(vigilPublishOf({ vigil_run_id: "vr_1", consent_id: "ccn_1" })).toEqual({ runId: "vr_1", consentId: "ccn_1" });
     expect(vigilPublishOf({ consent_id: "ccn_1" })).toBeNull();
   });
@@ -296,14 +296,14 @@ describe("New task", () => {
     name: "Checkout weekly", purpose: "", dashboard: "", sourceId: "vs_1",
     signalSet: { id: "vss_1", name: "Checkout SLO", source_id: "vs_1", dashboard_uid: null, imported_from: "upload", region_variable: "region",
                  region_label: "region", version: 1, signal_count: 5, updated_at: null },
-    selector: { groups: ["Big-6"], exclude: ["ap-east-2"] }, schedule: { kind: "weekly", time: "07:30", day: 0, tz: "Europe/London" },
+    selector: { groups: ["Highest traffic"], exclude: ["ap-east-2"] }, schedule: { kind: "weekly", time: "07:30", day: 0, tz: "Europe/London" },
     confluence: false, confluenceSpace: "", confluenceTitle: "", retentionDays: null, budget: 6, periodDays: 7, skills: [], taskId: null, taskVersion: null, ...p,
   });
 
   it("sends S4 the task definition it validates", () => {
     expect(definitionOf(draft())).toEqual({
       name: "Checkout weekly", description: "", signal_set_id: "vss_1", source_id: "vs_1",
-      region_selector: { groups: ["Big-6"], exclude: ["ap-east-2"] }, health_model: { standard: true, skills: [] }, period: { days: 7 },
+      region_selector: { groups: ["Highest traffic"], exclude: ["ap-east-2"] }, health_model: { standard: true, skills: [] }, period: { days: 7 },
       outputs: { internal: true, confluence: null }, retention_days: null, budget_usd: 6, run_as: "service",
       approval: { publish: "auto" }, schedule: { cadence: "weekly", hour: 7, minute: 30, weekday: 0, timezone: "Europe/London" } });
     // Confluence is always approved by a person.
@@ -390,13 +390,13 @@ async function mount(el: React.ReactElement) {
 describe("Regions", () => {
   it("lists the catalogue with groups, tiers, traffic share and status, and the group rules in words", async () => {
     routes["/v1/vigil/regions"] = { regions: [
-      region("us-east-1", { tier: 0, traffic_weight: 3, groups: ["Big-6", "US"] }),
+      region("us-east-1", { tier: 0, traffic_weight: 3, groups: ["Highest traffic", "US"] }),
       region("me-central-2", { tier: 3, traffic_weight: 0, status: "building", groups: ["Build-out"] }),
       region("ap-east-2", { traffic_weight: 1, status: "draining" }),
       region("ap-south-2", { traffic_weight: 0, timezone: "UTC", timezone_suspect: { suggested_timezone: "Asia/Kolkata", suggested_offset: 5.5 } })] };
     routes["/v1/vigil/groups"] = { groups: [
-      { name: "Big-6", tier: 0, restricted: false, rule: { kind: "top_traffic", n: 6 }, sort: 0, updated_at: null },
-      { name: "Sovereign", tier: 1, restricted: true, rule: { kind: "regex", pattern: "gov|sov" }, sort: 1, updated_at: null }] };
+      { name: "Highest traffic", tier: 0, restricted: false, rule: { kind: "top_traffic", n: 6 }, sort: 0, updated_at: null },
+      { name: "Restricted", tier: 1, restricted: true, rule: { kind: "regex", pattern: "gov|sov" }, sort: 1, updated_at: null }] };
     const { RegionsTab } = await import("../app/vigil/regions");
     await mount(<RegionsTab />);
     expect(host.querySelector('[data-testid="vg-regions-count"]')?.textContent).toBe("4 regions · 2 groups");
@@ -405,7 +405,7 @@ describe("Regions", () => {
     expect(doubt?.getAttribute("title")).toContain("+5:30h from UTC");
     expect(host.querySelector('[data-testid="vg-region-us-east-1"]')?.textContent).toContain("UTC");
     const row = host.querySelector('[data-testid="vg-region-us-east-1"]')?.textContent ?? "";
-    expect(row).toContain("Big-6");
+    expect(row).toContain("Highest traffic");
     expect(row).toContain("0 Critical");
     expect(row).toContain("75.0%");
     expect(host.querySelector('[data-testid="vg-region-me-central-2"]')?.textContent).toContain("Building");
@@ -509,7 +509,7 @@ describe("Vigil settings", () => {
     });
     await act(async () => { (host.querySelector('[data-testid="vg-in-ensemble-majority"]') as HTMLButtonElement).click(); });
     // Tier 0 minimum duration: tiers are saved whole.
-    const tier0 = host.querySelector('[aria-label="Tier 0 minimum duration in seconds"]') as HTMLInputElement;
+    const tier0 = host.querySelector('[aria-label="Priority 0 minimum duration in seconds"]') as HTMLInputElement;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(tier0, "300");
       tier0.dispatchEvent(new Event("input", { bubbles: true }));
@@ -587,7 +587,7 @@ function reportDoc() {
     generated_at: "2026-12-08T07:00:00Z", available_until: "2026-12-29T07:00:00Z", summary: "",
     fleet: { grade: "Watch", score: 84, availability: 0.9993, availability_last_week: 0.9997, availability_4w_avg: 0.9996, why: [],
              regions_total: 3, regions_collected: 2, not_collected: [{ region: "ap-south-2", reason: "source timeout" }], partial: false },
-    groups: [group("Big-6", 58, ["eu-west-1"], 0, "eu-west-1"), group("Standard", 86, ["ca-west-1", "ap-south-2"], 2)],
+    groups: [group("Highest traffic", 58, ["eu-west-1"], 0, "eu-west-1"), group("All other regions", 86, ["ca-west-1", "ap-south-2"], 2)],
     regions: [region("eu-west-1", 58), region("ca-west-1", 89, 2), region("ap-south-2", null, 2)],
     heatmap: { days: ["2026-12-01"], rows: [{ region: "eu-west-1", tier: 0, groups: [], cells: [{ day: "2026-12-01", grade: "Unhealthy", score: 58 }] }] },
     problems: { new: [{ id: "P1", title: "nginx-edge: rising steadily in 2 regions", severity: 86, status: "new", previous_id: null,
@@ -661,9 +661,9 @@ describe("Health & Reports", () => {
     expect(host.querySelector('[data-testid="vg-fleet-collected"]')?.textContent).toBe("2 / 3");
     expect(host.querySelector('[data-testid="vg-fleet-head"]')?.textContent).toContain("ap-south-2: source timeout");
     const cards = [...host.querySelectorAll('[data-testid^="vg-gcard-"]')].map((c) => c.getAttribute("data-testid"));
-    expect(cards).toEqual(["vg-gcard-Big-6", "vg-gcard-Standard"]);
-    expect(host.querySelector('[data-testid="vg-gcard-Big-6"]')?.textContent).toContain("Unhealthy 58");
-    expect(host.querySelector('[data-testid="vg-gcard-Big-6"]')?.textContent).toContain("worst-of: eu-west-1 at 58");
+    expect(cards).toEqual(["vg-gcard-Highest traffic", "vg-gcard-All other regions"]);
+    expect(host.querySelector('[data-testid="vg-gcard-Highest traffic"]')?.textContent).toContain("Unhealthy 58");
+    expect(host.querySelector('[data-testid="vg-gcard-Highest traffic"]')?.textContent).toContain("worst-of: eu-west-1 at 58");
     // Not collected is grey, never green.
     expect(host.querySelector('[data-testid="vg-heatmap"] [title="ap-south-2 Tue: unknown"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="vg-prob-P1"]')?.textContent).toContain("Critical · 86");
@@ -836,6 +836,11 @@ describe("getting started from the console (acceptance D-17)", () => {
     const { HealthHome } = await import("../app/vigil/health-home");
     await mount(<HealthHome projectId="p1" actor="ceo" />);
     expect(host.querySelector('[data-testid="vg-start-demo-loading"]')?.textContent).toContain("Loading the demo fleet");
+    // The API never sends null now: no project is {exists: false}, no load run is {}.
+    const none = gs({ project: { exists: false, project_id: "", name: "Operations" }, demo: { loaded: false, series: 0, end: "", load_run: {} } });
+    expect(startSteps(none).next).toBe("project");
+    expect(demoLoading(none)).toBe(false);
+    expect(demoLoading(gs({ project: { exists: true, project_id: "o", name: "O" }, demo: { loaded: false, series: 0, end: "", load_run: { workflow_run_id: "w", status: "running" } } }))).toBe(true);
     expect(startSteps(gs({ project: { project_id: "o", name: "O" }, demo: { loaded: true, series: 624, end: null, load_run: null },
       counts: { regions: 12, sources: 1, signal_sets: 1, tasks: 1 } }) as never).next).toBeNull();
   });

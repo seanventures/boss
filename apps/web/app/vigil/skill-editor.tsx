@@ -24,7 +24,7 @@ import { diffLines } from "./confluence";
 import { vgWrite } from "./write";
 import { useIdentity } from "../../components/identity/identity-provider";
 import { couldNot } from "../../lib/action-result";
-import { gettingStartedUrl, type GettingStartedView } from "./getting-started";
+import { gettingStartedUrl, opsProject, type GettingStartedView } from "./getting-started";
 
 const V = "/v1/vigil/health-skills";
 
@@ -100,7 +100,7 @@ export function ProposalView({ p }: { p: SkillProposal }) {
   // ITS QUEUE IS THE OPERATIONS PROJECT'S (re-test after #549: "Answer in Approvals" opened the
   // current project's queue, where it is not). The link names that project and the decision.
   const start = useVigilRead<GettingStartedView>(gettingStartedUrl(), 600_000);
-  const opsId = start.data?.project?.project_id ?? null;
+  const opsId = opsProject(start.data)?.project_id ?? null;
   const me = useIdentity().me?.principal_id ?? "";
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
   const [answered, setAnswered] = useState<string | null>(null);
