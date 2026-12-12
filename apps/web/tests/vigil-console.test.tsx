@@ -605,6 +605,17 @@ describe("Health & Reports", () => {
     expect(host.querySelector('[data-testid="vg-health-new-task"]')?.getAttribute("href")).toContain("area=tasks");
   });
 
+  it("shows hours of tickets that no problem explains", async () => {
+    routes["/v1/vigil/runs"] = { runs: [RUN] };
+    routes["/v1/vigil/reports/vr_1/json"] = { ...reportDoc(), customer_impact_spikes: [
+      { start: "2026-12-03T14:00:00Z", end: "2026-12-03T15:00:00Z", count: 42, usual_per_hour: 3.5, common_words: ["checkout", "timeout"], keys: [] }] };
+    const { HealthHome } = await import("../app/vigil/health-home");
+    await mount(<HealthHome projectId="p1" actor="ceo" />);
+    const card = host.querySelector('[data-testid="vg-ticket-spikes"]')?.textContent ?? "";
+    expect(card).toContain("42 tickets · usual 3.5/h");
+    expect(card).toContain("checkout, timeout");
+  });
+
   it("shows the fleet grade, availability against last week, groups in tier order, the heatmap and problems from the report", async () => {
     routes["/v1/vigil/runs"] = { runs: [{ ...RUN, run_id: "vr_dry", task_id: "vt_checkout-dry" }, RUN] };
     routes["/v1/vigil/reports/vr_1/json"] = reportDoc();

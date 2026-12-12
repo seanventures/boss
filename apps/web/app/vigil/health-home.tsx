@@ -279,6 +279,17 @@ function FleetOverview({ run, doc, onOpenReport, onOpenProblem }: {
           </div>
         </Card>
       ) : <p className="vg-note" data-testid="vg-no-problems">No open problems in this period.</p>}
+      {doc.customer_impact_spikes?.length ? (
+        <Card title="Ticket spikes no problem explains" sub="customers felt something the metrics did not show" testId="vg-ticket-spikes">
+          {doc.customer_impact_spikes.slice(0, 5).map((s) => (
+            <div key={s.start} className="vg-head" style={{ gap: 8 }}>
+              <span className="vg-mono" style={{ fontSize: 12 }}>{s.start.slice(5, 16).replace("T", " ")}</span>
+              <Pill tone="warn">{s.count} tickets · usual {s.usual_per_hour}/h</Pill>
+              {s.common_words?.length ? <span className="vg-s">{s.common_words.slice(0, 5).join(", ")}</span> : null}
+            </div>
+          ))}
+        </Card>
+      ) : null}
       <StoreLine run={run} />
     </div>
   );
@@ -461,6 +472,10 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
               }))}
             </div>
           ) : <p className="vg-note">No validation checks recorded for this problem.</p>}
+          {findings.filter((f) => f.adjudicated_by).slice(0, 3).map((f) => (
+            <p key={f.id} className="vg-note" data-testid={`vg-adjudicated-${f.id}`}>
+              <b>Settled by {f.adjudicated_by}</b>{findings.length > 1 ? ` (${f.region})` : ""}: {f.verdict_note || "the checks disagreed"}</p>
+          ))}
         </Card>
       </div>
       <div className="vg-row">

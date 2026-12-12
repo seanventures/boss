@@ -768,6 +768,8 @@ export type ReportDoc = {
   problems: { new: ReportProblem[]; ongoing: ReportProblem[]; recurring: ReportProblem[]; resolved: Record<string, unknown>[];
               counts: Record<string, number> };
   pattern_shifts: ReportFinding[];
+  /** S5: hours with unusually many tickets that no problem explains. */
+  customer_impact_spikes?: { start: string; end: string; count: number; usual_per_hour: number; common_words?: string[]; keys?: string[] }[];
   actions: { problem_id: string; action: string; why: string; severity: number }[];
   appendix: { method: Record<string, unknown>; health_models: HealthSkillModel[]; rejected: ReportFinding[];
               inconclusive: ReportFinding[]; coverage: { region: string; status: string; reason?: string; [k: string]: unknown }[];
