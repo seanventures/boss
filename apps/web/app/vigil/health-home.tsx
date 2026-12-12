@@ -29,7 +29,7 @@ import {
 import { AreaHead, Empty, Skeleton, useUrlState, writeUrl, type HeadTab } from "../infra/kit";
 import { openDockAbout } from "../../lib/dock-subject";
 import {
-  GRADE_TONE, LEARNING_BASELINE_TIP, availText, contentReadError, dayLabel, isLearningBaseline, keptText, manifestUrl,
+  GRADE_TONE, LEARNING_BASELINE_TIP, availText, checkRows, contentReadError, dayLabel, isLearningBaseline, keptText, manifestUrl,
   openProblems, periodText, reportUrl, runFileUrl, runsUrl, setLegalHold, severityOf, shortDate, tasksUrl,
   suspectsFromReport, timezoneSuspect,
   type HealthSkillModel, type ReportDoc, type ReportProblem, type Sparkline, type TimezoneSuspect, type VigilManifest, type VigilRun,
@@ -414,6 +414,33 @@ function ProblemsView({ run, doc, error, selected, onSelect, onChanged }: {
 
 /** Screen 7: one problem. Its findings in the order they started, each with its validation
  *  checks; tickets; the root cause and the way to ask for one. */
+/** The agent's own reason a root cause failed or came back empty (S5: `reason`/`error`, else the summary). */
+export function rcaReason(card: Record<string, unknown>): string {
+  for (const k of ["reason", "error", "agent_reason", "detail", "summary"]) {
+    const v = card[k];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return "";
+}
+
+/** Who answered: engine · model · cost, and the agent run (linked when the API gives its page). */
+export function RcaMeta({ card }: { card: Record<string, unknown> | null }) {
+  if (!card) return null;
+  const cost = card.cost as { usd?: number; tokens?: number } | number | undefined;
+  const usd = typeof cost === "number" ? cost : cost?.usd;
+  const run = typeof card.agent_run_id === "string" ? card.agent_run_id : "";
+  const href = typeof card.agent_run_url === "string" ? card.agent_run_url : typeof card.agent_run_href === "string" ? card.agent_run_href : "";
+  return (
+    <div className="vg-tags" data-testid="vg-rca-meta">
+      {card.engine ? <span className="vg-tag" title="The engine that ran the root-cause agent">{String(card.engine)}{card.model ? ` · ${String(card.model)}` : ""}</span> : null}
+      {typeof usd === "number" ? <span className="vg-tag">${usd.toFixed(3)}</span> : null}
+      {run ? (href
+        ? <a className="vg-tag" href={href} data-testid="vg-rca-agent-run" title="What the agent read and did, turn by turn">agent run {run.slice(0, 14)}…</a>
+        : <span className="vg-tag vg-mono" data-testid="vg-rca-agent-run" title={`Agent run ${run}`}>agent run {run.slice(0, 14)}…</span>) : null}
+    </div>
+  );
+}
+
 function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged = () => {} }: {
   run: VigilRun; p: ReportProblem; onBack: () => void; suspects?: Record<string, TimezoneSuspect>;
   /** The health skills covering this problem's services (report appendix), for its context and fix. */
@@ -425,6 +452,7 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
   const findings = [...p.findings].sort((a, b) => a.start_ts - b.start_ts);
   const t0 = findings[0]?.start_ts;
   const steps = rootCauseSteps(p.root_cause);
+  const checks = checkRows(findings);
   const ask = (question: string) => openDockAbout({ subject: null, question, role: null, history: "push" });
   return (
     <div className="vg-col" data-testid="vg-problem">
@@ -459,17 +487,21 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
           {p.origin.reason ? <p className="vg-note">{p.origin.reason}</p> : null}
         </Card>
         <Card title="Validation" sub="deterministic checks; an agent only settles disagreements" testId="vg-problem-checks">
-          {findings.some((f) => f.checks.length) ? (
-            <div className="vg-col" style={{ gap: 4 }}>
-              {findings.flatMap((f) => f.checks.map((c, i) => {
-                const ok = c.ok ?? c.passed;
-                return (
-                  <div key={`${f.id}-${i}`} className="vg-head" style={{ justifyContent: "space-between", fontSize: 12.5 }}>
-                    <span>{String(c.name ?? c.check ?? "check")}{findings.length > 1 ? ` · ${f.region}` : ""}{c.detail ? <span className="vg-s"> · {String(c.detail)}</span> : null}</span>
-                    <span style={{ color: ok === false ? "var(--red)" : ok === true ? "var(--green)" : "var(--amber)" }}>{ok === false ? "failed" : ok === true ? "passed" : String(c.verdict ?? "—")}</span>
-                  </div>
-                );
-              }))}
+          {checks.length ? (
+            <div className="vg-table-wrap">
+              <table className="vg-table" data-testid="vg-check-rows">
+                <tbody>
+                  {checks.map((c) => (
+                    <tr key={c.check} data-testid={`vg-check-${c.check}`}>
+                      <td title={c.tip}><b>{c.name}</b>{c.detail ? <div className="vg-s">{c.detail}</div> : null}</td>
+                      <td className="vg-nowrap" title={c.per.length > 1 ? c.per.map((x) => `${x.region ?? "—"}: ${x.result}${x.detail ? ` (${x.detail})` : ""}`).join("\n") : undefined}>
+                        <Pill tone={c.result === "agree" ? "ok" : c.result === "disagree" ? "bad" : c.result === "mixed" ? "warn" : "mut"}
+                              testId={`vg-check-result-${c.check}`}>{c.words}</Pill>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           ) : <p className="vg-note">No validation checks recorded for this problem.</p>}
           {findings.filter((f) => f.adjudicated_by).slice(0, 3).map((f) => (
@@ -488,7 +520,7 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
               </div>
               {typeof p.root_cause?.suggested_fix === "string" && p.root_cause.suggested_fix
                 ? <p className="vg-note" data-testid="vg-rca-fix"><b>Suggested fix:</b> {p.root_cause.suggested_fix as string}</p> : null}
-              {p.root_cause?.engine ? <span className="vg-sub">{String(p.root_cause.engine)}{p.root_cause.model ? ` · ${String(p.root_cause.model)}` : ""}</span> : null}
+              <RcaMeta card={p.root_cause} />
               {run.tombstone ? null : (
                 <div className="vg-acts">
                   <CreateFix runId={run.run_id} p={p} repos={reposFor(models, p.services)} />
@@ -498,11 +530,13 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
             </>
           ) : (
             <>
-              <p className="vg-note" data-testid="vg-rca-none">{p.root_cause
-                ? `${p.root_cause.status === "failed" ? "The investigation could not run" : "The investigation found no root cause"}`
-                  + `${typeof p.root_cause.summary === "string" && p.root_cause.summary ? `: ${p.root_cause.summary}` : "."}`
-                  + `${p.root_cause.engine ? ` (${String(p.root_cause.engine)}${p.root_cause.model ? ` · ${String(p.root_cause.model)}` : ""})` : ""}`
-                : "No root cause yet. Critical problems get one on their own (at most 3 a run); the rest wait for a click."}</p>
+              {p.root_cause ? (
+                <p className="vg-err" role="status" data-testid="vg-rca-none">
+                  <b>{p.root_cause.status === "failed" ? "The investigation could not run" : "The investigation found no root cause"}</b>
+                  {rcaReason(p.root_cause) ? <>: {rcaReason(p.root_cause)}</> : "."}
+                </p>
+              ) : <p className="vg-note" data-testid="vg-rca-none">No root cause yet. Critical problems get one on their own (at most 3 a run); the rest wait for a click.</p>}
+              {p.root_cause ? <RcaMeta card={p.root_cause} /> : null}
               <div className="vg-acts">
                 {run.tombstone ? null : <InvestigateButton runId={run.run_id} problemId={p.id} again={Boolean(p.root_cause)} onDone={onChanged} />}
                 <Btn icon={ChatCircleDots} testId="vg-problem-ask-rca"

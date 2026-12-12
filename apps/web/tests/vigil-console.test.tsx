@@ -25,7 +25,8 @@ import { definitionOf, draftProblems, scheduleCron, scheduleText, type Draft } f
 import { reposFor, skillsFor } from "../app/vigil/problem-actions";
 import { editableText, proposalState } from "../app/vigil/skill-editor";
 import { diffLines } from "../app/vigil/confluence";
-import { countsText, heatRowsFromReport, isDryRun, latestReadable, sparkProps } from "../app/vigil/health-home";
+import { countsText, heatRowsFromReport, isDryRun, latestReadable, rcaReason, sparkProps } from "../app/vigil/health-home";
+import { checkRows, knobProblem, laneState, settingsProblems, settingsServerErrors } from "../lib/vigil";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -728,11 +729,52 @@ describe("S5: health skills, root cause and feedback", () => {
 
   it("says where a skill proposal stands, following its decision", () => {
     expect(proposalState("pending")).toMatchObject({ word: "Waiting for approval", waiting: true });
-    expect(proposalState("approved")).toMatchObject({ word: "Approved: in use", waiting: false });
+    expect(proposalState("approved")).toMatchObject({ word: "In use", waiting: false });
     expect(proposalState("rejected").word).toBe("Rejected");
   });
 
   it("marks each line of a page change", () => {
     expect(diffLines("--- current\n+++ new\n@@ -1 +1 @@\n-old\n+new\n same").map((l) => l.kind)).toEqual(["hunk", "del", "add", "ctx"]);
+  });
+});
+
+describe("acceptance round (BOSSAPP-1679)", () => {
+  it("shows one row per check with its real result across a problem's findings", () => {
+    const rows = checkRows([
+      { region: "eu-west-1", checks: [{ check: "peers", result: "agree", detail: "0 of 4 peers moved" }, { check: "coverage", result: "skipped", detail: "" }] },
+      { region: "na-east-1", checks: [{ check: "peers", result: "disagree", detail: "3 of 4 peers moved" }, { check: "coverage", result: "skipped", detail: "" }] },
+    ] as never);
+    expect(rows.map((r) => [r.name, r.result, r.words])).toEqual([
+      ["Data coverage", "skipped", "not run"], ["Peer regions", "mixed", "supports it in 1 of 2"]]);
+    expect(rows[1].detail).toBe("3 of 4 peers moved");
+  });
+
+  it("checks the registry's ranges before saving, and says the server's refusal once in words", () => {
+    const reg = { knobs: { fdr_q: { label: "False-discovery rate", doc: "", lo: 0.001, hi: 0.2 } }, kinds: {}, aliases: {},
+                  detectors: { baseline_how: { doc: "", params: { weeks: { default: 4, lo: 1, hi: 8, unit: "weeks", doc: "", integer: true } } } },
+                  ensembles: {}, retention_hard_max_days: 365, kind_detectors: {}, kind_primary: {} } as never;
+    expect(knobProblem(reg, "fdr_q", 0.5)).toBe("must be between 0.001 and 0.2; it is 0.5");
+    expect(knobProblem(reg, "detectors.availability.baseline_how.params.weeks", 0)).toBe("must be between 1 and 8 weeks; it is 0");
+    const bad = settingsProblems(reg, { fdr_q: 0.02, detectors: { availability: { baseline_how: { params: { weeks: 0 } } }, latency: { baseline_how: { params: { weeks: 4 } } } } });
+    expect(bad.map((b) => b.label)).toEqual(["availability › baseline_how › weeks"]);
+    const server = "invalid Vigil settings: - detectors.availability.baseline_how.params.weeks: must be between 1 and 8 weeks, got 0"
+      + " - detectors.latency.baseline_how.params.weeks: must be between 1 and 8 weeks, got 0 - fdr_q: must be in (0, 0.2]";
+    expect(settingsServerErrors(server, reg)).toEqual([
+      "baseline_how › weeks (in 2 signal kinds): must be between 1 and 8 weeks, got 0", "False-discovery rate: must be in (0, 0.2]"]);
+    expect(settingsServerErrors("the API answered 500", reg)).toEqual(["the API answered 500"]);
+  });
+
+  it("gives the root-cause agent's own reason when it failed", () => {
+    expect(rcaReason({ status: "incomplete", reason: "codex exited 2: not logged in", summary: "the agent gave no root cause" })).toBe("codex exited 2: not logged in");
+    expect(rcaReason({ status: "incomplete", summary: "the agent gave no root cause" })).toBe("the agent gave no root cause");
+  });
+
+  it("counts collected regions as done, and times a fanned-out step by the clock", () => {
+    expect(["collected", "done", "running", "no_data", "queued"].map(laneState)).toEqual(["done", "done", "running", "failed", "queued"]);
+    const nodes = pipelineNodes({ steps: [{ step_id: "collect_region", kind: "x", status: "completed", started_at: "2026-12-11T10:00:00Z",
+      completed_at: "2026-12-11T10:03:30Z", duration_s: 697, tokens: 0, cost_usd: 0, attempts: 1, items: 12, last_error: null }],
+      lanes: [{ region: "a", tier: 0, index: 0, status: "collected", series: 1, findings: 0, reason: null, seconds: 1 }] } as never);
+    expect(nodes[0].meta).toBe("3 m 30 s");
+    expect(nodes[0].count).toBe("1 / 1 regions");
   });
 });

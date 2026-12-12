@@ -27,7 +27,7 @@ import { Skeleton } from "../infra/kit";
 import { useGate } from "../../components/gated";
 import { showToast } from "../client-forms";
 import {
-  TIER_WORDS, enginesFrom, enginesUrl, getIn, knobDoc, overridesFrom, paramDoc, registryUrl, setIn, settingsHistoryUrl,
+  TIER_WORDS, enginesFrom, enginesUrl, getIn, knobDoc, knobProblem, overridesFrom, settingsProblems, settingsServerErrors, paramDoc, registryUrl, setIn, settingsHistoryUrl,
   settingsUrl, storeHealthUrl,
   type EngineOption, type SettingsHistory, type SettingsObject, type SettingsRegistry, type SettingsView,
 } from "../../lib/vigil";
@@ -63,7 +63,7 @@ export function SettingsTab({ projectId }: { projectId: string }) {
   const viewer = useIdentity().me?.principal_id ?? null;
   const [edited, setEdited] = useState<SettingsObject | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string[] | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const base = view.data?.effective ?? null;
   // A fresh answer replaces the form only while nothing is being edited.
@@ -84,18 +84,20 @@ export function SettingsTab({ projectId }: { projectId: string }) {
   if ("tiers" in overrides) overrides.tiers = edited.tiers;
   const dirty = JSON.stringify(edited) !== JSON.stringify(base);
   const changedPaths = dirty ? countLeaves(overridesFrom(base, edited)) : 0;
+  // CHECKED HERE FIRST (acceptance D-14): the registry's ranges, before anything is sent.
+  const problems = settingsProblems(reg.data, edited);
   const ctx: Ctx = {
     reg: reg.data, edited, base, canEdit: gate.allowed,
-    set: (path, value) => setEdited((cur) => setIn(cur ?? base, path, value)),
+    set: (path, value) => { setError(null); setEdited((cur) => setIn(cur ?? base, path, value)); },
   };
   const save = async () => {
     setBusy(true);
     setError(null);
     const got = await vgWrite<{ org: SettingsView["org"] }>("/v1/vigil/settings",
       { settings: overrides, expected_version: view.data?.org.version ?? 0 }, "Save Vigil settings", "PUT",
-      { done: "Vigil settings saved" });
+      { done: "Vigil settings saved", ownError: true });
     setBusy(false);
-    if (got.ok) { setEdited(null); view.refresh(); } else setError(got.error);
+    if (got.ok) { setEdited(null); view.refresh(); } else setError(settingsServerErrors(got.error, reg.data));
   };
   const org = view.data?.org;
 
@@ -130,10 +132,21 @@ export function SettingsTab({ projectId }: { projectId: string }) {
         <div className="vg-savebar" data-testid="vg-settings-savebar" role="region" aria-label="Unsaved changes">
           <b>{changedPaths} change{changedPaths === 1 ? "" : "s"}</b>
           <span className="vg-sub">Saved as the org's settings. Tasks can still override any of them.</span>
-          {error ? <p className="vg-err" role="alert">{error}</p> : null}
+          {problems.length ? (
+            <div className="vg-err" role="alert" data-testid="vg-settings-problems">
+              <b>Fix {problems.length === 1 ? "this" : `these ${problems.length}`} before saving:</b>
+              <ul style={{ margin: "2px 0 0", paddingLeft: 18 }}>{problems.slice(0, 6).map((x) => <li key={x.path}>{x.label}: {x.text}</li>)}</ul>
+            </div>
+          ) : error?.length ? (
+            <div className="vg-err" role="alert" data-testid="vg-settings-error">
+              <b>Couldn't save: BOSS refused {error.length === 1 ? "this value" : "these values"}.</b>
+              <ul style={{ margin: "2px 0 0", paddingLeft: 18 }}>{error.map((x) => <li key={x}>{x}</li>)}</ul>
+            </div>
+          ) : null}
           <span className="vg-spacer" />
           <Btn icon={X} testId="vg-settings-discard" onClick={() => { setEdited(base); setError(null); }}>Discard</Btn>
-          <Btn icon={FloppyDisk} primary permission="vigil:manage" busy={busy} testId="vg-settings-save" onClick={save}>Save</Btn>
+          <Btn icon={FloppyDisk} primary permission="vigil:manage" busy={busy} disabled={problems.length > 0} testId="vg-settings-save" onClick={save}
+               title={problems.length ? "Fix the values marked in red first" : undefined}>Save</Btn>
         </div>
       ) : null}
     </div>
@@ -163,11 +176,13 @@ function mergeOver(base: SettingsObject, over: SettingsObject): SettingsObject {
 function Knob({ path, ctx, children, label }: { path: string; ctx: Ctx; children: React.ReactNode; label?: string }) {
   const doc = knobDoc(ctx.reg, path);
   const changed = JSON.stringify(getIn(ctx.edited, path)) !== JSON.stringify(getIn(ctx.base, path));
+  const problem = knobProblem(ctx.reg, path, getIn(ctx.edited, path));
   return (
     <div className="vg-knob" data-changed={changed || undefined} data-testid={`vg-knob-${path}`}>
-      <div className="vg-knob-l">{label ?? doc?.label ?? path}<small>{path}</small></div>
+      <div className="vg-knob-l" title={`Setting: ${path}`}>{label ?? doc?.label ?? path}</div>
       <div className="vg-knob-c">
         <div className="vg-knob-in">{children}</div>
+        {problem ? <p className="vg-err" role="alert" data-testid={`vg-bad-${path}`}>{problem}</p> : null}
         {doc?.doc ? <p className="vg-doc">{doc.doc}</p> : null}
       </div>
     </div>
@@ -186,6 +201,7 @@ function NumberIn({ path, ctx, nullable, unit, testId }: { path: string; ctx: Ct
   return (
     <>
       <input className="input" type="number" disabled={!ctx.canEdit} data-testid={testId ?? `vg-in-${path}`}
+             aria-invalid={knobProblem(ctx.reg, path, v) ? true : undefined}
              min={doc?.lo} max={doc?.hi} step={doc?.step ?? "any"} value={v === null || v === undefined ? "" : String(v)}
              placeholder={nullable ? "none" : undefined} aria-label={doc?.label ?? path}
              onChange={(e) => { const n = num(e.target.value); if (n !== null || nullable) ctx.set(path, n); }} />
@@ -357,13 +373,14 @@ function DetectorsCard(ctx: Ctx) {
                   {Object.entries(ps).map(([p, v]) => {
                     const doc = paramDoc(ctx.reg, d, p);
                     const path = `detectors.${kind}.${d}.params.${p}`;
+                    const bad = knobProblem(ctx.reg, path, v);
                     return (
                       <label key={p} className="vg-param" title={doc?.doc} data-testid={`vg-param-${kind}-${d}-${p}`}>
                         <span><b className="vg-mono">{p}</b>{doc?.unit ? <span className="vg-s"> · {doc.unit}</span> : null}</span>
                         <input className="input" disabled={!ctx.canEdit} type="number" step={doc?.integer ? 1 : "any"}
-                               min={doc?.lo} max={doc?.hi} value={v === null || v === undefined ? "" : String(v)}
+                               min={doc?.lo} max={doc?.hi} value={v === null || v === undefined ? "" : String(v)} aria-invalid={bad ? true : undefined}
                                onChange={(e) => { const n = num(e.target.value); if (n !== null) ctx.set(path, n); }} />
-                        {doc?.doc ? <small>{doc.doc}</small> : null}
+                        {bad ? <small className="vg-err" role="alert" data-testid={`vg-bad-${path}`}>{bad}</small> : doc?.doc ? <small>{doc.doc}</small> : null}
                       </label>
                     );
                   })}

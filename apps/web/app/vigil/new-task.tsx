@@ -577,7 +577,9 @@ function ReviewStep({ d, patch, onCreated }: StepProps & { onCreated: (taskId: s
         <dt>Task</dt><dd><b>{d.name}</b>{d.purpose ? <div className="vg-s">{d.purpose}</div> : null}</dd>
         <dt>Signals</dt><dd>{d.signalSet ? `${d.signalSet.name} · ${d.signalSet.signal_count} signals` : <span className="vg-s">none yet</span>}</dd>
         <dt>Regions</dt><dd>{selectorText(d.selector)}</dd>
-        <dt>Health model</dt><dd>Standard (availability first)</dd>
+        <dt>Health model</dt><dd data-testid="vg-review-model">{(d.skills ?? []).length
+          ? `Standard + ${d.skills.length === 1 ? `skill ${d.skills[0]}` : `${d.skills.length} skills (${d.skills.join(", ")})`}`
+          : "Standard (availability first)"}</dd>
         <dt>Covers</dt><dd>
           <select className="input" value={d.periodDays} style={{ maxWidth: 160, minHeight: 30, padding: "4px 8px" }} data-testid="vg-new-period"
                   onChange={(e) => patch({ periodDays: Number(e.target.value) })}>

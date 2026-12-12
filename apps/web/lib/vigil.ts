@@ -734,7 +734,8 @@ export type ReportFinding = {
   id: string; kind: string; direction: string; signal: string | null; region: string | null; service: string | null;
   start: string | null; end: string | null; start_ts: number; end_ts: number; observed: number | null; expected: number | null;
   magnitude_rel: number | null; z: number | null; severity: number; detectors: string[]; verdict: string;
-  checks: { name?: string; check?: string; ok?: boolean; passed?: boolean; detail?: string; verdict?: string; [k: string]: unknown }[];
+  /** verify.py Check.as_dict: {check, result: agree | disagree | skipped, detail}. */
+  checks: { check?: string; result?: string; detail?: string; name?: string; ok?: boolean; passed?: boolean; verdict?: string; [k: string]: unknown }[];
   notes: string[];
   /** S5: who settled a disagreement between the checks, and what it said. */
   adjudicated_by?: string | null;
@@ -931,12 +932,24 @@ export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes">) {
     const w = STEP_WORDS[s.step_id] ?? { name: s.step_id.replace(/_/g, " "), model: false };
     const tok = s.tokens > 0 ? `${s.tokens >= 1000 ? `${(s.tokens / 1000).toFixed(1)}k` : s.tokens} tok · $${s.cost_usd.toFixed(2)}`
       : w.model ? (s.step_id === "root_cause" ? "capped · 0 tok" : "model on ties · 0 tok") : "0 tok";
-    const done = s.step_id === "collect_region" ? view.lanes.filter((l) => l.status === "done" || l.status === "completed").length : null;
+    const done = s.step_id === "collect_region" ? view.lanes.filter((l) => laneState(l.status) === "done").length : null;
+    // Wall-clock time where the step's start and end are known: a fanned-out step's own
+    // duration sums its shards (acceptance D-08: "11 m 37 s" on a 3.5-minute run).
+    const wall = s.started_at && s.completed_at ? (Date.parse(s.completed_at) - Date.parse(s.started_at)) / 1000 : NaN;
     return { key: s.step_id, name: w.name, state: stepState(s.status), model: w.model, tok,
-             meta: durationText(s.duration_s),
+             meta: durationText(Number.isFinite(wall) && wall >= 0 ? wall : s.duration_s),
              count: s.step_id === "collect_region" && view.lanes.length ? `${done} / ${view.lanes.length} regions` : s.items > 1 ? `${s.items} items` : undefined,
              error: s.last_error, attempts: s.attempts };
   });
+}
+
+/** A region lane's state from the pipeline's word for it. */
+export function laneState(status: string): "done" | "running" | "failed" | "queued" {
+  const st = String(status ?? "").toLowerCase();
+  if (["done", "completed", "complete", "collected", "succeeded", "skipped"].includes(st)) return "done";
+  if (["running", "leased", "collecting"].includes(st)) return "running";
+  if (["failed", "not_collected", "deadlettered", "no_data", "error"].includes(st)) return "failed";
+  return "queued";
 }
 
 /** The pipeline's region lanes grouped as the run view draws them (one lane per group, tier order). */
@@ -951,9 +964,7 @@ export function lanesFromPipeline(lanes: PipelineLane[], catalogue: Pick<VigilRe
     const group = [...groups].sort((a, b) => (groupTiers[a] ?? 9) - (groupTiers[b] ?? 9) || a.localeCompare(b))[0];
     const name = group ?? `Tier ${tier}`;
     const lane = out.get(name) ?? { name, tier: group ? (groupTiers[group] ?? tier) : tier, regions: [] };
-    const st = l.status.toLowerCase();
-    const state = ["done", "completed", "collected"].includes(st) ? "done" : st === "running" ? "running"
-      : ["failed", "not_collected", "deadlettered"].includes(st) ? "failed" : "queued";
+    const state = laneState(l.status);
     lane.regions.push({ key, state });
     out.set(name, lane);
   }
@@ -1003,4 +1014,134 @@ export function skillContextFor(model: HealthSkillModel | null | undefined, serv
   const mine = (e: { service?: string } | string) => typeof e === "string" || !e.service || e.service === "*" || services.includes(e.service);
   return { repos: (inv.repos ?? []).filter(mine), logs: (inv.logs ?? []).filter(mine), hosts: (inv.hosts ?? []).filter(mine),
            runbooks: (inv.runbooks ?? []).filter(mine), owners: (inv.owners ?? []).filter((o) => mine(o as { service?: string })) };
+}
+
+
+// ── settings: ranges checked in the console before saving; the server's errors said once ───────
+
+export type SettingsProblem = { path: string; label: string; text: string };
+
+function rangeText(v: unknown, lo: number | undefined, hi: number | undefined, unit: string | undefined, integer?: boolean): string | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  const u = unit ? ` ${unit}` : "";
+  if (!Number.isFinite(n)) return "must be a number";
+  if (integer && !Number.isInteger(n)) return "must be a whole number";
+  if (lo !== undefined && hi !== undefined && (n < lo || n > hi)) return `must be between ${lo} and ${hi}${u}; it is ${n}`;
+  if (lo !== undefined && n < lo) return `must be at least ${lo}${u}; it is ${n}`;
+  if (hi !== undefined && n > hi) return `must be at most ${hi}${u}; it is ${n}`;
+  return null;
+}
+
+/** One knob's range problem (registry lo/hi), or null. Detector params read the detector's doc. */
+export function knobProblem(reg: SettingsRegistry | null | undefined, path: string, value: unknown): string | null {
+  if (!reg) return null;
+  const m = /^detectors\.[^.]+\.([^.]+)\.params\.([^.]+)$/.exec(path);
+  if (m) {
+    const d = paramDoc(reg, m[1], m[2]);
+    return d ? rangeText(value, d.lo, d.hi, d.unit, d.integer) : null;
+  }
+  const k = knobDoc(reg, path);
+  return k ? rangeText(value, k.lo, k.hi, k.unit) : null;
+}
+
+/** Every out-of-range value in the edited settings, in words, one per field. */
+export function settingsProblems(reg: SettingsRegistry | null | undefined, edited: Record<string, unknown> | null): SettingsProblem[] {
+  if (!reg || !edited) return [];
+  const out: SettingsProblem[] = [];
+  for (const [path, doc] of Object.entries(reg.knobs)) {
+    if (doc.lo === undefined && doc.hi === undefined) continue;
+    if (path.startsWith("tiers.")) {
+      const field = path.slice(6);
+      for (const t of Object.keys((edited.tiers as Record<string, unknown>) ?? {})) {
+        const p = `tiers.${t}.${field}`;
+        const text = knobProblem(reg, p, getIn(edited, p));
+        if (text) out.push({ path: p, label: `Tier ${t}: ${doc.label}`, text });
+      }
+      continue;
+    }
+    const text = knobProblem(reg, path, getIn(edited, path));
+    if (text) out.push({ path, label: doc.label, text });
+  }
+  const dets = (edited.detectors ?? {}) as Record<string, Record<string, unknown>>;
+  for (const [kind, byDet] of Object.entries(dets)) {
+    for (const [det, conf] of Object.entries(byDet ?? {})) {
+      const params = ((conf as { params?: Record<string, unknown> })?.params ?? {}) as Record<string, unknown>;
+      for (const [p, v] of Object.entries(params)) {
+        const path = `detectors.${kind}.${det}.params.${p}`;
+        const text = knobProblem(reg, path, v);
+        if (text) out.push({ path, label: `${kind} › ${det} › ${p}`, text });
+      }
+    }
+  }
+  return out;
+}
+
+/** The server's "invalid Vigil settings: - path: why - path: why" as plain lines: each field named
+ *  in words, and one detector parameter wrong in many signal kinds said once. */
+export function settingsServerErrors(text: string | null | undefined, reg: SettingsRegistry | null | undefined): string[] {
+  const raw = String(text ?? "").replace(/^[^:]*invalid Vigil settings:\s*/i, "");
+  const parts = raw.split(/(?:^|\s+|\n)-\s+(?=[\w.*[\]]+:\s)/).map((x) => x.trim()).filter(Boolean);
+  if (parts.length <= 1 && !/^[\w.[\]]+:\s/.test(parts[0] ?? "")) return raw.trim() ? [raw.trim()] : [];
+  const grouped = new Map<string, { label: string; why: string; kinds: Set<string> }>();
+  for (const part of parts) {
+    const at = part.indexOf(":");
+    const path = part.slice(0, at).trim();
+    const why = part.slice(at + 1).trim().replace(/\s+/g, " ");
+    const m = /^detectors\.([^.]+)\.([^.]+)\.params\.([^.]+)$/.exec(path);
+    const label = m ? `${m[2]} › ${m[3]}` : knobDoc(reg, path)?.label ?? path;
+    const key = `${label}|${why.replace(/,? got .*$/, "")}`;
+    const g = grouped.get(key) ?? { label, why, kinds: new Set<string>() };
+    if (m) g.kinds.add(m[1]);
+    grouped.set(key, g);
+  }
+  return [...grouped.values()].map((g) => `${g.label}${g.kinds.size > 1 ? ` (in ${g.kinds.size} signal kinds)` : g.kinds.size === 1 ? ` (${[...g.kinds][0]})` : ""}: ${g.why}`);
+}
+
+
+// ── validation: one row per check across a problem's findings ─────────────────────────────────
+
+const CHECK_WORDS: Record<string, { name: string; tip: string }> = {
+  requery: { name: "Finer requery", tip: "Read again at a finer step: does the deviation hold?" },
+  changepoint: { name: "Change point", tip: "Is there a real level change at the start?" },
+  coverage: { name: "Data coverage", tip: "Was enough of the window collected?" },
+  alternate_source: { name: "Second source", tip: "Does another source for the same signal agree?" },
+  baseline: { name: "Baseline", tip: "Is the baseline itself healthy (not a bad or holiday week)?" },
+  peers: { name: "Peer regions", tip: "Did peer regions move the same way at the same time?" },
+  changes: { name: "Known changes", tip: "A deploy, maintenance window or holiday around the window" },
+  exclusions: { name: "Exclusion windows", tip: "Is the window inside one a person set as expected?" },
+};
+const CHECK_ORDER = Object.keys(CHECK_WORDS);
+export type CheckResult = "agree" | "disagree" | "skipped";
+export type CheckRow = { check: string; name: string; tip: string; result: CheckResult | "mixed"; words: string;
+                         detail: string; per: { region: string | null; result: CheckResult; detail: string }[] };
+
+function resultOf(c: ReportFinding["checks"][number]): CheckResult {
+  const r = String(c.result ?? c.verdict ?? "").toLowerCase();
+  if (r === "agree" || c.ok === true || c.passed === true) return "agree";
+  if (r === "disagree" || c.ok === false || c.passed === false) return "disagree";
+  return "skipped";
+}
+const RESULT_WORDS: Record<CheckResult, string> = { agree: "supports it", disagree: "argues against it", skipped: "not run" };
+
+export function checkRows(findings: Pick<ReportFinding, "region" | "checks">[]): CheckRow[] {
+  const by = new Map<string, CheckRow["per"]>();
+  for (const f of findings) {
+    for (const c of f.checks ?? []) {
+      const key = String(c.check ?? c.name ?? "check");
+      const list = by.get(key) ?? [];
+      list.push({ region: f.region ?? null, result: resultOf(c), detail: String(c.detail ?? "") });
+      by.set(key, list);
+    }
+  }
+  const rank = (k: string) => { const i = CHECK_ORDER.indexOf(k); return i < 0 ? CHECK_ORDER.length : i; };
+  return [...by.entries()].sort((a, b) => rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0])).map(([check, per]) => {
+    const w = CHECK_WORDS[check] ?? { name: check.replace(/_/g, " "), tip: "" };
+    const kinds = new Set(per.map((x) => x.result));
+    const result: CheckRow["result"] = kinds.size === 1 ? per[0].result : "mixed";
+    const agree = per.filter((x) => x.result === "agree").length;
+    const words = result === "mixed" ? `supports it in ${agree} of ${per.length}` : RESULT_WORDS[result as CheckResult];
+    const first = per.find((x) => x.result === "disagree") ?? per.find((x) => x.detail) ?? per[0];
+    return { check, name: w.name, tip: w.tip, result, words, detail: first?.detail ?? "", per };
+  });
 }
