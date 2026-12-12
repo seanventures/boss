@@ -21,13 +21,13 @@ import numpy as np
 from ..series import SeriesKey
 
 FindingKind = Literal["anomaly", "pattern_shift", "leak", "saturation", "peer_outlier",
-                      "chronic_burn"]
+                      "chronic_burn", "threshold", "spike"]
 FINDING_KINDS: tuple[str, ...] = ("anomaly", "pattern_shift", "leak", "saturation", "peer_outlier",
-                                  "chronic_burn")
+                                  "chronic_burn", "threshold", "spike")
 # Kinds that describe a standing condition, not an incident: never grouped into problems and
 # never counted as lost availability or anomaly load (they belong under SLO risk and alert
 # hygiene in the report).
-NOT_INCIDENTS = frozenset({"pattern_shift", "chronic_burn"})
+NOT_INCIDENTS = frozenset({"pattern_shift", "chronic_burn", "spike"})
 
 
 @dataclass
@@ -35,7 +35,7 @@ class Finding:
     id: str                 # stable hash of key+start+detector set
     key: SeriesKey
     kind: Literal["anomaly", "pattern_shift", "leak", "saturation", "peer_outlier",
-                  "chronic_burn"]
+                  "chronic_burn", "threshold", "spike"]
     direction: Literal["up", "down"]
     start: int; end: int; peak_ts: int     # epoch s  # noqa: E702
     observed: float; expected: float; band_lo: float; band_hi: float  # noqa: E702
@@ -49,6 +49,12 @@ class Finding:
     # True when the window only traces a weekly pattern shift (a reshaped week at a normal
     # level): reported, but not lost traffic or availability and not an incident.
     explained: bool = False
+    # Grafana thresholds (``kind`` threshold or spike): which line ("sev2" | "sev3") and its
+    # value. ``below_threshold`` marks a statistical finding on a signal with lines that never
+    # reached its Sev3 (or Sev2) line: a drift worth knowing, not a breach.
+    sev: Optional[str] = None
+    line: Optional[float] = None
+    below_threshold: bool = False
 
     def sort_key(self) -> tuple:
         """Most severe first, then earliest, then by series and kind; ids break any tie."""
@@ -63,7 +69,9 @@ class Finding:
                 "magnitude_rel": _f(self.magnitude_rel), "duration_s": self.duration_s,
                 "detectors": {k: _f(v) for k, v in sorted(self.detectors.items())},
                 "severity": self.severity, "notes": list(self.notes),
-                "learning_baseline": self.learning_baseline, "explained": self.explained}
+                "learning_baseline": self.learning_baseline, "explained": self.explained,
+                "sev": self.sev, "line": _f(self.line) if self.line is not None else None,
+                "below_threshold": self.below_threshold}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Finding":
@@ -78,7 +86,9 @@ class Finding:
                    detectors={k: float(v) for k, v in d.get("detectors", {}).items()},
                    severity=int(d["severity"]), notes=list(d.get("notes", [])),
                    learning_baseline=bool(d.get("learning_baseline", False)),
-                   explained=bool(d.get("explained", False)))
+                   explained=bool(d.get("explained", False)), sev=d.get("sev"),
+                   line=None if d.get("line") is None else float(d["line"]),
+                   below_threshold=bool(d.get("below_threshold", False)))
 
 
 def _f(x: float) -> Optional[float]:
