@@ -34,6 +34,8 @@ code task on the owning repository with the card as its brief.
 """
 from __future__ import annotations
 
+from . import runlog
+
 import time
 from typing import Any, Mapping, Optional, Sequence
 
@@ -332,6 +334,8 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
                                    "exceeded; investigate it on demand"})
             continue
         facts = context_for(connection, folder, scope, problems[pid], cards[pid], hashes)
+        runlog.say(f"root cause {pid} · investigating on {rc.engine}{' (' + rc.model + ')' if rc.model else ''}"
+                   f" · {len(done) + 1} of {len(problem_ids)}", problem=pid)
         try:
             ans = agents.run_agent(
                 connection, app_settings, str(scope.get("project_id") or ""),
@@ -341,7 +345,14 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
                      "step_id": "root_cause" if not on_demand else f"investigate:{pid}"},
                 actor=actor, max_steps=16)
             card = card_from(ans, problems[pid], facts, hashes)
+            runlog.say(f"root cause {pid} · {card.get('status')} · {int(ans.tokens or 0)} tok · "
+                       f"${float(ans.cost_usd or 0):.3f}"
+                       + (f" · {runlog.clip(card.get('agent_reason'), 160)}" if card.get('agent_reason') else ""),
+                       problem=pid, agent_run=ans.agent_run_id,
+                       level="info" if card.get("status") == "proposed" else "warn")
         except Exception as error:  # noqa: BLE001 — the card says why; the run goes on
+            runlog.say(f"root cause {pid} · could not run · {runlog.error_words(error)}",
+                       level="error", problem=pid)
             card = _failed_card(pid, str(error), rc)
         path = f"rca/{pl.fs_name(pid)}.json"
         earlier = pl.read_json(folder, path)
@@ -452,8 +463,13 @@ def on_demand(connection: Any, app_settings: Any, org_id: str, run_id: str, prob
     # THE ENGINE AND MODEL SET NOW, not the ones the run started with (acceptance D-15): a
     # person who switched root cause to another engine and pressed Investigate gets that one.
     current = settings_store.resolved(connection, org_id).root_cause
-    got = investigate(connection, app_settings, folder, scope, [problem_id], on_demand=True,
-                      actor=actor, root_cause=current)
+    # The on-demand investigation logs into the run's folder too (runlog.py), flushed before
+    # the folder is sealed again below.
+    log = runlog.for_folder(folder, "investigate")
+    log.line(f"investigate {problem_id} · asked by a person")
+    with runlog.logging_to(log):
+        got = investigate(connection, app_settings, folder, scope, [problem_id], on_demand=True,
+                          actor=actor, root_cause=current)
     if got["skipped"]:
         raise RootCauseError(got["skipped"][0]["why"], 404)
     card = got["cards"].get(problem_id) or {}

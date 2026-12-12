@@ -21,11 +21,13 @@ import { ArrowLeft, FlowArrow } from "@phosphor-icons/react";
 import { Empty, Skeleton } from "../infra/kit";
 import {
   contentReadError, fmtBytes, groupsUrl, lanesFor, lanesFromPipeline, periodText, pipelineNodes, regionsInScope, regionsUrl,
-  runFileUrl, runUrl, settingsUrl, stepsFromFiles, taskPipelineUrl, taskRunsUrl, taskUrl, type VigilTask,
+  errorLine, runFileUrl, runUrl, settingsUrl, stepsFromFiles, taskPipelineUrl, taskRunsUrl, taskUrl, type VigilTask,
   type PipelineView, type SettingsView, type TaskRun, type VigilGroup, type VigilRegion, type VigilRun,
 } from "../../lib/vigil";
 import { Btn, Card, Lanes, Pill, Pipeline, ReadError, StoreLine, useHere, useVigilRead } from "./kit";
 import { NotConnected, useConnections } from "./connections";
+import { ProgressHeader, RunLogPanel, useRunLog } from "./run-log";
+import { useGate } from "../../components/gated";
 import { HIDDEN_RUN, RunState, countsText, useRunJson, useRunManifest, useTaskNames } from "./health-home";
 
 /** The file-derived step that holds each pipeline step's evidence once the folder is sealed. */
@@ -55,6 +57,10 @@ export function RunView({ runId, workflowRunId, taskId, projectId, onBack }: {
   const groups = useVigilRead<{ groups: VigilGroup[] }>(groupsUrl(), 300_000);
   const settings = useVigilRead<SettingsView>(settingsUrl(), 300_000);
   const [step, setStep] = useState<string | null>(null);
+  // THE RUN AS IT RUNS (operator 2026-12-12): its log, followed live, and a progress header.
+  const logRunId = runId ?? pv?.vigil_run_id ?? null;
+  const log = useRunLog(logRunId, live);
+  const canContent = useGate("run_content:read").allowed;
   // THE PUBLISH STEP SAYS WHY (acceptance D-22): a task that publishes to Confluence with no
   // Confluence connected gets the way to connect one, not a silent skip.
   const taskDef = useVigilRead<{ task: VigilTask }>(task ? taskUrl(task) : null, 300_000);
@@ -113,6 +119,7 @@ export function RunView({ runId, workflowRunId, taskId, projectId, onBack }: {
       </div>
       <ReadError error={pipeline.errorStatus === 404 ? null : pipeline.error} onRetry={pipeline.refresh} what="The run's steps" />
       <ReadError error={contentReadError(manifest.errorStatus, manifest.error)} onRetry={manifest.refresh} what="This run's files" />
+      <ProgressHeader pv={pv} log={log.lines} live={live} />
       <Pipeline nodes={nodes} selected={step} onSelect={(k) => setStep((cur) => (cur === k ? null : k))} />
       {wantsConfluence && conn.docs === 0 ? (
         <NotConnected what="Confluence" testId="vg-run-no-confluence" focus="documents"
@@ -120,7 +127,10 @@ export function RunView({ runId, workflowRunId, taskId, projectId, onBack }: {
       ) : null}
       {shown ? (
         <Card title={`${shown.name}: evidence`} sub={shown.model ? "may call a model" : "no model"} testId="vg-run-evidence">
-          {shown.error ? <p className="vg-err" role="alert">{shown.error}</p> : null}
+          {shown.error ? (
+            <p className="vg-err" role="alert" data-testid="vg-run-step-error" title={canContent ? undefined : "The full text needs permission to read run content"}>
+              {canContent ? shown.error : errorLine(shown.error)}</p>
+          ) : null}
           {shown.attempts > 1 ? <p className="vg-note">{shown.attempts} attempts.</p> : null}
           {evidence?.files.length && runId ? (
             <div className="vg-tags">
@@ -134,6 +144,7 @@ export function RunView({ runId, workflowRunId, taskId, projectId, onBack }: {
           ) : <p className="vg-note">{sealed ? "This step wrote no files in this run." : "Its files can be opened once the run is sealed."}</p>}
         </Card>
       ) : null}
+      {logRunId ? <RunLogPanel state={log} /> : null}
       <Card title="Regions" testId="vg-run-regions">
         {lanes.length ? <Lanes lanes={lanes} /> : <p className="vg-note">The regions show once the run has scoped them.</p>}
         {notCollected.length ? (

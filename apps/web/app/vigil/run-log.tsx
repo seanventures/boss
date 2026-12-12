@@ -1,0 +1,190 @@
+"use client";
+
+/**
+ * THE RUN, AS IT RUNS (operator, 2026-12-12: "This view does not show clear progress of the work …
+ * it will be better if we can monitor the run - like printing the logs in the UI").
+ *
+ *   Step 3 of 10 · Collect + Detect · collect eu-west-1 · 36 series · 4 findings        42 %
+ *   ████████░░░░░░░░░░  elapsed 4 m 10 s · about 3 m left in Collect
+ *
+ *   Run log   [All] [collect] [validate] [root cause]  region ▾  [Errors only] [Following] [Copy]
+ *   14:02:11  collect   us-east-1  collect us-east-1 · 36 series · 4 findings · 12.3 s
+ *   14:02:40  validate             validate F-7 → agent (claude_code/sonnet) · 1 of 3
+ *
+ * The log is read from the run's folder (GET /v1/vigil/runs/{run}/log, by cursor, every 2 s while
+ * the run runs; run content, so it needs run_content:read). The header reads S4's pipeline view
+ * for the steps and lanes, and the newest log line for what the step is doing now.
+ */
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, Copy, Warning } from "@phosphor-icons/react";
+
+import {
+  clockText, durationText, filterLog, logText, mergeLog, runLogUrl, runProgress,
+  type LogLine, type LogPage, type PipelineView, type RunProgress,
+} from "../../lib/vigil";
+import { Btn, Card, Chip, Pill } from "./kit";
+import { showToast } from "../client-forms";
+
+const POLL_MS = 2_000;
+
+export type RunLogState = { lines: LogLine[]; running: boolean; error: string | null; denied: boolean; truncated: boolean; loaded: boolean };
+
+/** The run's log, followed by cursor while the run runs; one last read when it ends. */
+export function useRunLog(runId: string | null, live: boolean): RunLogState {
+  const [state, setState] = useState<RunLogState>({ lines: [], running: live, error: null, denied: false, truncated: false, loaded: false });
+  const cursor = useRef(0);
+  useEffect(() => {
+    cursor.current = 0;
+    setState({ lines: [], running: live, error: null, denied: false, truncated: false, loaded: false });
+  }, [runId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!runId) return undefined;
+    let stop = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const tick = async () => {
+      if (stop) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        timer = setTimeout(tick, POLL_MS);
+        return;
+      }
+      let more = live;
+      try {
+        const r = await fetch(runLogUrl(runId, cursor.current), { cache: "no-store", credentials: "same-origin" });
+        if (r.status === 403 || r.status === 404) {
+          setState((s) => ({ ...s, denied: true, loaded: true, error: null }));
+          return;
+        }
+        if (!r.ok) throw new Error(`the API answered ${r.status}`);
+        const page = (await r.json()) as LogPage;
+        cursor.current = Math.max(cursor.current, page.cursor || 0);
+        more = page.running;
+        setState((s) => ({ lines: mergeLog(s.lines, page.lines ?? []), running: page.running, error: null, denied: false,
+                           truncated: s.loaded ? s.truncated : page.truncated, loaded: true }));
+      } catch (error) {
+        setState((s) => ({ ...s, loaded: true, error: error instanceof Error ? error.message : String(error) }));
+      }
+      if (!stop && more) timer = setTimeout(tick, POLL_MS);
+    };
+    void tick();
+    return () => { stop = true; if (timer) clearTimeout(timer); };
+  }, [runId, live]);
+  return state;
+}
+
+/** Ticks every second while `on`, so elapsed time and the ETA move between polls. */
+function useNow(on: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!on) return undefined;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [on]);
+  return now;
+}
+
+export function ProgressHeader({ pv, log, live }: { pv: PipelineView | null; log: LogLine[]; live: boolean }) {
+  const now = useNow(live);
+  const p: RunProgress = useMemo(() => runProgress(pv, log, now), [pv, log, now]);
+  const tone = p.state === "failed" ? "bad" : p.state === "waiting" ? "warn" : p.state === "done" ? "ok" : "info";
+  return (
+    <section className="vg-card vg-pad vg-col vg-progress" data-state={p.state} data-testid="vg-progress" aria-live="polite">
+      <div className="vg-head" style={{ gap: 8 }}>
+        <Pill tone={tone} testId="vg-progress-step">{p.state === "done" ? `All ${p.total} steps done` : `Step ${p.index} of ${p.total}`}</Pill>
+        <b>{p.name}</b>
+        <span className="vg-progress-doing" data-testid="vg-progress-doing" title={p.doing}>{p.doing}</span>
+        <span className="vg-spacer" />
+        <b className="vg-mono" data-testid="vg-progress-percent">{p.percent} %</b>
+      </div>
+      <div className="vg-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={p.percent}
+           aria-label={`Run progress: ${p.percent} percent`}>
+        <i style={{ width: `${p.percent}%` }} data-state={p.state} />
+      </div>
+      <span className="vg-sub" data-testid="vg-progress-time">
+        {p.elapsedS !== null ? `elapsed ${durationText(p.elapsedS)}` : "not started yet"}{p.etaText ? ` · ${p.etaText}` : ""}
+      </span>
+      {p.problem ? (
+        <p className={p.state === "failed" ? "vg-err" : "vg-note"} role={p.state === "failed" ? "alert" : "status"} data-testid="vg-progress-problem">
+          <Warning size={14} aria-hidden /> <b>{p.problem.words}</b> {p.problem.todo}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+const STEP_LABEL: Record<string, string> = {
+  scope: "scope", collect_region: "collect", fan_in: "group", validate: "validate", impact: "impact", render: "render",
+  publish: "publish", root_cause: "root cause", learn: "learn", investigate: "investigate",
+};
+
+export function RunLogPanel({ state, testId = "vg-run-log" }: { state: RunLogState; testId?: string }) {
+  const [step, setStep] = useState<string | null>(null);
+  const [region, setRegion] = useState<string | null>(null);
+  const [errorsOnly, setErrorsOnly] = useState(false);
+  const [follow, setFollow] = useState(true);
+  const box = useRef<HTMLDivElement>(null);
+  const steps = useMemo(() => [...new Set(state.lines.map((l) => l.step))], [state.lines]);
+  const regions = useMemo(() => [...new Set(state.lines.map((l) => l.region).filter(Boolean) as string[])].sort(), [state.lines]);
+  const shown = useMemo(() => filterLog(state.lines, { step, region, errorsOnly }), [state.lines, step, region, errorsOnly]);
+  useEffect(() => {
+    const el = box.current;
+    if (el && follow) el.scrollTop = el.scrollHeight;
+  }, [shown, follow]);
+  const onScroll = () => {
+    const el = box.current;
+    if (!el) return;
+    const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    if (atEnd !== follow) setFollow(atEnd);
+  };
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(logText(shown));
+      showToast("success", `Copied ${shown.length} line${shown.length === 1 ? "" : "s"}`);
+    } catch {
+      showToast("error", "Couldn't copy: the browser refused the clipboard. Select the lines and copy them by hand.");
+    }
+  };
+  if (state.denied) {
+    return (
+      <Card title="Run log" testId={testId}>
+        <p className="vg-note" data-testid={`${testId}-denied`}>The run's log can carry findings and values, so it needs permission to read run content (run_content:read).</p>
+      </Card>
+    );
+  }
+  return (
+    <Card title="Run log" sub={state.running ? "live · new lines every 2 s" : state.loaded ? "the run has ended" : "loading"} testId={testId}
+          actions={(
+            <span className="vg-acts">
+              <Chip on={follow} onClick={() => { setFollow(true); const el = box.current; if (el) el.scrollTop = el.scrollHeight; }}
+                    testId={`${testId}-follow`} title="Keep the newest line in view">
+                <ArrowDown size={12} aria-hidden /> {follow ? "Following" : "Follow"}</Chip>
+              <Btn icon={Copy} testId={`${testId}-copy`} onClick={copy} title="Copy the lines shown, as text" disabled={!shown.length}>Copy</Btn>
+            </span>
+          )}>
+      <div className="vg-chips" role="group" aria-label="Filter the log" data-testid={`${testId}-filters`}>
+        <Chip on={!step} onClick={() => setStep(null)} testId={`${testId}-step-all`}>All steps</Chip>
+        {steps.map((s) => <Chip key={s} on={step === s} onClick={() => setStep(step === s ? null : s)} testId={`${testId}-step-${s}`}>{STEP_LABEL[s] ?? s}</Chip>)}
+        {regions.length ? (
+          <select className="input vg-log-region" value={region ?? ""} onChange={(e) => setRegion(e.target.value || null)}
+                  aria-label="Region" data-testid={`${testId}-region`}>
+            <option value="">All regions</option>
+            {regions.map((r) => <option key={r} value={r}>{r}</option>)}
+          </select>
+        ) : null}
+        <Chip on={errorsOnly} onClick={() => setErrorsOnly((v) => !v)} testId={`${testId}-errors`}>Errors only</Chip>
+      </div>
+      {state.error ? <p className="vg-err" role="alert">Couldn't read the run's log: {state.error}. It tries again by itself.</p> : null}
+      {state.truncated ? <p className="vg-note">The earliest lines are not shown: the log is long. Copy the run folder's log/ files for all of it.</p> : null}
+      <div className="vg-log" ref={box} onScroll={onScroll} role="log" aria-live="off" tabIndex={0} data-testid={`${testId}-lines`}>
+        {shown.length ? shown.map((l) => (
+          <div key={l.id} className="vg-log-l" data-level={l.level} data-testid="vg-log-line">
+            <span className="vg-log-t">{clockText(l.t)}</span>
+            <span className="vg-log-s">{STEP_LABEL[l.step] ?? l.step}</span>
+            <span className="vg-log-m">{l.msg}
+              {typeof l.agent_run === "string" && l.agent_run ? <span className="vg-log-a" title={`Agent run ${l.agent_run}: its turns, tools and tokens`}> · agent run {l.agent_run.slice(0, 14)}…</span> : null}
+            </span>
+          </div>
+        )) : <span className="vg-sub">{state.loaded ? (state.lines.length ? "No line matches these filters." : "No lines yet: the steps write here as they work.") : "Reading the log…"}</span>}
+      </div>
+    </Card>
+  );
+}

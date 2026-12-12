@@ -26,6 +26,8 @@ than the retention period is kept in BOSS).
 """
 from __future__ import annotations
 
+from . import runlog
+
 import hashlib
 import json
 import math
@@ -256,10 +258,11 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
         for attempt in range(max(1, attempts)):
             try:
                 res = query_pushdown(source, sq, q_start, p_end, step, dims, weekly=False)
-                got += [s.copy(meta=sq.meta) for s in res.level
-                        if (s.key.region in (None, key))]
+                mine = [s.copy(meta=sq.meta) for s in res.level if (s.key.region in (None, key))]
+                got += mine
                 pushed += int(res.pushed_down)
                 last = None
+                runlog.say(f"query {sq.id} · {len(mine)} series", region=key)
                 break
             except SourceError as error:
                 last = error
@@ -271,6 +274,8 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
                 sleep(min(2.0 ** attempt, 8.0))
         if last is not None:
             reason = getattr(last, "reason", "error")
+            runlog.say(f"query {sq.id} failed · {reason} · "
+                       f"{runlog.clip(getattr(last, 'message', last), 160)}", level="warn", region=key)
             failed.append({"signal": sq.id, "reason": reason,
                            "detail": str(getattr(last, "message", last))[:300]})
     # Pin the region on every series (a source that does not label it still answered for it).

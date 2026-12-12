@@ -115,14 +115,82 @@ def run(key: str, connection: Any, ctx: Any, project_id: str, step: Mapping[str,
 
         app_settings = get_settings()
     fn = _HANDLERS[key]
+    from . import runlog
+
+    log = None if key in _UNLOGGED_START else _open_log(connection, app_settings, key, context, inputs)
+    if log is not None and key not in _SAYS_OWN_START:
+        log.line(f"{runlog.STEP_WORDS.get(key, key)} started")
+    t0 = time.monotonic()
     try:
-        out = fn(connection, app_settings, project_id, dict(context), dict(inputs))
+        with runlog.logging_to(log):
+            out = fn(connection, app_settings, project_id, dict(context), dict(inputs))
     except NothingToReview as why:
         # No task: an empty review (the for_each goes through no regions), said on every step.
         empty = {"regions": [], "region_count": 0, "concurrency": 1} if key == "vigil.scope" else {}
         return {"capability": key, "tool": None, "status": "not_applicable", "note": str(why),
                 **empty}
+    except Exception as error:
+        if log is not None and not _is_wait(error):
+            log.line(f"{runlog.STEP_WORDS.get(key, key)} failed · {runlog.error_words(error)}",
+                     level="error")
+            log.flush()
+        raise
+    _log_end(connection, app_settings, key, context, inputs, out, log,
+             seconds=time.monotonic() - t0)
     return {"capability": key, "tool": None, "status": out.pop("status", "succeeded"), **out}
+
+
+# ── the run log (runlog.py): every step's start, end and error, in the run's folder ──────────
+
+#: The scope step makes the run (its folder exists only after it); a demo load has no run.
+_UNLOGGED_START = ("vigil.scope", "vigil.demo_load")
+#: A collect says it started once it holds a collect slot (a wait is retried, never logged).
+_SAYS_OWN_START = ("vigil.collect_region",)
+#: Learn seals the folder: nothing may be written after it (it flushes its own lines first).
+_NO_END_LINE = ("vigil.learn", "vigil.demo_load")
+
+
+def _is_wait(error: BaseException) -> bool:
+    return type(error).__name__ == "CapabilityWaitError"
+
+
+def _open_log(connection, app_settings, key, context, inputs, run_id=None):
+    """The step's writer on its run's folder, or None (no run yet, or the folder is gone)."""
+    from . import runlog, runs
+
+    try:
+        rid = run_id or _vigil_run_id(context, inputs)
+        row = runs.row(connection, rid)
+        if not row:
+            return None
+        store, prefix = runs.folder_of(app_settings, row)
+    except Exception:  # noqa: BLE001 — no log is never a reason to fail a step
+        return None
+    step = key.split(".", 1)[-1]
+    log = runlog.RunLog(store, prefix, step)
+    if key == "vigil.collect_region":
+        item = inputs.get("region") or context.get("item") or {}
+        idx = item.get("index") if isinstance(item, Mapping) else None
+        if idx is not None:
+            log.shard = runlog.shard_name(step, f"r{int(idx):04d}")
+    return log
+
+
+def _log_end(connection, app_settings, key, context, inputs, out, log, *, seconds) -> None:
+    from . import runlog
+
+    if key in _NO_END_LINE or out.get("status") == "not_applicable":
+        return
+    if log is None and key == "vigil.scope" and out.get("vigil_run_id"):
+        log = _open_log(connection, app_settings, key, context, inputs,
+                        run_id=str(out["vigil_run_id"]))
+    if log is None:
+        return
+    level = "error" if str(out.get("status") or "").lower() == "failed" else "info"
+    if key == "vigil.collect_region" and not out.get("collected"):
+        level = "warn"
+    log.line(runlog.summary(key, out, region=log.region, seconds=seconds), level=level)
+    log.flush()
 
 
 def _vigil_run_id(context: Mapping[str, Any], inputs: Mapping[str, Any]) -> str:
@@ -184,6 +252,12 @@ def _collect_step(connection, app_settings, project_id, context, inputs) -> dict
     index = int(item["index"])
     region = (scope.get("regions") or [])[index]
     slot = take_cpu_slot(connection, _settings_of(scope), index=index)
+    from . import runlog
+
+    log = runlog.current()
+    if log is not None:
+        log.region = str(region.get("key") or "")
+    runlog.say(f"collect {region.get('key')} · started · {len(scope.get('signals') or [])} signals · slot {slot}")
     t0 = time.monotonic()
     try:
         source = tasks.source_for_scope(connection, app_settings, scope)
@@ -197,10 +271,12 @@ def _collect_step(connection, app_settings, project_id, context, inputs) -> dict
             settings = _settings_of(scope)
             detected = pl.detect_region(region, got["series"], got["baseline"], settings)
             findings = detected["findings"]
+            runlog.say(f"detect {region.get('key')} · {len(got['series'])} series · {len(findings)} findings")
             health = pl.region_health(got["series"], got["baseline"], findings, settings, scope)
             cov = pl.write_region(folder, region["key"], got, detected, health)
     except Exception as error:  # noqa: BLE001 — a region never fails the run (DESIGN §3.3)
         # The full reason is in the run's folder (coverage/<region>.json), never a step row.
+        runlog.say(f"collect {region.get('key')} · error · {runlog.error_words(error)}", level="error")
         cov = pl.not_collected(folder, region, f"{type(error).__name__}: {error}")
         cov["error_class"] = type(error).__name__
         findings = []
@@ -414,6 +490,12 @@ def _learn_step(connection, app_settings, project_id, context, inputs) -> dict[s
 
     run_id = _vigil_run_id(context, inputs)
     folder = _folder(connection, app_settings, run_id)
+    from . import runlog
+
+    runlog.say("learn · sealing the run folder")
+    log = runlog.current()
+    if log is not None:
+        log.flush()           # before the listing: the seal covers the log too
     runs.seal_listing(folder)
     done = runs.complete(connection, folder)
     tasks.note_finished(connection, run_id)

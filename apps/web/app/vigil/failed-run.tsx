@@ -9,7 +9,7 @@
 import React, { useState } from "react";
 import { ArrowRight, Repeat, WarningOctagon } from "@phosphor-icons/react";
 
-import { periodText, taskPipelineUrl, taskRunsUrl, taskUrl, type PipelineView, type TaskRun, type VigilRun } from "../../lib/vigil";
+import { errorLine, periodText, taskPipelineUrl, taskRunsUrl, taskUrl, type PipelineView, type TaskRun, type VigilRun } from "../../lib/vigil";
 import { Btn, useHere, useVigilRead } from "./kit";
 import { vgWrite } from "./write";
 
@@ -32,7 +32,8 @@ export function newerFailure(all: VigilRun[], good: VigilRun | null): VigilRun |
 export function failureReason(pv: Pick<PipelineView, "steps"> | null | undefined): { step: string; reason: string } | null {
   const bad = (pv?.steps ?? []).find((s) => /fail|dead|cancel|stop/i.test(s.status) || (s.last_error && s.status !== "completed"));
   if (!bad) return null;
-  return { step: bad.step_id.replace(/_/g, " "), reason: String(bad.last_error ?? "").trim() };
+  // One line, about 200 characters: the full text is behind the run link (run content).
+  return { step: bad.step_id.replace(/_/g, " "), reason: errorLine(bad.last_error) };
 }
 
 export function FailedRun({ run, lastGood, testId = "vg-failed-run" }: { run: VigilRun; lastGood?: VigilRun | null; testId?: string }) {

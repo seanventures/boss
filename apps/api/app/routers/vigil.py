@@ -41,7 +41,7 @@ import mimetypes
 import re
 from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -583,6 +583,52 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             _fail(error)
         _audit_read(request, row, "manifest.json", manifest.bytes)
         return {"manifest": manifest.as_dict()}
+
+    @router.get("/runs/{run_id}/log")
+    @permit(P.RUN_CONTENT_READ, scope=Scope.of("vigil_run", path="run_id"))
+    def get_run_log(request: Request, run_id: str, after: int = Query(0, ge=0),
+                    limit: int = Query(2000, ge=1, le=5000)) -> dict[str, Any]:
+        """The run's live log (vigil/runlog.py): the lines every step wrote to the run's folder
+        (log/<shard>/*.jsonl), merged by time. ``after`` is the ``cursor`` of the previous answer
+        (0 on the first read, which returns the newest ``limit`` lines). Lines can carry findings
+        and values, so this is run content: run_content:read, the restricted check, and the read
+        audit, once per session (a panel polls every two seconds; the audit is not a poll log)."""
+        from boss_engine.vigil import runlog
+
+        row = _content_row(request, run_id)
+        try:
+            store, prefix = runs.folder_of(settings(), row)
+            got = runlog.read(store, prefix, after=int(after), limit=int(limit))
+        except HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+        _audit_log_once(request, row, sum(len(str(x.get("msg") or "")) for x in got["lines"]))
+        status = str(row.get("status") or "")
+        return {"run_id": run_id, "status": status, "running": status == "running",
+                "cursor": got["cursor"], "truncated": got["truncated"], "lines": got["lines"]}
+
+    def _audit_log_once(request: Request, row: dict[str, Any], size: int) -> None:
+        """Audit the first read of a run's log in a session (or, without a session, by the same
+        caller within 12 hours): the audit says who opened the run's content, and a panel that
+        polls must not write a row every two seconds. The check reads the audit itself (no
+        process state: the API is stateless across workers)."""
+        from sqlalchemy import text as _sql
+
+        ctx = _ctx(request)
+        session = getattr(getattr(ctx, "session", None), "id", None) if ctx is not None else None
+        actor = getattr(getattr(ctx, "principal", None), "id", None) if ctx is not None else None
+        with begin(engine) as c:
+            seen = c.execute(_sql(
+                "SELECT 1 FROM identity_security_events WHERE org_id = :o "
+                "AND (CAST(:a AS text) IS NULL OR actor_principal_id = :a) "
+                "AND ts > now() - interval '12 hours' AND event_type = 'vigil.content.read' "
+                "AND target_id = :r AND details->>'path' = 'log' "
+                "AND (CAST(:s AS text) IS NULL OR session_ref = :s) LIMIT 1"),
+                {"o": str(row["org_id"]), "a": actor, "r": str(row["run_id"]),
+                 "s": session}).first()
+        if seen is None:
+            _audit_read(request, row, "log", size)
 
     @router.get("/runs/{run_id}/files/{path:path}")
     @permit(P.RUN_CONTENT_READ, scope=Scope.of("vigil_run", path="run_id"))

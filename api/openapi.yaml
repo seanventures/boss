@@ -63106,6 +63106,60 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/runs/{run_id}/log:
+    get:
+      tags:
+      - vigil
+      summary: Get Run Log
+      description: 'The run''s live log (vigil/runlog.py): the lines every step wrote to the run''s folder
+
+        (log/<shard>/*.jsonl), merged by time. ``after`` is the ``cursor`` of the previous answer
+
+        (0 on the first read, which returns the newest ``limit`` lines). Lines can carry findings
+
+        and values, so this is run content: run_content:read, the restricted check, and the read
+
+        audit, once per session (a panel polls every two seconds; the audit is not a poll log).'
+      operationId: get_v1_vigil_runs_run_id_log_26e226ef
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      - name: after
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: After
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 5000
+          minimum: 1
+          default: 2000
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Get Run Log V1 Vigil Runs  Run Id  Log Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/vigil/runs/{run_id}/files/{path}:
     get:
       tags:

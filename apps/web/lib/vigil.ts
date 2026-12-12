@@ -1151,3 +1151,105 @@ export function reportVersions(manifest: Pick<VigilManifest, "files"> | null | u
 
 export type ReportVersion = { version: number; current: boolean; formats: Record<string, { bytes: number; url: string }> };
 export const reportVersionsUrl = (runId: string) => `${VIGIL}/reports/${enc(runId)}/versions`;
+
+// ── the run log (GET /v1/vigil/runs/{run}/log, vigil/runlog.py) and the run's progress ───────────
+
+export type LogLine = { t: number; id: string; step: string; level: "info" | "warn" | "error"; msg: string;
+                        region?: string; finding?: string; problem?: string; agent_run?: string; [k: string]: unknown };
+export type LogPage = { run_id: string; status: string; running: boolean; cursor: number; truncated: boolean; lines: LogLine[] };
+export const runLogUrl = (runId: string, after = 0) => `${VIGIL}/runs/${enc(runId)}/log${after ? `?after=${after}` : ""}`;
+
+/** New lines into the panel's list: repeats (the API's grace window) dropped by id, time order, capped. */
+export function mergeLog(prev: LogLine[], incoming: LogLine[], cap = 5000): LogLine[] {
+  if (!incoming.length) return prev;
+  const seen = new Set(prev.map((l) => l.id));
+  const fresh = incoming.filter((l) => !seen.has(l.id));
+  if (!fresh.length) return prev;
+  const all = [...prev, ...fresh].sort((a, b) => a.t - b.t || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return all.length > cap ? all.slice(all.length - cap) : all;
+}
+
+export type LogFilter = { step: string | null; region: string | null; errorsOnly: boolean };
+export function filterLog(lines: LogLine[], f: LogFilter): LogLine[] {
+  return lines.filter((l) => (!f.step || l.step === f.step) && (!f.region || l.region === f.region)
+    && (!f.errorsOnly || l.level === "error" || l.level === "warn"));
+}
+
+/** HH:MM:SS in the viewer's own clock. */
+export function clockText(ms: number): string {
+  const d = new Date(ms);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+}
+
+/** The lines as text, as a console prints them (for Copy). */
+export function logText(lines: LogLine[]): string {
+  return lines.map((l) => `${clockText(l.t)} ${l.level === "info" ? "" : `${l.level.toUpperCase()} `}${l.msg}`).join("\n");
+}
+
+/** A step's error in one line for anyone who can see the run (the class and its first line,
+ *  about 200 characters); the full text stays behind run_content:read (review of #545). */
+export function errorLine(text: string | null | undefined, limit = 200): string {
+  const first = String(text ?? "").split(/\r?\n/).map((x) => x.trim()).find(Boolean) ?? "";
+  const one = first.replace(/\s+/g, " ");
+  return one.length <= limit ? one : `${one.slice(0, limit - 1)}…`;
+}
+
+const STEP_NAMES: Record<string, string> = {
+  scope: "Scope", regions: "Regions", collect_region: "Collect + Detect", fan_in: "Peers + Group + Health",
+  validate: "Validate", impact: "Impact", render: "Render", publish: "Approve · Publish", root_cause: "Root cause", learn: "Learn",
+};
+const PROGRESS_ORDER = ["scope", "regions", "collect_region", "fan_in", "validate", "impact", "render", "publish", "root_cause", "learn"];
+
+export type RunProgress = {
+  index: number; total: number; step: string | null; name: string; doing: string; percent: number;
+  elapsedS: number | null; etaText: string | null; state: "running" | "waiting" | "failed" | "done" | "queued";
+  problem: { words: string; todo: string } | null;
+};
+
+/** Where the run is: step N of 10, what it is doing now (its newest log line), elapsed time, an ETA
+ *  where one can be known (Collect: the regions left at the rate so far), and the share of work done.
+ *  The share counts finished steps (Collect by its regions) and never reads 100 % until every step is
+ *  done: a bar that is full while Root cause still runs said the wrong thing. */
+export function runProgress(pv: Pick<PipelineView, "steps" | "lanes" | "workflow_status"> | null, log: LogLine[], now: number): RunProgress {
+  const steps = PROGRESS_ORDER.map((id) => pv?.steps.find((s) => s.step_id === id) ?? null);
+  const total = PROGRESS_ORDER.length;
+  const st = (s: PipelineStep | null) => (s ? stepState(s.status) : "todo");
+  const doneN = steps.filter((s) => st(s) === "done").length;
+  const curIdx = steps.findIndex((s) => st(s) !== "done");
+  const all = curIdx < 0;
+  const cur = all ? null : steps[curIdx];
+  const id = all ? null : PROGRESS_ORDER[curIdx];
+  const lanes = pv?.lanes ?? [];
+  const lanesDone = lanes.filter((l) => laneState(l.status) === "done" || laneState(l.status) === "failed").length;
+  const collect = steps[2];
+  const collectShare = st(collect) === "done" ? 1 : lanes.length ? lanesDone / lanes.length : 0;
+  const units = doneN - (st(collect) === "done" ? 1 : 0) + collectShare;
+  const percent = all ? 100 : Math.min(99, Math.floor((units / total) * 100));
+  const starts = (pv?.steps ?? []).map((s) => (s.started_at ? Date.parse(s.started_at) : NaN)).filter(Number.isFinite);
+  const t0 = starts.length ? Math.min(...starts) : NaN;
+  const ends = (pv?.steps ?? []).map((s) => (s.completed_at ? Date.parse(s.completed_at) : NaN)).filter(Number.isFinite);
+  const elapsedS = Number.isFinite(t0) ? Math.max(0, ((all && ends.length ? Math.max(...ends) : now) - t0) / 1000) : null;
+  let etaText: string | null = null;
+  if (id === "collect_region" && collect?.started_at && lanesDone > 0 && lanesDone < lanes.length) {
+    const spent = (now - Date.parse(collect.started_at)) / 1000;
+    const left = (spent / lanesDone) * (lanes.length - lanesDone);
+    if (Number.isFinite(left) && left > 0) etaText = `about ${durationText(left)} left in Collect`;
+  }
+  const mine = id ? log.filter((l) => l.step === id || (id === "collect_region" && l.step === "collect_region")) : log;
+  const lastLine = (mine.length ? mine : log)[(mine.length ? mine : log).length - 1];
+  const state: RunProgress["state"] = all ? "done" : st(cur) === "failed" ? "failed" : st(cur) === "waiting" ? "waiting"
+    : st(cur) === "running" ? "running" : "queued";
+  const name = id ? STEP_NAMES[id] ?? id : "Finished";
+  let problem: RunProgress["problem"] = null;
+  if (state === "failed") {
+    problem = { words: `${name} failed${cur?.last_error ? `: ${errorLine(cur.last_error)}` : "."}`,
+                todo: "Open the workflow run to retry or skip the step; a region that fails never stops the run on its own." };
+  } else if (state === "waiting") {
+    problem = id === "publish"
+      ? { words: "Waiting for a person to approve the Confluence page.", todo: "Answer it in Approvals; the report is already in Health & Reports." }
+      : { words: `${name} is waiting${cur?.last_error ? `: ${errorLine(cur.last_error)}` : "."}`, todo: "It goes on by itself when the wait ends; the workflow run shows why it waits." };
+  }
+  const doing = state === "done" ? "the run is complete" : lastLine ? lastLine.msg
+    : id === "collect_region" && lanes.length ? `${lanesDone} of ${lanes.length} regions` : state === "queued" ? "waiting to start" : "working";
+  return { index: all ? total : curIdx + 1, total, step: id, name, doing, percent, elapsedS, etaText, state, problem };
+}

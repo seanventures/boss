@@ -1,0 +1,131 @@
+// @vitest-environment happy-dom
+
+/**
+ * The run as it runs (operator 2026-12-12): the progress header and the live run log.
+ * Helpers, the panel's filters and following, and the hook reading the log by cursor.
+ */
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { errorLine, filterLog, logText, mergeLog, runProgress, type LogLine, type PipelineView } from "../lib/vigil";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const L = (t: number, id: string, step: string, msg: string, p: Partial<LogLine> = {}): LogLine =>
+  ({ t, id, step, level: "info", msg, ...p });
+const step = (step_id: string, status: string, p: Record<string, unknown> = {}) =>
+  ({ step_id, kind: "x", status, started_at: null, completed_at: null, duration_s: 0, tokens: 0, cost_usd: 0, attempts: 1, items: 1, last_error: null, ...p });
+const ORDER = ["scope", "regions", "collect_region", "fan_in", "validate", "impact", "render", "publish", "root_cause", "learn"];
+
+describe("the run log's lines", () => {
+  it("merges new lines by time, drops the grace window's repeats, and caps the list", () => {
+    const a = [L(1, "s:1:1", "scope", "scope · 12 regions")];
+    const b = mergeLog(a, [L(1, "s:1:1", "scope", "scope · 12 regions"), L(3, "c:1:1", "collect_region", "collect us-east-1 · started"),
+                           L(2, "c:2:1", "collect_region", "collect eu-west-1 · started")]);
+    expect(b.map((l) => l.t)).toEqual([1, 2, 3]);
+    expect(mergeLog(b, [], 2)).toBe(b);
+    expect(mergeLog(b, [L(4, "x:1:1", "render", "render v1")], 2).map((l) => l.t)).toEqual([3, 4]);
+  });
+
+  it("filters by step, region and errors, and copies as a console prints", () => {
+    const lines = [L(1, "a", "collect_region", "collect us-east-1 · started", { region: "us-east-1" }),
+                   L(2, "b", "collect_region", "query x failed · timeout", { region: "eu-west-1", level: "warn" }),
+                   L(3, "c", "validate", "validate F-7 → agent (claude_code/sonnet)")];
+    expect(filterLog(lines, { step: "collect_region", region: null, errorsOnly: false })).toHaveLength(2);
+    expect(filterLog(lines, { step: null, region: "eu-west-1", errorsOnly: false }).map((l) => l.id)).toEqual(["b"]);
+    expect(filterLog(lines, { step: null, region: null, errorsOnly: true }).map((l) => l.id)).toEqual(["b"]);
+    expect(logText([lines[1]])).toMatch(/^\d\d:\d\d:\d\d WARN query x failed · timeout$/);
+  });
+
+  it("clips a step's error to one line for anyone who can see the run", () => {
+    expect(errorLine("TimeoutError: the source took 30 s\nTraceback (most recent call last):\n  File secret.py")).toBe("TimeoutError: the source took 30 s");
+    expect(errorLine("x".repeat(500))).toHaveLength(200);
+  });
+});
+
+describe("the progress header", () => {
+  it("names the step, what it is doing now, an ETA in Collect, and never reads full while steps run", () => {
+    const now = Date.parse("2026-12-12T14:10:00Z");
+    const pv = { workflow_status: "running", steps: ORDER.map((id, i) => step(id, i < 2 ? "completed" : i === 2 ? "running" : "pending",
+      { started_at: i === 0 ? "2026-12-12T14:00:00Z" : i === 2 ? "2026-12-12T14:02:00Z" : null })),
+      lanes: [{ region: "a", status: "collected" }, { region: "b", status: "collected" }, { region: "c", status: "running" }, { region: "d", status: "queued" }] } as unknown as PipelineView;
+    const p = runProgress(pv, [L(now - 1000, "c:1:9", "collect_region", "collect b · 36 series · 4 findings")], now);
+    expect([p.index, p.total, p.name, p.state]).toEqual([3, 10, "Collect + Detect", "running"]);
+    expect(p.doing).toBe("collect b · 36 series · 4 findings");
+    expect(p.percent).toBe(25);                           // 2 steps + half of Collect, of 10
+    expect(p.etaText).toBe("about 8 m 0 s left in Collect");
+    expect(p.elapsedS).toBe(600);
+    // Every step but Learn done: 90 %, not 100.
+    const late = { workflow_status: "running", lanes: [], steps: ORDER.map((id) => step(id, id === "learn" ? "running" : "completed")) } as unknown as PipelineView;
+    expect(runProgress(late, [], now).percent).toBe(90);
+    const done = { workflow_status: "completed", lanes: [], steps: ORDER.map((id) => step(id, "completed")) } as unknown as PipelineView;
+    expect(runProgress(done, [], now)).toMatchObject({ percent: 100, state: "done" });
+  });
+
+  it("says a failed or waiting step in words, with what to do", () => {
+    const failed = { workflow_status: "failed", lanes: [], steps: ORDER.map((id, i) => step(id, i < 4 ? "completed" : i === 4 ? "failed" : "pending",
+      i === 4 ? { last_error: "RuntimeError: codex exited 2\nstack…" } : {})) } as unknown as PipelineView;
+    const f = runProgress(failed, [], Date.now());
+    expect(f.state).toBe("failed");
+    expect(f.problem?.words).toBe("Validate failed: RuntimeError: codex exited 2");
+    const waiting = { workflow_status: "running", lanes: [], steps: ORDER.map((id, i) => step(id, i < 7 ? "completed" : i === 7 ? "waiting" : "pending")) } as unknown as PipelineView;
+    expect(runProgress(waiting, [], Date.now()).problem?.todo).toContain("Approvals");
+  });
+});
+
+let host: HTMLDivElement;
+let root: Root | null = null;
+beforeEach(() => { host = document.createElement("div"); document.body.appendChild(host); });
+afterEach(() => { act(() => root?.unmount()); root = null; host.remove(); vi.unstubAllGlobals(); });
+
+describe("the panel", () => {
+  it("filters by step and errors, and follows new lines until the reader scrolls up", async () => {
+    const { RunLogPanel } = await import("../app/vigil/run-log");
+    const lines = [L(1, "a", "collect_region", "collect us-east-1 · started", { region: "us-east-1" }),
+                   L(2, "b", "validate", "validate F-7 · the agent could not run · TimeoutError", { level: "error" })];
+    const state = { lines, running: true, error: null, denied: false, truncated: false, loaded: true };
+    root = createRoot(host);
+    await act(async () => { root!.render(<RunLogPanel state={state} />); });
+    expect(host.querySelectorAll('[data-testid="vg-log-line"]')).toHaveLength(2);
+    await act(async () => { (host.querySelector('[data-testid="vg-run-log-errors"]') as HTMLButtonElement).click(); });
+    expect([...host.querySelectorAll('[data-testid="vg-log-line"]')].map((n) => n.textContent)).toEqual([expect.stringContaining("could not run")]);
+    await act(async () => { (host.querySelector('[data-testid="vg-run-log-errors"]') as HTMLButtonElement).click(); });
+    await act(async () => { (host.querySelector('[data-testid="vg-run-log-step-collect_region"]') as HTMLButtonElement).click(); });
+    expect(host.querySelectorAll('[data-testid="vg-log-line"]')).toHaveLength(1);
+    expect(host.querySelector('[data-testid="vg-run-log-follow"]')?.textContent).toContain("Following");
+  });
+
+  it("asks for run content access instead of showing an empty log", async () => {
+    const { RunLogPanel } = await import("../app/vigil/run-log");
+    root = createRoot(host);
+    await act(async () => { root!.render(<RunLogPanel state={{ lines: [], running: true, error: null, denied: true, truncated: false, loaded: true }} />); });
+    expect(host.querySelector('[data-testid="vg-run-log-denied"]')?.textContent).toContain("run_content:read");
+  });
+
+  it("the hook reads by cursor while the run runs and stops when it ends", async () => {
+    const calls: string[] = [];
+    const pages = [
+      { run_id: "vr_1", status: "running", running: true, cursor: 100, truncated: false, lines: [L(1, "a", "scope", "scope · 3 regions")] },
+      { run_id: "vr_1", status: "complete", running: false, cursor: 200, truncated: false, lines: [L(1, "a", "scope", "scope · 3 regions"), L(5, "b", "learn", "learn · sealing the run folder")] },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      calls.push(String(url));
+      const page = pages[Math.min(calls.length - 1, pages.length - 1)];
+      return new Response(JSON.stringify(page), { status: 200, headers: { "content-type": "application/json" } });
+    }));
+    vi.useFakeTimers();
+    const { useRunLog } = await import("../app/vigil/run-log");
+    let seen: LogLine[] = [];
+    function Probe() { const s = useRunLog("vr_1", true); seen = s.lines; return null; }
+    root = createRoot(host);
+    await act(async () => { root!.render(<Probe />); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2100); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+    vi.useRealTimers();
+    expect(calls[0]).toBe("/v1/vigil/runs/vr_1/log");
+    expect(calls[1]).toBe("/v1/vigil/runs/vr_1/log?after=100");
+    expect(calls).toHaveLength(2);                       // the run ended: no more polls
+    expect(seen.map((l) => l.id)).toEqual(["a", "b"]);
+  });
+});

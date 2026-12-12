@@ -12,6 +12,8 @@ stays inconclusive and says why: never a guessed verdict.
 """
 from __future__ import annotations
 
+from . import runlog
+
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 if TYPE_CHECKING:  # verify imports numpy; this module is imported at API boot
@@ -74,6 +76,8 @@ def adjudicate(connection: Any, app_settings: Any, project_id: str, folder: Any,
                "rejected (an artefact: missing data, a restart, an expected change), or "
                "inconclusive (the evidence does not decide it). Give a one-line reason. If the "
                "window is wrong, give the corrected start and end as epoch seconds.")
+        runlog.say(f"validate {f.id} → agent ({engine}{'/' + model if model else ''}) · {n + 1} of {min(len(open_), MAX_PER_RUN)}",
+                   finding=f.id)
         try:
             ans = agents.run_agent(
                 connection, app_settings, project_id, role="validator", engine=engine,
@@ -83,10 +87,15 @@ def adjudicate(connection: Any, app_settings: Any, project_id: str, folder: Any,
                 produces=["verdict", "reason", "start", "end"],
                 ref={"workflow_run_id": scope.get("workflow_run_id"), "step_id": "validate"})
         except Exception as error:  # noqa: BLE001 — the finding stays inconclusive, and says why
+            runlog.say(f"validate {f.id} · the agent could not run · {runlog.error_words(error)}",
+                       level="error", finding=f.id)
             v.note = f"checks disagree; the validator agent could not run: {str(error)[:200]}"
             out.append(v)
             continue
         verdict = str(ans.fields.get("verdict") or "").strip().lower()
+        runlog.say(f"validate {f.id} · {verdict or 'no verdict'} · {int(ans.tokens or 0)} tok · "
+                   f"${float(ans.cost_usd or 0):.3f}", finding=f.id, agent_run=ans.agent_run_id,
+                   level="info" if verdict in VERDICTS else "warn")
         if verdict not in VERDICTS:
             v.note = f"checks disagree; the validator agent gave no verdict ({ans.reason})"[:300]
             v.cost = ans.cost()
