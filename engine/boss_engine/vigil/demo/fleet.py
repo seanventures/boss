@@ -380,3 +380,29 @@ def iter_fleet(p: DemoPlan) -> Iterator[tuple[str, str, list[RawSeries]]]:
     for r in p.regions:
         for s in p.services:
             yield r, s, generate(p, r, s)
+
+
+def change_events(end: int) -> list[dict[str, Any]]:
+    """The demo fleet's own change feed — what a customer's CI deploy events would say about the
+    injected incidents: release r2026.12 of nginx-edge rolling out region by region (the leak),
+    and checkout-api's config push (the 5xx burst, rolled back). ``vigil.changes`` reads it for
+    a task on the demo floor, so the validator and root cause see the change that caused each
+    problem. The traffic drop, the pattern shift and the latency spike have no change: their
+    causes (DNS, a moved batch job, lock contention) are not deploys."""
+    out = []
+    for lab in incident_labels(end):
+        if lab.type == "memory_leak":
+            out.append({"kind": "release", "at": int(lab.start), "service": lab.service,
+                        "region": lab.region, "ref": f"r2026.12/{lab.region}",
+                        "title": f"nginx-edge release r2026.12 rolled out to {lab.region}",
+                        "source": "demo:ci"})
+        elif lab.type == "error_burst":
+            out.append({"kind": "deploy", "at": int(lab.start) - 120, "service": lab.service,
+                        "region": lab.region, "ref": f"cfg-push/{lab.region}",
+                        "title": f"checkout-api config push to {lab.region}",
+                        "source": "demo:ci"})
+            out.append({"kind": "deploy", "at": int(lab.end), "service": lab.service,
+                        "region": lab.region, "ref": f"cfg-rollback/{lab.region}",
+                        "title": f"checkout-api config push rolled back in {lab.region}",
+                        "source": "demo:ci"})
+    return out

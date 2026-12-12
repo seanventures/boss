@@ -501,6 +501,10 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
                   + `${typeof p.root_cause.summary === "string" && p.root_cause.summary ? `: ${p.root_cause.summary}` : "."}`
                   + `${p.root_cause.engine ? ` (${String(p.root_cause.engine)}${p.root_cause.model ? ` · ${String(p.root_cause.model)}` : ""})` : ""}`
                 : "No root cause yet. Critical problems get one on their own (at most 3 a run); the rest wait for a click."}</p>
+              {p.root_cause?.agent_run_id ? (
+                <span className="vg-sub" data-testid="vg-rca-agent-run" title="The agent run that answered: open it in Activity to see each turn">
+                  Agent run {String(p.root_cause.agent_run_id)}{p.root_cause.agent_run_status ? ` · ${String(p.root_cause.agent_run_status)}` : ""}</span>
+              ) : null}
               <div className="vg-acts">
                 {run.tombstone ? null : <InvestigateButton runId={run.run_id} problemId={p.id} again={Boolean(p.root_cause)} onDone={onChanged} />}
                 <Btn icon={ChatCircleDots} testId="vg-problem-ask-rca"

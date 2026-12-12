@@ -675,8 +675,13 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
     # ── engines (the validator's and root-cause agent's, BUILD decision 8) ─────────────────
     @router.get("/engines")
     @permit(P.VIGIL_READ, scope=Scope.org())
-    def list_engines() -> dict[str, Any]:
-        return {"engines": engines.catalogue()}
+    def list_engines(request: Request) -> dict[str, Any]:
+        org = _org(request)
+        with begin(engine) as c:
+            ops = operations.find(c, org)
+            return {"engines": engines.catalogue(connection=c, app_settings=settings(),
+                                                 project_id=(ops or {}).get("project_id")
+                                                 or "")}
 
     # ── metric sources (configuration; credentials only as secret references) ───────────────
     @router.get("/sources")
