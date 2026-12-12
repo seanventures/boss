@@ -236,7 +236,8 @@ def test_a_reload_replaces_the_previous_demo(pg):
                       services=("auth-api",))
     second = load_demo(eng, pid, end=END + 86400, weeks=1, regions=("af-south-1",),
                        services=("auth-api",))
-    assert second["removed_series"] == first["series"]
+    # Only what the new demo no longer has goes: me-central-1's series (half of the first load).
+    assert second["complete"] and second["removed_series"] == first["series"] // 2
     with eng.begin() as c:
         regions = c.execute(text("SELECT DISTINCT labels->>'region' FROM metric_series "
                                  "WHERE project_id = :p"), {"p": pid}).scalars().all()
@@ -245,3 +246,104 @@ def test_a_reload_replaces_the_previous_demo(pg):
     assert regions == ["af-south-1"]
     assert int(oldest.timestamp()) == second["start"]
     assert loaded_end(eng, pid) == END + 86400
+
+
+def test_a_reload_cut_short_resumes_and_the_demo_stays_readable(pg, monkeypatch):
+    """The acceptance blocker: a reload that outlived its lease wiped the series on every retry
+    and dead-lettered. Now a load cut short (here: the worker dies after two region/service
+    pairs) keeps what it wrote, the previous demo stays readable throughout, and the next call
+    carries on from the checkpoint at the same window and completes."""
+    from sqlalchemy import text
+
+    from boss_engine.vigil.demo import load as L
+
+    eng, pid = pg
+    regs, svcs = ("af-south-1", "me-central-1"), ("auth-api", "payments-db")
+
+    def series():
+        with eng.begin() as c:
+            return c.execute(text("SELECT count(*) FROM metric_series WHERE project_id = :p"),
+                             {"p": pid}).scalar()
+
+    first = L.load_demo(eng, pid, end=END, weeks=1, regions=regs, services=svcs)
+    full = series()
+    assert first["complete"] and full == first["series"] > 0
+
+    real, calls = L.fleet.generate, {"n": 0}
+
+    def dies_after_two(p, region, service):
+        calls["n"] += 1
+        if calls["n"] > 2:
+            raise RuntimeError("worker lost its lease")
+        return real(p, region, service)
+
+    monkeypatch.setattr(L.fleet, "generate", dies_after_two)
+    with pytest.raises(RuntimeError):
+        L.load_demo(eng, pid, weeks=1, regions=regs, services=svcs)
+    assert series() == full                      # nothing wiped: readers still see the demo
+    monkeypatch.setattr(L.fleet, "generate", real)
+    # A pass that runs out of time stops cleanly, still with everything readable.
+    import time
+
+    paused = L.load_demo(eng, pid, weeks=1, regions=regs, services=svcs,
+                         deadline=time.monotonic() - 1)
+    assert paused["complete"] is False and paused["written"] == 2 and paused["of"] == 4
+    assert series() == full
+    done = L.load_demo(eng, pid, weeks=1, regions=regs, services=svcs)
+    assert done["complete"] and done["resumed"] == 2 and done["series"] == full
+    assert done["end"] == paused["end"]          # the same window, carried by the checkpoint
+    with eng.begin() as c:
+        oldest = c.execute(text("SELECT min(p.t) FROM metric_points p JOIN metric_series s "
+                                "ON s.id = p.series_id WHERE s.project_id = :p"),
+                           {"p": pid}).scalar()
+        left = c.execute(text("SELECT count(*) FROM monitored_services WHERE project_id = :p "
+                              "AND onboarding ? 'vigil_demo_load'"), {"p": pid}).scalar()
+    assert int(oldest.timestamp()) == done["start"]   # the old window's points are gone
+    assert left == 0                                  # the checkpoint is closed
+
+
+def test_getting_started_shows_a_reload_not_a_stale_dead_letter(pg):
+    """A load that died and was then finished by a later run reads as the later run; a load
+    under way over a loaded demo reads as a reload, with its progress."""
+    import uuid
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import text
+
+    from boss_engine.vigil import operations as ops_mod
+    from boss_engine.vigil.demo import load as L
+
+    eng, pid = pg
+    L.load_demo(eng, pid, end=END, weeks=1, regions=("af-south-1",), services=("auth-api",))
+    t0 = datetime(2026, 12, 12, 22, 0, tzinfo=timezone.utc)
+    with eng.begin() as c:
+        c.execute(text("UPDATE projects SET project_type = 'operations' WHERE id = :p"), {"p": pid})
+        from boss_engine.vigil import tasks
+
+        tasks.ensure_workflow(c, pid, ops_mod.DEMO_KEY)
+        wd, wv = c.execute(text("SELECT id, active_version_id FROM workflow_definitions "
+                                "WHERE project_id = :p AND workflow_key = :k"),
+                           {"p": pid, "k": ops_mod.DEMO_KEY}).first()
+
+        def run(status, at):
+            rid = f"wfr_{uuid.uuid4().hex[:12]}"
+            c.execute(text("INSERT INTO workflow_runs (id, project_id, workflow_definition_id, "
+                           "workflow_version_id, actor, status, created_at, updated_at) VALUES "
+                           "(:i, :p, :d, :v, 'test', :s, :t, :t)"),
+                      {"i": rid, "p": pid, "d": wd, "v": wv, "s": status, "t": at})
+            return rid
+
+        dead = run("deadlettered", t0)
+        good = run("completed", t0 + timedelta(minutes=10))
+        got = ops_mod.demo_state(c, pid)
+        assert got["load_run"]["workflow_run_id"] == good and got["reloading"] is False
+        going = run("running", t0 + timedelta(minutes=20))
+        c.execute(text("UPDATE monitored_services SET onboarding = jsonb_set(onboarding, "
+                       "'{vigil_demo_load}', CAST(:v AS jsonb)) WHERE project_id = :p "
+                       "AND onboarding->>'vigil_demo' = 'true'"),
+                  {"p": pid, "v": '{"sig": "1:af-south-1,me-central-1:auth-api", "end": 1, '
+                                  '"done": ["af-south-1"]}'})
+        got = ops_mod.demo_state(c, pid)
+        assert got["load_run"]["workflow_run_id"] == going and got["reloading"] is True
+        assert got["progress"] == {"written": 1, "of": 2} and got["loaded"]
+        assert dead not in (got["load_run"]["workflow_run_id"],)

@@ -877,7 +877,8 @@ def validate(folder: Any, scope: Mapping[str, Any], settings: Any, *,
     open_ = vf.disagreements(verdicts)
     adjudicated = 0
     tokens, usd = 0, 0.0
-    if open_ and adjudicate is not None and settings.validator.adjudicate:
+    preview = bool(scope.get("dry_run"))
+    if open_ and adjudicate is not None and settings.validator.adjudicate and not preview:
         for v in adjudicate(open_, findings, scope):
             for i, cur in enumerate(verdicts):
                 if cur.finding_id == v.finding_id:
@@ -889,7 +890,8 @@ def validate(folder: Any, scope: Mapping[str, Any], settings: Any, *,
                         usd += float(v.cost.get("usd") or 0)
     else:
         for v in open_:
-            v.note = ("checks disagree; adjudication by the validator agent is "
+            v.note = (PREVIEW_NOTE if preview else
+                      "checks disagree; adjudication by the validator agent is "
                       + ("off in Vigil settings" if not settings.validator.adjudicate
                          else "not connected"))
     folder.put("validation.jsonl", jsonl(v.as_dict() for v in verdicts))
@@ -899,6 +901,10 @@ def validate(folder: Any, scope: Mapping[str, Any], settings: Any, *,
             "validator_tokens": tokens, "validator_usd": round(usd, 6),
             "changes": len(feed)}
 
+
+#: A dry run (a preview) validates with the deterministic checks only: no agent call, no
+#: spend, seconds not minutes. A finding the checks cannot settle says so.
+PREVIEW_NOTE = "agent check skipped in preview"
 
 #: Log summaries are mined for at most this many problems per run (most severe first).
 LOGS_MAX_PROBLEMS = 10
