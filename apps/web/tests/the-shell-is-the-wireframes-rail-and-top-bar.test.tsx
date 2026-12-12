@@ -96,8 +96,9 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-const WIREFRAME_RAIL = ["overview", "projects", "code_tasks", "agent_ops", "delivery_workflows", "workforce", "knowledge",
-  "decisions", "infra", "observability", "self_fixes", "setup", "skills", "budget", "enterprise"];
+// Tasks after Workflows and Health & Reports beside Observability (Operation Vigil wireframes, BOSSAPP-1678).
+const WIREFRAME_RAIL = ["overview", "projects", "code_tasks", "agent_ops", "delivery_workflows", "tasks", "workforce", "knowledge",
+  "decisions", "infra", "health", "observability", "self_fixes", "setup", "skills", "budget", "enterprise"];
 
 describe("the rail", () => {
   it("shows every area in the wireframe's order, with twelve projects", async () => {

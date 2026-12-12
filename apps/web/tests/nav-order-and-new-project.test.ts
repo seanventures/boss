@@ -39,13 +39,15 @@ describe("the Run group order", () => {
       "code_tasks",          // Code Tasks (was Factory)
       "agent_ops",           // Agents at work: what BOSS's agents picked up (AUTONOMOUS_AGENTS_SPEC §1)
       "delivery_workflows",  // Workflows
+      "tasks",               // Tasks (Operation Vigil, BOSSAPP-1678): a task IS a scheduled workflow
       "workforce",           // Agents
       "knowledge",           // Knowledge Graph: what they work on (KNOWLEDGE_GRAPH_PRODUCT_SPEC §5.1)
-      "decisions",           // Approvals
     ]);
-    // Infra, then Observability: where it runs, then whether it is alive.
-    expect(runOrder()[8]).toBe("infra");
-    expect(runOrder()[9]).toBe("observability");
+    expect(runOrder()[8]).toBe("decisions"); // Approvals
+    // Infra, then Health & Reports beside Observability: where it runs, then whether it is alive.
+    expect(runOrder()[9]).toBe("infra");
+    expect(runOrder()[10]).toBe("health");
+    expect(runOrder()[11]).toBe("observability");
     expect(runOrder()).not.toContain("org_chart");
     expect(runOrder()).not.toContain("studio");
   });

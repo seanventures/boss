@@ -153,6 +153,8 @@ import { TZ_COOKIE, fetchCommandCenterApps, fetchCommandCenterView } from "../li
 import { CommandCenter } from "./command-center-ui";
 import { BuildHome } from "./build-home";
 import { ReliabilityHome } from "./reliability-ui";
+import { HealthHome } from "./vigil/health-home";
+import { TasksHome } from "./vigil/tasks-home";
 import { AssuranceCenter } from "./assurance-ui";
 import { fetchAssuranceFeed } from "../lib/assurance";
 import { fetchDiscoveriesFeed } from "../lib/discoveries";
@@ -630,7 +632,8 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   const openable = (area: string) => {
     if (identityUnavailable || !isAreaId(area)) return true;
     const access = accessForArea(area);
-    return !("permission" in access) || checkWith(orgSnap, projectSnap, activeProjectId, access.permission).allowed;
+    return !("permission" in access) || [access.permission, ...(access.alsoBy ?? [])]
+      .some((p) => checkWith(orgSnap, projectSnap, activeProjectId, p).allowed);
   };
   // A SOFT MOVE RENDERS AND READS ONLY THE AREA ASKED FOR (1.4.1-pre: 11 of 13 moves over 2 s
   // waited on this render, which fetched every feed of the asked area AND of every kept
@@ -644,6 +647,12 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   const shows = (area: string) => loadedAreas.has(area) && openable(area) && fullAreas.has(area);
   const needs = (...areas: string[]) => areas.some((area) => shows(area));
   const keptOnly = (area: string) => loadedAreas.has(area) && openable(area) && !fullAreas.has(area);
+  // HEALTH & REPORTS HOLDS WHAT RELIABILITY AND AI SRE WERE (BOSSAPP-1678): their feeds are read
+  // only when the tab that shows them is open (`view=incidents`, `view=sre`), never for the fleet
+  // overview. AI SRE's ledger is the slowest read in the console (~4.5 s).
+  const healthView = getParam(resolvedSearchParams?.view) ?? "health";
+  const needsIncidents = needs("health") && healthView === "incidents";
+  const needsSre = needs("health") && healthView === "sre";
   // Held blocks are only ever shown to whom they were drawn for, as they were (app/kept-area.tsx):
   // the project, the person, and their org permission epoch (a role change bumps it).
   const keptScope = keptScopeOf(activeProjectId, identity.me?.principal_id, identity.org?.epoch);
@@ -712,9 +721,9 @@ export default async function HomePage({ searchParams }: HomePageProps) {
     try { return raw ? decodeURIComponent(raw) : "UTC"; } catch { return "UTC"; }
   })();
   const reliabilityWaveP = Promise.all([
-    gate(needs("reliability"), () => fetchReliabilityFeed(activeProjectId),
+    gate(needs("health") && healthView === "incidents", () => fetchReliabilityFeed(activeProjectId),
          () => ({ projectId: activeProjectId, apiReachable: false, incidents: [], learning: null, policy: null })),
-    gate(needs("ai-sre"), () => fetchAiSreCapabilities(activeProjectId),
+    gate(needs("health") && healthView === "sre", () => fetchAiSreCapabilities(activeProjectId),
          () => ({ projectId: activeProjectId, apiReachable: false, ledger: null })),
     // Was the delivery strip's feed. THIS WEEK reads the same numbers, relabelled honestly,
     // from the view below (command-center spec §4.12), so the position holds a settled value
@@ -746,13 +755,13 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   const platformOpsWaveP = Promise.all([
     fetchIdentityProvidersFeed(activeProjectId, needs("enterprise")),
     fetchIdentityRegistryFeed(activeProjectId, needs("enterprise")),
-    fetchOncallSreStatus(activeProjectId, needs("reliability")),
+    fetchOncallSreStatus(activeProjectId, needs("health") && healthView === "incidents"),
     Promise.resolve(assuranceArea.securityScanners),
     Promise.resolve(assuranceArea.latestSecurityScan),
     fetchReleaseStatus(activeProjectId, needs("portfolio")),
     fetchReleaseBoard(activeProjectId, needs("portfolio")),
     fetchReleases(activeProjectId, needs("portfolio")),
-    fetchKnowledgeGraphFeed(activeProjectId, needs("reliability")),
+    fetchKnowledgeGraphFeed(activeProjectId, needs("health") && healthView === "incidents"),
     fetchLiveJobsFeed(activeProjectId, 12, needs("work")),
     fetchQaScorecardFeed(activeProjectId, needs("reports")),
   ]);
@@ -3123,55 +3132,51 @@ export default async function HomePage({ searchParams }: HomePageProps) {
         </section>
         ) : null}</KeptArea>
 
-        <KeptArea area="reliability" part={46} kept={keptOnly("reliability")} scope={keptScope}>{shows("reliability") ? (
-        <section className="panel-stack" data-area="reliability" aria-label="On-call SRE">
-          <div className="section-head">
-            <div>
-              <h2>On-call</h2>
-            </div>
-            <p className="status-meta">
-              Notify adapters default to dry-run until a token or webhook is configured.
-            </p>
-          </div>
-          <OncallSreHome status={oncallSreStatus} />
+        <KeptArea area="health" part={46} kept={keptOnly("health")} scope={keptScope}>{shows("health") ? (
+        <section className="panel-stack" data-area="health" aria-label="Health & Reports">
+          {/* OPERATION VIGIL (BOSSAPP-1678): the fleet overview, reports and problems, plus every
+              capability Reliability and AI SRE had (operator, 2026-12-11), each a tab. The folded
+              tabs are drawn here, on the server, only when open. */}
+          <HealthHome
+            projectId={activeProjectId}
+            actor={activeActorId}
+            incidents={needsIncidents ? (
+              <>
+                <section className="panel-stack" aria-label="On-call SRE">
+                  <div className="section-head">
+                    <div><h2>On-call</h2></div>
+                    <p className="status-meta">Notify adapters default to dry-run until a token or webhook is configured.</p>
+                  </div>
+                  <OncallSreHome status={oncallSreStatus} />
+                </section>
+                <section className="panel-stack" aria-label="Incident board">
+                  <div className="section-head"><div><h2>Incidents</h2></div></div>
+                  <ReliabilityHome feed={reliabilityFeed} />
+                </section>
+                <section className="panel-stack" aria-label="Knowledge graph">
+                  <div className="section-head"><div><h2>Knowledge graph</h2></div></div>
+                  <KnowledgeGraphPanel feed={knowledgeGraphFeed} />
+                  {/* Search, why, blast radius and the knowledge settings moved to Graph (KG spec §5.1). */}
+                  <KnowledgeMovedCard to="explorer" orgId={activeOrgId} projectId={otherProject ? activeProjectId : null} />
+                </section>
+              </>
+            ) : null}
+            sre={needsSre ? (
+              <section className="panel-stack" aria-label="AI SRE">
+                <div className="section-head">
+                  <div><h2>AI SRE</h2></div>
+                  <p className="status-meta">Not public GA.</p>
+                </div>
+                <AiSreHome feed={aiSreFeed} />
+              </section>
+            ) : null}
+          />
         </section>
         ) : null}</KeptArea>
 
-        <KeptArea area="reliability" part={47} kept={keptOnly("reliability")} scope={keptScope}>{shows("reliability") ? (
-        <section className="panel-stack" data-area="reliability" aria-label="Reliability">
-          <div className="section-head">
-            <div>
-              <h2>Reliability</h2>
-            </div>
-          </div>
-          <ReliabilityHome feed={reliabilityFeed} />
-        </section>
-        ) : null}</KeptArea>
-
-        <KeptArea area="ai-sre" part={48} kept={keptOnly("ai-sre")} scope={keptScope}>{shows("ai-sre") ? (
-        <section className="panel-stack" data-area="ai-sre" aria-label="AI SRE">
-          <div className="section-head">
-            <div>
-              <h2>AI SRE</h2>
-            </div>
-            <p className="status-meta">
-              Not public GA.
-            </p>
-          </div>
-          <AiSreHome feed={aiSreFeed} />
-        </section>
-        ) : null}</KeptArea>
-
-        <KeptArea area="reliability" part={49} kept={keptOnly("reliability")} scope={keptScope}>{shows("reliability") ? (
-        <section className="panel-stack" data-area="reliability" aria-label="Knowledge graph">
-          <div className="section-head">
-            <div>
-              <h2>Knowledge graph</h2>
-            </div>
-          </div>
-          <KnowledgeGraphPanel feed={knowledgeGraphFeed} />
-          {/* Search, why, blast radius and the knowledge settings moved to Graph (KG spec §5.1). */}
-          <KnowledgeMovedCard to="explorer" orgId={activeOrgId} projectId={otherProject ? activeProjectId : null} />
+        <KeptArea area="tasks" part={47} kept={keptOnly("tasks")} scope={keptScope}>{shows("tasks") ? (
+        <section className="panel-stack" data-area="tasks" aria-label="Tasks">
+          <TasksHome projectId={activeProjectId} actor={activeActorId} />
         </section>
         ) : null}</KeptArea>
 

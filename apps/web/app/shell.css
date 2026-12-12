@@ -58,6 +58,14 @@
   background: color-mix(in srgb, var(--amber) 16%, transparent); color: var(--amber);
   font-family: var(--mono); font-size: var(--fs-tag); font-weight: 700;
 }
+/* "new" on a rail row (Operation Vigil's Tasks and Health & Reports): an outlined teal tag, as in
+   the wireframe, not a count. Hidden when the rail is docked to icons: it is a word, not a number. */
+.bx-shell .bx-nav-badge.bx-nav-badge-new {
+  margin-left: auto; background: transparent; color: var(--accent-text, var(--teal));
+  border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; height: auto; min-width: 0;
+  font-family: var(--sans); font-weight: 600; letter-spacing: 0.02em;
+}
+.bx-shell.nav-docked .bx-nav-item > .bx-nav-badge.bx-nav-badge-new { display: none; }
 
 /* Projects: the row, its caret, and the compact list under it. */
 .bx-nav-projects-head { display: flex; align-items: center; gap: 2px; }

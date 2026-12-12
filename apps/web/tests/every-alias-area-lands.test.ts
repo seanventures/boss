@@ -26,6 +26,8 @@ const ALIASES: [string, string][] = [
   ["govern", "budget"], ["workflows", "delivery_workflows"], ["studio", "workforce"],
   ["org_chart", "workforce"], ["capabilities", "skills"], ["delivery", "infra"],
   ["monitoring", "observability"], ["not_an_area_xyz", "overview"],
+  // Reliability and AI SRE folded into Health & Reports (BOSSAPP-1678).
+  ["reliability", "health"], ["ai-sre", "health"],
 ];
 
 function proxied(path: string, headers: Record<string, string> = {}) {

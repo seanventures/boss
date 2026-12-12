@@ -56,7 +56,9 @@ export type ProjectSummary = {
   project_type?: ProjectType;
 };
 
-export type ProjectType = "app" | "knowledge_graph";
+/** `operations` is internal (Operation Vigil's repo-less project per org, BOSSAPP-1675): the
+ *  console lists it nowhere a person picks a project. */
+export type ProjectType = "app" | "knowledge_graph" | "operations";
 
 export type ProjectListResponse = {
   items: ProjectSummary[];

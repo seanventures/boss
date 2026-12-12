@@ -80,6 +80,7 @@ import {
   FlowArrow,
   Heartbeat,
   Siren,
+  ClockCountdown,
   PaintBrush,
   SquaresFour,
   Pulse,
@@ -155,6 +156,9 @@ type AreaDef = {
    *  unrelated siblings made the log look like a separate product rather than the thing you
    *  open when a dashboard says something is wrong. */
   parent?: NavSectionId;
+  /** A "new" tag on the rail row (Operation Vigil's two pages, BOSSAPP-1678): tells a returning
+   *  operator where Reliability and AI SRE went. */
+  fresh?: boolean;
 };
 
 // No section holds an area today: Observability is one area (infra-observability spec §4.1) and
@@ -197,8 +201,8 @@ const ICONS = {
   delivery: Code,
   delivery_workflows: FlowArrow,
   monitoring: Heartbeat,
-  reliability: Heartbeat,
-  "ai-sre": Siren,
+  tasks: ClockCountdown,
+  health: Heartbeat,
   discovery: MagnifyingGlass,
   sandboxes: TerminalWindow,
   foundations: PaintBrush,
@@ -277,6 +281,10 @@ const AREAS: AreaDef[] = [
   // them (roster, team and panels in one area). Old links to the retired two still land , 
   // app/legacy-areas.ts.
   { id: "delivery_workflows", label: "Workflows", sub: "Build, run and watch workflows", group: "Run", icon: ICONS.delivery_workflows },
+  // OPERATION VIGIL (BOSSAPP-1678; DESIGN.md rev 2 §9): scheduled health and anomaly reviews.
+  // Tasks right after Workflows (a task IS a scheduled workflow); Health & Reports beside
+  // Observability, where Reliability and AI SRE used to be (both fold into it: app/legacy-areas.ts).
+  { id: "tasks", label: "Tasks", sub: "Scheduled health and anomaly reviews across your regions", group: "Run", icon: ICONS.tasks, fresh: true },
   { id: "workforce", label: "Agent Studio", sub: "Who does the work", group: "Run", icon: UsersThree },
   // THE GRAPH (KNOWLEDGE_GRAPH_PRODUCT_SPEC.md §5.1): after who does the work, what they work
   // ON and what they learned doing it. Scoped to the active project like every area.
@@ -289,6 +297,7 @@ const AREAS: AreaDef[] = [
   // redirect here (app/legacy-areas.ts), and System Configuration's contents moved into Infra ›
   // Cloud, Setup, Skills & MCP and Observability, so it has no rail entry.
   { id: "infra", label: "Infra", sub: "Where your apps run", group: "Run", icon: ICONS.infra },
+  { id: "health", label: "Health & Reports", sub: "Fleet health, reports, problems and incidents", group: "Run", icon: ICONS.health, fresh: true },
   { id: "observability", label: "Observability", sub: "Is it alive, how fast, what it costs", group: "Run", icon: Pulse },
   { id: "activity", label: "Activity log", sub: "Every line BOSS wrote, searchable", group: "Run", icon: ICONS.activity },
   // BOSS FIXES ITSELF (docs/product/BOSS_FIXES_ITSELF.md §10.3): every fix BOSS made to its own
@@ -307,8 +316,8 @@ const AREAS: AreaDef[] = [
   { id: "portfolio", label: "Work Allocation", sub: "Ranked priorities, quotas, leases, tickets, and release planning", group: "Run", icon: ICONS.portfolio },
   { id: "processes", label: "Agent processes", sub: "Role handoffs: PRD review → build → QA/UX → panel certify → captain accept", group: "Run", icon: ICONS.processes },
   { id: "shepherd", label: "Task Shepherd", sub: "How the shepherd is reasoning about stuck work", group: "Run", icon: ICONS.shepherd },
-  { id: "reliability", label: "Reliability", sub: "On-call, AI SRE, incidents, and knowledge graph", group: "Run", icon: ICONS.reliability },
-  { id: "ai-sre", label: "AI SRE", sub: "Honest capability ledger, category, status, and remaining gap", group: "Run", icon: ICONS["ai-sre"] },
+  // Reliability and AI SRE folded into Health & Reports (operator, 2026-12-11): their ids are
+  // aliases now (app/legacy-areas.ts), every capability a tab there.
   { id: "reports", label: "Evidence", sub: "Throughput, receipts, cost, and agent scorecards", group: "Run", icon: ICONS.reports },
   // FIRST IN SETTINGS, NAMED "Setup" (operator, 2026-11-15: "it's not only repos, models now.. we
   // are adding ticket system too"): repos, models, ticket systems and events, each a collapsible
@@ -576,7 +585,12 @@ function ConsoleShellInner({
   /** Can the viewer open this area? S2's declaration, else the draft (lib/identity/area-access). */
   const areaCan = useCallback((id: AreaId) => {
     const access = accessForArea(id);
-    return "permission" in access ? check(access.permission) : { allowed: true, reason: "", needsStepUp: false };
+    if (!("permission" in access)) return { allowed: true, reason: "", needsStepUp: false };
+    const first = check(access.permission);
+    if (first.allowed) return first;
+    // An area that folded others in opens for their readers too (lib/identity/areas.ts alsoBy).
+    for (const p of access.alsoBy ?? []) { const got = check(p); if (got.allowed) return got; }
+    return first;
   }, [check]);
   const resolvedEdition = normalizeEditionId(editionId);
   const community = isCommunityEdition(resolvedEdition);
@@ -2077,6 +2091,10 @@ function ConsoleShellInner({
                       >
                         Paid
                       </span>
+                    ) : null}
+                    {a.fresh && !badge ? (
+                      <span className="bx-nav-badge bx-nav-badge-new" data-testid={`nav-new-${a.id}`}
+                            title="New: Operation Vigil">new</span>
                     ) : null}
                     {badge ? (
                       <span className="bx-nav-badge" data-testid={`nav-badge-${a.id}`}

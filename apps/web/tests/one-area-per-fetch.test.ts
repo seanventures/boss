@@ -32,13 +32,14 @@ const PAGE_RAW = readFileSync(join(process.cwd(), "app", "page.tsx"), "utf8");
 const PLATFORM_OPS_FEEDS: ReadonlyArray<readonly [string, string]> = [
   ["fetchIdentityProvidersFeed", "enterprise"],
   ["fetchIdentityRegistryFeed", "enterprise"],
-  ["fetchOncallSreStatus", "reliability"],
+  // Reliability and AI SRE folded into Health & Reports (BOSSAPP-1678): its Incidents tab.
+  ["fetchOncallSreStatus", "health"],
   ["fetchReleaseStatus", "portfolio"],
   ["fetchReleaseBoard", "portfolio"],
   ["fetchReleases", "portfolio"],
   // The four token feeds left this wave: Govern reads its own data now (one GET /v1/govern,
   // then one read per tab opened), so a render fetches nothing for it (activity-govern §6.2).
-  ["fetchKnowledgeGraphFeed", "reliability"],
+  ["fetchKnowledgeGraphFeed", "health"],
   ["fetchLiveJobsFeed", "work"],
   ["fetchQaScorecardFeed", "reports"],
 ];
@@ -211,8 +212,8 @@ describe("only the requested area is fetched", () => {
       ["fetchCapabilities", ["capabilities"]],
       ["fetchWorkforce", ["workforce"]],
       ["fetchOrgChart", ["workforce"]],
-      ["fetchReliabilityFeed", ["reliability"]],
-      ["fetchAiSreCapabilities", ["ai-sre"]],
+      ["fetchReliabilityFeed", ["health"]],
+      ["fetchAiSreCapabilities", ["health"]],
     ];
     for (const [fn, areas] of GATES) {
       const at = PAGE.indexOf(`() => ${fn}(`);

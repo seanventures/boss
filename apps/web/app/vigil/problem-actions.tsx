@@ -1,0 +1,214 @@
+"use client";
+
+/**
+ * WHAT A PERSON DOES WITH A PROBLEM (S5; DESIGN §7, §10).
+ *
+ *   Is this right?   [✓ Confirm] [Not an anomaly ▾] [Wrong cause]        (POST /runs/{run}/feedback)
+ *   Root cause       [Investigate] … cause → first failure → impact  [Create fix]
+ *   Where root cause looks   repos · logs · hosts (vault refs) · runbooks · owners   (from the health skill)
+ *
+ * Feedback tunes Vigil: "not an anomaly" adjusts that series in Vigil settings (an exclusion window
+ * for maintenance, else a lower sensitivity), a confirmed cause is written to the knowledge graph.
+ * Investigate runs root cause on the root-cause engine from Vigil settings and re-renders the
+ * report as the period's next version. Create fix opens a governed BOSS code task on the owning
+ * repository with the root-cause card as its brief: sandbox, tests, review, a PR a person merges.
+ */
+import React, { useState } from "react";
+import { BookOpen, Check, GitBranch, HardDrives, MagnifyingGlass, Prohibit, Scroll, UserCircle, Wrench, X } from "@phosphor-icons/react";
+
+import { Sheet } from "../infra/kit";
+import { skillContextFor, type HealthSkillModel, type ReportProblem } from "../../lib/vigil";
+import { Btn, Card, Chip, Pill } from "./kit";
+import { vgWrite } from "./write";
+
+const V = "/v1/vigil";
+const enc = encodeURIComponent;
+
+const REASONS: { key: string; label: string; tip: string }[] = [
+  { key: "expected", label: "Expected", tip: "A launch, a sale, a known batch: tunes this series to be less sensitive" },
+  { key: "maintenance", label: "Maintenance", tip: "Planned work: this window is excluded from now on" },
+  { key: "data_issue", label: "Data issue", tip: "The metric was wrong, not the service" },
+];
+
+export type FeedbackTarget = { target: "problem" | "finding"; id: string; title: string };
+
+/** One answer about a problem or a finding: confirm, not an anomaly (why, and whether it repeats), or wrong cause. */
+export function FeedbackSheet({ runId, about, verdict, onClose, onDone }: {
+  runId: string; about: FeedbackTarget; verdict: "confirm" | "not_anomaly" | "wrong_cause"; onClose: () => void; onDone: () => void;
+}) {
+  const [reason, setReason] = useState<string>("expected");
+  const [every, setEvery] = useState<string | null>(null);
+  const [correction, setCorrection] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const title = verdict === "confirm" ? "Confirm it" : verdict === "not_anomaly" ? "Not an anomaly" : "Wrong cause";
+  const send = async () => {
+    setBusy(true);
+    const body: Record<string, unknown> = { target: about.target, id: about.id, verdict, note: note.trim() };
+    if (verdict === "not_anomaly") { body.reason = reason; if (reason === "maintenance" && every) body.every = every; }
+    if (verdict === "wrong_cause") body.correction = correction.trim();
+    const got = await vgWrite(`${V}/runs/${enc(runId)}/feedback`, body, title, "POST",
+                              { done: verdict === "not_anomaly" ? "Noted: Vigil settings are tuned for this series" : "Noted, thank you" });
+    setBusy(false);
+    if (got.ok) onDone();
+  };
+  return (
+    <Sheet title={`${title}: ${about.title}`} testId="vg-feedback-sheet" onClose={onClose}>
+      <div className="vg-col">
+        {verdict === "not_anomaly" ? (
+          <>
+            <p className="vg-note">Why it is not one. Vigil changes this series' settings so it is not raised again for the same reason; the change shows in Settings › History.</p>
+            <div className="vg-chips">{REASONS.map((r) => (
+              <Chip key={r.key} on={reason === r.key} title={r.tip} onClick={() => setReason(r.key)} testId={`vg-feedback-reason-${r.key}`}>{r.label}</Chip>))}</div>
+            {reason === "maintenance" ? (
+              <div className="vg-chips" aria-label="Does it repeat">
+                <Chip on={every === null} onClick={() => setEvery(null)} testId="vg-feedback-every-once">Just this time</Chip>
+                <Chip on={every === "day"} onClick={() => setEvery("day")} testId="vg-feedback-every-day">Every day</Chip>
+                <Chip on={every === "week"} onClick={() => setEvery("week")} testId="vg-feedback-every-week">Every week</Chip>
+              </div>
+            ) : null}
+          </>
+        ) : verdict === "wrong_cause" ? (
+          <label className="field"><span>What the cause really was</span>
+            <textarea className="textarea" rows={3} maxLength={2000} value={correction} onChange={(e) => setCorrection(e.target.value)}
+                      placeholder="e.g. the payment provider's outage, not our deploy" data-testid="vg-feedback-correction" />
+          </label>
+        ) : <p className="vg-note">Confirming a problem with a root cause writes that cause to the knowledge graph, so the next investigation starts from it.</p>}
+        <label className="field"><span>Note (optional)</span>
+          <input className="input" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} data-testid="vg-feedback-note" />
+        </label>
+        <div className="vg-acts">
+          <Btn icon={Check} primary busy={busy} permission="vigil:manage" testId="vg-feedback-send"
+               disabled={verdict === "wrong_cause" && !correction.trim()} onClick={send}>Send</Btn>
+        </div>
+      </div>
+    </Sheet>
+  );
+}
+
+/** "Is this right?": the three answers about a problem. */
+export function FeedbackBar({ runId, p, hasCause, onDone }: { runId: string; p: ReportProblem; hasCause: boolean; onDone: () => void }) {
+  const [open, setOpen] = useState<"confirm" | "not_anomaly" | "wrong_cause" | null>(null);
+  return (
+    <div className="vg-acts" data-testid="vg-feedback">
+      <span className="vg-sub">Is this right?</span>
+      <Btn icon={Check} permission="vigil:manage" testId="vg-feedback-confirm" onClick={() => setOpen("confirm")}
+           title="Yes: a real problem (and, with a root cause, the right cause)">Confirm</Btn>
+      <Btn icon={Prohibit} permission="vigil:manage" testId="vg-feedback-not" onClick={() => setOpen("not_anomaly")}
+           title="Expected, maintenance or a data issue: Vigil tunes this series">Not an anomaly</Btn>
+      {hasCause ? (
+        <Btn icon={X} permission="vigil:manage" testId="vg-feedback-wrong" onClick={() => setOpen("wrong_cause")}
+             title="The root cause is wrong: say what it was">Wrong cause</Btn>
+      ) : null}
+      {open ? <FeedbackSheet runId={runId} about={{ target: "problem", id: p.id, title: p.title }} verdict={open}
+                             onClose={() => setOpen(null)} onDone={() => { setOpen(null); onDone(); }} /> : null}
+    </div>
+  );
+}
+
+/** Investigate: root cause on demand, for any severity. The report comes back as a new version. */
+export function InvestigateButton({ runId, problemId, again = false, onDone }: { runId: string; problemId: string; again?: boolean; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    const got = await vgWrite(`${V}/runs/${enc(runId)}/problems/${enc(problemId)}/investigate`, {}, "Investigate", "POST",
+                              { done: "Root cause added: the report is now a new version" });
+    setBusy(false);
+    if (got.ok) onDone();
+  };
+  return (
+    <Btn icon={MagnifyingGlass} primary={!again} busy={busy} permission="vigil:manage" testId="vg-problem-investigate" onClick={go}
+         title="Runs root cause now on the root-cause engine and model in Vigil settings, with the health skill's repos, logs and hosts">
+      {again ? "Investigate again" : "Investigate"}</Btn>
+  );
+}
+
+/** Create fix: a governed BOSS code task on the owning repository, the root-cause card as its brief. */
+export function CreateFix({ runId, p, repos }: { runId: string; p: ReportProblem; repos: string[] }) {
+  const [open, setOpen] = useState(false);
+  const [repo, setRepo] = useState(repos[0] ?? "");
+  const [project, setProject] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [started, setStarted] = useState<string | null>(null);
+  const send = async () => {
+    setBusy(true);
+    const got = await vgWrite<{ repo: string; project: string; code_task: { task_id?: string; run_id?: string } }>(
+      `${V}/runs/${enc(runId)}/problems/${enc(p.id)}/fix`, { repo: repo.trim(), project: project.trim() }, "Create fix", "POST",
+      { done: "Fix started: a BOSS code task, ending in a pull request you merge" });
+    setBusy(false);
+    if (got.ok && got.body) { setStarted(`${got.body.repo} · ${got.body.code_task?.task_id ?? got.body.code_task?.run_id ?? "task"}`); setOpen(false); }
+  };
+  return (
+    <>
+      {started ? <Pill tone="ok" testId="vg-fix-started" title="Follow it in Work">Fix started · {started}</Pill> : (
+        <Btn icon={Wrench} permission="vigil:manage" testId="vg-problem-fix" onClick={() => setOpen(true)}
+             title="A BOSS code task on the owning repository: sandbox, tests, review, a pull request a person merges">Create fix</Btn>
+      )}
+      {open ? (
+        <Sheet title={`Create fix: ${p.title}`} testId="vg-fix-sheet" onClose={() => setOpen(false)}>
+          <div className="vg-col">
+            <p className="vg-note">BOSS builds the fix like any other change: in a sandbox, with tests and a review, ending in a pull request that a person merges. The root cause is its brief.</p>
+            <label className="field"><span>Repository</span>
+              {repos.length > 1 ? (
+                <div className="vg-chips">{repos.map((r) => <Chip key={r} on={repo === r} onClick={() => setRepo(r)}>{r}</Chip>)}</div>
+              ) : (
+                <input className="input" value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="empty: the one the health skill names"
+                       data-testid="vg-fix-repo" />
+              )}
+            </label>
+            <label className="field"><span>BOSS project that builds it (optional)</span>
+              <input className="input" value={project} onChange={(e) => setProject(e.target.value)} placeholder="empty: the project that already has this repository"
+                     data-testid="vg-fix-project" />
+            </label>
+            <div className="vg-acts">
+              <Btn icon={Wrench} primary busy={busy} permission="vigil:manage" testId="vg-fix-send" onClick={send}>Create fix</Btn>
+            </div>
+          </div>
+        </Sheet>
+      ) : null}
+    </>
+  );
+}
+
+/** The health skills that cover any of these services (a skill for every service, `*`, covers all). */
+export function skillsFor(models: HealthSkillModel[] | undefined, services: string[]): HealthSkillModel[] {
+  return (models ?? []).filter((m) => m.investigate && (m.services === "*" || m.services === undefined
+    || (Array.isArray(m.services) && m.services.some((s) => services.includes(s)))));
+}
+
+/** Where root cause looks for this problem, from the health skill (names and references, never a secret). */
+export function SkillContextCard({ models, services }: { models: HealthSkillModel[]; services: string[] }) {
+  if (!models.length) {
+    return (
+      <Card title="Where root cause looks" testId="vg-skill-context">
+        <p className="vg-note">No health skill covers {services.length ? services.join(", ") : "these services"}, so root cause reads only the metrics and recent changes.
+          A skill adds the repos, logs, hosts, runbook and owner (Health models).</p>
+      </Card>
+    );
+  }
+  const rows = models.map((m) => ({ m, c: skillContextFor(m, services) }));
+  const line = (Icon: typeof GitBranch, label: string, items: string[], testId: string) => items.length ? (
+    <div className="vg-head" style={{ gap: 8, alignItems: "flex-start" }} data-testid={testId}>
+      <Icon size={15} aria-hidden style={{ flex: "none", marginTop: 2 }} /><b style={{ minWidth: 70 }}>{label}</b>
+      <span className="vg-tags">{items.map((x, i) => <span key={i} className="vg-tag vg-mono" title={x}>{x}</span>)}</span>
+    </div>
+  ) : null;
+  return (
+    <Card title="Where root cause looks" sub={rows.map(({ m }) => `${m.name ?? m.skill_key ?? "skill"} v${m.version ?? "?"}`).join(" · ")} testId="vg-skill-context">
+      {rows.map(({ m, c }) => (
+        <div key={String(m.skill_key ?? m.name)} className="vg-col" style={{ gap: 6 }}>
+          {line(GitBranch, "Repos", c.repos.map((r) => [r.repo ?? r.name, r.path].filter(Boolean).join(" · ")), "vg-ctx-repos")}
+          {line(Scroll, "Logs", c.logs.map((l) => [l.source, l.query].filter(Boolean).join(": ")), "vg-ctx-logs")}
+          {line(HardDrives, "Hosts", c.hosts.map((h) => [h.name, h.kind, h.mcp_server ? `via ${h.mcp_server}` : "", h.secret_ref ? "vault ref" : ""].filter(Boolean).join(" · ")), "vg-ctx-hosts")}
+          {line(BookOpen, "Runbooks", c.runbooks.map((r) => (typeof r === "string" ? r : r.title ?? r.url ?? "")), "vg-ctx-runbooks")}
+          {line(UserCircle, "Owners", c.owners.map((o) => [o.team, o.oncall, o.channel].filter(Boolean).join(" · ")), "vg-ctx-owners")}
+        </div>
+      ))}
+    </Card>
+  );
+}
+
+/** The repositories a problem's health skills name: Create fix's choices. */
+export function reposFor(models: HealthSkillModel[], services: string[]): string[] {
+  return [...new Set(models.flatMap((m) => skillContextFor(m, services).repos.map((r) => String(r.repo ?? r.name ?? "")).filter(Boolean)))];
+}
