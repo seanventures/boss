@@ -118,7 +118,7 @@ export function HealthModelsTab({ projectId }: { projectId: string }) {
               <p className="vg-note">
                 {health.availability_cap !== null && health.availability_cap !== undefined
                   ? <>Missed availability objective caps the score at <b>{health.availability_cap}</b>. </> : null}
-                Missing data: Unknown. Roll-up by traffic; tier 0 groups use worst-of.
+                Missing data: Unknown. Roll-up by traffic; priority 0 groups use worst-of.
               </p>
               {c ? (
                 <div className="vg-chips" data-testid="vg-cutoffs">

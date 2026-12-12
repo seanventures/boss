@@ -6,7 +6,7 @@
  *
  *   Health & Reports   Week of Dec 1–7 · <task> · health model v4      [Health] [Reports 12] [Problems 7] [Incidents] [AI SRE]
  *   ┌ Watch · 84 ┐ 99.93% available (traffic-weighted) ▼ 0.04 vs last week   36 / 37 regions collected   [Open report]
- *   Big-6 · tier 0  Unhealthy 58 │ Frontier · tier 1  Healthy 93 │ …       (groups in priority order)
+ *   Highest traffic · priority 0  Unhealthy 58 │ Newest regions · priority 1  Healthy 93 │ …       (groups in priority order)
  *   Region health by day        (a region not collected is grey, never green)
  *
  * Everything here is the run's report document (anomaly_report.v1, GET /v1/vigil/reports/{run}/json),
@@ -278,7 +278,7 @@ function FleetOverview({ run, doc, onOpenReport, onOpenProblem }: {
             const worst = g.worst_region ? doc.regions.find((r) => r.region === g.worst_region) : null;
             return (
               <section key={g.name} className="vg-card vg-gcard" data-testid={`vg-gcard-${g.name}`}>
-                <span className="vg-eyebrow">{g.name} · tier {g.tier}</span>
+                <span className="vg-eyebrow">{g.name} · priority {g.tier}</span>
                 <span className="vg-gval" data-tone={GRADE_TONE[grade]}>{gradeWords(g.score, g.grade)}</span>
                 <span className="vg-s">
                   {worst ? `worst${g.tier === 0 ? "-of" : ""}: ${worst.region} at ${worst.score === null ? "—" : Math.round(worst.score)} · ` : ""}
@@ -324,7 +324,7 @@ export function gradeWords(score: number | null, grade?: string | null): string 
   return `${words}${score !== null && score !== undefined && g !== "unknown" ? ` ${Math.round(score)}` : ""}`;
 }
 
-/** Heatmap rows from the report: each group (tier order) with its week score, then its regions
+/** Heatmap rows from the report: each group (priority order) with its week score, then its regions
  *  (worst first) with their day cells; a region in no group last. Group rows have no day cells:
  *  the report scores days per region only, and nothing here invents a group's day. */
 export function heatRowsFromReport(doc: Pick<ReportDoc, "groups" | "regions" | "heatmap">): HeatRow[] {
@@ -337,8 +337,8 @@ export function heatRowsFromReport(doc: Pick<ReportDoc, "groups" | "regions" | "
   const used = new Set<string>();
   const out: HeatRow[] = [];
   for (const g of doc.groups) {
-    out.push({ name: `${g.name} · tier ${g.tier}`, group: true, days: [], week: g.score });
-    // A region in several groups (eu-west-1: Big-6 and EU) shows once, under the first of them
+    out.push({ name: `${g.name} · priority ${g.tier}`, group: true, days: [], week: g.score });
+    // A region in several groups (eu-west-1: Highest traffic and EU) shows once, under the first of them
     // in priority order; the later group keeps its own week score.
     const members = g.regions.filter((m) => !used.has(m)).sort((a, b) => (region(a).week ?? -1) - (region(b).week ?? -1));
     for (const m of members) { out.push(region(m)); used.add(m); }
@@ -433,7 +433,7 @@ function ProblemsView({ run, doc, error, selected, onSelect, onChanged, projectI
   return (
     <div className="vg-col" data-testid="vg-problems">
       <ReadError error={error} what="This run's problems" />
-      <span className="vg-sub">Period {periodText(run.period_start, run.period_end)} · ranked by severity, then region tier, then customer impact</span>
+      <span className="vg-sub">Period {periodText(run.period_start, run.period_end)} · ranked by severity, then region priority, then customer impact</span>
       {!problems.length ? <Empty testId="vg-problems-empty">No open problems in this period: nothing passed detection and validation.</Empty>
         : problems.map((p) => <ProblemCard key={p.id} p={p} onOpen={() => onSelect(p.id)} />)}
       {doc?.pattern_shifts.length ? (

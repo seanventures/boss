@@ -35,7 +35,7 @@ from sqlalchemy import text
 
 STATUSES = ("active", "building", "draining", "retired")
 MANUAL_FIELDS = ("groups", "tier", "display_name", "status", "timezone")
-RULE_KINDS = ("regex", "label", "top_traffic", "status")
+RULE_KINDS = ("regex", "label", "top_traffic", "status", "launched_within", "list", "others")
 KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 GROUP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,63}$")
 MAX_REGIONS = 5000
@@ -69,7 +69,7 @@ def _tier(value: Any, *, nullable: bool = False) -> Optional[int]:
     if value is None and nullable:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 3:
-        raise RegionError("tier is 0 (critical), 1 (high), 2 (standard) or 3 (low/build-out)")
+        raise RegionError("priority is 0 (critical), 1 (high), 2 (normal) or 3 (low/build-out)")
     return value
 
 
@@ -136,6 +136,21 @@ def validate_rule(rule: Any) -> Optional[dict[str, Any]]:
         if not isinstance(values, list) or not values or len(values) > 200:
             raise RegionError("a label rule has `equals` or a non-empty `in` list")
         return {"kind": kind, "label": label, "in": [str(v)[:200] for v in values]}
+    if kind == "launched_within":
+        label = rule.get("label", "launched")
+        days = rule.get("days")
+        if not isinstance(label, str) or not 0 < len(label) <= 64:
+            raise RegionError("a launched_within rule names the label holding the launch date")
+        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 3650:
+            raise RegionError("a launched_within rule has days between 1 and 3650")
+        return {"kind": kind, "label": label, "days": days}
+    if kind == "list":
+        keys = rule.get("keys")
+        if not isinstance(keys, list) or not keys or len(keys) > MAX_REGIONS:
+            raise RegionError("a list rule names its regions in `keys`")
+        return {"kind": kind, "keys": sorted({_key(k) for k in keys})}
+    if kind == "others":
+        return {"kind": kind}
     if kind == "top_traffic":
         n = rule.get("n")
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 1000:
@@ -391,6 +406,44 @@ def refresh_traffic(connection: Any, org_id: str, measured: Mapping[str, float])
     return {"updated": updated, "rules": apply_rules(connection, org_id)}
 
 
+# ── sample fleets (editable starting points; no org's own names ship) ──────────────────────
+
+#: The sample rules a person starts a fleet from (DESIGN-team-packs §5a). Every one is editable;
+#: none is created unless a person adds it.
+SAMPLE_RULES: tuple[dict[str, Any], ...] = (
+    {"key": "traffic_rank", "label": "By traffic rank",
+     "rule": {"kind": "top_traffic", "n": 6}},
+    {"key": "launch_age", "label": "By launch age",
+     "rule": {"kind": "launched_within", "label": "launched", "days": 180}},
+    {"key": "compliance", "label": "By compliance attribute",
+     "rule": {"kind": "label", "label": "compliance", "in": ["restricted"]}},
+    {"key": "geography", "label": "By geography prefix",
+     "rule": {"kind": "regex", "pattern": "^eu-"}},
+    {"key": "explicit", "label": "Explicit list",
+     "rule": {"kind": "list", "keys": ["eu-west-1", "us-east-1"]}},
+)
+
+#: The neutral sample fleets: priority (the tier column), run order (sort) and rule.
+SAMPLE_FLEETS: tuple[dict[str, Any], ...] = (
+    {"name": "Highest traffic", "tier": 0, "sort": 0, "restricted": False,
+     "rule": {"kind": "top_traffic", "n": 6},
+     "why": "the six regions with the largest share of traffic"},
+    {"name": "Newest regions", "tier": 2, "sort": 1, "restricted": False,
+     "rule": {"kind": "launched_within", "label": "launched", "days": 180},
+     "why": "regions launched in the last 180 days (their `launched` label)"},
+    {"name": "Restricted", "tier": 1, "sort": 2, "restricted": True,
+     "rule": {"kind": "label", "label": "compliance", "in": ["restricted"]},
+     "why": "regions whose `compliance` label is restricted; only people cleared for "
+            "restricted regions see them"},
+    {"name": "All other regions", "tier": 2, "sort": 3, "restricted": False,
+     "rule": {"kind": "others"}, "why": "every region no other fleet's rule placed"},
+)
+
+
+def samples() -> dict[str, Any]:
+    return {"rules": [dict(r) for r in SAMPLE_RULES], "fleets": [dict(f) for f in SAMPLE_FLEETS]}
+
+
 # ── groups ──────────────────────────────────────────────────────────────────────────────────
 
 def create_group(connection: Any, org_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
@@ -464,8 +517,34 @@ def delete_group(connection: Any, org_id: str, name: str, *, may_see_restricted:
 
 # ── rules ───────────────────────────────────────────────────────────────────────────────────
 
-def _matches(rule: Mapping[str, Any], region: Mapping[str, Any], top: set[str]) -> bool:
+def _launched(value: Any) -> Optional[float]:
+    """A launch date label (YYYY-MM-DD, an ISO time, or epoch seconds) as epoch seconds."""
+    from datetime import datetime, timezone
+
+    text_ = str(value or "").strip()
+    if not text_:
+        return None
+    try:
+        return float(text_)
+    except ValueError:
+        pass
+    try:
+        got = datetime.fromisoformat(text_.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if got.tzinfo is None:
+        got = got.replace(tzinfo=timezone.utc)
+    return got.timestamp()
+
+
+def _matches(rule: Mapping[str, Any], region: Mapping[str, Any], top: set[str],
+             now: float = 0.0) -> bool:
     kind = rule.get("kind")
+    if kind == "launched_within":
+        at = _launched((region.get("labels") or {}).get(rule.get("label", "launched")))
+        return at is not None and 0 <= now - at <= int(rule["days"]) * 86400
+    if kind == "list":
+        return region["key"] in set(rule.get("keys") or [])
     if kind == "regex":
         return re.search(rule["pattern"], region["key"]) is not None
     if kind == "label":
@@ -480,10 +559,14 @@ def _matches(rule: Mapping[str, Any], region: Mapping[str, Any], top: set[str]) 
     return False
 
 
-def plan_rules(regions: list[Mapping[str, Any]], groups: list[Mapping[str, Any]]
-               ) -> dict[str, dict[str, Any]]:
+def plan_rules(regions: list[Mapping[str, Any]], groups: list[Mapping[str, Any]],
+               now: Optional[float] = None) -> dict[str, dict[str, Any]]:
     """Pure: {region key: {groups, tier}} the rules give each region whose fields are not manual.
-    Groups without a rule keep their hand-made members."""
+    Groups without a rule keep their hand-made members. An ``others`` rule takes every region
+    no other rule placed ("All other regions")."""
+    import time as _time
+
+    now = _time.time() if now is None else float(now)
     ruled = [g for g in groups if g.get("rule")]
     ruled_names = {g["name"] for g in ruled}
     ruled_sorted = sorted(ruled, key=lambda g: (int(g.get("sort") or 0), g["name"]))
@@ -500,8 +583,10 @@ def plan_rules(regions: list[Mapping[str, Any]], groups: list[Mapping[str, Any]]
         change: dict[str, Any] = {}
         if "groups" not in manual:
             kept = [n for n in r["groups"] if n not in ruled_names]
-            got = [g["name"] for g in ruled
-                   if _matches(g["rule"], r, top_sets.get(g["name"], set()))]
+            got = [g["name"] for g in ruled if g["rule"]["kind"] != "others"
+                   and _matches(g["rule"], r, top_sets.get(g["name"], set()), now)]
+            if not got:
+                got = [g["name"] for g in ruled if g["rule"]["kind"] == "others"]
             change["groups"] = sorted(set(kept) | set(got))
         if "tier" not in manual:
             # A region in several groups takes the tier of its highest-priority group (group
@@ -593,7 +678,7 @@ def resolve_selector(connection: Any, org_id: str, selector: Mapping[str, Any], 
     key), retired regions never included, restricted ones only for callers who may see them.
 
       {"all": true}                              every non-retired region
-      {"groups": ["Big-6", "Frontier"]}          members of any of these groups
+      {"groups": ["Highest traffic", "Newest regions"]}          members of any of these groups
       {"tiers": [0, 1]} or {"max_tier": 1}       by tier (with groups: narrows them)
       {"include": [...], "exclude": [...]}       explicit additions and removals (exclude wins)
     """

@@ -55,17 +55,17 @@ KNOBS: dict[str, dict[str, Any]] = {
                "traffic at zero where there was traffic last week, utilisation over its limit, "
                "heavy throttling."},
     "tiers": {
-        "label": "Tier overrides",
-        "doc": "Watch important regions more closely. Each tier gets its own sensitivity and "
-               "minimum duration: tier 0 (critical) reacts sooner and to smaller changes than "
-               "tier 3 (low or build-out)."},
+        "label": "Priority overrides",
+        "doc": "Watch important regions more closely. Each fleet priority gets its own "
+               "sensitivity and minimum duration: priority 0 (critical) reacts sooner and to "
+               "smaller changes than priority 3 (low or build-out)."},
     "tiers.sensitivity": {
         "label": "Sensitivity", "lo": 0.1, "hi": 10, "step": 0.1,
-        "doc": "Replaces the org sensitivity for regions of this tier."},
+        "doc": "Replaces the org sensitivity for regions of this priority."},
     "tiers.min_dur_s": {
         "label": "Minimum duration",
         "unit": "seconds", "lo": 0, "hi": 86400, "step": 60,
-        "doc": "A window shorter than this is dropped as a blip, for regions of this tier."},
+        "doc": "A window shorter than this is dropped as a blip, for regions of this priority."},
     "baseline_weeks": {
         "label": "Baseline weeks", "lo": 1, "hi": 8, "step": 1, "unit": "weeks",
         "doc": "How many previous weeks form the normal range. Each run re-pulls them from the "

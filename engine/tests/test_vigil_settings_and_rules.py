@@ -20,7 +20,7 @@ def test_the_defaults_are_valid_and_carry_the_spec_values():
     assert d["root_cause"]["auto_severity"] == 80 and d["root_cause"]["max_per_run"] == 3
     assert d["root_cause"]["engine"] == "claude_code" and d["root_cause"]["model"] == ""
     assert d["validator"]["engine"] == "claude_code"
-    assert d["parallelism"] == {"cap": 12, "cpu_reserve": 1}
+    assert d["parallelism"] == {"cap": 12, "cpu_reserve": 1, "agent_slots": {}}
     bh = d["detectors"]["latency"]["baseline_how"]["params"]
     assert (bh["weeks"], bh["z_open"], bh["z_hold"], bh["spread_floor_rel"]) == (4, 4, 2, 0.05)
     assert d["health"]["availability_cap"] == 69
@@ -163,8 +163,8 @@ def test_rules_assign_groups_and_tiers_and_manual_fields_win():
     groups = [
         # sort is the groups' priority: a region in several takes the first one's tier
         {"name": "EU", "tier": 2, "sort": 2, "rule": {"kind": "regex", "pattern": "^eu-"}},
-        {"name": "Big-2", "tier": 0, "sort": 0, "rule": {"kind": "top_traffic", "n": 2}},
-        {"name": "Sovereign", "tier": 1, "sort": 1,
+        {"name": "Top 2", "tier": 0, "sort": 0, "rule": {"kind": "top_traffic", "n": 2}},
+        {"name": "Restricted", "tier": 1, "sort": 1,
          "rule": {"kind": "label", "label": "sov", "equals": "y"}},
         {"name": "Build-out", "tier": 3, "sort": 3, "rule": {"kind": "status", "in": ["building"]}},
         {"name": "Hand", "tier": None, "sort": 4, "rule": None},
@@ -179,10 +179,10 @@ def test_rules_assign_groups_and_tiers_and_manual_fields_win():
         _r("eu-central-1", tier=1, weight=3, manual=["tier"]),
     ]
     plan = regions.plan_rules(regs, groups)
-    assert plan["eu-west-1"] == {"groups": ["Big-2", "EU", "Hand"], "tier": 0, "timezone": "UTC"}
-    assert plan["us-east-1"] == {"groups": ["Big-2"], "tier": 0, "timezone": "UTC"}
+    assert plan["eu-west-1"] == {"groups": ["EU", "Hand", "Top 2"], "tier": 0, "timezone": "UTC"}
+    assert plan["us-east-1"] == {"groups": ["Top 2"], "tier": 0, "timezone": "UTC"}
     assert plan["eu-north-9"] == {"groups": ["Build-out", "EU"], "tier": 2, "timezone": "UTC"}
-    assert plan["gov-1"] == {"groups": ["Sovereign"], "tier": 1, "timezone": "UTC"}
+    assert plan["gov-1"] == {"groups": ["Restricted"], "tier": 1, "timezone": "UTC"}
     # Manual groups: untouched (though it matches ^eu-).
     assert "eu-south-1" not in plan
     # Manual tier: its groups change, its tier does not.
@@ -193,23 +193,23 @@ def test_rules_assign_groups_and_tiers_and_manual_fields_win():
 
 
 def test_a_region_in_overlapping_groups_takes_the_first_groups_tier_by_sort():
-    """Acceptance D-06: Big-6 (tier 0), Frontier (tier 1) and Standard (tier 2) overlap. A region
+    """Acceptance D-06: Highest traffic (tier 0), Newest regions (tier 1) and All other regions (tier 2) overlap. A region
     takes the tier of its highest-priority group (sort, then name), not the lowest tier of all
     its groups; a tier set by hand on the region wins."""
     groups = [
-        {"name": "Standard", "tier": 2, "sort": 2, "rule": {"kind": "regex", "pattern": "."}},
-        {"name": "Frontier", "tier": 1, "sort": 1, "rule": {"kind": "regex", "pattern": "^af-"}},
-        {"name": "Big-6", "tier": 0, "sort": 0, "rule": {"kind": "top_traffic", "n": 1}},
+        {"name": "All other regions", "tier": 2, "sort": 2, "rule": {"kind": "regex", "pattern": "."}},
+        {"name": "Newest regions", "tier": 1, "sort": 1, "rule": {"kind": "regex", "pattern": "^af-"}},
+        {"name": "Highest traffic", "tier": 0, "sort": 0, "rule": {"kind": "top_traffic", "n": 1}},
     ]
     regs = [_r("na-east-1", weight=100), _r("af-south-1", weight=1), _r("eu-west-1", weight=50),
             _r("af-west-1", weight=0, tier=3, manual=["tier"])]
     plan = regions.plan_rules(regs, groups)
-    assert plan["na-east-1"]["tier"] == 0          # Big-6 first, though Standard also holds it
-    assert plan["af-south-1"]["tier"] == 1         # Frontier before Standard
+    assert plan["na-east-1"]["tier"] == 0          # Highest traffic first, though All other regions also holds it
+    assert plan["af-south-1"]["tier"] == 1         # Newest regions before All other regions
     assert plan["eu-west-1"]["tier"] == 2
     assert plan.get("af-west-1", {"tier": 3})["tier"] == 3      # by hand
-    # Swapping the priorities swaps the tier: Standard first means tier 2 for everyone in it.
-    swapped = [dict(g, sort=-1) if g["name"] == "Standard" else g for g in groups]
+    # Swapping the priorities swaps the tier: All other regions first means tier 2 for everyone in it.
+    swapped = [dict(g, sort=-1) if g["name"] == "All other regions" else g for g in groups]
     assert regions.plan_rules(regs, swapped)["af-south-1"]["tier"] == 2
 
 
@@ -240,3 +240,51 @@ def test_valid_timezones(name):
 def test_invalid_timezones(name):
     with pytest.raises(regions.RegionError):
         regions._timezone(name)
+
+
+def test_sample_fleets_are_neutral_and_cover_the_sample_rules():
+    """DESIGN-team-packs §5a: BOSS ships no org's own group names, only editable samples: by
+    traffic rank, launch age, compliance attribute, geography prefix and an explicit list, and
+    the neutral fleets Highest traffic, Newest regions, Restricted and All other regions."""
+    got = regions.samples()
+    assert [f["name"] for f in got["fleets"]] == [
+        "Highest traffic", "Newest regions", "Restricted", "All other regions"]
+    assert {r["key"] for r in got["rules"]} == {
+        "traffic_rank", "launch_age", "compliance", "geography", "explicit"}
+    for item in got["fleets"] + got["rules"]:
+        assert regions.validate_rule(item["rule"]) == item["rule"]
+    assert [f for f in got["fleets"] if f["restricted"]] == [got["fleets"][2]]
+
+
+def test_the_sample_fleets_place_every_region_once_by_its_attributes():
+    now = 1_765_411_200.0
+    groups = [dict(f, name=f["name"]) for f in regions.samples()["fleets"]]
+    regs = [_r(f"r{i}", weight=100 - i) for i in range(8)]
+    regs.append(_r("new-1", weight=0.5, labels={"launched": "2025-11-01"}))
+    regs.append(_r("old-1", weight=0.4, labels={"launched": "2020-01-01"}))
+    regs.append(_r("res-1", weight=0.3, labels={"compliance": "restricted"}))
+    plan = regions.plan_rules(regs, groups, now=now)
+    fleet = {k: v["groups"] for k, v in plan.items()}
+    assert sorted(k for k, g in fleet.items() if "Highest traffic" in g) == [f"r{i}" for i in range(6)]
+    assert fleet["new-1"] == ["Newest regions"] and plan["new-1"]["tier"] == 2
+    assert fleet["res-1"] == ["Restricted"] and plan["res-1"]["tier"] == 1
+    assert fleet["old-1"] == ["All other regions"] and fleet["r7"] == ["All other regions"]
+    assert all("All other regions" not in fleet[f"r{i}"] for i in range(6))
+
+
+@pytest.mark.parametrize("rule,error", [
+    ({"kind": "launched_within", "days": 0}, "days"),
+    ({"kind": "list", "keys": []}, "keys"),
+    ({"kind": "list", "keys": ["../x"]}, "region"),
+])
+def test_new_rule_kinds_are_checked(rule, error):
+    with pytest.raises(regions.RegionError) as got:
+        regions.validate_rule(rule)
+    assert error in str(got.value).lower()
+
+
+def test_an_explicit_list_rule_takes_exactly_its_regions():
+    groups = [{"name": "Pilot", "tier": 0, "sort": 0, "rule": {"kind": "list", "keys": ["b", "a"]}}]
+    plan = regions.plan_rules([_r("a"), _r("b"), _r("c")], groups)
+    assert plan["a"]["groups"] == ["Pilot"] and plan["b"]["groups"] == ["Pilot"]
+    assert "c" not in plan
