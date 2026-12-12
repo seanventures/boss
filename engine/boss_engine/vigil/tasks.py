@@ -983,8 +983,16 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
     if dry:
         # THE PREVIEW SHOWS WHAT MATTERS (P1 acceptance B2): the regions the person picked, else
         # the ones whose signals crossed their own lines most this period, else traffic order.
+        # A restricted region is never scored, picked automatically or named in the preview
+        # (#557 review): an unrestricted dry run's scope.json and report go to anyone with
+        # run_content:read. A person can still pick one by name, which restricts the run.
+        secret = {g["name"] for g in rg.list_groups(connection, org_id, may_see_restricted=True)
+                  if g["restricted"]}
+        private = {str(r.get("key")) for r in resolved.get("regions") or []
+                   if secret & set(r.get("groups") or [])}
         regions, preview = pl.preview_regions(list(resolved.get("regions") or []), sample=sample,
-                                              asked=asked, source=source, scope=scope)
+                                              asked=asked, source=source, scope=scope,
+                                              private=private)
         scope.update(regions=regions, groups=pl.groups_of(regions), preview=preview)
     scope["concurrency"] = pl.plan_concurrency(cap=int(settings.parallelism.cap),
                                                cpu_reserve=int(settings.parallelism.cpu_reserve),
@@ -995,6 +1003,10 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
               if g["restricted"]}
     restricted = bool(hidden & {g for reg in regions for g in reg.get("groups") or []})
     scope["restricted"] = restricted
+    if not restricted:
+        scope = pl.public_scope(scope, hidden, {
+            str(r.get("key")) for r in resolved.get("regions") or []
+            if hidden & set(r.get("groups") or [])})
     store = store_from_settings(app_settings)
     folder = None
     for _attempt in range(3):

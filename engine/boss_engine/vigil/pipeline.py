@@ -148,8 +148,9 @@ def scope_regions(resolved: Mapping[str, Any], *, dry_run: bool = False,
 
 #: The preview's ranking pre-pass reads each region's lined signals at this coarse step.
 PREVIEW_RANK_STEP_S = 900
-#: ... over at most this many regions (in run order), so it stays cheap on a large fleet.
+#: ... over at most this many regions (in run order) and lined signals, so it stays cheap.
 PREVIEW_RANK_MAX_REGIONS = 40
+PREVIEW_RANK_MAX_SIGNALS = 10
 
 
 def region_breach_score(source: Any, scope: Mapping[str, Any], region: str,
@@ -163,10 +164,14 @@ def region_breach_score(source: Any, scope: Mapping[str, Any], region: str,
 
     step = max(PREVIEW_RANK_STEP_S, int(getattr(source.capabilities(), "min_step_s", 60)))
     score = 0.0
+    lined = 0
     for sig in scope.get("signals") or []:
         _draft, meta = _meta_of(sig)
         if meta.sev2 is None and meta.sev3 is None:
             continue
+        lined += 1
+        if lined > PREVIEW_RANK_MAX_SIGNALS:
+            break
         d = meta.threshold_direction or ("down" if meta.direction == "down_bad" else "up")
         lines = Lines(sev2=meta.sev2, sev3=meta.sev3, direction=d)
         try:
@@ -184,19 +189,26 @@ def region_breach_score(source: Any, scope: Mapping[str, Any], region: str,
 
 def preview_regions(regions: Sequence[Mapping[str, Any]], *, sample: int,
                     asked: Sequence[str] = (), source: Any = None,
-                    scope: Optional[Mapping[str, Any]] = None
+                    scope: Optional[Mapping[str, Any]] = None, private: Iterable[str] = ()
                     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """A dry run's regions (P1 acceptance B2): the ones the person picked (in the task's scope),
     else the regions whose signals crossed their own lines most this period (a cheap pre-pass),
     else the first ``sample`` in run order (tier, then traffic). Returns the regions and how they
-    were picked, for the preview to say."""
+    were picked, for the preview to say.
+
+    ``private``: region keys in a restricted group. They are never scored, picked
+    automatically or named in what is returned (the preview lands in an unrestricted run's
+    report); a person may still pick one by name, which makes the run restricted."""
     regions = [dict(r) for r in regions]
     n = max(1, int(sample))
+    hidden = {str(k) for k in private}
     by_key = {str(r.get("key")): r for r in regions}
-    keys = [str(r.get("key")) for r in regions]
+    keys = [k for k in (str(r.get("key")) for r in regions) if k not in hidden]
     picked = [by_key[k] for k in dict.fromkeys(str(a) for a in asked) if k in by_key]
     if picked:
         return picked, {"picked_by": "you", "candidates": keys, "scores": {}}
+    if not keys:                     # every region is restricted: the run is restricted anyway
+        return regions[:n], {"picked_by": "traffic", "candidates": [], "scores": {}}
     scores: dict[str, float] = {}
     if source is not None and scope is not None:
         period = scope.get("period") or {}
@@ -208,6 +220,25 @@ def preview_regions(regions: Sequence[Mapping[str, Any]], *, sample: int,
     return ([by_key[k] for k in order[:n]],
             {"picked_by": "breaches" if hot else "traffic", "candidates": keys,
              "scores": {k: round(v, 1) for k, v in scores.items() if v}})
+
+
+def public_scope(scope: Mapping[str, Any], hidden_groups: Iterable[str],
+                 private: Iterable[str]) -> dict[str, Any]:
+    """An UNRESTRICTED run's scope without a trace of the restricted regions (#557 review): its
+    scope.json and report go to anyone with run_content:read. Drops the restricted groups from
+    ``by_group`` and ``group_tiers`` and the restricted region keys from the preview's
+    ``candidates`` and ``scores``. A restricted run keeps everything (it is hidden whole)."""
+    hidden, keys = set(hidden_groups), {str(k) for k in private}
+    out = dict(scope)
+    out["by_group"] = {g: n for g, n in (scope.get("by_group") or {}).items() if g not in hidden}
+    out["group_tiers"] = {g: t for g, t in (scope.get("group_tiers") or {}).items()
+                          if g not in hidden}
+    if isinstance(scope.get("preview"), Mapping):
+        pv = dict(scope["preview"])
+        pv["candidates"] = [k for k in pv.get("candidates") or [] if str(k) not in keys]
+        pv["scores"] = {k: v for k, v in (pv.get("scores") or {}).items() if str(k) not in keys}
+        out["preview"] = pv
+    return out
 
 
 def groups_of(regions: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:

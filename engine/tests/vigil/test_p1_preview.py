@@ -73,3 +73,44 @@ def test_every_signal_has_a_chart_and_the_noise_profile_changes_the_breaches(tmp
         assert five["region"] == "eu-central-1" and len(five["v"]) > 10
         assert {ln["sev"] for ln in five["threshold_lines"]} == {2, 3}
     assert counts["strict"] < counts["balanced"] < counts["sensitive"], counts
+
+
+def test_an_unrestricted_dry_run_never_names_a_restricted_region(tmp_path, demo):
+    """#557 review: a task scoped to a restricted group plus others, previewing only the
+    unrestricted regions. eu-central-1 (the one with the breaches) is restricted: it is not
+    scored, not picked, and neither scope.json nor the report names it or its group."""
+    p, store = demo
+    base = _scope(p)
+    secret = "Restricted sample"
+    for r in base["regions"]:
+        if r["key"] == "eu-central-1":
+            r["groups"] = [*r.get("groups", []), secret]
+    private = {"eu-central-1"}
+    picked, why = pl.preview_regions(base["regions"], sample=3, source=MemorySource(store),
+                                     scope=base, private=private)
+    assert "eu-central-1" not in [r["key"] for r in picked]
+    assert "eu-central-1" not in why["candidates"] and "eu-central-1" not in why["scores"]
+    scope = {**base, "regions": picked, "groups": pl.groups_of(picked), "dry_run": True,
+             "preview": {**why, "candidates": [r["key"] for r in base["regions"]],
+                         "scores": {"eu-central-1": 9.0}},       # as if a caller leaked them
+             "by_group": {"Highest traffic": 4, secret: 1},
+             "group_tiers": {"Highest traffic": 0, secret: 0}, "restricted": False}
+    scope = pl.public_scope(scope, {secret}, private)
+    folder = _folder(tmp_path, name="vr_public")
+    _run(folder, scope, MemorySource(store), VigilSettings.from_dict({}))
+    for path in ("scope.json", "report/v1.json", "report/v1.html", "report/v1.md"):
+        body = folder.store.read(f"{folder.prefix}/{path}").decode()
+        assert "eu-central-1" not in body and secret not in body, path
+
+
+def test_the_pre_pass_reads_at_most_ten_lined_signals(demo):
+    p, store = demo
+    scope = _scope(p)
+    lined = [s for s in scope["signals"] if pl._meta_of(s)[1].sev2 is not None
+             or pl._meta_of(s)[1].sev3 is not None]
+    assert lined
+    many = {**scope, "signals": [{**lined[0], "id": f"{lined[0]['id']}-{i}"} for i in range(25)]}
+    src = MemorySource(store)
+    pl.region_breach_score(src, many, "eu-central-1", scope["period"]["start"],
+                           scope["period"]["end"])
+    assert src.calls == pl.PREVIEW_RANK_MAX_SIGNALS
