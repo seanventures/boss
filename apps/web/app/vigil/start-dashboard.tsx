@@ -25,6 +25,16 @@ import { couldNot } from "../../lib/action-result";
 
 type Read = { what: string; ok: boolean; set?: SignalSet; error?: string };
 
+/** The largest dashboard file the console sends (the API refuses more with 413, #554 review). */
+export const MAX_DASHBOARD_BYTES = 5 * 1024 * 1024;
+
+/** Why a file cannot be uploaded, in words, or null when it can. */
+export function uploadRefusal(f: { name: string; size: number }): string | null {
+  return f.size > MAX_DASHBOARD_BYTES
+    ? `${f.name} is ${(f.size / 1024 / 1024).toFixed(1)} MB; a dashboard can be at most 5 MB. Export just the dashboard JSON.`
+    : null;
+}
+
 /** The header button, on Health & Reports and Tasks, always (Getting started never disappears). */
 export function StartFromDashboardButton({ testId = "vg-start-dashboard" }: { testId?: string }) {
   const [open, setOpen] = useState(false);
@@ -45,6 +55,7 @@ export function StartFromDashboard({ onClose }: { onClose: () => void }) {
   const [step, setStep] = useState<"dashboards" | "understood">("dashboards");
   const [urls, setUrls] = useState("");
   const [files, setFiles] = useState<{ name: string; json: unknown }[]>([]);
+  const [refused, setRefused] = useState<string[]>([]);
   const [sourceId, setSourceId] = useState<string>("");
   const [busy, setBusy] = useState(false);
   const [reads, setReads] = useState<Read[]>([]);
@@ -106,7 +117,10 @@ export function StartFromDashboard({ onClose }: { onClose: () => void }) {
             <Btn icon={FileArrowUp} testId="vg-start-upload" onClick={() => file.current?.click()}>Upload dashboard JSON</Btn>
             <input ref={file} type="file" accept=".json,application/json" multiple hidden data-testid="vg-start-file"
                    onChange={async (e) => {
-                     const picked = await Promise.all([...(e.target.files ?? [])].map(async (f) => {
+                     const all = [...(e.target.files ?? [])];
+                     // Too large is refused here, before it is read (and the API refuses it too).
+                     setRefused(all.map(uploadRefusal).filter((x): x is string => Boolean(x)));
+                     const picked = await Promise.all(all.filter((f) => !uploadRefusal(f)).map(async (f) => {
                        try { return { name: f.name, json: JSON.parse(await f.text()) as unknown }; } catch { return null; }
                      }));
                      setFiles((cur) => [...cur, ...picked.filter((x): x is { name: string; json: unknown } => Boolean(x))]);
@@ -114,6 +128,7 @@ export function StartFromDashboard({ onClose }: { onClose: () => void }) {
                    }} />
             {files.map((f) => <Pill key={f.name} tone="mut">{f.name}</Pill>)}
           </div>
+          {refused.map((r) => <p key={r} className="vg-err" role="alert" data-testid="vg-start-too-big">{r}</p>)}
           <div className="vg-col" style={{ gap: 4 }}>
             <span className="vg-sub">Read and collect through</span>
             <div className="vg-chips" data-testid="vg-start-sources">

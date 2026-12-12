@@ -170,3 +170,11 @@ describe("S2's own threshold shapes", () => {
   });
 });
 
+
+describe("a dashboard upload is capped (#554 review)", () => {
+  it("refuses a file over 5 MB in words, before reading it", async () => {
+    const { uploadRefusal, MAX_DASHBOARD_BYTES } = await import("../app/vigil/start-dashboard");
+    expect(uploadRefusal({ name: "big.json", size: MAX_DASHBOARD_BYTES + 1 })).toMatch(/big\.json is 5\.0 MB; a dashboard can be at most 5 MB/);
+    expect(uploadRefusal({ name: "ok.json", size: 40_000 })).toBeNull();
+  });
+});
