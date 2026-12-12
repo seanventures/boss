@@ -309,14 +309,24 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
 
     # The run's requester/owner names, recomputed in memory (never kept in the folder).
     hashes = run_name_hashes(connection, app_settings, scope) if connection is not None else []
-    spent, tokens, done, skipped = 0.0, 0, [], []
+    # A RETRIED STEP NEVER SPENDS TWICE (#546 review): what this run already spent on root
+    # cause (every card and failed attempt in its folder) counts against the budget, and a
+    # problem that already has a card from this run is not investigated again by the step.
+    prior = spent_in_run(folder)
+    spent, tokens, done, skipped, reused = 0.0, 0, [], [], []
     out_cards = {}
     for pid in problem_ids:
         if pid not in problems or pid not in cards:
             skipped.append({"problem_id": pid, "why": "no such problem in this report"})
             continue
+        existing = pl.read_json(folder, f"rca/{pl.fs_name(pid)}.json")
+        if not on_demand and isinstance(existing, dict) and existing.get("problem_id") == pid:
+            out_cards[pid] = existing
+            reused.append(pid)
+            continue
         est = max(ESTIMATE_USD if not done else spent / len(done), 0.0)
-        if not on_demand and spent + est > float(rc.budget_usd) and float(rc.budget_usd) >= 0:
+        if not on_demand and prior + spent + est > float(rc.budget_usd) \
+                and float(rc.budget_usd) >= 0:
             skipped.append({"problem_id": pid,
                             "why": f"the root-cause budget (${rc.budget_usd:.2f}) would be "
                                    "exceeded; investigate it on demand"})
@@ -348,9 +358,26 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
         spent += float(cost.get("usd") or 0)
         tokens += int(cost.get("tokens") or 0)
         done.append(pid)
-    return {"investigated": done, "cards": out_cards, "skipped": skipped,
+    return {"investigated": done, "reused": reused, "cards": out_cards, "skipped": skipped,
             "spent_usd": round(spent, 6), "tokens": tokens, "engine": rc.engine,
             "model": rc.model}
+
+
+def spent_in_run(folder: Any) -> float:
+    """Dollars this run already spent on root cause: every card and failed attempt it holds."""
+    import json as _json
+
+    total = 0.0
+    base = f"{folder.prefix}/rca/"
+    for item in folder.store.list(folder.prefix):
+        if not (item.key.startswith(base) and item.key.endswith(".json")):
+            continue
+        try:
+            card = _json.loads(folder.store.read(item.key))
+        except Exception:  # noqa: BLE001 — an unreadable card counts as nothing
+            continue
+        total += float(((card or {}).get("cost") or {}).get("usd") or 0)
+    return total
 
 
 def _latest_version(folder: Any, version: int) -> int:
