@@ -12,18 +12,19 @@
  * period (idempotent: one run per period and definition version), Dry run, Pause / Resume.
  */
 import React, { useState } from "react";
-import { ArrowLeft, ArrowCounterClockwise, ArrowRight, Flask, FlowArrow, Pause, Play, Plus, Repeat } from "@phosphor-icons/react";
+import { ArrowLeft, ArrowCounterClockwise, ArrowRight, Flask, FlowArrow, Pause, Play, Plus, Repeat, ShieldCheck } from "@phosphor-icons/react";
 
 import { Empty, Skeleton } from "../infra/kit";
 import {
   periodText, selectorText, shortDate, taskRunsUrl, taskUrl, taskVersionsUrl, tasksUrl,
-  type StartedRun, type TaskRun, type VigilTask,
+  type ScheduleAuthority, type StartedRun, type TaskRun, type VigilTask,
 } from "../../lib/vigil";
 import { Btn, Card, GradePill, Pill, ReadError, useHere, useVigilRead } from "./kit";
 import { countsText, useReport } from "./health-home";
 import { actorWords } from "../../lib/actor-words";
 import { useIdentity } from "../../components/identity/identity-provider";
 import { vgWrite } from "./write";
+import { couldNot } from "../../lib/action-result";
 import { GettingStarted } from "./getting-started";
 
 export function TasksTab({ selected, onRun, onNew, onSelect }: {
@@ -109,6 +110,48 @@ function RunNow({ task, onChanged }: { task: VigilTask; onChanged: () => void })
               title="A new run of the current definition for the latest period" onClick={run}>Run now</Btn>;
 }
 
+/** Whether a scheduled run can start its agents: the grant it acts under (purpose, scope, who
+ *  linked it, until when), or Renew authority (re-test after #549: nothing said either). */
+function AuthorityLine({ taskId, a, who, onChanged }: {
+  taskId: string; a: ScheduleAuthority | undefined; who: (id: string | null | undefined) => string; onChanged: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
+  const renew = async () => {
+    setBusy(true);
+    setRefused(null);
+    const got = await vgWrite(`${taskUrl(taskId)}/schedule/authority`, {}, "Renew authority", "POST",
+                              { done: "Authority renewed: scheduled runs act under your grant", ownError: true });
+    setBusy(false);
+    if (got.ok) onChanged();
+    else setRefused(couldNot("renew the schedule's authority", got.error));
+  };
+  if (!a) return <span className="vg-sub">—</span>;
+  return (
+    <span className="vg-col" style={{ gap: 4 }} data-testid="vg-task-authority" data-state={a.state}>
+      {a.state === "linked" ? (
+        <span>
+          <Pill tone="ok">Authority linked</Pill>{" "}
+          {a.purpose ? <b>{a.purpose}</b> : <span className="vg-mono">{a.grant_id}</span>}
+          {a.scope ? <span className="vg-s"> · {a.scope}</span> : null}
+          {a.linked_by ? <span className="vg-s"> · linked by {who(a.linked_by)}</span> : null}
+          <span className="vg-s"> · {a.expires_at ? `until ${shortDate(a.expires_at)}` : "no end date"}</span>
+        </span>
+      ) : (
+        <span className="vg-err" role="status">{a.words}</span>
+      )}
+      {a.state !== "linked" ? (
+        <span className="vg-acts">
+          <Btn icon={ShieldCheck} primary busy={busy} permission="vigil:manage" testId="vg-task-renew-authority"
+               title="Link your standing grant for Vigil's agents to this schedule (audited)" onClick={renew}>Renew authority</Btn>
+          <a className="text-link" href="/account/agents" data-testid="vg-task-grants">Your standing grants</a>
+        </span>
+      ) : null}
+      {refused ? <span className="vg-err" role="alert" data-testid="vg-task-authority-refused">{refused}</span> : null}
+    </span>
+  );
+}
+
 function TaskDetail({ taskId, onBack, onRun, onChanged }: {
   taskId: string; onBack: () => void; onRun: (runId: string | null, workflowRunId?: string | null) => void; onChanged: () => void;
 }) {
@@ -170,6 +213,8 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
             <dt>Goes to</dt><dd>HTML report{d?.outputs?.confluence ? `, Confluence space ${d.outputs.confluence.space} (approved by a person)` : ""}</dd>
             <dt>Kept for</dt><dd>{d?.retention_days ?? "—"} days</dd>
             <dt>Runs as</dt><dd>{d?.run_as === "person" ? "the person who starts it" : "the task's service identity"}</dd>
+            {t.schedule ? <><dt>Scheduled runs act under</dt><dd><AuthorityLine taskId={t.id} a={t.schedule.authority} who={who}
+                                                                                 onChanged={task.refresh} /></dd></> : null}
             {t.schedule?.last_error ? <><dt>Last firing</dt><dd className="vg-err">{t.schedule.last_error}</dd></> : null}
           </dl>
         </Card>

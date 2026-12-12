@@ -70,8 +70,10 @@ function paletteRows(root: HTMLElement | null): HTMLButtonElement[] {
     .sort((x, y) => x.top - y.top || x.i - y.i).map((x) => x.b);
 }
 
-export function JumpResults({ query, projectId, projects, onDone }: {
+export function JumpResults({ query, projectId, projects, onDone, internal = [] }: {
   query: string; projectId: string; projects: { id: string; name: string }[]; onDone: () => void;
+  /** Internal projects (Operations): not a project to open, but their approvals need a person. */
+  internal?: { id: string; name: string; needs: number }[];
 }) {
   const q = query.trim();
   const here = useRef<HTMLDivElement>(null);
@@ -140,7 +142,12 @@ export function JumpResults({ query, projectId, projects, onDone }: {
   const local: JumpRow[] = projects.filter((p) => q && match(p.name, q) && !items.some((i) => i.kind === "project" && i.label === p.name))
     .slice(0, 5).map((p) => ({ label: p.name, kind: "project", href: projectHref(p.id), sub: "project", hint: "Project", needs_you: false,
                                external_url: "", role_key: "", project_id: p.id }));
-  const all = [...items.filter((i) => i.kind !== "captain"), ...local];
+  const approvalsOf = (id: string) => `?area=approvals&project_id=${encodeURIComponent(id)}&decision_filter=needs_action`;
+  const opsRows: JumpRow[] = internal.filter((p) => q && (match(p.name, q) || match("approvals", q)))
+    .map((p) => ({ label: `${p.name} · approvals`, kind: "project", href: approvalsOf(p.id),
+                   sub: p.needs ? `${p.needs} waiting on you` : "health skills, Vigil tasks", hint: "Approvals",
+                   needs_you: p.needs > 0, external_url: "", role_key: "", project_id: p.id }));
+  const all = [...items.filter((i) => i.kind !== "captain"), ...local, ...opsRows];
   const go = (it: JumpRow, external = false) => {
     onDone();
     const href = external && it.external_url ? it.external_url : it.href || it.external_url;
@@ -228,6 +235,13 @@ export function JumpResults({ query, projectId, projects, onDone }: {
           <button key={p.id} type="button" className="bx-palette-item pxj-i pxj-sub" data-testid={`palette-jump-to-${p.id}`}
                   onClick={() => { onDone(); navigateTo(projectHref(p.id)); }}>
             <span className="pxj-ico" aria-hidden><Folders size={14} /></span><span className="pxj-t">{p.name}</span><span className="pxj-k">Project</span>
+          </button>
+        )) : null}
+        {switching ? internal.filter((p) => p.id !== projectId).map((p) => (
+          <button key={p.id} type="button" className="bx-palette-item pxj-i pxj-sub" data-testid={`palette-jump-to-${p.id}`}
+                  onClick={() => { onDone(); navigateTo(pxHref(approvalsOf(p.id))); }}>
+            <span className="pxj-ico" aria-hidden><Folders size={14} /></span>
+            <span className="pxj-t">{p.name} · approvals{p.needs ? ` (${p.needs})` : ""}</span><span className="pxj-k">Approvals</span>
           </button>
         )) : null}
       </div>

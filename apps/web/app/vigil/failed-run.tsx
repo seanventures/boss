@@ -9,7 +9,7 @@
 import React, { useState } from "react";
 import { ArrowRight, Repeat, WarningOctagon } from "@phosphor-icons/react";
 
-import { periodText, taskPipelineUrl, taskRunsUrl, taskUrl, type PipelineView, type TaskRun, type VigilRun } from "../../lib/vigil";
+import { errorLine, periodText, taskPipelineUrl, taskRunsUrl, taskUrl, type PipelineView, type TaskRun, type VigilRun } from "../../lib/vigil";
 import { Btn, useHere, useVigilRead } from "./kit";
 import { vgWrite } from "./write";
 
@@ -29,10 +29,21 @@ export function newerFailure(all: VigilRun[], good: VigilRun | null): VigilRun |
 }
 
 /** The failed step's reason, in a line, from the pipeline view. */
+const ORDER = ["scope", "collect_region", "fan_in", "validate", "impact", "render", "publish", "root_cause", "learn"];
+
+/** The step that really failed: a FAILED (or dead-lettered) step before one that was only
+ *  cancelled after it (re-test: "stopped at learn" when root cause failed), in workflow order,
+ *  one with an error before one without. */
 export function failureReason(pv: Pick<PipelineView, "steps"> | null | undefined): { step: string; reason: string } | null {
-  const bad = (pv?.steps ?? []).find((s) => /fail|dead|cancel|stop/i.test(s.status) || (s.last_error && s.status !== "completed"));
+  const rank = (id: string) => { const i = ORDER.indexOf(id); return i < 0 ? ORDER.length : i; };
+  const steps = [...(pv?.steps ?? [])].sort((a, b) => rank(a.step_id) - rank(b.step_id));
+  const bad = steps.find((s) => /fail|dead/i.test(s.status) && s.last_error)
+    ?? steps.find((s) => /fail|dead/i.test(s.status))
+    ?? steps.find((s) => s.last_error && !/^(completed|succeeded|skipped)$/i.test(s.status))
+    ?? steps.find((s) => /cancel|stop/i.test(s.status));
   if (!bad) return null;
-  return { step: bad.step_id.replace(/_/g, " "), reason: String(bad.last_error ?? "").trim() };
+  // One line, about 200 characters: the full text is behind the run link (run content).
+  return { step: bad.step_id.replace(/_/g, " "), reason: errorLine(bad.last_error) };
 }
 
 export function FailedRun({ run, lastGood, testId = "vg-failed-run" }: { run: VigilRun; lastGood?: VigilRun | null; testId?: string }) {

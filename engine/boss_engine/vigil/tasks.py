@@ -443,7 +443,8 @@ def _schedule_view(connection: Any, project_id: str, schedule_id: Optional[str])
         return None
     r = connection.execute(text(
         "SELECT id, enabled, cadence, minute, hour, weekday, timezone, cron_expr, next_run_at, "
-        "last_run_at, last_error FROM workflow_schedules WHERE id = :i AND project_id = :p"),
+        "last_run_at, last_error, on_behalf_of, grant_id FROM workflow_schedules "
+        "WHERE id = :i AND project_id = :p"),
         {"i": schedule_id, "p": project_id}).mappings().first()
     if r is None:
         return None
@@ -453,7 +454,72 @@ def _schedule_view(connection: Any, project_id: str, schedule_id: Optional[str])
             "describes": ws.describe(r["cadence"], r["minute"], r["hour"], r["weekday"],
                                      r["timezone"], r["cron_expr"]),
             "next_run_at": _iso(r["next_run_at"]), "last_run_at": _iso(r["last_run_at"]),
-            "last_error": r["last_error"]}
+            "last_error": r["last_error"],
+            "authority": schedule_authority(connection, r["grant_id"], r["on_behalf_of"])}
+
+
+def schedule_authority(connection: Any, grant_id: Optional[str], on_behalf_of: Optional[str]
+                       ) -> dict[str, Any]:
+    """Whether a scheduled run can act (re-test after #549, 1b): the standing grant the schedule
+    is linked to (its purpose and scope, who linked it, when it ends), or ``none``/``expired``
+    with the words to renew it. Ids and counts only, never a token."""
+    if not grant_id:
+        return {"state": "none", "words": "No authority is linked: a scheduled run cannot start "
+                "its agents (validator, root cause). Renew authority links your standing grant."}
+    from ..identity import grants
+
+    try:
+        g = grants.load(str(grant_id), db=connection)
+    except Exception:  # noqa: BLE001 — unreadable reads as lost, never as fine
+        g = None
+    if g is None:
+        return {"state": "expired", "grant_id": grant_id, "linked_by": on_behalf_of,
+                "words": "The linked grant is gone. Renew authority to link a current one."}
+    now = datetime.now(timezone.utc)
+    ended = str(getattr(g.status, "value", g.status)) != "active" or (
+        g.expires_at is not None and g.expires_at <= now)
+    scope = (f"{len(g.agent_ids)} agent{'s' if len(g.agent_ids) != 1 else ''}"
+             + (f" · {len(g.permissions)} permission{'s' if len(g.permissions) != 1 else ''}"
+                if g.permissions else "")
+             + (f" · {len(g.project_ids)} project{'s' if len(g.project_ids) != 1 else ''}"
+                if g.project_ids else " · every project"))
+    return {"state": "expired" if ended else "linked", "grant_id": g.id,
+            "purpose": (g.purpose or "")[:200], "scope": scope, "linked_by": on_behalf_of,
+            "expires_at": _iso(g.expires_at), "status": str(getattr(g.status, "value", g.status)),
+            "words": ("The linked grant has ended: scheduled runs pause until someone renews it."
+                      if ended else "Scheduled runs act under this grant.")}
+
+
+def renew_schedule_authority(connection: Any, org_id: str, task_id: str) -> dict[str, Any]:
+    """Link the caller's narrowest standing grant that covers Vigil's agents to the task's
+    schedule (``_link_schedule``, audited), replacing an ended or missing one. A link that is
+    still good is left alone. Refused (409) when no grant of the caller covers the agents."""
+    r = connection.execute(text(
+        "SELECT project_id, schedule_id FROM vigil_tasks WHERE org_id = :o AND id = :i"),
+        {"o": org_id, "i": task_id}).mappings().first()
+    if r is None:
+        raise TaskError("no such task", 404)
+    if not r["schedule_id"]:
+        raise TaskError("this task has no schedule (it runs on demand)", 409)
+    now = connection.execute(text(
+        "SELECT on_behalf_of, grant_id FROM workflow_schedules WHERE id = :i"),
+        {"i": r["schedule_id"]}).mappings().first() or {}
+    cur = schedule_authority(connection, now.get("grant_id"), now.get("on_behalf_of"))
+    if cur["state"] == "linked":
+        return cur
+    connection.execute(text(
+        "UPDATE workflow_schedules SET on_behalf_of = NULL, grant_id = NULL WHERE id = :i"),
+        {"i": r["schedule_id"]})
+    _link_schedule(connection, str(r["project_id"]), str(r["schedule_id"]))
+    after = connection.execute(text(
+        "SELECT on_behalf_of, grant_id FROM workflow_schedules WHERE id = :i"),
+        {"i": r["schedule_id"]}).mappings().first() or {}
+    got = schedule_authority(connection, after.get("grant_id"), after.get("on_behalf_of"))
+    if got["state"] != "linked":
+        raise TaskError("none of your standing grants covers Vigil's agents (validator and root "
+                        "cause) in the Operations project: give them a standing grant in My "
+                        "account › Agents for me, then renew", 409)
+    return got
 
 
 def list_tasks(connection: Any, org_id: str, *, include_archived: bool = False,
@@ -1143,6 +1209,24 @@ def _step_tokens(connection: Any, output: Mapping[str, Any]) -> tuple[int, float
     return int(got[0] or 0), round(float(got[1] or 0) / 1e6, 6)
 
 
+_OPEN = ("pending", "ready", "leased", "running", "waiting")
+
+
+def _step_status(statuses: list[str]) -> str:
+    """A step's status over its items (a for_each step has one per region): running while any
+    item is open, failed when one failed, else done. Never the first item's status alone."""
+    if any(s in ("leased", "running") for s in statuses):
+        return "running"
+    if any(s == "waiting" for s in statuses):
+        return "waiting"
+    if any(s in ("pending", "ready") for s in statuses):
+        return "running" if any(s == "succeeded" for s in statuses) else statuses[0]
+    for bad in ("failed", "deadlettered", "cancelled"):
+        if bad in statuses:
+            return bad
+    return "succeeded" if all(s in ("succeeded", "skipped") for s in statuses) else statuses[-1]
+
+
 def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: str, *,
                   may_see_restricted: bool = True,
                   app_settings: Any = None) -> Optional[dict[str, Any]]:
@@ -1208,7 +1292,7 @@ def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: s
             "started_at": None, "completed_at": None, "duration_s": 0.0, "tokens": 0,
             "cost_usd": 0.0, "attempts": 0, "items": 0, "last_error": None})
         agg["items"] += 1
-        agg["status"] = r["status"] if agg["items"] == 1 else agg["status"]
+        agg.setdefault("_statuses", []).append(str(r["status"]))
         agg["attempts"] += int(r["attempt"] or 0)
         agg["tokens"] += tokens
         agg["cost_usd"] = round(agg["cost_usd"] + cost, 6)
@@ -1221,6 +1305,7 @@ def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: s
             agg["_open"] = True
         agg["last_error"] = r["last_error"] or agg["last_error"]
     for agg in steps.values():
+        agg["status"] = _step_status(agg.pop("_statuses", []) or [agg["status"]])
         # Wall time, first start to last finish: for_each items run side by side, so their
         # summed time (busy_s) overstates the step.
         start, end = agg.pop("_start", None), agg.pop("_end", None)
@@ -1241,6 +1326,11 @@ def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: s
         steps["collect_region"]["regions_total"] = len(lanes)
         steps["collect_region"]["regions_done"] = sum(
             1 for lane in lanes if lane["status"] not in ("queued", "running"))
+        # A region still queued (no item row yet) means Collect has not finished, whatever its
+        # first items say (run-log walk: "Step 2 of 10 · 20 %" through all of Collect).
+        if steps["collect_region"]["regions_done"] < len(lanes) \
+                and steps["collect_region"]["status"] == "succeeded":
+            steps["collect_region"]["status"] = "running"
     return {"workflow_run_id": workflow_run_id, "vigil_run_id": link["vigil_run_id"],
             "workflow_status": link["workflow_status"], "vigil_status": link["vigil_status"],
             "report_version": link["version"], "trigger": link["trigger"],

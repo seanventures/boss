@@ -596,8 +596,15 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   const resolvedOwnerId = ownerResolution.switched && ownerResolution.projectId
     ? ownerResolution.projectId : null;
   const askedProjectId = resolvedOwnerId ?? explicitProjectId;
+  // THE OPERATIONS PROJECT'S DECISIONS NEED A PERSON (re-test after #549: a health-skill approval
+  // could not be answered from the console). Approvals, and a link that opens a decision, may open
+  // that internal project; nothing else lists it.
+  // A deep link the resolver traced to that project (a decision, a workflow run whose step needs a
+  // retry) opens it too: the object lives there.
+  const opensDecisions = ["approvals", "decisions"].includes(String(requestedArea ?? ""))
+    || Boolean(getParam(resolvedSearchParams?.decision)) || Boolean(resolvedOwnerId);
   const otherProjectFeed = askedProjectId && askedProjectId !== selectedOrg.project_id
-    ? await fetchProjectFeed(askedProjectId) : null;
+    ? await fetchProjectFeed(askedProjectId, opensDecisions ? askedProjectId : null) : null;
   const otherProject = otherProjectFeed?.items.find(
     (p) => p.id === askedProjectId && p.orgId === selectedOrg.org_id) ?? null;
   const activeProjectId = otherProject ? otherProject.id : selectedOrg.project_id;

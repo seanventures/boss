@@ -25,7 +25,7 @@ import { vigilPublishOf } from "../lib/vigil";
 import { designHref } from "./workflows/design-review";
 import { reviewPatch } from "./agents/presence-pill";
 import { useAttention } from "../lib/agents-live";
-import { PX_PATHS, approvalCountsOf, parseSummary, usePxRead, type ProjectsSummary } from "../lib/project-experience";
+import { PX_PATHS, approvalCountsOf, approvalPlaces, parseSummary, usePxRead, type ProjectsSummary } from "../lib/project-experience";
 import { isAreaId } from "../lib/area-ids";
 import { displayTitle } from "../lib/directive-subject";
 import { PrdRecordView } from "./prd-record";
@@ -686,9 +686,9 @@ function writeFilterToLocation(next: DecisionInboxFilter, orgId?: string): void 
  *  the rail's org total is counted from (orgNeedsOf), so the three numbers agree. */
 export type ElsewhereWaiting = { total: number; projects: { id: string; name: string; count: number; href: string }[] };
 export function waitingElsewhere(summary: ProjectsSummary | null | undefined, projectId: string, orgId?: string): ElsewhereWaiting {
-  const projects = (summary?.items ?? [])
+  const projects = approvalPlaces(summary)
     .filter((c) => !c.archived && c.id !== projectId && (c.needs_you || 0) > 0)
-    .map((c) => ({ id: c.id, name: c.name || c.id, count: c.needs_you,
+    .map((c) => ({ id: c.id, name: (summary?.internal ?? []).some((i) => i.id === c.id) ? "Operations" : c.name || c.id, count: c.needs_you,
                    href: linkTo({ area: "decisions", project_id: c.id, decision_filter: "needs_action" }, orgId) }));
   // The same number the rail's "+N" and the bell count beyond this project (approvalCountsOf).
   return { total: summary ? approvalCountsOf(null, summary, projectId).elsewhere : 0, projects };

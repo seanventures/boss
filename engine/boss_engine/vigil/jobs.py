@@ -411,6 +411,9 @@ def _settle(engine_db: Any, run_id: str) -> None:
         if row is None or str(row["status"] or "") not in ENDED:
             return
         step_ctx = (_jsonb(row["finalize_ctx"]).get("agent_step") or {})
+        # Before finishing: an Investigate on a sealed run re-seals the folder as it finishes, so
+        # the turn summary is written first and sealed with it.
+        log_turns(engine_db, run_id, str(row["project_id"]), step_ctx)
         job = step_ctx.get("vigil_job")
         if not isinstance(job, dict):
             return
@@ -442,6 +445,71 @@ def _settle(engine_db: Any, run_id: str) -> None:
         except Exception:  # noqa: BLE001
             log.warning("vigil: recording the failed finish of %s failed", run_id,
                         exc_info=True)
+
+
+_ROLE_STEP = {"val": "validate", "rc": "root_cause", "investigate": "investigate"}
+
+
+def log_turns(engine_db: Any, agent_run_id: str, project_id: str, step_ctx: Mapping[str, Any]) -> int:
+    """The run log's summary of an ended Vigil agent run (runlog.py): one line per tool it used
+    (the tool and its short arguments, never the results) and one for how it ended (status,
+    tokens, cost), in the Vigil run's folder, linked to the agent run. Never raises; returns the
+    number of lines written."""
+    try:
+        from sqlalchemy import text
+
+        from ..config import get_settings
+        from . import runlog, runs
+
+        key = str(step_ctx.get("vigil_key") or "")
+        parts = key.split(":")
+        if len(parts) < 3 or not parts[0].startswith("vr_"):
+            return 0
+        vigil_run, kind, subject = parts[0], parts[1], parts[2]
+        step = _ROLE_STEP.get(kind, kind)
+        with engine_db.begin() as c:
+            r = runs.row(c, vigil_run)
+            got = c.execute(text(
+                "SELECT status, transcript, usage FROM agent_runs WHERE id = :i AND project_id = :p"),
+                {"i": agent_run_id, "p": project_id}).mappings().first()
+        if not r or got is None or r.get("deleted_at") is not None:
+            return 0
+        store, prefix = runs.folder_of(get_settings(), r)
+        log = runlog.RunLog(store, prefix, f"{step}.agent")
+        label = {"val": "validate", "rc": "root cause", "investigate": "investigate"}.get(kind, kind)
+        n = 0
+        transcript = got["transcript"] if isinstance(got["transcript"], list) else (_jsonb(got["transcript"]) or [])
+        for t in transcript if isinstance(transcript, list) else []:
+            if not isinstance(t, Mapping):
+                continue
+            tool = t.get("tool") or t.get("tool_name") or (t.get("name") if t.get("kind") in ("tool_call", "tool_use") else None)
+            if not tool:
+                continue
+            args = t.get("args")
+            short = ""
+            if isinstance(args, Mapping):
+                # Each value REDACTED WHOLE, then shortened (a value cut first could leave part of
+                # an email or a token the redactor no longer recognises).
+                short = " · ".join(f"{runlog.clip(k, 40)}={runlog.clip(v, 30)}"
+                                   for k, v in list(args.items())[:3])
+            log.line(f"{label} {subject} · tool {tool}" + (f" · {short}" if short else ""),
+                     agent_run=agent_run_id, **({"problem": subject} if kind != "val" else {"finding": subject}))
+            n += 1
+        usage = _jsonb(got["usage"])
+        tokens = int(usage.get("prompt_tokens") or 0) + int(usage.get("completion_tokens") or 0)
+        usd = int(usage.get("cost_usd_micros") or 0) / 1e6
+        status = str(got["status"] or "")
+        log.line(f"{label} {subject} · agent run {status} · {n} tool call{'s' if n != 1 else ''} · "
+                 f"{tokens:,} tok · ${usd:.3f}", level="info" if status in ("completed", "succeeded") else "warn",
+                 agent_run=agent_run_id)
+        log.flush()
+        return n + 1
+    except Exception:  # noqa: BLE001 — a log line never fails a settlement
+        import logging
+
+        logging.getLogger("boss.vigil.jobs").info("vigil: no turn summary for %s", agent_run_id,
+                                                  exc_info=True)
+        return 0
 
 
 def owner(connection: Any, project_id: str, run_id: str) -> Optional[dict[str, Any]]:

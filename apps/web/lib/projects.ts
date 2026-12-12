@@ -56,14 +56,18 @@ export function emptyProjectFeed(
 
 export async function fetchProjectFeed(
   activeProjectId = PROJECT_ID,
+  /** An internal project (Operations) to keep: its decisions need a person, so Approvals and a
+   *  decision link may open it (re-test after #549). Every other internal project stays out. */
+  keepInternal: string | null = null,
 ): Promise<ProjectFeed> {
   try {
     const payload = await client.listProjects();
     return {
       activeProjectId: resolveProjectId(activeProjectId),
       apiReachable: true,
-      // The Operations project is internal (Operation Vigil's tasks live there): never a choice.
-      items: payload.items.map(mapProject).filter((p) => !isInternalProject(p.projectType)),
+      // The Operations project is internal (Operation Vigil's tasks live there): never a choice,
+      // except as the queue its own decisions wait in.
+      items: payload.items.map(mapProject).filter((p) => !isInternalProject(p.projectType) || p.id === keepInternal),
     };
   } catch (error) {
     if (error instanceof BossApiError) {

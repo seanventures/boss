@@ -17,9 +17,10 @@ import React, { useState } from "react";
 import { BookOpen, Check, GitBranch, HardDrives, MagnifyingGlass, Prohibit, Scroll, UserCircle, Wrench, X } from "@phosphor-icons/react";
 
 import { Sheet } from "../infra/kit";
-import { problemRootCauseUrl, skillContextFor, type HealthSkillModel, type ReportProblem, type RootCauseAttempt } from "../../lib/vigil";
+import { problemRootCauseUrl, skillContextFor, turnView, type AgentTurn, type HealthSkillModel, type ReportProblem, type RootCauseAttempt } from "../../lib/vigil";
 import { Btn, Card, Chip, Pill, useVigilRead } from "./kit";
 import { vgWrite } from "./write";
+import { couldNot } from "../../lib/action-result";
 
 const V = "/v1/vigil";
 const enc = encodeURIComponent;
@@ -174,10 +175,25 @@ export function AgentRunSheet({ id, onClose }: { id: string; onClose: () => void
         <div className="vg-col">
           <p className="vg-sub">{r.role} · {r.engine}{r.model ? ` · ${r.model}` : ""} · {r.status} · {(r.tokens ?? 0).toLocaleString()} tokens · ${Number(r.usd ?? 0).toFixed(2)}</p>
           {r.error ? <p className="vg-err">{r.error}</p> : null}
-          {(r.turns ?? []).map((t, i) => (
-            <div key={i} className="vg-sub"><b>{t.tool ?? t.tool_name ?? "turn"}</b> {t.args ? <code>{JSON.stringify(t.args).slice(0, 200)}</code> : null}
-              {t.result_preview || t.preview ? <div className="muted">{String(t.result_preview ?? t.preview).slice(0, 400)}</div> : null}</div>
-          ))}
+          <ol className="vg-col vg-turns" style={{ gap: 6, margin: 0, paddingLeft: 0, listStyle: "none" }} data-testid="vg-agent-turns">
+            {(r.turns ?? []).map((t, i) => {
+              const v = turnView(t as AgentTurn, i);
+              return (
+                <li key={i} className="vg-turn" data-failed={v.failed || undefined} data-testid="vg-agent-turn">
+                  <div className="vg-head" style={{ gap: 6 }}>
+                    <span className="vg-mono vg-s">{v.n}</span>
+                    <Pill tone={v.failed ? "bad" : v.role === "answer" ? "ok" : "mut"}>{v.role}</Pill>
+                    {v.tool ? <b className="vg-mono">{v.tool}</b> : null}
+                    {v.args ? <span className="vg-s vg-mono" title={v.args}>{v.args}</span> : null}
+                    <span className="vg-spacer" />
+                    {v.tokens !== null ? <span className="vg-s">{v.tokens.toLocaleString()} tok</span> : null}
+                  </div>
+                  {v.result ? <div className={v.failed ? "vg-err" : "vg-s"}>→ {v.result}</div> : null}
+                  <details><summary className="vg-s">show raw</summary><pre className="vg-code" style={{ whiteSpace: "pre-wrap" }}>{v.raw}</pre></details>
+                </li>
+              );
+            })}
+          </ol>
           {r.answer ? <pre className="vg-code">{r.answer}</pre> : null}
         </div>
       )}
@@ -186,19 +202,29 @@ export function AgentRunSheet({ id, onClose }: { id: string; onClose: () => void
 }
 
 /** Create fix: a governed BOSS code task on the owning repository, the root-cause card as its brief. */
-export function CreateFix({ runId, p, repos }: { runId: string; p: ReportProblem; repos: string[] }) {
+export function CreateFix({ runId, p, repos, projects = {} }: {
+  runId: string; p: ReportProblem; repos: string[];
+  /** The BOSS project the health skill names for each repository (investigate.repos[].project). */
+  projects?: Record<string, string>;
+}) {
   const [open, setOpen] = useState(false);
   const [repo, setRepo] = useState(repos[0] ?? "");
   const [project, setProject] = useState("");
   const [busy, setBusy] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
   const [started, setStarted] = useState<string | null>(null);
+  // The server needs the project when the skill names none for this repository (re-test P-6).
+  const named = projects[repo.trim()] ?? "";
+  const needsProject = !named;
   const send = async () => {
     setBusy(true);
+    setRefused(null);
     const got = await vgWrite<{ repo: string; project: string; code_task: { task_id?: string; run_id?: string } }>(
-      `${V}/runs/${enc(runId)}/problems/${enc(p.id)}/fix`, { repo: repo.trim(), project: project.trim() }, "Create fix", "POST",
-      { done: "Fix started: a BOSS code task, ending in a pull request you merge" });
+      `${V}/runs/${enc(runId)}/problems/${enc(p.id)}/fix`, { repo: repo.trim(), project: (project.trim() || named) }, "Create fix", "POST",
+      { done: "Fix started: a BOSS code task, ending in a pull request you merge", ownError: true });
     setBusy(false);
     if (got.ok && got.body) { setStarted(`${got.body.repo} · ${got.body.code_task?.task_id ?? got.body.code_task?.run_id ?? "task"}`); setOpen(false); }
+    else setRefused(couldNot("create the fix", got.error, "Check the repository and the project, then try again."));
   };
   return (
     <>
@@ -218,12 +244,17 @@ export function CreateFix({ runId, p, repos }: { runId: string; p: ReportProblem
                        data-testid="vg-fix-repo" />
               )}
             </label>
-            <label className="field"><span>BOSS project that builds it (optional)</span>
-              <input className="input" value={project} onChange={(e) => setProject(e.target.value)} placeholder="empty: the project that already has this repository"
+            <label className="field"><span>BOSS project that builds it{needsProject ? "" : " (from the health skill)"}</span>
+              <input className="input" value={project || (needsProject ? "" : named)} required={needsProject} aria-required={needsProject}
+                     onChange={(e) => { setProject(e.target.value); setRefused(null); }}
+                     placeholder={needsProject ? "required: the health skill names no project for this repository" : named}
                      data-testid="vg-fix-project" />
             </label>
+            {refused ? <p className="vg-err" role="alert" data-testid="vg-fix-refused">{refused}</p> : null}
             <div className="vg-acts">
-              <Btn icon={Wrench} primary busy={busy} permission="vigil:manage" testId="vg-fix-send" onClick={send}>Create fix</Btn>
+              <Btn icon={Wrench} primary busy={busy} permission="vigil:manage" testId="vg-fix-send" onClick={send}
+                   disabled={!repo.trim() || (needsProject && !project.trim())}
+                   title={needsProject && !project.trim() ? "Name the BOSS project that builds this repository first" : undefined}>Create fix</Btn>
             </div>
           </div>
         </Sheet>
@@ -268,6 +299,19 @@ export function SkillContextCard({ models, services }: { models: HealthSkillMode
       ))}
     </Card>
   );
+}
+
+/** The BOSS project each repository's health skill names (investigate.repos[].project). */
+export function projectsFor(models: HealthSkillModel[], services: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const m of models) {
+    for (const r of skillContextFor(m, services).repos) {
+      const repo = String(r.repo ?? r.name ?? "");
+      const proj = typeof r.project === "string" ? r.project : "";
+      if (repo && proj && !out[repo]) out[repo] = proj;
+    }
+  }
+  return out;
 }
 
 /** The repositories a problem's health skills name: Create fix's choices. */

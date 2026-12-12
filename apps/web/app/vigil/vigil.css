@@ -241,3 +241,23 @@ a.button.vg-sm, a.button.vg-sm:hover { text-decoration: none; }
 
 /* A run that ended without a report (N-4): unmistakable, never read as healthy. */
 .vg-failed { border-color: color-mix(in srgb, var(--red) 55%, var(--border)); }
+
+/* ── the run as it runs: progress header and the live log (run-log.tsx) ── */
+.vg-progress[data-state="failed"] { border-color: color-mix(in srgb, var(--red) 55%, var(--border)); }
+.vg-progress-doing { color: var(--muted); font: 12.5px var(--mono); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 200px; }
+.vg-bar { height: 8px; border-radius: 999px; background: var(--surface-2); overflow: hidden; border: 1px solid var(--border); }
+.vg-bar > i { display: block; height: 100%; background: var(--accent-text); transition: width 0.6s ease; }
+.vg-bar > i[data-state="failed"] { background: var(--red); }
+.vg-bar > i[data-state="waiting"] { background: var(--amber); }
+.vg-bar > i[data-state="done"] { background: var(--green); }
+.vg-log { font: 12px/1.55 var(--mono); background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 10px; max-height: 420px; min-height: 120px; overflow: auto; contain: inline-size; }
+.vg-log-l { display: grid; grid-template-columns: 64px 74px minmax(0, 1fr); gap: 8px; align-items: baseline; padding: 1px 0; }
+.vg-log-l[data-level="warn"] .vg-log-m { color: var(--amber); }
+.vg-log-l[data-level="error"] .vg-log-m { color: var(--red); }
+.vg-log-t { color: var(--faint); }
+.vg-log-s { color: var(--accent-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vg-log-m { color: var(--ink); overflow-wrap: anywhere; }
+.vg-log-a { color: var(--muted); }
+.vg-log-region { min-height: 28px; padding: 2px 8px; max-width: 180px; }
+@media (max-width: 560px) { .vg-log-l { grid-template-columns: 56px minmax(0, 1fr); } .vg-log-s { display: none; } }
