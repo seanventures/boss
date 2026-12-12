@@ -354,3 +354,29 @@ def test_a_lines_own_finding_and_problem_ids_survive_redaction(folder):
     msgs = [r["msg"] for r in runlog.read(store, prefix)["lines"]]
     assert msgs[0].startswith("validate 3f9a1c2b4d5e6f70 → agent") and "0123456789abcdef0123" not in msgs[0]
     assert msgs[1] == "root cause 9e8d7c6b5a4f3e2d · investigating"
+
+
+def test_the_turn_summarys_closing_line_keeps_its_finding_id(folder, monkeypatch):
+    from contextlib import contextmanager
+
+    from boss_engine.vigil import jobs, runs
+
+    store, prefix = folder
+
+    class Conn:
+        def execute(self, *a, **k):
+            return type("R", (), {"mappings": lambda self: type("M", (), {"first": lambda self: {
+                "status": "completed", "transcript": [], "usage": {"prompt_tokens": 10}}})()})()
+
+    class Engine:
+        @contextmanager
+        def begin(self):
+            yield Conn()
+
+    monkeypatch.setattr(runs, "row", lambda c, rid, **k: {"run_id": rid, "deleted_at": None})
+    monkeypatch.setattr(runs, "folder_of", lambda settings, r, **k: (store, prefix))
+    jobs.log_turns(Engine(), "arun_3", "operations", {"vigil_key": "vr_1:val:3f9a1c2b4d5e6f70"})
+    line = runlog.read(store, prefix)["lines"][-1]
+    assert line["msg"].startswith("validate 3f9a1c2b4d5e6f70 · agent run completed")
+    assert line["finding"] == "3f9a1c2b4d5e6f70"
+
