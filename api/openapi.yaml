@@ -63115,7 +63115,10 @@ paths:
 
         (log/<shard>/*.jsonl), merged by time. ``after`` is the ``cursor`` of the previous answer
 
-        (0 on the first read, which returns the newest ``limit`` lines). Lines can carry findings
+        (each writer''s last chunk already returned; none on the first read, which returns the
+
+        newest ``limit`` lines): no clock is involved, so a late chunk is never lost. Lines can carry
+        findings
 
         and values, so this is run content: run_content:read, the restricted check, and the read
 
@@ -63132,9 +63135,10 @@ paths:
         in: query
         required: false
         schema:
-          type: integer
-          minimum: 0
-          default: 0
+          anyOf:
+          - type: string
+            maxLength: 40000
+          - type: 'null'
           title: After
       - name: limit
         in: query
@@ -64029,9 +64033,13 @@ paths:
       tags:
       - vigil
       summary: Investigate Problem
-      description: 'Root cause on demand for one problem (any severity), on the root-cause engine and
+      description: 'STARTS a root cause for one problem on the worker (any severity), on the root-cause
 
-        model from Vigil settings; the report is re-rendered as the period''s next version.'
+        engine and model set now, and answers 202 at once with the agent run to poll
+
+        (GET .../root-cause?agent_run_id=). When it finds a cause the report is re-rendered as
+
+        the period''s next version.'
       operationId: post_v1_vigil_runs_run_id_problems_problem_id_investigate_d544deb3
       parameters:
       - name: run_id
@@ -64047,7 +64055,7 @@ paths:
           type: string
           title: Problem Id
       responses:
-        '200':
+        '202':
           description: Successful Response
           content:
             application/json:
@@ -64056,6 +64064,53 @@ paths:
                 additionalProperties: true
                 title: Response Investigate Problem V1 Vigil Runs  Run Id  Problems  Problem Id  Investigate
                   Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/runs/{run_id}/problems/{problem_id}/root-cause:
+    get:
+      tags:
+      - vigil
+      summary: Problem Root Cause
+      description: 'The card the report shows, every attempt (newest first, with its status, reason,
+
+        engine, model, cost and agent run) and, with ``agent_run_id``, where that Investigate
+
+        stands (running, or done). Read-only.'
+      operationId: get_v1_vigil_runs_run_id_problems_problem_id_root_cause_1ed392da
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      - name: problem_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Problem Id
+      - name: agent_run_id
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Agent Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Problem Root Cause V1 Vigil Runs  Run Id  Problems  Problem Id  Root Cause
+                  Get
         '422':
           description: Validation Error
           content:
@@ -64187,6 +64242,24 @@ paths:
                 additionalProperties: true
                 type: object
                 title: Response Health Skill Demo V1 Vigil Health Skills Demo Get
+  /v1/vigil/health-skills/jobs:
+    get:
+      tags:
+      - vigil
+      summary: Recent Health Skill Jobs
+      description: 'The newest Draft with BOSS / import / repo jobs and how each ended (running,
+
+        proposed, or failed with why). Read-only.'
+      operationId: get_v1_vigil_health_skills_jobs_6b67ba54
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Recent Health Skill Jobs V1 Vigil Health Skills Jobs Get
   /v1/vigil/health-skills/{skill_key}:
     get:
       tags:
@@ -64209,6 +64282,81 @@ paths:
                 type: object
                 additionalProperties: true
                 title: Response Get Health Skill V1 Vigil Health Skills  Skill Key  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/agent-runs/{agent_run_id}:
+    get:
+      tags:
+      - vigil
+      summary: Vigil Agent Run
+      description: 'One Vigil agent run (validator, root cause, skill author) as the console shows it:
+
+        status, how it ended, its turns (each tool call and result, trimmed), its answer and
+
+        its cost. Only Vigil''s own runs in the org''s Operations project. Read-only.
+
+
+        Its turns carry run content (log samples, tickets, changes, metric points), so it is
+
+        run content: run_content:read, and the Vigil run it belongs to must be one this caller
+
+        may open (the read-time restricted check), and the opening is audited. A skill author''s
+
+        run belongs to no Vigil run; it needs vigil:manage (who drafts skills).'
+      operationId: get_v1_vigil_agent_runs_agent_run_id_e03377d6
+      parameters:
+      - name: agent_run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Agent Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Vigil Agent Run V1 Vigil Agent Runs  Agent Run Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/health-skills/jobs/{agent_run_id}:
+    get:
+      tags:
+      - vigil
+      summary: Health Skill Job
+      description: 'Where a Draft with BOSS / import / repo job stands: running (the skill-author agent
+
+        is on the worker), proposed (with the proposal: the diff a person approves, live
+
+        checks, the agent''s review and cost), or failed (with why). Read-only.'
+      operationId: get_v1_vigil_health_skills_jobs_agent_run_id_c25b3e4f
+      parameters:
+      - name: agent_run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Agent Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Health Skill Job V1 Vigil Health Skills Jobs  Agent Run Id  Get
         '422':
           description: Validation Error
           content:

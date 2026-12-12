@@ -66,7 +66,13 @@ class Ticket:
     requester: str = ""
 
     def names(self) -> list[str]:
+        """Names masked in this ticket's own stored title: its customer and requester."""
         return [n for n in (self.customer, self.requester) if n]
+
+    def people(self) -> list[str]:
+        """The PEOPLE this ticket names (its requester): what a run redacts from prose it
+        keeps, such as root-cause text (#549 re-test P-5)."""
+        return [n for n in (self.requester,) if n]
 
     def stored(self, hashes: Sequence[str] = ()) -> dict[str, Any]:
         from .redact import line
@@ -290,7 +296,7 @@ def match_problems(problems: Sequence[Mapping[str, Any]], period: tuple[int, int
         tickets, notes = fetch(context, srcs, lo, hi, int(im.max_tickets))
     from .redact import name_hashes, skill_names
 
-    hashes = name_hashes([n for t in tickets for n in t.names()] + skill_names(skills))
+    hashes = name_hashes([n for t in tickets for n in t.people()] + skill_names(skills))
     sims = (_similarities(context, problems, tickets, templates)
             if im.embedding_similarity else {})
     by_problem: dict[str, list[dict[str, Any]]] = {}

@@ -208,3 +208,59 @@ def test_a_project_with_a_held_run_is_not_deleted_until_the_hold_is_released(
     assert sorted(a[0] for a in audited) == sorted([held.manifest.run_id, free.manifest.run_id])
     assert all(a[1]["reason"] == "project_deleted" and a[1]["folder"].startswith("vigil+local:")
                for a in audited)
+
+
+def _agent_run(engine, world, key, job=None):
+    """A Vigil agent run in the org's Operations project whose turns carry run content."""
+    import json as _json
+
+    from boss_engine.vigil import operations
+
+    arid = f"arun_{uuid.uuid4().hex[:10]}"
+    step = {"vigil_key": key, "vigil_role": "root_cause", **({"vigil_job": job} if job else {})}
+    with engine.begin() as c:
+        pid = operations.ensure(c, get_settings(), world.org, actor="test")["project_id"]
+        c.execute(text(
+            "INSERT INTO agent_runs (id, project_id, status, messages, transcript, usage, "
+            "output_text, finalize_ctx) VALUES (:i, :p, 'completed', '[]'::jsonb, "
+            "CAST(:t AS jsonb), '{}'::jsonb, 'done', CAST(:f AS jsonb))"),
+            {"i": arid, "p": pid, "f": _json.dumps({"agent_step": step}),
+             "t": _json.dumps([{"tool_name": "vigil.logs", "preview": "ERROR card 4111 in "
+                                "checkout-api"}])})
+    return arid
+
+
+def test_a_vigil_agent_run_is_run_content(engine, world, client, store):
+    """#549 review blocker: an agent run's turns carry run content (log samples, tickets,
+    changes, metric points). Viewers and auditors (vigil:read only) never read one; an operator
+    reads it, audited; a restricted run's agent runs follow the run; a skill author's run (no
+    Vigil run) needs vigil:manage."""
+    run = _run(engine, store, world, world.project_a)
+    rid = run.manifest.run_id
+    arid = _agent_run(engine, world, f"{rid}:rc:p1")
+    url = f"/v1/vigil/agent-runs/{arid}"
+    for who in (world.viewer, world.auditor):
+        got = _get(world, who, client, url)
+        assert got.status_code in (403, 404), (who.id, got.status_code)
+        assert "4111" not in got.text
+    got = _get(world, world.operator, client, url)
+    assert got.status_code == 200, got.text
+    assert got.json()["agent_run"]["turns"][0]["tool_name"] == "vigil.logs"
+    with engine.connect() as c:
+        paths = c.execute(text(
+            "SELECT details->>'path' FROM identity_security_events WHERE org_id = :o AND "
+            "event_type = 'vigil.content.read' AND target_id = :r"),
+            {"o": world.org, "r": rid}).scalars().all()
+    assert f"agent-runs/{arid}" in paths
+    # A restricted run's agent run: hidden from the operator, open to the owner.
+    hidden = _run(engine, store, world, world.project_a, restricted=True)
+    harid = _agent_run(engine, world, f"{hidden.manifest.run_id}:investigate:p1:1",
+                       job={"kind": "investigate", "run_id": hidden.manifest.run_id})
+    assert _get(world, world.operator, client,
+                f"/v1/vigil/agent-runs/{harid}").status_code == 404
+    assert _get(world, world.owner, client, f"/v1/vigil/agent-runs/{harid}").status_code == 200
+    # A skill author's run: vigil:manage (owner, admin), whoever else reads run content.
+    sarid = _agent_run(engine, world, f"skill:{world.org}:health_edge:1", job={"kind": "skill"})
+    for who in (world.viewer, world.auditor, world.operator):
+        assert _get(world, who, client, f"/v1/vigil/agent-runs/{sarid}").status_code in (403, 404)
+    assert _get(world, world.owner, client, f"/v1/vigil/agent-runs/{sarid}").status_code == 200

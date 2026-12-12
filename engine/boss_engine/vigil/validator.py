@@ -49,8 +49,11 @@ def _bounds(fields: Mapping[str, Any], f: Any) -> dict[str, int] | None:
 def adjudicate(connection: Any, app_settings: Any, project_id: str, folder: Any,
                open_: Sequence[Verdict], findings: Sequence[Any], scope: Mapping[str, Any]
                ) -> list[Verdict]:
-    """The agent's verdicts on the disagreements it was asked about (``open_``)."""
-    from . import agents
+    """The agent's verdicts on the disagreements it was asked about (``open_``), ONE PASS: each
+    agent runs on the worker (vigil.jobs, idempotent by finding); while any is still going this
+    raises ``CapabilityWaitError`` so the step waits without holding its lease."""
+    from ..services.workflow_capability_runner import CapabilityWaitError
+    from . import agents, jobs
     from .settings import VigilSettings
     from .verify import Verdict
 
@@ -60,6 +63,7 @@ def adjudicate(connection: Any, app_settings: Any, project_id: str, folder: Any,
     skills = health_skill_keys(scope)
     run_id = str(scope.get("vigil_run_id") or "")
     out: list[Verdict] = []
+    pending = 0
     for n, v in enumerate(open_):
         f = by_id.get(v.finding_id)
         if f is None:
@@ -79,19 +83,22 @@ def adjudicate(connection: Any, app_settings: Any, project_id: str, folder: Any,
         runlog.say(f"validate {f.id} → agent ({engine}{'/' + model if model else ''}) · {n + 1} of {min(len(open_), MAX_PER_RUN)}",
                    finding=f.id)
         try:
-            ans = agents.run_agent(
-                connection, app_settings, project_id, role="validator", engine=engine,
-                model=model, ask=ask, skills=skills,
+            st = jobs.step(
+                connection, app_settings, project_id, key=f"{run_id}:val:{f.id}",
+                role="validator", engine=engine, model=model, ask=ask, skills=skills,
                 facts={"finding": finding_facts(f), "checks": [c.as_dict() for c in v.checks],
                        "run": {"vigil_run_id": run_id}},
-                produces=["verdict", "reason", "start", "end"],
-                ref={"workflow_run_id": scope.get("workflow_run_id"), "step_id": "validate"})
+                produces=["verdict", "reason", "start", "end"], max_steps=8)
         except Exception as error:  # noqa: BLE001 — the finding stays inconclusive, and says why
             runlog.say(f"validate {f.id} · the agent could not run · {runlog.error_words(error)}",
                        level="error", finding=f.id)
             v.note = f"checks disagree; the validator agent could not run: {str(error)[:200]}"
             out.append(v)
             continue
+        if st["status"] != "ended":
+            pending += 1
+            continue
+        ans = st["answer"]
         verdict = str(ans.fields.get("verdict") or "").strip().lower()
         runlog.say(f"validate {f.id} · {verdict or 'no verdict'} · {int(ans.tokens or 0)} tok · "
                    f"${float(ans.cost_usd or 0):.3f}", finding=f.id, agent_run=ans.agent_run_id,
@@ -107,6 +114,11 @@ def adjudicate(connection: Any, app_settings: Any, project_id: str, folder: Any,
                            f"{'/' + ans.model if ans.model else ''})",
             note=str(ans.fields.get("reason") or ans.reason or "")[:300],
             cost=ans.cost(), bounds=_bounds(ans.fields, f)))
+    if pending:
+        raise CapabilityWaitError(
+            f"waiting for {pending} validator agent run(s) on the worker ({engine}"
+            f"{' · ' + model if model else ''})", wait_seconds=jobs.WAIT_SECONDS,
+            kind="agent_run")
     return out
 
 

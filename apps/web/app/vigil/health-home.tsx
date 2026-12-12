@@ -23,7 +23,7 @@ import { PublishReview } from "./confluence";
 import { GettingStarted } from "./getting-started";
 import { FailedRun, endedWithoutReport, newerFailure } from "./failed-run";
 import { NotConnected, useConnections } from "./connections";
-import { CreateFix, FeedbackBar, InvestigateButton, SkillContextCard, projectsFor, reposFor, skillsFor } from "./problem-actions";
+import { CreateFix, FeedbackBar, InvestigateButton, RootCauseAttempts, SkillContextCard, projectsFor, reposFor, skillsFor } from "./problem-actions";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft, ArrowRight, ArrowSquareOut, ChatCircleDots, FileText, Heartbeat, ListChecks, Lock, LockOpen, Plus,
@@ -442,25 +442,6 @@ export function rcaReason(card: Record<string, unknown>): string {
   return "";
 }
 
-/** Who answered: engine · model · cost, and the agent run (linked when the API gives its page). */
-export function RcaMeta({ card }: { card: Record<string, unknown> | null }) {
-  if (!card) return null;
-  const cost = card.cost as { usd?: number; tokens?: number } | number | undefined;
-  const usd = typeof cost === "number" ? cost : cost?.usd;
-  const run = typeof card.agent_run_id === "string" ? card.agent_run_id : "";
-  const href = typeof card.agent_run_url === "string" ? card.agent_run_url : typeof card.agent_run_href === "string" ? card.agent_run_href : "";
-  return (
-    <div className="vg-tags" data-testid="vg-rca-meta">
-      {card.engine ? <span className="vg-tag" title="The engine that ran the root-cause agent">{String(card.engine)}{card.model ? ` · ${String(card.model)}` : ""}</span> : null}
-      {typeof usd === "number" ? <span className="vg-tag">${usd.toFixed(3)}</span> : null}
-      {run ? (href
-        ? <a className="vg-tag" href={href} data-testid="vg-rca-agent-run" title="What the agent read and did, turn by turn">agent run {run.slice(0, 14)}…</a>
-        : <span className="vg-tag vg-mono" data-testid="vg-rca-agent-run" title={`Agent run ${run}`}>agent run {run.slice(0, 14)}…</span>) : null}
-      {run && typeof card.agent_run_status === "string" && card.agent_run_status ? <span className="vg-tag">{card.agent_run_status.replace(/_/g, " ")}</span> : null}
-    </div>
-  );
-}
-
 function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged = () => {}, projectId = null }: {
   run: VigilRun; p: ReportProblem; onBack: () => void; suspects?: Record<string, TimezoneSuspect>; projectId?: string | null;
   /** The health skills covering this problem's services (report appendix), for its context and fix. */
@@ -534,7 +515,6 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
               </div>
               {typeof p.root_cause?.suggested_fix === "string" && p.root_cause.suggested_fix
                 ? <p className="vg-note" data-testid="vg-rca-fix"><b>Suggested fix:</b> {p.root_cause.suggested_fix as string}</p> : null}
-              <RcaMeta card={p.root_cause} />
               {run.tombstone ? null : (
                 <div className="vg-acts">
                   <CreateFix runId={run.run_id} p={p} repos={reposFor(models, p.services)} projects={projectsFor(models, p.services)} />
@@ -550,7 +530,6 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
                   {rcaReason(p.root_cause) ? <>: {rcaReason(p.root_cause)}</> : "."}
                 </p>
               ) : <p className="vg-note" data-testid="vg-rca-none">No root cause yet. Critical problems get one on their own (at most 3 a run); the rest wait for a click.</p>}
-              {p.root_cause ? <RcaMeta card={p.root_cause} /> : null}
               <div className="vg-acts">
                 {run.tombstone ? null : <InvestigateButton runId={run.run_id} problemId={p.id} again={Boolean(p.root_cause)} onDone={onChanged} />}
                 <Btn icon={ChatCircleDots} testId="vg-problem-ask-rca"
@@ -560,6 +539,9 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
               </div>
             </>
           )}
+          {/* One card (S5 N-3 with S6): the report's card above; every attempt, newest first, with its
+              reason and a link to the agent run's turns, here. */}
+          {run.tombstone ? null : <RootCauseAttempts runId={run.run_id} problemId={p.id} />}
         </Card>
         <Card title="Customer impact" testId="vg-problem-tickets">
           {p.tickets.length ? p.tickets.map((t, i) => (

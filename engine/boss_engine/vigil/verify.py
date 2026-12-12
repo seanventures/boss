@@ -78,6 +78,14 @@ class Verdict:
     #: The validator agent may move the finding's window: {start, end} epoch seconds.
     bounds: Optional[dict] = None
 
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> "Verdict":
+        return cls(str(d["finding_id"]), str(d["verdict"]),
+                   [Check(str(c.get("check")), str(c.get("result")), str(c.get("detail") or ""))
+                    for c in d.get("checks") or []],
+                   adjudicated_by=d.get("adjudicated_by"), note=str(d.get("note") or ""),
+                   cost=d.get("cost"), bounds=d.get("bounds"))
+
     def as_dict(self) -> dict:
         out = {"finding_id": self.finding_id, "verdict": self.verdict,
                "checks": [c.as_dict() for c in self.checks],

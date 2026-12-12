@@ -3,7 +3,7 @@
 # One line per operation: its declaration, then the built-in roles allowed
 # (O owner, A admin, P operator, V viewer, U auditor; '-' none). Every other role is denied
 # 403, or 404 when the operation names an object the role cannot even read.
-# 2685 operations.
+# 2689 operations.
 "GET /.well-known/agent-card.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-jwks.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-mcp-client.json": ["public:jwks", "OAPVU"]
@@ -2468,6 +2468,7 @@
 "POST /v1/verifier-debate/run": ["permit assurance:read @ org", "OAPVU"]
 "POST /v1/verifier-meta-eval": ["permit assurance:run @ org", "OAP"]
 "POST /v1/verifier-ratchet/capture": ["permit assurance:run @ code_task(body=run_id)", "OAP"]
+"GET /v1/vigil/agent-runs/{agent_run_id}": ["permit run_content:read @ org", "OAP"]
 "POST /v1/vigil/demo-fleet": ["permit vigil:manage @ org", "OA"]
 "GET /v1/vigil/engines": ["permit vigil:read @ org", "OAPVU"]
 "GET /v1/vigil/getting-started": ["permit vigil:read @ org", "OAPVU"]
@@ -2481,6 +2482,8 @@
 "POST /v1/vigil/health-skills/draft": ["permit vigil:manage @ org", "OA"]
 "POST /v1/vigil/health-skills/from-repo": ["permit vigil:manage @ org", "OA"]
 "POST /v1/vigil/health-skills/import": ["permit vigil:manage @ org", "OA"]
+"GET /v1/vigil/health-skills/jobs": ["permit vigil:read @ org", "OAPVU"]
+"GET /v1/vigil/health-skills/jobs/{agent_run_id}": ["permit vigil:read @ org", "OAPVU"]
 "GET /v1/vigil/health-skills/schema": ["permit vigil:read @ org", "OAPVU"]
 "POST /v1/vigil/health-skills/validate": ["permit vigil:read @ org", "OAPVU"]
 "GET /v1/vigil/health-skills/{skill_key}": ["permit vigil:read @ org", "OAPVU"]
@@ -2504,6 +2507,7 @@
 "GET /v1/vigil/runs/{run_id}/manifest": ["permit run_content:read @ vigil_run(path=run_id)", "OAP"]
 "POST /v1/vigil/runs/{run_id}/problems/{problem_id}/fix": ["permit vigil:manage @ org", "OA"]
 "POST /v1/vigil/runs/{run_id}/problems/{problem_id}/investigate": ["permit vigil:manage @ org", "OA"]
+"GET /v1/vigil/runs/{run_id}/problems/{problem_id}/root-cause": ["permit run_content:read @ vigil_run(path=run_id)", "OAP"]
 "GET /v1/vigil/settings": ["permit vigil:read @ org", "OAPVU"]
 "PUT /v1/vigil/settings": ["permit vigil:manage @ org", "OA"]
 "GET /v1/vigil/settings/history": ["permit vigil:read @ org", "OAPVU"]

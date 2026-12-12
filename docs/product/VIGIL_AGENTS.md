@@ -28,6 +28,51 @@ Every run is an ordinary agent run: it shows in the activity log, its turns are 
 and the tokens and dollars are written on the finding's verdict (`validation.jsonl`) or the
 root-cause card (`rca/<problem>.json`) and summed in the report's appendix.
 
+## Where agents run: on the worker, never in a step or a request
+
+Every Vigil agent run is started on BOSS's agent-run worker (`vigil/jobs.py`), with an idempotency
+key per job (`<vigil run>:rc:<problem>`, `<vigil run>:val:<finding>`, a skill job, an Investigate).
+No agent work runs while a workflow step holds its lease or while an HTTP request holds a database
+transaction:
+
+- `vigil.validate` and `vigil.root_cause` start the runs they need and **wait** (the step is parked,
+  not leased) until every run has ended, then collect the answers. A retried step reuses runs that
+  are in flight or finished, so it never spends twice; the run's agent spend (`agent_usd`,
+  `agent_tokens`, `validator_usd`, `root_cause_usd`) is the cumulative total of its agent runs, and
+  the root-cause budget is enforced on that total.
+- Draft with BOSS, import and from-repo answer **202** with a job (`GET /v1/vigil/health-skills/jobs/{id}`:
+  running, proposed with the proposal and the agent's cost, or failed with why). Investigate answers
+  **202** with the agent run (`GET /v1/vigil/runs/{run}/problems/{problem}/root-cause?agent_run_id=`).
+- A run that ends without its answer gets one **final-answer turn** (told to answer now with what it
+  found); only then is the attempt "no answer", with the reason and partial findings. Tool results
+  are capped and summarised (`vigil_series`, `vigil_requery`: at most 96 points plus a summary).
+- Every attempt is kept, newest first (`rca/history/<problem>.json`); the problem screen shows the
+  latest attempt and links its agent run (`GET /v1/vigil/agent-runs/{id}`: its turns, answer, cost).
+  An agent run's turns carry run content (log samples, tickets, changes, metric points), so reading
+  one needs `run_content:read` on its Vigil run (restricted runs need `vigil:restricted_read` too),
+  and every read is audited as `vigil.content.read`; a skill author's run needs `vigil:manage`.
+- Two admits of one key never start two runs (an advisory lock on project + key). Investigate runs
+  one at a time per problem: a second click gets the run already in flight.
+- If the worker dies between an agent's settlement and its after-commit hook, the next poll (the
+  root-cause poll or the skill-job poll) finishes the job; finishing is idempotent and locked. A
+  finish that keeps raising is tried 3 times, then the job (or the attempt) is failed with the
+  reason; it never stays "running".
+- **Who an agent acts for.** An agent admitted inside a request (Investigate, Draft with BOSS)
+  acts for that person. One admitted on the worker (a run's validator and root cause, a
+  final-answer or correction turn) acts for the run's authority: Run now / rerun / dry run → the
+  person who pressed it (`vigil_task_runs.on_behalf_of`, with their grant when their session had
+  one); a scheduled run → its schedule's standing grant (`consent.schedule_acting`, re-checked at
+  the admission). A person acted for without a grant is re-checked at every admission (still an
+  active member of the org). Saving a task's schedule while signed in links the person's
+  NARROWEST standing grant that covers Vigil's agents, audited as `vigil.schedule.grant_linked`.
+  A run with nobody behind it is refused, saying so — never run as nobody.
+- **A failed run's "Done — retry" card** is withdrawn only when exactly the same work completed
+  later: the same workflow version, the same input (a scheduled firing's time included) and,
+  for a Vigil run, the same period. Another week or another version never supersedes it.
+- **Spend.** `vigil_runs.counts` holds the run's agent spend, always recomputed from its agent
+  runs: `agent_usd`, `agent_tokens`, `agent_runs` (every agent of the run, Investigate included)
+  and per kind `validator_usd`/`_tokens`, `root_cause_usd`/`_tokens`, `investigate_usd`/`_tokens`.
+
 ## Choosing the engine: Codex for root cause
 
 The validator and the root-cause agent each have their own engine and model in **Vigil
@@ -106,8 +151,17 @@ shows it, `GET /v1/vigil/health-skills/demo` returns the demo fleet's). Three wa
    file holding the YAML fence); the source keeps the link for later syncs.
 
 Health-skill YAML is parsed without anchors or aliases and within node, depth and size caps.
-Whatever the way in — including every later upstream sync of a repo-sourced skill, even with
-auto-update on — the skill-author agent normalises it; BOSS refuses any literal credential;
+Validation is total: any shape gets a problem naming the field and the shape it needs, never an
+exception. A file (or an upstream sync) that is already valid is proposed **as is** — no agent
+rewrites it. Only a file with problems goes to the skill-author agent, which may fix those but
+never add a field the schema does not have; if its output still fails, the job fails with the
+file's own problems. A draft that fails BOSS's checks gets one correction turn (the problems and
+the exact schema), then is proposed or failed with the reason; the Health models page lists the
+newest drafts and imports and how each ended (`GET /v1/vigil/health-skills/jobs`). The skill
+author runs on the validator's engine and model (or the root-cause model on the same engine).
+The live check runs off the request thread with a statement timeout and ends within 20 s; a
+query that did not answer in time is a check that says so. Whatever the way in, BOSS refuses
+any literal credential;
 BOSS checks it against live data (every SLI returns data; every target is plausible against the
 last 4 weeks); and it is proposed as a diff. Nothing goes live until a person approves the
 decision; each approval is a new version. Tasks reference skills by key (and optionally a

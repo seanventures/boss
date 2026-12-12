@@ -338,6 +338,35 @@ def increment_counts(connection: Any, run_id: str, deltas: Mapping[str, Any]) ->
             "WHERE run_id = :r AND status = 'running'"), {"k": name, "d": delta, "r": run_id})
 
 
+#: The run's agent spend in ``vigil_runs.counts`` (numbers only): every agent of the run, and
+#: per kind. Always RECOMPUTED from the agent runs themselves (jobs.spent_on: cumulative across
+#: attempts, retries, final-answer and correction turns), never incremented, so nothing is
+#: counted twice and an Investigate made after the run is in the totals.
+SPEND_KINDS = (("agent", ""), ("validator", "val:"), ("root_cause", "rc:"),
+               ("investigate", "investigate:"))
+
+
+def refresh_spend(connection: Any, project_id: str, run_id: str) -> dict[str, Any]:
+    """Set ``agent_usd``/``agent_tokens``/``agent_runs`` and ``validator_*``, ``root_cause_*``,
+    ``investigate_*`` (``_usd``, ``_tokens``) on a running or complete run from its agent runs."""
+    from . import jobs
+
+    out: dict[str, Any] = {}
+    if connection is None:
+        return out
+    for kind, part in SPEND_KINDS:
+        got = jobs.spent_on(connection, project_id, f"{run_id}:{part}")
+        out[f"{kind}_usd"] = round(float(got["usd"]), 6)
+        out[f"{kind}_tokens"] = int(got["tokens"])
+        if kind == "agent":
+            out["agent_runs"] = int(got["runs"])
+    connection.execute(text(
+        "UPDATE vigil_runs SET counts = counts || CAST(:c AS jsonb) "
+        "WHERE run_id = :r AND status IN ('running', 'complete')"),
+        {"c": json.dumps(out), "r": run_id})
+    return out
+
+
 def held_in_project(connection: Any, project_id: str) -> list[str]:
     """The project's runs on legal hold whose files still exist (a project delete must not take
     them)."""

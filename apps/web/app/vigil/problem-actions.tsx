@@ -17,8 +17,8 @@ import React, { useState } from "react";
 import { BookOpen, Check, GitBranch, HardDrives, MagnifyingGlass, Prohibit, Scroll, UserCircle, Wrench, X } from "@phosphor-icons/react";
 
 import { Sheet } from "../infra/kit";
-import { skillContextFor, type HealthSkillModel, type ReportProblem } from "../../lib/vigil";
-import { Btn, Card, Chip, Pill } from "./kit";
+import { problemRootCauseUrl, skillContextFor, type HealthSkillModel, type ReportProblem, type RootCauseAttempt } from "../../lib/vigil";
+import { Btn, Card, Chip, Pill, useVigilRead } from "./kit";
 import { vgWrite } from "./write";
 import { couldNot } from "../../lib/action-result";
 
@@ -109,18 +109,80 @@ export function FeedbackBar({ runId, p, hasCause, onDone }: { runId: string; p: 
 
 /** Investigate: root cause on demand, for any severity. The report comes back as a new version. */
 export function InvestigateButton({ runId, problemId, again = false, onDone }: { runId: string; problemId: string; again?: boolean; onDone: () => void }) {
+  // N-2: the server answers 202 at once and the agent runs on the worker; this polls until the attempt is in.
   const [busy, setBusy] = useState(false);
+  const [running, setRunning] = useState<string | null>(null);
+  const polled = useVigilRead<{ status?: string; attempt?: RootCauseAttempt }>(
+    running ? problemRootCauseUrl(runId, problemId, running) : null, 5_000);
+  React.useEffect(() => {
+    if (running && polled.data?.status === "done") { setRunning(null); onDone(); }
+  }, [running, polled.data?.status, onDone]);
   const go = async () => {
     setBusy(true);
-    const got = await vgWrite(`${V}/runs/${enc(runId)}/problems/${enc(problemId)}/investigate`, {}, "Investigate", "POST",
-                              { done: "Root cause added: the report is now a new version" });
+    const got = await vgWrite<{ agent_run_id: string }>(`${V}/runs/${enc(runId)}/problems/${enc(problemId)}/investigate`, {}, "Investigate", "POST",
+                                                        { done: "Investigating: the root cause appears here when the agent is done" });
     setBusy(false);
-    if (got.ok) onDone();
+    if (got.ok && got.body?.agent_run_id) setRunning(got.body.agent_run_id);
   };
   return (
-    <Btn icon={MagnifyingGlass} primary={!again} busy={busy} permission="vigil:manage" testId="vg-problem-investigate" onClick={go}
-         title="Runs root cause now on the root-cause engine and model in Vigil settings, with the health skill's repos, logs and hosts">
-      {again ? "Investigate again" : "Investigate"}</Btn>
+    <>
+      <Btn icon={MagnifyingGlass} primary={!again} busy={busy || Boolean(running)} permission="vigil:manage" testId="vg-problem-investigate" onClick={go}
+           title="Runs root cause now on the root-cause engine and model in Vigil settings, with the health skill's repos, logs and hosts">
+        {running ? "Investigating…" : again ? "Investigate again" : "Investigate"}</Btn>
+      {running ? <span className="vg-sub" data-testid="vg-problem-investigating">Agent run {running}{polled.data?.status ? ` · ${polled.data.status}` : ""}</span> : null}
+    </>
+  );
+}
+
+/** Every root-cause attempt for a problem, newest first, each with its status, reason, engine, cost and agent run (N-3). */
+export function RootCauseAttempts({ runId, problemId }: { runId: string; problemId: string }) {
+  const got = useVigilRead<{ attempts?: RootCauseAttempt[] }>(problemRootCauseUrl(runId, problemId), 15_000);
+  const [open, setOpen] = useState<string | null>(null);
+  const list = got.data?.attempts ?? [];
+  if (!list.length) return null;
+  const [latest, ...older] = list;
+  const line = (a: RootCauseAttempt) => (
+    <span>{a.status === "proposed" ? "Found a root cause" : a.status === "failed" ? "Could not run" : "No root cause"}
+      {a.agent_reason ? `: ${a.agent_reason}` : ""} ({a.engine ?? "?"}{a.model ? ` · ${a.model}` : ""}
+      {a.cost?.usd ? ` · $${Number(a.cost.usd).toFixed(2)}` : ""})</span>
+  );
+  const link = (a: RootCauseAttempt, testId?: string) => a.agent_run_id ? (
+    <> · <a href="#" data-testid={testId} onClick={(e) => { e.preventDefault(); setOpen(a.agent_run_id ?? null); }}>agent run {a.agent_run_id}</a></>
+  ) : null;
+  return (
+    <div className="vg-col" style={{ gap: 4 }} data-testid="vg-rca-attempts">
+      <span className="vg-sub"><b>Latest attempt:</b> {line(latest)}{link(latest, "vg-rca-agent-run-link")}</span>
+      {older.length ? (
+        <details><summary className="vg-sub">Earlier attempts ({older.length})</summary>
+          {older.map((a, i) => <div key={i} className="vg-sub">{line(a)}{link(a)}</div>)}
+        </details>) : null}
+      {open ? <AgentRunSheet id={open} onClose={() => setOpen(null)} /> : null}
+    </div>
+  );
+}
+
+type AgentRunView = { id: string; status?: string; role?: string; engine?: string; model?: string; tokens?: number; usd?: number;
+                      answer?: string; error?: string | null;
+                      turns?: { step?: number; tool?: string; tool_name?: string; args?: unknown; result_preview?: string; preview?: string }[] };
+
+/** One Vigil agent run's turns: each tool call and (trimmed) result, and how it ended. */
+export function AgentRunSheet({ id, onClose }: { id: string; onClose: () => void }) {
+  const got = useVigilRead<{ agent_run: AgentRunView }>(`${V}/agent-runs/${enc(id)}`, 10_000);
+  const r = got.data?.agent_run;
+  return (
+    <Sheet title={`Agent run ${id}`} testId="vg-agent-run" onClose={onClose} wide>
+      {!r ? <p className="vg-note">{got.error ?? "Loading…"}</p> : (
+        <div className="vg-col">
+          <p className="vg-sub">{r.role} · {r.engine}{r.model ? ` · ${r.model}` : ""} · {r.status} · {(r.tokens ?? 0).toLocaleString()} tokens · ${Number(r.usd ?? 0).toFixed(2)}</p>
+          {r.error ? <p className="vg-err">{r.error}</p> : null}
+          {(r.turns ?? []).map((t, i) => (
+            <div key={i} className="vg-sub"><b>{t.tool ?? t.tool_name ?? "turn"}</b> {t.args ? <code>{JSON.stringify(t.args).slice(0, 200)}</code> : null}
+              {t.result_preview || t.preview ? <div className="muted">{String(t.result_preview ?? t.preview).slice(0, 400)}</div> : null}</div>
+          ))}
+          {r.answer ? <pre className="vg-code">{r.answer}</pre> : null}
+        </div>
+      )}
+    </Sheet>
   );
 }
 

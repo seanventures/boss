@@ -796,18 +796,6 @@ describe("acceptance round (BOSSAPP-1679)", () => {
     expect(reportVersions(null)).toEqual([]);
   });
 
-  it("names who answered the root cause: engine, model, cost and the agent run (S5's card)", async () => {
-    const { RcaMeta } = await import("../app/vigil/health-home");
-    await mount(<RcaMeta card={{ status: "incomplete", engine: "codex", model: "gpt-6-astra", agent_run_id: "arun_0123456789abcdef",
-      agent_run_status: "completed", agent_reason: "the reply had no JSON object",
-      cost: { usd: 0.048, tokens: 4200, engine: "codex", model: "gpt-6-astra" } }} />);
-    const meta = host.querySelector('[data-testid="vg-rca-meta"]')?.textContent ?? "";
-    expect(meta).toContain("codex · gpt-6-astra");
-    expect(meta).toContain("$0.048");
-    expect(meta).toContain("agent run arun_012345678");
-    expect(meta).toContain("completed");
-  });
-
   it("gives the root-cause agent's own reason when it failed", () => {
     expect(rcaReason({ status: "incomplete", reason: "codex exited 2: not logged in", summary: "the agent gave no root cause" })).toBe("codex exited 2: not logged in");
     expect(rcaReason({ status: "incomplete", summary: "the agent gave no root cause" })).toBe("the agent gave no root cause");
@@ -894,3 +882,26 @@ describe("a run that failed never reads as no problems (N-4)", () => {
   });
 });
 
+
+describe("a failed draft or import says why (#549 re-test P-2)", () => {
+  it("lists the newest jobs with a failed one's reason, and the job sheet shows its problems", async () => {
+    routes["/v1/vigil/health-skills/jobs"] = { jobs: [
+      { job_id: "arun_f1", status: "failed", draft: true, name: "edge fleet", origin: "a draft with BOSS",
+        error: "the health skill is not valid: slis: an object, component -> {signal, source?}",
+        problems: ["slis: an object, component -> {signal, source?}", "weights.foo: unknown component"] },
+      { job_id: "arun_p1", status: "proposed", draft: false, name: "checkout", origin: "a file" }] };
+    const { RecentSkillJobs } = await import("../app/vigil/health-models");
+    await mount(<RecentSkillJobs />);
+    expect(host.querySelector('[data-testid="vg-skill-job-arun_f1"]')?.textContent).toContain("Failed");
+    expect(host.querySelector('[data-testid="vg-skill-job-error-arun_f1"]')?.textContent).toContain("slis: an object");
+    expect(host.querySelector('[data-testid="vg-skill-job-arun_p1"]')?.textContent).toContain("Waiting for approval");
+    await act(async () => { root?.unmount(); });
+    root = null;
+    routes["/v1/vigil/health-skills/jobs/arun_f1"] = { job: { job_id: "arun_f1", status: "failed",
+      error: "the health skill is not valid: slis: an object", problems: ["slis: an object", "weights.foo: unknown component"] } };
+    const { JobView } = await import("../app/vigil/skill-editor");
+    await mount(<JobView job={{ job_id: "arun_f1", status: "running" }} onProposal={() => {}} />);
+    expect(host.querySelector('[data-testid="vg-skill-job-failed"]')?.textContent).toContain("slis: an object");
+    expect(host.querySelector('[data-testid="vg-skill-job-problems"]')?.textContent).toContain("weights.foo");
+  });
+});

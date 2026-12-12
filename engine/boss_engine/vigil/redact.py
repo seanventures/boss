@@ -71,29 +71,65 @@ service api ops on-call oncall primary secondary""".split())
 
 
 def skill_names(skills: Sequence[Mapping]) -> list[str]:
-    """People/team names a health skill holds: owners' team, on-call and channel."""
+    """PEOPLE a health skill names: owners given as a person (``name`` / ``person``). Teams,
+    on-call rotations and channels are not people and are never redacted (#549 re-test P-5:
+    a team called "edge" turned "example-org/edge" into "example-org/[NAME]")."""
     out = []
     for sk in skills or ():
-        for o in (sk.get("investigate") or {}).get("owners") or []:
+        inv = sk.get("investigate") if isinstance(sk, Mapping) else None
+        owners = inv.get("owners") if isinstance(inv, Mapping) else None
+        for o in owners if isinstance(owners, list) else []:
             if isinstance(o, Mapping):
-                out += [str(o.get(k)) for k in ("team", "oncall", "name", "person") if o.get(k)]
+                out += [str(o.get(k)) for k in ("name", "person") if o.get(k)]
     return out
+
+
+#: A word is a name only standing alone: one touching a path, file, repo, label, flag or code
+#: identifier ("nginx/edge.conf", "example-org/edge", "edge-oncall", "edge_pool", "Edge.reload")
+#: is an identifier and is left as it is.
+_JOINERS = "/._-:@#=\\"
+_TOKEN = re.compile(r"[A-Za-z][A-Za-z']*")
+
+
+def _standalone(text: str, start: int, end: int) -> bool:
+    before = text[start - 1] if start > 0 else " "
+    after = text[end] if end < len(text) else " "
+    if before.isalnum() or before in _JOINERS:
+        return False
+    if after.isalnum() or after in "/_-:@#=\\":
+        return False
+    if after == "." and end + 1 < len(text) and text[end + 1].isalnum():
+        return False                      # "name.conf", "Edge.reload" — a period ending a
+    return True                           # sentence is fine
 
 
 def drop_names(text: str, hashes: Iterable[str], names: Iterable[str] = (),
                word: str = "a customer") -> str:
+    """Replace the names of PEOPLE (whole words, standing alone) with ``word``. Never inside a
+    path, repo, service, label value or code identifier (see ``_standalone``)."""
+    text = str(text or "")
     hs = set(hashes or ())
     for n in names or ():
-        if n and len(str(n)) > 2:
-            text = re.sub(re.escape(str(n)), word, text, flags=re.I)
+        n = str(n or "").strip()
+        if len(n) <= 2:
+            continue
+        out, pos = [], 0
+        for m in re.finditer(re.escape(n), text, flags=re.I):
+            if _standalone(text, m.start(), m.end()):
+                out += [text[pos:m.start()], word]
+                pos = m.end()
+        text = "".join(out) + text[pos:]
     if not hs:
         return text
+
     def one(m: "re.Match[str]") -> str:
         w = m.group(0)
-        bare = re.sub(r"(?i)'s$", "", w).strip(".-&'")
+        bare = re.sub(r"(?i)'s$", "", w)
+        if not _standalone(text, m.start(), m.end()):
+            return w
         return word if (name_hash(w) in hs or name_hash(bare) in hs) else w
 
-    return _WORD.sub(one, text)
+    return _TOKEN.sub(one, text)
 
 
 def line(text: str, *, hashes: Iterable[str] = (), names: Iterable[str] = ()) -> str:
@@ -131,7 +167,7 @@ def run_name_hashes(connection: Any, app_settings: Any, scope: Mapping[str, Any]
         lo = int(scope["period"]["start"])
         hi = int(scope["period"]["end"]) + follow
         tickets, _notes = im.fetch(ctx, im.sources_for(ctx), lo, hi)
-        names += [n for t in tickets for n in t.names()]
+        names += [n for t in tickets for n in t.people()]
     except Exception:  # noqa: BLE001 — no tickets readable: the skill's names still apply
         pass
     return name_hashes(names)

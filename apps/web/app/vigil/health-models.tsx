@@ -20,7 +20,8 @@ import { ChatCircleDots, FileArrowUp, GitBranch, PencilSimple, Plus, SlidersHori
 import { Empty, Sheet, Skeleton } from "../infra/kit";
 import { openDockAbout } from "../../lib/dock-subject";
 import {
-  GRADE_TONE, getIn, healthSkillsUrl, settingsUrl, type Cutoffs, type HealthSkillItem, type SettingsView,
+  GRADE_TONE, getIn, healthSkillJobsUrl, healthSkillsUrl, settingsUrl, type Cutoffs, type HealthSkillItem,
+  type RecentSkillJob, type SettingsView,
 } from "../../lib/vigil";
 import { Btn, Card, Pill, ReadError, useHere, useVigilRead } from "./kit";
 import { DraftSheet, RepoSheet, SkillEditor } from "./skill-editor";
@@ -40,6 +41,35 @@ export const DRAFT_QUESTION = "Draft a health skill with me for Operation Vigil:
 
 export function draftWithBoss(question = DRAFT_QUESTION): void {
   openDockAbout({ subject: null, question, role: null, history: "push" });
+}
+
+const JOB_TONE: Record<RecentSkillJob["status"], "ok" | "warn" | "bad"> = { running: "warn", proposed: "ok", failed: "bad" };
+const JOB_WORD: Record<RecentSkillJob["status"], string> = { running: "Working", proposed: "Waiting for approval", failed: "Failed" };
+
+/** The newest drafts and imports and how each ended: a failed one says why here, not only to
+ *  whoever was watching its sheet (#549 re-test P-2). */
+export function RecentSkillJobs() {
+  const jobs = useVigilRead<{ jobs: RecentSkillJob[] }>(healthSkillJobsUrl(), 15_000);
+  const rows = jobs.data?.jobs ?? [];
+  if (!rows.length) return null;
+  return (
+    <section className="vg-card vg-pad vg-col" data-testid="vg-skill-jobs">
+      <div className="vg-head"><h3 className="vg-h3">Drafts and imports</h3><span className="vg-sub">the newest, and how each ended</span></div>
+      {rows.map((j) => (
+        <div key={j.job_id} className="vg-col" style={{ gap: 2 }} data-testid={`vg-skill-job-${j.job_id}`}>
+          <div className="vg-head" style={{ gap: 6 }}>
+            <Pill tone={JOB_TONE[j.status]}>{JOB_WORD[j.status]}</Pill>
+            <span className="vg-t">{j.name || (j.draft ? "A draft with BOSS" : "An import")}</span>
+            <span className="vg-s">{j.origin ?? ""}</span>
+          </div>
+          {j.status === "failed" ? (
+            <p className="vg-err" data-testid={`vg-skill-job-error-${j.job_id}`}>{j.error ?? "It could not be proposed."}
+              {j.problems && j.problems.length > 1 ? ` (${j.problems.length} problems: ${j.problems.slice(1, 3).join("; ")})` : ""}</p>
+          ) : null}
+        </div>
+      ))}
+    </section>
+  );
 }
 
 export function HealthModelsTab({ projectId }: { projectId: string }) {
@@ -142,6 +172,7 @@ export function HealthModelsTab({ projectId }: { projectId: string }) {
           <p className="vg-note">Each report records the model version it used, so a definition change never reads as a health change.</p>
         </section>
       </div>
+      <RecentSkillJobs />
       {adding ? <AddSkillSheet onClose={() => setAdding(false)} onPick={(k) => { setAdding(false); setSheet(k === "file" ? { kind: "file", key: null } : { kind: k }); }} /> : null}
       {sheet?.kind === "draft" ? <DraftSheet name={sheet.name} onClose={() => setSheet(null)} onProposed={skills.refresh} /> : null}
       {sheet?.kind === "file" ? <SkillEditor skillKey={sheet.key} onClose={() => setSheet(null)} onProposed={skills.refresh} /> : null}
@@ -155,7 +186,7 @@ function AddSkillSheet({ onClose, onPick }: { onClose: () => void; onPick: (k: "
   return (
     <Sheet title="Add a health skill" testId="vg-add-skill-sheet" onClose={onClose}>
       <div className="vg-col">
-        <p className="vg-note">Whatever the origin, BOSS normalises it, checks it against live data, and proposes it as a diff for you to approve.</p>
+        <p className="vg-note">Whatever the origin, BOSS checks it (an agent fixes a file only when it has problems), checks it against live data, and proposes it as a diff for you to approve.</p>
         <div className="vg-acts">
           <Btn icon={ChatCircleDots} primary testId="vg-add-skill-draft" onClick={() => onPick("draft")}>Draft with BOSS</Btn>
           <Btn icon={FileArrowUp} testId="vg-add-skill-file" onClick={() => onPick("file")}>Paste or upload</Btn>
