@@ -1,0 +1,229 @@
+"""Operation Vigil end to end on the seeded demo fleet, through the real workflow runner and a
+real database (runs under ~/boss-ops/testdb.sh).
+
+The demo fleet is loaded into an Operations project's own metric floor (S3's ``load_demo``), read
+back through the BOSS floor source (promql_lite). A task is made from the demo Grafana dashboard
+(imported as its signal set) over the Big-6, Frontier and Standard regions, and a rerun of the
+demo's final week is driven step by step through ``vigil_health_anomaly_report``: scope, a
+for_each over the regions, fan-in, validation, render, publish, root cause, learn.
+
+The report must:
+- find what the demo injected (scored with the replay harness's rules, vigil.demo.score);
+- not report the scrape gap as an anomaly (it is missing data: no finding, or one marked
+  inconclusive or rejected);
+- group the nginx-edge memory leak, rolled out to four regions over a day, into ONE problem;
+- grade the fleet, every group and every region.
+
+``VIGIL_E2E_FLEET=small`` (the default, and what CI runs) covers the leak's regions and the
+scrape gap's on nginx-edge; ``full`` runs all 12 regions and 4 services (5 weeks, about 6 million
+points: a heavy run, take ~/boss-ops/heavy.lock). Either way the driven run must finish within
+RUN_BUDGET_S.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+import uuid
+
+import pytest
+from sqlalchemy import text
+
+from boss_engine.config import get_settings
+from boss_engine.vigil import pipeline as pl
+from boss_engine.vigil.demo import fleet, plan
+from boss_engine.vigil.demo.score import score_run
+
+END = 1_765_411_200          # a Thursday 00:00 UTC, step-aligned (as test_demo_fleet)
+#: CI runs the SMALL fleet (six regions, nginx-edge: the leak's four regions and the scrape gap's,
+#: a couple of minutes). The full fleet (12 regions x 4 services, 6.3 M points) is opt-in.
+FLEET = os.environ.get("VIGIL_E2E_FLEET", "small").strip().lower()
+#: The driven run (after the load) must finish within this, full fleet included.
+RUN_BUDGET_S = 600
+
+
+@pytest.fixture()
+def pg():
+    from tests._obs_seed import pg_engine
+
+    return pg_engine()
+
+
+@pytest.fixture()
+def vigil_store(tmp_path, monkeypatch):
+    monkeypatch.setattr(get_settings(), "vigil_store", "local")
+    monkeypatch.setattr(get_settings(), "vigil_root", str(tmp_path / "vigil"))
+    return tmp_path / "vigil"
+
+
+@pytest.fixture()
+def org(pg, monkeypatch):
+    """A fresh org whose Vigil agents run on the scripted conformance engine: no test here ever
+    calls a real model (vigil.engines.agent_engine refuses one under pytest). Step staffing's
+    judgment, which may ask a model after a run starts, is off for the same reason."""
+    from boss_engine.vigil import settings_store
+
+    monkeypatch.setenv("BOSS_SCRIPTED_ENGINE", "1")
+    monkeypatch.setattr(get_settings(), "step_staffing_judgment_enabled", False, raising=False)
+    oid = f"org_vigil_{uuid.uuid4().hex[:8]}"
+    with pg.begin() as c:
+        c.execute(text("INSERT INTO orgs (id, name) VALUES (:o, 'Vigil e2e')"), {"o": oid})
+        c.execute(text("INSERT INTO workspaces (id, org_id, name) VALUES (:w, :o, 'Vigil e2e')"),
+                  {"w": f"ws_{oid}", "o": oid})
+        settings_store.put_org(c, oid, {"validator": {"engine": "scripted", "model": ""},
+                                        "root_cause": {"engine": "scripted", "model": ""}},
+                               actor="e2e")
+    yield oid
+
+
+def _fleet():
+    if FLEET == "small":
+        return (("na-east-1", "eu-west-1", "ap-south-1", "sa-east-1", "na-west-1",
+                 "eu-central-1"), ("nginx-edge",))
+    return None, None
+
+
+def _drive(eng, project_id: str, run_id: str, *, budget_s: float = 3600) -> str:
+    from boss_engine.services import workflow_capability_runner as runner
+
+    from ..test_workflow_capability_runner import Ctx
+
+    t0 = time.monotonic()
+    status = "running"
+    while time.monotonic() - t0 < budget_s:
+        with eng.begin() as c:
+            c.execute(text("UPDATE workflow_step_runs SET run_after = now() - interval '1 second' "
+                           "WHERE workflow_run_id = :r AND status IN ('ready', 'waiting', "
+                           "'pending') AND run_after > now()"), {"r": run_id})
+            runner.tick(c, Ctx(eng), project_id=project_id)
+            status = c.execute(text("SELECT status FROM workflow_runs WHERE id = :r"),
+                               {"r": run_id}).scalar()
+        if status not in ("running", "validating", "waiting"):
+            return str(status)
+    return str(status)
+
+
+def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
+    from boss_engine.vigil import operations, regions, runs, sources_config, tasks
+    from boss_engine.vigil.demo import demo_dashboard, load_demo, regions_catalogue
+    from boss_engine.vigil.demo.health_model import demo_health_model, demo_task_settings
+    from boss_engine.vigil.store import RunFolder, read_manifest
+
+    settings = get_settings()
+    regs, svcs = _fleet()
+    with pg.begin() as c:
+        ops = operations.ensure(c, settings, org, actor="e2e")["project_id"]
+    t0 = time.monotonic()
+    manifest = load_demo(pg, ops, end=END, weeks=5, regions=regs, services=svcs)
+    loaded_s = time.monotonic() - t0
+    p = plan(END, regions=regs, services=svcs)
+    with pg.begin() as c:
+        for name, tier in (("Big-6", 0), ("Frontier", 2), ("Standard", 1), ("EU", None)):
+            regions.create_group(c, org, {"name": name, "tier": tier})
+        for r in regions_catalogue():
+            if r["key"] in p.regions:
+                regions.create_region(c, org, {k: r[k] for k in ("key", "display_name", "tier",
+                                                                 "traffic_weight", "groups")})
+        src = sources_config.create(c, org, {"name": "Demo floor", "kind": "boss_floor",
+                                             "config": {"project_id": ops,
+                                                        "scrape_interval_s": fleet.STEP_S}},
+                                    actor="e2e")
+        sset = tasks.import_signal_set(c, settings, org, actor="e2e", dashboard=demo_dashboard(),
+                                       name="Demo fleet")
+        task = tasks.create_task(c, settings, org, {
+            "name": "Weekly fleet health", "signal_set_id": sset["id"], "source_id": src["id"],
+            "region_selector": {"groups": ["Big-6", "Frontier", "Standard"]},
+            "health_model": {"standard": True, "skills": [demo_health_model()]},
+            "settings": demo_task_settings(),
+            "schedule": {"cadence": "weekly", "weekday": 0, "hour": 6, "minute": 0}},
+            actor="e2e")
+        assert task["schedule"] and task["schedule"]["enabled"], task
+        started = tasks.start(c, settings, org, task["id"], actor="e2e", trigger="rerun",
+                              period={"end": END})
+        again = tasks.start(c, settings, org, task["id"], actor="e2e", trigger="rerun",
+                            period={"end": END})
+        assert again["duplicate"] and again["workflow_run_id"] == started["workflow_run_id"]
+    t1 = time.monotonic()
+    status = _drive(pg, ops, started["workflow_run_id"], budget_s=RUN_BUDGET_S)
+    run_s = time.monotonic() - t1
+    assert run_s < RUN_BUDGET_S, f"the run took {run_s:.0f}s (budget {RUN_BUDGET_S}s)"
+    with pg.begin() as c:
+        steps = {r["step_id"]: dict(r) for r in c.execute(text(
+            "SELECT step_id, status, last_error, output FROM workflow_step_runs "
+            "WHERE workflow_run_id = :r AND iteration = 0"),
+            {"r": started["workflow_run_id"]}).mappings()}
+        assert status == "completed", (status, {k: (v["status"], v["last_error"])
+                                                for k, v in steps.items()})
+        vrid = steps["scope"]["output"]["vigil_run_id"]
+        # Step rows hold ids and counts only: no region key or name, no grade (#542 review).
+        scoped = json.dumps(steps["scope"]["output"])
+        collects = [json.dumps(r[0]) for r in c.execute(text(
+            "SELECT output FROM workflow_step_runs WHERE workflow_run_id = :r "
+            "AND step_id = 'collect_region'"), {"r": started["workflow_run_id"]}).all()]
+        for region in p.regions:
+            assert f'"{region}"' not in scoped and all(f'"{region}"' not in x for x in collects)
+        assert "grade" not in json.dumps({k: v["output"] for k, v in steps.items()})
+        row = runs.row(c, vrid)
+        listed = tasks.reports(c, org, task["id"])
+    assert row["status"] == "complete" and row["version"] == 1, row
+    assert not any("grade" in k or "score" in k for k in row["counts"]), row["counts"]
+    assert listed and listed[0]["files"]["html"] == "report/v1.html"
+    store, prefix = runs.folder_of(settings, row)
+    folder = RunFolder(store, prefix, run_id=vrid, org_id=org, task_id=task["id"],
+                       period=prefix.split("/")[2], created_at=row["created_at"],
+                       expires_at=row["expires_at"])
+    man = read_manifest(store, prefix)
+    paths = {f["path"] for f in man.files}
+    assert {"scope.json", "findings.jsonl", "problems.json", "health.json", "validation.jsonl",
+            "report/v1.json", "report/v1.html", "report/v1.md", "report/v1.confluence.xml"} <= paths
+    doc = pl.read_json(folder, "report/v1.json")
+    findings = pl.read_jsonl(folder, "findings.jsonl")
+    verdicts = {v["finding_id"]: v for v in pl.read_jsonl(folder, "validation.jsonl")}
+    labels = [lab.as_dict() for lab in p.labels]
+    secondary = [lab.as_dict() for lab in fleet.secondary_labels(p.labels)]
+    problems = (pl.read_json(folder, "problems.json") or {}).get("problems") or []
+    score = score_run(findings, verdicts, labels, secondary=secondary, problems=problems)
+    out = {"fleet": FLEET, "regions": len(p.regions), "services": len(p.services),
+           "points": manifest["points"], "load_s": round(loaded_s, 1), "run_s": round(run_s, 1),
+           "findings": len(findings), "score": score,
+           "regions_graded": {r["region"]: r["grade"] for r in doc["regions"]},
+           "fleet_grade": doc["fleet"]["grade"],
+           "groups": {g["name"]: g["grade"] for g in doc["groups"]},
+           "problems": {k: len(doc["problems"][k]) for k in ("new", "ongoing", "recurring")},
+           "counts": row["counts"]}
+    report_path = os.environ.get("VIGIL_E2E_REPORT")
+    if report_path:
+        with open(report_path, "w") as fh:
+            json.dump(out, fh, indent=2, default=str)
+        with open(report_path.replace(".json", ".html"), "wb") as fh:
+            fh.write(store.read(prefix + "/report/v1.html"))
+
+    # Every injected incident that should be found is found.
+    for lab in score["labels"]:
+        if lab["expected"] == "detect":
+            assert lab["findings"], f"{lab['id']} was not found"
+    # The scrape gap is not reported: no finding there, or only rejected/inconclusive ones.
+    gap = next(lab for lab in score["labels"] if lab["type"] == "scrape_gap")
+    assert all(f["verdict"] in ("rejected", "inconclusive") for f in gap["findings"]), gap
+    # The nginx-edge leak, rolled out over a day, is ONE problem across its regions.
+    leak_regions = {lab["region"] for lab in labels if lab["type"] == "memory_leak"}
+    leak_ids = {f["id"] for lab in score["labels"] if lab["type"] == "memory_leak"
+                for f in lab["findings"]}
+    cards = [c for k in ("new", "ongoing", "recurring") for c in doc["problems"][k]]
+    holding = [c for c in cards if leak_ids & {f["id"] for f in c["findings"]}]
+    assert len(holding) == 1, [c["title"] for c in holding]
+    assert leak_regions <= set(holding[0]["regions"]), holding[0]["regions"]
+    # Health is graded for the fleet, every group and every region.
+    grades = ("Healthy", "Watch", "At risk", "Unhealthy", "Unknown")
+    assert doc["fleet"]["grade"] in grades
+    assert {g["name"] for g in doc["groups"]} >= {"Big-6"}
+    assert all(r["grade"] in grades for r in doc["regions"])
+    assert len(doc["regions"]) == len(p.regions)
+    assert doc["heatmap"]["days"] and len(doc["heatmap"]["rows"]) == len(p.regions)
+    assert "kept until" in doc["appendix"]["retention"]
+    print(json.dumps({k: v for k, v in out.items() if k != "score"}, default=str))
+    print(json.dumps(score["overall"]), json.dumps(score["per_type"]))
+    print(json.dumps({k: v for k, v in score["problems"].items() if k != "false_problems"}))
+    # Every injected incident is in a reported problem, and nine in ten problems are real.
+    assert score["problems"]["recall"] == 1.0, score["problems"]["missed"]
+    assert score["problems"]["precision"] >= 0.9, score["problems"]["false_problems"]

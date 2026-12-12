@@ -19428,6 +19428,105 @@ CREATE TABLE IF NOT EXISTS vigil_settings (
 );
 -- END Operation Vigil S1 -----------------------------------------------------------------------
 
+-- BEGIN Operation Vigil S4 (BOSSAPP-1676; engine/boss_engine/vigil/tasks.py) ----------------------
+-- CONFIGURATION ONLY. Tasks, their versions, metric sources and imported signal sets are what a
+-- person configured; run content stays on the Vigil store (THE DATA RULE above).
+
+-- Metric sources an org's tasks read (vigil/sources_config.py): a Prometheus-compatible API, a
+-- Grafana datasource, or a project's own BOSS metric floor. Credentials are secret_refs, never
+-- stored here; base URLs are checked against the source allowlist (settings.sources).
+CREATE TABLE IF NOT EXISTS vigil_sources (
+  org_id TEXT NOT NULL REFERENCES orgs(id),
+  id TEXT NOT NULL CHECK (id ~ '^vs_[a-z0-9]{8,40}$'),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 120),
+  kind TEXT NOT NULL CHECK (kind IN ('prometheus', 'mimir', 'victoriametrics', 'thanos',
+                                     'grafana', 'boss_floor')),
+  config JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(config) = 'object'),
+  secret_ref TEXT,
+  created_by TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, id),
+  UNIQUE (org_id, name)
+);
+
+-- Signal sets: an imported Grafana dashboard's signals (vigil/grafana_import.py), as config.
+CREATE TABLE IF NOT EXISTS vigil_signal_sets (
+  org_id TEXT NOT NULL REFERENCES orgs(id),
+  id TEXT NOT NULL CHECK (id ~ '^vss_[a-z0-9]{8,40}$'),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
+  source_id TEXT,
+  dashboard_uid TEXT,
+  imported_from TEXT NOT NULL DEFAULT 'upload' CHECK (imported_from IN ('upload', 'grafana', 'mcp')),
+  signals JSONB NOT NULL CHECK (jsonb_typeof(signals) = 'array'),
+  variables JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(variables) = 'array'),
+  region_variable TEXT,
+  region_label TEXT,
+  version INT NOT NULL DEFAULT 1 CHECK (version >= 1),
+  created_by TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, id)
+);
+
+-- A Vigil task: what it covers and when it runs. Its definition is versioned
+-- (vigil_task_versions); its schedule is a workflow_schedules row in the org's Operations project.
+CREATE TABLE IF NOT EXISTS vigil_tasks (
+  org_id TEXT NOT NULL REFERENCES orgs(id),
+  id TEXT NOT NULL CHECK (id ~ '^vt_[a-z0-9]{8,40}$'),
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 120),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'archived')),
+  current_version INT NOT NULL DEFAULT 1 CHECK (current_version >= 1),
+  schedule_id TEXT,
+  created_by TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_vigil_tasks_id ON vigil_tasks (id);
+CREATE INDEX IF NOT EXISTS idx_vigil_tasks_project ON vigil_tasks (project_id);
+
+CREATE TABLE IF NOT EXISTS vigil_task_versions (
+  task_id TEXT NOT NULL REFERENCES vigil_tasks(id) ON DELETE CASCADE,
+  version INT NOT NULL CHECK (version >= 1),
+  definition JSONB NOT NULL CHECK (jsonb_typeof(definition) = 'object'),
+  created_by TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (task_id, version)
+);
+
+-- Which workflow run serves which task run, and the idempotency of "rerun this period"
+-- (task + period + definition version -> one run, which takes the next report version).
+-- Ids, times and flags only.
+CREATE TABLE IF NOT EXISTS vigil_task_runs (
+  workflow_run_id TEXT PRIMARY KEY,
+  org_id TEXT NOT NULL REFERENCES orgs(id),
+  task_id TEXT NOT NULL REFERENCES vigil_tasks(id) ON DELETE CASCADE,
+  task_version INT NOT NULL CHECK (task_version >= 1),
+  vigil_run_id TEXT,
+  trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'run_now', 'rerun', 'dry_run')),
+  period_start TIMESTAMPTZ,
+  period_end TIMESTAMPTZ,
+  rerun_key TEXT,
+  dry_run BOOLEAN NOT NULL DEFAULT false,
+  actor TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_vigil_task_runs_rerun ON vigil_task_runs (org_id, rerun_key)
+  WHERE rerun_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_vigil_task_runs_task ON vigil_task_runs (task_id, created_at DESC);
+-- The region groups a run's scope covered (names only, configuration), so "restricted" is decided
+-- when the run is READ, against the groups restricted NOW (vigil/runs.py RESTRICTED_SQL): a group
+-- marked restricted later hides its older runs too.
+CREATE TABLE IF NOT EXISTS vigil_run_groups (
+  run_id TEXT NOT NULL REFERENCES vigil_runs(run_id) ON DELETE CASCADE,
+  group_name TEXT NOT NULL,
+  PRIMARY KEY (run_id, group_name)
+);
+CREATE INDEX IF NOT EXISTS idx_vigil_run_groups_group ON vigil_run_groups (group_name);
+-- END Operation Vigil S4 -----------------------------------------------------------------------
+
 -- ── THE BACKUP ROLE RUNS NO SECURITY DEFINER FUNCTION (keep this block LAST) ─────────────────────
 -- boss_backup (engine/boss_engine/db_roles.py) dumps the database: it reads every row (BYPASSRLS,
 -- pg_read_all_data) and must write none. A SECURITY DEFINER function runs as its owner, so one it

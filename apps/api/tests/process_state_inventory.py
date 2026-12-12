@@ -23,6 +23,8 @@ STATE: dict[str, tuple[str, str, str, str]] = {
         ''),
     'apps/api/app/identity_guard.py:_TWINS': ('process', '', 'warn-once set for writing-GET twins seen by this process',
         ''),
+    'engine/boss_engine/vigil/sources/table.py:_BOSS_FINGERPRINTS': ('cache', '', "BOSS's own database fingerprint (postmaster start, name) per settings URL; re-read on fresh=True and changes only on a restart",
+        ''),
     'apps/api/app/main.py:_db_health_cache': ('cache', '', 'DB reachability for /health, refreshed every 15s; per-process liveness by design',
         ''),
     'apps/api/app/request_metrics.py:_LAST': ('process', '', 'last 50 request timing records of this process (Server-Timing debug)',

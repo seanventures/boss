@@ -153,7 +153,12 @@ def test_a_restricted_group_and_its_regions_are_hidden_without_the_permission(cl
 
 # ── settings ────────────────────────────────────────────────────────────────────────────────
 
-def test_settings_org_defaults_effective_merge_and_history(client, org):
+def test_settings_org_defaults_effective_merge_and_history(client, org, monkeypatch):
+    from boss_engine.vigil import engines
+
+    # What Codex lists on this host is the CLI's business; the test names it.
+    monkeypatch.setattr(engines, "_offered",
+                        lambda e: ("gpt-5-codex",) if e == "codex" else ())
     first = client.get("/v1/vigil/settings").json()
     assert first["org"]["version"] == 0 and first["effective"]["retention"]["default_days"] == 21
     saved = client.put("/v1/vigil/settings", json={"settings": {
@@ -163,6 +168,9 @@ def test_settings_org_defaults_effective_merge_and_history(client, org):
     eff = saved.json()["effective"]
     assert eff["retention"] == {"default_days": 14, "ceiling_days": 30}
     assert eff["root_cause"]["engine"] == "codex" and eff["root_cause"]["max_per_run"] == 3
+    wrong = client.put("/v1/vigil/settings", json={"settings": {
+        "root_cause": {"engine": "codex", "model": "not-a-codex-model"}}})
+    assert wrong.status_code == 422 and "codex lists" in wrong.text
     stale = client.put("/v1/vigil/settings", json={"settings": {}, "expected_version": 0})
     assert stale.status_code == 409
     bad = client.put("/v1/vigil/settings", json={"settings": {"retention": {"default_days": 60,

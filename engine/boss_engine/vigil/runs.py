@@ -21,9 +21,26 @@ from . import settings_store
 from .store import RunFolder, StoreError, VigilStore, part, run_prefix, store_for_uri
 
 STATUSES = ("running", "complete", "failed", "deleted")
-_COLUMNS = ("run_id, org_id, project_id, task_id, period_start, period_end, version, status, "
+#: RESTRICTED AT READ TIME (#542 review): the flag written when the run was scoped, OR any region
+#: group its scope covered (vigil_run_groups) being restricted NOW, so a group marked restricted
+#: later hides its older runs too.
+RESTRICTED_SQL = ("(vigil_runs.restricted OR EXISTS (SELECT 1 FROM vigil_run_groups rg_ "
+                  "JOIN vigil_region_groups g_ ON g_.org_id = vigil_runs.org_id "
+                  "AND g_.name = rg_.group_name WHERE rg_.run_id = vigil_runs.run_id "
+                  "AND g_.restricted))")
+#: STATUS AT READ TIME: a run still indexed "running" whose workflow run already ended (failed,
+#: cancelled, dead-lettered) reads as "failed" at once, with no write; the leased close in
+#: retention.tick seals its folder and records it later.
+ENDED_WORKFLOW = ("failed", "cancelled", "canceled", "deadlettered", "stopped")
+STATUS_SQL = ("(CASE WHEN vigil_runs.status = 'running' AND EXISTS (SELECT 1 FROM "
+              "vigil_task_runs tr_ JOIN workflow_runs wr_ ON wr_.id = tr_.workflow_run_id "
+              "WHERE tr_.vigil_run_id = vigil_runs.run_id AND wr_.status IN ("
+              + ", ".join(f"'{s}'" for s in ENDED_WORKFLOW) + ")) THEN 'failed' "
+              "ELSE vigil_runs.status END)")
+_COLUMNS = ("run_id, org_id, project_id, task_id, period_start, period_end, version, "
+            f"{STATUS_SQL} AS status, "
             "store_uri, file_count, bytes, checksum, created_at, expires_at, deleted_at, "
-            "legal_hold, restricted, counts")
+            f"legal_hold, {RESTRICTED_SQL} AS restricted, counts")
 
 
 class RunError(ValueError):
@@ -87,11 +104,14 @@ def complete(connection: Any, folder: RunFolder, *, counts: Optional[Mapping[str
     if status not in ("complete", "failed"):
         raise RunError("a run ends complete or failed")
     manifest = folder.manifest if folder.sealed else folder.seal()
+    # No counts given: keep what the run's steps recorded while it ran (add_counts).
     done = connection.execute(text(
         "UPDATE vigil_runs SET status = :s, file_count = :n, bytes = :b, checksum = :k, "
-        "counts = CAST(:c AS jsonb) WHERE run_id = :r AND status = 'running' RETURNING run_id"),
+        "counts = COALESCE(CAST(:c AS jsonb), counts) WHERE run_id = :r AND status = 'running' "
+        "RETURNING run_id"),
         {"s": status, "n": len(manifest.files), "b": manifest.bytes, "k": manifest.checksum,
-         "c": json.dumps(clean_counts(counts)), "r": manifest.run_id}).first()
+         "c": None if counts is None else json.dumps(clean_counts(counts)),
+         "r": manifest.run_id}).first()
     if done is None:
         raise RunError("the run is not running (already ended or deleted)", 409)
     return get(connection, manifest.run_id)
@@ -145,7 +165,7 @@ def list_runs(connection: Any, org_id: str, *, project_id: Optional[str] = None,
     includes a restricted region group (a caller without vigil:restricted_read)."""
     where, args = ["org_id = :o"], {"o": org_id, "l": max(1, min(int(limit), 500))}
     if not include_restricted:
-        where.append("NOT restricted")
+        where.append(f"NOT {RESTRICTED_SQL}")
     if project_id:
         where.append("project_id = :p")
         args["p"] = project_id
@@ -155,7 +175,7 @@ def list_runs(connection: Any, org_id: str, *, project_id: Optional[str] = None,
     if status:
         if status not in STATUSES:
             raise RunError(f"status is one of {', '.join(STATUSES)}")
-        where.append("status = :s")
+        where.append(f"{STATUS_SQL} = :s")
         args["s"] = status
     if not include_deleted:
         where.append("deleted_at IS NULL")
@@ -191,9 +211,91 @@ def set_legal_hold(connection: Any, run_id: str, *, org_id: str, on: bool) -> Op
     return get(connection, run_id)
 
 
+# ── during a run (S4: the pipeline writes the folder over several workflow steps) ─────────────
+
+def next_version(connection: Any, org_id: str, task_id: str, period_start: datetime,
+                 period_end: datetime) -> int:
+    """The next report version for a task's period: v1, then v2 for a rerun, ..."""
+    got = connection.execute(text(
+        "SELECT COALESCE(max(version), 0) FROM vigil_runs WHERE org_id = :o AND task_id = :t "
+        "AND period_start = :ps AND period_end = :pe"),
+        {"o": org_id, "t": task_id, "ps": _utc(period_start), "pe": _utc(period_end)}).scalar()
+    return int(got or 0) + 1
+
+
+def add_counts(connection: Any, run_id: str, counts: Mapping[str, Any]) -> dict[str, float]:
+    """Merge numbers into a running run's counts (the console shows them while it runs)."""
+    clean = clean_counts(counts)
+    got = connection.execute(text(
+        "UPDATE vigil_runs SET counts = counts || CAST(:c AS jsonb) "
+        "WHERE run_id = :r AND status = 'running' RETURNING counts"),
+        {"c": json.dumps(clean), "r": run_id}).scalar()
+    if got is None:
+        raise RunError("the run is not running (already ended or deleted)", 409)
+    return dict(got)
+
+
+def reopen(connection: Any, settings: Any, run_id: str, *,
+           store: Optional[VigilStore] = None) -> RunFolder:
+    """A running run's folder, to write more files into from a later step (any process).
+
+    The manifest is not carried between steps: ``seal_listing`` rebuilds it from what the
+    folder holds when the run ends."""
+    r = row(connection, run_id)
+    if r is None:
+        raise RunError("no such Vigil run", 404)
+    if r["status"] != "running":
+        raise RunError(f"the Vigil run is {r['status']}; its folder is sealed", 409)
+    chosen, prefix = folder_of(settings, r, store=store)
+    return RunFolder(chosen, prefix, run_id=r["run_id"], org_id=r["org_id"],
+                     task_id=r["task_id"], period=prefix.split("/")[2],
+                     created_at=r["created_at"], expires_at=r["expires_at"])
+
+
+def seal_listing(folder: RunFolder) -> None:
+    """Fill the folder's manifest from every file it holds (each hashed as it is read back),
+    so ``complete`` seals exactly what the steps wrote."""
+    import hashlib
+
+    from .store import join as _join
+    from .store.manifest import NAME
+
+    files = []
+    base = folder.prefix + "/"
+    for item in folder.store.list(folder.prefix):
+        rel = item.key[len(base):] if item.key.startswith(base) else item.key
+        if rel == NAME:
+            continue
+        h, size = hashlib.sha256(), 0
+        for chunk in folder.store.get(_join(folder.prefix, rel)):
+            h.update(chunk)
+            size += len(chunk)
+        files.append({"path": rel, "sha256": h.hexdigest(), "bytes": size})
+    folder.manifest.files = files
+
+
+def increment_counts(connection: Any, run_id: str, deltas: Mapping[str, Any]) -> None:
+    """Add to a running run's counts atomically (for_each bodies finish in any order, in any
+    process: each adds its own numbers under the row lock)."""
+    clean = clean_counts(deltas)
+    for name, delta in clean.items():
+        connection.execute(text(
+            "UPDATE vigil_runs SET counts = counts || jsonb_build_object(CAST(:k AS text), "
+            "COALESCE((counts->>CAST(:k AS text))::numeric, 0) + :d) "
+            "WHERE run_id = :r AND status = 'running'"), {"k": name, "d": delta, "r": run_id})
+
+
 def held_in_project(connection: Any, project_id: str) -> list[str]:
     """The project's runs on legal hold whose files still exist (a project delete must not take
     them)."""
     return [str(r) for r in connection.execute(text(
         "SELECT run_id FROM vigil_runs WHERE project_id = :p AND legal_hold "
         "AND deleted_at IS NULL ORDER BY created_at"), {"p": project_id}).scalars()]
+
+
+def record_groups(connection: Any, run_id: str, groups: Any) -> None:
+    """The region groups a run's scope covers (names), for the read-time restricted check."""
+    for g in sorted({str(x) for x in groups or () if x}):
+        connection.execute(text(
+            "INSERT INTO vigil_run_groups (run_id, group_name) VALUES (:r, :g) "
+            "ON CONFLICT DO NOTHING"), {"r": run_id, "g": g})

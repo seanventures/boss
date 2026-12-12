@@ -63155,6 +63155,801 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/engines:
+    get:
+      tags:
+      - vigil
+      summary: List Engines
+      operationId: get_v1_vigil_engines_d476120c
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response List Engines V1 Vigil Engines Get
+  /v1/vigil/sources:
+    get:
+      tags:
+      - vigil
+      summary: List Sources
+      operationId: get_v1_vigil_sources_1301ca92
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response List Sources V1 Vigil Sources Get
+    post:
+      tags:
+      - vigil
+      summary: Create Source
+      operationId: post_v1_vigil_sources_0381d644
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/apps__api__app__routers__vigil__SourceBody'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Create Source V1 Vigil Sources Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/sources/{source_id}:
+    delete:
+      tags:
+      - vigil
+      summary: Delete Source
+      operationId: delete_v1_vigil_sources_source_id_9975cc0c
+      parameters:
+      - name: source_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Source Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Delete Source V1 Vigil Sources  Source Id  Delete
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/regions/discover-from-source:
+    post:
+      tags:
+      - vigil
+      summary: Discover From Source
+      operationId: post_v1_vigil_regions_discover_from_source_bce25ad0
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SourceDiscoverBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Discover From Source V1 Vigil Regions Discover From Source Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/signal-sets:
+    get:
+      tags:
+      - vigil
+      summary: List Signal Sets
+      operationId: get_v1_vigil_signal_sets_cbf05ac6
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response List Signal Sets V1 Vigil Signal Sets Get
+  /v1/vigil/signal-sets/{set_id}:
+    get:
+      tags:
+      - vigil
+      summary: Get Signal Set
+      operationId: get_v1_vigil_signal_sets_set_id_c6850ca5
+      parameters:
+      - name: set_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Set Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Get Signal Set V1 Vigil Signal Sets  Set Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/signal-sets/import:
+    post:
+      tags:
+      - vigil
+      summary: Import Signal Set
+      operationId: post_v1_vigil_signal_sets_import_65b05dfc
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignalSetImportBody'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Import Signal Set V1 Vigil Signal Sets Import Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/signal-sets/{set_id}/reimport:
+    post:
+      tags:
+      - vigil
+      summary: Reimport Signal Set
+      operationId: post_v1_vigil_signal_sets_set_id_reimport_ea74e190
+      parameters:
+      - name: set_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Set Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignalSetReimportBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Reimport Signal Set V1 Vigil Signal Sets  Set Id  Reimport Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/signal-sets/{set_id}/signals/{signal_id}:
+    patch:
+      tags:
+      - vigil
+      summary: Patch Signal
+      description: Correct an imported signal's kind, direction or plane; the set takes a new version.
+      operationId: patch_v1_vigil_signal_sets_set_id_signals_signal_id_2dc086f9
+      parameters:
+      - name: set_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Set Id
+      - name: signal_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Signal Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignalPatch'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Patch Signal V1 Vigil Signal Sets  Set Id  Signals  Signal Id  Patch
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/tasks:
+    get:
+      tags:
+      - vigil
+      summary: List Tasks
+      operationId: get_v1_vigil_tasks_ef6939b4
+      parameters:
+      - name: include_archived
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Archived
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response List Tasks V1 Vigil Tasks Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - vigil
+      summary: Create Task
+      operationId: post_v1_vigil_tasks_50da4acd
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskBody'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Create Task V1 Vigil Tasks Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/tasks/{task_id}:
+    get:
+      tags:
+      - vigil
+      summary: Get Task
+      operationId: get_v1_vigil_tasks_task_id_640b3a00
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Get Task V1 Vigil Tasks  Task Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    put:
+      tags:
+      - vigil
+      summary: Update Task
+      operationId: put_v1_vigil_tasks_task_id_7cdf4640
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Update Task V1 Vigil Tasks  Task Id  Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/tasks/{task_id}/versions:
+    get:
+      tags:
+      - vigil
+      summary: Task Versions
+      operationId: get_v1_vigil_tasks_task_id_versions_ecd20e96
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Task Versions V1 Vigil Tasks  Task Id  Versions Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/tasks/{task_id}/versions/{version}/restore:
+    post:
+      tags:
+      - vigil
+      summary: Restore Task Version
+      operationId: post_v1_vigil_tasks_task_id_versions_version_restore_b4e86dad
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      - name: version
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Version
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Restore Task Version V1 Vigil Tasks  Task Id  Versions  Version  Restore
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/tasks/{task_id}/pause:
+    post:
+      tags:
+      - vigil
+      summary: Pause Task
+      operationId: post_v1_vigil_tasks_task_id_pause_1107dfc2
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Pause Task V1 Vigil Tasks  Task Id  Pause Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/tasks/{task_id}/resume:
+    post:
+      tags:
+      - vigil
+      summary: Resume Task
+      operationId: post_v1_vigil_tasks_task_id_resume_5e6de11a
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Resume Task V1 Vigil Tasks  Task Id  Resume Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/tasks/{task_id}/run:
+    post:
+      tags:
+      - vigil
+      summary: Run Task Now
+      operationId: post_v1_vigil_tasks_task_id_run_697a894e
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PeriodBody'
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Run Task Now V1 Vigil Tasks  Task Id  Run Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/tasks/{task_id}/rerun:
+    post:
+      tags:
+      - vigil
+      summary: Rerun Task Period
+      description: 'Idempotent on (task, period, definition version): asked twice, one run, which takes
+
+        the period''s next report version.'
+      operationId: post_v1_vigil_tasks_task_id_rerun_ffdf2123
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PeriodBody'
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Rerun Task Period V1 Vigil Tasks  Task Id  Rerun Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/tasks/{task_id}/dry-run:
+    post:
+      tags:
+      - vigil
+      summary: Dry Run Task
+      operationId: post_v1_vigil_tasks_task_id_dry_run_d937fe07
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PeriodBody'
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Dry Run Task V1 Vigil Tasks  Task Id  Dry Run Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/tasks/{task_id}/runs:
+    get:
+      tags:
+      - vigil
+      summary: Task Runs
+      operationId: get_v1_vigil_tasks_task_id_runs_7513e1f5
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Task Runs V1 Vigil Tasks  Task Id  Runs Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/tasks/{task_id}/runs/{workflow_run_id}/pipeline:
+    get:
+      tags:
+      - vigil
+      summary: Task Run Pipeline
+      description: 'The run view while it runs: per-step status, duration, tokens and cost, and one lane
+
+        per region, from the workflow''s step rows and the run index (never the unsealed
+
+        folder). A restricted run is 404 for a caller without vigil:restricted_read.'
+      operationId: get_v1_vigil_tasks_task_id_runs_workflow_run_id_pipeline_7cd8e9fc
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      - name: workflow_run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workflow Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Task Run Pipeline V1 Vigil Tasks  Task Id  Runs  Workflow Run Id  Pipeline
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/tasks/{task_id}/reports:
+    get:
+      tags:
+      - vigil
+      summary: Task Reports
+      operationId: get_v1_vigil_tasks_task_id_reports_52b5b362
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      - name: period_start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Period Start
+      - name: period_end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Period End
+      - name: include_dry_runs
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Dry Runs
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Task Reports V1 Vigil Tasks  Task Id  Reports Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/reports/{run_id}/{fmt}:
+    get:
+      tags:
+      - vigil
+      summary: Get Report
+      description: 'The run''s report (version N of its period) in one format, streamed from the store
+
+        after the permission check, exactly as the run''s file route streams it.'
+      operationId: get_v1_vigil_reports_run_id_fmt_4a6c4bd1
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      - name: fmt
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Fmt
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/runs/{run_id}/confluence/{consent_id}:
+    get:
+      tags:
+      - vigil
+      summary: Confluence Publish View
+      description: 'The approver''s view of a pending Confluence publish of this run''s report: the diff,
+
+        rendered now from the store against the page as it is, or ``report_expired``. The
+
+        consent and the decision hold a reference only (vigil/publish.py).'
+      operationId: get_v1_vigil_runs_run_id_confluence_consent_id_c90c41a8
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      - name: consent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Consent Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Confluence Publish View V1 Vigil Runs  Run Id  Confluence  Consent Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/vigil/store/health:
     get:
       tags:
@@ -66789,7 +67584,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/SourceBody'
+              $ref: '#/components/schemas/apps__api__app__routers__monitoring__SourceBody'
       responses:
         '201':
           description: Successful Response
@@ -116370,6 +117165,23 @@ components:
           title: Title
       type: object
       title: PdfRenderResponse
+    PeriodBody:
+      properties:
+        period:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Period
+        sample:
+          anyOf:
+          - type: integer
+            maximum: 50.0
+            minimum: 1.0
+          - type: 'null'
+          title: Sample
+      type: object
+      title: PeriodBody
     PersonalDataBody:
       properties:
         message:
@@ -127547,6 +128359,69 @@ components:
       description: 'One in-container sign-in (subscription_sign_in.view): only the URL and code the CLI
 
         printed for the person, never anything else from its output.'
+    SignalPatch:
+      properties:
+        kind:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Kind
+        direction:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Direction
+        plane:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Plane
+      type: object
+      title: SignalPatch
+    SignalSetImportBody:
+      properties:
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+        dashboard:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Dashboard
+        source_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source Id
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+      type: object
+      title: SignalSetImportBody
+    SignalSetReimportBody:
+      properties:
+        dashboard:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Dashboard
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+        apply:
+          type: boolean
+          title: Apply
+          default: false
+      type: object
+      title: SignalSetReimportBody
     SigningKeyBody:
       properties:
         project_id:
@@ -128038,42 +128913,29 @@ components:
       - persona
       - body
       title: SlackRenderRequest
-    SourceBody:
+    SourceDiscoverBody:
       properties:
-        project_id:
+        source_id:
           type: string
-          title: Project Id
-        actor:
+          title: Source Id
+        label:
+          type: string
+          title: Label
+          default: region
+        match:
           anyOf:
           - type: string
           - type: 'null'
-          title: Actor
-        kind:
-          type: string
-          title: Kind
-        name:
-          type: string
-          title: Name
-          default: ''
-        service_id:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Service Id
-        require_signature:
-          type: boolean
-          title: Require Signature
-          default: false
-        heartbeat_every_s:
-          anyOf:
-          - type: integer
-          - type: 'null'
-          title: Heartbeat Every S
+          title: Match
+        exclude:
+          items:
+            type: string
+          type: array
+          title: Exclude
       type: object
       required:
-      - project_id
-      - kind
-      title: SourceBody
+      - source_id
+      title: SourceDiscoverBody
     SourceImportBody:
       properties:
         project_id:
@@ -129296,6 +130158,19 @@ components:
       - name
       - secret_ref_id
       title: TargetSecretBindBody
+    TaskBody:
+      properties:
+        definition:
+          additionalProperties: true
+          type: object
+          title: Definition
+        expected_version:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Expected Version
+      type: object
+      title: TaskBody
     TaskCreateRequest:
       properties:
         project_id:
@@ -138906,6 +139781,42 @@ components:
       - project_id
       - matchers
       title: SilenceBody
+    apps__api__app__routers__monitoring__SourceBody:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        actor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor
+        kind:
+          type: string
+          title: Kind
+        name:
+          type: string
+          title: Name
+          default: ''
+        service_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Service Id
+        require_signature:
+          type: boolean
+          title: Require Signature
+          default: false
+        heartbeat_every_s:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Heartbeat Every S
+      type: object
+      required:
+      - project_id
+      - kind
+      title: SourceBody
     apps__api__app__routers__project_experience__UnderstandBody:
       properties:
         kind:
@@ -139962,6 +140873,28 @@ components:
           title: Expected Version
       type: object
       title: SettingsBody
+    apps__api__app__routers__vigil__SourceBody:
+      properties:
+        name:
+          type: string
+          title: Name
+        kind:
+          type: string
+          title: Kind
+        config:
+          additionalProperties: true
+          type: object
+          title: Config
+        secret_ref:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Secret Ref
+      type: object
+      required:
+      - name
+      - kind
+      title: SourceBody
     apps__api__app__routers__watch_app__CodeBody:
       properties:
         project_id:

@@ -183,6 +183,19 @@ CAPABILITY_PRECHECKS: dict[str, CapabilityPrecheck] = {
                                       "and its release diff; what it cannot read it says"),
     "verify_recovery": NO_CHECKS("waits on BOSS's own monitor of the deployed app"),
     "incident_report": NO_CHECKS("writes the report from what the response recorded"),
+    # Operation Vigil (vigil/capabilities.py): BOSS's own statistics on the Vigil store; the metric
+    # source is checked by the scope step (allowlist) and each region's failure is "not collected".
+    **{k: NO_CHECKS(why) for k, why in (
+        ("vigil.scope", "resolves the task's configuration and opens the run's folder"),
+        ("vigil.collect_region", "reads the task's metric source; a failing region is marked "
+                                 "not collected, never a failed run"),
+        ("vigil.fan_in", "statistics on the run's folder"),
+        ("vigil.validate", "deterministic checks on the run's folder and source"),
+        ("vigil.impact", "ticket matching arrives with S5"),
+        ("vigil.render", "renders the report from the run's folder"),
+        ("vigil.publish", "a Confluence page is a proposal a person approves"),
+        ("vigil.root_cause", "picks candidates; the agent arrives with S5"),
+        ("vigil.learn", "seals the run's folder"))},
     # Set up monitoring (monitoring_pack): a model proposes the pack, BOSS commits it to the
     # build's branch. The model and GitHub are what it needs; it runs no build sandbox.
     "monitoring_pack": CapabilityPrecheck(("authority.consent", "github.access", "sandbox.model",

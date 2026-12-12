@@ -1,0 +1,1062 @@
+"""Vigil tasks: what a scheduled health and anomaly review covers, when it runs, and its runs
+(BOSSAPP-1676; DESIGN §2, §9).
+
+A task is CONFIGURATION (``vigil_tasks`` + ``vigil_task_versions``): a name, a signal set (an
+imported Grafana dashboard), a metric source, a region selector, a health model, the outputs,
+retention (at most the org's ceiling), a budget, who it runs as, setting overrides and the
+publish approval policy. Every change is a new version; an old version can be restored (which is
+a new version too). Each task owns one ``workflow_schedules`` row in the org's repo-less
+Operations project, firing the catalogue workflow ``vigil_health_anomaly_report``.
+
+Runs:
+
+- **run now**: a new run of the current definition for the latest period;
+- **rerun a period**: idempotent on (task, period, definition version): asked twice, it is one
+  run, which takes the period's NEXT report version (v2, v3 ...);
+- **dry run**: a sample of the regions (the first few in run order), nothing published, the
+  report flagged ``dry_run`` and indexed apart (``<task>-dry``) so it never takes a report
+  version of the real series.
+
+``vigil_task_runs`` ties each workflow run to its task, definition version and Vigil run (ids,
+times and flags only). Report contents are read from the Vigil store through the API.
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Callable, Mapping, Optional
+
+from sqlalchemy import text
+
+WORKFLOW_KEY = "vigil_health_anomaly_report"
+DRY_SUFFIX = "-dry"
+TRIGGERS = ("schedule", "run_now", "rerun", "dry_run")
+RUN_AS = ("service", "person")
+PUBLISH_POLICIES = ("auto", "person")
+DEFINITION_FIELDS = ("name", "description", "signal_set_id", "source_id", "region_selector",
+                     "health_model", "period", "outputs", "retention_days", "budget_usd",
+                     "run_as", "settings", "approval", "schedule")
+MAX_PERIOD_DAYS = 31
+#: The seeded demo fleet's dashboard (vigil/demo/dashboard.json).
+DEMO_DASHBOARD_UID = "vigil-demo-fleet"
+
+
+def _restricted_sql() -> str:
+    from .runs import RESTRICTED_SQL
+
+    return RESTRICTED_SQL
+
+
+RESTRICTED = _restricted_sql()
+
+
+def _status_sql() -> str:
+    from .runs import STATUS_SQL
+
+    return STATUS_SQL
+
+
+STATUS = _status_sql()
+
+
+class TaskError(ValueError):
+    def __init__(self, message: str, status: int = 422) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(v: Any) -> Optional[str]:
+    return v.isoformat() if isinstance(v, datetime) else v
+
+
+def _ts(v: Any) -> Optional[int]:
+    """Epoch seconds from an int, a float, an ISO string or a datetime."""
+    if v is None or v == "":
+        return None
+    if isinstance(v, bool):
+        raise TaskError("a time is epoch seconds or an ISO date-time")
+    if isinstance(v, (int, float)):
+        return int(v)
+    if isinstance(v, datetime):
+        return int((v if v.tzinfo else v.replace(tzinfo=timezone.utc)).timestamp())
+    try:
+        d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        raise TaskError(f"{str(v)[:40]!r} is not a time") from None
+    return int((d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp())
+
+
+def _dt(ts: int) -> datetime:
+    return datetime.fromtimestamp(int(ts), tz=timezone.utc)
+
+
+# ── signal sets (imported dashboards) ─────────────────────────────────────────────────────────
+
+def _signal_set_row(r: Mapping[str, Any], *, full: bool = True) -> dict[str, Any]:
+    out = {"id": r["id"], "name": r["name"], "source_id": r["source_id"],
+           "dashboard_uid": r["dashboard_uid"], "imported_from": r["imported_from"],
+           "region_variable": r["region_variable"], "region_label": r["region_label"],
+           "version": int(r["version"]), "signal_count": len(r["signals"] or []),
+           "updated_at": _iso(r["updated_at"])}
+    if full:
+        out["signals"] = list(r["signals"] or [])
+        out["variables"] = list(r["variables"] or [])
+    return out
+
+
+def _dashboard(connection: Any, app_settings: Any, org_id: str, *,
+               dashboard: Optional[Mapping[str, Any]], source_id: Optional[str],
+               url: Optional[str]) -> tuple[dict[str, Any], str]:
+    from . import grafana_import as gi
+    from . import sources_config as sc
+
+    if dashboard is not None:
+        return gi.unwrap(dict(dashboard)), "upload"
+    if not (source_id and url):
+        raise TaskError("give the dashboard JSON, or a Grafana source and the dashboard's URL "
+                        "or uid")
+    src = sc.get(connection, org_id, source_id)
+    if src is None or src["kind"] != "grafana":
+        raise TaskError("that is not a configured Grafana source", 404)
+    built = sc.build(connection, app_settings, org_id, source_id)
+    return gi.unwrap(built.fetch_dashboard(str(url))), "grafana"
+
+
+def import_signal_set(connection: Any, app_settings: Any, org_id: str, *, actor: str,
+                      name: Optional[str] = None, dashboard: Optional[Mapping] = None,
+                      source_id: Optional[str] = None, url: Optional[str] = None
+                      ) -> dict[str, Any]:
+    """A Grafana dashboard (uploaded JSON, or fetched through a configured Grafana source) ->
+    a stored signal set. Nothing is queried; the import is rules only (grafana_import)."""
+    from . import grafana_import as gi
+
+    dash, origin = _dashboard(connection, app_settings, org_id, dashboard=dashboard,
+                              source_id=source_id, url=url)
+    try:
+        res = gi.import_dashboard(dash)
+    except ValueError as error:
+        raise TaskError(f"the dashboard could not be read: {error}") from None
+    if not res.signals:
+        raise TaskError("the dashboard has no panel with a query to watch")
+    sid = f"vss_{uuid.uuid4().hex[:16]}"
+    label = (name or res.title or "Imported dashboard").strip()[:200]
+    connection.execute(text(
+        "INSERT INTO vigil_signal_sets (org_id, id, name, source_id, dashboard_uid, "
+        "imported_from, signals, variables, region_variable, region_label, created_by) VALUES "
+        "(:o, :i, :n, :s, :u, :f, CAST(:sig AS jsonb), CAST(:var AS jsonb), :rv, :rl, :a)"),
+        {"o": org_id, "i": sid, "n": label, "s": source_id, "u": res.uid, "f": origin,
+         "sig": json.dumps([s.as_dict() for s in res.signals]),
+         "var": json.dumps([_var(v) for v in res.variables]), "rv": res.region_variable,
+         "rl": res.region_label, "a": str(actor)[:200]})
+    got = get_signal_set(connection, org_id, sid)
+    got["needs_review"] = [s.id for s in res.needs_review]
+    got["skipped"] = list(res.skipped)
+    return got
+
+
+def _var(v: Any) -> dict[str, Any]:
+    from dataclasses import asdict, is_dataclass
+
+    return asdict(v) if is_dataclass(v) else dict(v)
+
+
+def get_signal_set(connection: Any, org_id: str, set_id: str) -> Optional[dict[str, Any]]:
+    r = connection.execute(text(
+        "SELECT * FROM vigil_signal_sets WHERE org_id = :o AND id = :i"),
+        {"o": org_id, "i": set_id}).mappings().first()
+    return _signal_set_row(r) if r else None
+
+
+def list_signal_sets(connection: Any, org_id: str) -> list[dict[str, Any]]:
+    rows = connection.execute(text(
+        "SELECT * FROM vigil_signal_sets WHERE org_id = :o ORDER BY name, id"),
+        {"o": org_id}).mappings().all()
+    return [_signal_set_row(r, full=False) for r in rows]
+
+
+def reimport_signal_set(connection: Any, app_settings: Any, org_id: str, set_id: str, *,
+                        actor: str, dashboard: Optional[Mapping] = None,
+                        url: Optional[str] = None, apply: bool = False) -> dict[str, Any]:
+    """Compare a new version of the dashboard with the saved signals (added, changed,
+    removed); with ``apply`` the new signals replace the old as the next version."""
+    from . import grafana_import as gi
+
+    cur = get_signal_set(connection, org_id, set_id)
+    if cur is None:
+        raise TaskError("no such signal set", 404)
+    dash, _origin = _dashboard(connection, app_settings, org_id, dashboard=dashboard,
+                               source_id=cur["source_id"] if dashboard is None else None,
+                               url=url or cur["dashboard_uid"])
+    d = gi.diff(cur["signals"], dash)
+    out = {"added": [s.as_dict() for s in d.added], "removed": [s.as_dict() for s in d.removed],
+           "changed": [{"id": c["id"], "new_id": c["new_id"], "fields": c["fields"],
+                        "new": c["new"].as_dict()} for c in d.changed],
+           "unchanged": list(d.unchanged), "empty": d.empty, "applied": False,
+           "version": cur["version"]}
+    if apply and not d.empty:
+        res = gi.import_dashboard(dash)
+        connection.execute(text(
+            "UPDATE vigil_signal_sets SET signals = CAST(:s AS jsonb), variables = "
+            "CAST(:v AS jsonb), region_variable = :rv, region_label = :rl, version = version + 1, "
+            "updated_at = now() WHERE org_id = :o AND id = :i"),
+            {"s": json.dumps([s.as_dict() for s in res.signals]),
+             "v": json.dumps([_var(v) for v in res.variables]), "rv": res.region_variable,
+             "rl": res.region_label, "o": org_id, "i": set_id})
+        out["applied"] = True
+        out["version"] = cur["version"] + 1
+    return out
+
+
+SIGNAL_EDITABLE = ("kind", "direction", "plane")
+
+
+def patch_signal(connection: Any, org_id: str, set_id: str, signal_id: str,
+                 changes: Mapping[str, Any], *, actor: str) -> dict[str, Any]:
+    """Correct an imported signal's kind, direction or plane (the import's rules guessed it);
+    the signal set takes a new version and the signal is marked as edited by a person."""
+    from .series import DIRECTIONS, KINDS, PLANES
+
+    unknown = sorted(set(changes) - set(SIGNAL_EDITABLE))
+    if unknown or not changes:
+        raise TaskError(f"a signal's {', '.join(SIGNAL_EDITABLE)} can be edited"
+                        + (f"; not {', '.join(unknown)}" if unknown else ""))
+    if "kind" in changes and changes["kind"] not in KINDS:
+        raise TaskError(f"kind is one of {', '.join(KINDS)}")
+    if "direction" in changes and changes["direction"] not in DIRECTIONS:
+        raise TaskError(f"direction is one of {', '.join(DIRECTIONS)}")
+    if "plane" in changes and changes["plane"] is not None and changes["plane"] not in PLANES:
+        raise TaskError(f"plane is one of {', '.join(PLANES)}, or null")
+    connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
+                       {"k": f"vigil.signal_set:{set_id}"})
+    cur = get_signal_set(connection, org_id, set_id)
+    if cur is None:
+        raise TaskError("no such signal set", 404)
+    signals = cur["signals"]
+    hit = next((x for x in signals if x.get("id") == signal_id), None)
+    if hit is None:
+        raise TaskError("no such signal in this set", 404)
+    hit.update({k: changes[k] for k in SIGNAL_EDITABLE if k in changes})
+    hit["needs_review"] = False
+    hit["edited_by"] = str(actor)[:200]
+    hit["reasons"] = list(hit.get("reasons") or []) + [
+        "edited by a person: " + ", ".join(f"{k}={changes[k]}" for k in sorted(changes))]
+    connection.execute(text(
+        "UPDATE vigil_signal_sets SET signals = CAST(:s AS jsonb), version = version + 1, "
+        "updated_at = now() WHERE org_id = :o AND id = :i"),
+        {"s": json.dumps(signals), "o": org_id, "i": set_id})
+    return get_signal_set(connection, org_id, set_id)
+
+
+# ── definitions ───────────────────────────────────────────────────────────────────────────────
+
+def validate_definition(connection: Any, org_id: str, definition: Mapping[str, Any]
+                        ) -> dict[str, Any]:
+    """A task definition, checked field by field and normalised (defaults filled)."""
+    from . import regions as rg
+    from . import settings_store as ss
+    from . import sources_config as sc
+
+    if not isinstance(definition, Mapping):
+        raise TaskError("a task definition is an object")
+    unknown = sorted(set(definition) - set(DEFINITION_FIELDS))
+    if unknown:
+        raise TaskError(f"unknown field(s): {', '.join(unknown)}")
+    d = json.loads(json.dumps(dict(definition)))
+    name = str(d.get("name") or "").strip()
+    if not 1 <= len(name) <= 120:
+        raise TaskError("a task needs a name (at most 120 characters)")
+    d["name"] = name
+    d["description"] = str(d.get("description") or "")[:2000]
+    sset = get_signal_set(connection, org_id, str(d.get("signal_set_id") or ""))
+    if sset is None:
+        raise TaskError("signal_set_id names an imported signal set of this organization")
+    d["source_id"] = str(d.get("source_id") or sset.get("source_id") or "")
+    if not d["source_id"] or sc.get(connection, org_id, d["source_id"]) is None:
+        raise TaskError("source_id names a configured metric source of this organization")
+    sel = d.get("region_selector")
+    if not isinstance(sel, Mapping) or not sel:
+        raise TaskError("region_selector says which regions: groups, tiers, include, or all")
+    try:
+        resolved = rg.resolve_selector(connection, org_id, sel, may_see_restricted=True)
+    except rg.RegionError as error:
+        raise TaskError(f"region_selector: {error}") from None
+    if not resolved["count"]:
+        raise TaskError("region_selector picks no region (add regions to the catalogue first)")
+    demo = sset.get("dashboard_uid") == DEMO_DASHBOARD_UID
+    hm = d.get("health_model") or {"standard": True, "skills": []}
+    if demo and not (hm.get("skills") if isinstance(hm, Mapping) else None):
+        # A task over the seeded demo fleet is graded against the demo's own objectives, never
+        # the standard 99.9% the demo services are not run to (vigil/demo/health_model.py).
+        from .demo.health_model import demo_health_model, demo_task_settings
+
+        hm = {"standard": True, "skills": [demo_health_model()]}
+        if "health" not in (d.get("settings") or {}):
+            d["settings"] = {**(d.get("settings") or {}), **demo_task_settings()}
+    if not isinstance(hm, Mapping):
+        raise TaskError("health_model is {standard: true, skills: [...]}")
+    skills = list(hm.get("skills") or [])
+    from .health import validate_skill
+
+    for sk in skills:
+        problems = validate_skill(sk) if isinstance(sk, Mapping) else ["must be an object"]
+        if problems:
+            raise TaskError(f"health skill {getattr(sk, 'get', lambda _k: None)('name')!r}: "
+                            + "; ".join(problems))
+    d["health_model"] = {"standard": bool(hm.get("standard", True)), "skills": skills}
+    period = d.get("period") or {"days": 7}
+    days = period.get("days") if isinstance(period, Mapping) else None
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= MAX_PERIOD_DAYS:
+        raise TaskError(f"period.days is a whole number of days, 1-{MAX_PERIOD_DAYS}")
+    d["period"] = {"days": days}
+    outputs = d.get("outputs") or {"internal": True}
+    if not isinstance(outputs, Mapping) or set(outputs) - {"internal", "confluence"}:
+        raise TaskError("outputs has internal (always on) and confluence")
+    conf = outputs.get("confluence")
+    if conf is not None and (not isinstance(conf, Mapping) or not str(conf.get("space") or "")
+                             or set(conf) - {"space", "title", "page_id", "parent_id"}):
+        raise TaskError("outputs.confluence is {space, title?, page_id?, parent_id?}")
+    d["outputs"] = {"internal": True, "confluence": dict(conf) if conf else None}
+    org = ss.resolved(connection, org_id)
+    days_kept = d.get("retention_days")
+    if days_kept is None:
+        days_kept = int(org.retention.default_days)
+    if isinstance(days_kept, bool) or not isinstance(days_kept, int) or days_kept < 1:
+        raise TaskError("retention_days is a whole number of days")
+    if days_kept > int(org.retention.ceiling_days):
+        raise TaskError(f"retention_days can be at most {org.retention.ceiling_days} (the "
+                        "organization's ceiling)")
+    d["retention_days"] = days_kept
+    budget = d.get("budget_usd")
+    if budget is not None and (isinstance(budget, bool) or not isinstance(budget, (int, float))
+                               or not 0 <= budget <= 100_000):
+        raise TaskError("budget_usd is a number of dollars, 0-100000")
+    run_as = d.get("run_as") or "service"
+    if run_as not in RUN_AS:
+        raise TaskError(f"run_as is one of {', '.join(RUN_AS)}")
+    d["run_as"] = run_as
+    try:
+        d["settings"] = ss.check_task_overrides(org, d.get("settings") or {})
+    except ss.SettingsError as error:
+        raise TaskError(f"settings: {error}") from None
+    approval = d.get("approval") or {"publish": "person" if conf else "auto"}
+    if not isinstance(approval, Mapping) or approval.get("publish") not in PUBLISH_POLICIES:
+        raise TaskError(f"approval.publish is one of {', '.join(PUBLISH_POLICIES)}")
+    if conf and approval["publish"] != "person":
+        raise TaskError("a report that goes to Confluence is approved by a person "
+                        "(approval.publish = person)")
+    d["approval"] = {"publish": approval["publish"]}
+    d["schedule"] = _check_schedule(d.get("schedule"))
+    return d
+
+
+def _check_schedule(value: Any) -> Optional[dict[str, Any]]:
+    if value is None:
+        return None
+    from ..services import workflow_schedules as ws
+
+    if not isinstance(value, Mapping):
+        raise TaskError("schedule is {cadence, minute, hour?, weekday?, timezone?} or a cron")
+    cron = str(value.get("cron") or "").strip()
+    try:
+        if cron:
+            ws.parse_cron(cron)
+            return {"cron": cron, "timezone": str(value.get("timezone") or "UTC")}
+        cadence, minute, hour, weekday, tz = ws.validate(
+            cadence=str(value.get("cadence") or ""), minute=value.get("minute", 0),
+            hour=value.get("hour", 0), weekday=value.get("weekday"),
+            tz_name=str(value.get("timezone") or "UTC"))
+    except ws.ScheduleError as error:
+        raise TaskError(f"schedule: {error}") from None
+    return {"cadence": cadence, "minute": minute, "hour": hour, "weekday": weekday,
+            "timezone": tz}
+
+
+# ── tasks ─────────────────────────────────────────────────────────────────────────────────────
+
+def _task_row(r: Mapping[str, Any]) -> dict[str, Any]:
+    return {"id": r["id"], "org_id": r["org_id"], "project_id": r["project_id"],
+            "name": r["name"], "status": r["status"], "version": int(r["current_version"]),
+            "schedule_id": r["schedule_id"], "created_by": r["created_by"],
+            "created_at": _iso(r["created_at"]), "updated_at": _iso(r["updated_at"])}
+
+
+def _definition(connection: Any, task_id: str, version: int) -> Optional[dict[str, Any]]:
+    got = connection.execute(text(
+        "SELECT definition FROM vigil_task_versions WHERE task_id = :t AND version = :v"),
+        {"t": task_id, "v": int(version)}).scalar()
+    return dict(got) if got is not None else None
+
+
+def get_task(connection: Any, org_id: str, task_id: str) -> Optional[dict[str, Any]]:
+    r = connection.execute(text(
+        "SELECT * FROM vigil_tasks WHERE org_id = :o AND id = :i"),
+        {"o": org_id, "i": task_id}).mappings().first()
+    if r is None:
+        return None
+    out = _task_row(r)
+    out["definition"] = _definition(connection, task_id, out["version"])
+    out["schedule"] = _schedule_view(connection, r["project_id"], r["schedule_id"])
+    return out
+
+
+def _schedule_view(connection: Any, project_id: str, schedule_id: Optional[str]) -> Optional[dict]:
+    if not schedule_id:
+        return None
+    r = connection.execute(text(
+        "SELECT id, enabled, cadence, minute, hour, weekday, timezone, cron_expr, next_run_at, "
+        "last_run_at, last_error FROM workflow_schedules WHERE id = :i AND project_id = :p"),
+        {"i": schedule_id, "p": project_id}).mappings().first()
+    if r is None:
+        return None
+    from ..services import workflow_schedules as ws
+
+    return {"id": r["id"], "enabled": bool(r["enabled"]),
+            "describes": ws.describe(r["cadence"], r["minute"], r["hour"], r["weekday"],
+                                     r["timezone"], r["cron_expr"]),
+            "next_run_at": _iso(r["next_run_at"]), "last_run_at": _iso(r["last_run_at"]),
+            "last_error": r["last_error"]}
+
+
+def list_tasks(connection: Any, org_id: str, *, include_archived: bool = False,
+               may_see_restricted: bool = True) -> list[dict]:
+    rows = connection.execute(text(
+        "SELECT * FROM vigil_tasks WHERE org_id = :o "
+        + ("" if include_archived else "AND status <> 'archived' ")
+        + "ORDER BY name, id"), {"o": org_id}).mappings().all()
+    out = []
+    for r in rows:
+        t = _task_row(r)
+        t["schedule"] = _schedule_view(connection, r["project_id"], r["schedule_id"])
+        last = connection.execute(text(
+            "SELECT run_id, " + STATUS + " AS status, counts, period_end, version "
+            "FROM vigil_runs "
+            "WHERE org_id = :o AND task_id = :t AND (:see OR NOT " + RESTRICTED + ") "
+            "ORDER BY created_at DESC LIMIT 1"),
+            {"o": org_id, "t": r["id"], "see": bool(may_see_restricted)}).mappings().first()
+        t["last_run"] = None if last is None else {
+            "run_id": last["run_id"], "status": last["status"], "version": int(last["version"]),
+            "period_end": _iso(last["period_end"]), "counts": dict(last["counts"] or {})}
+        out.append(t)
+    return out
+
+
+def versions(connection: Any, org_id: str, task_id: str) -> list[dict[str, Any]]:
+    if get_task(connection, org_id, task_id) is None:
+        raise TaskError("no such task", 404)
+    rows = connection.execute(text(
+        "SELECT version, definition, created_by, created_at FROM vigil_task_versions "
+        "WHERE task_id = :t ORDER BY version DESC"), {"t": task_id}).mappings().all()
+    return [{"version": int(r["version"]), "definition": dict(r["definition"]),
+             "created_by": r["created_by"], "created_at": _iso(r["created_at"])} for r in rows]
+
+
+def ensure_workflow(connection: Any, project_id: str) -> str:
+    """The catalogue workflow in the Operations project, published; its active version id."""
+    from ..services import workflow_catalogue as wc
+
+    active = connection.execute(text(
+        "SELECT active_version_id FROM workflow_definitions WHERE project_id = :p "
+        "AND workflow_key = :k"), {"p": project_id, "k": WORKFLOW_KEY}).scalar()
+    if not active:
+        wc.seed(connection, project_id, actor="vigil", only=frozenset({WORKFLOW_KEY}))
+        active = connection.execute(text(
+            "SELECT active_version_id FROM workflow_definitions WHERE project_id = :p "
+            "AND workflow_key = :k"), {"p": project_id, "k": WORKFLOW_KEY}).scalar()
+    if not active:
+        raise TaskError("the Vigil workflow could not be installed in the Operations project",
+                        409)
+    return str(active)
+
+
+def _sync_schedule(connection: Any, task: Mapping[str, Any], definition: Mapping[str, Any],
+                   actor: str, *, enabled: bool) -> Optional[str]:
+    """One workflow_schedules row per task, matching the definition's schedule (or none)."""
+    from ..services import workflow_schedules as ws
+
+    project_id, sched = task["project_id"], definition.get("schedule")
+    if task.get("schedule_id"):
+        ws.delete(connection, project_id, task["schedule_id"], actor)
+    if not sched:
+        return None
+    ensure_workflow(connection, project_id)
+    made = ws.create(connection, project_id=project_id, workflow_key=WORKFLOW_KEY,
+                     name=f"Vigil: {definition['name']}"[:120], actor=actor,
+                     cadence=sched.get("cadence") or "cron", minute=sched.get("minute", 0),
+                     hour=sched.get("hour", 0), weekday=sched.get("weekday"),
+                     tz_name=sched.get("timezone") or "UTC", cron_expr=sched.get("cron"),
+                     input_data={"task_id": task["id"], "fired_at": "{{fired_at}}"},
+                     enabled=enabled, concurrency_policy="skip_if_active", catch_up="one")
+    return str(made["id"])
+
+
+def create_task(connection: Any, app_settings: Any, org_id: str, definition: Mapping[str, Any],
+                *, actor: str) -> dict[str, Any]:
+    from . import operations
+
+    d = validate_definition(connection, org_id, definition)
+    project = operations.ensure(connection, app_settings, org_id, actor=actor)
+    tid = f"vt_{uuid.uuid4().hex[:16]}"
+    connection.execute(text(
+        "INSERT INTO vigil_tasks (org_id, id, project_id, name, created_by) "
+        "VALUES (:o, :i, :p, :n, :a)"),
+        {"o": org_id, "i": tid, "p": project["project_id"], "n": d["name"],
+         "a": str(actor)[:200]})
+    connection.execute(text(
+        "INSERT INTO vigil_task_versions (task_id, version, definition, created_by) "
+        "VALUES (:t, 1, CAST(:d AS jsonb), :a)"),
+        {"t": tid, "d": json.dumps(d), "a": str(actor)[:200]})
+    ensure_workflow(connection, project["project_id"])
+    task = get_task(connection, org_id, tid)
+    sid = _sync_schedule(connection, task, d, actor, enabled=True)
+    connection.execute(text("UPDATE vigil_tasks SET schedule_id = :s WHERE id = :i"),
+                       {"s": sid, "i": tid})
+    _event(connection, task["project_id"], "vigil.task.created", actor, tid, {"version": 1})
+    return get_task(connection, org_id, tid)
+
+
+def update_task(connection: Any, org_id: str, task_id: str, definition: Mapping[str, Any], *,
+                actor: str, expected_version: Optional[int] = None) -> dict[str, Any]:
+    """A new version of the definition (the old one stays, restorable)."""
+    connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
+                       {"k": f"vigil.task:{task_id}"})
+    task = get_task(connection, org_id, task_id)
+    if task is None:
+        raise TaskError("no such task", 404)
+    if task["status"] == "archived":
+        raise TaskError("the task is archived", 409)
+    if expected_version is not None and int(expected_version) != task["version"]:
+        raise TaskError(f"the task was changed (now version {task['version']}); reload it", 409)
+    d = validate_definition(connection, org_id, definition)
+    version = task["version"] + 1
+    connection.execute(text(
+        "INSERT INTO vigil_task_versions (task_id, version, definition, created_by) "
+        "VALUES (:t, :v, CAST(:d AS jsonb), :a)"),
+        {"t": task_id, "v": version, "d": json.dumps(d), "a": str(actor)[:200]})
+    sid = _sync_schedule(connection, task, d, actor, enabled=task["status"] == "active")
+    connection.execute(text(
+        "UPDATE vigil_tasks SET current_version = :v, name = :n, schedule_id = :s, "
+        "updated_at = now() WHERE id = :i"), {"v": version, "n": d["name"], "s": sid,
+                                             "i": task_id})
+    _event(connection, task["project_id"], "vigil.task.updated", actor, task_id,
+           {"version": version})
+    return get_task(connection, org_id, task_id)
+
+
+def restore_version(connection: Any, org_id: str, task_id: str, version: int, *,
+                    actor: str) -> dict[str, Any]:
+    old = _definition(connection, task_id, int(version))
+    if old is None or get_task(connection, org_id, task_id) is None:
+        raise TaskError("no such task version", 404)
+    return update_task(connection, org_id, task_id, old, actor=actor)
+
+
+def set_paused(connection: Any, org_id: str, task_id: str, paused: bool, *,
+               actor: str) -> dict[str, Any]:
+    from ..services import workflow_schedules as ws
+
+    task = get_task(connection, org_id, task_id)
+    if task is None:
+        raise TaskError("no such task", 404)
+    if task["status"] == "archived":
+        raise TaskError("the task is archived", 409)
+    if task["schedule_id"]:
+        ws.set_enabled(connection, task["project_id"], task["schedule_id"], not paused, actor)
+    connection.execute(text("UPDATE vigil_tasks SET status = :s, updated_at = now() "
+                            "WHERE id = :i"), {"s": "paused" if paused else "active",
+                                               "i": task_id})
+    _event(connection, task["project_id"], "vigil.task.paused" if paused else "vigil.task.resumed",
+           actor, task_id, {})
+    return get_task(connection, org_id, task_id)
+
+
+def _event(connection: Any, project_id: str, kind: str, actor: str, task_id: str,
+           data: Mapping[str, Any]) -> None:
+    from ..services.core import emit_event
+
+    emit_event(connection, project_id, kind, actor, "vigil_task", task_id, dict(data))
+
+
+# ── starting runs ─────────────────────────────────────────────────────────────────────────────
+
+def start(connection: Any, app_settings: Any, org_id: str, task_id: str, *, actor: str,
+          trigger: str = "run_now", period: Optional[Mapping[str, Any]] = None,
+          sample: Optional[int] = None) -> dict[str, Any]:
+    """Start a run: run now, rerun a period (idempotent), or a dry run on a sample."""
+    from ..services import workflows
+
+    if trigger not in ("run_now", "rerun", "dry_run"):
+        raise TaskError("trigger is run_now, rerun or dry_run")
+    task = get_task(connection, org_id, task_id)
+    if task is None:
+        raise TaskError("no such task", 404)
+    if task["status"] == "archived":
+        raise TaskError("the task is archived", 409)
+    d = task["definition"] or {}
+    ps = _ts((period or {}).get("start"))
+    pe = _ts((period or {}).get("end"))
+    if trigger == "rerun":
+        if pe is None:
+            raise TaskError("a rerun names the period (period.end, and period.start)")
+    if pe is not None:
+        ps = ps if ps is not None else pe - int(d.get("period", {}).get("days", 7)) * 86400
+        if pe <= ps:
+            raise TaskError("the period ends before it starts")
+        if pe - ps > MAX_PERIOD_DAYS * 86400:
+            raise TaskError(f"a period is at most {MAX_PERIOD_DAYS} days")
+    key = None
+    if trigger == "rerun":
+        key = f"{task_id}:{ps}-{pe}:v{task['version']}"
+        found = connection.execute(text(
+            "SELECT workflow_run_id, vigil_run_id FROM vigil_task_runs WHERE org_id = :o "
+            "AND rerun_key = :k"), {"o": org_id, "k": key}).mappings().first()
+        if found is not None:
+            return {"workflow_run_id": found["workflow_run_id"],
+                    "vigil_run_id": found["vigil_run_id"], "duplicate": True,
+                    "task_version": task["version"], "rerun_key": key}
+    active = ensure_workflow(connection, task["project_id"])
+    run_input: dict[str, Any] = {"task_id": task_id}
+    if pe is not None:
+        run_input.update({"period_start": int(ps), "period_end": int(pe)})
+    if trigger == "dry_run":
+        run_input.update({"dry_run": True, "sample": int(sample or 3)})
+    run = workflows.start_run(connection, project_id=task["project_id"], actor=actor,
+                              input_data=run_input,
+                              dedupe_key=key or f"vigil:{trigger}:{task_id}:{uuid.uuid4().hex}",
+                              workflow_version_id=active)
+    connection.execute(text(
+        "INSERT INTO vigil_task_runs (workflow_run_id, org_id, task_id, task_version, trigger, "
+        "period_start, period_end, rerun_key, dry_run, actor) VALUES (:w, :o, :t, :v, :tr, :ps, "
+        ":pe, :k, :d, :a) ON CONFLICT (workflow_run_id) DO NOTHING"),
+        {"w": run["id"], "o": org_id, "t": task_id, "v": task["version"], "tr": trigger,
+         "ps": _dt(ps) if ps is not None else None, "pe": _dt(pe) if pe is not None else None,
+         "k": key, "d": trigger == "dry_run", "a": str(actor)[:200]})
+    _event(connection, task["project_id"], "vigil.task.run_started", actor, task_id,
+           {"trigger": trigger, "workflow_run_id": run["id"], "task_version": task["version"]})
+    return {"workflow_run_id": run["id"], "vigil_run_id": None, "duplicate": False,
+            "task_version": task["version"], "rerun_key": key, "trigger": trigger}
+
+
+# ── the scope step (vigil.scope) ──────────────────────────────────────────────────────────────
+
+def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: str,
+               workflow_run_id: str, inputs: Mapping[str, Any],
+               run_input: Mapping[str, Any]) -> dict[str, Any]:
+    """Resolve everything the run covers, open its folder and write scope.json."""
+    from . import pipeline as pl
+    from . import regions as rg
+    from . import runs, settings_store
+    from .store import store_from_settings
+
+    r = connection.execute(text(
+        "SELECT * FROM vigil_tasks WHERE id = :i"), {"i": task_id}).mappings().first()
+    if r is None:
+        raise TaskError(f"no Vigil task {task_id}", 404)
+    if r["project_id"] != project_id:
+        raise TaskError("the task belongs to another project's Operations workflow", 403)
+    org_id = r["org_id"]
+    link = connection.execute(text(
+        "SELECT * FROM vigil_task_runs WHERE workflow_run_id = :w"),
+        {"w": workflow_run_id}).mappings().first()
+    version = int(link["task_version"]) if link else int(r["current_version"])
+    d = _definition(connection, task_id, version) or {}
+    dry = bool((link and link["dry_run"]) or _truthy(inputs.get("dry_run"))
+               or _truthy(run_input.get("dry_run")))
+    sample = int(inputs.get("sample") or run_input.get("sample") or pl.DRY_RUN_SAMPLE)
+    days = int((d.get("period") or {}).get("days") or 7)
+    pe = _ts(inputs.get("period_end") or run_input.get("period_end"))
+    ps = _ts(inputs.get("period_start") or run_input.get("period_start"))
+    if pe is None:
+        fired = _ts(inputs.get("fired_at") or run_input.get("fired_at")) or int(_now().timestamp())
+        ps, pe = pl.period_ending(fired, days * 86400)
+    elif ps is None:
+        ps = pe - days * 86400
+    ps, pe = int(ps) - int(ps) % pl.STEP_S, int(pe) - int(pe) % pl.STEP_S
+    task_tz = str((d.get("schedule") or {}).get("timezone") or "")
+    overrides = dict(d.get("settings") or {})
+    if task_tz and "timezone" not in overrides:
+        # The task's timezone is the default for regions with none of their own.
+        overrides["timezone"] = task_tz
+    settings = settings_store.resolved(connection, org_id, overrides)
+    resolved = rg.resolve_selector(connection, org_id, d.get("region_selector") or {},
+                                   may_see_restricted=True)
+    regions = pl.scope_regions(resolved, dry_run=dry, sample=sample)
+    sset = get_signal_set(connection, org_id, str(d.get("signal_set_id") or "")) or {}
+    signals = list(sset.get("signals") or [])
+    variables = {v.get("name"): "$__all" for v in sset.get("variables") or []
+                 if v.get("name")}
+    skills = list((d.get("health_model") or {}).get("skills") or [])
+    weeks = int(settings.detectors["other"]["baseline_how"].params.get("weeks", 4))
+    scope: dict[str, Any] = {
+        "schema": "vigil_scope.v1", "org_id": org_id, "project_id": project_id,
+        "task": {"id": task_id, "name": d.get("name") or r["name"], "version": version},
+        "workflow_run_id": workflow_run_id, "trigger": link["trigger"] if link else "schedule",
+        "period": {"start": ps, "end": pe}, "step_s": pl.STEP_S, "baseline_weeks": weeks,
+        "source_id": d.get("source_id"), "signal_set": {"id": sset.get("id"),
+                                                         "version": sset.get("version")},
+        "signals": signals, "variables": variables,
+        "region_variable": sset.get("region_variable") or "region",
+        "region_label": sset.get("region_label") or "region", "service_label": "service",
+        "regions": regions, "regions_selected": resolved["count"],
+        "groups": pl.groups_of(regions), "by_group": resolved["by_group"],
+        "by_tier": resolved["by_tier"], "unknown_regions": resolved["unknown"],
+        "health_model": {"standard": True, "skills": skills},
+        "topology": pl.topology_of(skills), "settings": settings.to_dict(),
+        "settings_version": settings_store.get_org(connection, org_id)["version"],
+        "outputs": d.get("outputs") or {"internal": True}, "approval": d.get("approval") or {},
+        "dry_run": dry, "sample": sample if dry else None,
+        "timezone": settings.timezone,
+    }
+    if not signals:
+        raise TaskError("the task's signal set has no signals")
+    source = source_for_scope(connection, app_settings, scope)
+    caps = source.capabilities()
+    scope["concurrency"] = pl.plan_concurrency(cap=int(settings.parallelism.cap),
+                                               cpu_reserve=int(settings.parallelism.cpu_reserve),
+                                               rate_limit_per_s=float(caps.rate_limit_per_s))
+    index_task = task_id + (DRY_SUFFIX if dry else "")
+    # A scope that includes a restricted region group makes the run's content restricted too.
+    hidden = {g["name"] for g in rg.list_groups(connection, org_id, may_see_restricted=True)
+              if g["restricted"]}
+    restricted = bool(hidden & {g for reg in regions for g in reg.get("groups") or []})
+    scope["restricted"] = restricted
+    store = store_from_settings(app_settings)
+    folder = None
+    for _attempt in range(3):
+        rv = runs.next_version(connection, org_id, index_task, _dt(ps), _dt(pe))
+        try:
+            with connection.begin_nested():
+                folder = runs.open_run(connection, store, org_id=org_id, project_id=project_id,
+                                       task_id=index_task, period_start=_dt(ps),
+                                       period_end=_dt(pe), version=rv,
+                                       retention_days=int(d.get("retention_days") or 0) or None,
+                                       restricted=restricted)
+            break
+        except Exception as error:  # noqa: BLE001 — a concurrent rerun took the version
+            if "unique" not in str(error).lower() and "duplicate" not in str(error).lower():
+                raise
+    if folder is None:
+        raise TaskError("could not take a report version for this period", 409)
+    runs.record_groups(connection, folder.manifest.run_id,
+                       [g for reg in regions for g in reg.get("groups") or []])
+    scope["vigil_run_id"] = folder.manifest.run_id
+    scope["report_version"] = rv
+    scope["expires_at"] = folder.manifest.expires_at
+    folder.put("scope.json", pl.dumps(scope))
+    runs.add_counts(connection, folder.manifest.run_id, {
+        "regions": len(regions), "signals": len(signals), "dry_run": int(dry),
+        "task_version": version, "concurrency": scope["concurrency"]["n"]})
+    if link is None:
+        connection.execute(text(
+            "INSERT INTO vigil_task_runs (workflow_run_id, org_id, task_id, task_version, "
+            "vigil_run_id, trigger, period_start, period_end, dry_run, actor) VALUES (:w, :o, :t, "
+            ":v, :r, 'schedule', :ps, :pe, false, 'schedule') ON CONFLICT (workflow_run_id) "
+            "DO UPDATE SET vigil_run_id = EXCLUDED.vigil_run_id"),
+            {"w": workflow_run_id, "o": org_id, "t": task_id, "v": version,
+             "r": folder.manifest.run_id, "ps": _dt(ps), "pe": _dt(pe)})
+    else:
+        connection.execute(text(
+            "UPDATE vigil_task_runs SET vigil_run_id = :r, period_start = :ps, period_end = :pe "
+            "WHERE workflow_run_id = :w"),
+            {"r": folder.manifest.run_id, "ps": _dt(ps), "pe": _dt(pe), "w": workflow_run_id})
+    # STEP OUTPUTS HOLD IDS AND COUNTS ONLY (#542 review): the for_each goes through region
+    # INDEXES; each body reads its region from scope.json in the run's folder.
+    items = [{"index": i} for i in range(len(regions))]
+    return {"vigil_run_id": folder.manifest.run_id, "regions": items, "region_count": len(items),
+            "concurrency": scope["concurrency"]["n"], "concurrency_plan": scope["concurrency"],
+            "period": {"start": ps, "end": pe}, "report_version": rv, "dry_run": dry,
+            "expires_at": folder.manifest.expires_at}
+
+
+def _truthy(v: Any) -> bool:
+    return v is True or str(v).strip().lower() in ("1", "true", "yes")
+
+
+def source_for_scope(connection: Any, app_settings: Any, scope: Mapping[str, Any]) -> Any:
+    from . import sources_config as sc
+
+    return sc.build(connection, app_settings, str(scope["org_id"]), str(scope["source_id"]),
+                    operations_project=str(scope.get("project_id") or ""))
+
+
+REQUERY_STEP_S = 60
+REQUERY_MAX_S = 6 * 3600
+
+
+def requery_for_scope(connection: Any, app_settings: Any, scope: Mapping[str, Any]
+                      ) -> Callable[[Any, int, int], Any]:
+    """(key, start, end) -> the series at 1-minute resolution for the validator's requery
+    (windows up to 6 hours; longer ones, such as leaks, are not re-queried)."""
+    from . import pipeline as pl
+
+    sigs = {s["id"]: s for s in scope.get("signals") or []}
+    cache: dict[str, Any] = {}
+
+    def requery(key: Any, start: int, end: int) -> Any:
+        if end - start > REQUERY_MAX_S or key.signal not in sigs or not key.region:
+            return None
+        if "source" not in cache:
+            cache["source"] = source_for_scope(connection, app_settings, scope)
+        src = cache["source"]
+        step = max(REQUERY_STEP_S, int(getattr(src.capabilities(), "min_step_s", 60)))
+        sq = pl.signal_query(sigs[key.signal], key.region, scope)
+        dims = {scope.get("region_label") or "region": key.region}
+        if key.service:
+            dims[scope.get("service_label") or "service"] = key.service
+        got = src.query_range(sq, int(start), int(end), step, dims)
+        for s in got:
+            if (s.key.service or None) == (key.service or None) and s.key.labels == key.labels:
+                return s
+        return got[0] if len(got) == 1 else None
+
+    return requery
+
+
+def previous_problems(connection: Any, app_settings: Any, scope: Mapping[str, Any]) -> list:
+    """The problems of the task's latest complete report BEFORE this period (for lifecycle:
+    ongoing, recurring, resolved). A dry run compares with the real series too."""
+    from . import pipeline as pl
+    from . import runs
+    from .store import RunFolder
+
+    task_id = str((scope.get("task") or {}).get("id") or "")
+    r = connection.execute(text(
+        "SELECT run_id FROM vigil_runs WHERE org_id = :o AND task_id = :t AND status = 'complete' "
+        "AND deleted_at IS NULL AND period_start < :ps ORDER BY period_start DESC, version DESC "
+        "LIMIT 1"), {"o": scope["org_id"], "t": task_id,
+                     "ps": _dt(int(scope["period"]["start"]))}).first()
+    if r is None:
+        return []
+    row = runs.row(connection, r[0])
+    try:
+        store, prefix = runs.folder_of(app_settings, row)
+    except runs.RunError:
+        return []
+    folder = RunFolder(store, prefix, run_id=row["run_id"], org_id=row["org_id"],
+                       task_id=row["task_id"], period=prefix.split("/")[2],
+                       created_at=row["created_at"], expires_at=row["expires_at"])
+    got = pl.read_json(folder, "problems.json") or {}
+    return list(got.get("problems") or [])
+
+
+def note_finished(connection: Any, vigil_run_id: str) -> None:
+    connection.execute(text(
+        "UPDATE vigil_tasks SET updated_at = now() WHERE id = (SELECT task_id FROM "
+        "vigil_task_runs WHERE vigil_run_id = :r LIMIT 1)"), {"r": vigil_run_id})
+
+
+# ── runs and reports ──────────────────────────────────────────────────────────────────────────
+
+ENDED = ("failed", "cancelled", "canceled", "deadlettered", "stopped")  # = runs.ENDED_WORKFLOW
+
+
+def reconcile(connection: Any, app_settings: Any, org_id: str) -> int:
+    """A Vigil run whose workflow run ended without finishing it is closed as failed (its
+    folder sealed with what it holds), so the index never shows it running forever."""
+    from . import runs
+
+    rows = connection.execute(text(
+        "SELECT v.run_id FROM vigil_runs v JOIN vigil_task_runs t ON t.vigil_run_id = v.run_id "
+        "JOIN workflow_runs w ON w.id = t.workflow_run_id WHERE v.org_id = :o "
+        "AND v.status = 'running' AND w.status = ANY(:ended)"),
+        {"o": org_id, "ended": list(ENDED)}).scalars().all()
+    closed = 0
+    for rid in rows:
+        try:
+            with connection.begin_nested():
+                folder = runs.reopen(connection, app_settings, rid)
+                runs.seal_listing(folder)
+                runs.complete(connection, folder, status="failed")
+                closed += 1
+        except Exception:  # noqa: BLE001 — the next look tries again
+            continue
+    return closed
+
+
+def reconcile_all(engine: Any, app_settings: Any) -> int:
+    """Every org's runs whose workflow ended unfinished, closed (the retention lease's pass)."""
+    with engine.begin() as c:
+        orgs = c.execute(text(
+            "SELECT DISTINCT org_id FROM vigil_runs WHERE status = 'running'")).scalars().all()
+    closed = 0
+    for org in orgs:
+        with engine.begin() as c:
+            closed += reconcile(c, app_settings, org)
+    return closed
+
+
+def task_runs(connection: Any, org_id: str, task_id: str, *, limit: int = 50,
+              may_see_restricted: bool = True) -> list[dict]:
+    """A task's runs, newest first. A run whose scope includes a restricted region group is left
+    out for a caller without vigil:restricted_read (the rule of /v1/vigil/runs)."""
+    rows = connection.execute(text(
+        "SELECT t.workflow_run_id, t.task_version, t.vigil_run_id, t.trigger, t.period_start, "
+        "t.period_end, t.dry_run, t.actor, t.created_at, w.status AS workflow_status, "
+        + STATUS + " AS vigil_status, vigil_runs.version AS report_version, "
+        "vigil_runs.counts "
+        "FROM vigil_task_runs t LEFT JOIN workflow_runs w ON w.id = t.workflow_run_id "
+        "LEFT JOIN vigil_runs ON vigil_runs.run_id = t.vigil_run_id "
+        "WHERE t.org_id = :o AND t.task_id = :t AND (:see OR vigil_runs.run_id IS NULL OR NOT "
+        + RESTRICTED + ") "
+        "ORDER BY t.created_at DESC LIMIT :l"),
+        {"o": org_id, "t": task_id, "l": max(1, min(int(limit), 500)),
+         "see": bool(may_see_restricted)}).mappings().all()
+    return [{"workflow_run_id": r["workflow_run_id"], "task_version": int(r["task_version"]),
+             "vigil_run_id": r["vigil_run_id"], "trigger": r["trigger"],
+             "period_start": _iso(r["period_start"]), "period_end": _iso(r["period_end"]),
+             "dry_run": bool(r["dry_run"]), "actor": r["actor"], "created_at": _iso(r["created_at"]),
+             "workflow_status": r["workflow_status"], "vigil_status": r["vigil_status"],
+             "report_version": r["report_version"], "counts": dict(r["counts"] or {})}
+            for r in rows]
+
+
+def _step_tokens(connection: Any, output: Mapping[str, Any]) -> tuple[int, float]:
+    """Tokens and cost of the model calls a step made: the agent runs it names (S5's agent
+    steps record ``agent_run_id`` / ``agent_run_ids``). Vigil's statistical steps make none."""
+    ids = [str(output[k]) for k in ("agent_run_id",) if output.get(k)]
+    ids += [str(x) for x in output.get("agent_run_ids") or []]
+    if not ids:
+        return 0, 0.0
+    got = connection.execute(text(
+        "SELECT COALESCE(sum(total_tokens), 0), COALESCE(sum(cost_usd_micros), 0) FROM llm_calls "
+        "WHERE run_id = ANY(:ids)"), {"ids": ids}).first()
+    return int(got[0] or 0), round(float(got[1] or 0) / 1e6, 6)
+
+
+def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: str, *,
+                  may_see_restricted: bool = True,
+                  app_settings: Any = None) -> Optional[dict[str, Any]]:
+    """The run view's data while the run is still writing: each step's status, duration,
+    tokens and cost, and one lane per region (queued, running, collected, not collected,
+    failed) read from the workflow's own step rows and the run index's counts, never from the
+    unsealed folder."""
+    link = connection.execute(text(
+        "SELECT t.*, w.status AS workflow_status, " + RESTRICTED + " AS restricted, "
+        + STATUS + " AS vigil_status, vigil_runs.counts, vigil_runs.version "
+        "FROM vigil_task_runs t JOIN workflow_runs w ON w.id = t.workflow_run_id "
+        "LEFT JOIN vigil_runs ON vigil_runs.run_id = t.vigil_run_id "
+        "WHERE t.org_id = :o AND t.task_id = :t AND t.workflow_run_id = :w"),
+        {"o": org_id, "t": task_id, "w": workflow_run_id}).mappings().first()
+    if link is None or (link["restricted"] and not may_see_restricted):
+        return None
+    rows = connection.execute(text(
+        "SELECT step_id, step_kind, iteration, status, attempt, input, output, last_error, "
+        "started_at, completed_at FROM workflow_step_runs WHERE workflow_run_id = :w "
+        "ORDER BY created_at, step_id, iteration"), {"w": workflow_run_id}).mappings().all()
+    steps: dict[str, dict[str, Any]] = {}
+    lanes: list[dict[str, Any]] = []
+    regions: list[dict] = []
+    # Region names come from the run's scope.json (the region catalogue's own keys; the step
+    # rows hold indexes only).
+    names: dict[int, dict] = {}
+    if link["vigil_run_id"] and app_settings is not None:
+        try:
+            from . import pipeline as pl
+            from . import runs as _runs
+            from .store import RunFolder
+
+            row = _runs.row(connection, link["vigil_run_id"])
+            store, prefix = _runs.folder_of(app_settings, row)
+            folder = RunFolder(store, prefix, run_id=row["run_id"], org_id=row["org_id"],
+                               task_id=row["task_id"], period=prefix.split("/")[2],
+                               created_at=row["created_at"], expires_at=row["expires_at"])
+            names = {i: {"key": reg.get("key"), "tier": reg.get("tier")} for i, reg in
+                     enumerate((pl.read_json(folder, "scope.json") or {}).get("regions") or [])}
+        except Exception:  # noqa: BLE001 — lanes show indexes when the folder is gone
+            names = {}
+    for r in rows:
+        out = dict(r["output"] or {})
+        dur = (r["completed_at"] - r["started_at"]).total_seconds() \
+            if r["started_at"] and r["completed_at"] else None
+        tokens, cost = _step_tokens(connection, out)
+        if r["step_id"] == "scope" and isinstance(out.get("regions"), list):
+            regions = [{} for _ in out["regions"]]
+        if r["step_id"] == "collect_region":
+            item = ((r["input"] or {}).get("item") or {}) if isinstance(r["input"], dict) else {}
+            item = names.get(int(item.get("index", r["iteration"])), {}) or item
+            state = {"pending": "queued", "ready": "queued", "leased": "running",
+                     "running": "running", "waiting": "running"}.get(r["status"])
+            if state is None:
+                state = ("collected" if out.get("collected") else "not_collected") \
+                    if r["status"] == "succeeded" else r["status"]
+            lanes.append({"region": item.get("key"), "tier": item.get("tier"),
+                          "index": int(r["iteration"]), "status": state,
+                          "series": out.get("series"), "findings": out.get("findings"),
+                          "reason": out.get("reason"), "seconds": dur})
+        agg = steps.setdefault(r["step_id"], {
+            "step_id": r["step_id"], "kind": r["step_kind"], "status": r["status"],
+            "started_at": None, "completed_at": None, "duration_s": 0.0, "tokens": 0,
+            "cost_usd": 0.0, "attempts": 0, "items": 0, "last_error": None})
+        agg["items"] += 1
+        agg["status"] = r["status"] if agg["items"] == 1 else agg["status"]
+        agg["attempts"] += int(r["attempt"] or 0)
+        agg["tokens"] += tokens
+        agg["cost_usd"] = round(agg["cost_usd"] + cost, 6)
+        agg["duration_s"] = round(agg["duration_s"] + (dur or 0.0), 3)
+        agg["started_at"] = min(filter(None, [agg["started_at"], _iso(r["started_at"])]),
+                                default=None)
+        agg["completed_at"] = max(filter(None, [agg["completed_at"], _iso(r["completed_at"])]),
+                                  default=None)
+        agg["last_error"] = r["last_error"] or agg["last_error"]
+    seen = {lane["index"] for lane in lanes}
+    for i, _reg in enumerate(regions):
+        if i not in seen:
+            reg = names.get(i, {})
+            lanes.append({"region": reg.get("key"), "tier": reg.get("tier"), "index": i,
+                          "status": "queued", "series": None, "findings": None, "reason": None,
+                          "seconds": None})
+    lanes.sort(key=lambda x: x["index"])
+    return {"workflow_run_id": workflow_run_id, "vigil_run_id": link["vigil_run_id"],
+            "workflow_status": link["workflow_status"], "vigil_status": link["vigil_status"],
+            "report_version": link["version"], "trigger": link["trigger"],
+            "dry_run": bool(link["dry_run"]), "counts": dict(link["counts"] or {}),
+            "steps": list(steps.values()), "lanes": lanes,
+            "totals": {"tokens": sum(s["tokens"] for s in steps.values()),
+                       "cost_usd": round(sum(s["cost_usd"] for s in steps.values()), 6)}}
+
+
+def reports(connection: Any, org_id: str, task_id: str, *, period_start: Any = None,
+            period_end: Any = None, include_dry: bool = False,
+            may_see_restricted: bool = True) -> list[dict[str, Any]]:
+    """Every report of a task (newest period first, then newest version), from the run index:
+    each one's period, version, status, counts, expiry and the files to fetch."""
+    from . import runs
+
+    ids = [task_id] + ([task_id + DRY_SUFFIX] if include_dry else [])
+    out = []
+    for tid in ids:
+        for r in runs.list_runs(connection, org_id, task_id=tid, limit=500,
+                                include_restricted=may_see_restricted):
+            if period_start is not None and r["period_start"] and \
+                    _ts(r["period_start"]) != _ts(period_start):
+                continue
+            if period_end is not None and r["period_end"] and \
+                    _ts(r["period_end"]) != _ts(period_end):
+                continue
+            v = int(r["version"])
+            r["dry_run"] = tid.endswith(DRY_SUFFIX)
+            r["files"] = {fmt: f"report/v{v}.{ext}" for fmt, ext in
+                          (("json", "json"), ("html", "html"), ("markdown", "md"),
+                           ("confluence", "confluence.xml"))} \
+                if r["status"] == "complete" and r["available"] else {}
+            out.append(r)
+    out.sort(key=lambda r: (r["period_end"] or "", r["version"]), reverse=True)
+    return out
+
+
+def discover_regions(connection: Any, app_settings: Any, org_id: str, source_id: str, *,
+                     label: str = "region", match: Optional[str] = None,
+                     exclude: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Region discovery through a configured source (label_values), into the catalogue."""
+    from . import regions as rg
+    from . import sources_config as sc
+    from .sources.discovery import discover_regions as found
+
+    src = sc.build(connection, app_settings, org_id, source_id)
+    values = found(src, label, match, exclude=exclude)
+    return {**rg.discover(connection, org_id, lambda: values), "label": label,
+            "values": len(values)}

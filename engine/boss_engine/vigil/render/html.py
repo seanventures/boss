@@ -1,0 +1,258 @@
+"""The report as one self-contained HTML page (light and dark), with inline SVG sparklines.
+
+No script, no external font, stylesheet or image: the page is served by the API's sandboxed
+file route (``Content-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline';
+img-src data:``) and must look right there, in an email and opened from disk. Every value from
+the report is escaped.
+"""
+from __future__ import annotations
+
+from html import escape
+from typing import Any, Mapping, Optional
+
+from . import sparkline
+
+GRADE_CLASS = {"Healthy": "g-ok", "Watch": "g-watch", "At risk": "g-risk",
+               "Unhealthy": "g-bad", "Unknown": "g-unknown"}
+VERDICT_CLASS = {"confirmed": "v-ok", "inconclusive": "v-maybe", "rejected": "v-no",
+                 "unvalidated": "v-maybe"}
+
+CSS = """
+:root{color-scheme:light dark;--bg:#f7f8fa;--panel:#fff;--text:#1b1f24;--muted:#5b6470;--line:#e3e6ea;--accent:#2f5bea;
+--ok:#1f8a4c;--watch:#b7791f;--risk:#c2410c;--bad:#b42318;--unknown:#6b7280;--band:#2f5bea22;
+--window:#c2410c26;--spark:#2f5bea}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1216;--panel:#171b21;--text:#e6e9ee;
+--muted:#9aa4b2;--line:#2a313b;--accent:#7c9bff;--ok:#4ade80;--watch:#fbbf24;--risk:#fb923c;
+--bad:#f87171;--unknown:#9ca3af;--band:#7c9bff2e;--window:#fb923c33;--spark:#7c9bff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);
+font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:28px 0 10px;
+border-bottom:1px solid var(--line);padding-bottom:6px}h3{font-size:15px;margin:0 0 6px}
+.muted{color:var(--muted)}.row{display:flex;flex-wrap:wrap;gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.kpi{min-width:150px;flex:1}.kpi .v{font-size:24px;font-weight:650}
+.grade{display:inline-block;padding:1px 8px;border-radius:999px;font-weight:600;font-size:12px;
+border:1px solid currentColor}.g-ok{color:var(--ok)}.g-watch{color:var(--watch)}
+.g-risk{color:var(--risk)}.g-bad{color:var(--bad)}.g-unknown{color:var(--unknown)}
+.v-ok{color:var(--ok)}.v-maybe{color:var(--watch)}.v-no{color:var(--bad)}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:6px 8px;
+border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:600;
+font-size:12px}.scroll{overflow-x:auto}
+.heat td{text-align:center;font-size:12px;padding:4px}.heat td.r{text-align:left}
+.cell{display:inline-block;width:100%;min-width:34px;border-radius:4px;padding:2px 0}
+.c-ok{background:color-mix(in srgb,var(--ok) 22%,transparent)}
+.c-watch{background:color-mix(in srgb,var(--watch) 26%,transparent)}
+.c-risk{background:color-mix(in srgb,var(--risk) 26%,transparent)}
+.c-bad{background:color-mix(in srgb,var(--bad) 30%,transparent)}
+.c-unknown{background:color-mix(in srgb,var(--unknown) 18%,transparent)}
+.problem{margin:0 0 12px}.problem .top{display:flex;justify-content:space-between;gap:12px;
+flex-wrap:wrap}.sev{font-weight:700}.tags span{display:inline-block;margin:2px 4px 2px 0;
+padding:0 6px;border-radius:4px;background:var(--bg);border:1px solid var(--line);font-size:12px}
+.spark{display:block;max-width:100%}.spark-line{fill:none;stroke:var(--spark);stroke-width:1.4}
+.spark-band{fill:var(--band);stroke:none}.spark-window{fill:var(--window)}
+.spark-empty{fill:var(--muted);font-size:11px}
+.banner{background:color-mix(in srgb,var(--watch) 18%,transparent);border:1px solid var(--watch);
+border-radius:8px;padding:8px 12px;margin:12px 0}
+footer{margin-top:28px;font-size:12px;color:var(--muted)}
+"""
+
+
+def _e(x: Any) -> str:
+    return escape("" if x is None else str(x), quote=True)
+
+
+def _pct(x: Optional[float], digits: int = 3) -> str:
+    return "—" if x is None else f"{x * 100:.{digits}f}%"
+
+
+def _num(x: Optional[float], digits: int = 0) -> str:
+    return "—" if x is None else f"{x:.{digits}f}"
+
+
+def _grade(g: str) -> str:
+    return f'<span class="grade {GRADE_CLASS.get(g, "g-unknown")}">{_e(g)}</span>'
+
+
+def _verdict(v: str) -> str:
+    return f'<span class="{VERDICT_CLASS.get(v, "v-maybe")}">{_e(v)}</span>'
+
+
+def _spark(sp: Optional[Mapping[str, Any]], title: str) -> str:
+    if not sp:
+        return ""
+    return sparkline.svg(sp.get("t") or [], sp.get("v") or [], band_lo=sp.get("band_lo"),
+                         band_hi=sp.get("band_hi"),
+                         window=tuple(sp["window"]) if sp.get("window") else None, title=title)
+
+
+def _problem(p: Mapping[str, Any]) -> str:
+    tickets = "".join(f"<li>{_e(t.get('key'))} {_e(t.get('title'))}</li>"
+                      for t in p.get("tickets") or [])
+    rc = p.get("root_cause")
+    rc_html = (f"<p><b>Root cause:</b> {_e(rc.get('summary') if isinstance(rc, dict) else rc)}</p>"
+               if rc else '<p class="muted">Root cause: not investigated yet.</p>')
+    rows = "".join(
+        f"<tr><td>{_e(f['region'])}</td><td>{_e(f['service'])}</td><td>{_e(f['signal'])}</td>"
+        f"<td>{_e(f['kind'])} {_e(f['direction'])}</td><td>{_e(f['start'])}</td>"
+        f"<td>{_e(f['severity'])}</td><td>{_verdict(f['verdict'])}</td></tr>"
+        for f in p.get("findings") or [])
+    return (
+        f'<div class="card problem" id="p-{_e(p["id"])}"><div class="top"><h3>{_e(p["title"])}</h3>'
+        f'<div><span class="sev">severity {_e(p["severity"])}</span> · {_verdict(p["verdict"])}'
+        f' · {_e(p["status"])}</div></div>'
+        f'<div class="tags">{"".join(f"<span>{_e(r)}</span>" for r in p["regions"])}</div>'
+        f'<p class="muted">{_e(p["start"])} → {_e(p["end"])}'
+        f'{" · origin: " + _e(p["origin"]["reason"]) if p["origin"].get("reason") else ""}</p>'
+        f'{_spark(p.get("sparkline"), p["title"])}'
+        f'<div class="scroll"><table><tr><th>Region</th><th>Service</th><th>Signal</th>'
+        f'<th>What</th><th>Start</th><th>Severity</th><th>Verdict</th></tr>{rows}</table></div>'
+        f'{("<p><b>Tickets</b></p><ul>" + tickets + "</ul>") if tickets else ""}{rc_html}</div>')
+
+
+def render(doc: Mapping[str, Any]) -> str:
+    """The whole report page."""
+    f = doc["fleet"]
+    title = f"{doc['task'].get('name') or 'Health & anomaly report'} · v{doc['version']}"
+    out = ["<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">",
+           '<meta name="viewport" content="width=device-width,initial-scale=1">',
+           f"<title>{_e(title)}</title><style>{CSS}</style></head><body><main>",
+           f"<h1>{_e(title)}</h1>",
+           f'<p class="muted">{_e(doc["period"]["start"])} → {_e(doc["period"]["end"])} · '
+           f'generated {_e(doc.get("generated_at"))} · available until '
+           f'{_e(doc.get("available_until"))}</p>']
+    if doc.get("dry_run"):
+        out.append('<div class="banner">Dry run on a sample of regions: not published.</div>')
+    if doc.get("summary"):
+        out.append(f"<p>{_e(doc['summary'])}</p>")
+
+    # 1. Fleet health
+    out.append("<h2>Fleet health</h2><div class=\"row\">")
+    out.append(f'<div class="card kpi"><div class="muted">Grade</div><div class="v">'
+               f'{_grade(f["grade"])}</div><div class="muted">score {_num(f["score"])}</div></div>')
+    out.append(f'<div class="card kpi"><div class="muted">Availability</div><div class="v">'
+               f'{_pct(f["availability"])}</div><div class="muted">last week '
+               f'{_pct(f["availability_last_week"])} · 4-week avg '
+               f'{_pct(f["availability_4w_avg"])}</div></div>')
+    out.append(f'<div class="card kpi"><div class="muted">Regions</div><div class="v">'
+               f'{f["regions_collected"]}/{f["regions_total"]}</div><div class="muted">collected'
+               f'</div></div></div>')
+    if f["not_collected"]:
+        out.append("<p><b>Not collected:</b> " + ", ".join(
+            f"{_e(n['region'])} ({_e(n['reason'])})" for n in f["not_collected"]) + "</p>")
+    if f.get("why"):
+        out.append('<p class="muted">' + _e("; ".join(f["why"])) + "</p>")
+
+    # 2. Region groups
+    out.append("<h2>Region groups</h2><div class=\"scroll\"><table><tr><th>Group</th>"
+               "<th>Grade</th><th>Score</th><th>Worst region</th><th>Availability (data)</th>"
+               "<th>Availability (control)</th><th>Why</th></tr>")
+    for g in doc["groups"]:
+        out.append(f"<tr><td>{_e(g['name'])}</td><td>{_grade(g['grade'])}</td>"
+                   f"<td>{_num(g['score'])}</td><td>{_e(g['worst_region'])}</td>"
+                   f"<td>{_pct(g['availability_data'])}</td>"
+                   f"<td>{_pct(g['availability_control'])}</td>"
+                   f"<td>{_e('; '.join(g.get('why') or []))}</td></tr>")
+    out.append("</table></div>")
+    out.append("<h2>Regions</h2><div class=\"scroll\"><table><tr><th>Region</th><th>Tier</th>"
+               "<th>Grade</th><th>Score</th><th>Availability</th><th>Why</th></tr>")
+    for r in doc.get("regions") or []:
+        out.append(f"<tr><td>{_e(r['region'])}</td><td>{_e(r['tier'])}</td>"
+                   f"<td>{_grade(r['grade'])}</td><td>{_num(r['score'])}</td>"
+                   f"<td>{_pct(r['availability'])}</td><td>{_e('; '.join(r.get('why') or []))}"
+                   "</td></tr>")
+    out.append("</table></div>")
+    if doc.get("notices"):
+        out.append("<h2>Notices</h2><ul>" + "".join(
+            f"<li>{_e(n.get('region'))}: the data looks like local time in "
+            f"{_e(n.get('suggested_timezone'))} (set the region's timezone)</li>"
+            if n.get("kind") == "timezone_suspect" else
+            f"<li>{_e(n.get('region'))}: {_e(n.get('kind'))}</li>" for n in doc["notices"])
+                   + "</ul>")
+
+    # 3. Heatmap
+    hm = doc["heatmap"]
+    days = hm.get("days") or []
+    if days:
+        out.append("<h2>Health by region and day</h2><div class=\"scroll\"><table class=\"heat\">"
+                   "<tr><th>Region</th>" + "".join(f"<th>{_e(d[5:])}</th>" for d in days)
+                   + "</tr>")
+        for row in hm.get("rows") or []:
+            cells = "".join(
+                f'<td><span class="cell c-{GRADE_CLASS.get(c.get("grade"), "g-unknown")[2:]}" '
+                f'title="{_e(c.get("grade"))} {_num(c.get("score"))}">{_num(c.get("score"))}'
+                "</span></td>" for c in row.get("cells") or [])
+            out.append(f'<tr><td class="r">{_e(row["region"])} <span class="muted">t'
+                       f'{_e(row.get("tier"))}</span></td>{cells}</tr>')
+        out.append("</table></div>")
+
+    # 4-5. Problems
+    probs = doc["problems"]
+    for key, heading in (("new", "New problems"), ("ongoing", "Ongoing problems"),
+                         ("recurring", "Recurring problems")):
+        out.append(f"<h2>{heading} ({len(probs[key])})</h2>")
+        if not probs[key]:
+            out.append('<p class="muted">None.</p>')
+        out += [_problem(p) for p in probs[key]]
+    out.append(f"<h2>Resolved since the last report ({len(probs['resolved'])})</h2>")
+    if probs["resolved"]:
+        out.append("<ul>" + "".join(f"<li>{_e(r.get('id'))}</li>" for r in probs["resolved"])
+                   + "</ul>")
+    else:
+        out.append('<p class="muted">None.</p>')
+
+    # 6. Pattern shifts
+    out.append(f"<h2>Weekly pattern shifts ({len(doc['pattern_shifts'])})</h2>")
+    if doc["pattern_shifts"]:
+        out.append("<ul>" + "".join(
+            f"<li>{_e(s['region'])} · {_e(s['service'])} · {_e(s['signal'])}: the weekly shape "
+            f"moved from {_e(s['start'])}</li>" for s in doc["pattern_shifts"]) + "</ul>")
+    else:
+        out.append('<p class="muted">None.</p>')
+
+    # 7-10
+    for key, heading in (("customer_impact", "Customer impact"), ("changes", "Changes in the "
+                         "period"), ("alert_hygiene", "Alert hygiene")):
+        items = doc[key]
+        out.append(f"<h2>{heading}</h2>")
+        out.append("<ul>" + "".join(f"<li>{_e(i.get('title') or i)}</li>" for i in items)
+                   + "</ul>" if items else '<p class="muted">Nothing recorded.</p>')
+    out.append("<h2>Actions</h2>")
+    out.append("<ul>" + "".join(f"<li>{_e(a['action'])}: {_e(a['why'])}</li>"
+                                for a in doc["actions"]) + "</ul>"
+               if doc["actions"] else '<p class="muted">No actions.</p>')
+
+    # 11. Appendix
+    ap = doc["appendix"]
+    out.append("<h2>Appendix</h2>")
+    m = ap["method"]
+    out.append(f"<p><b>Method.</b> {_e(m.get('detectors'))}. Baseline {_e(m.get('baseline_weeks'))}"
+               f" weeks re-pulled from the source; {_e(m.get('signals'))} signals.</p>")
+    out.append("<p><b>Health model:</b> " + ", ".join(
+        f"{_e(x.get('name'))} v{_e(x.get('version'))}" for x in ap["health_models"]) + "</p>")
+    for key, heading in (("inconclusive", "Inconclusive anomalies"),
+                         ("rejected", "Rejected anomalies")):
+        rows = ap[key]
+        out.append(f"<h3>{heading} ({len(rows)})</h3>")
+        if rows:
+            out.append('<div class="scroll"><table><tr><th>Region</th><th>Service</th>'
+                       "<th>Signal</th><th>Start</th><th>Why</th></tr>" + "".join(
+                           f"<tr><td>{_e(r['region'])}</td><td>{_e(r['service'])}</td>"
+                           f"<td>{_e(r['signal'])}</td><td>{_e(r['start'])}</td><td>"
+                           + _e("; ".join(c.get("detail", "") for c in r.get("checks") or []
+                                          if c.get("result") == "disagree"))
+                           + "</td></tr>" for r in rows) + "</table></div>")
+    out.append('<h3>Coverage</h3><div class="scroll"><table><tr><th>Region</th><th>Status</th>'
+               "<th>Series</th><th>Gaps</th><th>Push-down</th></tr>")
+    for c in ap["coverage"]:
+        out.append(f"<tr><td>{_e(c.get('region'))}</td><td>{_e(c.get('status'))}"
+                   f"{(' — ' + _e(c.get('reason'))) if c.get('reason') else ''}</td>"
+                   f"<td>{_e(c.get('series'))}</td><td>{_e(c.get('gap_buckets'))}</td>"
+                   f"<td>{'yes' if c.get('pushed_down') else 'no'}</td></tr>")
+    out.append("</table></div>")
+    cost = ap.get("cost") or {}
+    out.append(f"<p><b>Cost:</b> {_e(cost.get('tokens', 0))} tokens, "
+               f"${float(cost.get('usd') or 0):.2f}.</p>")
+    out.append(f"<footer>{_e(ap['retention'])} Report schema {_e(doc['schema'])}.</footer>")
+    out.append("</main></body></html>")
+    return "".join(out)

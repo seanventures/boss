@@ -1,0 +1,355 @@
+"""The Health & anomaly report as JSON: schema ``anomaly_report.v1`` (DESIGN §8).
+
+``build`` is a pure function from what the pipeline wrote to the run folder (scope, coverage,
+health, problems, findings with their validation verdicts, sparkline windows) to one JSON
+document. The renderers (``vigil.render``) turn that document into HTML, Confluence storage
+format and Markdown; nothing in a rendering is computed anywhere else, so every format says the
+same thing.
+
+Sections, in DESIGN §8 order:
+
+1. ``fleet``: grade, score, availability (traffic-weighted) against last week and the 4-week
+   average, the regions not collected;
+2. ``groups``: each region group with its grade, worst region, and control/data-plane
+   availability;
+3. ``heatmap``: regions x days, the grade of each day;
+4. ``problems.new``: ranked by severity, then region tier, then customer impact; each card has
+   its regions, a sparkline (series, normal band, window), the verdict, tickets and root cause;
+5. ``problems.ongoing`` / ``recurring`` / ``resolved``;
+6. ``pattern_shifts``: findings, not incidents;
+7. ``customer_impact``; 8. ``changes``; 9. ``alert_hygiene``; 10. ``actions``;
+11. ``appendix``: method, health-model version, rejected and inconclusive anomalies, coverage
+    per region, cost, and "this report's data is kept until <date>".
+"""
+from __future__ import annotations
+
+import math
+from datetime import datetime, timezone
+from typing import Any, Iterable, Mapping, Optional, Sequence
+
+SCHEMA = "anomaly_report.v1"
+VERDICTS = ("confirmed", "inconclusive", "rejected", "unvalidated")
+_DIRECTION_WORDS = {"up": "up", "down": "down"}
+_KIND_WORDS = {"leak": "rising steadily", "saturation": "near its limit",
+               "peer_outlier": "out of line with its peers", "pattern_shift": "weekly pattern moved"}
+
+
+class ReportError(ValueError):
+    pass
+
+
+def iso(ts: Optional[float]) -> Optional[str]:
+    if ts is None:
+        return None
+    return datetime.fromtimestamp(int(ts), tz=timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _num(x: Any) -> Optional[float]:
+    if x is None or isinstance(x, bool):
+        return None
+    try:
+        f = float(x)
+    except (TypeError, ValueError):
+        return None
+    return round(f, 6) if math.isfinite(f) else None
+
+
+def problem_verdict(verdicts: Iterable[str]) -> str:
+    """A problem is confirmed when any member is; rejected only when every member is."""
+    vs = [v for v in verdicts if v]
+    if not vs:
+        return "unvalidated"
+    if "confirmed" in vs:
+        return "confirmed"
+    if all(v == "rejected" for v in vs):
+        return "rejected"
+    if "inconclusive" in vs:
+        return "inconclusive"
+    return "unvalidated"
+
+
+def problem_title(p: Mapping[str, Any], findings: Mapping[str, Mapping[str, Any]]) -> str:
+    members = [findings[i] for i in p.get("finding_ids") or [] if i in findings]
+    services = p.get("services") or []
+    signals = p.get("signals") or []
+    regions = p.get("regions") or []
+    what = ", ".join(services[:3]) or ", ".join(signals[:2]) or "a signal"
+    kinds = {m.get("kind") for m in members}
+    dirs = {m.get("direction") for m in members}
+    if len(kinds) == 1 and next(iter(kinds)) in _KIND_WORDS:
+        how = _KIND_WORDS[next(iter(kinds))]
+    elif len(dirs) == 1:
+        how = f"{', '.join(signals[:2])} {_DIRECTION_WORDS.get(next(iter(dirs)), '')}".strip()
+    else:
+        how = ", ".join(signals[:3])
+    where = (f"in {len(regions)} regions" if len(regions) > 1
+             else f"in {regions[0]}" if regions else "")
+    return " ".join(x for x in (what + ":", how, where) if x).strip()
+
+
+_COMPONENT_WORDS = {"availability": "availability", "latency": "latency", "errors": "errors",
+                    "saturation": "saturation", "anomaly": "anomaly load"}
+
+
+def rollup_why(r: Mapping[str, Any]) -> list[str]:
+    """Why a group or the fleet has its grade: the roll-up's own reasons, else its worst member."""
+    why = [str(w) for w in r.get("why") or [] if w]
+    if not why:
+        score = _num(r.get("score"))
+        if r.get("grade") == "Unknown" or score is None:
+            why = ["not enough data to grade"]
+        else:
+            why = [f"score {score:.0f}: traffic-weighted over its members"
+                   + (f"; worst member {r['worst']}" if r.get("worst") else "")]
+    return why
+
+
+def grade_why(r: Mapping[str, Any], units: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Why a region has its grade, always said: the roll-up's reasons, then the services that
+    pulled it down and which components did (each component scores 0-100: 100 with none of its
+    budget used, 75 with exactly the budget used, 0 at twice the budget)."""
+    why = [str(w) for w in r.get("why") or [] if w]
+    worst = sorted((u for u in units if u.get("score") is not None),
+                   key=lambda u: float(u["score"]))[:2]
+    for u in worst:
+        if float(u["score"]) >= 90 and why:
+            continue
+        low = sorted(((k, v) for k, v in (u.get("components") or {}).items()
+                      if v is not None and float(v) < 75), key=lambda kv: float(kv[1]))
+        parts = [f"{_COMPONENT_WORDS.get(k, k)} {float(v):.0f}/100" for k, v in low]
+        av = _num(u.get("availability"))
+        if av is not None:
+            parts.insert(0, f"availability {av * 100:.2f}%"
+                         + (" missed its objective (score capped)" if u.get("availability_missed")
+                            else ""))
+        line = f"{u.get('service') or 'unit'}: score {float(u['score']):.0f}"
+        if parts:
+            line += " (" + "; ".join(parts) + ")"
+        why.append(line)
+        why += [str(w) for w in (u.get("why") or [])[:2] if w]
+    if not why:
+        score = _num(r.get("score"))
+        why = ["not enough data to grade"] if score is None else \
+            [f"score {score:.0f}: every service within its objectives"]
+    return list(dict.fromkeys(why))
+
+
+def _finding_row(f: Mapping[str, Any], verdict: Mapping[str, Any]) -> dict[str, Any]:
+    key = f.get("key") or {}
+    return {"id": f["id"], "kind": f["kind"], "direction": f["direction"],
+            "signal": key.get("signal"), "region": key.get("region"),
+            "service": key.get("service"), "start": iso(f["start"]), "end": iso(f["end"]),
+            "start_ts": int(f["start"]), "end_ts": int(f["end"]), "peak": iso(f.get("peak_ts")),
+            "observed": _num(f.get("observed")), "expected": _num(f.get("expected")),
+            "magnitude_rel": _num(f.get("magnitude_rel")), "z": _num(f.get("z")),
+            "severity": int(f.get("severity") or 0), "detectors": sorted(f.get("detectors") or {}),
+            "verdict": verdict.get("verdict", "unvalidated"),
+            "checks": verdict.get("checks", []), "notes": list(f.get("notes") or []),
+            # S2: judged against a baseline still being learned (less history than asked).
+            "learning_baseline": bool(f.get("learning_baseline"))}
+
+
+def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
+          generated_at: int, expires_at: str, scope: Mapping[str, Any],
+          coverage: Sequence[Mapping[str, Any]], health: Mapping[str, Any],
+          heatmap: Mapping[str, Any], availability_history: Mapping[str, Any],
+          problems: Sequence[Mapping[str, Any]], resolved: Sequence[Mapping[str, Any]],
+          findings: Sequence[Mapping[str, Any]], verdicts: Mapping[str, Mapping[str, Any]],
+          sparklines: Mapping[str, Mapping[str, Any]],
+          impact: Optional[Mapping[str, Any]] = None, root_causes: Optional[Mapping] = None,
+          dry_run: bool = False, run: Optional[Mapping[str, Any]] = None,
+          cost: Optional[Mapping[str, Any]] = None, summary: str = "") -> dict[str, Any]:
+    """The report document (see module doc). Pure: same inputs, same output."""
+    tiers = {r["key"]: int(r.get("tier", 2)) for r in scope.get("regions") or []}
+    groups_of = {r["key"]: list(r.get("groups") or []) for r in scope.get("regions") or []}
+    by_id = {f["id"]: f for f in findings}
+    impact = impact or {}
+    root_causes = root_causes or {}
+    tickets_by_problem = {k: list(v) for k, v in (impact.get("by_problem") or {}).items()}
+
+    not_collected = [{"region": c["region"], "reason": c.get("reason") or "not collected"}
+                     for c in coverage if c.get("status") != "collected"]
+    fleet = dict(health.get("fleet") or {})
+    hist = availability_history or {}
+    fleet_out = {
+        "grade": fleet.get("grade", "Unknown"), "score": _num(fleet.get("score")),
+        "availability": _num(fleet.get("availability")),
+        "availability_last_week": _num(hist.get("last_week")),
+        "availability_4w_avg": _num(hist.get("avg_4w")),
+        "why": rollup_why(fleet),
+        "regions_total": len(scope.get("regions") or []),
+        "regions_collected": sum(1 for c in coverage if c.get("status") == "collected"),
+        "not_collected": not_collected, "partial": bool(fleet.get("partial")),
+    }
+
+    units = health.get("units") or []
+    plane_avail: dict[tuple[str, str], list[tuple[float, float]]] = {}
+    for u in units:
+        # A unit's plane comes from its own availability source; the data/control split per
+        # region is shown when units carry it (health skills that name planes).
+        plane = (u.get("plane") or "data")
+        if u.get("availability") is not None:
+            plane_avail.setdefault((u.get("region") or "", plane), []).append(
+                (float(u["availability"]), float(u.get("traffic") or 0.0)))
+
+    def avail(regions: Iterable[str], plane: str) -> Optional[float]:
+        pairs = [p for r in regions for p in plane_avail.get((r, plane), [])]
+        w = sum(b for _a, b in pairs)
+        if not pairs:
+            return None
+        if w <= 0:
+            return _num(sum(a for a, _b in pairs) / len(pairs))
+        return _num(sum(a * b for a, b in pairs) / w)
+
+    group_rows = []
+    for g in health.get("groups") or []:
+        members = list(g.get("members") or [])
+        group_rows.append({
+            "name": g["name"], "grade": g.get("grade", "Unknown"), "score": _num(g.get("score")),
+            "availability": _num(g.get("availability")), "worst_region": g.get("worst"),
+            "availability_data": avail(members, "data"),
+            "availability_control": avail(members, "control"),
+            "regions": members, "why": rollup_why(g), "partial": bool(g.get("partial")),
+            "tier": min((tiers.get(m, 3) for m in members), default=3)})
+    group_rows.sort(key=lambda g: (g["tier"], g["name"]))
+
+    units_by_region: dict[str, list[Mapping[str, Any]]] = {}
+    for u in health.get("units") or []:
+        units_by_region.setdefault(u.get("region") or "", []).append(u)
+    region_rows = []
+    for r in health.get("regions") or []:
+        region_rows.append({"region": r["name"], "grade": r.get("grade", "Unknown"),
+                            "score": _num(r.get("score")),
+                            "availability": _num(r.get("availability")),
+                            "tier": tiers.get(r["name"], 2), "groups": groups_of.get(r["name"], []),
+                            "why": grade_why(r, units_by_region.get(r["name"], []))})
+    for c in not_collected:
+        if not any(x["region"] == c["region"] for x in region_rows):
+            region_rows.append({"region": c["region"], "grade": "Unknown", "score": None,
+                                "availability": None, "tier": tiers.get(c["region"], 2),
+                                "groups": groups_of.get(c["region"], []),
+                                "why": [f"not collected: {c['reason']}"]})
+    region_rows.sort(key=lambda r: (r["tier"], r["region"]))
+
+    cards: dict[str, list[dict[str, Any]]] = {"new": [], "ongoing": [], "recurring": []}
+    rejected_problems = []
+    for p in problems:
+        member_verdicts = [verdicts.get(i, {}).get("verdict", "unvalidated")
+                           for i in p.get("finding_ids") or []]
+        verdict = problem_verdict(member_verdicts)
+        origin = p.get("origin")
+        spark = sparklines.get(origin) if origin else None
+        if spark is None:
+            spark = next((sparklines[i] for i in p.get("finding_ids") or [] if i in sparklines),
+                         None)
+        tickets = tickets_by_problem.get(p["id"], [])
+        card = {
+            "id": p["id"], "title": problem_title(p, by_id), "severity": int(p["severity"]),
+            "status": p.get("status", "new"), "previous_id": p.get("previous_id"),
+            "regions": list(p.get("regions") or []), "services": list(p.get("services") or []),
+            "signals": list(p.get("signals") or []), "start": iso(p["start"]),
+            "end": iso(p["end"]), "region_tier": min((tiers.get(r, 3) for r in
+                                                      p.get("regions") or []), default=3),
+            "origin": {"finding_id": origin, "reason": p.get("origin_reason", "")},
+            "verdict": verdict, "member_verdicts": dict(zip(p.get("finding_ids") or [],
+                                                            member_verdicts)),
+            "findings": [_finding_row(by_id[i], verdicts.get(i, {}))
+                         for i in p.get("finding_ids") or [] if i in by_id],
+            "sparkline": spark, "tickets": tickets,
+            "root_cause": root_causes.get(p["id"]),
+        }
+        if verdict == "rejected":
+            rejected_problems.append(card)
+            continue
+        cards.setdefault(card["status"], []).append(card)
+    for k in cards:
+        cards[k].sort(key=lambda c: (-c["severity"], c["region_tier"], -len(c["tickets"]),
+                                     c["start"] or "", c["id"]))
+
+    shifts = [_finding_row(f, verdicts.get(f["id"], {})) for f in findings
+              if f["kind"] == "pattern_shift"]
+    shifts.sort(key=lambda f: (tiers.get(f["region"] or "", 3), f["start_ts"], f["id"]))
+    rejected = [_finding_row(f, verdicts[f["id"]]) for f in findings
+                if verdicts.get(f["id"], {}).get("verdict") == "rejected"]
+    inconclusive = [_finding_row(f, verdicts[f["id"]]) for f in findings
+                    if verdicts.get(f["id"], {}).get("verdict") == "inconclusive"]
+
+    actions = []
+    for c in cards["new"] + cards["ongoing"] + cards["recurring"]:
+        if c["verdict"] in ("confirmed", "inconclusive") and c["severity"] >= 60:
+            actions.append({"problem_id": c["id"],
+                            "action": ("Investigate the root cause" if c["root_cause"] is None
+                                       else "Review the proposed root cause"),
+                            "why": c["title"], "severity": c["severity"]})
+
+    models = health.get("models") or [health.get("model") or {}]
+    method = {
+        "pipeline": "scope, per-region collect/profile/detect, peers, grouping, health, "
+                    "validation, impact, render",
+        "detectors": "same-time-of-week baseline, MSTL, CUSUM, PELT change points, count, "
+                     "latency, error, saturation, leak and weekly-pattern detectors; "
+                     "Benjamini-Hochberg false-discovery control; peer comparison per group",
+        "baseline_weeks": scope.get("baseline_weeks"), "step_s": scope.get("step_s"),
+        "settings_version": scope.get("settings_version"),
+        "signals": len(scope.get("signals") or []),
+    }
+    doc = {
+        "schema": SCHEMA, "version": int(version), "dry_run": bool(dry_run),
+        "task": {"id": task.get("id"), "name": task.get("name"), "version": task.get("version")},
+        "period": {"start": iso(period[0]), "end": iso(period[1]), "start_ts": int(period[0]),
+                   "end_ts": int(period[1])},
+        "generated_at": iso(generated_at), "available_until": expires_at,
+        "run": dict(run or {}), "summary": summary,
+        "fleet": fleet_out, "groups": group_rows, "regions": region_rows,
+        "heatmap": dict(heatmap),
+        "notices": [dict(n) for c in coverage for n in c.get("notices") or []],
+        "problems": {**cards, "resolved": [dict(r) for r in resolved],
+                     "counts": {k: len(v) for k, v in cards.items()}},
+        "pattern_shifts": shifts,
+        "customer_impact": list(impact.get("tickets") or []),
+        "changes": list(scope.get("changes") or []),
+        "alert_hygiene": list(scope.get("alert_hygiene") or []),
+        "actions": actions,
+        "appendix": {
+            "method": method, "health_models": models,
+            "rejected": rejected, "rejected_problems": rejected_problems,
+            "inconclusive": inconclusive,
+            # Timings stay in coverage/<region>.json: the report is the same for the same data.
+            "coverage": [{k: v for k, v in c.items() if k != "seconds"} for c in coverage],
+            "cost": dict(cost or {"tokens": 0, "usd": 0.0}),
+            "retention": f"This report's data is kept until {expires_at[:10]}.",
+        },
+    }
+    check(doc)
+    return doc
+
+
+_REQUIRED = ("schema", "version", "task", "period", "fleet", "groups", "heatmap", "problems",
+             "pattern_shifts", "customer_impact", "changes", "alert_hygiene", "actions",
+             "appendix")
+
+
+def check(doc: Mapping[str, Any]) -> None:
+    """The shape every renderer relies on."""
+    missing = [k for k in _REQUIRED if k not in doc]
+    if missing:
+        raise ReportError(f"report is missing {', '.join(missing)}")
+    if doc["schema"] != SCHEMA:
+        raise ReportError(f"report schema is {doc['schema']!r}, not {SCHEMA}")
+    for k in ("new", "ongoing", "recurring", "resolved"):
+        if not isinstance(doc["problems"].get(k), list):
+            raise ReportError(f"problems.{k} must be a list")
+    if "retention" not in doc["appendix"]:
+        raise ReportError("the appendix must say how long the data is kept")
+
+
+def counts(doc: Mapping[str, Any]) -> dict[str, int]:
+    """Numbers for the run index (never text)."""
+    p = doc["problems"]
+    return {"problems_new": len(p["new"]), "problems_ongoing": len(p["ongoing"]),
+            "problems_recurring": len(p["recurring"]), "problems_resolved": len(p["resolved"]),
+            "pattern_shifts": len(doc["pattern_shifts"]),
+            "rejected": len(doc["appendix"]["rejected"]),
+            "inconclusive": len(doc["appendix"]["inconclusive"]),
+            "regions_not_collected": len(doc["fleet"]["not_collected"]),
+            "report_version": int(doc["version"])}

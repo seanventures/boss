@@ -23,10 +23,7 @@ Kind = Literal["availability", "latency", "errors", "traffic", "saturation", "qu
 Direction = Literal["up_bad", "down_bad", "both"]
 Plane = Literal["control", "data"]
 
-KINDS: tuple[str, ...] = ("availability", "latency", "errors", "traffic", "saturation", "queue",
-                          "business", "other")
-DIRECTIONS: tuple[str, ...] = ("up_bad", "down_bad", "both")
-PLANES: tuple[str, ...] = ("control", "data")
+from .kinds import DIRECTIONS, KINDS, PLANES  # noqa: E402,F401 — the contract's vocabularies
 
 PARQUET_META_KEY = b"vigil.series"
 PARQUET_FORMAT_VERSION = 1

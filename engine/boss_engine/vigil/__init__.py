@@ -31,4 +31,9 @@ Modules:
 - ``regions``: the region catalogue, groups, rules, discovery and selector resolution.
 - ``settings_store``: the org's Vigil settings in Postgres, versioned, with history.
 - ``operations``: the repo-less Operations project per org.
+- ``pipeline``, ``capabilities``, ``catalogue``: the workflow's steps (S4), each on the run folder.
+- ``tasks``, ``sources_config``, ``publish``: tasks and runs, configured sources (allowlisted),
+  Confluence publishing by reference (S4).
+- ``report``, ``render``, ``verify``, ``impact``, ``engines``: the report and its formats, the
+  deterministic validation checks, ticket matching (S5) and the agents' engines (S4).
 """

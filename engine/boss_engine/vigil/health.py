@@ -607,23 +607,18 @@ def _rollup(name: str, parts: list[tuple[str, Optional[float], Optional[float], 
                         partial=unknown_w > 0, why=why, availability_target=goal)
 
 
-def compute_health(series_list: Sequence[Series], findings: Sequence[Finding],
-                   settings: Optional[VigilSettings] = None, *,
-                   regions: Optional[Mapping[str, RegionInfo]] = None,
-                   skills: Sequence[Mapping[str, Any]] = ()) -> HealthReport:
-    """Score every unit, then roll up to regions, groups and the fleet (see module doc).
-
-    ``series_list``: the report-period series. ``findings``: from ``detect``. ``regions``:
-    region -> RegionInfo (tier, groups, traffic weight). ``skills``: parsed health skills; a
-    skill with problems (see :func:`validate_skill`) raises ``ValueError``.
-    """
+def compute_units(series_list: Sequence[Series], findings: Sequence[Finding],
+                  settings: Optional[VigilSettings] = None, *,
+                  skills: Sequence[Mapping[str, Any]] = ()) -> tuple[list[UnitHealth], list[dict]]:
+    """Score every unit (service in a region) and say which models did it. A region shard can
+    call this on its own series alone; :func:`rollup` joins the shards' units (S4 fan-in, which
+    then never needs the raw series)."""
     settings = settings or VigilSettings()
     for sk in skills:
         problems = validate_skill(sk)
         if problems:
             raise ValueError(f"health skill {sk.get('name')!r}: " + "; ".join(problems))
     base = standard_model(settings.health)
-    regions = dict(regions or {})
     units_s: dict[tuple, list[Series]] = {}
     for s in series_list:
         units_s.setdefault((s.key.region or "", s.key.service or ""), []).append(s)
@@ -639,7 +634,27 @@ def compute_health(series_list: Sequence[Series], findings: Sequence[Finding],
             warnings.simplefilter("ignore", RuntimeWarning)
             units.append(_unit(reg or None, svc or None, units_s[(reg, svc)],
                                units_f.get((reg, svc), []), model))
+    return units, [models[k] for k in sorted(models)]
 
+
+def unit_from_dict(d: Mapping[str, Any]) -> UnitHealth:
+    """A unit as :meth:`HealthReport.to_dict` wrote it (None stays None)."""
+    allowed = UnitHealth.__dataclass_fields__
+    return UnitHealth(**{k: v for k, v in d.items() if k in allowed})
+
+
+def rollup(units: Sequence[UnitHealth], models: Sequence[Mapping[str, Any]],
+           settings: Optional[VigilSettings] = None, *,
+           regions: Optional[Mapping[str, RegionInfo]] = None) -> HealthReport:
+    """Units -> regions -> groups -> fleet (see module doc). Units may come from several
+    shards; the result is the same as :func:`compute_health` over all their series."""
+    settings = settings or VigilSettings()
+    base = standard_model(settings.health)
+    regions = dict(regions or {})
+    units = sorted(units, key=lambda u: (u.region or "", u.service or ""))
+    seen: dict[tuple, dict] = {}
+    for m in models:
+        seen[(m.get("name"), m.get("version"))] = dict(m)
     cut = base.grades
     roll = dict(target=base.availability_target, cap=base.cap)
     by_region: dict[str, list[UnitHealth]] = {}
@@ -669,5 +684,19 @@ def compute_health(series_list: Sequence[Series], findings: Sequence[Finding],
                                regions.get(r.name, RegionInfo()).tier) for r in region_rows],
                     cut, worst_tier0=False, **roll,
                     targets=[r.availability_target for r in region_rows])
-    return HealthReport(units=units, regions=region_rows, groups=group_rows, fleet=fleet,
-                        models=[models[k] for k in sorted(models)])
+    return HealthReport(units=list(units), regions=region_rows, groups=group_rows, fleet=fleet,
+                        models=[seen[k] for k in sorted(seen, key=lambda k: (str(k[0]), str(k[1])))])
+
+
+def compute_health(series_list: Sequence[Series], findings: Sequence[Finding],
+                   settings: Optional[VigilSettings] = None, *,
+                   regions: Optional[Mapping[str, RegionInfo]] = None,
+                   skills: Sequence[Mapping[str, Any]] = ()) -> HealthReport:
+    """Score every unit, then roll up to regions, groups and the fleet (see module doc).
+
+    ``series_list``: the report-period series. ``findings``: from ``detect``. ``regions``:
+    region -> RegionInfo (tier, groups, traffic weight). ``skills``: parsed health skills; a
+    skill with problems (see :func:`validate_skill`) raises ``ValueError``.
+    """
+    units, models = compute_units(series_list, findings, settings, skills=skills)
+    return rollup(units, models, settings, regions=regions)

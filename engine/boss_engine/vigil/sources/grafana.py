@@ -54,6 +54,8 @@ class GrafanaMetricSource:
     """One Grafana datasource (by uid and type) behind one Grafana."""
 
     kind = "grafana"
+    #: Set by vigil.sources_config for a user-configured source: every request re-checks it.
+    allowed_hosts: Optional[tuple[str, ...]] = None
 
     def __init__(self, base_url: str, *, datasource_uid: str = "", datasource_type: str = "prometheus",
                  bearer_env: str = "", name: str = "", timeout_s: float = 30.0,
@@ -80,6 +82,10 @@ class GrafanaMetricSource:
         self._limiter = RateLimiter(rate_limit_per_s)
 
     # -- wire ----------------------------------------------------------------
+    def _allow(self) -> dict[str, Any]:
+        """The allowlist re-check on every request, for a user-configured source only."""
+        return {} if self.allowed_hosts is None else {"allowed_hosts": self.allowed_hosts}
+
     def _headers(self) -> dict[str, str]:
         from ...services.telemetry_connectors import _auth_headers
 
@@ -96,7 +102,8 @@ class GrafanaMetricSource:
             url += "?" + urllib.parse.urlencode(params)
         return http_json(url, method="POST" if body is not None else "GET", body=body,
                          headers=self._headers(), timeout_s=self._caps.timeout_s,
-                         source=self.name)
+                         source=self.name,
+                         **self._allow())
 
     # -- dashboards (used by grafana_import) ---------------------------------
     def fetch_dashboard(self, uid_or_url: str) -> dict[str, Any]:

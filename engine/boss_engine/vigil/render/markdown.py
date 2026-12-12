@@ -1,0 +1,105 @@
+"""The report as Markdown: what the Confluence publish flow proposes, and a plain-text copy."""
+from __future__ import annotations
+
+from typing import Any, Mapping, Optional
+
+
+def _pct(x: Optional[float]) -> str:
+    return "—" if x is None else f"{x * 100:.3f}%"
+
+
+def _n(x: Optional[float]) -> str:
+    return "—" if x is None else f"{x:.0f}"
+
+
+def _cell(x: Any) -> str:
+    return str("" if x is None else x).replace("|", "\\|").replace("\n", " ")
+
+
+def render(doc: Mapping[str, Any]) -> str:
+    f = doc["fleet"]
+    name = doc["task"].get("name") or "Health & anomaly report"
+    lines = [f"# {name} · v{doc['version']}", "",
+             f"{doc['period']['start']} → {doc['period']['end']} · available until "
+             f"{doc.get('available_until')}", ""]
+    if doc.get("dry_run"):
+        lines += ["> Dry run on a sample of regions: not published.", ""]
+    if doc.get("summary"):
+        lines += [doc["summary"], ""]
+    lines += ["## Fleet health", "",
+              f"- **Grade:** {f['grade']} (score {_n(f['score'])})",
+              f"- **Availability:** {_pct(f['availability'])} (last week "
+              f"{_pct(f['availability_last_week'])}, 4-week average {_pct(f['availability_4w_avg'])})",
+              f"- **Regions collected:** {f['regions_collected']} of {f['regions_total']}"]
+    if f["not_collected"]:
+        lines.append("- **Not collected:** " + ", ".join(
+            f"{n['region']} ({n['reason']})" for n in f["not_collected"]))
+    lines += ["", "## Region groups", "",
+              "| Group | Grade | Score | Worst region | Availability (data) | Availability (control) |",
+              "|---|---|---|---|---|---|"]
+    for g in doc["groups"]:
+        lines.append(f"| {_cell(g['name'])} | {g['grade']} | {_n(g['score'])} | "
+                     f"{_cell(g['worst_region'])} | {_pct(g['availability_data'])} | "
+                     f"{_pct(g['availability_control'])} |")
+    days = doc["heatmap"].get("days") or []
+    if days:
+        lines += ["", "## Health by region and day", "",
+                  "| Region | " + " | ".join(d[5:] for d in days) + " |",
+                  "|---|" + "---|" * len(days)]
+        for row in doc["heatmap"].get("rows") or []:
+            lines.append(f"| {_cell(row['region'])} | " + " | ".join(
+                f"{c.get('grade', 'Unknown')} {_n(c.get('score'))}" for c in row["cells"]) + " |")
+    probs = doc["problems"]
+    for key, heading in (("new", "New problems"), ("ongoing", "Ongoing problems"),
+                         ("recurring", "Recurring problems")):
+        lines += ["", f"## {heading} ({len(probs[key])})", ""]
+        if not probs[key]:
+            lines.append("None.")
+        for p in probs[key]:
+            lines += [f"### {p['title']}", "",
+                      f"Severity {p['severity']} · {p['verdict']} · {p['status']} · regions: "
+                      f"{', '.join(p['regions'])}", "",
+                      f"{p['start']} → {p['end']}", "",
+                      "| Region | Service | Signal | What | Start | Severity | Verdict |",
+                      "|---|---|---|---|---|---|---|"]
+            for x in p["findings"]:
+                lines.append(f"| {_cell(x['region'])} | {_cell(x['service'])} | "
+                             f"{_cell(x['signal'])} | {x['kind']} {x['direction']} | {x['start']} "
+                             f"| {x['severity']} | {x['verdict']} |")
+            if p.get("tickets"):
+                lines += ["", "Tickets: " + ", ".join(f"{t.get('key')} {t.get('title')}"
+                                                      for t in p["tickets"])]
+            rc = p.get("root_cause")
+            lines += ["", f"Root cause: {rc.get('summary') if isinstance(rc, dict) else rc}"
+                      if rc else "Root cause: not investigated yet.", ""]
+    lines += ["", f"## Resolved since the last report ({len(probs['resolved'])})", ""]
+    lines += [f"- {r.get('id')}" for r in probs["resolved"]] or ["None."]
+    lines += ["", f"## Weekly pattern shifts ({len(doc['pattern_shifts'])})", ""]
+    lines += [f"- {s['region']} · {s['service']} · {s['signal']}: the weekly shape moved from "
+              f"{s['start']}" for s in doc["pattern_shifts"]] or ["None."]
+    for key, heading in (("customer_impact", "Customer impact"),
+                         ("changes", "Changes in the period"), ("alert_hygiene", "Alert hygiene")):
+        lines += ["", f"## {heading}", ""]
+        lines += [f"- {i.get('title') if isinstance(i, dict) else i}" for i in doc[key]] or \
+            ["Nothing recorded."]
+    lines += ["", "## Actions", ""]
+    lines += [f"- {a['action']}: {a['why']}" for a in doc["actions"]] or ["No actions."]
+    ap = doc["appendix"]
+    lines += ["", "## Appendix", "", f"**Method.** {ap['method'].get('detectors')}.", "",
+              "**Health model:** " + ", ".join(f"{m.get('name')} v{m.get('version')}"
+                                               for m in ap["health_models"]), ""]
+    for key, heading in (("inconclusive", "Inconclusive anomalies"),
+                         ("rejected", "Rejected anomalies")):
+        lines += [f"**{heading} ({len(ap[key])})**", ""]
+        lines += [f"- {r['region']} · {r['service']} · {r['signal']} at {r['start']}"
+                  for r in ap[key]] or ["None."]
+        lines.append("")
+    lines += ["**Coverage**", "", "| Region | Status | Series | Gaps |", "|---|---|---|---|"]
+    for c in ap["coverage"]:
+        lines.append(f"| {_cell(c.get('region'))} | {_cell(c.get('status'))} "
+                     f"{_cell(c.get('reason') or '')} | {_cell(c.get('series'))} | "
+                     f"{_cell(c.get('gap_buckets'))} |")
+    cost = ap.get("cost") or {}
+    lines += ["", f"**Cost:** {cost.get('tokens', 0)} tokens, ${float(cost.get('usd') or 0):.2f}.",
+              "", f"*{ap['retention']}*", ""]
+    return "\n".join(lines)
