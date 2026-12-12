@@ -904,7 +904,8 @@ const STEP_WORDS: Record<string, { name: string; model: boolean }> = {
 
 /** A duration in a few characters: "3 s", "4 m 10 s", "1 h 2 m". */
 export function durationText(s: number | null | undefined): string {
-  if (s === null || s === undefined || !Number.isFinite(s) || s <= 0) return "—";
+  if (s === null || s === undefined || !Number.isFinite(s) || s < 0) return "—";
+  if (s < 1) return "<1 s";
   if (s < 60) return `${Math.round(s)} s`;
   if (s < 3600) return `${Math.floor(s / 60)} m ${Math.round(s % 60)} s`;
   return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} m`;
@@ -920,8 +921,11 @@ export function stepState(status: string): "done" | "running" | "waiting" | "fai
 }
 
 /** The pipeline's step rows as run-view nodes: state, time, tokens and cost per step. */
+const STEP_ORDER = ["scope", "regions", "collect_region", "fan_in", "validate", "impact", "render", "publish", "root_cause", "learn"];
 export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes">) {
-  return view.steps.map((s) => {
+  // The workflow's order (vigil/catalogue.py), whatever order the API lists them in.
+  const rank = (id: string) => { const i = STEP_ORDER.indexOf(id); return i < 0 ? STEP_ORDER.length : i; };
+  return [...view.steps].sort((a, b) => rank(a.step_id) - rank(b.step_id)).map((s) => {
     const w = STEP_WORDS[s.step_id] ?? { name: s.step_id.replace(/_/g, " "), model: false };
     const tok = s.tokens > 0 ? `${s.tokens >= 1000 ? `${(s.tokens / 1000).toFixed(1)}k` : s.tokens} tok · $${s.cost_usd.toFixed(2)}`
       : w.model ? (s.step_id === "root_cause" ? "capped · 0 tok" : "model on ties · 0 tok") : "0 tok";

@@ -228,6 +228,7 @@ describe("what the engine doubts", () => {
 
   it("draws S4's pipeline view: time, tokens and cost per step, and lanes while the run writes", () => {
     const pv = { steps: [
+      { step_id: "learn", kind: "x", status: "pending", started_at: null, completed_at: null, duration_s: 0.2, tokens: 0, cost_usd: 0, attempts: 0, items: 0, last_error: null },
       { step_id: "scope", kind: "x", status: "completed", started_at: null, completed_at: null, duration_s: 3, tokens: 0, cost_usd: 0, attempts: 1, items: 1, last_error: null },
       { step_id: "collect_region", kind: "x", status: "running", started_at: null, completed_at: null, duration_s: 250, tokens: 0, cost_usd: 0, attempts: 1, items: 3, last_error: null },
       { step_id: "validate", kind: "x", status: "completed", started_at: null, completed_at: null, duration_s: 12, tokens: 2400, cost_usd: 0.031, attempts: 2, items: 1, last_error: null },
@@ -237,7 +238,7 @@ describe("what the engine doubts", () => {
       { region: "ap-south-1", tier: 2, index: 2, status: "queued", series: null, findings: null, reason: null, seconds: null },
     ] } as never;
     const nodes = pipelineNodes(pv);
-    expect(nodes.map((n) => [n.name, n.state, n.meta])).toEqual([["Scope", "done", "3 s"], ["Collect + Detect", "running", "4 m 10 s"], ["Validate", "done", "12 s"]]);
+    expect(nodes.map((n) => [n.name, n.state, n.meta])).toEqual([["Scope", "done", "3 s"], ["Collect + Detect", "running", "4 m 10 s"], ["Validate", "done", "12 s"], ["Learn", "todo", "<1 s"]]);
     expect(nodes[1].count).toBe("1 / 3 regions");
     expect(nodes[2].tok).toBe("2.4k tok · $0.03");
     const lanes = lanesFromPipeline((pv as { lanes: never }).lanes, [], {});
