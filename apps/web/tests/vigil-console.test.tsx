@@ -525,6 +525,20 @@ describe("Vigil settings", () => {
     expect(put?.body).toEqual({ expected_version: 1, settings: { holidays: ["2026-12-25", "2027-01-01"] } });
   });
 
+  it("says what failed, why and what to do when the Vigil store check fails", async () => {
+    routes["/v1/vigil/settings"] = { effective: defaults, defaults, org: { version: 1, settings: {}, updated_by: null, updated_at: null } };
+    routes["/v1/vigil/settings/registry"] = registry;
+    routes["/v1/vigil/engines"] = { engines: [] };
+    const { SettingsTab } = await import("../app/vigil/settings");
+    await mount(<SettingsTab projectId="p1" />);
+    await act(async () => { (host.querySelector('[data-testid="vg-store-check"]') as HTMLButtonElement).click(); });
+    for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    const said = host.querySelector('[data-testid="vg-store-health"]')?.textContent ?? "";
+    expect(said).toMatch(/^Couldn't check the Vigil store/);
+    expect(said).toContain("not found");
+    expect(said).toContain("BOSS_VIGIL_ROOT");
+  });
+
   it("will not turn off the last detector a signal kind runs", async () => {
     routes["/v1/vigil/settings"] = { effective: defaults, defaults, org: { version: 0, settings: {}, updated_by: null, updated_at: null } };
     routes["/v1/vigil/settings/registry"] = registry;

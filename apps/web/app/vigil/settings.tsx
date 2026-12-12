@@ -33,6 +33,7 @@ import {
 } from "../../lib/vigil";
 import { Btn, Card, Chip, ReadError, useVigilRead } from "./kit";
 import { vgWrite } from "./write";
+import { couldNot, reasonOf } from "../../lib/action-result";
 import { actorWords } from "../../lib/actor-words";
 import { useIdentity } from "../../components/identity/identity-provider";
 
@@ -529,6 +530,11 @@ function ImpactCard(ctx: Ctx) {
 
 // ── data, retention, parallelism ─────────────────────────────────────────────────────────────
 
+/** What to do when the store check fails: where run data lives, and where it is configured. */
+const STORE_NEXT = "Check that the volume holding BOSS_VIGIL_ROOT is mounted and writable (the local store), or, with "
+  + "BOSS_VIGIL_STORE=s3, that S3_BUCKET, its region and the API's credentials can write under BOSS_VIGIL_S3_PREFIX; "
+  + "then press Check the store again.";
+
 function DataCard(ctx: Ctx) {
   const [health, setHealth] = useState<null | { ok: boolean; error?: string; backend?: string; [k: string]: unknown }>(null);
   const [checking, setChecking] = useState(false);
@@ -537,9 +543,10 @@ function DataCard(ctx: Ctx) {
     try {
       const r = await fetch(storeHealthUrl(), { cache: "no-store" });
       const body = await r.json().catch(() => ({}));
-      setHealth(r.ok ? body : { ok: false, error: String((body as { detail?: unknown }).detail ?? `The API answered ${r.status}.`) });
+      const detail = (body as { detail?: unknown }).detail;
+      setHealth(r.ok ? body : { ok: false, error: typeof detail === "string" ? detail : `the API answered ${r.status}` });
     } catch (e) {
-      setHealth({ ok: false, error: e instanceof Error ? e.message : String(e) });
+      setHealth({ ok: false, error: reasonOf(e) || "the console could not reach the API" });
     }
     setChecking(false);
   };
@@ -551,7 +558,8 @@ function DataCard(ctx: Ctx) {
       {health ? (
         <p className={health.ok ? "vg-note" : "vg-err"} data-testid="vg-store-health" role={health.ok ? undefined : "alert"}>
           {health.ok ? <>The store answered: write, read back and delete all worked{health.backend ? ` (${String(health.backend)})` : ""}.</>
-            : <>The store did not answer: {health.error ?? "unknown error"}</>}
+            : couldNot("check the Vigil store (write, read back and delete a probe file)", health.error,
+                       STORE_NEXT)}
         </p>
       ) : null}
       <Knob path="retention.default_days" ctx={ctx}><NumberIn path="retention.default_days" ctx={ctx} /></Knob>
