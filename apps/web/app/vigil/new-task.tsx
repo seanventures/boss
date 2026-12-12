@@ -24,6 +24,7 @@ import {
 } from "../../lib/vigil";
 import { Btn, Card, Chip, Pill, ReadError, useHere, useVigilRead } from "./kit";
 import { DraftSheet } from "./skill-editor";
+import { NotConnected, useConnections } from "./connections";
 import { vgWrite } from "./write";
 import { useTimezoneSuspects } from "./health-home";
 
@@ -127,7 +128,7 @@ export function NewTask({ projectId, onClose, onCreated }: {
       {step === 3 ? <ModelStep d={d} patch={patch} projectId={projectId} /> : null}
       {step === 4 ? <TryStep d={d} patch={patch} /> : null}
       {step === 5 ? <WhenStep d={d} patch={patch} /> : null}
-      {step === 6 ? <WhereStep d={d} patch={patch} /> : null}
+      {step === 6 ? <WhereStep d={d} patch={patch} projectId={projectId} /> : null}
       {step === 7 ? <DataStep d={d} patch={patch} /> : null}
       {step === 8 ? <ReviewStep d={d} patch={patch} onCreated={onCreated} /> : null}
       <div className="vg-acts">
@@ -267,11 +268,13 @@ function SignalsStep({ d, patch }: StepProps) {
 
 /** + Add a source: a name, a kind and where it is; a credential only as a stored secret
  *  reference (never the credential itself). */
-export function AddSource({ onDone }: { onDone: (sourceId: string | null) => void }) {
+export function AddSource({ onDone, defaultProject = "" }: { onDone: (sourceId: string | null) => void;
+  /** BOSS metrics' project, prefilled (the Operations project, where the demo fleet lands): never typed by hand. */
+  defaultProject?: string }) {
   const [kind, setKind] = useState<SourceKind>("prometheus");
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
-  const [project, setProject] = useState("");
+  const [project, setProject] = useState(defaultProject);
   const [secret, setSecret] = useState("");
   const [busy, setBusy] = useState(false);
   const save = async () => {
@@ -508,7 +511,9 @@ function WhenStep({ d, patch }: StepProps) {
   );
 }
 
-function WhereStep({ d, patch }: StepProps) {
+function WhereStep({ d, patch, projectId }: StepProps & { projectId: string }) {
+  const conn = useConnections(projectId);
+  const none = conn.docs === 0;
   return (
     <Card title="7 · Where it goes" testId="vg-new-where">
       <div className="vg-chips">
@@ -517,6 +522,10 @@ function WhereStep({ d, patch }: StepProps) {
         <Chip on={d.confluence} testId="vg-out-confluence" title="Published as a page; a person approves before anything leaves the team"
               onClick={() => patch({ confluence: !d.confluence })}>Confluence · needs approval</Chip>
       </div>
+      {d.confluence && none ? (
+        <NotConnected what="Confluence" testId="vg-out-no-confluence" focus="documents"
+                      means="The report would have nowhere to go: connect Confluence first, then name its space here." />
+      ) : null}
       {d.confluence ? (
         <div className="vg-form">
           <label className="field"><span>Confluence space</span>
@@ -577,7 +586,9 @@ function ReviewStep({ d, patch, onCreated }: StepProps & { onCreated: (taskId: s
         <dt>Task</dt><dd><b>{d.name}</b>{d.purpose ? <div className="vg-s">{d.purpose}</div> : null}</dd>
         <dt>Signals</dt><dd>{d.signalSet ? `${d.signalSet.name} · ${d.signalSet.signal_count} signals` : <span className="vg-s">none yet</span>}</dd>
         <dt>Regions</dt><dd>{selectorText(d.selector)}</dd>
-        <dt>Health model</dt><dd>Standard (availability first)</dd>
+        <dt>Health model</dt><dd data-testid="vg-review-model">{(d.skills ?? []).length
+          ? `Standard + ${d.skills.length === 1 ? `skill ${d.skills[0]}` : `${d.skills.length} skills (${d.skills.join(", ")})`}`
+          : "Standard (availability first)"}</dd>
         <dt>Covers</dt><dd>
           <select className="input" value={d.periodDays} style={{ maxWidth: 160, minHeight: 30, padding: "4px 8px" }} data-testid="vg-new-period"
                   onChange={(e) => patch({ periodDays: Number(e.target.value) })}>

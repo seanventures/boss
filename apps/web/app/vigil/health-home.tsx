@@ -20,6 +20,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useGate } from "../../components/gated";
 import { PublishReview } from "./confluence";
+import { GettingStarted } from "./getting-started";
+import { FailedRun, endedWithoutReport, newerFailure } from "./failed-run";
+import { NotConnected, useConnections } from "./connections";
 import { CreateFix, FeedbackBar, InvestigateButton, SkillContextCard, reposFor, skillsFor } from "./problem-actions";
 import { useRouter } from "next/navigation";
 import {
@@ -30,12 +33,12 @@ import { AreaHead, Empty, Skeleton, useUrlState, writeUrl, type HeadTab } from "
 import { openDockAbout } from "../../lib/dock-subject";
 import {
   GRADE_TONE, LEARNING_BASELINE_TIP, availText, contentReadError, dayLabel, isLearningBaseline, keptText, manifestUrl,
-  openProblems, periodText, reportUrl, runFileUrl, runsUrl, setLegalHold, severityOf, shortDate, tasksUrl,
+  openProblems, periodText, reportUrl, reportVersions, reportVersionsUrl, runFileUrl, type ReportVersion, runsUrl, setLegalHold, severityOf, shortDate, tasksUrl,
   suspectsFromReport, timezoneSuspect, validationRows,
   type HealthSkillModel, type ReportDoc, type ReportProblem, type Sparkline, type TimezoneSuspect, type VigilManifest, type VigilRun,
 } from "../../lib/vigil";
 import {
-  Btn, Card, GradeLegend, GradeTile, Heatmap, Pill, ReadError, Spark, StoreLine, gradeOfAny, here, useHere, useVigilRead,
+  Btn, Card, Chip, GradeLegend, GradeTile, Heatmap, Pill, ReadError, Spark, StoreLine, gradeOfAny, here, useHere, useVigilRead,
   type HeatRow,
 } from "./kit";
 import { showToast } from "../client-forms";
@@ -82,7 +85,7 @@ export function useTimezoneSuspects(): Record<string, TimezoneSuspect> {
  *  see restricted regions (the API leaves such runs out rather than saying they exist). */
 export const HIDDEN_RUN = "This run is not there: it was removed, or it covers restricted regions you are not allowed to see.";
 
-export function HealthHome({ actor, incidents, sre }: {
+export function HealthHome({ projectId, actor, incidents, sre }: {
   projectId: string; actor: string; incidents?: React.ReactNode; sre?: React.ReactNode;
 }) {
   const router = useRouter();
@@ -100,6 +103,8 @@ export function HealthHome({ actor, incidents, sre }: {
   const readable = all.filter((r) => r.status === "complete" && r.available);
   const latest = latestReadable(all);
   const focus = url.run ? all.find((r) => r.run_id === url.run) ?? null : latest;
+  // N-4: the newest run failed or was stopped, after the last good report. Said on every Vigil tab.
+  const failure = url.run ? null : newerFailure(all, latest);
   const report = useReport(focus?.available && focus.status === "complete" ? focus.run_id : null);
   const doc = report.data;
   // ONE WAITING STATE for a deep link: the run index comes first (no run yet is not "no
@@ -142,12 +147,14 @@ export function HealthHome({ actor, incidents, sre }: {
       <ReadError error={runs.error} onRetry={runs.refresh} what="The run index" />
       {url.run && !focus && !waiting ? <p className="vg-note" role="status" data-testid="vg-run-hidden">{HIDDEN_RUN}</p> : null}
       {landOnIncidents ? <Skeleton testId="vg-health-moving" /> : null}
+      {canVigil && failure && !SERVER_TABS.has(url.view) ? <FailedRun run={failure} lastGood={latest} /> : null}
       {!canVigil && !SERVER_TABS.has(url.view) ? null : url.view === "health" ? (
         waiting ? <Skeleton testId="vg-health-loading" />
           : focus && doc ? (
             <FleetOverview run={focus} doc={doc} onOpenReport={() => go({ view: "reports", run: focus.run_id })}
                            onOpenProblem={(id) => go({ view: "problems", problem: id, run: focus.run_id })} />
-          ) : focus ? <NoReportDoc run={focus} error={report.error} onRetry={report.refresh} /> : <NoReportsYet />
+          ) : focus && endedWithoutReport(focus) ? <FailedRun run={focus} testId="vg-focus-failed" />
+          : focus ? <NoReportDoc run={focus} error={report.error} onRetry={report.refresh} /> : failure ? null : <NoReportsYet />
       ) : null}
       {canVigil && url.view === "reports" ? (
         url.run && url.publish ? <PublishReview runId={url.run} consentId={url.publish} decisionId={url.decision} actor={actor}
@@ -157,9 +164,10 @@ export function HealthHome({ actor, incidents, sre }: {
           : <ReportsList runs={all} loading={runs.loading} onOpen={(id) => go({ run: id })} onChanged={runs.refresh} />
       ) : null}
       {canVigil && url.view === "problems" ? (
-        waiting ? <Skeleton testId="vg-problems-loading" /> : !focus ? <NoReportsYet />
+        waiting ? <Skeleton testId="vg-problems-loading" /> : !focus ? (failure ? null : <NoReportsYet />)
+          : endedWithoutReport(focus) ? <FailedRun run={focus} testId="vg-focus-failed" />
           : <ProblemsView run={focus} doc={doc} error={report.error} selected={url.problem} onSelect={(id) => go({ problem: id })}
-                          onChanged={() => { runs.refresh(); report.refresh(); }} />
+                          onChanged={() => { runs.refresh(); report.refresh(); }} projectId={projectId} />
       ) : null}
     </div>
     {/* The folded tabs render beside the Vigil frame, not inside it: exactly the sections and
@@ -188,6 +196,7 @@ export function useRunJson<T>(runId: string | null, path: string) {
 function NoReportsYet() {
   const here = useHere();
   return (
+    <GettingStarted testId="vg-start" fallback={
     <Empty testId="vg-health-empty">
       <div className="vg-col" style={{ alignItems: "flex-start" }}>
         <b>No health report yet.</b>
@@ -200,7 +209,7 @@ function NoReportsYet() {
             <ListChecks size={15} aria-hidden />Regions</a>
         </div>
       </div>
-    </Empty>
+    </Empty>} />
   );
 }
 
@@ -390,13 +399,23 @@ export function ProblemCard({ p, onOpen }: { p: ReportProblem; onOpen: () => voi
   );
 }
 
-function ProblemsView({ run, doc, error, selected, onSelect, onChanged }: {
+function ProblemsView({ run, doc, error, selected, onSelect, onChanged, projectId }: {
   run: VigilRun; doc: ReportDoc | null; error: string | null; selected: string | null; onSelect: (id: string | null) => void; onChanged: () => void;
+  projectId: string;
 }) {
   const problems = openProblems(doc);
   const one = selected ? problems.find((p) => p.id === selected) ?? null : null;
+  // No report, no claim: "no open problems" needs a report that says so (N-4).
+  if (!doc) {
+    return (
+      <div className="vg-col" data-testid="vg-problems">
+        <ReadError error={error} what="This run's problems" />
+        {error ? null : <NoReportDoc run={run} error={null} onRetry={() => {}} />}
+      </div>
+    );
+  }
   if (one) return <ProblemDetail run={run} p={one} onBack={() => onSelect(null)} suspects={suspectsFromReport(doc)}
-                                models={skillsFor(doc?.appendix.health_models, one.services)} onChanged={onChanged} />;
+                                models={skillsFor(doc?.appendix.health_models, one.services)} onChanged={onChanged} projectId={projectId} />;
   return (
     <div className="vg-col" data-testid="vg-problems">
       <ReadError error={error} what="This run's problems" />
@@ -414,8 +433,36 @@ function ProblemsView({ run, doc, error, selected, onSelect, onChanged }: {
 
 /** Screen 7: one problem. Its findings in the order they started, each with its validation
  *  checks; tickets; the root cause and the way to ask for one. */
-function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged = () => {} }: {
-  run: VigilRun; p: ReportProblem; onBack: () => void; suspects?: Record<string, TimezoneSuspect>;
+/** The agent's own reason a root cause failed or came back empty (S5: `reason`/`error`, else the summary). */
+export function rcaReason(card: Record<string, unknown>): string {
+  for (const k of ["agent_reason", "reason", "error", "detail", "summary"]) {
+    const v = card[k];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return "";
+}
+
+/** Who answered: engine · model · cost, and the agent run (linked when the API gives its page). */
+export function RcaMeta({ card }: { card: Record<string, unknown> | null }) {
+  if (!card) return null;
+  const cost = card.cost as { usd?: number; tokens?: number } | number | undefined;
+  const usd = typeof cost === "number" ? cost : cost?.usd;
+  const run = typeof card.agent_run_id === "string" ? card.agent_run_id : "";
+  const href = typeof card.agent_run_url === "string" ? card.agent_run_url : typeof card.agent_run_href === "string" ? card.agent_run_href : "";
+  return (
+    <div className="vg-tags" data-testid="vg-rca-meta">
+      {card.engine ? <span className="vg-tag" title="The engine that ran the root-cause agent">{String(card.engine)}{card.model ? ` · ${String(card.model)}` : ""}</span> : null}
+      {typeof usd === "number" ? <span className="vg-tag">${usd.toFixed(3)}</span> : null}
+      {run ? (href
+        ? <a className="vg-tag" href={href} data-testid="vg-rca-agent-run" title="What the agent read and did, turn by turn">agent run {run.slice(0, 14)}…</a>
+        : <span className="vg-tag vg-mono" data-testid="vg-rca-agent-run" title={`Agent run ${run}`}>agent run {run.slice(0, 14)}…</span>) : null}
+      {run && typeof card.agent_run_status === "string" && card.agent_run_status ? <span className="vg-tag">{card.agent_run_status.replace(/_/g, " ")}</span> : null}
+    </div>
+  );
+}
+
+function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged = () => {}, projectId = null }: {
+  run: VigilRun; p: ReportProblem; onBack: () => void; suspects?: Record<string, TimezoneSuspect>; projectId?: string | null;
   /** The health skills covering this problem's services (report appendix), for its context and fix. */
   models?: HealthSkillModel[]; onChanged?: () => void;
 }) {
@@ -426,6 +473,7 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
   const t0 = findings[0]?.start_ts;
   const steps = rootCauseSteps(p.root_cause);
   const checkRows = validationRows(p);
+  const conn = useConnections(projectId);
   const ask = (question: string) => openDockAbout({ subject: null, question, role: null, history: "push" });
   return (
     <div className="vg-col" data-testid="vg-problem">
@@ -486,7 +534,7 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
               </div>
               {typeof p.root_cause?.suggested_fix === "string" && p.root_cause.suggested_fix
                 ? <p className="vg-note" data-testid="vg-rca-fix"><b>Suggested fix:</b> {p.root_cause.suggested_fix as string}</p> : null}
-              {p.root_cause?.engine ? <span className="vg-sub">{String(p.root_cause.engine)}{p.root_cause.model ? ` · ${String(p.root_cause.model)}` : ""}</span> : null}
+              <RcaMeta card={p.root_cause} />
               {run.tombstone ? null : (
                 <div className="vg-acts">
                   <CreateFix runId={run.run_id} p={p} repos={reposFor(models, p.services)} />
@@ -496,15 +544,13 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
             </>
           ) : (
             <>
-              <p className="vg-note" data-testid="vg-rca-none">{p.root_cause
-                ? `${p.root_cause.status === "failed" ? "The investigation could not run" : "The investigation found no root cause"}`
-                  + `${typeof p.root_cause.summary === "string" && p.root_cause.summary ? `: ${p.root_cause.summary}` : "."}`
-                  + `${p.root_cause.engine ? ` (${String(p.root_cause.engine)}${p.root_cause.model ? ` · ${String(p.root_cause.model)}` : ""})` : ""}`
-                : "No root cause yet. Critical problems get one on their own (at most 3 a run); the rest wait for a click."}</p>
-              {p.root_cause?.agent_run_id ? (
-                <span className="vg-sub" data-testid="vg-rca-agent-run" title="The agent run that answered: open it in Activity to see each turn">
-                  Agent run {String(p.root_cause.agent_run_id)}{p.root_cause.agent_run_status ? ` · ${String(p.root_cause.agent_run_status)}` : ""}</span>
-              ) : null}
+              {p.root_cause ? (
+                <p className="vg-err" role="status" data-testid="vg-rca-none">
+                  <b>{p.root_cause.status === "failed" ? "The investigation could not run" : "The investigation found no root cause"}</b>
+                  {rcaReason(p.root_cause) ? <>: {rcaReason(p.root_cause)}</> : "."}
+                </p>
+              ) : <p className="vg-note" data-testid="vg-rca-none">No root cause yet. Critical problems get one on their own (at most 3 a run); the rest wait for a click.</p>}
+              {p.root_cause ? <RcaMeta card={p.root_cause} /> : null}
               <div className="vg-acts">
                 {run.tombstone ? null : <InvestigateButton runId={run.run_id} problemId={p.id} again={Boolean(p.root_cause)} onDone={onChanged} />}
                 <Btn icon={ChatCircleDots} testId="vg-problem-ask-rca"
@@ -521,7 +567,10 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
               <span className="vg-mono">{String(t.key ?? "")}</span><span>{String(t.title ?? "")}</span>
               {typeof t.url === "string" ? <a className="text-link" href={t.url} target="_blank" rel="noreferrer"><ArrowSquareOut size={12} aria-hidden /></a> : null}
             </div>
-          )) : <p className="vg-note">No tickets in the window share a service, region or error signature.</p>}
+          )) : conn.tickets === 0 ? (
+            <NotConnected what="ticket system" testId="vg-impact-no-tickets" focus="ticket_systems"
+                          means="Customer impact is read from tickets (Jira, Linear, GitHub Issues, Azure DevOps or Plane), so this problem's impact is unknown, not zero." />
+          ) : <p className="vg-note">No tickets in the window share a service, region or error signature.</p>}
         </Card>
       </div>
       <SkillContextCard models={models} services={p.services} />
@@ -629,7 +678,25 @@ function HoldButton({ run, onChanged }: { run: VigilRun; onChanged: () => void }
 function ReportView({ run, doc, versions, onBack, onVersion, onChanged }: {
   run: VigilRun; doc: ReportDoc | null; versions: VigilRun[]; onBack: () => void; onVersion: (runId: string) => void; onChanged: () => void;
 }) {
-  const f = doc?.fleet;
+  // EVERY VERSION OF THIS RUN'S REPORT (acceptance D-10): v1, then v2 after root cause, ... each
+  // opened from the run's sealed files (report/vN.*) through the same sandboxed run-file route.
+  // S4's versions route; before it, the run's manifest.
+  const listed = useVigilRead<{ versions: ReportVersion[] }>(run.available ? reportVersionsUrl(run.run_id) : null, 300_000);
+  const manifest = useRunManifest(run.available && listed.errorStatus === 404 ? run.run_id : null);
+  const [picked, setPicked] = useState<number | null>(null);
+  const own = listed.data ? listed.data.versions.map((v) => v.version) : reportVersions(manifest.data?.manifest ?? null);
+  const latest = own[0] ?? run.version;
+  const ver = picked !== null && own.includes(picked) ? picked : latest;
+  const old = ver !== latest;
+  const viaApi = Boolean(listed.data);
+  const oldDoc = useVigilRead<ReportDoc>(old ? (viaApi ? `${reportUrl(run.run_id, "json")}?version=${ver}` : runFileUrl(run.run_id, `report/v${ver}.json`)) : null, 300_000);
+  const shown = old ? oldDoc.data ?? null : doc;
+  const f = shown?.fleet;
+  const fileOf = (ext: "html" | "md" | "confluence.xml") => {
+    const fmt = ext === "md" ? "markdown" : ext === "confluence.xml" ? "confluence" : "html";
+    if (!old) return reportUrl(run.run_id, fmt);
+    return viaApi ? `${reportUrl(run.run_id, fmt)}?version=${ver}` : runFileUrl(run.run_id, `report/v${ver}.${ext}`);
+  };
   const sorted = [...versions].sort((a, b) => b.version - a.version);
   return (
     <div className="vg-col" data-testid="vg-report-view">
@@ -644,25 +711,38 @@ function ReportView({ run, doc, versions, onBack, onVersion, onChanged }: {
         </div>
       </div>
       <div className="vg-acts" data-testid="vg-report-actions">
+        {own.length > 1 ? (
+          <div className="vg-chips" role="radiogroup" aria-label="Report version" data-testid="vg-report-versions">
+            {own.map((n) => (
+              <Chip key={n} on={n === ver} onClick={() => setPicked(n)} testId={`vg-report-v${n}`}
+                    title={n === latest ? "The current version" : n === 1 ? "As first rendered" : "An earlier version, before a later root cause or rerender"}>
+                v{n}{n === latest ? " · current" : ""}</Chip>
+            ))}
+          </div>
+        ) : <Pill tone="mut">v{latest}</Pill>}
         {sorted.length > 1 ? (
-          <label className="vg-sub">Version{" "}
-            <select className="input" value={run.run_id} onChange={(e) => onVersion(e.target.value)} data-testid="vg-report-version"
+          <label className="vg-sub">Run{" "}
+            <select className="input" value={run.run_id} onChange={(e) => { setPicked(null); onVersion(e.target.value); }} data-testid="vg-report-version"
                     style={{ minHeight: 30, padding: "4px 8px" }}>
-              {sorted.map((r) => <option key={r.run_id} value={r.run_id}>v{r.version} · {shortDate(r.created_at)}</option>)}
+              {sorted.map((r) => <option key={r.run_id} value={r.run_id}>{shortDate(r.created_at)} · v{r.version}</option>)}
             </select>
           </label>
-        ) : <Pill tone="mut">v{run.version}</Pill>}
-        <a className="button secondary vg-sm" href={reportUrl(run.run_id, "html")} target="_blank" rel="noreferrer" data-testid="vg-report-open-new">
+        ) : null}
+        <a className="button secondary vg-sm" href={fileOf("html")} target="_blank" rel="noreferrer" data-testid="vg-report-open-new">
           <ArrowSquareOut size={15} aria-hidden />Open on its own</a>
-        <a className="button secondary vg-sm" href={reportUrl(run.run_id, "markdown")} download data-testid="vg-report-md"
+        <a className="button secondary vg-sm" href={fileOf("md")} download data-testid="vg-report-md"
            title="The same report as Markdown, for a repo or a wiki"><FileText size={15} aria-hidden />Markdown</a>
-        <a className="button secondary vg-sm" href={reportUrl(run.run_id, "confluence")} download data-testid="vg-report-confluence"
+        <a className="button secondary vg-sm" href={fileOf("confluence.xml")} download data-testid="vg-report-confluence"
            title="Confluence storage format; publishing to Confluence goes through an approval"><FileText size={15} aria-hidden />Confluence</a>
         <HoldButton run={run} onChanged={onChanged} />
       </div>
-      {doc?.groups.length ? (
+      {old ? (
+        <p className="vg-note" role="status" data-testid="vg-report-old">You are reading v{ver}, an earlier version.{" "}
+          <button type="button" className="text-link" onClick={() => setPicked(null)}>Back to v{latest}</button></p>
+      ) : null}
+      {shown?.groups.length ? (
         <div className="vg-gcards">
-          {doc.groups.slice(0, 4).map((g) => {
+          {shown.groups.slice(0, 4).map((g) => {
             const grade = gradeOfAny(g.score, g.grade);
             return (
               <section key={g.name} className="vg-card vg-gcard">
@@ -676,12 +756,12 @@ function ReportView({ run, doc, versions, onBack, onVersion, onChanged }: {
       ) : null}
       {/* Sandboxed: the API serves it with a CSP sandbox too, so a report can run nothing. */}
       <iframe className="vg-report-frame" title={`Report ${run.task_id} ${periodText(run.period_start, run.period_end)}`}
-              sandbox="" src={reportUrl(run.run_id, "html")} data-testid="vg-report-frame" />
-      {doc ? (
+              sandbox="" src={fileOf("html")} data-testid="vg-report-frame" />
+      {shown ? (
         <p className="vg-note" data-testid="vg-report-appendix">
-          <b>Appendix.</b> Health model: {doc.appendix.health_models.map((m) => `${m.name ?? "standard"} v${m.version ?? "?"}`).join(", ")}.
-          {" "}Coverage: {doc.fleet.regions_collected}/{doc.fleet.regions_total} regions. Rejected: {doc.appendix.rejected.length}.
-          {" "}Cost {doc.appendix.cost.usd !== undefined ? `$${Number(doc.appendix.cost.usd).toFixed(2)}` : "—"}. <b>{doc.appendix.retention}</b>
+          <b>Appendix.</b> Health model: {shown.appendix.health_models.map((m) => `${m.name ?? "standard"} v${m.version ?? "?"}`).join(", ")}.
+          {" "}Coverage: {shown.fleet.regions_collected}/{shown.fleet.regions_total} regions. Rejected: {shown.appendix.rejected.length}.
+          {" "}Cost {shown.appendix.cost.usd !== undefined ? `$${Number(shown.appendix.cost.usd).toFixed(2)}` : "—"}. <b>{shown.appendix.retention}</b>
         </p>
       ) : null}
       <StoreLine run={run} />

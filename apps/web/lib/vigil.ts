@@ -735,7 +735,8 @@ export type ReportFinding = {
   id: string; kind: string; direction: string; signal: string | null; region: string | null; service: string | null;
   start: string | null; end: string | null; start_ts: number; end_ts: number; observed: number | null; expected: number | null;
   magnitude_rel: number | null; z: number | null; severity: number; detectors: string[]; verdict: string;
-  checks: { name?: string; check?: string; ok?: boolean; passed?: boolean; detail?: string; verdict?: string; [k: string]: unknown }[];
+  /** verify.py Check.as_dict: {check, result: agree | disagree | skipped, detail}. */
+  checks: { check?: string; result?: string; detail?: string; name?: string; ok?: boolean; passed?: boolean; verdict?: string; [k: string]: unknown }[];
   notes: string[];
   /** S5: who settled a disagreement between the checks, and what it said. */
   adjudicated_by?: string | null;
@@ -971,11 +972,24 @@ export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes">) {
     // A lane is finished once it is collected, not collected or failed (the API says "collected").
     const finished = (st: string) => !["queued", "running", "pending", "ready", "leased", "waiting"].includes(st.toLowerCase());
     const done = s.step_id === "collect_region" ? (s.regions_done ?? view.lanes.filter((l) => finished(l.status)).length) : null;
+    const total = s.regions_total ?? view.lanes.length;
+    // Wall-clock time where the step's start and end are known: a fanned-out step's own
+    // duration sums its shards (acceptance D-08: "11 m 37 s" on a 3.5-minute run).
+    const wall = s.started_at && s.completed_at ? (Date.parse(s.completed_at) - Date.parse(s.started_at)) / 1000 : NaN;
     return { key: s.step_id, name: w.name, state: stepState(s.status), model: w.model, tok,
-             meta: durationText(s.duration_s),
-             count: s.step_id === "collect_region" && view.lanes.length ? `${done} / ${view.lanes.length} regions` : s.items > 1 ? `${s.items} items` : undefined,
+             meta: durationText(Number.isFinite(wall) && wall >= 0 ? wall : s.duration_s),
+             count: s.step_id === "collect_region" && total ? `${done} / ${total} regions` : s.items > 1 ? `${s.items} items` : undefined,
              error: s.last_error, attempts: s.attempts };
   });
+}
+
+/** A region lane's state from the pipeline's word for it. */
+export function laneState(status: string): "done" | "running" | "failed" | "queued" {
+  const st = String(status ?? "").toLowerCase();
+  if (["done", "completed", "complete", "collected", "succeeded", "skipped"].includes(st)) return "done";
+  if (["running", "leased", "collecting"].includes(st)) return "running";
+  if (["failed", "not_collected", "deadlettered", "no_data", "error"].includes(st)) return "failed";
+  return "queued";
 }
 
 /** The pipeline's region lanes grouped as the run view draws them (one lane per group, tier order). */
@@ -990,9 +1004,7 @@ export function lanesFromPipeline(lanes: PipelineLane[], catalogue: Pick<VigilRe
     const group = [...groups].sort((a, b) => (groupTiers[a] ?? 9) - (groupTiers[b] ?? 9) || a.localeCompare(b))[0];
     const name = group ?? `Tier ${tier}`;
     const lane = out.get(name) ?? { name, tier: group ? (groupTiers[group] ?? tier) : tier, regions: [] };
-    const st = l.status.toLowerCase();
-    const state = ["done", "completed", "collected"].includes(st) ? "done" : st === "running" ? "running"
-      : ["failed", "not_collected", "deadlettered"].includes(st) ? "failed" : "queued";
+    const state = laneState(l.status);
     lane.regions.push({ key, state });
     out.set(name, lane);
   }
@@ -1043,3 +1055,99 @@ export function skillContextFor(model: HealthSkillModel | null | undefined, serv
   return { repos: (inv.repos ?? []).filter(mine), logs: (inv.logs ?? []).filter(mine), hosts: (inv.hosts ?? []).filter(mine),
            runbooks: (inv.runbooks ?? []).filter(mine), owners: (inv.owners ?? []).filter((o) => mine(o as { service?: string })) };
 }
+
+
+// ── settings: ranges checked in the console before saving; the server's errors said once ───────
+
+export type SettingsProblem = { path: string; label: string; text: string };
+
+function rangeText(v: unknown, lo: number | undefined, hi: number | undefined, unit: string | undefined, integer?: boolean): string | null {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  const u = unit ? ` ${unit}` : "";
+  if (!Number.isFinite(n)) return "must be a number";
+  if (integer && !Number.isInteger(n)) return "must be a whole number";
+  if (lo !== undefined && hi !== undefined && (n < lo || n > hi)) return `must be between ${lo} and ${hi}${u}; it is ${n}`;
+  if (lo !== undefined && n < lo) return `must be at least ${lo}${u}; it is ${n}`;
+  if (hi !== undefined && n > hi) return `must be at most ${hi}${u}; it is ${n}`;
+  return null;
+}
+
+/** One knob's range problem (registry lo/hi), or null. Detector params read the detector's doc. */
+export function knobProblem(reg: SettingsRegistry | null | undefined, path: string, value: unknown): string | null {
+  if (!reg) return null;
+  const m = /^detectors\.[^.]+\.([^.]+)\.params\.([^.]+)$/.exec(path);
+  if (m) {
+    const d = paramDoc(reg, m[1], m[2]);
+    return d ? rangeText(value, d.lo, d.hi, d.unit, d.integer) : null;
+  }
+  const k = knobDoc(reg, path);
+  return k ? rangeText(value, k.lo, k.hi, k.unit) : null;
+}
+
+/** Every out-of-range value in the edited settings, in words, one per field. */
+export function settingsProblems(reg: SettingsRegistry | null | undefined, edited: Record<string, unknown> | null): SettingsProblem[] {
+  if (!reg || !edited) return [];
+  const out: SettingsProblem[] = [];
+  for (const [path, doc] of Object.entries(reg.knobs)) {
+    if (doc.lo === undefined && doc.hi === undefined) continue;
+    if (path.startsWith("tiers.")) {
+      const field = path.slice(6);
+      for (const t of Object.keys((edited.tiers as Record<string, unknown>) ?? {})) {
+        const p = `tiers.${t}.${field}`;
+        const text = knobProblem(reg, p, getIn(edited, p));
+        if (text) out.push({ path: p, label: `Tier ${t}: ${doc.label}`, text });
+      }
+      continue;
+    }
+    const text = knobProblem(reg, path, getIn(edited, path));
+    if (text) out.push({ path, label: doc.label, text });
+  }
+  const dets = (edited.detectors ?? {}) as Record<string, Record<string, unknown>>;
+  for (const [kind, byDet] of Object.entries(dets)) {
+    for (const [det, conf] of Object.entries(byDet ?? {})) {
+      const params = ((conf as { params?: Record<string, unknown> })?.params ?? {}) as Record<string, unknown>;
+      for (const [p, v] of Object.entries(params)) {
+        const path = `detectors.${kind}.${det}.params.${p}`;
+        const text = knobProblem(reg, path, v);
+        if (text) out.push({ path, label: `${kind} › ${det} › ${p}`, text });
+      }
+    }
+  }
+  return out;
+}
+
+/** The server's "invalid Vigil settings: - path: why - path: why" as plain lines: each field named
+ *  in words, and one detector parameter wrong in many signal kinds said once. */
+export function settingsServerErrors(text: string | null | undefined, reg: SettingsRegistry | null | undefined): string[] {
+  const raw = String(text ?? "").replace(/^[^:]*invalid Vigil settings:\s*/i, "");
+  const parts = raw.split(/(?:^|\s+|\n)-\s+(?=[\w.*[\]]+:\s)/).map((x) => x.trim()).filter(Boolean);
+  if (parts.length <= 1 && !/^[\w.[\]]+:\s/.test(parts[0] ?? "")) return raw.trim() ? [raw.trim()] : [];
+  const grouped = new Map<string, { label: string; why: string; kinds: Set<string> }>();
+  for (const part of parts) {
+    const at = part.indexOf(":");
+    const path = part.slice(0, at).trim();
+    const why = part.slice(at + 1).trim().replace(/\s+/g, " ");
+    const m = /^detectors\.([^.]+)\.([^.]+)\.params\.([^.]+)$/.exec(path);
+    const label = m ? `${m[2]} › ${m[3]}` : knobDoc(reg, path)?.label ?? path;
+    const key = `${label}|${why.replace(/,? got .*$/, "")}`;
+    const g = grouped.get(key) ?? { label, why, kinds: new Set<string>() };
+    if (m) g.kinds.add(m[1]);
+    grouped.set(key, g);
+  }
+  return [...grouped.values()].map((g) => `${g.label}${g.kinds.size > 1 ? ` (in ${g.kinds.size} signal kinds)` : g.kinds.size === 1 ? ` (${[...g.kinds][0]})` : ""}: ${g.why}`);
+}
+
+
+/** The report versions a run's folder holds (report/vN.html or .json), newest first. */
+export function reportVersions(manifest: Pick<VigilManifest, "files"> | null | undefined): number[] {
+  const out = new Set<number>();
+  for (const f of manifest?.files ?? []) {
+    const m = /^report\/v(\d+)\.(html|json)$/.exec(f.path);
+    if (m) out.add(Number(m[1]));
+  }
+  return [...out].sort((a, b) => b - a);
+}
+
+export type ReportVersion = { version: number; current: boolean; formats: Record<string, { bytes: number; url: string }> };
+export const reportVersionsUrl = (runId: string) => `${VIGIL}/reports/${enc(runId)}/versions`;

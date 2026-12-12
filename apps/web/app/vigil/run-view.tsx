@@ -21,10 +21,11 @@ import { ArrowLeft, FlowArrow } from "@phosphor-icons/react";
 import { Empty, Skeleton } from "../infra/kit";
 import {
   contentReadError, fmtBytes, groupsUrl, lanesFor, lanesFromPipeline, periodText, pipelineNodes, regionsInScope, regionsUrl,
-  runFileUrl, runUrl, settingsUrl, stepsFromFiles, taskPipelineUrl, taskRunsUrl,
+  runFileUrl, runUrl, settingsUrl, stepsFromFiles, taskPipelineUrl, taskRunsUrl, taskUrl, type VigilTask,
   type PipelineView, type SettingsView, type TaskRun, type VigilGroup, type VigilRegion, type VigilRun,
 } from "../../lib/vigil";
 import { Btn, Card, Lanes, Pill, Pipeline, ReadError, StoreLine, useHere, useVigilRead } from "./kit";
+import { NotConnected, useConnections } from "./connections";
 import { HIDDEN_RUN, RunState, countsText, useRunJson, useRunManifest, useTaskNames } from "./health-home";
 
 /** The file-derived step that holds each pipeline step's evidence once the folder is sealed. */
@@ -33,7 +34,7 @@ const EVIDENCE: Record<string, string> = {
   root_cause: "rca",
 };
 
-export function RunView({ runId, workflowRunId, taskId, onBack }: {
+export function RunView({ runId, workflowRunId, taskId, projectId, onBack }: {
   runId: string | null; workflowRunId?: string | null; taskId?: string | null; projectId: string; onBack: () => void;
 }) {
   const here = useHere();
@@ -54,6 +55,11 @@ export function RunView({ runId, workflowRunId, taskId, onBack }: {
   const groups = useVigilRead<{ groups: VigilGroup[] }>(groupsUrl(), 300_000);
   const settings = useVigilRead<SettingsView>(settingsUrl(), 300_000);
   const [step, setStep] = useState<string | null>(null);
+  // THE PUBLISH STEP SAYS WHY (acceptance D-22): a task that publishes to Confluence with no
+  // Confluence connected gets the way to connect one, not a silent skip.
+  const taskDef = useVigilRead<{ task: VigilTask }>(task ? taskUrl(task) : null, 300_000);
+  const conn = useConnections(projectId);
+  const wantsConfluence = Boolean(taskDef.data?.task.definition?.outputs?.confluence);
 
   if ((runId && run.loading) || (!r && wfr && pipeline.loading)) return <Skeleton testId="vg-run-loading" />;
   if (!r && !pv) {
@@ -108,6 +114,10 @@ export function RunView({ runId, workflowRunId, taskId, onBack }: {
       <ReadError error={pipeline.errorStatus === 404 ? null : pipeline.error} onRetry={pipeline.refresh} what="The run's steps" />
       <ReadError error={contentReadError(manifest.errorStatus, manifest.error)} onRetry={manifest.refresh} what="This run's files" />
       <Pipeline nodes={nodes} selected={step} onSelect={(k) => setStep((cur) => (cur === k ? null : k))} />
+      {wantsConfluence && conn.docs === 0 ? (
+        <NotConnected what="Confluence" testId="vg-run-no-confluence" focus="documents"
+                      means="This task publishes to Confluence, so the Publish step has nowhere to send the report; it stays in Health & Reports." />
+      ) : null}
       {shown ? (
         <Card title={`${shown.name}: evidence`} sub={shown.model ? "may call a model" : "no model"} testId="vg-run-evidence">
           {shown.error ? <p className="vg-err" role="alert">{shown.error}</p> : null}
