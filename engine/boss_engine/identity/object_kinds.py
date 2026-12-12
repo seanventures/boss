@@ -229,6 +229,9 @@ KINDS: tuple[ObjectKind, ...] = (
     ObjectKind("deployment_target", "deployment_targets"),
     # Operation Vigil's run index (BOSSAPP-1675): a run's manifest and files.
     ObjectKind("vigil_run", "vigil_runs", id_column="run_id"),
+    # Operation Vigil S4 (BOSSAPP-1676): a task lives in its org's Operations project; metric
+    # sources and imported signal sets are the org's configuration.
+    ObjectKind("vigil_task", "vigil_tasks"),
     ObjectKind("discovery_run", "discovery_runs"),
     ObjectKind("feedback_thread", "feedback_threads"),
     ObjectKind("improvement_program", "improvement_programs"),
@@ -458,6 +461,8 @@ KINDS: tuple[ObjectKind, ...] = (
                       refuse_ambiguous=True, org_scoped=True),
     # Objects the ORGANISATION owns (OrgKind; object_rules.ORG_SHARED_KINDS for the ones a
     # project-level route may name)
+    OrgKind("vigil_source", "vigil_sources"),
+    OrgKind("vigil_signal_set", "vigil_signal_sets"),
     OrgKind("agent_host", "agent_hosts"),
     OrgKind("agent_host_join_token", "agent_host_join_tokens"),
     OrgKind("agent_replica", "agent_replicas", project="t.project_id"),
@@ -567,7 +572,8 @@ ID_PARAM_KINDS: dict[str, tuple[str, ...]] = {
     "update_copy_id": ("workflow_definition",),
     "delivery_id": ("webhook_delivery", "a2a_delivery"),
     "delivery_run_id": ("deployment_run", "workflow_run"),
-    "task_id": ("task",), "parent_task_id": ("task",), "dependency_task_ids": ("task",),
+    "task_id": ("task", "vigil_task"), "parent_task_id": ("task",),
+    "dependency_task_ids": ("task",),
     "deployment_id": ("stack_deployment",), "deployment_run_id": ("deployment_run",),
     "discovery_run_id": ("discovery_run",),
     "src_id": ("kg_node", "work_item", "task"), "dst_id": ("kg_node", "work_item", "task"),
@@ -613,7 +619,9 @@ ID_PARAM_KINDS: dict[str, tuple[str, ...]] = {
     "skill_id": ("skill_definition",), "skill_ids": ("skill_definition",),
     "slo_id": ("provider_slo_definition",),
     "snapshot_id": ("github_branch_snapshot",),
-    "source_id": ("entitlement_source", "telemetry_source", "toolchain_source"),
+    "source_id": ("entitlement_source", "telemetry_source", "toolchain_source", "vigil_source"),
+    # an Operation Vigil signal set (an imported Grafana dashboard; S4)
+    "set_id": ("vigil_signal_set",),
     "source_ids": ("entitlement_source", "telemetry_source", "toolchain_source"),
     "step_run_id": ("workflow_step_run",),
     "subscription_id": ("event_subscription", "a2a_subscription"),
@@ -731,6 +739,8 @@ _INSTALL = ("an install-wide component (an extension, an infra plugin): one per 
 
 #: Id names that name no project-owned row, each with its reason (explicitly declared non-objects).
 NON_OBJECT_IDS: dict[str, str] = {
+    "signal_id": "a signal's id INSIDE an Operation Vigil signal set (a JSON entry, not a row); "
+                 "the set itself (set_id) is confined",
     "org_id": "the org: must equal the caller's org (checked centrally, object_rules.check_org_ids)",
     **{n: _IDENTITY for n in ("grant_id", "group_id", "group_ids", "idp_id", "identity_id",
                               "invitation_id", "key_id", "passkey_id", "principal_id",
