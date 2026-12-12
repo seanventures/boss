@@ -561,8 +561,10 @@ def check_changes(f: Finding, ctx: Context) -> Check:
         hit = sorted(days & set(ctx.holidays))
         if hit:
             return Check("changes", "disagree", f"a traffic drop on a holiday ({hit[0]})")
+    # A slow problem (a leak, a drift) shows hours after the change that started it.
+    lead = 24 * 3600 if f.kind in ("leak", "pattern_shift", "saturation") else CHANGE_LEAD_S
     near = [c for c in ctx.changes if str(c.get("kind")) in CAUSE_KINDS and _applies(c, f.key)
-            and f.start - CHANGE_LEAD_S <= int(c.get("at") or 0) <= f.end]
+            and f.start - lead <= int(c.get("at") or 0) <= f.end]
     near.sort(key=lambda c: abs(int(f.start) - int(c.get("at") or 0)))
     if near:
         c = near[0]

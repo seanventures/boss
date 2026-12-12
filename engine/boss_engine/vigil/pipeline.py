@@ -900,4 +900,5 @@ def report_cost(verdicts: Iterable[Mapping[str, Any]], rcas: Iterable[Mapping[st
 def _rca_files(folder: Any) -> list[str]:
     base = f"{folder.prefix}/rca/"
     return [i.key[len(folder.prefix) + 1:] for i in folder.store.list(folder.prefix)
-            if i.key.startswith(base) and i.key.endswith(".json")]
+            if i.key.startswith(base) and i.key.endswith(".json")
+            and "/" not in i.key[len(base):]]          # rca/attempts/* are not the cards

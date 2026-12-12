@@ -160,6 +160,47 @@ def repo_changes(connection: Any, app_settings: Any, project_id: str,
     return out
 
 
+def demo_changes(connection: Any, scope: Mapping[str, Any], start: int, end: int
+                 ) -> list[dict[str, Any]]:
+    """The demo fleet's change feed (``vigil.demo.fleet.change_events``) when the task reads the
+    demo floor: a boss_floor source whose project holds the loaded demo."""
+    from sqlalchemy import text as sql
+
+    try:
+        with connection.begin_nested():
+            row = connection.execute(sql(
+                "SELECT kind, config FROM vigil_sources WHERE org_id = :o AND id = :i"),
+                {"o": str(scope.get("org_id") or ""),
+                 "i": str(scope.get("source_id") or "")}).mappings().first()
+            if row is None or row["kind"] != "boss_floor":
+                return []
+            from .demo.load import loaded_end
+
+            demo_end = loaded_end(lambda: _Same(connection),
+                                  str((row["config"] or {}).get("project_id") or ""))
+    except Exception:  # noqa: BLE001 — no demo here
+        return []
+    if not demo_end:
+        return []
+    from .demo.fleet import change_events
+
+    return [e for e in change_events(int(demo_end))
+            if start - LEAD_S <= int(e["at"]) <= end]
+
+
+class _Same:
+    """A context manager handing back the caller's connection (demo.load._connect_of)."""
+
+    def __init__(self, connection: Any) -> None:
+        self.connection = connection
+
+    def __enter__(self) -> Any:
+        return self.connection
+
+    def __exit__(self, *exc: Any) -> bool:
+        return False
+
+
 def collect(connection: Any, app_settings: Any, scope: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Every known change around the scope's period, oldest first, at most MAX_EVENTS."""
     start, end = int(scope["period"]["start"]), int(scope["period"]["end"])
@@ -172,6 +213,7 @@ def collect(connection: Any, app_settings: Any, scope: Mapping[str, Any]) -> lis
                                skills, start, end)
     except Exception:  # noqa: BLE001
         pass
+    events += demo_changes(connection, scope, start, end)
     for feed in FEEDS:
         try:
             events += list(feed(connection, app_settings, scope, start, end) or [])

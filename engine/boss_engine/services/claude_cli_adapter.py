@@ -57,6 +57,29 @@ def _unwrapped_final(text: str) -> str:
     return protocol_reply.prose_of_final(obj) or str(obj.get("thought") or "").strip() or text
 
 
+def _with_answer_fields(final: str, obj: dict) -> str:
+    """THE STRUCTURED ANSWER SURVIVES THE PROTOCOL (Operation Vigil acceptance, 2026-12-12).
+
+    An agent step asks its agent to end with ONE JSON object — its outcome and the fields the
+    step needs (agent_steps.OUTCOME_ASK). On a CLI brain the model answers inside the tool
+    protocol and puts those keys BESIDE "thought" and "final":
+
+        {"thought": "...", "final": "Verdict: confirmed ...", "outcome": "completed",
+         "verdict": "confirmed", "reason": "..."}
+
+    Only "final" was kept, so every declared outcome and every asked-for field was dropped and
+    the step read no answer (every Vigil root cause, on Codex and on Claude). The keys the
+    protocol does not own are appended to the answer as one JSON object, unless "final" already
+    is or ends with that object."""
+    extra = {k: v for k, v in obj.items() if k not in protocol_reply.PROTOCOL_KEYS}
+    if not extra:
+        return final
+    tail = _first_json_object(final[final.rfind("{"):]) if "{" in final else None
+    if isinstance(tail, dict) and set(extra) <= set(tail):
+        return final
+    return f"{final}\n{json.dumps(extra)}" if final.strip() else json.dumps(extra)
+
+
 def _first_json_object(text: str) -> Optional[dict]:
     """Best-effort extraction of the first balanced {...} JSON object."""
     s = _strip_fences(text)
@@ -224,7 +247,8 @@ class CliChatBrain:
             return (
                 "You are the reasoning core of BOSS, an autonomous operations system. "
                 "Continue the conversation below and provide your complete final answer "
-                "as plain text (no JSON, no preamble).\n\n"
+                "as plain text, with no preamble. If the conversation asks you to end with a "
+                "JSON object, end with exactly that JSON object.\n\n"
                 f"=== CONVERSATION ===\n{convo}\n=== END ===\n\nYour final answer:"
             )
         return (
@@ -259,7 +283,9 @@ class CliChatBrain:
             "- You have NO tools of your own here. Do not read files, search, or run "
             "commands yourself — you cannot, and attempting it wastes the turn. The tools "
             "listed above are executed by BOSS after you name them in JSON.\n"
-            "- Keep 'thought' short. Put the actual deliverable in 'final'.\n\n"
+            "- Keep 'thought' short. Put the actual deliverable in 'final'. If the "
+            "conversation asks you to end with a JSON object (an outcome and named fields), "
+            "make 'final' that JSON object itself.\n\n"
             f"=== CONVERSATION SO FAR ===\n{convo}\n=== END CONVERSATION ===\n\n"
             "Reply now with exactly one JSON object for the next step. Output the JSON "
             "directly as your message — do not attempt to use any tool of your own to do it:"
@@ -411,9 +437,11 @@ class CliChatBrain:
             # reached the person as the reply (battle test, retry-existing-step). Its "final"
             # is the answer; a call it can no longer make is dropped and its thought kept.
             text_out = _unwrapped_final(result_text)
+            structure = protocol_reply.parse(result_text)
+            if structure and protocol_reply.PROTOCOL_KEYS & set(structure):
+                text_out = _with_answer_fields(text_out, structure)
             message = {"content": text_out, "tool_calls": None,
                        "raw": {"role": "assistant", "content": text_out}}
-            structure = protocol_reply.parse(result_text)
             if structure and protocol_reply.PROTOCOL_KEYS & set(structure):
                 # The loop must know this was a decision structure, not an answer: its thought
                 # is not one (agent/engine_agent.py asks again for prose).
@@ -469,6 +497,7 @@ class CliChatBrain:
             final = thought or result_text
         if not isinstance(final, str):
             final = json.dumps(final)
+        final = _with_answer_fields(final, obj)
         return (
             {"content": final, "tool_calls": None,
              "raw": {"role": "assistant", "content": final}},
