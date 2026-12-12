@@ -55,6 +55,8 @@ padding:0 6px;border-radius:4px;background:var(--bg);border:1px solid var(--line
 .banner{background:color-mix(in srgb,var(--watch) 18%,transparent);border:1px solid var(--watch);
 border-radius:8px;padding:8px 12px;margin:12px 0}
 footer{margin-top:28px;font-size:12px;color:var(--muted)}
+.rc-chain{display:flex;gap:8px;flex-wrap:wrap}.rc-step{flex:1 1 180px;border:1px solid var(--line);
+border-radius:6px;padding:6px 8px}
 """
 
 
@@ -86,12 +88,46 @@ def _spark(sp: Optional[Mapping[str, Any]], title: str) -> str:
                          window=tuple(sp["window"]) if sp.get("window") else None, title=title)
 
 
+def root_cause_html(rc: Any) -> str:
+    """The root-cause card (S5): cause -> first failure -> impact, then evidence, confidence,
+    the suggested fix and what ran it; a failed or incomplete card says so."""
+    if not rc:
+        return '<p class="muted">Root cause: not investigated yet.</p>'
+    if not isinstance(rc, Mapping):
+        return f"<p><b>Root cause:</b> {_e(rc)}</p>"
+    if rc.get("status") in ("failed", "incomplete") or not rc.get("cause"):
+        return f'<p class="muted">Root cause: {_e(rc.get("summary") or "not found")}</p>'
+    conf = rc.get("confidence")
+    chain = "".join(
+        f'<div class="rc-step"><span class="muted">{label}</span><br>{_e(rc.get(k))}</div>'
+        for label, k in (("Cause", "cause"), ("First failure", "first_failure"),
+                         ("Impact", "impact")))
+    ev = "".join(
+        f"<li>{_e(e.get('kind'))}: "
+        + (f'<a href="{_e(e.get("ref"))}">{_e(e.get("title") or e.get("ref"))}</a>'
+           if str(e.get("ref") or "").startswith(("http://", "https://", "#"))
+           else f"{_e(e.get('title'))} {_e(e.get('ref'))}") + "</li>"
+        for e in rc.get("evidence") or [])
+    cost = rc.get("cost") or {}
+    return (f'<div class="rc"><p><b>Root cause</b> · {_e(rc.get("status"))}'
+            + (f" · confidence {float(conf):.0%}" if isinstance(conf, (int, float)) else "")
+            + f'</p><div class="rc-chain">{chain}</div>'
+            + (f"<p><b>Suggested fix:</b> {_e(rc.get('suggested_fix'))}</p>"
+               if rc.get("suggested_fix") else "")
+            + (f"<p><b>Evidence</b></p><ul>{ev}</ul>" if ev else "")
+            + f'<p class="muted">{_e(rc.get("engine"))}'
+            + (f" · {_e(rc.get('model'))}" if rc.get("model") else "")
+            + (f" · {_e(cost.get('tokens'))} tokens, ${float(cost.get('usd') or 0):.2f}"
+               if cost else "") + "</p></div>")
+
+
 def _problem(p: Mapping[str, Any]) -> str:
-    tickets = "".join(f"<li>{_e(t.get('key'))} {_e(t.get('title'))}</li>"
-                      for t in p.get("tickets") or [])
-    rc = p.get("root_cause")
-    rc_html = (f"<p><b>Root cause:</b> {_e(rc.get('summary') if isinstance(rc, dict) else rc)}</p>"
-               if rc else '<p class="muted">Root cause: not investigated yet.</p>')
+    tickets = "".join(
+        f"<li>{_e(t.get('key'))} {_e(t.get('title'))}"
+        + (f' <span class="muted">({_e("; ".join(t.get("reasons") or []))})</span>'
+           if t.get("reasons") else "") + "</li>"
+        for t in p.get("tickets") or [])
+    rc_html = root_cause_html(p.get("root_cause"))
     rows = "".join(
         f"<tr><td>{_e(f['region'])}</td><td>{_e(f['service'])}</td><td>{_e(f['signal'])}</td>"
         f"<td>{_e(f['kind'])} {_e(f['direction'])}</td><td>{_e(f['start'])}</td>"
@@ -215,8 +251,16 @@ def render(doc: Mapping[str, Any]) -> str:
                          "period"), ("alert_hygiene", "Alert hygiene")):
         items = doc[key]
         out.append(f"<h2>{heading}</h2>")
-        out.append("<ul>" + "".join(f"<li>{_e(i.get('title') or i)}</li>" for i in items)
-                   + "</ul>" if items else '<p class="muted">Nothing recorded.</p>')
+        out.append("<ul>" + "".join(
+            f"<li>{_e((i.get('key') + ' ') if i.get('key') else '')}{_e(i.get('title') or i)}"
+            + (f' <span class="muted">({_e("; ".join(i.get("reasons") or []))})</span>'
+               if isinstance(i, Mapping) and i.get("reasons") else "") + "</li>"
+            for i in items) + "</ul>" if items else '<p class="muted">Nothing recorded.</p>')
+        if key == "customer_impact" and doc.get("customer_impact_spikes"):
+            out.append("<p><b>Ticket spikes no problem explains</b></p><ul>" + "".join(
+                f"<li>{_e(sp['start'])}: {_e(sp['count'])} tickets (usually "
+                f"{_e(sp['usual_per_hour'])}/h) {_e(', '.join(sp.get('common_words') or []))}"
+                "</li>" for sp in doc["customer_impact_spikes"]) + "</ul>")
     out.append("<h2>Actions</h2>")
     out.append("<ul>" + "".join(f"<li>{_e(a['action'])}: {_e(a['why'])}</li>"
                                 for a in doc["actions"]) + "</ul>"

@@ -161,11 +161,13 @@ def history(connection: Any, org_id: str, *, limit: int = 50) -> list[dict[str, 
 
 
 def put_org(connection: Any, org_id: str, settings: Any, *, actor: str,
-            expected_version: Optional[int] = None, **engine_kw: Any) -> dict[str, Any]:
+            expected_version: Optional[int] = None, check_engines: bool = True,
+            **engine_kw: Any) -> dict[str, Any]:
     """Save the org's overrides as a new version. `expected_version` (the version the editor
     read) refuses a save over someone else's newer one. The agents' engines and models are
-    checked against this install."""
-    overrides = validate(settings, partial=True, check_engines=True, **engine_kw)
+    checked against this install (`check_engines=False` for a change that does not touch them:
+    feedback's per-series tuning, which must not fail on an engine that is offline today)."""
+    overrides = validate(settings, partial=True, check_engines=check_engines, **engine_kw)
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
                        {"k": f"vigil.settings:{org_id}"})
     current = get_org(connection, org_id)["version"]

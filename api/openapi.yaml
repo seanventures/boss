@@ -63927,6 +63927,311 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/runs/{run_id}/problems/{problem_id}/investigate:
+    post:
+      tags:
+      - vigil
+      summary: Investigate Problem
+      description: 'Root cause on demand for one problem (any severity), on the root-cause engine and
+
+        model from Vigil settings; the report is re-rendered as the period''s next version.'
+      operationId: post_v1_vigil_runs_run_id_problems_problem_id_investigate_d544deb3
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      - name: problem_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Problem Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Investigate Problem V1 Vigil Runs  Run Id  Problems  Problem Id  Investigate
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/runs/{run_id}/problems/{problem_id}/fix:
+    post:
+      tags:
+      - vigil
+      summary: Create Fix
+      description: '"Create fix": a BOSS code task on the owning repository, the root-cause card as its
+
+        brief (a governed build: sandbox, tests, review, a pull request a person merges).'
+      operationId: post_v1_vigil_runs_run_id_problems_problem_id_fix_f422f5ce
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      - name: problem_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Problem Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FixBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Create Fix V1 Vigil Runs  Run Id  Problems  Problem Id  Fix Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/runs/{run_id}/feedback:
+    post:
+      tags:
+      - vigil
+      summary: Give Feedback
+      description: 'Confirm, "not an anomaly" (tunes that series in Vigil settings) or "wrong cause" on
+
+        a finding or problem; a confirmed cause is written to the knowledge graph. Audited.'
+      operationId: post_v1_vigil_runs_run_id_feedback_06703b2a
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/apps__api__app__routers__vigil__FeedbackBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Give Feedback V1 Vigil Runs  Run Id  Feedback Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/health-skills:
+    get:
+      tags:
+      - vigil
+      summary: List Health Skills
+      operationId: get_v1_vigil_health_skills_f2c47aa5
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response List Health Skills V1 Vigil Health Skills Get
+  /v1/vigil/health-skills/schema:
+    get:
+      tags:
+      - vigil
+      summary: Health Skill Schema
+      operationId: get_v1_vigil_health_skills_schema_35cc53fe
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Health Skill Schema V1 Vigil Health Skills Schema Get
+  /v1/vigil/health-skills/demo:
+    get:
+      tags:
+      - vigil
+      summary: Health Skill Demo
+      operationId: get_v1_vigil_health_skills_demo_298b31bc
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Health Skill Demo V1 Vigil Health Skills Demo Get
+  /v1/vigil/health-skills/{skill_key}:
+    get:
+      tags:
+      - vigil
+      summary: Get Health Skill
+      operationId: get_v1_vigil_health_skills_skill_key_b3cd1d85
+      parameters:
+      - name: skill_key
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Skill Key
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Get Health Skill V1 Vigil Health Skills  Skill Key  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/health-skills/draft:
+    post:
+      tags:
+      - vigil
+      summary: Draft Health Skill
+      description: '"Draft with BOSS": the vigil-skill-author agent writes the skill from the org''s own
+
+        dashboards, metrics, repos and logs; BOSS validates it against live data; it waits as a
+
+        diff for a person to approve.'
+      operationId: post_v1_vigil_health_skills_draft_e998e9d8
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillDraftBody'
+        required: true
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Draft Health Skill V1 Vigil Health Skills Draft Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/health-skills/import:
+    post:
+      tags:
+      - vigil
+      summary: Import Health Skill
+      operationId: post_v1_vigil_health_skills_import_17d05387
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillImportBody'
+        required: true
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Import Health Skill V1 Vigil Health Skills Import Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/health-skills/from-repo:
+    post:
+      tags:
+      - vigil
+      summary: Health Skill From Repo
+      operationId: post_v1_vigil_health_skills_from_repo_d93eda17
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillRepoBody'
+        required: true
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Health Skill From Repo V1 Vigil Health Skills From Repo Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/health-skills/validate:
+    post:
+      tags:
+      - vigil
+      summary: Validate Health Skill
+      description: Schema, no-secrets and (with a source) live-data checks; writes nothing.
+      operationId: post_v1_vigil_health_skills_validate_ec5b0867
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SkillValidateBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Validate Health Skill V1 Vigil Health Skills Validate Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/vigil/runs/{run_id}/confluence/{consent_id}:
     get:
       tags:
@@ -103896,6 +104201,20 @@ components:
       - run_id
       - actor
       title: FirstDeployBody
+    FixBody:
+      properties:
+        repo:
+          type: string
+          maxLength: 200
+          title: Repo
+          default: ''
+        project:
+          type: string
+          maxLength: 200
+          title: Project
+          default: ''
+      type: object
+      title: FixBody
     FlowTickRequest:
       properties:
         project_id:
@@ -128669,6 +128988,40 @@ components:
       - project_id
       - enabled
       title: SkillDefinitionSwitchBody
+    SkillDraftBody:
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          minLength: 1
+          title: Name
+        brief:
+          type: string
+          maxLength: 4000
+          title: Brief
+          default: ''
+        services:
+          items:
+            type: string
+          type: array
+          title: Services
+        signal_set_id:
+          type: string
+          title: Signal Set Id
+          default: ''
+        source_id:
+          type: string
+          title: Source Id
+          default: ''
+        as_of:
+          anyOf:
+          - {}
+          - type: 'null'
+          title: As Of
+      type: object
+      required:
+      - name
+      title: SkillDraftBody
     SkillFromFileBody:
       properties:
         project_id:
@@ -128704,6 +129057,30 @@ components:
       required:
       - project_id
       title: SkillFromFileBody
+    SkillImportBody:
+      properties:
+        text:
+          type: string
+          maxLength: 200000
+          minLength: 1
+          title: Text
+        signal_set_id:
+          type: string
+          title: Signal Set Id
+          default: ''
+        source_id:
+          type: string
+          title: Source Id
+          default: ''
+        as_of:
+          anyOf:
+          - {}
+          - type: 'null'
+          title: As Of
+      type: object
+      required:
+      - text
+      title: SkillImportBody
     SkillInvokeRequest:
       properties:
         project_id:
@@ -128756,6 +129133,38 @@ components:
       required:
       - items
       title: SkillListResponse
+    SkillRepoBody:
+      properties:
+        kind:
+          type: string
+          title: Kind
+          default: github
+        locator:
+          type: string
+          maxLength: 500
+          minLength: 3
+          title: Locator
+        ref:
+          type: string
+          title: Ref
+          default: ''
+        signal_set_id:
+          type: string
+          title: Signal Set Id
+          default: ''
+        source_id:
+          type: string
+          title: Source Id
+          default: ''
+        as_of:
+          anyOf:
+          - {}
+          - type: 'null'
+          title: As Of
+      type: object
+      required:
+      - locator
+      title: SkillRepoBody
     SkillSummary:
       properties:
         id:
@@ -128874,6 +129283,30 @@ components:
       required:
       - project_id
       title: SkillToggleRequest
+    SkillValidateBody:
+      properties:
+        text:
+          type: string
+          maxLength: 200000
+          minLength: 1
+          title: Text
+        signal_set_id:
+          type: string
+          title: Signal Set Id
+          default: ''
+        source_id:
+          type: string
+          title: Source Id
+          default: ''
+        as_of:
+          anyOf:
+          - {}
+          - type: 'null'
+          title: As Of
+      type: object
+      required:
+      - text
+      title: SkillValidateBody
     SlackDigestBatchRequest:
       properties:
         project_id:
@@ -140846,6 +141279,49 @@ components:
       additionalProperties: false
       type: object
       title: RerunBody
+    apps__api__app__routers__vigil__FeedbackBody:
+      properties:
+        target:
+          type: string
+          pattern: ^(finding|problem)$
+          title: Target
+        id:
+          type: string
+          maxLength: 200
+          minLength: 1
+          title: Id
+        verdict:
+          type: string
+          pattern: ^(confirm|not_anomaly|wrong_cause)$
+          title: Verdict
+        reason:
+          anyOf:
+          - type: string
+            pattern: ^(expected|maintenance|data_issue)$
+          - type: 'null'
+          title: Reason
+        every:
+          anyOf:
+          - type: string
+            pattern: ^(day|week)$
+          - type: 'null'
+          title: Every
+        correction:
+          type: string
+          maxLength: 2000
+          title: Correction
+          default: ''
+        note:
+          type: string
+          maxLength: 500
+          title: Note
+          default: ''
+      type: object
+      required:
+      - target
+      - id
+      - verdict
+      title: FeedbackBody
     apps__api__app__routers__vigil__GroupPatch:
       properties:
         timezone:

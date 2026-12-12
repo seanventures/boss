@@ -1,0 +1,465 @@
+"""Root cause for validated problems (DESIGN §7 step 11, BUILD decisions 7 and 8).
+
+WHICH PROBLEMS. In a run: validated problems (confirmed or inconclusive) at or above
+``root_cause.auto_severity``, most severe first, at most ``root_cause.max_per_run``, while the
+spend stays within ``root_cause.budget_usd``. Every other problem can be investigated on demand
+(``POST /v1/vigil/runs/{run_id}/problems/{problem_id}/investigate``), one at a time.
+
+ON WHICH ENGINE. The root-cause engine and model from Vigil settings (``root_cause.engine``,
+``root_cause.model``), separately from the validator and from BOSS's routing: an org that runs
+Codex sets ``{engine: codex, model: <a model Codex lists>}``. The agent runs through BOSS's agent
+step (``vigil.agents``), so the engine contract, budget, ledger and audit apply.
+
+WHAT IT IS GIVEN (facts, never raw dumps):
+- the problem: its regions, services, signals and window, and its member findings;
+- its logs: templates and at most 20 redacted samples from the health skill's log sources
+  (``vigil.logs``, through ``telemetry_mining``);
+- the deploys, releases and merged PRs around the window (``vigil.changes``);
+- BOSS's statistical hypotheses (``services.investigation.InvestigationEngine``: prior confirmed
+  causes from the knowledge graph, the change feed, the service's subgraph) — the agent also
+  holds the knowledge-graph tools (``kg_blast_radius``, ``kg_callers``, ``kg_precedent``);
+- the health skill's investigation context: repositories and paths, runbooks, owners, and hosts
+  BY REFERENCE ONLY (an MCP server name or a host-registry id; a credential never appears);
+- the customer tickets matched to the problem (keys and titles).
+
+WHAT IT WRITES. ``rca/<problem>.json``, the root-cause card:
+``cause -> first failure -> impact``, evidence links, a confidence and a suggested fix, plus the
+engine, model, tokens and cost of the run. The report is then re-rendered as the period's next
+report version (v2 after v1) carrying the root-cause section. A card is a PROPOSAL until a person
+confirms it (feedback), and only a confirmed cause is written to the knowledge graph.
+
+REUSE, NOT A SECOND ENGINE. The hypotheses come from BOSS's investigation engine and knowledge
+graph; the agent is BOSS's agent step on the chosen engine. "Create fix" opens an ordinary BOSS
+code task on the owning repository with the card as its brief.
+"""
+from __future__ import annotations
+
+import time
+from typing import Any, Mapping, Optional, Sequence
+
+SCHEMA = "vigil_root_cause.v1"
+#: A change this long before a problem starts is offered as context.
+CHANGE_LEAD_S = 6 * 3600
+#: What one investigation is assumed to cost before it runs (for the budget check) when the
+#: engine reports no cost of its own; refined by what earlier cards in the run really cost.
+ESTIMATE_USD = 0.5
+FIELDS = ("cause", "first_failure", "impact", "evidence", "confidence", "suggested_fix")
+
+
+class RootCauseError(ValueError):
+    def __init__(self, message: str, status: int = 422):
+        super().__init__(message)
+        self.status = status
+
+
+# ── selecting ─────────────────────────────────────────────────────────────────────────────────
+
+def cards_of(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [c for k in ("new", "ongoing", "recurring")
+            for c in (doc.get("problems") or {}).get(k) or []]
+
+
+def select(doc: Mapping[str, Any], settings: Any) -> list[str]:
+    """The problems a run investigates automatically (most severe first)."""
+    cards = [c for c in cards_of(doc) if c.get("verdict") in ("confirmed", "inconclusive")
+             and not c.get("root_cause")]
+    cards.sort(key=lambda c: (-int(c["severity"]), c.get("region_tier", 3), c["id"]))
+    auto = [c["id"] for c in cards if c["severity"] >= settings.root_cause.auto_severity]
+    return auto[:int(settings.root_cause.max_per_run)]
+
+
+# ── context ───────────────────────────────────────────────────────────────────────────────────
+
+def _skill_context(skills: Sequence[Mapping[str, Any]], services: Sequence[str]
+                   ) -> dict[str, Any]:
+    """The health skills' investigation context for these services: repos, logs, hosts (by
+    reference), runbooks and owners. Never a credential (the skill refuses one)."""
+    out: dict[str, Any] = {"repos": [], "hosts": [], "runbooks": [], "owners": [],
+                           "skills": []}
+    for sk in skills or ():
+        inv = sk.get("investigate") or {}
+        named = sk.get("services") or "*"
+        if named != "*" and not set(named) & set(services):
+            continue
+        out["skills"].append({"name": sk.get("name"), "version": sk.get("version"),
+                              "skill_key": sk.get("skill_key")})
+
+        def mine(entry: Any) -> bool:
+            svc = entry.get("service") if isinstance(entry, Mapping) else None
+            return not svc or svc == "*" or svc in services
+
+        out["repos"] += [dict(r) for r in inv.get("repos") or [] if isinstance(r, Mapping)
+                         and mine(r)]
+        out["hosts"] += [{k: h.get(k) for k in ("name", "service", "kind", "mcp_server",
+                                                "host_id", "kubectl_context", "secret_ref")
+                          if h.get(k)}
+                         for h in inv.get("hosts") or [] if isinstance(h, Mapping) and mine(h)]
+        out["runbooks"] += [dict(r) if isinstance(r, Mapping) else {"url": str(r)}
+                            for r in inv.get("runbooks") or []
+                            if not isinstance(r, Mapping) or mine(r)]
+        out["owners"] += [dict(o) for o in inv.get("owners") or [] if isinstance(o, Mapping)
+                          and mine(o)]
+    return out
+
+
+def _hypotheses(connection: Any, project_id: str, service: str,
+                problem: Mapping[str, Any], changes: Sequence[Mapping[str, Any]]
+                ) -> list[dict[str, Any]]:
+    """BOSS's statistical hypotheses (services.investigation) for the problem's first service."""
+    from ..services.investigation import InvestigationEngine
+    from ..services.knowledge_graph import KnowledgeGraphService
+
+    kg = KnowledgeGraphService()
+    known: list = []
+    sub: dict = {}
+    try:
+        with connection.begin_nested():
+            known = kg.known_causes(connection, project_id, service, limit=5)
+            sub = kg.subgraph(connection, project_id, "service", service, depth=2) or {}
+    except Exception:  # noqa: BLE001 — an empty graph is no hypotheses, not a failure
+        known, sub = [], {}
+    feed = [{"name": c.get("title"), "kind": c.get("kind"), "key": c.get("ref") or c.get("title"),
+             "rationale": f"{c.get('kind')} at {c.get('at')}", "evidence": {"at": c.get("at")}}
+            for c in changes if c.get("kind") != "maintenance"]
+    signals = [{"key": s, "text": s} for s in (problem.get("signals") or [])]
+    got = InvestigationEngine().investigate(service=service, signals=signals, known_causes=known,
+                                           subgraph=sub, changes=feed)
+    return [{k: h.get(k) for k in ("root_cause", "cause_kind", "cause_key", "basis",
+                                   "statistical_guess", "rationale", "corroborated")}
+            for h in got.get("hypotheses") or []]
+
+
+def context_for(connection: Any, folder: Any, scope: Mapping[str, Any],
+                problem: Mapping[str, Any], card: Mapping[str, Any],
+                hashes: Sequence[str] = ()) -> dict[str, Any]:
+    """Everything the root-cause agent is given for one problem (facts, no raw dumps)."""
+    from . import logs as lg
+    from . import pipeline as pl
+
+    skills = list((scope.get("health_model") or {}).get("skills") or [])
+    services = list(problem.get("services") or [])
+    start, end = int(problem["start"]), int(problem["end"])
+    feed = (pl.read_json(folder, "changes.json") or {}).get("changes") or []
+    changes = [dict(c) for c in feed if start - CHANGE_LEAD_S <= int(c.get("at") or 0) <= end]
+    logs = pl.read_json(folder, f"logs/{pl.fs_name(problem['id'])}.json")
+    impact = pl.read_json(folder, "impact.json") or {}
+    if logs is None and connection is not None:
+        try:
+            logs = lg.for_problem(connection, str(scope.get("project_id") or ""), skills, problem,
+                                  name_hashes=hashes)
+        except Exception as error:  # noqa: BLE001
+            logs = {"errors": [str(error)[:200]], "templates": [], "samples": []}
+        if logs is not None:
+            folder.put(f"logs/{pl.fs_name(problem['id'])}.json", pl.dumps(logs))
+    tickets = [{"key": t.get("key"), "title": t.get("title"), "reasons": t.get("reasons")}
+               for t in (impact.get("by_problem") or {}).get(problem["id"]) or []][:10]
+    hyps = []
+    if connection is not None and services:
+        try:
+            hyps = _hypotheses(connection, str(scope.get("project_id") or ""), services[0],
+                               problem, changes)
+        except Exception:  # noqa: BLE001
+            hyps = []
+    findings = [{k: f.get(k) for k in ("id", "signal", "region", "service", "kind", "direction",
+                                       "start", "end", "observed", "expected", "severity",
+                                       "verdict")} for f in card.get("findings") or []]
+    return {
+        "problem": {"id": problem["id"], "title": card.get("title"),
+                    "severity": card.get("severity"), "regions": card.get("regions"),
+                    "services": services, "signals": problem.get("signals"),
+                    "start": card.get("start"), "end": card.get("end"),
+                    "verdict": card.get("verdict"),
+                    "origin": next((f for f in findings
+                                    if f["id"] == (card.get("origin") or {}).get("finding_id")),
+                                   findings[0] if findings else {})},
+        "findings": findings[:20],
+        "logs": ({k: logs.get(k) for k in ("templates", "samples", "events", "sources")}
+                 if logs else {"note": "no log source is named in the health skill"}),
+        "changes": changes[:30],
+        "hypotheses": hyps,
+        "investigate": _skill_context(skills, services),
+        "tickets": tickets,
+        "report": {"vigil_run_id": scope.get("vigil_run_id"), "anchor": f"#p-{problem['id']}"},
+    }
+
+
+# ── the card ──────────────────────────────────────────────────────────────────────────────────
+
+def _clean_evidence(raw: Any) -> list[dict[str, str]]:
+    out = []
+    for e in raw if isinstance(raw, list) else []:
+        if isinstance(e, Mapping):
+            out.append({"kind": str(e.get("kind") or "link")[:40],
+                        "ref": str(e.get("ref") or e.get("url") or "")[:500],
+                        "title": str(e.get("title") or "")[:200]})
+        elif isinstance(e, str):
+            out.append({"kind": "link", "ref": e[:500], "title": ""})
+    return out[:20]
+
+
+def card_from(answer: Any, problem: Mapping[str, Any], facts: Mapping[str, Any],
+              hashes: Sequence[str] = ()) -> dict[str, Any]:
+    """The card from the agent's answer. Every piece of prose is passed through
+    ``vigil.redact.line`` (credentials, personal data, IPs, session ids, long ids, and the names
+    of the run's ticket requesters and the skill's owners) before it is written."""
+    from .redact import line, skill_names
+
+    names = skill_names([{"investigate": {"owners": (facts.get("investigate") or {}).get(
+        "owners") or []}}])
+
+    def clean(x: Any) -> str:
+        return line(str(x or ""), hashes=hashes, names=names)
+
+    f = {k: (clean(v) if isinstance(v, str) else v) for k, v in answer.fields.items()}
+    f["evidence"] = [{**e, **{k: clean(e.get(k)) for k in ("title",)}}
+                     if isinstance(e, Mapping) else e for e in answer.fields.get("evidence") or []]
+    try:
+        confidence = max(0.0, min(1.0, float(f.get("confidence"))))
+    except (TypeError, ValueError):
+        confidence = None
+    cause = str(f.get("cause") or "").strip()[:500]
+    first = str(f.get("first_failure") or "").strip()[:500]
+    impact = str(f.get("impact") or "").strip()[:500]
+    complete = bool(cause and first and impact)
+    return {
+        "schema": SCHEMA, "problem_id": problem["id"], "title": facts["problem"].get("title"),
+        "status": "proposed" if complete else "incomplete",
+        "cause": cause, "first_failure": first, "impact": impact,
+        "summary": " → ".join(x for x in (cause, first, impact) if x)
+                   or "the agent gave no root cause",
+        "evidence": _clean_evidence(f.get("evidence")),
+        "confidence": confidence,
+        "suggested_fix": str(f.get("suggested_fix") or "").strip()[:800],
+        "engine": answer.engine, "model": answer.model, "agent_run_id": answer.agent_run_id,
+        "cost": answer.cost(),
+        "context": {"changes": len(facts.get("changes") or []),
+                    "log_templates": len((facts.get("logs") or {}).get("templates") or []),
+                    "hypotheses": len(facts.get("hypotheses") or []),
+                    "tickets": len(facts.get("tickets") or []),
+                    "health_skills": (facts.get("investigate") or {}).get("skills") or []},
+        "generated_at": int(time.time()),
+    }
+
+
+def _failed_card(problem_id: str, why: str, settings: Any) -> dict[str, Any]:
+    return {"schema": SCHEMA, "problem_id": problem_id, "status": "failed",
+            "summary": f"root cause could not run: {why[:200]}", "cause": "", "first_failure": "",
+            "impact": "", "evidence": [], "confidence": None, "suggested_fix": "",
+            "engine": settings.root_cause.engine, "model": settings.root_cause.model,
+            "cost": None, "generated_at": int(time.time())}
+
+
+ASK = ("ROOT CAUSE. Find the root cause of this validated Operation Vigil problem "
+       "(vigil_problem, vigil_findings). Work from the facts: the log templates and samples "
+       "(vigil_logs), the changes around the window (vigil_changes), BOSS's hypotheses "
+       "(vigil_hypotheses), the health skill's investigation context (vigil_investigate: repos, "
+       "runbooks, owners, hosts by reference), and the matched tickets (vigil_tickets). Use the "
+       "knowledge graph (kg_blast_radius, kg_callers, kg_precedent) and the read-only metric "
+       "tools (vigil_series, vigil_requery) when they help. Reach a host only through the MCP "
+       "server or host-registry entry it names. Answer: cause, first_failure, impact (one "
+       "sentence each, cause -> first failure -> impact), evidence (a list of {kind, ref, "
+       "title}: report anchors, change links, log templates, tickets), confidence (0-1) and "
+       "suggested_fix. Do not include metric values or customer names in the cause.")
+
+
+def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[str, Any],
+                problem_ids: Sequence[str], *, on_demand: bool = False,
+                actor: str = "vigil") -> dict[str, Any]:
+    """Investigate ``problem_ids`` in order within the budget; write each card to
+    ``rca/<problem>.json``. Returns {investigated, cards, skipped, spent_usd, tokens}."""
+    from . import agents
+    from . import pipeline as pl
+    from .settings import VigilSettings
+    from .validator import health_skill_keys
+
+    settings = VigilSettings.from_dict(scope.get("settings") or {})
+    rc = settings.root_cause
+    version = int(scope.get("report_version") or 1)
+    doc = pl.read_json(folder, f"report/v{_latest_version(folder, version)}.json") or {}
+    cards = {c["id"]: c for c in cards_of(doc)}
+    problems = {p["id"]: p for p in (pl.read_json(folder, "problems.json") or {}).get(
+        "problems") or []}
+    from .redact import run_name_hashes
+
+    # The run's requester/owner names, recomputed in memory (never kept in the folder).
+    hashes = run_name_hashes(connection, app_settings, scope) if connection is not None else []
+    spent, tokens, done, skipped = 0.0, 0, [], []
+    out_cards = {}
+    for pid in problem_ids:
+        if pid not in problems or pid not in cards:
+            skipped.append({"problem_id": pid, "why": "no such problem in this report"})
+            continue
+        est = max(ESTIMATE_USD if not done else spent / len(done), 0.0)
+        if not on_demand and spent + est > float(rc.budget_usd) and float(rc.budget_usd) >= 0:
+            skipped.append({"problem_id": pid,
+                            "why": f"the root-cause budget (${rc.budget_usd:.2f}) would be "
+                                   "exceeded; investigate it on demand"})
+            continue
+        facts = context_for(connection, folder, scope, problems[pid], cards[pid], hashes)
+        try:
+            ans = agents.run_agent(
+                connection, app_settings, str(scope.get("project_id") or ""),
+                role="root_cause", engine=rc.engine, model=rc.model, ask=ASK, facts=facts,
+                produces=list(FIELDS), skills=health_skill_keys(scope),
+                ref={"workflow_run_id": scope.get("workflow_run_id"),
+                     "step_id": "root_cause" if not on_demand else f"investigate:{pid}"},
+                actor=actor, max_steps=16)
+            card = card_from(ans, problems[pid], facts, hashes)
+        except Exception as error:  # noqa: BLE001 — the card says why; the run goes on
+            card = _failed_card(pid, str(error), settings)
+        folder.put(f"rca/{pl.fs_name(pid)}.json", pl.dumps(card))
+        out_cards[pid] = card
+        cost = card.get("cost") or {}
+        spent += float(cost.get("usd") or 0)
+        tokens += int(cost.get("tokens") or 0)
+        done.append(pid)
+    return {"investigated": done, "cards": out_cards, "skipped": skipped,
+            "spent_usd": round(spent, 6), "tokens": tokens, "engine": rc.engine,
+            "model": rc.model}
+
+
+def _latest_version(folder: Any, version: int) -> int:
+    """The newest report/v<N>.json in the folder (a re-render after root cause is N+1)."""
+    best = version
+    base = f"{folder.prefix}/report/v"
+    for item in folder.store.list(folder.prefix):
+        k = item.key
+        if k.startswith(base) and k.endswith(".json"):
+            try:
+                best = max(best, int(k[len(base):-len(".json")]))
+            except ValueError:
+                continue
+    return best
+
+
+def rerender(connection: Any, folder: Any, scope: Mapping[str, Any], run: Mapping[str, Any]
+             ) -> dict[str, Any]:
+    """The report as the period's NEXT version, with the root-cause section."""
+    from . import pipeline as pl
+    from . import runs
+
+    version = runs.bump_version(connection, folder.manifest.run_id)
+    got = pl.render(folder, {**scope, "report_version": version}, version=version,
+                    expires_at=folder.manifest.expires_at, run=run)
+    try:
+        runs.add_counts(connection, folder.manifest.run_id, {**got["counts"],
+                                                             "report_version": version})
+    except runs.RunError:
+        pass  # a complete run's counts are sealed with it
+    return {"report_version": version, "report": got["report"], "html": got["html"]}
+
+
+def run_step(connection: Any, app_settings: Any, folder: Any, scope: Mapping[str, Any],
+             auto: Sequence[str], *, run: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    """ROOT_CAUSE (``vigil.root_cause``): the automatic investigations of a run, then v2."""
+    got = investigate(connection, app_settings, folder, scope, auto)
+    out: dict[str, Any] = {"candidates": list(auto), "investigated": got["investigated"],
+                           "skipped": got["skipped"], "engine": got["engine"],
+                           "model": got["model"], "root_cause_usd": got["spent_usd"],
+                           "root_cause_tokens": got["tokens"], "status": "succeeded"}
+    if got["investigated"]:
+        out.update(rerender(connection, folder, scope,
+                            run or {"vigil_run_id": folder.manifest.run_id,
+                                    "workflow_run_id": scope.get("workflow_run_id") or ""}))
+    return out
+
+
+# ── on demand ─────────────────────────────────────────────────────────────────────────────────
+
+def on_demand(connection: Any, app_settings: Any, org_id: str, run_id: str, problem_id: str, *,
+              actor: str) -> dict[str, Any]:
+    """"Investigate": one problem's root cause, any severity, outside the per-run cap and
+    budget (a person asked). A complete run is amended (its folder re-sealed with the card and
+    the new report version); the action is audited."""
+    from ..services.core import emit_event
+    from . import pipeline as pl
+    from . import runs
+
+    row = runs.row(connection, run_id, org_id=org_id)
+    if row is None:
+        raise RootCauseError("no such Vigil run", 404)
+    folder = runs.amend_open(connection, app_settings, run_id)
+    scope = pl.read_json(folder, "scope.json") or {}
+    if scope.get("dry_run"):
+        raise RootCauseError("a dry run's problems are not investigated", 409)
+    got = investigate(connection, app_settings, folder, scope, [problem_id], on_demand=True,
+                      actor=actor)
+    if got["skipped"]:
+        raise RootCauseError(got["skipped"][0]["why"], 404)
+    out = {"problem_id": problem_id, "card": got["cards"].get(problem_id),
+           "engine": got["engine"], "model": got["model"]}
+    out.update(rerender(connection, folder, scope, {"vigil_run_id": run_id,
+                                                    "workflow_run_id": scope.get(
+                                                        "workflow_run_id") or ""}))
+    runs.amend_close(connection, folder)
+    emit_event(connection, str(row["project_id"]), "vigil.root_cause_investigated", actor,
+               "vigil_run", run_id, {"problem_id": problem_id, "engine": got["engine"],
+                                     "model": got["model"], "usd": got["spent_usd"],
+                                     "tokens": got["tokens"],
+                                     "status": (out["card"] or {}).get("status"),
+                                     "report_version": out["report_version"]})
+    return out
+
+
+def create_fix(connection: Any, app_settings: Any, org_id: str, run_id: str, problem_id: str, *,
+               actor: str, repo: str = "", project: str = "") -> dict[str, Any]:
+    """"Create fix": a BOSS code task on the owning repository with the root-cause card as its
+    brief, through BOSS's own ``create_code_task`` (the same governed path as any build: a
+    sandbox, tests, review and a pull request a person merges)."""
+    from ..services.core import emit_event
+    from . import pipeline as pl
+    from . import runs
+
+    row = runs.row(connection, run_id, org_id=org_id)
+    if row is None:
+        raise RootCauseError("no such Vigil run", 404)
+    store, prefix = runs.folder_of(app_settings, row)
+    from .store import RunFolder
+
+    folder = RunFolder(store, prefix, run_id=row["run_id"], org_id=row["org_id"],
+                       task_id=row["task_id"], period=prefix.split("/")[2],
+                       created_at=row["created_at"], expires_at=row["expires_at"])
+    card = pl.read_json(folder, f"rca/{pl.fs_name(problem_id)}.json")
+    if not isinstance(card, dict) or card.get("status") in (None, "failed", "incomplete",
+                                                            "rejected"):
+        raise RootCauseError("this problem has no usable root cause yet; investigate it first",
+                             409)
+    scope = pl.read_json(folder, "scope.json") or {}
+    problem = next((p for p in (pl.read_json(folder, "problems.json") or {}).get("problems")
+                    or [] if p["id"] == problem_id), {})
+    ctx = _skill_context(list((scope.get("health_model") or {}).get("skills") or []),
+                         list(problem.get("services") or []))
+    repos = ctx["repos"]
+    chosen = next((r for r in repos if not repo or r.get("repo") == repo), None)
+    if chosen is None and not repo:
+        raise RootCauseError("the health skill names no repository for this problem's "
+                             "services; pass repo and project")
+    target_repo = repo or chosen["repo"]
+    target_project = project or (chosen or {}).get("project") or ""
+    if not target_project:
+        raise RootCauseError(f"name the BOSS project that builds {target_repo} (the health "
+                             "skill's investigate.repos[].project, or project)")
+    paths = ", ".join((chosen or {}).get("paths") or [])
+    brief = (f"Fix the root cause Operation Vigil found for '{card.get('title')}'.\n\n"
+             f"Cause: {card.get('cause')}\nFirst failure: {card.get('first_failure')}\n"
+             f"Impact: {card.get('impact')}\nSuggested fix: {card.get('suggested_fix')}\n"
+             + (f"Where to look: {paths}\n" if paths else "")
+             + "Evidence:\n" + "\n".join(f"- {e.get('kind')}: {e.get('title')} {e.get('ref')}"
+                                          for e in card.get("evidence") or [])
+             + f"\n\nConfidence: {card.get('confidence')}. Verify the cause before changing "
+               "code; if the evidence does not hold, say so instead of guessing.")
+    from ..context import EngineContext
+    from ..tools.builtin import build_default_registry
+
+    ctx_e = EngineContext(settings=app_settings, engine=connection.engine)
+    got = build_default_registry().invoke(
+        "create_code_task", ctx_e, project_id=target_project, actor=actor,
+        args={"title": f"Fix: {str(card.get('title') or problem_id)[:40]}",
+              "instructions": brief, "repository": target_repo,
+              "acceptance_criteria": [f"The cause is fixed: {card.get('cause')}"[:300]]})
+    emit_event(connection, str(row["project_id"]), "vigil.fix_requested", actor, "vigil_run",
+               run_id, {"problem_id": problem_id, "repo": target_repo,
+                        "project": target_project, "ok": bool(got.get("ok", True)),
+                        "code_task": got.get("task_id") or got.get("run_id")})
+    return {"problem_id": problem_id, "repo": target_repo, "project": target_project,
+            "code_task": got}

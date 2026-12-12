@@ -165,9 +165,13 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
         assert "grade" not in json.dumps({k: v["output"] for k, v in steps.items()})
         row = runs.row(c, vrid)
         listed = tasks.reports(c, org, task["id"])
-    assert row["status"] == "complete" and row["version"] == 1, row
+    # v1 is the report; when the root-cause agent investigated a critical problem (S5) the
+    # period's report is re-rendered with the root causes as v2.
+    rc = steps["root_cause"]["output"]
+    want = 2 if rc.get("investigated") else 1
+    assert row["status"] == "complete" and row["version"] == want, (row, rc)
     assert not any("grade" in k or "score" in k for k in row["counts"]), row["counts"]
-    assert listed and listed[0]["files"]["html"] == "report/v1.html"
+    assert listed and listed[0]["files"]["html"] == f"report/v{want}.html"
     store, prefix = runs.folder_of(settings, row)
     folder = RunFolder(store, prefix, run_id=vrid, org_id=org, task_id=task["id"],
                        period=prefix.split("/")[2], created_at=row["created_at"],

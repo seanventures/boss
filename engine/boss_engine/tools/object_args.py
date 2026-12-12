@@ -45,6 +45,10 @@ CONFINED: dict[str, dict[str, str | tuple[str, ...]]] = {
     "extend_code_task": {"run_id": CODE_TASK},
     "forget": {"memory_id": ("agent_memory", "kg_node")},
     "get_code_task": {"run_id": CODE_TASK},
+    # Operation Vigil's read-only metric tools (S5): the run is a vigil_runs row of the call's
+    # project (the handler also refuses a run of another project).
+    "vigil_series": {"run_id": "vigil_run"},
+    "vigil_requery": {"run_id": "vigil_run"},
     "get_investigation": {"investigation_id": "investigation"},
     "get_meeting": {"meeting_id": "meeting"},
     "get_run_activity": {"run_id": CODE_TASK},
@@ -144,6 +148,10 @@ UNCONFINED: dict[str, dict[str, str]] = {
     "apply_template": {"template_id": "an org's template, read only in the call's project's org",
                        "templates": "connectors' ids or keys, each read only in the call's project's org"},
     "describe_template": {"template_id": "an org's template, read only in the call's project's org"},
+    # A finding's id is a line of its run's findings.jsonl (store content, not a row): it is
+    # looked up only inside the run named by run_id, which is confined above.
+    "vigil_series": {"finding_id": "a finding inside the confined run's own folder, not a row"},
+    "vigil_requery": {"finding_id": "a finding inside the confined run's own folder, not a row"},
     "merge_apps": {"keep_app_id": "an app id is a finalize_ctx label, matched only within the "
                                   "call's project by the handler",
                    "merge_app_ids": "same: matched only within the call's project"},

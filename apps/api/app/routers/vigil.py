@@ -11,6 +11,15 @@
               PUT /runs/{run_id}/legal-hold (admin, audited)
   store       GET /store/health (write, read back and delete a probe)
   operations  POST /operations-project (the org's repo-less Operations project)
+  S5 agents   POST /runs/{run_id}/problems/{problem_id}/investigate (root cause on demand, on the
+              root-cause engine and model from settings), POST .../fix (a BOSS code task on the
+              owning repository, the root-cause card as its brief), POST /runs/{run_id}/feedback
+              (confirm / not an anomaly / wrong cause: tunes the series, teaches the graph)
+  health      GET /health-skills, GET /health-skills/{key} (document + versions), GET
+              /health-skills/schema, GET /health-skills/demo, POST /health-skills/draft ("Draft
+              with BOSS": the skill-author agent writes it), POST /health-skills/import (a file),
+              POST /health-skills/from-repo (skill_sources), POST /health-skills/validate (live
+              data, writes nothing). Every way in ends as a diff a person approves.
 
 What the runs hold (metric aggregates, findings, reports, root-cause notes) is read from the
 Vigil store, never from Postgres. Every route declares its permission:
@@ -143,6 +152,58 @@ class PeriodBody(BaseModel):
     sample: Optional[int] = Field(default=None, ge=1, le=50)
 
 
+class FeedbackBody(BaseModel):
+    target: str = Field(pattern="^(finding|problem)$")
+    id: str = Field(min_length=1, max_length=200)
+    verdict: str = Field(pattern="^(confirm|not_anomaly|wrong_cause)$")
+    reason: Optional[str] = Field(default=None, pattern="^(expected|maintenance|data_issue)$")
+    every: Optional[str] = Field(default=None, pattern="^(day|week)$")
+    correction: str = Field(default="", max_length=2000)
+    note: str = Field(default="", max_length=500)
+
+
+class FixBody(BaseModel):
+    repo: str = Field(default="", max_length=200)
+    project: str = Field(default="", max_length=200)
+
+
+class SkillDraftBody(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    brief: str = Field(default="", max_length=4000)
+    services: list[str] = Field(default_factory=list)
+    signal_set_id: str = ""
+    source_id: str = ""
+    #: The live check covers the 4 weeks before this time (epoch s or ISO); default now.
+    as_of: Optional[Any] = None
+
+
+class SkillImportBody(BaseModel):
+    #: The file's text: YAML, or markdown holding one ```yaml fence.
+    text: str = Field(min_length=1, max_length=200_000)
+    signal_set_id: str = ""
+    source_id: str = ""
+    #: The live check covers the 4 weeks before this time (epoch s or ISO); default now.
+    as_of: Optional[Any] = None
+
+
+class SkillRepoBody(BaseModel):
+    kind: str = "github"
+    locator: str = Field(min_length=3, max_length=500)
+    ref: str = ""
+    signal_set_id: str = ""
+    source_id: str = ""
+    #: The live check covers the 4 weeks before this time (epoch s or ISO); default now.
+    as_of: Optional[Any] = None
+
+
+class SkillValidateBody(BaseModel):
+    text: str = Field(min_length=1, max_length=200_000)
+    signal_set_id: str = ""
+    source_id: str = ""
+    #: The live check covers the 4 weeks before this time (epoch s or ISO); default now.
+    as_of: Optional[Any] = None
+
+
 class LegalHoldBody(BaseModel):
     on: bool
     reason: str = Field(default="", max_length=500)
@@ -214,6 +275,15 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             raise HTTPException(status_code=404, detail=str(error)) from error
         if isinstance(error, StoreError):
             raise HTTPException(status_code=503, detail=str(error)) from error
+        from boss_engine.vigil import feedback as _fb
+        from boss_engine.vigil import rootcause as _rc
+        from boss_engine.vigil import skills as _sk
+
+        if isinstance(error, (_fb.FeedbackError, _rc.RootCauseError)):
+            raise HTTPException(status_code=error.status, detail=str(error)) from error
+        if isinstance(error, _sk.SkillError):
+            raise HTTPException(status_code=error.status, detail={
+                "message": str(error), "problems": error.problems}) from error
         raise error
 
     # ── regions ─────────────────────────────────────────────────────────────────────────────
@@ -872,6 +942,200 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
                                 "confluence")
         row = _run_row(run_id)
         return _stream(request, run_id, f"report/v{int(row['version'])}.{ext}")
+
+    # ── S5: root cause, fixes and feedback ──────────────────────────────────────────────────
+    @router.post("/runs/{run_id}/problems/{problem_id}/investigate")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def investigate_problem(request: Request, run_id: str, problem_id: str) -> dict[str, Any]:
+        """Root cause on demand for one problem (any severity), on the root-cause engine and
+        model from Vigil settings; the report is re-rendered as the period's next version."""
+        from boss_engine.vigil import rootcause
+
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                row = runs.row(c, run_id, org_id=org)
+                if row is None:
+                    raise HTTPException(status_code=404, detail="no such run")
+                if row.get("restricted") and not _restricted_ok(request, c, org):
+                    raise HTTPException(status_code=403, detail="restricted run")
+                return rootcause.on_demand(c, settings(), org, run_id, problem_id,
+                                           actor=_who(request))
+        except HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.post("/runs/{run_id}/problems/{problem_id}/fix")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def create_fix(request: Request, run_id: str, problem_id: str,
+                   body: FixBody) -> dict[str, Any]:
+        """"Create fix": a BOSS code task on the owning repository, the root-cause card as its
+        brief (a governed build: sandbox, tests, review, a pull request a person merges)."""
+        from boss_engine.vigil import rootcause
+
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return rootcause.create_fix(c, settings(), org, run_id, problem_id,
+                                            actor=_who(request), repo=body.repo,
+                                            project=body.project)
+        except HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.post("/runs/{run_id}/feedback")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def give_feedback(request: Request, run_id: str, body: FeedbackBody) -> dict[str, Any]:
+        """Confirm, "not an anomaly" (tunes that series in Vigil settings) or "wrong cause" on
+        a finding or problem; a confirmed cause is written to the knowledge graph. Audited."""
+        from boss_engine.vigil import feedback
+
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return feedback.give(c, settings(), org, run_id, actor=_who(request),
+                                     target=body.target, target_id=body.id,
+                                     verdict=body.verdict, reason=body.reason,
+                                     correction=body.correction, note=body.note,
+                                     every=body.every)
+        except HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    # ── S5: health skills (kind health_model) ──────────────────────────────────────────────
+    def _as_of(value: Any) -> Optional[int]:
+        from boss_engine.vigil.changes import _ts
+
+        if value in (None, ""):
+            return None
+        got = _ts(value)
+        if got is None:
+            raise HTTPException(status_code=422, detail="as_of: epoch seconds or an ISO time")
+        return got
+
+    def _ops_project(c: Any, org: str) -> str:
+        found = operations.find(c, org)
+        if found is None:
+            raise HTTPException(status_code=404, detail="the org has no Operations project")
+        return found["project_id"]
+
+    @router.get("/health-skills")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def list_health_skills(request: Request) -> dict[str, Any]:
+        from boss_engine.vigil import skills as hs
+
+        org = _org(request)
+        with begin(engine) as c:
+            found = operations.find(c, org)
+            return {"skills": hs.list_skills(c, found["project_id"]) if found else []}
+
+    @router.get("/health-skills/schema")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def health_skill_schema() -> dict[str, Any]:
+        from boss_engine.vigil import skills as hs
+
+        doc = hs.__doc__ or ""
+        return {"kind": hs.KIND, "schema": hs.SCHEMA,
+                "documentation": doc[doc.find("THE SCHEMA"):doc.find("NO CREDENTIALS")].strip()}
+
+    @router.get("/health-skills/demo")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def health_skill_demo() -> dict[str, Any]:
+        from boss_engine.vigil import skills as hs
+
+        return {"text": hs.demo_skill_text()}
+
+    @router.get("/health-skills/{skill_key}")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def get_health_skill(request: Request, skill_key: str) -> dict[str, Any]:
+        from boss_engine.services import skill_versions
+        from boss_engine.vigil import skills as hs
+
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                pid = _ops_project(c, org)
+                model = hs.resolve(c, pid, {"skill_key": skill_key})
+                versions = skill_versions.list_versions(c, pid, skill_key)
+                return {"skill": model, "versions": [
+                    {k: v.get(k) for k in ("version_no", "author_kind", "author_id",
+                                           "source_note", "created_at")} for v in versions]}
+        except HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.post("/health-skills/draft", status_code=202)
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def draft_health_skill(request: Request, body: SkillDraftBody) -> dict[str, Any]:
+        """"Draft with BOSS": the vigil-skill-author agent writes the skill from the org's own
+        dashboards, metrics, repos and logs; BOSS validates it against live data; it waits as a
+        diff for a person to approve."""
+        from boss_engine.vigil import skills as hs
+
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"proposal": hs.draft_with_boss(
+                    c, settings(), org, actor=_who(request), brief=body.brief, name=body.name,
+                    services=body.services, signal_set_id=body.signal_set_id,
+                    source_id=body.source_id, now=_as_of(body.as_of))}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.post("/health-skills/import", status_code=202)
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def import_health_skill(request: Request, body: SkillImportBody) -> dict[str, Any]:
+        from boss_engine.vigil import skills as hs
+
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"proposal": hs.import_text(
+                    c, settings(), org, actor=_who(request), text=body.text,
+                    signal_set_id=body.signal_set_id, source_id=body.source_id,
+                    now=_as_of(body.as_of))}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.post("/health-skills/from-repo", status_code=202)
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def health_skill_from_repo(request: Request, body: SkillRepoBody) -> dict[str, Any]:
+        from boss_engine.vigil import skills as hs
+
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"proposal": hs.from_repo(
+                    c, settings(), org, actor=_who(request), kind=body.kind,
+                    locator=body.locator, ref=body.ref, signal_set_id=body.signal_set_id,
+                    source_id=body.source_id, now=_as_of(body.as_of))}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.post("/health-skills/validate")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def validate_health_skill(request: Request, body: SkillValidateBody) -> dict[str, Any]:
+        """Schema, no-secrets and (with a source) live-data checks; writes nothing."""
+        from boss_engine.vigil import skills as hs
+
+        org = _org(request)
+        try:
+            doc = hs.normalise(hs.parse(body.text))
+        except hs.SkillError as error:
+            return {"ok": False, "problems": error.problems, "live": None}
+        problems = hs.validate(doc)
+        live = None
+        if body.source_id and not hs.secret_problems(doc):
+            with begin(engine) as c:
+                live = hs.validate_live(c, settings(), org, doc, source_id=body.source_id,
+                                        signal_set_id=body.signal_set_id,
+                                        now=_as_of(body.as_of))
+        return {"ok": not problems and (live is None or bool(live.get("ok"))),
+                "problems": problems, "live": live}
 
     @router.get("/runs/{run_id}/confluence/{consent_id}")
     @permit(P.RUN_CONTENT_READ, scope=Scope.of("vigil_run", path="run_id"))

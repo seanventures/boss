@@ -440,10 +440,11 @@ def _round_unit(u: Any) -> dict:
     return _round(dict(u.__dict__))
 
 
-def load_keys(folder: Any, keys: Iterable[Any], *, baseline: bool = True
-              ) -> tuple[dict, dict]:
+def load_keys(folder: Any, keys: Iterable[Any], *, baseline: bool = True,
+              siblings: bool = False) -> tuple[dict, dict]:
     """The report and baseline series of just these keys, reading only the (region, signal)
-    files they live in."""
+    files they live in. ``siblings``: also the other replicas/zones of a key that carries a
+    replica or zone label (the validator's peers within a region)."""
     from .series import from_parquet_bytes
     from .store import NotFound, join
 
@@ -461,9 +462,22 @@ def load_keys(folder: Any, keys: Iterable[Any], *, baseline: bool = True
             except NotFound:
                 continue
             for s in from_parquet_bytes(data):
-                if s.key in ks:
+                if s.key in ks or (siblings and any(_sibling(s.key, k) for k in ks)):
                     target[s.key] = s
     return smap, bmap
+
+
+def _sibling(a: Any, b: Any) -> bool:
+    """Same series but for a replica or zone label (verify.REPLICA_LABELS)."""
+    from .verify import REPLICA_LABELS
+
+    if (a.signal, a.region, a.service) != (b.signal, b.region, b.service):
+        return False
+    names = {k for k, _v in b.labels if k in REPLICA_LABELS}
+    if not names:
+        return False
+    return (tuple(p for p in a.labels if p[0] not in names)
+            == tuple(p for p in b.labels if p[0] not in names))
 
 
 def _peer_keys(findings: Sequence[Any], groups: Mapping[str, Sequence[str]]) -> set:
@@ -707,47 +721,102 @@ def load_all(folder: Any, scope: Mapping[str, Any]) -> tuple[list, list, list]:
 
 def validate(folder: Any, scope: Mapping[str, Any], settings: Any, *,
              requery: Optional[Callable] = None, alternate: Optional[Callable] = None,
-             adjudicate: Optional[Callable] = None) -> dict[str, Any]:
+             adjudicate: Optional[Callable] = None, up: Optional[Callable] = None,
+             resets: Optional[Callable] = None,
+             changes: Optional[Sequence[Mapping[str, Any]]] = None) -> dict[str, Any]:
     """The deterministic checks on every finding (``verify``); disagreements go to the validator
-    agent when S5 provides ``adjudicate`` and the org has it on, else stay inconclusive."""
+    agent (``adjudicate``) when the org has it on, else stay inconclusive. ``changes`` is the
+    change feed (``vigil.changes``), written to ``changes.json`` for the report and root cause."""
     from . import verify as vf
 
     from .detect.windows import Finding
 
     findings = [Finding.from_dict(d) for d in read_jsonl(folder, "findings.jsonl")]
-    smap, bmap = load_keys(folder, _peer_keys(findings, scope.get("groups") or {}))
+    smap, bmap = load_keys(folder, _peer_keys(findings, scope.get("groups") or {}),
+                           siblings=True)
+    feed = list(changes or [])
+    folder.put("changes.json", dumps({"changes": feed}))
     ctx = vf.Context(series=smap, baseline=bmap,
                      settings=settings,
                      tiers={r["key"]: int(r.get("tier", 2)) for r in scope.get("regions") or []},
                      groups=scope.get("groups") or {}, requery=requery, alternate=alternate,
-                     baseline_weeks_pulled=int(scope.get("baseline_weeks") or 4))
+                     baseline_weeks_pulled=int(scope.get("baseline_weeks") or 4),
+                     up=up, resets=resets, changes=feed,
+                     holidays=tuple(getattr(settings, "holidays", ()) or ()))
     verdicts = vf.verify(findings, ctx)
     open_ = vf.disagreements(verdicts)
     adjudicated = 0
+    tokens, usd = 0, 0.0
     if open_ and adjudicate is not None and settings.validator.adjudicate:
         for v in adjudicate(open_, findings, scope):
             for i, cur in enumerate(verdicts):
                 if cur.finding_id == v.finding_id:
                     verdicts[i] = v
-                    adjudicated += 1
+                    if v.adjudicated_by:
+                        adjudicated += 1
+                    if v.cost:
+                        tokens += int(v.cost.get("tokens") or 0)
+                        usd += float(v.cost.get("usd") or 0)
     else:
         for v in open_:
             v.note = ("checks disagree; adjudication by the validator agent is "
                       + ("off in Vigil settings" if not settings.validator.adjudicate
-                         else "not available yet (S5)"))
+                         else "not connected"))
     folder.put("validation.jsonl", jsonl(v.as_dict() for v in verdicts))
     tally = {k: sum(1 for v in verdicts if v.verdict == k)
              for k in ("confirmed", "inconclusive", "rejected")}
-    return {"validated": len(verdicts), "adjudicated": adjudicated, **tally}
+    return {"validated": len(verdicts), "adjudicated": adjudicated, **tally,
+            "validator_tokens": tokens, "validator_usd": round(usd, 6),
+            "changes": len(feed)}
 
 
-def impact(folder: Any, scope: Mapping[str, Any]) -> dict[str, Any]:
+#: Log summaries are mined for at most this many problems per run (most severe first).
+LOGS_MAX_PROBLEMS = 10
+
+
+def impact(folder: Any, scope: Mapping[str, Any],
+           context: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    """Customer impact (``vigil.impact``). With a database ``context`` the problems' windows are
+    first summarised from the health skills' log sources (``logs/<problem>.json``: templates and
+    at most 20 redacted samples, never raw lines), whose templates are the error signatures the
+    tickets are matched on."""
     from . import impact as im
+    from . import logs as lg
 
     problems = (read_json(folder, "problems.json") or {}).get("problems") or []
-    got = im.match(problems, (int(scope["period"]["start"]), int(scope["period"]["end"])))
+    ctx = dict(context or {})
+    skills = list((scope.get("health_model") or {}).get("skills") or [])
+    templates: dict[str, list] = {}
+    mined = 0
+    from .redact import name_hashes, skill_names
+    from .settings import VigilSettings
+
+    # Tickets first: their requesters' names are redacted from the log samples too.
+    follow = int(VigilSettings.from_dict(scope.get("settings") or {}).impact.follow_s)
+    lo = min([int(scope["period"]["start"])] + [int(p["start"]) for p in problems])
+    hi = max([int(scope["period"]["end"])] + [int(p["end"]) for p in problems]) + follow
+    srcs = list(ctx.get("sources") or im.sources_for({**ctx, "scope": scope}))
+    tickets, notes = im.fetch({**ctx, "scope": scope}, srcs, lo, hi)
+    ctx.update(tickets=tickets, ticket_notes=notes, sources=srcs)
+    hashes = name_hashes([n for t in tickets for n in t.names()] + skill_names(skills))
+    if ctx.get("connection") is not None and skills:
+        ranked = sorted(problems, key=lambda p: (-int(p.get("severity") or 0), p["id"]))
+        for p in ranked[:LOGS_MAX_PROBLEMS]:
+            try:
+                got_logs = lg.for_problem(ctx["connection"], str(scope.get("project_id") or ""),
+                                          skills, p, name_hashes=hashes)
+            except Exception as error:  # noqa: BLE001 — logs are context, never a failure
+                got_logs = {"errors": [str(error)[:200]], "templates": [], "samples": []}
+            if got_logs is not None:
+                folder.put(f"logs/{fs_name(p['id'])}.json", dumps(got_logs))
+                templates[p["id"]] = list(got_logs.get("templates") or [])
+                mined += 1
+    ctx.update(scope=scope, templates=templates)
+    got = im.match(problems, (int(scope["period"]["start"]), int(scope["period"]["end"])), ctx)
     folder.put("impact.json", dumps(got))
-    return {"tickets": len(got.get("tickets") or [])}
+    return {"tickets": len(got.get("tickets") or []), "tickets_matched": int(got.get("matched")
+                                                                             or 0),
+            "ticket_spikes": len(got.get("unmatched_spikes") or []), "log_summaries": mined}
 
 
 def render(folder: Any, scope: Mapping[str, Any], *, version: int, expires_at: str,
@@ -778,9 +847,15 @@ def render(folder: Any, scope: Mapping[str, Any], *, version: int, expires_at: s
         got = read_json(folder, name)
         if isinstance(got, dict) and got.get("problem_id"):
             rcas[got["problem_id"]] = got
+    cost = report_cost(verdicts.values(), rcas.values())
+    feed = (read_json(folder, "changes.json") or {}).get("changes")
+    if feed is not None:
+        scope = {**scope, "changes": [c for c in feed
+                                      if int(scope["period"]["start"]) - 6 * 3600
+                                      <= int(c.get("at") or 0) <= int(scope["period"]["end"])]}
     doc = rp.build(task=scope.get("task") or {}, period=period, version=version,
                    generated_at=int(generated_at or time.time()), expires_at=expires_at,
-                   scope=scope, coverage=coverage, health=health,
+                   scope=scope, coverage=coverage, health=health, cost=cost,
                    heatmap=health.get("heatmap") or {}, availability_history=health.get("history")
                    or {}, problems=grouped.get("problems") or [],
                    resolved=grouped.get("resolved") or [],
@@ -795,6 +870,31 @@ def render(folder: Any, scope: Mapping[str, Any], *, version: int, expires_at: s
     return {"report": f"{base}.json", "html": f"{base}.html", "markdown": f"{base}.md",
             "confluence": f"{base}.confluence.xml", "counts": rp.counts(doc),
             "fleet_grade": doc["fleet"]["grade"]}
+
+
+def report_cost(verdicts: Iterable[Mapping[str, Any]], rcas: Iterable[Mapping[str, Any]]
+                ) -> dict[str, Any]:
+    """The run's model spend for the appendix: the validator's adjudications and the root
+    causes, each with its tokens and dollars (zero when no agent ran)."""
+    out = {"tokens": 0, "usd": 0.0, "validator": {"findings": 0, "tokens": 0, "usd": 0.0},
+           "root_cause": {"problems": 0, "tokens": 0, "usd": 0.0}}
+    for v in verdicts:
+        c = v.get("cost") or {}
+        if c:
+            out["validator"]["findings"] += 1
+            out["validator"]["tokens"] += int(c.get("tokens") or 0)
+            out["validator"]["usd"] += float(c.get("usd") or 0)
+    for r in rcas:
+        c = r.get("cost") or {}
+        if c:
+            out["root_cause"]["problems"] += 1
+            out["root_cause"]["tokens"] += int(c.get("tokens") or 0)
+            out["root_cause"]["usd"] += float(c.get("usd") or 0)
+    out["tokens"] = out["validator"]["tokens"] + out["root_cause"]["tokens"]
+    out["usd"] = round(out["validator"]["usd"] + out["root_cause"]["usd"], 6)
+    for k in ("validator", "root_cause"):
+        out[k]["usd"] = round(out[k]["usd"], 6)
+    return out
 
 
 def _rca_files(folder: Any) -> list[str]:

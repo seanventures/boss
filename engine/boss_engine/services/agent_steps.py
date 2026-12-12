@@ -714,8 +714,16 @@ def run(
     route_ref: Optional[dict[str, str]] = None,
     on_worker: bool = False,
     mcp_only_named: bool = False,
+    engine_pin: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     """Hand one instruction to one agent and let it work.
+
+    `engine_pin` ({engine, model}) runs this agent on exactly that engine and model, whatever
+    the project's routing and the agent's Studio policy say — a product that lets its customer
+    choose the engine for one job (Operation Vigil's validator and root cause: "root cause runs
+    on Codex with this model", BUILD decision 8) sets it. The router still records the route,
+    the budget still reserves and settles every turn, and the engine contract still applies:
+    only the CHOICE is fixed. An empty model is the engine's own default.
 
     `mcp_only_named` (BOSSAPP-1571 review): a step of a workflow BOSS designed reaches ONLY the
     MCP servers it names — with no `mcp` list, none. Otherwise an agent step scoped to
@@ -870,6 +878,9 @@ def run(
                 "brief": str(said or "")[:4000],
             },
         },
+        # Passed as a keyword, never inside the dict: run_agent_loop drops any pin a dict
+        # carries (_with_engine_pin), so only code can pin an engine.
+        **({"engine_pin": dict(engine_pin)} if engine_pin else {}),
     )
     run_of_the_agent = str(result.get("run_id") or "")
     produced = products_of(connection, run_of_the_agent,
