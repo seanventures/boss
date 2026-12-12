@@ -692,6 +692,23 @@ describe("a deep link to a problem", () => {
     expect(host.querySelector('[data-testid="vg-problem"]')?.textContent).toContain("nginx-edge");
     expect(host.querySelector('[data-testid="vg-finding-learning-f1"]')).not.toBeNull();
   });
+  it("says no ticket system is connected instead of no impact, and shows each check's real result", async () => {
+    routes["/v1/vigil/runs"] = { runs: [RUN] };
+    const doc = reportDoc() as { problems: { new: { findings: { checks: unknown[] }[] }[] } };
+    doc.problems.new[0].findings[0].checks = [{ check: "peers", result: "agree", detail: "0 of 4 peers moved" }];
+    (doc.problems.new[0] as { tickets: unknown[] }).tickets = [];
+    routes["/v1/vigil/reports/vr_1/json"] = doc;
+    routes["/v1/docs-connections"] = { connections: [] };
+    routes["/v1/ticket-systems"] = { connections: [{ id: "t1", provider: "jira", status: "disconnected" }] };
+    window.history.replaceState(null, "", "/?area=health&view=problems&run=vr_1&problem=P1");
+    const { HealthHome } = await import("../app/vigil/health-home");
+    root = createRoot(host);
+    await act(async () => { root!.render(<HealthHome projectId="p1" actor="ceo" />); });
+    for (let i = 0; i < 8; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    expect(host.querySelector('[data-testid="vg-impact-no-tickets"]')?.textContent).toContain("No ticket system is connected");
+    expect(host.querySelector('[data-testid="vg-impact-no-tickets-link"]')?.getAttribute("href")).toContain("focus=ticket_systems");
+    expect(host.querySelector('[data-testid="vg-check-result-peers"]')?.textContent).toBe("supports it");
+  });
 });
 
 describe("S5: health skills, root cause and feedback", () => {

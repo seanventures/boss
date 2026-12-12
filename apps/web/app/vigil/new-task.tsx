@@ -24,6 +24,7 @@ import {
 } from "../../lib/vigil";
 import { Btn, Card, Chip, Pill, ReadError, useHere, useVigilRead } from "./kit";
 import { DraftSheet } from "./skill-editor";
+import { NotConnected, useConnections } from "./connections";
 import { vgWrite } from "./write";
 import { useTimezoneSuspects } from "./health-home";
 
@@ -127,7 +128,7 @@ export function NewTask({ projectId, onClose, onCreated }: {
       {step === 3 ? <ModelStep d={d} patch={patch} projectId={projectId} /> : null}
       {step === 4 ? <TryStep d={d} patch={patch} /> : null}
       {step === 5 ? <WhenStep d={d} patch={patch} /> : null}
-      {step === 6 ? <WhereStep d={d} patch={patch} /> : null}
+      {step === 6 ? <WhereStep d={d} patch={patch} projectId={projectId} /> : null}
       {step === 7 ? <DataStep d={d} patch={patch} /> : null}
       {step === 8 ? <ReviewStep d={d} patch={patch} onCreated={onCreated} /> : null}
       <div className="vg-acts">
@@ -508,7 +509,9 @@ function WhenStep({ d, patch }: StepProps) {
   );
 }
 
-function WhereStep({ d, patch }: StepProps) {
+function WhereStep({ d, patch, projectId }: StepProps & { projectId: string }) {
+  const conn = useConnections(projectId);
+  const none = conn.docs === 0;
   return (
     <Card title="7 · Where it goes" testId="vg-new-where">
       <div className="vg-chips">
@@ -517,6 +520,10 @@ function WhereStep({ d, patch }: StepProps) {
         <Chip on={d.confluence} testId="vg-out-confluence" title="Published as a page; a person approves before anything leaves the team"
               onClick={() => patch({ confluence: !d.confluence })}>Confluence · needs approval</Chip>
       </div>
+      {d.confluence && none ? (
+        <NotConnected what="Confluence" testId="vg-out-no-confluence" focus="documents"
+                      means="The report would have nowhere to go: connect Confluence first, then name its space here." />
+      ) : null}
       {d.confluence ? (
         <div className="vg-form">
           <label className="field"><span>Confluence space</span>

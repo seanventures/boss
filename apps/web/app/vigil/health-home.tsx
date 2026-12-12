@@ -20,6 +20,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useGate } from "../../components/gated";
 import { PublishReview } from "./confluence";
+import { NotConnected, useConnections } from "./connections";
 import { CreateFix, FeedbackBar, InvestigateButton, SkillContextCard, reposFor, skillsFor } from "./problem-actions";
 import { useRouter } from "next/navigation";
 import {
@@ -82,7 +83,7 @@ export function useTimezoneSuspects(): Record<string, TimezoneSuspect> {
  *  see restricted regions (the API leaves such runs out rather than saying they exist). */
 export const HIDDEN_RUN = "This run is not there: it was removed, or it covers restricted regions you are not allowed to see.";
 
-export function HealthHome({ actor, incidents, sre }: {
+export function HealthHome({ projectId, actor, incidents, sre }: {
   projectId: string; actor: string; incidents?: React.ReactNode; sre?: React.ReactNode;
 }) {
   const router = useRouter();
@@ -159,7 +160,7 @@ export function HealthHome({ actor, incidents, sre }: {
       {canVigil && url.view === "problems" ? (
         waiting ? <Skeleton testId="vg-problems-loading" /> : !focus ? <NoReportsYet />
           : <ProblemsView run={focus} doc={doc} error={report.error} selected={url.problem} onSelect={(id) => go({ problem: id })}
-                          onChanged={() => { runs.refresh(); report.refresh(); }} />
+                          onChanged={() => { runs.refresh(); report.refresh(); }} projectId={projectId} />
       ) : null}
     </div>
     {/* The folded tabs render beside the Vigil frame, not inside it: exactly the sections and
@@ -390,13 +391,14 @@ export function ProblemCard({ p, onOpen }: { p: ReportProblem; onOpen: () => voi
   );
 }
 
-function ProblemsView({ run, doc, error, selected, onSelect, onChanged }: {
+function ProblemsView({ run, doc, error, selected, onSelect, onChanged, projectId }: {
   run: VigilRun; doc: ReportDoc | null; error: string | null; selected: string | null; onSelect: (id: string | null) => void; onChanged: () => void;
+  projectId: string;
 }) {
   const problems = openProblems(doc);
   const one = selected ? problems.find((p) => p.id === selected) ?? null : null;
   if (one) return <ProblemDetail run={run} p={one} onBack={() => onSelect(null)} suspects={suspectsFromReport(doc)}
-                                models={skillsFor(doc?.appendix.health_models, one.services)} onChanged={onChanged} />;
+                                models={skillsFor(doc?.appendix.health_models, one.services)} onChanged={onChanged} projectId={projectId} />;
   return (
     <div className="vg-col" data-testid="vg-problems">
       <ReadError error={error} what="This run's problems" />
@@ -441,8 +443,8 @@ export function RcaMeta({ card }: { card: Record<string, unknown> | null }) {
   );
 }
 
-function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged = () => {} }: {
-  run: VigilRun; p: ReportProblem; onBack: () => void; suspects?: Record<string, TimezoneSuspect>;
+function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged = () => {}, projectId = null }: {
+  run: VigilRun; p: ReportProblem; onBack: () => void; suspects?: Record<string, TimezoneSuspect>; projectId?: string | null;
   /** The health skills covering this problem's services (report appendix), for its context and fix. */
   models?: HealthSkillModel[]; onChanged?: () => void;
 }) {
@@ -453,6 +455,7 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
   const t0 = findings[0]?.start_ts;
   const steps = rootCauseSteps(p.root_cause);
   const checks = checkRows(findings);
+  const conn = useConnections(projectId);
   const ask = (question: string) => openDockAbout({ subject: null, question, role: null, history: "push" });
   return (
     <div className="vg-col" data-testid="vg-problem">
@@ -553,7 +556,10 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
               <span className="vg-mono">{String(t.key ?? "")}</span><span>{String(t.title ?? "")}</span>
               {typeof t.url === "string" ? <a className="text-link" href={t.url} target="_blank" rel="noreferrer"><ArrowSquareOut size={12} aria-hidden /></a> : null}
             </div>
-          )) : <p className="vg-note">No tickets in the window share a service, region or error signature.</p>}
+          )) : conn.tickets === 0 ? (
+            <NotConnected what="ticket system" testId="vg-impact-no-tickets" focus="ticket_systems"
+                          means="Customer impact is read from tickets (Jira, Linear, GitHub Issues, Azure DevOps or Plane), so this problem's impact is unknown, not zero." />
+          ) : <p className="vg-note">No tickets in the window share a service, region or error signature.</p>}
         </Card>
       </div>
       <SkillContextCard models={models} services={p.services} />
