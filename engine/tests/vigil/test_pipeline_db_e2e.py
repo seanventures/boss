@@ -251,8 +251,12 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
                                      "end": scope["period"]["end"] + 7 * 86400}}
         assert tasks.previous_problems(c, settings, same) == []
         assert len(tasks.previous_problems(c, settings, later)) == len(problems)
-    assert measured and all(weights[k] == pytest.approx(v) for k, v in measured.items()), \
-        (measured, weights)
+    # ...as its SHARE of the fleet (3 decimals), never the absolute rate (the data rule).
+    total = sum(measured.values())
+    assert measured and all(weights[k] == pytest.approx(v / total, abs=0.0011)
+                            for k, v in measured.items()), (measured, weights)
+    assert all(0 <= w <= 1 for w in weights.values()) and \
+        sum(weights.values()) == pytest.approx(1.0, abs=0.01)
     # The run view: collect's progress counts every finished region, its time is wall time,
     # and model spend is the steps' own (D-07, D-08).
     by_step = {s["step_id"]: s for s in view["steps"]}

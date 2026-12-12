@@ -513,8 +513,13 @@ def peers_from_summaries(folder: Any, regions: Sequence[Mapping[str, Any]], sett
 def _health_regions(regions: Sequence[Mapping[str, Any]]):
     from .health import RegionInfo
 
+    # Catalogue weights are shares of the fleet. Once any region has one, every region is
+    # weighted by its share (a 0 weighs nothing); a region is never weighted by the run's own
+    # measured volume beside others weighted by share (two scales in one roll-up).
+    weighted = any(float(r.get("traffic_weight") or 0) > 0 for r in regions)
     return {r["key"]: RegionInfo(tier=int(r.get("tier", 2)), groups=tuple(r.get("groups") or ()),
-                                 traffic_weight=float(r.get("traffic_weight") or 0) or None)
+                                 traffic_weight=float(r.get("traffic_weight") or 0)
+                                 if weighted else None)
             for r in regions}
 
 

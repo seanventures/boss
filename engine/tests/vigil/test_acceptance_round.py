@@ -121,3 +121,36 @@ def test_demo_labels_without_a_project_says_what_to_pass(capsys):
     assert main(["labels"]) == 2
     assert "--project" in capsys.readouterr().err
     assert loaded_end(None, "") is None
+
+
+def test_traffic_weights_are_shares_of_the_fleet_never_absolute_rates():
+    """The data rule (#547 review): the catalogue (Postgres, vigil:read, outside retention)
+    holds each region's SHARE of the fleet's traffic, never business volumes."""
+    from boss_engine.vigil.regions import relative_weights
+
+    # A first run over the whole fleet: the shares are the measured ratios.
+    got = relative_weights({}, ["a", "b", "c"], {"a": 6000.0, "b": 3000.0, "c": 1000.0})
+    assert got == {"a": 0.6, "b": 0.3, "c": 0.1}
+    # A run over part of the fleet: those regions keep the share they held together and divide
+    # it by what was measured; the others keep theirs.
+    later = relative_weights(got, ["a", "b", "c"], {"a": 1.0, "b": 3.0})
+    assert later == {"a": 0.225, "b": 0.675, "c": 0.1}
+    # A first run over part of the fleet: assumed their part by count, the rest unchanged ratio.
+    part = relative_weights({}, ["a", "b", "c", "d"], {"a": 900.0, "b": 100.0})
+    assert part == {"a": 0.45, "b": 0.05, "c": 0.25, "d": 0.25}
+    # Old absolute weights become shares; nothing written is above 1 or carries the volume.
+    fixed = relative_weights({"a": 120000.0, "b": 40000.0}, ["a", "b"], {})
+    assert fixed == {"a": 0.75, "b": 0.25}
+    for out in (got, later, part, fixed):
+        assert all(0 <= v <= 1 for v in out.values())
+        assert sum(out.values()) == pytest.approx(1.0, abs=0.002)
+
+
+def test_a_region_with_no_share_never_brings_its_own_volume_into_a_share_roll_up():
+    from boss_engine.vigil import pipeline as pl
+
+    info = pl._health_regions([{"key": "a", "traffic_weight": 0.7},
+                               {"key": "b", "traffic_weight": 0.0}])
+    assert info["a"].traffic_weight == 0.7 and info["b"].traffic_weight == 0.0
+    none = pl._health_regions([{"key": "a", "traffic_weight": 0}])
+    assert none["a"].traffic_weight is None      # no shares at all: weighted by the run's data

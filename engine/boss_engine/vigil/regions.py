@@ -345,14 +345,49 @@ def set_traffic_weights(connection: Any, org_id: str, weights: Mapping[str, floa
     return n
 
 
-def refresh_traffic(connection: Any, org_id: str, weights: Mapping[str, float]) -> dict:
-    """A run's measured traffic per region (mean requests per second over its period) becomes
-    each region's traffic weight; the group rules (Top N by traffic) are then applied again."""
-    clean = {k: round(float(w), 6) for k, w in weights.items()
-             if not isinstance(w, bool) and isinstance(w, (int, float)) and w > 0}
-    if not clean:
+def relative_weights(current: Mapping[str, float], live: Iterable[str],
+                     measured: Mapping[str, float]) -> dict[str, float]:
+    """Pure: every live region's traffic weight as its SHARE of the fleet's traffic (0..1, 3
+    decimals), never an absolute rate. ``measured`` is one run's traffic for the regions it
+    collected (any unit: only their ratios are used); ``current`` the catalogue's weights.
+
+    The run's regions keep, together, the share of the fleet they held before (normalised), and
+    divide it by what was measured; a region the run did not cover keeps its share. With no
+    share known yet for the run's regions (a first run), they are assumed to hold their part of
+    the fleet by count."""
+    live = [k for k in dict.fromkeys(live)]
+    got = {k: float(v) for k, v in measured.items()
+           if k in live and not isinstance(v, bool) and isinstance(v, (int, float)) and v > 0}
+    total_now = sum(max(0.0, float(current.get(k) or 0)) for k in live)
+    share = {k: (max(0.0, float(current.get(k) or 0)) / total_now if total_now > 0 else 0.0)
+             for k in live}
+    if not got:
+        return {k: round(v, 3) for k, v in share.items()}
+    held = sum(share[k] for k in got)
+    if held <= 0:
+        held = len(got) / len(live)
+        rest = 1.0 - held
+        others = [k for k in live if k not in got]
+        other_total = sum(share[k] for k in others)
+        for k in others:      # the rest of the fleet keeps its ratios, in what is left
+            share[k] = share[k] / other_total * rest if other_total > 0 else rest / len(others)
+    run_total = sum(got.values())
+    for k, v in got.items():
+        share[k] = held * v / run_total
+    return {k: round(v, 3) for k, v in share.items()}
+
+
+def refresh_traffic(connection: Any, org_id: str, measured: Mapping[str, float]) -> dict:
+    """A run's measured traffic per region becomes each region's RELATIVE traffic weight (its
+    share of the fleet, relative_weights). No absolute traffic value is ever written to the
+    catalogue: business volumes stay in the run's folder, under its retention. The group rules
+    (Top N by traffic) are then applied again."""
+    regions = [r for r in _all_regions(connection, org_id) if r["status"] != "retired"]
+    if not regions or not any(isinstance(v, (int, float)) and v > 0 for v in measured.values()):
         return {"updated": 0, "rules": {"changed": 0, "regions": []}}
-    updated = set_traffic_weights(connection, org_id, clean)
+    weights = relative_weights({r["key"]: r["traffic_weight"] for r in regions},
+                               [r["key"] for r in regions], measured)
+    updated = set_traffic_weights(connection, org_id, weights)
     return {"updated": updated, "rules": apply_rules(connection, org_id)}
 
 
