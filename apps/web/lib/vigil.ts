@@ -142,7 +142,9 @@ export type SettingsRegistry = {
 };
 
 /** One engine BOSS can route to (Setup › Model routing's sources) and the models it lists. */
-export type EngineOption = { engine: string; label: string; working: boolean; models: string[]; description?: string; listed?: boolean };
+export type EngineOption = { engine: string; label: string; working: boolean; models: string[]; description?: string; listed?: boolean;
+  /** A CLI engine signed in as one account (its agent slots default to 1). */
+  cli?: boolean };
 
 // ── URLs ───────────────────────────────────────────────────────────────────────────────────────
 
@@ -343,7 +345,8 @@ export function overridesFrom(defaults: unknown, edited: unknown): SettingsObjec
 /** The registry's explanation of an org knob (`tiers.0.sensitivity` → the tier one). */
 export function knobDoc(reg: SettingsRegistry | null | undefined, path: string): KnobDoc | null {
   if (!reg) return null;
-  return reg.knobs[path] ?? reg.knobs[path.replace(/^tiers\.\d+\./, "tiers.")] ?? null;
+  return reg.knobs[path] ?? reg.knobs[path.replace(/^tiers\.\d+\./, "tiers.")]
+    ?? reg.knobs[path.replace(/^parallelism\.agent_slots\.[^.]+$/, "parallelism.agent_slots")] ?? null;
 }
 
 /** The registry's explanation of a detector parameter, under the store's name or S2's. */
@@ -365,7 +368,7 @@ export function enginesFrom(answer: unknown): EngineOption[] {
     // Ready = connected or signed in on this install (not the registry's "verified" flag).
     engine: String(r.engine), label: String(r.engine), working: Boolean(r.ready ?? r.verified),
     models: (r.models ?? []).filter((m): m is string => Boolean(m)), description: r.description ?? "",
-    listed: Boolean(r.models_listed),
+    listed: Boolean(r.models_listed), cli: r.kind === "cli",
   }));
 }
 
@@ -1143,7 +1146,16 @@ export function settingsProblems(reg: SettingsRegistry | null | undefined, edite
       }
       continue;
     }
-    const text = knobProblem(reg, path, getIn(edited, path));
+    const value = getIn(edited, path);
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      // A map knob (parallelism.agent_slots: engine -> runs): each entry is checked on its own.
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        const one = knobProblem(reg, `${path}.${k}`, v);
+        if (one) out.push({ path: `${path}.${k}`, label: `${doc.label}: ${k}`, text: one });
+      }
+      continue;
+    }
+    const text = knobProblem(reg, path, value);
     if (text) out.push({ path, label: doc.label, text });
   }
   const dets = (edited.detectors ?? {}) as Record<string, Record<string, unknown>>;

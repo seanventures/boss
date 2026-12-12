@@ -404,6 +404,12 @@ def test_the_demo_task_runs_end_to_end_with_agents_tickets_root_cause_and_feedba
     assert js["version"] == 3
     fix = client.post(f"/v1/vigil/runs/{vrid}/problems/{checkout['id']}/fix", json={})
     assert fix.status_code == 422 and "project" in fix.text   # the demo skill names no project
+    # Final acceptance M1: a project BOSS doesn't have is refused in words (it answered 200 with
+    # code_task not_found, and the sheet said nothing).
+    fix = client.post(f"/v1/vigil/runs/{vrid}/problems/{checkout['id']}/fix",
+                      json={"repo": "example-org/edge", "project": "no-such-project"})
+    assert fix.status_code in (404, 422), fix.text
+    assert fix.status_code != 200 and "no-such-project" in fix.text
 
     # D-15: Investigate uses the root-cause engine and model set NOW.
     # D-10 / N-3: an attempt that finds no root cause makes no new version, keeps the card the

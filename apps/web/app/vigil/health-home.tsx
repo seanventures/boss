@@ -154,7 +154,8 @@ export function HealthHome({ projectId, actor, incidents, sre }: {
             <FleetOverview run={focus} doc={doc} onOpenReport={() => go({ view: "reports", run: focus.run_id })}
                            onOpenProblem={(id) => go({ view: "problems", problem: id, run: focus.run_id })} />
           ) : focus && endedWithoutReport(focus) ? <FailedRun run={focus} testId="vg-focus-failed" />
-          : focus ? <NoReportDoc run={focus} error={report.error} onRetry={report.refresh} /> : failure ? null : <NoReportsYet />
+          : focus ? <NoReportDoc run={focus} error={report.errorStatus === 403 ? null : report.error} onRetry={report.refresh}
+                                 denied={report.errorStatus === 403} /> : failure ? null : <NoReportsYet />
       ) : null}
       {canVigil && url.view === "reports" ? (
         url.run && url.publish ? <PublishReview runId={url.run} consentId={url.publish} decisionId={url.decision} actor={actor}
@@ -166,7 +167,8 @@ export function HealthHome({ projectId, actor, incidents, sre }: {
       {canVigil && url.view === "problems" ? (
         waiting ? <Skeleton testId="vg-problems-loading" /> : !focus ? (failure ? null : <NoReportsYet />)
           : endedWithoutReport(focus) ? <FailedRun run={focus} testId="vg-focus-failed" />
-          : <ProblemsView run={focus} doc={doc} error={report.error} selected={url.problem} onSelect={(id) => go({ problem: id })}
+          : <ProblemsView run={focus} doc={doc} error={report.errorStatus === 403 ? null : report.error} denied={report.errorStatus === 403}
+                          selected={url.problem} onSelect={(id) => go({ problem: id })}
                           onChanged={() => { runs.refresh(); report.refresh(); }} projectId={projectId} />
       ) : null}
     </div>
@@ -213,7 +215,19 @@ function NoReportsYet() {
   );
 }
 
-function NoReportDoc({ run, error, onRetry }: { run: VigilRun; error: string | null; onRetry: () => void }) {
+function NoReportDoc({ run, error, onRetry, denied = false }: { run: VigilRun; error: string | null; onRetry: () => void;
+  /** The report read was refused (403): the viewer cannot read run content, the report exists. */
+  denied?: boolean }) {
+  if (denied) {
+    return (
+      <Card testId="vg-fleet-denied">
+        <p className="vg-note" role="status" data-testid="vg-no-access">
+          <b>You don't have access to this run's results.</b> The report for {periodText(run.period_start, run.period_end)} exists;
+          reading it needs permission to read run content (run_content:read). Ask an owner or an SRE lead for it.</p>
+        <StoreLine run={run} />
+      </Card>
+    );
+  }
   return (
     <Card testId="vg-fleet-nodoc">
       <ReadError error={error} onRetry={onRetry} what="This run's report" />
@@ -399,9 +413,9 @@ export function ProblemCard({ p, onOpen }: { p: ReportProblem; onOpen: () => voi
   );
 }
 
-function ProblemsView({ run, doc, error, selected, onSelect, onChanged, projectId }: {
+function ProblemsView({ run, doc, error, selected, onSelect, onChanged, projectId, denied = false }: {
   run: VigilRun; doc: ReportDoc | null; error: string | null; selected: string | null; onSelect: (id: string | null) => void; onChanged: () => void;
-  projectId: string;
+  projectId: string; denied?: boolean;
 }) {
   const problems = openProblems(doc);
   const one = selected ? problems.find((p) => p.id === selected) ?? null : null;
@@ -410,7 +424,7 @@ function ProblemsView({ run, doc, error, selected, onSelect, onChanged, projectI
     return (
       <div className="vg-col" data-testid="vg-problems">
         <ReadError error={error} what="This run's problems" />
-        {error ? null : <NoReportDoc run={run} error={null} onRetry={() => {}} />}
+        {error ? null : <NoReportDoc run={run} error={null} onRetry={() => {}} denied={denied} />}
       </div>
     );
   }

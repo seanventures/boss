@@ -788,9 +788,19 @@ def create_fix(connection: Any, app_settings: Any, org_id: str, run_id: str, pro
         args={"title": f"Fix: {str(card.get('title') or problem_id)[:40]}",
               "instructions": brief, "repository": target_repo,
               "acceptance_criteria": [f"The cause is fixed: {card.get('cause')}"[:300]]})
+    if isinstance(got, dict) and got.get("ok") is False:
+        # NO CODE TASK STARTED (final acceptance M1: this answered 200 with code_task not_found,
+        # and the sheet said nothing). Refused, in words, so the person can pick another project.
+        why = str(got.get("error") or "")
+        if why in ("project_not_found", "not_found"):
+            raise RootCauseError(f"BOSS has no project {target_project!r} that you can build in: "
+                                 "pick one of your projects (the one that builds "
+                                 f"{target_repo})", 404)
+        raise RootCauseError("the fix could not be started: "
+                             + str(got.get("message") or why or "the code task was refused")[:300], 422)
     emit_event(connection, str(row["project_id"]), "vigil.fix_requested", actor, "vigil_run",
                run_id, {"problem_id": problem_id, "repo": target_repo,
-                        "project": target_project, "ok": bool(got.get("ok", True)),
+                        "project": target_project, "ok": True,
                         "code_task": got.get("task_id") or got.get("run_id")})
     return {"problem_id": problem_id, "repo": target_repo, "project": target_project,
             "code_task": got}

@@ -141,10 +141,15 @@ function AuthorityLine({ taskId, a, who, onChanged }: {
         <span className="vg-err" role="status">{a.words}</span>
       )}
       {a.state !== "linked" ? (
+        <span className="vg-note" data-testid="vg-task-grant-howto">
+          To set it up: in <a className="text-link" href="/account/agents">My account › Agents for me</a>, give a standing grant
+          to <b>Vigil Validator</b> and <b>Vigil Root Cause</b> for the <b>Operations</b> project, then press Renew authority.</span>
+      ) : null}
+      {a.state !== "linked" ? (
         <span className="vg-acts">
           <Btn icon={ShieldCheck} primary busy={busy} permission="vigil:manage" testId="vg-task-renew-authority"
                title="Link your standing grant for Vigil's agents to this schedule (audited)" onClick={renew}>Renew authority</Btn>
-          <a className="text-link" href="/account/agents" data-testid="vg-task-grants">Your standing grants</a>
+          <a className="text-link" href="/account/agents" data-testid="vg-task-grants">My account › Agents for me</a>
         </span>
       ) : null}
       {refused ? <span className="vg-err" role="alert" data-testid="vg-task-authority-refused">{refused}</span> : null}

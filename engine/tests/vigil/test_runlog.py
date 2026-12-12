@@ -343,3 +343,14 @@ def test_tool_arguments_in_the_turn_summary_are_redacted_before_they_are_shorten
         assert leak not in tool_line
     assert "q=nginx" in tool_line
 
+
+
+def test_a_lines_own_finding_and_problem_ids_survive_redaction(folder):
+    store, prefix = folder
+    log = runlog.RunLog(store, prefix, "validate", clock=Clock())
+    log.line("validate 3f9a1c2b4d5e6f70 → agent (codex) · token 0123456789abcdef0123", finding="3f9a1c2b4d5e6f70")
+    log.line("root cause 9e8d7c6b5a4f3e2d · investigating", problem="9e8d7c6b5a4f3e2d")
+    log.flush()
+    msgs = [r["msg"] for r in runlog.read(store, prefix)["lines"]]
+    assert msgs[0].startswith("validate 3f9a1c2b4d5e6f70 → agent") and "0123456789abcdef0123" not in msgs[0]
+    assert msgs[1] == "root cause 9e8d7c6b5a4f3e2d · investigating"
