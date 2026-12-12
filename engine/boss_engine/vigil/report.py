@@ -182,14 +182,18 @@ def threshold_sev(f: Mapping[str, Any]) -> Optional[int]:
 
 def threshold_breaches(findings: Sequence[Mapping[str, Any]],
                        verdicts: Mapping[str, Mapping[str, Any]],
-                       tiers: Mapping[str, int]) -> dict[str, Any]:
+                       tiers: Mapping[str, int],
+                       units: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """The Sev2 and Sev3 breaches: every ``kind=threshold`` finding (S2's hard-rule detector:
     the signal crossed a Grafana threshold line and stayed over it), as service, region, start,
     duration, peak and the line it crossed. Sev2 first, then by region priority and start. A
-    rejected breach (the re-query found no crossing) is left out, as it is everywhere else."""
-    rows = []
+    rejected breach (the re-query found no crossing) is left out, as it is everywhere else.
+    ``spikes``: the one-bucket spikes the noise rule kept out (shown, never incidents). The unit
+    is the signal's own (``units``) when the finding has none, so 0.082 reads as 8.2%."""
+    rows, spikes = [], []
+    units = units or {}
     for f in findings:
-        if f.get("kind") != "threshold":
+        if f.get("kind") not in ("threshold", "spike"):
             continue
         if verdicts.get(f.get("id"), {}).get("verdict") == "rejected":
             continue
@@ -212,13 +216,15 @@ def threshold_breaches(findings: Sequence[Mapping[str, Any]],
             "peak_at": iso(f.get("peak_ts")) if f.get("peak_ts") is not None else None,
             "line": _num(line if isinstance(line, (int, float)) else None),
             "direction": f.get("direction", th.get("direction")),
-            "unit": f.get("unit", th.get("unit")),
+            "unit": f.get("unit", th.get("unit")) or units.get(str(key.get("signal"))),
             "verdict": verdicts.get(f.get("id"), {}).get("verdict", "unvalidated")})
+        if f.get("kind") == "spike":
+            spikes.append({**rows.pop(), "spike": True})
     rows.sort(key=lambda r: (r["sev"] or 9, tiers.get(r["region"] or "", 3), r["start_ts"] or 0,
                              str(r["id"])))
-    return {"breaches": rows,
+    return {"breaches": rows, "spikes": spikes,
             "counts": {"sev2": sum(1 for r in rows if r["sev"] == 2),
-                       "sev3": sum(1 for r in rows if r["sev"] == 3)}}
+                       "sev3": sum(1 for r in rows if r["sev"] == 3), "spikes": len(spikes)}}
 
 
 def _finding_row(f: Mapping[str, Any], verdict: Mapping[str, Any]) -> dict[str, Any]:
@@ -411,7 +417,10 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
         "run": dict(run or {}), "summary": summary,
         "fleet": fleet_out,
         # Right after the KPI block: the Sev2/Sev3 lines a signal crossed (DESIGN §6).
-        "threshold_breaches": threshold_breaches(findings, verdicts, tiers),
+        "threshold_breaches": threshold_breaches(
+            findings, verdicts, tiers, {str(x.get("id")): x.get("unit")
+                                        for x in scope.get("signals") or []
+                                        if isinstance(x, Mapping)}),
         "groups": group_rows, "regions": region_rows,
         "heatmap": dict(heatmap),
         "notices": [dict(n) for c in coverage for n in c.get("notices") or []],

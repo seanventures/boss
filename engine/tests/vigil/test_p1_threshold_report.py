@@ -37,7 +37,7 @@ def test_breaches_list_sev2_first_with_service_region_start_duration_peak_and_li
                regions=(("eu-west-1", 0), ("ap-south-1", 1)))
     tb = doc["threshold_breaches"]
     assert [b["id"] for b in tb["breaches"]] == ["f2", "f3"]       # rejected and non-threshold out
-    assert tb["counts"] == {"sev2": 1, "sev3": 1}
+    assert tb["counts"] == {"sev2": 1, "sev3": 1, "spikes": 0}
     b = tb["breaches"][0]
     assert (b["sev"], b["service"], b["region"], b["duration_s"], b["peak"], b["line"]) == \
         (2, "checkout-api", "ap-south-1", 5400, 2.4, 1.0)
@@ -64,7 +64,8 @@ def test_every_renderer_shows_the_breaches_after_the_kpis():
 
 def test_no_breach_is_said_not_left_blank():
     doc = _doc([])
-    assert doc["threshold_breaches"] == {"breaches": [], "counts": {"sev2": 0, "sev3": 0}}
+    assert doc["threshold_breaches"] == {"breaches": [], "spikes": [],
+                                         "counts": {"sev2": 0, "sev3": 0, "spikes": 0}}
     for out in (html.render(doc), markdown.render(doc), confluence.render(doc)):
         assert "No signal crossed a Sev2 or Sev3 threshold line in this period." in out
 
@@ -108,3 +109,39 @@ def test_s2s_finding_shape_is_read_as_it_is_written():
     b = _doc([f, spike])["threshold_breaches"]["breaches"]
     assert [(x["id"], x["sev"], x["peak"], x["line"], x["duration_s"]) for x in b] == \
         [("t1", 3, 420.0, 300.0, 1200)]
+
+
+# --- P1 acceptance walk: units, spikes, percentages ---------------------------------------
+
+def test_a_breach_takes_its_signals_unit_and_reads_as_a_percentage():
+    """B1/minor: the engine's breach record has no unit of its own; the report takes the
+    signal's (percentunit), so a 5xx ratio of 0.0821 over a 0.05 line reads 8.2% / 5%."""
+    from boss_engine.vigil.render import breaches as br
+
+    f = _finding("f2", 2, "eu-central-1", 5 * DAY, 2400, 0.0821, 0.05,
+                 signal="data-plane-5xx-ratio")
+    doc = rp.build(task={"id": "t", "name": "Weekly"}, period=(0, 7 * DAY), version=1,
+                   generated_at=0, expires_at="2027-01-01T00:00:00Z",
+                   scope={"regions": [{"key": "eu-central-1", "tier": 0}],
+                          "signals": [{"id": "data-plane-5xx-ratio", "unit": "percentunit"}]},
+                   coverage=[], health={"fleet": {"grade": "Watch", "score": 80}}, heatmap={},
+                   availability_history={}, problems=[], resolved=[], findings=[f],
+                   verdicts={}, sparklines={})
+    b = doc["threshold_breaches"]["breaches"][0]
+    assert b["unit"] == "percentunit"
+    row = br.rows(doc)[0]
+    assert row[6] == "8.2%" and row[7] == "above 5%"
+    assert "8.2%" in markdown.render(doc)
+    assert (br.value_text(0.99, "percentunit"), br.value_text(0.9995, "percentunit"),
+            br.value_text(99.5, "percent"), br.value_text(0.0, "percentunit"),
+            br.value_text(0.4, "s"), br.value_text(0.0125, "percentunit")) == \
+        ("99%", "99.95%", "99.5%", "0%", "0.4 s", "1.3%")
+
+
+def test_one_bucket_spikes_are_listed_apart_and_counted():
+    spike = {**_finding("sp", 2, "na-east-1", DAY, 300, 0.2, 0.05), "kind": "spike"}
+    doc = _doc([spike, _finding("f2", 2, "ap-south-1", 5 * DAY, 5400, 2.4, 1.0)])
+    tb = doc["threshold_breaches"]
+    assert [b["id"] for b in tb["breaches"]] == ["f2"]
+    assert [b["id"] for b in tb["spikes"]] == ["sp"] and tb["spikes"][0]["spike"] is True
+    assert tb["counts"] == {"sev2": 1, "sev3": 0, "spikes": 1}

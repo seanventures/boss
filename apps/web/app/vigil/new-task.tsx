@@ -17,7 +17,7 @@ import {
 } from "@phosphor-icons/react";
 
 import {
-  NOISE_PROFILES, SOURCE_KINDS, breachWords, getIn, groupsUrl, healthSkillsUrl, reportUrl, runCost, signalPreviews, signalSetUrl, thresholdWords,
+  NOISE_PROFILES, PREVIEW_PICKED_WORDS, SOURCE_KINDS, breachWords, getIn, groupsUrl, healthSkillsUrl, reportUrl, runCost, signalPreviews, signalSetUrl, thresholdWords,
   type ReportDoc, type ReportProblem, regionsUrl, scheduleOf, selectorText, settingsUrl, signalSetsUrl, sourcesUrl, storeHealthUrl,
   taskRunsUrl, taskUrl, tasksUrl, timezoneSuspect, withSuspect,
   type RegionSelector, type ResolvedSelector, type SettingsView, type SignalDraft, type SignalSet, type SourceKind, type TaskDefinition,
@@ -463,18 +463,26 @@ async function saveTask(d: Draft, patch: (p: Partial<Draft>) => void, opts: { sc
   return got.body.task;
 }
 
-function TryStep({ d, patch }: StepProps) {
+export function TryStep({ d, patch }: StepProps) {
   const [busy, setBusy] = useState(false);
   const [started, setStarted] = useState<string | null>(null);
   const runs = useVigilRead<{ runs: TaskRun[] }>(d.taskId && started ? taskRunsUrl(d.taskId, 10) : null, 5_000);
   const mine = (runs.data?.runs ?? []).find((r) => r.workflow_run_id === started) ?? null;
   const here = useHere();
   const problems = draftProblems(d);
+  // THE PREVIEW REGIONS (P1 acceptance B2): automatic picks the regions whose signals crossed
+  // their own lines most this period (else the busiest); the person can pick up to 10 instead.
+  const [picked, setPicked] = useState<string[]>([]);
+  const regions = useVigilRead<{ regions: VigilRegion[] }>(regionsUrl(), 300_000);
+  const regionList = [...(regions.data?.regions ?? [])].sort((a, b) => a.tier - b.tier || b.traffic_weight - a.traffic_weight);
+  const togglePick = (k: string) => setPicked((p) => (p.includes(k) ? p.filter((x) => x !== k) : p.length >= 10 ? p : [...p, k]));
+  const body = picked.length ? { sample: picked.length, regions: picked } : { sample: 3 };
+  const howMany = picked.length ? `${picked.length} region${picked.length === 1 ? "" : "s"}` : "3 regions";
   const rerun = async (profile: string) => {
     setBusy(true);
     const task = await saveTask({ ...d, noise: profile }, patch, { schedule: false });
     if (task) {
-      const got = await vgWrite<{ run: { workflow_run_id: string } }>(`${taskUrl(task.id)}/dry-run`, { sample: 3 }, "Preview again", "POST",
+      const got = await vgWrite<{ run: { workflow_run_id: string } }>(`${taskUrl(task.id)}/dry-run`, body, "Preview again", "POST",
                                                                      { done: `Preview again with the ${profile} noise profile` });
       if (got.ok && got.body) setStarted(got.body.run.workflow_run_id);
     }
@@ -484,19 +492,28 @@ function TryStep({ d, patch }: StepProps) {
     setBusy(true);
     const task = await saveTask(d, patch, { schedule: false });
     if (task) {
-      const got = await vgWrite<{ run: { workflow_run_id: string } }>(`${taskUrl(task.id)}/dry-run`, { sample: 3 }, "Dry run", "POST",
-                                                                     { done: "Dry run started on 3 regions" });
+      const got = await vgWrite<{ run: { workflow_run_id: string } }>(`${taskUrl(task.id)}/dry-run`, body, "Dry run", "POST",
+                                                                     { done: `Dry run started on ${howMany}` });
       if (got.ok && got.body) setStarted(got.body.run.workflow_run_id);
     }
     setBusy(false);
   };
   return (
     <Card title="5 · Try it" testId="vg-new-try">
-      <p className="vg-note">A dry run on the first 3 regions in run order: it collects, detects and scores without sending anything, and is kept apart
-        from the real reports. The task is saved on demand first; it gets its schedule at Review.</p>
+      <p className="vg-note">A dry run collects, detects and scores without sending anything, and is kept apart from the real reports. By default it reads
+        the 3 regions whose signals crossed their own lines most this period (the busiest when none did); pick regions to preview those instead.
+        The task is saved on demand first; it gets its schedule at Review.</p>
+      <div className="vg-chips" data-testid="vg-new-preview-regions" aria-label="Preview regions">
+        <Chip on={!picked.length} testId="vg-new-preview-auto" title="The 3 regions with the most threshold crossings this period, else the busiest"
+              onClick={() => setPicked([])}>Automatic</Chip>
+        {regionList.map((r) => (
+          <Chip key={r.key} on={picked.includes(r.key)} testId={`vg-new-preview-region-${r.key}`} title={r.display_name}
+                disabled={!picked.includes(r.key) && picked.length >= 10} onClick={() => togglePick(r.key)}>{r.key}</Chip>
+        ))}
+      </div>
       {problems.length ? <p className="vg-err">{problems.join(" ")}</p> : null}
       <div className="vg-acts">
-        <Btn icon={Flask} primary permission="vigil:manage" busy={busy} disabled={problems.length > 0} testId="vg-new-dryrun" onClick={dry}>Dry run on 3 regions</Btn>
+        <Btn icon={Flask} primary permission="vigil:manage" busy={busy} disabled={problems.length > 0} testId="vg-new-dryrun" onClick={dry}>Dry run on {howMany}</Btn>
         {started ? (
           <span className="vg-sub" data-testid="vg-new-dryrun-state">
             {mine?.vigil_status === "complete" ? "Done." : mine?.vigil_status === "failed" || mine?.workflow_status === "failed" ? "It failed." : "Running…"}
@@ -520,13 +537,16 @@ function TryStep({ d, patch }: StepProps) {
  * one-bucket spikes the noise rule ignored. "Too noisy?" changes the task's noise profile and runs
  * the preview again.
  */
-function ThresholdPreview({ runId, signals, noise, onNoise, busy }: {
+export function ThresholdPreview({ runId, signals, noise, onNoise, busy }: {
   runId: string; signals: SignalDraft[]; noise: string | null; onNoise: (profile: string) => void; busy: boolean;
 }) {
   const report = useVigilRead<ReportDoc>(reportUrl(runId, "json"), 600_000);
   const doc = report.data;
   const previews = signalPreviews(signals, doc);
-  const sparkOf = (signalId: string) => {
+  const preview = doc?.preview;
+  const sparkOf = (signalId: string): { v: (number | null)[]; region?: string | null } | null => {
+    const own = preview?.signals?.[signalId];
+    if (own && own.v?.length) return own;
     for (const bucket of ["new", "ongoing", "recurring"] as const) {
       for (const pr of (doc?.problems as unknown as Record<string, ReportProblem[]> | undefined)?.[bucket] ?? []) {
         if (pr.sparkline && pr.sparkline.signal === signalId) return pr.sparkline;
@@ -548,6 +568,10 @@ function ThresholdPreview({ runId, signals, noise, onNoise, busy }: {
       </div>
       {report.error ? <p className="vg-err" role="alert">Couldn't read the preview's report: {report.error}</p> : null}
       {!doc && !report.error ? <p className="vg-note">Reading the preview…</p> : null}
+      {preview?.regions?.length ? (
+        <p className="vg-sub" data-testid="vg-new-preview-read">
+          Read {preview.regions.join(", ")}: {PREVIEW_PICKED_WORDS[preview.picked_by ?? ""] ?? "the first regions in run order"}.</p>
+      ) : null}
       {doc ? (
         <div className="vg-table-wrap">
           <table className="vg-table" data-testid="vg-new-preview-table">
@@ -561,7 +585,10 @@ function ThresholdPreview({ runId, signals, noise, onNoise, busy }: {
                 return (
                   <tr key={x.signal} data-testid={`vg-preview-${x.signal}`} data-state={x.state}>
                     <td><b>{x.title}</b><div className="vg-s">{thresholdWords(x.thresholds, x.unit)}</div></td>
-                    <td style={{ minWidth: 160 }}>{sp ? <Spark values={sp.v} label={`${x.title} this week`} lines={lines} /> : <span className="vg-s">no chart</span>}</td>
+                    <td style={{ minWidth: 160 }} data-testid={`vg-preview-spark-${x.signal}`}>
+                      {sp ? <Spark values={sp.v} label={`${x.title} this week`} lines={lines} /> : <span className="vg-s">no data this period</span>}
+                      {sp?.region ? <div className="vg-s">{sp.region}</div> : null}
+                    </td>
                     <td>
                       <Pill tone={x.state === "red" ? "bad" : x.state === "amber" ? "warn" : "ok"} testId={`vg-preview-state-${x.signal}`}>
                         {x.worst ? `${x.worst} crossed` : x.thresholds ? "Within" : "No thresholds"}</Pill>
@@ -569,9 +596,9 @@ function ThresholdPreview({ runId, signals, noise, onNoise, busy }: {
                     <td className="vg-col" style={{ gap: 2 }}>
                       {x.breaches.slice(0, 3).map((b, i) => <span key={i} className="vg-s">{breachWords(b, x.unit)}</span>)}
                       {x.breaches.length > 3 ? <span className="vg-s">+{x.breaches.length - 3} more</span> : null}
-                      {x.spikesIgnored ? <span className="vg-s" data-testid={`vg-preview-spikes-${x.signal}`}>
+                      {!x.breaches.length ? <span className="vg-s">no sustained breach</span> : null}
+                      {x.thresholds ? <span className="vg-s" data-testid={`vg-preview-spikes-${x.signal}`}>
                         {x.spikesIgnored} one-bucket spike{x.spikesIgnored === 1 ? "" : "s"} ignored</span> : null}
-                      {!x.breaches.length && !x.spikesIgnored ? <span className="vg-s">—</span> : null}
                     </td>
                   </tr>
                 );
