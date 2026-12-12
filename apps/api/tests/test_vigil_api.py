@@ -68,10 +68,12 @@ def test_regions_crud_and_a_person_s_edit_is_manual(client, org):
 
 
 def test_groups_rules_discovery_and_the_selector_order(client, org):
-    for g in ({"name": "Big-2", "tier": 0, "rule": {"kind": "top_traffic", "n": 2}},
-              {"name": "EU", "tier": 2, "rule": {"kind": "regex", "pattern": "^eu-"}},
-              {"name": "Build-out", "tier": 3, "rule": {"kind": "status", "in": ["building"]}},
-              {"name": "Frontier", "tier": 1}):
+    # sort is the groups' priority: a region in several takes the first one's tier.
+    for g in ({"name": "Big-2", "tier": 0, "sort": 0, "rule": {"kind": "top_traffic", "n": 2}},
+              {"name": "EU", "tier": 2, "sort": 2, "rule": {"kind": "regex", "pattern": "^eu-"}},
+              {"name": "Build-out", "tier": 3, "sort": 3,
+               "rule": {"kind": "status", "in": ["building"]}},
+              {"name": "Frontier", "tier": 1, "sort": 1}):
         r = client.post("/v1/vigil/groups", json=g)
         assert r.status_code == 201, r.text
     assert client.post("/v1/vigil/groups", json={"name": "Bad", "rule": {"kind": "regex",

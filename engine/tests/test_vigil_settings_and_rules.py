@@ -161,11 +161,13 @@ def test_invalid_rules(rule):
 
 def test_rules_assign_groups_and_tiers_and_manual_fields_win():
     groups = [
-        {"name": "EU", "tier": 2, "rule": {"kind": "regex", "pattern": "^eu-"}},
-        {"name": "Big-2", "tier": 0, "rule": {"kind": "top_traffic", "n": 2}},
-        {"name": "Sovereign", "tier": 1, "rule": {"kind": "label", "label": "sov", "equals": "y"}},
-        {"name": "Build-out", "tier": 3, "rule": {"kind": "status", "in": ["building"]}},
-        {"name": "Hand", "tier": None, "rule": None},
+        # sort is the groups' priority: a region in several takes the first one's tier
+        {"name": "EU", "tier": 2, "sort": 2, "rule": {"kind": "regex", "pattern": "^eu-"}},
+        {"name": "Big-2", "tier": 0, "sort": 0, "rule": {"kind": "top_traffic", "n": 2}},
+        {"name": "Sovereign", "tier": 1, "sort": 1,
+         "rule": {"kind": "label", "label": "sov", "equals": "y"}},
+        {"name": "Build-out", "tier": 3, "sort": 3, "rule": {"kind": "status", "in": ["building"]}},
+        {"name": "Hand", "tier": None, "sort": 4, "rule": None},
     ]
     regs = [
         _r("eu-west-1", weight=90, groups=["Hand"]),
@@ -188,6 +190,27 @@ def test_rules_assign_groups_and_tiers_and_manual_fields_win():
     # Applying the plan again changes nothing (idempotent).
     applied = [dict(r, **plan.get(r["key"], {})) for r in regs]
     assert regions.plan_rules(applied, groups) == {}
+
+
+def test_a_region_in_overlapping_groups_takes_the_first_groups_tier_by_sort():
+    """Acceptance D-06: Big-6 (tier 0), Frontier (tier 1) and Standard (tier 2) overlap. A region
+    takes the tier of its highest-priority group (sort, then name), not the lowest tier of all
+    its groups; a tier set by hand on the region wins."""
+    groups = [
+        {"name": "Standard", "tier": 2, "sort": 2, "rule": {"kind": "regex", "pattern": "."}},
+        {"name": "Frontier", "tier": 1, "sort": 1, "rule": {"kind": "regex", "pattern": "^af-"}},
+        {"name": "Big-6", "tier": 0, "sort": 0, "rule": {"kind": "top_traffic", "n": 1}},
+    ]
+    regs = [_r("na-east-1", weight=100), _r("af-south-1", weight=1), _r("eu-west-1", weight=50),
+            _r("af-west-1", weight=0, tier=3, manual=["tier"])]
+    plan = regions.plan_rules(regs, groups)
+    assert plan["na-east-1"]["tier"] == 0          # Big-6 first, though Standard also holds it
+    assert plan["af-south-1"]["tier"] == 1         # Frontier before Standard
+    assert plan["eu-west-1"]["tier"] == 2
+    assert plan.get("af-west-1", {"tier": 3})["tier"] == 3      # by hand
+    # Swapping the priorities swaps the tier: Standard first means tier 2 for everyone in it.
+    swapped = [dict(g, sort=-1) if g["name"] == "Standard" else g for g in groups]
+    assert regions.plan_rules(regs, swapped)["af-south-1"]["tier"] == 2
 
 
 def test_group_rules_set_the_timezone_and_a_manual_one_wins():

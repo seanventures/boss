@@ -11253,6 +11253,69 @@
       }
     },
     {
+      "workflow_key": "vigil_demo_fleet",
+      "name": "Load the Vigil demo fleet",
+      "description": "Seed the Operations project with the demo fleet's metrics (with known incidents) to try Vigil on.",
+      "spec": {
+        "entry_step": "load",
+        "steps": [
+          {
+            "id": "load",
+            "kind": "capability",
+            "binding": {
+              "capability": "vigil.demo_load",
+              "inputs": {
+                "weeks": {
+                  "from_input": "weeks",
+                  "default": 5
+                }
+              }
+            },
+            "next": [],
+            "max_attempts": 3,
+            "approval": {
+              "mode": "auto",
+              "on_timeout": "block",
+              "risk_tier": 0,
+              "forced_manual": false
+            }
+          }
+        ],
+        "objective": "Write the demo fleet's five weeks of 5-minute metrics into this project's metric floor through BOSS's own write path, replacing an earlier demo load. No model is used and nothing leaves BOSS.",
+        "workflow_name": "Load the Vigil demo fleet",
+        "input_schema": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "weeks": {
+              "type": "integer",
+              "title": "Weeks of demo data (optional)",
+              "description": "How many weeks of history the demo fleet gets (the baseline needs four, plus the week under review).",
+              "examples": [
+                5
+              ]
+            },
+            "directive": {
+              "type": "string",
+              "format": "textarea",
+              "title": "Load the demo?",
+              "description": "Seeds the Operations project with the demo fleet so a Vigil task has data.",
+              "examples": [
+                "Load the Vigil demo fleet."
+              ]
+            }
+          }
+        },
+        "more_tests": false,
+        "output_schema": {},
+        "step_agent_rules": 2
+      },
+      "example": {
+        "title": "Demo fleet",
+        "directive": "Load the Vigil demo fleet."
+      }
+    },
+    {
       "workflow_key": "onboard_config_file",
       "name": "Onboard a config file",
       "description": "A file arrives — a partner's config, say. BOSS checks it with the repository's own checkers, fixes what it may, leaves you what it may not, ships it to staging once merged, and to production once you approve.",

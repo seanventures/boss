@@ -489,18 +489,18 @@ def versions(connection: Any, org_id: str, task_id: str) -> list[dict[str, Any]]
              "created_by": r["created_by"], "created_at": _iso(r["created_at"])} for r in rows]
 
 
-def ensure_workflow(connection: Any, project_id: str) -> str:
-    """The catalogue workflow in the Operations project, published; its active version id."""
+def ensure_workflow(connection: Any, project_id: str, key: str = WORKFLOW_KEY) -> str:
+    """A Vigil catalogue workflow in the Operations project, published; its active version id."""
     from ..services import workflow_catalogue as wc
 
     active = connection.execute(text(
         "SELECT active_version_id FROM workflow_definitions WHERE project_id = :p "
-        "AND workflow_key = :k"), {"p": project_id, "k": WORKFLOW_KEY}).scalar()
+        "AND workflow_key = :k"), {"p": project_id, "k": key}).scalar()
     if not active:
-        wc.seed(connection, project_id, actor="vigil", only=frozenset({WORKFLOW_KEY}))
+        wc.seed(connection, project_id, actor="vigil", only=frozenset({key}))
         active = connection.execute(text(
             "SELECT active_version_id FROM workflow_definitions WHERE project_id = :p "
-            "AND workflow_key = :k"), {"p": project_id, "k": WORKFLOW_KEY}).scalar()
+            "AND workflow_key = :k"), {"p": project_id, "k": key}).scalar()
     if not active:
         raise TaskError("the Vigil workflow could not be installed in the Operations project",
                         409)
@@ -736,7 +736,10 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
         "region_variable": sset.get("region_variable") or "region",
         "region_label": sset.get("region_label") or "region", "service_label": "service",
         "regions": regions, "regions_selected": resolved["count"],
-        "groups": pl.groups_of(regions), "by_group": resolved["by_group"],
+        "groups": pl.groups_of(regions),
+        "group_tiers": {g["name"]: g["tier"] for g in
+                        rg.list_groups(connection, org_id, may_see_restricted=True)},
+        "by_group": resolved["by_group"],
         "by_tier": resolved["by_tier"], "unknown_regions": resolved["unknown"],
         "health_model": {"standard": True, "skills": skills},
         "topology": pl.topology_of(skills), "settings": settings.to_dict(),
@@ -942,8 +945,10 @@ def coverage_for_scope(connection: Any, app_settings: Any, scope: Mapping[str, A
 
 
 def previous_problems(connection: Any, app_settings: Any, scope: Mapping[str, Any]) -> list:
-    """The problems of the task's latest complete report BEFORE this period (for lifecycle:
-    ongoing, recurring, resolved). A dry run compares with the real series too."""
+    """The problems of the task's latest complete report of an EARLIER period (for lifecycle:
+    ongoing, recurring, resolved). A dry run compares with the real series too. A rerun of the
+    same period (or a run now a few minutes later, whose rolling period is nearly the same) is
+    never the previous period: a report counts only if it ended by the middle of this one."""
     from . import pipeline as pl
     from . import runs
     from .store import RunFolder
@@ -951,9 +956,12 @@ def previous_problems(connection: Any, app_settings: Any, scope: Mapping[str, An
     task_id = str((scope.get("task") or {}).get("id") or "")
     r = connection.execute(text(
         "SELECT run_id FROM vigil_runs WHERE org_id = :o AND task_id = :t AND status = 'complete' "
-        "AND deleted_at IS NULL AND period_start < :ps ORDER BY period_start DESC, version DESC "
+        "AND deleted_at IS NULL AND period_start < :ps AND period_end <= :mid "
+        "ORDER BY period_start DESC, version DESC "
         "LIMIT 1"), {"o": scope["org_id"], "t": task_id,
-                     "ps": _dt(int(scope["period"]["start"]))}).first()
+                     "ps": _dt(int(scope["period"]["start"])),
+                     "mid": _dt((int(scope["period"]["start"]) + int(scope["period"]["end"]))
+                                // 2)}).first()
     if r is None:
         return []
     row = runs.row(connection, r[0])
@@ -1042,6 +1050,16 @@ def task_runs(connection: Any, org_id: str, task_id: str, *, limit: int = 50,
 def _step_tokens(connection: Any, output: Mapping[str, Any]) -> tuple[int, float]:
     """Tokens and cost of the model calls a step made: the agent runs it names (S5's agent
     steps record ``agent_run_id`` / ``agent_run_ids``). Vigil's statistical steps make none."""
+    # The validator and root-cause steps report their own spend (the same numbers the run's
+    # counts and the report's cost line carry); read those first.
+    tokens, usd, said = 0, 0.0, False
+    for prefix in ("validator", "root_cause"):
+        if output.get(f"{prefix}_tokens") is not None or output.get(f"{prefix}_usd") is not None:
+            said = True
+            tokens += int(output.get(f"{prefix}_tokens") or 0)
+            usd += float(output.get(f"{prefix}_usd") or 0)
+    if said:
+        return tokens, round(usd, 6)
     ids = [str(output[k]) for k in ("agent_run_id",) if output.get(k)]
     ids += [str(x) for x in output.get("agent_run_ids") or []]
     if not ids:
@@ -1121,12 +1139,23 @@ def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: s
         agg["attempts"] += int(r["attempt"] or 0)
         agg["tokens"] += tokens
         agg["cost_usd"] = round(agg["cost_usd"] + cost, 6)
-        agg["duration_s"] = round(agg["duration_s"] + (dur or 0.0), 3)
-        agg["started_at"] = min(filter(None, [agg["started_at"], _iso(r["started_at"])]),
-                                default=None)
-        agg["completed_at"] = max(filter(None, [agg["completed_at"], _iso(r["completed_at"])]),
-                                  default=None)
+        agg["busy_s"] = round(agg.get("busy_s", 0.0) + (dur or 0.0), 3)
+        if r["started_at"]:
+            agg["_start"] = min(filter(None, [agg.get("_start"), r["started_at"]]))
+        if r["completed_at"]:
+            agg["_end"] = max(filter(None, [agg.get("_end"), r["completed_at"]]))
+        if r["status"] not in ("succeeded", "failed", "skipped", "cancelled", "deadlettered"):
+            agg["_open"] = True
         agg["last_error"] = r["last_error"] or agg["last_error"]
+    for agg in steps.values():
+        # Wall time, first start to last finish: for_each items run side by side, so their
+        # summed time (busy_s) overstates the step.
+        start, end = agg.pop("_start", None), agg.pop("_end", None)
+        agg["started_at"], agg["completed_at"] = _iso(start), _iso(end)
+        if agg.pop("_open", False):
+            end = None          # still running: no duration yet
+        agg["duration_s"] = round((end - start).total_seconds(), 3) \
+            if start is not None and end is not None else None
     seen = {lane["index"] for lane in lanes}
     for i, _reg in enumerate(regions):
         if i not in seen:
@@ -1135,6 +1164,10 @@ def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: s
                           "status": "queued", "series": None, "findings": None, "reason": None,
                           "seconds": None})
     lanes.sort(key=lambda x: x["index"])
+    if "collect_region" in steps:
+        steps["collect_region"]["regions_total"] = len(lanes)
+        steps["collect_region"]["regions_done"] = sum(
+            1 for lane in lanes if lane["status"] not in ("queued", "running"))
     return {"workflow_run_id": workflow_run_id, "vigil_run_id": link["vigil_run_id"],
             "workflow_status": link["workflow_status"], "vigil_status": link["vigil_status"],
             "report_version": link["version"], "trigger": link["trigger"],

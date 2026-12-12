@@ -1711,6 +1711,7 @@ CATALOGUE.extend(dq_catalogue.entries(_step, _in))
 from ..vigil import catalogue as vigil_catalogue  # noqa: E402
 
 CATALOGUE.append(vigil_catalogue.entry(_step, _in))
+CATALOGUE.append(vigil_catalogue.demo_entry(_step, _in))
 
 #: What the build of "Onboard a config file" is told. Generic on purpose: the checker, its rules
 #: and the guides the fixing agent reads come from the REPOSITORY (`.boss/validators.yaml`,
@@ -2294,6 +2295,7 @@ BRIEFS: dict[str, dict[str, Any]] = {
 _FIELD_TEXT.update(dq_catalogue.FIELD_TEXT)
 _FIELD_TEXT.update(vigil_catalogue.FIELD_TEXT)
 BRIEFS[vigil_catalogue.KEY] = vigil_catalogue.BRIEF
+BRIEFS[vigil_catalogue.DEMO_KEY] = vigil_catalogue.DEMO_BRIEF
 
 
 def _fields_read(steps: list[dict[str, Any]]) -> tuple[list[str], set[str]]:
