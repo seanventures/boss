@@ -24,6 +24,7 @@ import { countsText, useReport } from "./health-home";
 import { actorWords } from "../../lib/actor-words";
 import { useIdentity } from "../../components/identity/identity-provider";
 import { vgWrite } from "./write";
+import { GettingStarted } from "./getting-started";
 
 export function TasksTab({ selected, onRun, onNew, onSelect }: {
   projectId: string; selected: string | null; onRun: (runId: string | null, workflowRunId?: string | null) => void; onNew: () => void;
@@ -37,14 +38,15 @@ export function TasksTab({ selected, onRun, onNew, onSelect }: {
     <div className="vg-col" data-testid="vg-tasks-list">
       <ReadError error={tasks.error} onRetry={tasks.refresh} what="Tasks" />
       {!all.length ? (
-        <Empty testId="vg-tasks-empty">
-          <div className="vg-col" style={{ alignItems: "flex-start" }}>
-            <b>No tasks yet.</b>
-            <span>A task reviews your regions on a schedule: it rates health, finds anomalies with statistics, has a second
-              agent confirm them, and sends the report where you choose.</span>
-            <Btn icon={Plus} primary permission="vigil:manage" testId="vg-tasks-empty-new" onClick={onNew}>New task</Btn>
-          </div>
-        </Empty>
+        <GettingStarted onNewTask={onNew} testId="vg-start" fallback={
+          <Empty testId="vg-tasks-empty">
+            <div className="vg-col" style={{ alignItems: "flex-start" }}>
+              <b>No tasks yet.</b>
+              <span>A task reviews your regions on a schedule: it rates health, finds anomalies with statistics, has a second
+                agent confirm them, and sends the report where you choose.</span>
+              <Btn icon={Plus} primary permission="vigil:manage" testId="vg-tasks-empty-new" onClick={onNew}>New task</Btn>
+            </div>
+          </Empty>} />
       ) : (
         <section className="vg-card">
           <div className="vg-table-wrap">

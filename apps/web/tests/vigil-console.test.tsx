@@ -23,9 +23,12 @@ import {
 } from "../lib/vigil";
 import { definitionOf, draftProblems, scheduleCron, scheduleText, type Draft } from "../app/vigil/new-task";
 import { reposFor, skillsFor } from "../app/vigil/problem-actions";
+import { startSteps } from "../app/vigil/getting-started";
+import { endedWithoutReport, failureReason, newerFailure } from "../app/vigil/failed-run";
 import { editableText, proposalState } from "../app/vigil/skill-editor";
 import { diffLines } from "../app/vigil/confluence";
-import { countsText, heatRowsFromReport, isDryRun, latestReadable, sparkProps } from "../app/vigil/health-home";
+import { countsText, heatRowsFromReport, isDryRun, latestReadable, rcaReason, sparkProps } from "../app/vigil/health-home";
+import { knobProblem, laneState, reportVersions, settingsProblems, settingsServerErrors } from "../lib/vigil";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -708,6 +711,23 @@ describe("a deep link to a problem", () => {
     expect(host.querySelector('[data-testid="vg-problem"]')?.textContent).toContain("nginx-edge");
     expect(host.querySelector('[data-testid="vg-finding-learning-f1"]')).not.toBeNull();
   });
+  it("says no ticket system is connected instead of no impact, and shows each check's real result", async () => {
+    routes["/v1/vigil/runs"] = { runs: [RUN] };
+    const doc = reportDoc() as { problems: { new: { findings: { checks: unknown[] }[] }[] } };
+    doc.problems.new[0].findings[0].checks = [{ check: "peers", result: "agree", detail: "0 of 4 peers moved" }];
+    (doc.problems.new[0] as unknown as { tickets: unknown[] }).tickets = [];
+    routes["/v1/vigil/reports/vr_1/json"] = doc;
+    routes["/v1/docs-connections"] = { connections: [] };
+    routes["/v1/ticket-systems"] = { connections: [{ id: "t1", provider: "jira", status: "disconnected" }] };
+    window.history.replaceState(null, "", "/?area=health&view=problems&run=vr_1&problem=P1");
+    const { HealthHome } = await import("../app/vigil/health-home");
+    root = createRoot(host);
+    await act(async () => { root!.render(<HealthHome projectId="p1" actor="ceo" />); });
+    for (let i = 0; i < 8; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    expect(host.querySelector('[data-testid="vg-impact-no-tickets"]')?.textContent).toContain("No ticket system is connected");
+    expect(host.querySelector('[data-testid="vg-impact-no-tickets-link"]')?.getAttribute("href")).toContain("focus=ticket_systems");
+    expect(host.querySelector('[data-testid="vg-check-peers"]')?.textContent).toContain("agrees");
+  });
 });
 
 describe("S5: health skills, root cause and feedback", () => {
@@ -745,7 +765,7 @@ describe("S5: health skills, root cause and feedback", () => {
 
   it("says where a skill proposal stands, following its decision", () => {
     expect(proposalState("pending")).toMatchObject({ word: "Waiting for approval", waiting: true });
-    expect(proposalState("approved")).toMatchObject({ word: "Approved: in use", waiting: false });
+    expect(proposalState("approved")).toMatchObject({ word: "In use", waiting: false });
     expect(proposalState("rejected").word).toBe("Rejected");
   });
 
@@ -753,3 +773,124 @@ describe("S5: health skills, root cause and feedback", () => {
     expect(diffLines("--- current\n+++ new\n@@ -1 +1 @@\n-old\n+new\n same").map((l) => l.kind)).toEqual(["hunk", "del", "add", "ctx"]);
   });
 });
+
+describe("acceptance round (BOSSAPP-1679)", () => {
+  it("checks the registry's ranges before saving, and says the server's refusal once in words", () => {
+    const reg = { knobs: { fdr_q: { label: "False-discovery rate", doc: "", lo: 0.001, hi: 0.2 } }, kinds: {}, aliases: {},
+                  detectors: { baseline_how: { doc: "", params: { weeks: { default: 4, lo: 1, hi: 8, unit: "weeks", doc: "", integer: true } } } },
+                  ensembles: {}, retention_hard_max_days: 365, kind_detectors: {}, kind_primary: {} } as never;
+    expect(knobProblem(reg, "fdr_q", 0.5)).toBe("must be between 0.001 and 0.2; it is 0.5");
+    expect(knobProblem(reg, "detectors.availability.baseline_how.params.weeks", 0)).toBe("must be between 1 and 8 weeks; it is 0");
+    const bad = settingsProblems(reg, { fdr_q: 0.02, detectors: { availability: { baseline_how: { params: { weeks: 0 } } }, latency: { baseline_how: { params: { weeks: 4 } } } } });
+    expect(bad.map((b) => b.label)).toEqual(["availability › baseline_how › weeks"]);
+    const server = "invalid Vigil settings: - detectors.availability.baseline_how.params.weeks: must be between 1 and 8 weeks, got 0"
+      + " - detectors.latency.baseline_how.params.weeks: must be between 1 and 8 weeks, got 0 - fdr_q: must be in (0, 0.2]";
+    expect(settingsServerErrors(server, reg)).toEqual([
+      "baseline_how › weeks (in 2 signal kinds): must be between 1 and 8 weeks, got 0", "False-discovery rate: must be in (0, 0.2]"]);
+    expect(settingsServerErrors("the API answered 500", reg)).toEqual(["the API answered 500"]);
+  });
+
+  it("lists every report version the run's folder holds, newest first", () => {
+    const files = ["report/v1.html", "report/v1.json", "report/v2.html", "report/v10.json", "report/v2.md", "scope.json"].map((path) => ({ path }));
+    expect(reportVersions({ files } as never)).toEqual([10, 2, 1]);
+    expect(reportVersions(null)).toEqual([]);
+  });
+
+  it("names who answered the root cause: engine, model, cost and the agent run (S5's card)", async () => {
+    const { RcaMeta } = await import("../app/vigil/health-home");
+    await mount(<RcaMeta card={{ status: "incomplete", engine: "codex", model: "gpt-6-astra", agent_run_id: "arun_0123456789abcdef",
+      agent_run_status: "completed", agent_reason: "the reply had no JSON object",
+      cost: { usd: 0.048, tokens: 4200, engine: "codex", model: "gpt-6-astra" } }} />);
+    const meta = host.querySelector('[data-testid="vg-rca-meta"]')?.textContent ?? "";
+    expect(meta).toContain("codex · gpt-6-astra");
+    expect(meta).toContain("$0.048");
+    expect(meta).toContain("agent run arun_012345678");
+    expect(meta).toContain("completed");
+  });
+
+  it("gives the root-cause agent's own reason when it failed", () => {
+    expect(rcaReason({ status: "incomplete", reason: "codex exited 2: not logged in", summary: "the agent gave no root cause" })).toBe("codex exited 2: not logged in");
+    expect(rcaReason({ status: "incomplete", summary: "the agent gave no root cause" })).toBe("the agent gave no root cause");
+  });
+
+  it("counts collected regions as done, and times a fanned-out step by the clock", () => {
+    expect(["collected", "done", "running", "no_data", "queued"].map(laneState)).toEqual(["done", "done", "running", "failed", "queued"]);
+    const nodes = pipelineNodes({ steps: [{ step_id: "collect_region", kind: "x", status: "completed", started_at: "2026-12-11T10:00:00Z",
+      completed_at: "2026-12-11T10:03:30Z", duration_s: 697, tokens: 0, cost_usd: 0, attempts: 1, items: 12, last_error: null }],
+      lanes: [{ region: "a", tier: 0, index: 0, status: "collected", series: 1, findings: 0, reason: null, seconds: 1 }] } as never);
+    expect(nodes[0].meta).toBe("3 m 30 s");
+    expect(nodes[0].count).toBe("1 / 1 regions");
+  });
+});
+
+describe("getting started from the console (acceptance D-17)", () => {
+  const gs = (p: Record<string, unknown> = {}) => ({ project: null, demo: { loaded: false, series: 0, end: null, load_run: null },
+    counts: { regions: 0, sources: 0, signal_sets: 0, tasks: 0 }, can_manage: true, ...p });
+
+  it("walks a first visit through Set up Operations, then data, then the first task", async () => {
+    routes["/v1/vigil/runs"] = { runs: [] };
+    routes["/v1/vigil/getting-started"] = gs();
+    routes["POST /v1/vigil/operations-project"] = { project: { project_id: "operations", name: "Operations" } };
+    const { HealthHome } = await import("../app/vigil/health-home");
+    await mount(<HealthHome projectId="p1" actor="ceo" />);
+    expect(host.querySelector('[data-testid="vg-start-project"]')?.getAttribute("data-next")).toBe("true");
+    expect((host.querySelector('[data-testid="vg-start-demo-btn"]') as HTMLButtonElement).disabled).toBe(true);
+    expect(host.querySelector('[data-testid="vg-health-empty"]')).toBeNull();
+    await act(async () => { (host.querySelector('[data-testid="vg-start-project-btn"]') as HTMLButtonElement).click(); });
+    for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/v1/vigil/operations-project"))).toBe(true);
+  });
+
+  it("loads the demo fleet and shows it loading; with data and a task it steps aside", async () => {
+    routes["/v1/vigil/runs"] = { runs: [] };
+    routes["/v1/vigil/getting-started"] = gs({ project: { project_id: "operations", name: "Operations" },
+      demo: { loaded: false, series: 0, end: null, load_run: { workflow_run_id: "wfr_1", status: "running", started_at: null, updated_at: null } } });
+    const { HealthHome } = await import("../app/vigil/health-home");
+    await mount(<HealthHome projectId="p1" actor="ceo" />);
+    expect(host.querySelector('[data-testid="vg-start-demo-loading"]')?.textContent).toContain("Loading the demo fleet");
+    expect(startSteps(gs({ project: { project_id: "o", name: "O" }, demo: { loaded: true, series: 624, end: null, load_run: null },
+      counts: { regions: 12, sources: 1, signal_sets: 1, tasks: 1 } }) as never).next).toBeNull();
+  });
+});
+
+describe("a run that failed never reads as no problems (N-4)", () => {
+  const FAILED = { ...RUN, run_id: "vr_bad", status: "failed", available: false, file_count: 3, created_at: "2026-12-15T07:00:00Z",
+                   period_start: "2026-12-08T00:00:00Z", period_end: "2026-12-15T00:00:00Z" };
+
+  it("knows a run with no readable report, and only a newer one counts as the latest failure", () => {
+    expect(endedWithoutReport(FAILED as never)).toBe(true);
+    expect(endedWithoutReport(RUN as never)).toBe(false);
+    expect(newerFailure([FAILED, RUN] as never, RUN as never)?.run_id).toBe("vr_bad");
+    expect(newerFailure([RUN, { ...FAILED, created_at: "2026-12-01T00:00:00Z" }] as never, RUN as never)).toBeNull();
+    expect(failureReason({ steps: [{ step_id: "collect_region", status: "failed", last_error: "prometheus answered 503" }] } as never))
+      .toEqual({ step: "collect region", reason: "prometheus answered 503" });
+  });
+
+  it("says the newest run failed, with its reason, a link and Rerun, above the last good report", async () => {
+    routes["/v1/vigil/runs"] = { runs: [FAILED, RUN] };
+    routes["/v1/vigil/reports/vr_1/json"] = reportDoc();
+    routes["/v1/vigil/tasks/vt_checkout/runs"] = { runs: [{ workflow_run_id: "wfr_bad", vigil_run_id: "vr_bad", workflow_status: "failed" }] };
+    routes["/v1/vigil/tasks/vt_checkout/runs/wfr_bad/pipeline"] = { pipeline: { workflow_status: "failed", steps: [
+      { step_id: "collect_region", status: "failed", last_error: "prometheus answered 503" }], lanes: [], totals: { tokens: 0, cost_usd: 0 } } };
+    const { HealthHome } = await import("../app/vigil/health-home");
+    await mount(<HealthHome projectId="p1" actor="ceo" />);
+    for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    const card = host.querySelector('[data-testid="vg-failed-run"]')?.textContent ?? "";
+    expect(card).toContain("failed: it wrote no report");
+    expect(card).toContain("prometheus answered 503");
+    expect(card).toContain("unknown, not healthy");
+    expect(host.querySelector('[data-testid="vg-failed-run-rerun"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="vg-failed-run-open"]')?.getAttribute("href")).toContain("wfr=wfr_bad");
+  });
+
+  it("a deep link to the failed run's problems says it failed, not that there are none", async () => {
+    routes["/v1/vigil/runs"] = { runs: [FAILED, RUN] };
+    window.history.replaceState(null, "", "/?area=health&view=problems&run=vr_bad");
+    const { HealthHome } = await import("../app/vigil/health-home");
+    await mount(<HealthHome projectId="p1" actor="ceo" />);
+    for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    expect(host.querySelector('[data-testid="vg-focus-failed"]')).not.toBeNull();
+    expect(host.textContent).not.toContain("No open problems");
+  });
+});
+

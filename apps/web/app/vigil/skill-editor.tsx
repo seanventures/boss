@@ -80,17 +80,18 @@ function LiveChecks({ live }: { live: Live }) {
 /** A skill proposal's decision status in words. */
 export function proposalState(status: string | undefined): { word: string; tone: "warn" | "ok" | "bad" | "mut"; waiting: boolean } {
   const s = (status ?? "pending").toLowerCase();
-  if (["approved", "applied", "answered", "accepted", "resolved"].includes(s)) return { word: "Approved: in use", tone: "ok", waiting: false };
+  // "In use" only once a person approved it (health-skill approval is always a person's: S5).
+  if (["approved", "applied", "answered", "accepted", "resolved"].includes(s)) return { word: "In use", tone: "ok", waiting: false };
   if (["rejected", "declined"].includes(s)) return { word: "Rejected", tone: "bad", waiting: false };
   if (["expired", "cancelled", "superseded"].includes(s)) return { word: s[0].toUpperCase() + s.slice(1), tone: "mut", waiting: false };
   return { word: "Waiting for approval", tone: "warn", waiting: true };
 }
 
-/** What came back from proposing: it waits as a diff for a person (unless a policy approved it). */
+/** What came back from proposing: it waits as a change for a person to approve. */
 export function ProposalView({ p }: { p: SkillProposal }) {
   const here = useHere();
   const lines = diffLines(p.diff || "");
-  // The decision as it is now: a policy may approve a low-risk change at once (walk r11).
+  // The decision as it is now, polled: the view moves to "In use" when a person approves it.
   const decision = useVigilRead<{ status?: string }>(p.decision_id ? `/v1/decisions/${encodeURIComponent(p.decision_id)}` : null, 5_000);
   const st = proposalState(decision.data?.status ?? p.status);
   return (
@@ -105,8 +106,17 @@ export function ProposalView({ p }: { p: SkillProposal }) {
       </div>
       {p.review ? <p className="vg-note"><b>{p.review.by ?? "Reviewer"}:</b> {p.review.note}</p> : null}
       <LiveChecks live={p.live} />
+      {p.document ? (
+        <>
+          <span className="vg-sub">The health skill as proposed</span>
+          <pre className="vg-code vg-diff" data-testid="vg-skill-proposal-doc">{p.document}</pre>
+        </>
+      ) : null}
       {lines.length ? (
-        <pre className="vg-code vg-diff">{lines.map((l, i) => <span key={i} className={`vg-d-${l.kind}`}>{l.text || " "}{"\n"}</span>)}</pre>
+        <details data-testid="vg-skill-proposal-raw">
+          <summary className="vg-sub">The change as BOSS stores it</summary>
+          <pre className="vg-code vg-diff" style={{ whiteSpace: "pre-wrap" }}>{lines.map((l, i) => <span key={i} className={`vg-d-${l.kind}`}>{l.text || " "}{"\n"}</span>)}</pre>
+        </details>
       ) : null}
     </div>
   );
