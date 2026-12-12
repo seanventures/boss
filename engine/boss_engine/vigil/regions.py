@@ -69,7 +69,7 @@ def _tier(value: Any, *, nullable: bool = False) -> Optional[int]:
     if value is None and nullable:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 3:
-        raise RegionError("tier is 0 (critical), 1 (high), 2 (standard) or 3 (low/build-out)")
+        raise RegionError("priority is 0 (critical), 1 (high), 2 (normal) or 3 (low/build-out)")
     return value
 
 
