@@ -28,6 +28,27 @@ Every run is an ordinary agent run: it shows in the activity log, its turns are 
 and the tokens and dollars are written on the finding's verdict (`validation.jsonl`) or the
 root-cause card (`rca/<problem>.json`) and summed in the report's appendix.
 
+## Where agents run: on the worker, never in a step or a request
+
+Every Vigil agent run is started on BOSS's agent-run worker (`vigil/jobs.py`), with an idempotency
+key per job (`<vigil run>:rc:<problem>`, `<vigil run>:val:<finding>`, a skill job, an Investigate).
+No agent work runs while a workflow step holds its lease or while an HTTP request holds a database
+transaction:
+
+- `vigil.validate` and `vigil.root_cause` start the runs they need and **wait** (the step is parked,
+  not leased) until every run has ended, then collect the answers. A retried step reuses runs that
+  are in flight or finished, so it never spends twice; the run's agent spend (`agent_usd`,
+  `agent_tokens`, `validator_usd`, `root_cause_usd`) is the cumulative total of its agent runs, and
+  the root-cause budget is enforced on that total.
+- Draft with BOSS, import and from-repo answer **202** with a job (`GET /v1/vigil/health-skills/jobs/{id}`:
+  running, proposed with the proposal and the agent's cost, or failed with why). Investigate answers
+  **202** with the agent run (`GET /v1/vigil/runs/{run}/problems/{problem}/root-cause?agent_run_id=`).
+- A run that ends without its answer gets one **final-answer turn** (told to answer now with what it
+  found); only then is the attempt "no answer", with the reason and partial findings. Tool results
+  are capped and summarised (`vigil_series`, `vigil_requery`: at most 96 points plus a summary).
+- Every attempt is kept, newest first (`rca/history/<problem>.json`); the problem screen shows the
+  latest attempt and links its agent run (`GET /v1/vigil/agent-runs/{id}`: its turns, answer, cost).
+
 ## Choosing the engine: Codex for root cause
 
 The validator and the root-cause agent each have their own engine and model in **Vigil
