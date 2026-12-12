@@ -188,6 +188,26 @@ def logging_to(log: Optional[RunLog]) -> Iterator[Optional[RunLog]]:
                 log.flush()
 
 
+def wait_line(log: RunLog, why: str, *, kind: str = "wait") -> None:
+    """A step that WAITS (an agent job running on the worker, a collect slot) says so ONCE: the
+    line goes to a chunk whose name and id are fixed for this shard and kind, so every wait tick
+    overwrites the same object instead of adding a line (#548: while Validate waited on its agent
+    the header read "waiting to start" and the log went quiet)."""
+    import hashlib
+
+    nonce = hashlib.sha256(f"{log.shard}:{kind}".encode()).hexdigest()[:12]
+    rec = {"t": int(log._clock() * 1000), "id": f"{log.shard}:{nonce}:1", "step": log.step,  # noqa: SLF001
+           "level": "info", "msg": clip(f"{STEP_WORDS.get('vigil.' + log.step, log.step)} waiting · {why}")}
+    if log.region:
+        rec["region"] = log.region
+    name = f"{0:013d}-{nonce}-00001.jsonl"
+    try:
+        log.store.put(join(log.prefix, f"{PREFIX}/{log.shard}/{name}"),
+                      (json.dumps(rec, separators=(",", ":"), sort_keys=True) + "\n").encode())
+    except Exception:  # noqa: BLE001 — the log never fails a step
+        log.failed = True
+
+
 def for_folder(folder: Any, step: str, *, region: Optional[str] = None) -> RunLog:
     return RunLog(folder.store, folder.prefix, step, region=region)
 

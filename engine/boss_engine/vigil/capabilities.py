@@ -130,6 +130,8 @@ def run(key: str, connection: Any, ctx: Any, project_id: str, step: Mapping[str,
         return {"capability": key, "tool": None, "status": "not_applicable", "note": str(why),
                 **empty}
     except Exception as error:
+        if log is not None and _is_wait(error):
+            runlog.wait_line(log, runlog.clip(error, 160), kind=str(getattr(error, "kind", "") or "wait"))
         if log is not None and not _is_wait(error):
             log.line(f"{runlog.STEP_WORDS.get(key, key)} failed · {runlog.error_words(error)}",
                      level="error")

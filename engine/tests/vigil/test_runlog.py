@@ -289,3 +289,25 @@ def test_an_ended_agent_runs_tools_are_summarised_into_its_runs_log(folder, monk
         "root cause P-1 · agent run completed · 2 tool calls · 1,000 tok · $0.047"]
     assert all(r["agent_run"] == "arun_1" for r in lines)
     assert jobs.log_turns(Engine(), "arun_2", "operations", {"vigil_key": "skill:x"}) == 0
+
+
+def test_a_waiting_step_says_so_once_however_many_ticks(folder, monkeypatch):
+    from boss_engine.services.workflow_capability_runner import CapabilityWaitError
+
+    store, prefix = folder
+    monkeypatch.setattr(capabilities, "_open_log",
+                        lambda c, s, key, ctx, inp, run_id=None: runlog.RunLog(store, prefix, key.split(".", 1)[1]))
+
+    def waits(*a):
+        raise CapabilityWaitError("the validator agent is working (job arun_1)", wait_seconds=1, kind="agent_job")
+
+    monkeypatch.setitem(capabilities._HANDLERS, "vigil.validate", waits)
+    first = None
+    for _ in range(4):
+        with pytest.raises(CapabilityWaitError):
+            capabilities.run("vigil.validate", None, _ctx(), "p", {}, {}, {})
+        if first is None:
+            first = runlog.read(store, prefix)
+    lines = runlog.read(store, prefix)["lines"]
+    assert [r["msg"] for r in lines] == ["validate waiting · the validator agent is working (job arun_1)"]
+    assert runlog.read(store, prefix, after=first["cursor"])["lines"] == []      # never re-sent
