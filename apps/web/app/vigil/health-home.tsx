@@ -23,7 +23,7 @@ import { PublishReview } from "./confluence";
 import { GettingStarted } from "./getting-started";
 import { FailedRun, endedWithoutReport, newerFailure } from "./failed-run";
 import { NotConnected, useConnections } from "./connections";
-import { CreateFix, FeedbackBar, InvestigateButton, SkillContextCard, reposFor, skillsFor } from "./problem-actions";
+import { CreateFix, FeedbackBar, InvestigateButton, SkillContextCard, projectsFor, reposFor, skillsFor } from "./problem-actions";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft, ArrowRight, ArrowSquareOut, ChatCircleDots, FileText, Heartbeat, ListChecks, Lock, LockOpen, Plus,
@@ -537,7 +537,7 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
               <RcaMeta card={p.root_cause} />
               {run.tombstone ? null : (
                 <div className="vg-acts">
-                  <CreateFix runId={run.run_id} p={p} repos={reposFor(models, p.services)} />
+                  <CreateFix runId={run.run_id} p={p} repos={reposFor(models, p.services)} projects={projectsFor(models, p.services)} />
                   <InvestigateButton runId={run.run_id} problemId={p.id} again onDone={onChanged} />
                 </div>
               )}

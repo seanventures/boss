@@ -83,7 +83,9 @@ function useNow(on: boolean): number {
   return now;
 }
 
-export function ProgressHeader({ pv, log, live }: { pv: PipelineView | null; log: LogLine[]; live: boolean }) {
+export function ProgressHeader({ pv, log, live, cost }: { pv: PipelineView | null; log: LogLine[]; live: boolean;
+  /** The run's agent spend so far (runCost). */
+  cost?: { tokens: number; usd: number } }) {
   const now = useNow(live);
   const p: RunProgress = useMemo(() => runProgress(pv, log, now), [pv, log, now]);
   const tone = p.state === "failed" ? "bad" : p.state === "waiting" ? "warn" : p.state === "done" ? "ok" : "info";
@@ -102,6 +104,7 @@ export function ProgressHeader({ pv, log, live }: { pv: PipelineView | null; log
       </div>
       <span className="vg-sub" data-testid="vg-progress-time">
         {p.elapsedS !== null ? `elapsed ${durationText(p.elapsedS)}` : "not started yet"}{p.etaText ? ` · ${p.etaText}` : ""}
+        {cost ? ` · ${cost.tokens.toLocaleString()} tokens · $${cost.usd.toFixed(2)} on agents` : ""}
       </span>
       {p.problem ? (
         <p className={p.state === "failed" ? "vg-err" : "vg-note"} role={p.state === "failed" ? "alert" : "status"} data-testid="vg-progress-problem">

@@ -962,12 +962,33 @@ export function stepState(status: string): "done" | "running" | "waiting" | "fai
 
 /** The pipeline's step rows as run-view nodes: state, time, tokens and cost per step. */
 const STEP_ORDER = ["scope", "regions", "collect_region", "fan_in", "validate", "impact", "render", "publish", "root_cause", "learn"];
-export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes">) {
+/** What the run's agents spent, in tokens and dollars. The agents run on the worker, outside the
+ *  step rows, so the pipeline's own totals read 0; the run's counts carry the agents' totals (S5:
+ *  `agent_tokens`/`agent_usd`; older runs: the root-cause and validator counts). */
+export function runCost(counts: Record<string, unknown> | null | undefined, totals?: { tokens: number; cost_usd: number } | null) {
+  const n = (k: string) => { const v = Number((counts ?? {})[k]); return Number.isFinite(v) ? v : 0; };
+  const tokens = n("agent_tokens") || n("root_cause_tokens") + n("validator_tokens") + n("validate_tokens") || (totals?.tokens ?? 0);
+  const usd = n("agent_usd") || n("root_cause_usd") + n("validator_usd") + n("validate_usd") || (totals?.cost_usd ?? 0);
+  return { tokens, usd };
+}
+
+/** A step's own agent spend from the run's counts, when its row says 0 (the agent ran on the worker). */
+function stepCost(stepId: string, counts: Record<string, unknown> | null | undefined): { tokens: number; usd: number } {
+  const n = (k: string) => { const v = Number((counts ?? {})[k]); return Number.isFinite(v) ? v : 0; };
+  if (stepId === "root_cause") return { tokens: n("root_cause_tokens"), usd: n("root_cause_usd") };
+  if (stepId === "validate") return { tokens: n("validator_tokens") || n("validate_tokens"), usd: n("validator_usd") || n("validate_usd") };
+  return { tokens: 0, usd: 0 };
+}
+
+export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes"> & { counts?: Record<string, unknown> }) {
   // The workflow's order (vigil/catalogue.py), whatever order the API lists them in.
   const rank = (id: string) => { const i = STEP_ORDER.indexOf(id); return i < 0 ? STEP_ORDER.length : i; };
   return [...view.steps].sort((a, b) => rank(a.step_id) - rank(b.step_id)).map((s) => {
     const w = STEP_WORDS[s.step_id] ?? { name: s.step_id.replace(/_/g, " "), model: false };
-    const tok = s.tokens > 0 ? `${s.tokens >= 1000 ? `${(s.tokens / 1000).toFixed(1)}k` : s.tokens} tok · $${s.cost_usd.toFixed(2)}`
+    const own = stepCost(s.step_id, view.counts);
+    const tokens = s.tokens > 0 ? s.tokens : own.tokens;
+    const usd = s.tokens > 0 ? s.cost_usd : own.usd;
+    const tok = tokens > 0 || usd > 0 ? `${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tok · $${usd.toFixed(2)}`
       : w.model ? (s.step_id === "root_cause" ? "capped · 0 tok" : "model on ties · 0 tok") : "0 tok";
     // A lane is finished once it is collected, not collected or failed (the API says "collected").
     const finished = (st: string) => !["queued", "running", "pending", "ready", "leased", "waiting"].includes(st.toLowerCase());

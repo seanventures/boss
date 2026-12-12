@@ -21,7 +21,7 @@ import { ArrowLeft, FlowArrow } from "@phosphor-icons/react";
 import { Empty, Skeleton } from "../infra/kit";
 import {
   contentReadError, fmtBytes, groupsUrl, lanesFor, lanesFromPipeline, periodText, pipelineNodes, regionsInScope, regionsUrl,
-  errorLine, runFileUrl, runUrl, settingsUrl, stepsFromFiles, taskPipelineUrl, taskRunsUrl, taskUrl, type VigilTask,
+  errorLine, runCost, runFileUrl, runUrl, settingsUrl, stepsFromFiles, taskPipelineUrl, taskRunsUrl, taskUrl, type VigilTask,
   type PipelineView, type SettingsView, type TaskRun, type VigilGroup, type VigilRegion, type VigilRun,
 } from "../../lib/vigil";
 import { Btn, Card, Lanes, Pill, Pipeline, ReadError, StoreLine, useHere, useVigilRead } from "./kit";
@@ -86,7 +86,9 @@ export function RunView({ runId, workflowRunId, taskId, projectId, onBack }: {
   const atOnce = Number((settings.data?.effective as { parallelism?: { cap?: number } } | undefined)?.parallelism?.cap ?? 1);
   const status = r?.status ?? pv?.vigil_status ?? pv?.workflow_status ?? "running";
   const fileSteps = stepsFromFiles(paths, r?.status ?? "running");
-  const nodes = pv ? pipelineNodes(pv) : fileSteps.map((s) => ({
+  const counts0 = { ...(pv?.counts ?? {}), ...(r?.counts ?? {}) };
+  const cost = runCost(counts0, pv?.totals);
+  const nodes = pv ? pipelineNodes({ ...pv, counts: counts0 }) : fileSteps.map((s) => ({
     key: s.key as string, name: s.name, state: s.state, model: s.model, tok: s.tok, error: null as string | null, attempts: 0,
     meta: s.files.length ? `${s.files.length} file${s.files.length === 1 ? "" : "s"}` : s.state === "todo" && status === "complete" ? "not run" : "—",
     count: undefined as string | undefined,
@@ -110,7 +112,7 @@ export function RunView({ runId, workflowRunId, taskId, projectId, onBack }: {
         {status === "running" ? <Pill tone="info">up to {atOnce} at once</Pill> : null}
         {pv?.dry_run ? <Pill tone="mut">Dry run</Pill> : null}
         <span className="vg-sub" data-testid="vg-run-totals">{r ? `v${r.version} · ` : ""}{status === "complete" ? countsText(counts) : "—"}
-          {pv ? ` · ${pv.totals.tokens.toLocaleString()} tokens · $${pv.totals.cost_usd.toFixed(2)}` : ""}</span>
+          {pv || cost.usd ? ` · ${cost.tokens.toLocaleString()} tokens · $${cost.usd.toFixed(2)}` : ""}</span>
         <span className="vg-spacer" />
         {wfr ? (
           <a className="button secondary vg-sm" href={here({ area: "delivery_workflows", wfr, view: null, run: null, task: null })}
@@ -119,7 +121,7 @@ export function RunView({ runId, workflowRunId, taskId, projectId, onBack }: {
       </div>
       <ReadError error={pipeline.errorStatus === 404 ? null : pipeline.error} onRetry={pipeline.refresh} what="The run's steps" />
       <ReadError error={contentReadError(manifest.errorStatus, manifest.error)} onRetry={manifest.refresh} what="This run's files" />
-      <ProgressHeader pv={pv} log={log.lines} live={live} />
+      <ProgressHeader pv={pv} log={log.lines} live={live} cost={cost} />
       <Pipeline nodes={nodes} selected={step} onSelect={(k) => setStep((cur) => (cur === k ? null : k))} />
       {wantsConfluence && conn.docs === 0 ? (
         <NotConnected what="Confluence" testId="vg-run-no-confluence" focus="documents"

@@ -8,7 +8,8 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { errorLine, filterLog, logText, mergeLog, runProgress, type LogLine, type PipelineView } from "../lib/vigil";
+import { errorLine, filterLog, logText, mergeLog, pipelineNodes, runCost, runProgress, type LogLine, type PipelineView } from "../lib/vigil";
+import { failureReason } from "../app/vigil/failed-run";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -129,3 +130,58 @@ describe("the panel", () => {
     expect(seen.map((l) => l.id)).toEqual(["a", "b"]);
   });
 });
+
+describe("re-test after #549", () => {
+  it("reads the run's agent spend when the pipeline's own totals are 0", () => {
+    expect(runCost({ agent_tokens: 41000, agent_usd: 0.52 }, { tokens: 0, cost_usd: 0 })).toEqual({ tokens: 41000, usd: 0.52 });
+    expect(runCost({ root_cause_tokens: 9000, root_cause_usd: 0.2 }, { tokens: 0, cost_usd: 0 })).toEqual({ tokens: 9000, usd: 0.2 });
+    expect(runCost({}, { tokens: 120, cost_usd: 0.01 })).toEqual({ tokens: 120, usd: 0.01 });
+    const nodes = pipelineNodes({ steps: [step("root_cause", "completed")], lanes: [], counts: { root_cause_tokens: 9000, root_cause_usd: 0.2 } } as never);
+    expect(nodes[0].tok).toBe("9.0k tok · $0.20");
+  });
+
+  it("names the step that failed, not the one cancelled after it", () => {
+    const pv = { steps: [step("learn", "cancelled", { last_error: "cancelled with the run" }),
+                         step("root_cause", "failed", { last_error: "a agent.run job acts on someone's behalf and nobody is acting here" }),
+                         step("render", "completed")] } as never;
+    expect(failureReason(pv)?.step).toBe("root cause");
+    expect(failureReason({ steps: [step("learn", "cancelled")] } as never)?.step).toBe("learn");
+  });
+});
+
+describe("Create fix", () => {
+  const P = { id: "P1", title: "nginx-edge leak", services: ["nginx-edge"], findings: [] } as never;
+
+  it("asks for the project when the skill names none, and says a refusal in the sheet", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "name the BOSS project that builds example-org/edge" }),
+      { status: 422, headers: { "content-type": "application/json" } })));
+    const { CreateFix } = await import("../app/vigil/problem-actions");
+    root = createRoot(host);
+    await act(async () => { root!.render(<CreateFix runId="vr_1" p={P} repos={["example-org/edge"]} />); });
+    await act(async () => { (host.querySelector('[data-testid="vg-problem-fix"]') as HTMLButtonElement).click(); });
+    const sheet = document.querySelector('[data-testid="vg-fix-sheet"]') as HTMLElement;
+    const send = sheet.querySelector('[data-testid="vg-fix-send"]') as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    expect((sheet.querySelector('[data-testid="vg-fix-project"]') as HTMLInputElement).required).toBe(true);
+    const box = sheet.querySelector('[data-testid="vg-fix-project"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, "edge");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(send.disabled).toBe(false);
+    await act(async () => { send.click(); });
+    for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    expect(document.querySelector('[data-testid="vg-fix-refused"]')?.textContent).toContain("name the BOSS project");
+  });
+
+  it("takes the project the skill names", async () => {
+    const { CreateFix } = await import("../app/vigil/problem-actions");
+    root = createRoot(host);
+    await act(async () => { root!.render(<CreateFix runId="vr_1" p={P} repos={["example-org/edge"]} projects={{ "example-org/edge": "edge" }} />); });
+    await act(async () => { (host.querySelector('[data-testid="vg-problem-fix"]') as HTMLButtonElement).click(); });
+    const sheet = document.querySelector('[data-testid="vg-fix-sheet"]') as HTMLElement;
+    expect((sheet.querySelector('[data-testid="vg-fix-send"]') as HTMLButtonElement).disabled).toBe(false);
+    expect((sheet.querySelector('[data-testid="vg-fix-project"]') as HTMLInputElement).value).toBe("edge");
+  });
+});
+
