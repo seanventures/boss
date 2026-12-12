@@ -126,7 +126,7 @@ export function SettingsTab({ projectId }: { projectId: string }) {
       <ModelsCard {...ctx} engines={engines} enginesError={engineList.error} />
       <GroupingCard {...ctx} />
       <ImpactCard {...ctx} />
-      <DataCard {...ctx} />
+      <DataCard {...ctx} engines={engines} />
 
       {dirty ? (
         <div className="vg-savebar" data-testid="vg-settings-savebar" role="region" aria-label="Unsaved changes">
@@ -552,7 +552,38 @@ const STORE_NEXT = "Check that the volume holding BOSS_VIGIL_ROOT is mounted and
   + "BOSS_VIGIL_STORE=s3, that S3_BUCKET, its region and the API's credentials can write under BOSS_VIGIL_S3_PREFIX; "
   + "then press Check the store again.";
 
-function DataCard(ctx: Ctx) {
+/** Agent runs at once, per engine (parallelism.agent_slots): empty means the default (1 for a CLI
+ *  engine signed in as one account, 4 for an API engine). */
+function AgentSlots({ ctx, engines }: { ctx: Ctx; engines: EngineOption[] }) {
+  const slots = ((getIn(ctx.edited, "parallelism.agent_slots") ?? {}) as Record<string, number>);
+  const set = (engine: string, raw: string) => {
+    const next = { ...slots };
+    const n = num(raw);
+    if (n === null) delete next[engine]; else next[engine] = n;
+    ctx.set("parallelism.agent_slots", next);
+  };
+  if (!engines.length) return <span className="vg-sub">The engines list did not load.</span>;
+  return (
+    <div className="vg-params" data-testid="vg-agent-slots">
+      {engines.map((e) => {
+        const path = `parallelism.agent_slots.${e.engine}`;
+        const bad = knobProblem(ctx.reg, path, slots[e.engine]);
+        return (
+          <label key={e.engine} className="vg-param" data-testid={`vg-agent-slots-${e.engine}`}>
+            <span><b className="vg-mono">{e.engine}</b><span className="vg-s"> · {e.cli ? "one signed-in account" : "API"}</span></span>
+            <input className="input" type="number" min={1} max={16} step={1} disabled={!ctx.canEdit}
+                   value={slots[e.engine] === undefined ? "" : String(slots[e.engine])} placeholder={`${e.cli ? 1 : 4} (default)`}
+                   aria-label={`${e.engine}: agent runs at once`} aria-invalid={bad ? true : undefined}
+                   onChange={(ev) => set(e.engine, ev.target.value)} />
+            {bad ? <small className="vg-err" role="alert">{bad}</small> : null}
+          </label>
+        );
+      })}
+    </div>
+  );
+}
+
+function DataCard(ctx: Ctx & { engines?: EngineOption[] }) {
   const [health, setHealth] = useState<null | { ok: boolean; error?: string; backend?: string; [k: string]: unknown }>(null);
   const [checking, setChecking] = useState(false);
   const check = async () => {
@@ -583,6 +614,7 @@ function DataCard(ctx: Ctx) {
       <Knob path="retention.ceiling_days" ctx={ctx}><NumberIn path="retention.ceiling_days" ctx={ctx} /></Knob>
       <Knob path="parallelism.cap" ctx={ctx}><NumberIn path="parallelism.cap" ctx={ctx} /></Knob>
       <Knob path="parallelism.cpu_reserve" ctx={ctx}><NumberIn path="parallelism.cpu_reserve" ctx={ctx} /></Knob>
+      <Knob path="parallelism.agent_slots" ctx={ctx}><AgentSlots ctx={ctx} engines={ctx.engines ?? []} /></Knob>
       <p className="vg-note">Encryption at rest (a per-task key in the vault or your KMS) is planned (P2).</p>
     </Card>
   );

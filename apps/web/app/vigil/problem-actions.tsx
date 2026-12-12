@@ -216,6 +216,10 @@ export function CreateFix({ runId, p, repos, projects = {} }: {
   // The server needs the project when the skill names none for this repository (re-test P-6).
   const named = projects[repo.trim()] ?? "";
   const needsProject = !named;
+  // THE PROJECTS THIS PERSON CAN BUILD IN (final acceptance M1): picked, not typed blind.
+  const mine = useVigilRead<{ items: { id: string; name: string; project_type?: string; archived_at?: string | null }[] }>(
+    open && needsProject ? "/v1/projects" : null, 300_000);
+  const buildable = (mine.data?.items ?? []).filter((x) => (x.project_type ?? "app") === "app" && !x.archived_at);
   const send = async () => {
     setBusy(true);
     setRefused(null);
@@ -244,7 +248,18 @@ export function CreateFix({ runId, p, repos, projects = {} }: {
                        data-testid="vg-fix-repo" />
               )}
             </label>
-            <label className="field"><span>BOSS project that builds it{needsProject ? "" : " (from the health skill)"}</span>
+            {needsProject && buildable.length ? (
+              <div className="vg-col" style={{ gap: 4 }}>
+                <span className="vg-sub">The BOSS project that builds {repo.trim() || "this repository"}</span>
+                <div className="vg-chips" role="radiogroup" aria-label="Project" data-testid="vg-fix-projects">
+                  {buildable.slice(0, 12).map((x) => (
+                    <Chip key={x.id} on={project.trim() === x.id} onClick={() => { setProject(x.id); setRefused(null); }}
+                          testId={`vg-fix-project-${x.id}`}>{x.name || x.id}</Chip>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            <label className="field"><span>{needsProject && buildable.length ? "Or type its id" : `BOSS project that builds it${needsProject ? "" : " (from the health skill)"}`}</span>
               <input className="input" value={project || (needsProject ? "" : named)} required={needsProject} aria-required={needsProject}
                      onChange={(e) => { setProject(e.target.value); setRefused(null); }}
                      placeholder={needsProject ? "required: the health skill names no project for this repository" : named}

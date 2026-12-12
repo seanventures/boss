@@ -129,8 +129,8 @@ describe("settings", () => {
       { engine: "codex", kind: "cli", verified: true, description: "OpenAI Codex CLI", models: ["gpt-5-codex", null], models_listed: true },
       { engine: "claude_code", kind: "cli", verified: false, description: "", models: [], models_listed: false }] };
     expect(enginesFrom(answer)).toEqual([
-      { engine: "codex", label: "codex", working: true, models: ["gpt-5-codex"], description: "OpenAI Codex CLI", listed: true },
-      { engine: "claude_code", label: "claude_code", working: false, models: [], description: "", listed: false }]);
+      { engine: "codex", label: "codex", working: true, models: ["gpt-5-codex"], description: "OpenAI Codex CLI", listed: true, cli: true },
+      { engine: "claude_code", label: "claude_code", working: false, models: [], description: "", listed: false, cli: true }]);
     expect(enginesFrom(null)).toEqual([]);
     // Ready (connected or signed in here) wins over the registry's "verified" flag (S5 D-13).
     expect(enginesFrom({ engines: [{ engine: "codex", verified: false, ready: true, models: [] }] })[0].working).toBe(true);
