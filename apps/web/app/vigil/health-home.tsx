@@ -30,12 +30,12 @@ import { AreaHead, Empty, Skeleton, useUrlState, writeUrl, type HeadTab } from "
 import { openDockAbout } from "../../lib/dock-subject";
 import {
   GRADE_TONE, LEARNING_BASELINE_TIP, availText, checkRows, contentReadError, dayLabel, isLearningBaseline, keptText, manifestUrl,
-  openProblems, periodText, reportUrl, runFileUrl, runsUrl, setLegalHold, severityOf, shortDate, tasksUrl,
+  openProblems, periodText, reportUrl, reportVersions, runFileUrl, runsUrl, setLegalHold, severityOf, shortDate, tasksUrl,
   suspectsFromReport, timezoneSuspect,
   type HealthSkillModel, type ReportDoc, type ReportProblem, type Sparkline, type TimezoneSuspect, type VigilManifest, type VigilRun,
 } from "../../lib/vigil";
 import {
-  Btn, Card, GradeLegend, GradeTile, Heatmap, Pill, ReadError, Spark, StoreLine, gradeOfAny, here, useHere, useVigilRead,
+  Btn, Card, Chip, GradeLegend, GradeTile, Heatmap, Pill, ReadError, Spark, StoreLine, gradeOfAny, here, useHere, useVigilRead,
   type HeatRow,
 } from "./kit";
 import { showToast } from "../client-forms";
@@ -661,7 +661,19 @@ function HoldButton({ run, onChanged }: { run: VigilRun; onChanged: () => void }
 function ReportView({ run, doc, versions, onBack, onVersion, onChanged }: {
   run: VigilRun; doc: ReportDoc | null; versions: VigilRun[]; onBack: () => void; onVersion: (runId: string) => void; onChanged: () => void;
 }) {
-  const f = doc?.fleet;
+  // EVERY VERSION OF THIS RUN'S REPORT (acceptance D-10): v1, then v2 after root cause, ... each
+  // opened from the run's sealed files (report/vN.*) through the same sandboxed run-file route.
+  const manifest = useRunManifest(run.available ? run.run_id : null);
+  const [picked, setPicked] = useState<number | null>(null);
+  const own = reportVersions(manifest.data?.manifest ?? null);
+  const latest = own[0] ?? run.version;
+  const ver = picked !== null && own.includes(picked) ? picked : latest;
+  const old = ver !== latest;
+  const oldDoc = useRunJson<ReportDoc>(old ? run.run_id : null, `report/v${ver}.json`);
+  const shown = old ? oldDoc.data ?? null : doc;
+  const f = shown?.fleet;
+  const fileOf = (ext: "html" | "md" | "confluence.xml") => (old ? runFileUrl(run.run_id, `report/v${ver}.${ext}`)
+    : reportUrl(run.run_id, ext === "md" ? "markdown" : ext === "confluence.xml" ? "confluence" : "html"));
   const sorted = [...versions].sort((a, b) => b.version - a.version);
   return (
     <div className="vg-col" data-testid="vg-report-view">
@@ -676,25 +688,38 @@ function ReportView({ run, doc, versions, onBack, onVersion, onChanged }: {
         </div>
       </div>
       <div className="vg-acts" data-testid="vg-report-actions">
+        {own.length > 1 ? (
+          <div className="vg-chips" role="radiogroup" aria-label="Report version" data-testid="vg-report-versions">
+            {own.map((n) => (
+              <Chip key={n} on={n === ver} onClick={() => setPicked(n)} testId={`vg-report-v${n}`}
+                    title={n === latest ? "The current version" : n === 1 ? "As first rendered" : "An earlier version, before a later root cause or rerender"}>
+                v{n}{n === latest ? " · current" : ""}</Chip>
+            ))}
+          </div>
+        ) : <Pill tone="mut">v{latest}</Pill>}
         {sorted.length > 1 ? (
-          <label className="vg-sub">Version{" "}
-            <select className="input" value={run.run_id} onChange={(e) => onVersion(e.target.value)} data-testid="vg-report-version"
+          <label className="vg-sub">Run{" "}
+            <select className="input" value={run.run_id} onChange={(e) => { setPicked(null); onVersion(e.target.value); }} data-testid="vg-report-version"
                     style={{ minHeight: 30, padding: "4px 8px" }}>
-              {sorted.map((r) => <option key={r.run_id} value={r.run_id}>v{r.version} · {shortDate(r.created_at)}</option>)}
+              {sorted.map((r) => <option key={r.run_id} value={r.run_id}>{shortDate(r.created_at)} · v{r.version}</option>)}
             </select>
           </label>
-        ) : <Pill tone="mut">v{run.version}</Pill>}
-        <a className="button secondary vg-sm" href={reportUrl(run.run_id, "html")} target="_blank" rel="noreferrer" data-testid="vg-report-open-new">
+        ) : null}
+        <a className="button secondary vg-sm" href={fileOf("html")} target="_blank" rel="noreferrer" data-testid="vg-report-open-new">
           <ArrowSquareOut size={15} aria-hidden />Open on its own</a>
-        <a className="button secondary vg-sm" href={reportUrl(run.run_id, "markdown")} download data-testid="vg-report-md"
+        <a className="button secondary vg-sm" href={fileOf("md")} download data-testid="vg-report-md"
            title="The same report as Markdown, for a repo or a wiki"><FileText size={15} aria-hidden />Markdown</a>
-        <a className="button secondary vg-sm" href={reportUrl(run.run_id, "confluence")} download data-testid="vg-report-confluence"
+        <a className="button secondary vg-sm" href={fileOf("confluence.xml")} download data-testid="vg-report-confluence"
            title="Confluence storage format; publishing to Confluence goes through an approval"><FileText size={15} aria-hidden />Confluence</a>
         <HoldButton run={run} onChanged={onChanged} />
       </div>
-      {doc?.groups.length ? (
+      {old ? (
+        <p className="vg-note" role="status" data-testid="vg-report-old">You are reading v{ver}, an earlier version.{" "}
+          <button type="button" className="text-link" onClick={() => setPicked(null)}>Back to v{latest}</button></p>
+      ) : null}
+      {shown?.groups.length ? (
         <div className="vg-gcards">
-          {doc.groups.slice(0, 4).map((g) => {
+          {shown.groups.slice(0, 4).map((g) => {
             const grade = gradeOfAny(g.score, g.grade);
             return (
               <section key={g.name} className="vg-card vg-gcard">
@@ -708,12 +733,12 @@ function ReportView({ run, doc, versions, onBack, onVersion, onChanged }: {
       ) : null}
       {/* Sandboxed: the API serves it with a CSP sandbox too, so a report can run nothing. */}
       <iframe className="vg-report-frame" title={`Report ${run.task_id} ${periodText(run.period_start, run.period_end)}`}
-              sandbox="" src={reportUrl(run.run_id, "html")} data-testid="vg-report-frame" />
-      {doc ? (
+              sandbox="" src={fileOf("html")} data-testid="vg-report-frame" />
+      {shown ? (
         <p className="vg-note" data-testid="vg-report-appendix">
-          <b>Appendix.</b> Health model: {doc.appendix.health_models.map((m) => `${m.name ?? "standard"} v${m.version ?? "?"}`).join(", ")}.
-          {" "}Coverage: {doc.fleet.regions_collected}/{doc.fleet.regions_total} regions. Rejected: {doc.appendix.rejected.length}.
-          {" "}Cost {doc.appendix.cost.usd !== undefined ? `$${Number(doc.appendix.cost.usd).toFixed(2)}` : "—"}. <b>{doc.appendix.retention}</b>
+          <b>Appendix.</b> Health model: {shown.appendix.health_models.map((m) => `${m.name ?? "standard"} v${m.version ?? "?"}`).join(", ")}.
+          {" "}Coverage: {shown.fleet.regions_collected}/{shown.fleet.regions_total} regions. Rejected: {shown.appendix.rejected.length}.
+          {" "}Cost {shown.appendix.cost.usd !== undefined ? `$${Number(shown.appendix.cost.usd).toFixed(2)}` : "—"}. <b>{shown.appendix.retention}</b>
         </p>
       ) : null}
       <StoreLine run={run} />

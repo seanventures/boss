@@ -1145,3 +1145,13 @@ export function checkRows(findings: Pick<ReportFinding, "region" | "checks">[]):
     return { check, name: w.name, tip: w.tip, result, words, detail: first?.detail ?? "", per };
   });
 }
+
+/** The report versions a run's folder holds (report/vN.html or .json), newest first. */
+export function reportVersions(manifest: Pick<VigilManifest, "files"> | null | undefined): number[] {
+  const out = new Set<number>();
+  for (const f of manifest?.files ?? []) {
+    const m = /^report\/v(\d+)\.(html|json)$/.exec(f.path);
+    if (m) out.add(Number(m[1]));
+  }
+  return [...out].sort((a, b) => b - a);
+}

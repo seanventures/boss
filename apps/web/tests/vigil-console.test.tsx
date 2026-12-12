@@ -26,7 +26,7 @@ import { reposFor, skillsFor } from "../app/vigil/problem-actions";
 import { editableText, proposalState } from "../app/vigil/skill-editor";
 import { diffLines } from "../app/vigil/confluence";
 import { countsText, heatRowsFromReport, isDryRun, latestReadable, rcaReason, sparkProps } from "../app/vigil/health-home";
-import { checkRows, knobProblem, laneState, settingsProblems, settingsServerErrors } from "../lib/vigil";
+import { checkRows, knobProblem, laneState, reportVersions, settingsProblems, settingsServerErrors } from "../lib/vigil";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -762,6 +762,12 @@ describe("acceptance round (BOSSAPP-1679)", () => {
     expect(settingsServerErrors(server, reg)).toEqual([
       "baseline_how › weeks (in 2 signal kinds): must be between 1 and 8 weeks, got 0", "False-discovery rate: must be in (0, 0.2]"]);
     expect(settingsServerErrors("the API answered 500", reg)).toEqual(["the API answered 500"]);
+  });
+
+  it("lists every report version the run's folder holds, newest first", () => {
+    const files = ["report/v1.html", "report/v1.json", "report/v2.html", "report/v10.json", "report/v2.md", "scope.json"].map((path) => ({ path }));
+    expect(reportVersions({ files } as never)).toEqual([10, 2, 1]);
+    expect(reportVersions(null)).toEqual([]);
   });
 
   it("gives the root-cause agent's own reason when it failed", () => {
