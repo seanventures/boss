@@ -516,9 +516,10 @@ def renew_schedule_authority(connection: Any, org_id: str, task_id: str) -> dict
         {"i": r["schedule_id"]}).mappings().first() or {}
     got = schedule_authority(connection, after.get("grant_id"), after.get("on_behalf_of"))
     if got["state"] != "linked":
-        raise TaskError("none of your standing grants covers Vigil's agents (validator and root "
-                        "cause) in the Operations project: give them a standing grant in My "
-                        "account › Agents for me, then renew", 409)
+        raise TaskError("none of your standing grants covers Vigil's agents in the Operations "
+                        "project: in My account › Agents for me (/account/agents), give a "
+                        "standing grant to Vigil Validator and Vigil Root Cause for the Operations "
+                        "project, then press Renew authority", 409)
     return got
 
 

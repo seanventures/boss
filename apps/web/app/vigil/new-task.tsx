@@ -17,7 +17,7 @@ import {
 } from "@phosphor-icons/react";
 
 import {
-  SOURCE_KINDS, getIn, groupsUrl, healthSkillsUrl, regionsUrl, scheduleOf, selectorText, settingsUrl, signalSetsUrl, sourcesUrl, storeHealthUrl,
+  SOURCE_KINDS, getIn, groupsUrl, healthSkillsUrl, runCost, regionsUrl, scheduleOf, selectorText, settingsUrl, signalSetsUrl, sourcesUrl, storeHealthUrl,
   taskRunsUrl, taskUrl, tasksUrl, timezoneSuspect, withSuspect,
   type RegionSelector, type ResolvedSelector, type SettingsView, type SignalDraft, type SignalSet, type SourceKind, type TaskDefinition,
   type HealthSkillItem, type TaskRun, type VigilGroup, type VigilRegion, type VigilSource, type VigilTask,
@@ -477,7 +477,34 @@ function TryStep({ d, patch }: StepProps) {
           </span>
         ) : null}
       </div>
+      {started && mine ? <DryRunNumbers counts={mine.counts ?? {}} done={mine.vigil_status === "complete"} /> : null}
     </Card>
+  );
+}
+
+/** What the dry run found, in numbers (final acceptance: "Done. Open the dry run" said nothing):
+ *  live while it runs, final once it is done. */
+export function dryRunNumbers(counts: Record<string, unknown>): { label: string; value: string }[] {
+  const n = (k: string) => { const v = Number(counts[k]); return Number.isFinite(v) ? v : 0; };
+  const cost = runCost(counts);
+  const regions = n("regions_collected") || n("regions");
+  return [
+    { label: "regions", value: `${regions}${n("regions_not_collected") ? ` (${n("regions_not_collected")} not collected)` : ""}` },
+    { label: "series", value: String(n("series")) },
+    { label: "findings", value: String(n("findings") || n("region_findings")) },
+    { label: "problems", value: String(n("problems")) },
+    { label: "cost", value: `$${cost.usd.toFixed(2)}${cost.tokens ? ` · ${cost.tokens.toLocaleString()} tok` : ""}` },
+  ];
+}
+
+function DryRunNumbers({ counts, done }: { counts: Record<string, unknown>; done: boolean }) {
+  return (
+    <div className="vg-chips" data-testid="vg-new-dryrun-numbers" aria-label={done ? "What the dry run found" : "The dry run so far"}>
+      {dryRunNumbers(counts).map((x) => (
+        <Pill key={x.label} tone={x.label === "problems" && x.value !== "0" ? "warn" : "mut"}>{x.value} {x.label}</Pill>
+      ))}
+      {done ? null : <span className="vg-sub">so far</span>}
+    </div>
   );
 }
 

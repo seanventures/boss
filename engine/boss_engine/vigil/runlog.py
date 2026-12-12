@@ -66,12 +66,22 @@ def _redact(text: str) -> str:
         return text
 
 
-def clip(text: Any, limit: int = MAX_LINE, *, redact: bool = True) -> str:
+def clip(text: Any, limit: int = MAX_LINE, *, redact: bool = True, keep: tuple[str, ...] = ()) -> str:
     """One line of at most ``limit`` characters, redacted: exception text stays readable in a log
-    line without a traceback, a payload or a credential (review of #545, #548)."""
+    line without a traceback, a payload or a credential (review of #545, #548). ``keep``: ids the
+    line is ABOUT (its finding, its problem): 16-hex ids the redactor would mask as [ID] (final
+    acceptance), kept exactly, and only those."""
     one = " ".join(str(text or "").split())
     if redact:
+        held = {}
+        for i, k in enumerate(sorted({str(x) for x in keep if x}, key=len, reverse=True)):
+            if k and k in one:
+                mark = f"QVGKEEP{chr(65 + i % 26)}{i}Q"
+                held[mark] = k
+                one = one.replace(k, mark)
         one = _redact(one)
+        for mark, k in held.items():
+            one = one.replace(mark, k)
     return one if len(one) <= limit else one[: limit - 1] + "…"
 
 
@@ -114,7 +124,7 @@ class RunLog:
             rec: dict[str, Any] = {
                 "t": int(now * 1000), "id": f"{self.shard}:{self.nonce}:{self._n}",
                 "step": self.step, "level": level if level in LEVELS else "info",
-                "msg": clip(msg)}
+                "msg": clip(msg, keep=tuple(str(data[k]) for k in ("finding", "problem") if data.get(k)))}
             reg = region or self.region
             if reg:
                 rec["region"] = str(reg)

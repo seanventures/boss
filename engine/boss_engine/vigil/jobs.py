@@ -741,7 +741,7 @@ def log_turns(engine_db: Any, agent_run_id: str, project_id: str, step_ctx: Mapp
         status = str(got["status"] or "")
         log.line(f"{label} {subject} · agent run {status} · {n} tool call{'s' if n != 1 else ''} · "
                  f"{tokens:,} tok · ${usd:.3f}", level="info" if status in ("completed", "succeeded") else "warn",
-                 agent_run=agent_run_id)
+                 agent_run=agent_run_id, **({"problem": subject} if kind != "val" else {"finding": subject}))
         log.flush()
         return n + 1
     except Exception:  # noqa: BLE001 — a log line never fails a settlement

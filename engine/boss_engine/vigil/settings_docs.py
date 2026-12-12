@@ -220,6 +220,13 @@ KNOBS: dict[str, dict[str, Any]] = {
     "parallelism.cpu_reserve": {
         "label": "CPU cores kept free", "lo": 0, "hi": 64, "step": 1,
         "doc": "Cores a run leaves for everything else on the host."},
+    "parallelism.agent_slots": {
+        "label": "Agent runs at once, per engine", "lo": 1, "hi": 16, "step": 1, "unit": "runs",
+        "doc": "How many Vigil agent runs (validator, root cause, skill author) each engine runs "
+               "at the same time, across the install. A CLI engine signed in as one account "
+               "(Codex, Claude Code) defaults to 1: parallel sessions hit its rate limit. An API "
+               "engine defaults to 4. A run past the limit waits its turn, and Investigate says "
+               "so instead of starting."},
 }
 
 
