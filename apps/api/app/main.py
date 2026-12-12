@@ -8008,7 +8008,7 @@ def start_code_task_endpoint(payload: CodeTaskStartBody):
                     # Nor are the agent-step keys: an engine pin (Vigil's per-job engine)
                     # is set only by BOSS's own code, never by an API caller.
                     **{k: v for k, v in (payload.get("finalize_ctx") or {}).items()
-                       if k not in ("new_app", "agent_step", "engine_pin")},
+                       if k != "new_app" and k not in ("agent_step", "engine_pin")},
                     **({"workflow_version_id": payload["workflow_version_id"]}
                        if payload.get("workflow_version_id") else {}),
                     # A DIRECT CHANGE: no workflow picked and no panel, discovery or decision

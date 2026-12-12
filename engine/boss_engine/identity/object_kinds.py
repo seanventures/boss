@@ -621,7 +621,7 @@ ID_PARAM_KINDS: dict[str, tuple[str, ...]] = {
     "snapshot_id": ("github_branch_snapshot",),
     "source_id": ("entitlement_source", "telemetry_source", "toolchain_source", "vigil_source"),
     # an Operation Vigil signal set (an imported Grafana dashboard; S4)
-    "set_id": ("vigil_signal_set",),
+    "set_id": ("vigil_signal_set",), "signal_set_id": ("vigil_signal_set",),
     "source_ids": ("entitlement_source", "telemetry_source", "toolchain_source"),
     "step_run_id": ("workflow_step_run",),
     "subscription_id": ("event_subscription", "a2a_subscription"),
@@ -739,6 +739,9 @@ _INSTALL = ("an install-wide component (an extension, an infra plugin): one per 
 
 #: Id names that name no project-owned row, each with its reason (explicitly declared non-objects).
 NON_OBJECT_IDS: dict[str, str] = {
+    "problem_id": "a problem's id INSIDE an Operation Vigil run's problems.json (store content, "
+                  "not a row); the run itself (run_id) is confined and the handler reads the run "
+                  "only in the caller's org",
     "signal_id": "a signal's id INSIDE an Operation Vigil signal set (a JSON entry, not a row); "
                  "the set itself (set_id) is confined",
     "org_id": "the org: must equal the caller's org (checked centrally, object_rules.check_org_ids)",
