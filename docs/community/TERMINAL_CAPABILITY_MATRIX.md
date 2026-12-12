@@ -9,7 +9,7 @@ This page maps the HTTP controls the Metatron terminal can reach, measured again
 
 | Contract | Total operations | `/v1/` operations | Addressable by `/op` | Outside `/op` |
 |---|---:|---:|---:|---|
-| Community (static snapshot) | **2,661** | **2,600** | **2,600** | **61** protocol routes: SCIM, OIDC, git smart HTTP, `.well-known`, MCP, SAML, A2A, health, and the monitoring watchdog |
+| Community (static snapshot) | **2,676** | **2,615** | **2,615** | **61** protocol routes: SCIM, OIDC, git smart HTTP, `.well-known`, MCP, SAML, A2A, health, and the monitoring watchdog |
 | Enterprise (static snapshot) | **1,035** | **1,022** | **1,020** | 13 non-`/v1/` routes, plus 2 inbound webhook receivers |
 
 - In this repository, the Community contract is `api/openapi.yaml`. The Enterprise source keeps the same Community snapshot at `api/openapi.community.yaml` and its own contract at `api/openapi.yaml`.
@@ -99,7 +99,7 @@ For decisions, the API owns reviewer identity, role and risk checks, any require
 
 ## Verification and limits
 
-- `scripts/tests/test_metatron_tui.py` checks all 2,661 Community snapshot operations and verifies that every `/v1/` operation has a unique, addressable terminal alias. It also covers project discovery and selection, paged operation search, typed-body project defaults, parameter validation, duplicate FastAPI IDs, server-authenticated requests, and catalog-only route reporting.
+- `scripts/tests/test_metatron_tui.py` checks all 2,676 Community snapshot operations and verifies that every `/v1/` operation has a unique, addressable terminal alias. It also covers project discovery and selection, paged operation search, typed-body project defaults, parameter validation, duplicate FastAPI IDs, server-authenticated requests, and catalog-only route reporting.
 - `/coverage --json` (one-shot mode) enumerates every route from the *running* API's OpenAPI and catalog with `source`, `terminal_invokable`, `raw_api_invokable`, and `edition_policy_access`. The last field stays `unverified_server_enforced` until an actual authorized call is made.
 - A mounted route can still return an edition, role, budget, rollout, or approval denial. The TUI does not infer effective entitlements from OpenAPI.
 - Addressability through the API, TUI, and MCP is separate from proving every workflow on a clean installation. Live operator acceptance and any API behavior gaps are tracked as separate release evidence.

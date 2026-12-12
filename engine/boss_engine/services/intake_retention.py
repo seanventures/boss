@@ -85,6 +85,14 @@ def list_monthly_partitions(connection: Connection) -> list[dict[str, Any]]:
     return out
 
 
+def may_run_ddl(connection: Connection) -> bool:
+    """A superuser, or a role that may CREATE in its schema (the owner); never the app role.
+    The same test as db_roles.session_can_run_ddl, on a SQLAlchemy connection."""
+    return bool(connection.execute(text(
+        "SELECT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) "
+        "OR COALESCE(has_schema_privilege(current_schema(), 'CREATE'), false)")).scalar())
+
+
 def ensure_monthly_partitions(connection: Connection, *, now: Optional[datetime] = None,
                               months_back: int = 0, months_ahead: int = 2) -> dict[str, list[str]]:
     """Create monthly range partitions for `[-months_back, +months_ahead]` around `now`.
@@ -186,16 +194,29 @@ def sweep_retention(connection: Connection, *, now: Optional[datetime] = None,
             {"ids": deleted_ids}).rowcount or 0)
     partitions_created: list[str] = []
     partitions_dropped: list[str] = []
+    partitions_skipped = None
     if manage_partitions and is_partitioned(connection):
-        ensured = ensure_monthly_partitions(connection, now=now, months_back=0, months_ahead=2)
-        partitions_created = ensured["created"]
-        partitions_dropped = drop_expired_partitions(connection, now=now, dead_days=dead_days)
+        if not may_run_ddl(connection):
+            # The API connects as the app role, which may not create or drop tables
+            # (BOSSAPP-1535; db_roles' guard raises SchemaNotMigrated). Doing it anyway failed
+            # this whole sweep, every tick, and rolled back the retention above with it. New
+            # months' rows land in intake_events_default until the owner (the migration)
+            # creates their partition; nothing is lost.
+            partitions_skipped = "this session may not run DDL (the app role)"
+        else:
+            with connection.begin_nested():
+                ensured = ensure_monthly_partitions(connection, now=now, months_back=0,
+                                                    months_ahead=2)
+                partitions_created = ensured["created"]
+                partitions_dropped = drop_expired_partitions(connection, now=now,
+                                                             dead_days=dead_days)
     return {
         "raw_nulled": int(nulled or 0),
         "deleted": len(deleted_ids),
         "dedupe_pruned": dedupe_pruned,
         "partitions_created": partitions_created,
         "partitions_dropped": partitions_dropped,
+        "partitions_skipped": partitions_skipped,
     }
 
 

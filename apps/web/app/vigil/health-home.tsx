@@ -32,9 +32,9 @@ import {
 import { AreaHead, Empty, Skeleton, useUrlState, writeUrl, type HeadTab } from "../infra/kit";
 import { openDockAbout } from "../../lib/dock-subject";
 import {
-  GRADE_TONE, LEARNING_BASELINE_TIP, availText, checkRows, contentReadError, dayLabel, isLearningBaseline, keptText, manifestUrl,
+  GRADE_TONE, LEARNING_BASELINE_TIP, availText, contentReadError, dayLabel, isLearningBaseline, keptText, manifestUrl,
   openProblems, periodText, reportUrl, reportVersions, reportVersionsUrl, runFileUrl, type ReportVersion, runsUrl, setLegalHold, severityOf, shortDate, tasksUrl,
-  suspectsFromReport, timezoneSuspect,
+  suspectsFromReport, timezoneSuspect, validationRows,
   type HealthSkillModel, type ReportDoc, type ReportProblem, type Sparkline, type TimezoneSuspect, type VigilManifest, type VigilRun,
 } from "../../lib/vigil";
 import {
@@ -472,7 +472,7 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
   const findings = [...p.findings].sort((a, b) => a.start_ts - b.start_ts);
   const t0 = findings[0]?.start_ts;
   const steps = rootCauseSteps(p.root_cause);
-  const checks = checkRows(findings, p.validation);
+  const checkRows = validationRows(p);
   const conn = useConnections(projectId);
   const ask = (question: string) => openDockAbout({ subject: null, question, role: null, history: "push" });
   return (
@@ -508,21 +508,14 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
           {p.origin.reason ? <p className="vg-note">{p.origin.reason}</p> : null}
         </Card>
         <Card title="Validation" sub="deterministic checks; an agent only settles disagreements" testId="vg-problem-checks">
-          {checks.length ? (
-            <div className="vg-table-wrap">
-              <table className="vg-table" data-testid="vg-check-rows">
-                <tbody>
-                  {checks.map((c) => (
-                    <tr key={c.check} data-testid={`vg-check-${c.check}`}>
-                      <td title={c.tip}><b>{c.name}</b>{c.detail ? <div className="vg-s">{c.detail}</div> : null}</td>
-                      <td className="vg-nowrap" title={c.per.length > 1 ? c.per.map((x) => `${x.region ?? "—"}: ${x.result}${x.detail ? ` (${x.detail})` : ""}`).join("\n") : undefined}>
-                        <Pill tone={c.result === "agree" ? "ok" : c.result === "disagree" ? "bad" : c.result === "mixed" ? "warn" : "mut"}
-                              testId={`vg-check-result-${c.check}`}>{c.words}</Pill>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          {checkRows.length ? (
+            <div className="vg-col" style={{ gap: 4 }}>
+              {checkRows.map((c) => (
+                <div key={c.check} className="vg-head" data-testid={`vg-check-${c.check}`} style={{ justifyContent: "space-between", fontSize: 12.5 }}>
+                  <span title={c.detail || undefined}>{c.label}{c.regions.length ? <span className="vg-s"> · {c.regions.join(", ")}</span> : null}{c.detail ? <span className="vg-s"> · {c.detail}</span> : null}</span>
+                  <span style={{ color: c.ok === false ? "var(--red)" : c.ok === true ? "var(--green)" : "var(--amber)" }}>{c.word}</span>
+                </div>
+              ))}
             </div>
           ) : <p className="vg-note">No validation checks recorded for this problem.</p>}
           {findings.filter((f) => f.adjudicated_by).slice(0, 3).map((f) => (

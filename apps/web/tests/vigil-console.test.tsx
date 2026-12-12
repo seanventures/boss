@@ -18,7 +18,7 @@ import { isCommunityPrimaryNavVisible } from "../lib/edition";
 import {
   availText, enginesFrom, gradeOf, gradeText, keptText, lanesFor, overridesFrom, paramDoc, parseRegionInput,
   periodText, regionsInScope, reportFiles, ruleMatches, ruleText, setIn, stepsFromFiles, trafficShares,
-  contentReadError, isLearningBaseline, suspectsFromReport, timezoneSuspect, pipelineNodes, lanesFromPipeline, vigilPublishOf, skillContextFor, withSuspect,
+  contentReadError, isLearningBaseline, suspectsFromReport, timezoneSuspect, pipelineNodes, validationRows, lanesFromPipeline, vigilPublishOf, skillContextFor, withSuspect,
   type SettingsRegistry, type VigilRegion,
 } from "../lib/vigil";
 import { definitionOf, draftProblems, scheduleCron, scheduleText, type Draft } from "../app/vigil/new-task";
@@ -28,7 +28,7 @@ import { endedWithoutReport, failureReason, newerFailure } from "../app/vigil/fa
 import { editableText, proposalState } from "../app/vigil/skill-editor";
 import { diffLines } from "../app/vigil/confluence";
 import { countsText, heatRowsFromReport, isDryRun, latestReadable, rcaReason, sparkProps } from "../app/vigil/health-home";
-import { checkRows, knobProblem, laneState, reportVersions, settingsProblems, settingsServerErrors } from "../lib/vigil";
+import { knobProblem, laneState, reportVersions, settingsProblems, settingsServerErrors } from "../lib/vigil";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -247,10 +247,24 @@ describe("what the engine doubts", () => {
     expect(nodes.map((n) => [n.name, n.state, n.meta])).toEqual([["Scope", "done", "3 s"], ["Collect + Detect", "running", "4 m 10 s"], ["Validate", "done", "12 s"], ["Learn", "todo", "<1 s"]]);
     expect(nodes[1].count).toBe("1 / 3 regions");
     expect(nodes[2].tok).toBe("2.4k tok · $0.03");
+    // The API names a finished lane "collected" or "not_collected"; both count as done.
+    const finishedRun = { steps: [{ step_id: "collect_region", kind: "x", status: "completed", started_at: null, completed_at: null, duration_s: 210, tokens: 0, cost_usd: 0, attempts: 12, items: 12, last_error: null }],
+      lanes: ["collected", "collected", "not_collected"].map((status, index) => ({ region: `r${index}`, tier: 0, index, status, series: 1, findings: 0, reason: null, seconds: 60 })) } as never;
+    expect(pipelineNodes(finishedRun)[0].count).toBe("3 / 3 regions");
+    expect(pipelineNodes(finishedRun)[0].meta).toBe("3 m 30 s");
     const lanes = lanesFromPipeline((pv as { lanes: never }).lanes, [], {});
     expect(lanes.map((l) => [l.name, l.regions.map((r) => r.state)])).toEqual([["Tier 0", ["done"]], ["Tier 2", ["running", "queued"]]]);
     expect(vigilPublishOf({ vigil_run_id: "vr_1", consent_id: "ccn_1" })).toEqual({ runId: "vr_1", consentId: "ccn_1" });
     expect(vigilPublishOf({ consent_id: "ccn_1" })).toBeNull();
+  });
+
+  it("shows one validation row per check with its real result, not one per finding", () => {
+    const f = (region: string, results: string[]) => ({ region, checks: ["requery", "peers"].map((check, i) => ({ check, result: results[i], detail: `${check} ${region}` })) });
+    const rows = validationRows({ findings: [f("a", ["agree", "skipped"]), f("b", ["disagree", "skipped"]), f("c", ["agree", "skipped"])] } as never);
+    expect(rows.map((r) => [r.label, r.result, r.word, r.regions])).toEqual([
+      ["Re-query", "disagree", "disagrees (1 of 3)", ["b"]], ["Peers", "skipped", "skipped", []]]);
+    const fromReport = validationRows({ findings: [], validation: [{ check: "coverage", result: "agree", ok: true, agree: 2, disagree: 0, skipped: 0, detail: "", regions: [] }] } as never);
+    expect(fromReport.map((r) => [r.label, r.word])).toEqual([["Coverage", "agrees (2)"]]);
   });
 
   it("marks a finding from a series still learning its baseline", () => {
@@ -712,7 +726,7 @@ describe("a deep link to a problem", () => {
     for (let i = 0; i < 8; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
     expect(host.querySelector('[data-testid="vg-impact-no-tickets"]')?.textContent).toContain("No ticket system is connected");
     expect(host.querySelector('[data-testid="vg-impact-no-tickets-link"]')?.getAttribute("href")).toContain("focus=ticket_systems");
-    expect(host.querySelector('[data-testid="vg-check-result-peers"]')?.textContent).toBe("supports it");
+    expect(host.querySelector('[data-testid="vg-check-peers"]')?.textContent).toContain("agrees");
   });
 });
 
@@ -761,16 +775,6 @@ describe("S5: health skills, root cause and feedback", () => {
 });
 
 describe("acceptance round (BOSSAPP-1679)", () => {
-  it("shows one row per check with its real result across a problem's findings", () => {
-    const rows = checkRows([
-      { region: "eu-west-1", checks: [{ check: "peers", result: "agree", detail: "0 of 4 peers moved" }, { check: "coverage", result: "skipped", detail: "" }] },
-      { region: "na-east-1", checks: [{ check: "peers", result: "disagree", detail: "3 of 4 peers moved" }, { check: "coverage", result: "skipped", detail: "" }] },
-    ] as never);
-    expect(rows.map((r) => [r.name, r.result, r.words])).toEqual([
-      ["Data coverage", "skipped", "not run"], ["Peer regions", "mixed", "supports it in 1 of 2"]]);
-    expect(rows[1].detail).toBe("3 of 4 peers moved");
-  });
-
   it("checks the registry's ranges before saving, and says the server's refusal once in words", () => {
     const reg = { knobs: { fdr_q: { label: "False-discovery rate", doc: "", lo: 0.001, hi: 0.2 } }, kinds: {}, aliases: {},
                   detectors: { baseline_how: { doc: "", params: { weeks: { default: 4, lo: 1, hi: 8, unit: "weeks", doc: "", integer: true } } } },

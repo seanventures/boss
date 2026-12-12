@@ -12,7 +12,7 @@ GROUP RULES assign groups so hundreds of regions need no hand-tagging:
     {"kind": "status",      "in": ["building"]}               by status
 A group without a rule is assigned by hand only. MANUAL EDITS WIN: a field a person set
 (`manual_fields`: groups, tier, display_name, status) is never changed by a rule or discovery.
-A region's tier follows its groups (the lowest group tier) unless set by hand. Its TIMEZONE (an
+A region's tier follows its groups (the first group by sort, then name) unless set by hand. Its TIMEZONE (an
 IANA name, default UTC; detection models weekly seasonality and DST in local time) follows the
 first ruled group, by sort then name, that names one, unless set by hand.
 
@@ -345,6 +345,52 @@ def set_traffic_weights(connection: Any, org_id: str, weights: Mapping[str, floa
     return n
 
 
+def relative_weights(current: Mapping[str, float], live: Iterable[str],
+                     measured: Mapping[str, float]) -> dict[str, float]:
+    """Pure: every live region's traffic weight as its SHARE of the fleet's traffic (0..1, 3
+    decimals), never an absolute rate. ``measured`` is one run's traffic for the regions it
+    collected (any unit: only their ratios are used); ``current`` the catalogue's weights.
+
+    The run's regions keep, together, the share of the fleet they held before (normalised), and
+    divide it by what was measured; a region the run did not cover keeps its share. With no
+    share known yet for the run's regions (a first run), they are assumed to hold their part of
+    the fleet by count."""
+    live = [k for k in dict.fromkeys(live)]
+    got = {k: float(v) for k, v in measured.items()
+           if k in live and not isinstance(v, bool) and isinstance(v, (int, float)) and v > 0}
+    total_now = sum(max(0.0, float(current.get(k) or 0)) for k in live)
+    share = {k: (max(0.0, float(current.get(k) or 0)) / total_now if total_now > 0 else 0.0)
+             for k in live}
+    if not got:
+        return {k: round(v, 3) for k, v in share.items()}
+    held = sum(share[k] for k in got)
+    if held <= 0:
+        held = len(got) / len(live)
+        rest = 1.0 - held
+        others = [k for k in live if k not in got]
+        other_total = sum(share[k] for k in others)
+        for k in others:      # the rest of the fleet keeps its ratios, in what is left
+            share[k] = share[k] / other_total * rest if other_total > 0 else rest / len(others)
+    run_total = sum(got.values())
+    for k, v in got.items():
+        share[k] = held * v / run_total
+    return {k: round(v, 3) for k, v in share.items()}
+
+
+def refresh_traffic(connection: Any, org_id: str, measured: Mapping[str, float]) -> dict:
+    """A run's measured traffic per region becomes each region's RELATIVE traffic weight (its
+    share of the fleet, relative_weights). No absolute traffic value is ever written to the
+    catalogue: business volumes stay in the run's folder, under its retention. The group rules
+    (Top N by traffic) are then applied again."""
+    regions = [r for r in _all_regions(connection, org_id) if r["status"] != "retired"]
+    if not regions or not any(isinstance(v, (int, float)) and v > 0 for v in measured.values()):
+        return {"updated": 0, "rules": {"changed": 0, "regions": []}}
+    weights = relative_weights({r["key"]: r["traffic_weight"] for r in regions},
+                               [r["key"] for r in regions], measured)
+    updated = set_traffic_weights(connection, org_id, weights)
+    return {"updated": updated, "rules": apply_rules(connection, org_id)}
+
+
 # ── groups ──────────────────────────────────────────────────────────────────────────────────
 
 def create_group(connection: Any, org_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
@@ -441,7 +487,7 @@ def plan_rules(regions: list[Mapping[str, Any]], groups: list[Mapping[str, Any]]
     ruled = [g for g in groups if g.get("rule")]
     ruled_names = {g["name"] for g in ruled}
     ruled_sorted = sorted(ruled, key=lambda g: (int(g.get("sort") or 0), g["name"]))
-    tiers = {g["name"]: g.get("tier") for g in groups}
+    by_priority = sorted(groups, key=lambda g: (int(g.get("sort") or 0), g["name"]))
     live = order([r for r in regions if r["status"] != "retired"])
     top_sets: dict[str, set[str]] = {}
     for g in ruled:
@@ -458,10 +504,12 @@ def plan_rules(regions: list[Mapping[str, Any]], groups: list[Mapping[str, Any]]
                    if _matches(g["rule"], r, top_sets.get(g["name"], set()))]
             change["groups"] = sorted(set(kept) | set(got))
         if "tier" not in manual:
-            member_of = change.get("groups", r["groups"])
-            group_tiers = [tiers[n] for n in member_of if tiers.get(n) is not None]
-            if group_tiers:
-                change["tier"] = min(group_tiers)
+            # A region in several groups takes the tier of its highest-priority group (group
+            # sort, then name); a tier set by hand on the region always wins (manual_fields).
+            member_of = set(change.get("groups", r["groups"]))
+            first = [g for g in by_priority if g["name"] in member_of and g.get("tier") is not None]
+            if first:
+                change["tier"] = int(first[0]["tier"])
         if "timezone" not in manual:
             member_of = set(change.get("groups", r["groups"]))
             zoned = [g for g in ruled_sorted if g["name"] in member_of and g.get("timezone")]

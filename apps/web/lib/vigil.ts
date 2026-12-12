@@ -752,10 +752,42 @@ export type ReportProblem = {
   origin: { finding_id: string | null; reason: string }; verdict: string; findings: ReportFinding[];
   sparkline: Sparkline | null; tickets: { key?: string; title?: string; url?: string; [k: string]: unknown }[];
   root_cause: Record<string, unknown> | null;
-  /** S4: one row per deterministic check over the whole problem (report.problem_validation). */
-  validation?: { check: string; result: "agree" | "disagree" | "skipped"; agree: number; disagree: number; skipped: number;
-                 detail: string; regions: string[] }[];
+  /** One row per deterministic check over the whole problem (report.problem_validation). */
+  validation?: ValidationRow[];
 };
+export type ValidationRow = { check: string; result: "agree" | "disagree" | "skipped"; ok: boolean | null; agree: number;
+                              disagree: number; skipped: number; detail: string; regions: string[] };
+
+const CHECK_WORDS: Record<string, string> = {
+  requery: "Re-query", changepoint: "Change point", coverage: "Coverage", alternate_source: "Second source",
+  baseline: "Baseline", peers: "Peers", changes: "Known changes", exclusions: "Exclusions" };
+
+/** The Validation panel: one row per check with its real result, from the report's own
+ *  `validation` rows, or folded from the findings' checks for an older report. */
+export function validationRows(p: Pick<ReportProblem, "findings" | "validation">): (ValidationRow & { label: string; word: string })[] {
+  let rows = p.validation;
+  if (!rows) {
+    const by = new Map<string, ValidationRow>();
+    for (const f of p.findings) for (const c of f.checks) {
+      const name = String(c.check ?? c.name ?? "check");
+      const row = by.get(name) ?? { check: name, result: "skipped", ok: null, agree: 0, disagree: 0, skipped: 0, detail: "", regions: [] };
+      const res = String(c.result ?? (c.ok === true ? "agree" : c.ok === false ? "disagree" : "skipped"));
+      const k = res === "agree" || res === "disagree" ? res : "skipped";
+      row[k] += 1;
+      if (k === "disagree" && f.region && !row.regions.includes(f.region)) row.regions.push(f.region);
+      if (!row.detail && c.detail) row.detail = String(c.detail);
+      by.set(name, row);
+    }
+    rows = [...by.values()].map((r) => ({ ...r, result: r.disagree ? "disagree" : r.agree ? "agree" : "skipped",
+                                          ok: r.disagree ? false : r.agree ? true : null }));
+  }
+  return rows.map((r) => {
+    const ran = r.agree + r.disagree;
+    const word = r.result === "disagree" ? `disagrees${ran > 1 ? ` (${r.disagree} of ${ran})` : ""}`
+      : r.result === "agree" ? `agrees${ran > 1 ? ` (${ran})` : ""}` : "skipped";
+    return { ...r, label: CHECK_WORDS[r.check] ?? r.check.replace(/_/g, " "), word };
+  });
+}
 export type ReportDoc = {
   schema: "anomaly_report.v1"; version: number; dry_run: boolean;
   task: { id: string; name: string; version: number }; period: { start: string; end: string; start_ts: number; end_ts: number };
@@ -893,7 +925,6 @@ export function withSuspect<R extends Pick<VigilRegion, "key" | "timezone" | "ti
 
 export type PipelineStep = { step_id: string; kind: string; status: string; started_at: string | null; completed_at: string | null;
                              duration_s: number | null; tokens: number; cost_usd: number; attempts: number; items: number; last_error: string | null;
-                             /** S4: regions collected and in scope, for the fanned-out collect step. */
                              regions_done?: number; regions_total?: number };
 export type PipelineLane = { region: string | null; tier: number | null; index: number; status: "queued" | "running" | string;
                              series: number | null; findings: number | null; reason: string | null; seconds: number | null };
@@ -938,7 +969,9 @@ export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes">) {
     const w = STEP_WORDS[s.step_id] ?? { name: s.step_id.replace(/_/g, " "), model: false };
     const tok = s.tokens > 0 ? `${s.tokens >= 1000 ? `${(s.tokens / 1000).toFixed(1)}k` : s.tokens} tok · $${s.cost_usd.toFixed(2)}`
       : w.model ? (s.step_id === "root_cause" ? "capped · 0 tok" : "model on ties · 0 tok") : "0 tok";
-    const done = s.regions_done ?? (s.step_id === "collect_region" ? view.lanes.filter((l) => laneState(l.status) === "done").length : null);
+    // A lane is finished once it is collected, not collected or failed (the API says "collected").
+    const finished = (st: string) => !["queued", "running", "pending", "ready", "leased", "waiting"].includes(st.toLowerCase());
+    const done = s.step_id === "collect_region" ? (s.regions_done ?? view.lanes.filter((l) => finished(l.status)).length) : null;
     const total = s.regions_total ?? view.lanes.length;
     // Wall-clock time where the step's start and end are known: a fanned-out step's own
     // duration sums its shards (acceptance D-08: "11 m 37 s" on a 3.5-minute run).
@@ -1105,66 +1138,6 @@ export function settingsServerErrors(text: string | null | undefined, reg: Setti
   return [...grouped.values()].map((g) => `${g.label}${g.kinds.size > 1 ? ` (in ${g.kinds.size} signal kinds)` : g.kinds.size === 1 ? ` (${[...g.kinds][0]})` : ""}: ${g.why}`);
 }
 
-
-// ── validation: one row per check across a problem's findings ─────────────────────────────────
-
-const CHECK_WORDS: Record<string, { name: string; tip: string }> = {
-  requery: { name: "Finer requery", tip: "Read again at a finer step: does the deviation hold?" },
-  changepoint: { name: "Change point", tip: "Is there a real level change at the start?" },
-  coverage: { name: "Data coverage", tip: "Was enough of the window collected?" },
-  alternate_source: { name: "Second source", tip: "Does another source for the same signal agree?" },
-  baseline: { name: "Baseline", tip: "Is the baseline itself healthy (not a bad or holiday week)?" },
-  peers: { name: "Peer regions", tip: "Did peer regions move the same way at the same time?" },
-  changes: { name: "Known changes", tip: "A deploy, maintenance window or holiday around the window" },
-  exclusions: { name: "Exclusion windows", tip: "Is the window inside one a person set as expected?" },
-};
-const CHECK_ORDER = Object.keys(CHECK_WORDS);
-export type CheckResult = "agree" | "disagree" | "skipped";
-export type CheckRow = { check: string; name: string; tip: string; result: CheckResult | "mixed"; words: string;
-                         detail: string; per: { region: string | null; result: CheckResult; detail: string }[] };
-
-function resultOf(c: ReportFinding["checks"][number]): CheckResult {
-  const r = String(c.result ?? c.verdict ?? "").toLowerCase();
-  if (r === "agree" || c.ok === true || c.passed === true) return "agree";
-  if (r === "disagree" || c.ok === false || c.passed === false) return "disagree";
-  return "skipped";
-}
-const RESULT_WORDS: Record<CheckResult, string> = { agree: "supports it", disagree: "argues against it", skipped: "not run" };
-
-export function checkRows(findings: Pick<ReportFinding, "region" | "checks">[],
-                          rows?: ReportProblem["validation"]): CheckRow[] {
-  if (rows?.length) {
-    // The report's own rows (S4): already one per check with counts.
-    const rank0 = (k: string) => { const i = CHECK_ORDER.indexOf(k); return i < 0 ? CHECK_ORDER.length : i; };
-    return [...rows].sort((a, b) => rank0(a.check) - rank0(b.check)).map((r) => {
-      const w = CHECK_WORDS[r.check] ?? { name: r.check.replace(/_/g, " "), tip: "" };
-      const ran = r.agree + r.disagree;
-      const mixed = r.agree > 0 && r.disagree > 0;
-      return { check: r.check, name: w.name, tip: w.tip, result: mixed ? "mixed" : r.result,
-               words: mixed ? `supports it in ${r.agree} of ${ran}` : RESULT_WORDS[r.result] ?? r.result,
-               detail: r.detail + (r.regions.length ? ` (${r.regions.join(", ")})` : ""), per: [] };
-    });
-  }
-  const by = new Map<string, CheckRow["per"]>();
-  for (const f of findings) {
-    for (const c of f.checks ?? []) {
-      const key = String(c.check ?? c.name ?? "check");
-      const list = by.get(key) ?? [];
-      list.push({ region: f.region ?? null, result: resultOf(c), detail: String(c.detail ?? "") });
-      by.set(key, list);
-    }
-  }
-  const rank = (k: string) => { const i = CHECK_ORDER.indexOf(k); return i < 0 ? CHECK_ORDER.length : i; };
-  return [...by.entries()].sort((a, b) => rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0])).map(([check, per]) => {
-    const w = CHECK_WORDS[check] ?? { name: check.replace(/_/g, " "), tip: "" };
-    const kinds = new Set(per.map((x) => x.result));
-    const result: CheckRow["result"] = kinds.size === 1 ? per[0].result : "mixed";
-    const agree = per.filter((x) => x.result === "agree").length;
-    const words = result === "mixed" ? `supports it in ${agree} of ${per.length}` : RESULT_WORDS[result as CheckResult];
-    const first = per.find((x) => x.result === "disagree") ?? per.find((x) => x.detail) ?? per[0];
-    return { check, name: w.name, tip: w.tip, result, words, detail: first?.detail ?? "", per };
-  });
-}
 
 /** The report versions a run's folder holds (report/vN.html or .json), newest first. */
 export function reportVersions(manifest: Pick<VigilManifest, "files"> | null | undefined): number[] {
