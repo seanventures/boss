@@ -611,6 +611,10 @@ def propose(connection: Any, app_settings: Any, org_id: str, project_id: str, do
     note = " ".join(x for x in (
         f"Health skill from {origin}.",
         (f"Reviewed by {review.get('by')}: {review.get('note')}" if review else ""),
+        (f"The agent's review cost {int((review.get('cost') or {}).get('tokens') or 0):,} tokens, "
+         f"${float((review.get('cost') or {}).get('usd') or 0):.2f}"
+         + (f" (agent run {review.get('agent_run_id')})." if review.get("agent_run_id") else ".")
+         if review and review.get("cost") else ""),
         live_line) if x)
     try:
         prepared = prepare_skill(
@@ -663,20 +667,23 @@ def _review(connection: Any, app_settings: Any, project_id: str, doc: Mapping[st
                                engine=engine, model=model, ask=ask, facts=dict(facts),
                                produces=["skill_yaml", "notes"], actor=actor, max_steps=20)
     except Exception as error:  # noqa: BLE001
-        return dict(doc), {"by": "nobody", "note": f"the skill-author agent could not run "
-                                                   f"({str(error)[:160]}); validated by BOSS "
-                                                   "only"}
+        return dict(doc), {"by": "nobody", "answered": False,
+                           "note": f"the skill-author agent could not run "
+                                   f"({str(error)[:160]}); validated by BOSS only"}
     text = str(ans.fields.get("skill_yaml") or "")
     review = {"by": f"agent:{agents.ROLES['skill_author']['key']} ({ans.engine})",
               "note": str(ans.fields.get("notes") or ans.reason or "")[:300],
               "agent_run_id": ans.agent_run_id, "cost": ans.cost()}
     if not text.strip():
-        review["note"] = "the agent returned no YAML; the document is kept as given"
+        review["note"] = (f"the agent returned no YAML ({ans.reason}); the document is kept "
+                          "as given")
+        review["answered"] = False
         return dict(doc), review
     try:
         drafted = parse(text)
     except SkillError as error:
         review["note"] = f"the agent's YAML did not parse ({error}); kept as given"
+        review["answered"] = False
         return dict(doc), review
     # The agent drafts from nothing, or normalises what it was given: a name the person chose
     # stays theirs.
@@ -710,6 +717,12 @@ def draft_with_boss(connection: Any, app_settings: Any, org_id: str, *, actor: s
     doc, review = _review(connection, app_settings, project_id, {"name": name} if name else {},
                           brief=brief or "Draft a health skill for these services.", facts=facts,
                           actor=actor)
+    if review.get("answered") is False:
+        # A DRAFT IS THE AGENT'S WORK: with no draft there is nothing to propose (an empty
+        # skill must never reach a person's approval queue, let alone go live).
+        raise SkillError(f"BOSS could not draft the skill: {review.get('note')}"
+                         + (f" (agent run {review['agent_run_id']})"
+                            if review.get("agent_run_id") else ""), 422)
     return _finish(connection, app_settings, org_id, project_id, doc, actor=actor,
                    origin="a draft with BOSS", review=review, source_id=source_id,
                    signal_set_id=signal_set_id, now=now)
@@ -782,15 +795,58 @@ def from_repo(connection: Any, app_settings: Any, org_id: str, *, actor: str, ki
     return {**out, "skill_source_id": sid}
 
 
+def substance_problems(doc: Mapping[str, Any]) -> list[str]:
+    """A health skill must DEFINE something: an SLI, a target, a weight, a grade cutoff, an
+    outage rule, a maintenance window, a dependency or investigation context. One that only
+    names itself (``services: '*'``) would replace nothing and still read as "in use"
+    (acceptance D-01/D-02: an empty draft went live)."""
+    defines = ("slis", "targets", "weights", "grades", "availability_cap", "outage",
+               "maintenance", "depends_on", "exclude_signals", "planes")
+    inv = doc.get("investigate") or {}
+    if any(doc.get(k) not in (None, {}, [], "") for k in defines) or any(
+            v not in (None, {}, []) for v in (inv.values() if isinstance(inv, Mapping) else [])):
+        return []
+    return ["the health skill defines nothing (no SLIs, targets, weights, outage rule, "
+            "maintenance, dependencies or investigation context)"]
+
+
+def default_source(connection: Any, org_id: str, skill_key: str = "") -> tuple[str, str]:
+    """The metric source and signal set the live check reads when none is named: those of a
+    task that uses this skill, else the org's newest source and signal set."""
+    from sqlalchemy import text as sql
+
+    if skill_key:
+        row = connection.execute(sql(
+            "SELECT v.definition FROM vigil_tasks t JOIN vigil_task_versions v ON v.task_id = "
+            "t.id AND v.version = t.current_version WHERE t.org_id = :o AND "
+            "v.definition::text LIKE :k ORDER BY t.updated_at DESC LIMIT 1"),
+            {"o": org_id, "k": f'%"{skill_key}"%'}).scalar()
+        if isinstance(row, dict) and row.get("source_id"):
+            return str(row["source_id"]), str(row.get("signal_set_id") or "")
+    src = connection.execute(sql("SELECT id FROM vigil_sources WHERE org_id = :o "
+                                 "ORDER BY created_at DESC LIMIT 1"), {"o": org_id}).scalar()
+    sset = connection.execute(sql("SELECT id FROM vigil_signal_sets WHERE org_id = :o "
+                                  "ORDER BY updated_at DESC LIMIT 1"), {"o": org_id}).scalar()
+    return str(src or ""), str(sset or "")
+
+
 def _finish(connection: Any, app_settings: Any, org_id: str, project_id: str, doc: Mapping, *,
             actor: str, origin: str, review: Mapping, source_id: str, signal_set_id: str,
             now: Optional[int], source_meta: Optional[Mapping] = None) -> dict[str, Any]:
     doc = normalise(doc)
-    problems = validate(doc)
+    problems = validate(doc) + substance_problems(doc)
     if problems:
         raise SkillError(f"the health skill is not valid: {problems[0]}", problems=problems)
+    # THE LIVE CHECK IS ON BY DEFAULT: with no source named, the source of a task that uses the
+    # skill (else the org's) is checked; only an org with no metric source at all skips it.
+    if not source_id:
+        source_id, found_set = default_source(connection, org_id,
+                                              skill_key_for(str(doc.get("name") or "")))
+        signal_set_id = signal_set_id or found_set
     live = (validate_live(connection, app_settings, org_id, doc, source_id=source_id,
-                          signal_set_id=signal_set_id, now=now) if source_id else None)
+                          signal_set_id=signal_set_id, now=now) if source_id else
+            {"ok": False, "checks": [], "error": "no metric source to check against: add one "
+                                                 "in Signals first"})
     return propose(connection, app_settings, org_id, project_id, doc,
                    actor=f"agent:{_author_key()}", origin=origin, live=live, review=review,
                    source_meta=source_meta)

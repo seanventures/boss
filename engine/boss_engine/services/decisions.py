@@ -3449,14 +3449,22 @@ def approve_by_policy(connection: Connection, decision_id: str, *, project_id: s
     from ..identity import approvals as _approvals
 
     row = connection.execute(text(
-        "SELECT risk_tier, status, recommendation->>'action' AS action FROM decisions "
+        "SELECT risk_tier, status, recommendation->>'action' AS action, recommendation "
+        "FROM decisions "
         "WHERE id = :id AND project_id = :p FOR UPDATE"),
         {"id": decision_id, "p": project_id}).mappings().first()
     if row is None or row["status"] != "pending":
         return False
     from . import autonomy_gate
 
-    if row.get("action") in autonomy_gate.SETTING_NEVER_APPROVES:
+    rec = row.get("recommendation")
+    if isinstance(rec, str):
+        try:
+            rec = json.loads(rec)
+        except ValueError:
+            rec = {}
+    if row.get("action") in autonomy_gate.SETTING_NEVER_APPROVES or autonomy_gate.person_only(
+            rec if isinstance(rec, dict) else {}):
         # An architecture, a BOSS self-fix, an agent-drafted skill, an agent's prompt and a new
         # hire are approved by a person, never by a setting: ONE list (autonomy_gate), which dev
         # autonomy's own person-only actions are part of, so the two cannot diverge.

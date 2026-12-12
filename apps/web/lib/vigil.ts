@@ -358,11 +358,12 @@ export function paramDoc(reg: SettingsRegistry | null | undefined, detector: str
  *  the models it lists for the signed-in account). An engine that cannot list its models takes a
  *  typed model, checked when the agent runs. */
 export function enginesFrom(answer: unknown): EngineOption[] {
-  const rows = (getIn(answer, "engines") ?? []) as { engine?: string; kind?: string; verified?: boolean; description?: string;
+  const rows = (getIn(answer, "engines") ?? []) as { engine?: string; kind?: string; verified?: boolean; ready?: boolean; description?: string;
                                                     models?: (string | null)[]; models_listed?: boolean }[];
   if (!Array.isArray(rows)) return [];
   return rows.filter((r) => r?.engine).map((r) => ({
-    engine: String(r.engine), label: String(r.engine), working: Boolean(r.verified),
+    // Ready = connected or signed in on this install (not the registry's "verified" flag).
+    engine: String(r.engine), label: String(r.engine), working: Boolean(r.ready ?? r.verified),
     models: (r.models ?? []).filter((m): m is string => Boolean(m)), description: r.description ?? "",
     listed: Boolean(r.models_listed),
   }));

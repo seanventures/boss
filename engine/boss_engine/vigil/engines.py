@@ -90,10 +90,24 @@ def problems_in(settings: Mapping[str, Any], **kw: Any) -> list[str]:
     return out
 
 
-def catalogue(*, names: Optional[Sequence[str]] = None) -> list[dict[str, Any]]:
-    """The engines a person can pick for Vigil's agents, each with the models it lists."""
-    from ..services.harness_registry import available_harnesses
+def catalogue(*, names: Optional[Sequence[str]] = None, connection: Any = None,
+              app_settings: Any = None, project_id: str = "") -> list[dict[str, Any]]:
+    """The engines a person can pick for Vigil's agents, each with the models it lists and
+    whether it is READY here (acceptance D-13): connected for the Operations project (a
+    subscription, a stored key, or the install's own credential — setup_service.
+    connected_engines), or its CLI lists models for a signed-in account. ``verified`` is the
+    harness registry's own flag (BOSS has verified the harness), not readiness."""
+    from ..services.harness_registry import available_harnesses, resolve_name
 
+    connected: dict[str, Any] = {}
+    if connection is not None and project_id:
+        try:
+            from ..services.setup_service import connected_engines
+
+            with connection.begin_nested():
+                connected = dict(connected_engines(connection, app_settings, project_id))
+        except Exception:  # noqa: BLE001 — readiness unknown is not "not set up"
+            connected = {}
     rows = []
     for h in available_harnesses():
         if names is not None and h["name"] not in names:
@@ -102,7 +116,14 @@ def catalogue(*, names: Optional[Sequence[str]] = None) -> list[dict[str, Any]]:
             models = list(_offered(h["name"]))
         except Exception:  # noqa: BLE001
             models = []
-        rows.append({"engine": h["name"], "kind": h["kind"], "verified": h["verified"],
+        name = h["name"]
+        why = connected.get(name) or connected.get(resolve_name(name))
+        ready = bool(why) or bool(models) or name in NO_MODEL_ENGINES
+        rows.append({"engine": name, "kind": h["kind"], "verified": h["verified"],
+                     "ready": ready,
+                     "ready_why": (str((why or {}).get("why") or "connected") if why else
+                                   "its CLI lists models for the signed-in account" if models
+                                   else "not connected or signed in on this install"),
                      "description": h["description"], "models": models,
                      "models_listed": bool(models)})
     return rows

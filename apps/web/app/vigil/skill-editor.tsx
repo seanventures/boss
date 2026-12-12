@@ -43,7 +43,9 @@ function LiveData({ source, setSource, signalSet, setSignalSet }: {
     <div className="vg-col" style={{ gap: 6 }}>
       <span className="vg-sub">Check against live data (the last 4 weeks)</span>
       <div className="vg-chips">
-        <Chip on={!source} onClick={() => setSource("")} testId="vg-skill-src-none">No live check</Chip>
+        {/* The check always runs: by default against the source of a task that uses the skill, else
+            the org's newest metric source (S5 acceptance D-04). Pick one to check another. */}
+        <Chip on={!source} onClick={() => setSource("")} testId="vg-skill-src-default">The task's or org's source</Chip>
         {metric.map((s) => <Chip key={s.id} on={source === s.id} onClick={() => setSource(s.id)} testId={`vg-skill-src-${s.id}`}>{s.name}</Chip>)}
       </div>
       {source && (sets.data?.signal_sets ?? []).length ? (

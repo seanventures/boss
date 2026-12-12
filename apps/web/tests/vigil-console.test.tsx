@@ -131,6 +131,9 @@ describe("settings", () => {
       { engine: "codex", label: "codex", working: true, models: ["gpt-5-codex"], description: "OpenAI Codex CLI", listed: true },
       { engine: "claude_code", label: "claude_code", working: false, models: [], description: "", listed: false }]);
     expect(enginesFrom(null)).toEqual([]);
+    // Ready (connected or signed in here) wins over the registry's "verified" flag (S5 D-13).
+    expect(enginesFrom({ engines: [{ engine: "codex", verified: false, ready: true, models: [] }] })[0].working).toBe(true);
+    expect(enginesFrom({ engines: [{ engine: "codex", verified: true, ready: false, models: [] }] })[0].working).toBe(false);
   });
 });
 
@@ -786,6 +789,18 @@ describe("acceptance round (BOSSAPP-1679)", () => {
     const files = ["report/v1.html", "report/v1.json", "report/v2.html", "report/v10.json", "report/v2.md", "scope.json"].map((path) => ({ path }));
     expect(reportVersions({ files } as never)).toEqual([10, 2, 1]);
     expect(reportVersions(null)).toEqual([]);
+  });
+
+  it("names who answered the root cause: engine, model, cost and the agent run (S5's card)", async () => {
+    const { RcaMeta } = await import("../app/vigil/health-home");
+    await mount(<RcaMeta card={{ status: "incomplete", engine: "codex", model: "gpt-6-astra", agent_run_id: "arun_0123456789abcdef",
+      agent_run_status: "completed", agent_reason: "the reply had no JSON object",
+      cost: { usd: 0.048, tokens: 4200, engine: "codex", model: "gpt-6-astra" } }} />);
+    const meta = host.querySelector('[data-testid="vg-rca-meta"]')?.textContent ?? "";
+    expect(meta).toContain("codex · gpt-6-astra");
+    expect(meta).toContain("$0.048");
+    expect(meta).toContain("agent run arun_012345678");
+    expect(meta).toContain("completed");
   });
 
   it("gives the root-cause agent's own reason when it failed", () => {

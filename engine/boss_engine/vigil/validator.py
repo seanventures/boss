@@ -88,7 +88,7 @@ def adjudicate(connection: Any, app_settings: Any, project_id: str, folder: Any,
             continue
         verdict = str(ans.fields.get("verdict") or "").strip().lower()
         if verdict not in VERDICTS:
-            v.note = "checks disagree; the validator agent gave no verdict"
+            v.note = f"checks disagree; the validator agent gave no verdict ({ans.reason})"[:300]
             v.cost = ans.cost()
             out.append(v)
             continue
