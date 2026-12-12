@@ -123,5 +123,5 @@ BRIEF: dict[str, Any] = {
                   "Started by a Vigil task's schedule or its Run now: the task says which "
                   "regions, signals and health model."),
     "example": {"title": "Weekly fleet health",
-                "directive": "Run the weekly health and anomaly review for the Big-6 regions."},
+                "directive": "Run the weekly health and anomaly review for the Highest traffic regions."},
 }

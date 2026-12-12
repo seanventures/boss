@@ -96,17 +96,89 @@ def demo_state(connection: Any, project_id: str) -> dict[str, Any]:
                 "updated_at": run["updated_at"].isoformat() if run["updated_at"] else None}}
 
 
+def _count(connection: Any, sql: str, org_id: str) -> int:
+    return int(connection.execute(text(sql), {"o": org_id}).scalar() or 0)
+
+
 def getting_started(connection: Any, org_id: str) -> dict[str, Any]:
-    """What the console's empty state needs: the Operations project (or none yet), whether the
-    demo fleet is loaded, and the counts that say what is set up."""
+    """Where an org is in setting Vigil up, for the console's first screen AND later: each step
+    (sources, regions, signals, health skills, task, first run) with its status and count, and
+    what to do next. Archived tasks do not count. Nothing in it is ever null: a missing project
+    is ``{"exists": false}``, a missing demo ``{"loaded": false}``."""
     project = find(connection, org_id)
-    counts = {k: int(connection.execute(text(f"SELECT count(*) FROM {t} WHERE org_id = :o"),
-                                        {"o": org_id}).scalar() or 0)
-              for k, t in (("regions", "vigil_regions"), ("sources", "vigil_sources"),
-                           ("signal_sets", "vigil_signal_sets"), ("tasks", "vigil_tasks"))}
-    return {"project": project, "demo": demo_state(connection, project["project_id"])
-            if project else {"loaded": False, "series": 0, "end": None, "load_run": None},
-            "counts": counts}
+    project_out = ({**project, "exists": True} if project is not None else
+                   {"exists": False, "project_id": "", "name": NAME, "project_type": TYPE,
+                    "org_id": org_id, "created": False})
+    demo = demo_state(connection, project["project_id"]) if project else \
+        {"loaded": False, "series": 0, "end": "", "load_run": {}}
+    demo = {**demo, "end": demo.get("end") or "", "load_run": demo.get("load_run") or {}}
+    counts = {
+        "sources": _count(connection, "SELECT count(*) FROM vigil_sources WHERE org_id = :o",
+                          org_id),
+        "regions": _count(connection, "SELECT count(*) FROM vigil_regions WHERE org_id = :o "
+                                      "AND status <> 'retired'", org_id),
+        "groups": _count(connection, "SELECT count(*) FROM vigil_region_groups "
+                                     "WHERE org_id = :o", org_id),
+        "signal_sets": _count(connection, "SELECT count(*) FROM vigil_signal_sets "
+                                          "WHERE org_id = :o", org_id),
+        "tasks": _count(connection, "SELECT count(*) FROM vigil_tasks WHERE org_id = :o "
+                                    "AND status <> 'archived'", org_id),
+        "tasks_archived": _count(connection, "SELECT count(*) FROM vigil_tasks WHERE "
+                                             "org_id = :o AND status = 'archived'", org_id),
+        "reports": _count(connection, "SELECT count(*) FROM vigil_runs r JOIN vigil_tasks t "
+                                      "ON t.id = r.task_id WHERE r.org_id = :o AND "
+                                      "r.status = 'complete' AND r.deleted_at IS NULL AND "
+                                      "t.status <> 'archived'", org_id),
+    }
+    skills = 0
+    if project is not None:
+        from . import skills as sk
+
+        try:
+            with connection.begin_nested():
+                skills = sum(1 for x in sk.list_skills(connection, project["project_id"])
+                             if x.get("enabled"))
+        except Exception:  # noqa: BLE001 — a skill store problem never blanks the screen
+            skills = 0
+    counts["skills"] = skills
+
+    def step(key: str, label: str, done: bool, count: int, todo: str, where: str,
+             optional: bool = False) -> dict[str, Any]:
+        return {"key": key, "label": label, "count": count,
+                "status": "done" if done else ("optional" if optional else "todo"),
+                "next": "" if done else todo, "where": where}
+
+    steps = [
+        step("sources", "Metric source", counts["sources"] > 0, counts["sources"],
+             "Add a metric source (Prometheus, Grafana or BOSS metrics), or load the demo fleet.",
+             "/vigil?tab=signals"),
+        step("regions", "Regions and fleets", counts["regions"] > 0, counts["regions"],
+             "Discover the regions from the source, then add fleets from the samples.",
+             "/vigil?tab=regions"),
+        step("signals", "Signals", counts["signal_sets"] > 0, counts["signal_sets"],
+             "Import a Grafana dashboard as the signal set.", "/vigil?tab=signals"),
+        step("skills", "Health model", counts["skills"] > 0, counts["skills"],
+             "Optional: add a health skill (objectives, repos, runbooks); the standard model "
+             "works without one.", "/vigil?tab=models", optional=True),
+        step("task", "Task", counts["tasks"] > 0, counts["tasks"],
+             "Create a task: which regions, which signals, how often.", "/vigil?tab=tasks"),
+        step("first_run", "First report", counts["reports"] > 0, counts["reports"],
+             "Run the task (Run now) for its first report.", "/vigil?tab=tasks"),
+    ]
+    if counts["regions"] > 0 and counts["groups"] == 0:
+        steps[1]["next"] = "Add fleets from the samples (Highest traffic, Newest regions, ...)."
+    required = [s for s in steps if s["status"] != "optional"]
+    done = sum(1 for s in required if s["status"] == "done")
+    suggestions = [s["next"] for s in steps if s["next"]]
+    if not project_out["exists"] or (counts["sources"] == 0 and not demo["loaded"]):
+        suggestions.insert(0, "Load the demo fleet to try Vigil on known incidents "
+                              "(POST /v1/vigil/demo-fleet).")
+    if done == len(required):
+        suggestions = ["Everything is set up. Open the latest report, or add another task."] + \
+            [s["next"] for s in steps if s["status"] == "optional" and s["next"]]
+    return {"project": project_out, "demo": demo, "counts": counts, "steps": steps,
+            "progress": {"done": done, "of": len(required)},
+            "complete": done == len(required), "next": suggestions}
 
 
 ACTIVE = ("queued", "validating", "running", "waiting", "paused", "blocked")

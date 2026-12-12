@@ -2,7 +2,8 @@
 
   regions     GET/POST /regions, PATCH/DELETE /regions/{key}, POST /regions/discover,
               POST /regions/resolve (a task's selector → regions in run order, with counts)
-  groups      GET/POST /groups, PATCH/DELETE /groups/{name}, POST /groups/apply-rules
+  groups      GET/POST /groups, PATCH/DELETE /groups/{name}, POST /groups/apply-rules,
+              GET /groups/samples (editable sample rules and neutral sample fleets)
   settings    GET /settings (effective + the org's own), PUT /settings, GET /settings/history,
               GET /settings/registry (what every knob means, in words)
   runs        GET /runs (the index), GET /runs/{run_id}, GET /runs/{run_id}/manifest,
@@ -42,6 +43,8 @@ import re
 from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -114,6 +117,45 @@ class SourceBody(BaseModel):
     config: dict[str, Any] = Field(default_factory=dict)
     #: A stored secret reference (sr_…); never the credential itself.
     secret_ref: Optional[str] = None
+
+
+#: The largest dashboard import the API reads (#554 review): a Grafana export is far smaller; a
+#: larger body is refused with 413 BEFORE it is parsed (Content-Length, else a bounded read).
+MAX_IMPORT_BYTES = 5 * 1024 * 1024
+
+
+class CappedImportRoute(APIRoute):
+    """A route whose body is refused over MAX_IMPORT_BYTES before FastAPI parses it."""
+
+    def get_route_handler(self):  # noqa: ANN201 — Starlette's handler type
+        handler = super().get_route_handler()
+
+        async def capped(request: Request):  # noqa: ANN202
+            too_big = JSONResponse(status_code=413, content={
+                "detail": f"The dashboard is too large to import (over {MAX_IMPORT_BYTES // (1024 * 1024)} MB). "
+                          "Export just the dashboard JSON, without its library panels' data."})
+            declared = request.headers.get("content-length")
+            if declared and declared.isdigit() and int(declared) > MAX_IMPORT_BYTES:
+                return too_big
+            chunks: list[bytes] = []
+            size = 0
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_IMPORT_BYTES:
+                    return too_big
+                chunks.append(chunk)
+            request._body = b"".join(chunks)  # noqa: SLF001 — Starlette's cached body, read once
+            return await handler(request)
+
+        return capped
+
+
+def _capped_post(router: APIRouter, path: str, **kw: Any):
+    """`@router.post` for a route whose body is capped (CappedImportRoute), through add_api_route."""
+    def register(fn):  # noqa: ANN001, ANN202
+        router.add_api_route(path, fn, methods=["POST"], route_class_override=CappedImportRoute, **kw)
+        return fn
+    return register
 
 
 class SignalSetImportBody(BaseModel):
@@ -401,6 +443,15 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         with begin(engine) as c:
             return {"groups": regions.list_groups(
                 c, org, may_see_restricted=_restricted_ok(request, c, org))}
+
+    @router.get("/groups/samples")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def group_samples() -> dict[str, Any]:
+        """Starting points for fleets, all editable: sample rules (by traffic rank, launch age,
+        compliance attribute, geography prefix, explicit list) and the neutral sample fleets
+        (Highest traffic, Newest regions, Restricted, All other regions). Nothing is created
+        until a person adds it with POST /groups."""
+        return regions.samples()
 
     @router.post("/groups", status_code=201)
     @permit(P.VIGIL_MANAGE, scope=Scope.org())
@@ -824,7 +875,7 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             raise HTTPException(status_code=404, detail="no such signal set")
         return {"signal_set": found}
 
-    @router.post("/signal-sets/import", status_code=201)
+    @_capped_post(router, "/signal-sets/import", status_code=201)
     @permit(P.VIGIL_MANAGE, scope=Scope.org())
     def import_signal_set(request: Request, body: SignalSetImportBody) -> dict[str, Any]:
         from boss_engine.vigil.sources.base import SourceError
@@ -841,7 +892,7 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         except Exception as error:  # noqa: BLE001
             _fail(error)
 
-    @router.post("/signal-sets/{set_id}/reimport")
+    @_capped_post(router, "/signal-sets/{set_id}/reimport")
     @permit(P.VIGIL_MANAGE, scope=Scope.org())
     def reimport_signal_set(request: Request, set_id: str,
                             body: SignalSetReimportBody) -> dict[str, Any]:

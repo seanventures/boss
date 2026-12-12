@@ -203,7 +203,7 @@ export function Lanes({ lanes, testId = "vg-lanes" }: { lanes: Lane[]; testId?: 
           const failed = l.regions.filter((r) => r.state === "failed").length;
           return (
             <div key={l.name} className="vg-lane" data-testid={`vg-lane-${l.name}`}>
-              <span><b>{l.name}</b>{l.tier !== null ? ` · tier ${l.tier}` : ""}</span>
+              <span><b>{l.name}</b>{l.tier !== null ? ` · priority ${l.tier}` : ""}</span>
               <span className="vg-bar">
                 {l.regions.map((r) => <i key={r.key} className={`vg-r-${r.state}`} title={`${r.key}: ${LANE_WORD[r.state]}`} />)}
               </span>
@@ -219,12 +219,14 @@ export function Lanes({ lanes, testId = "vg-lanes" }: { lanes: Lane[]; testId?: 
 // ── sparkline ────────────────────────────────────────────────────────────────────────────────
 
 /** A series with its normal band and the anomaly window, as the report and problem cards draw it. */
-export function Spark({ values, lo, hi, window: win, label }: {
+export function Spark({ values, lo, hi, window: win, label, lines = [] }: {
   values: (number | null)[]; lo?: (number | null)[]; hi?: (number | null)[]; window?: [number, number] | null; label: string;
+  /** Threshold lines (P1): Sev2 red, Sev3 amber, drawn across the chart and counted in its scale. */
+  lines?: { value: number; band: "sev2" | "sev3" }[];
 }) {
   const W = 600, H = 58;
   const n = values.length;
-  const all = [...values, ...(lo ?? []), ...(hi ?? [])].filter((v): v is number => v !== null && Number.isFinite(v));
+  const all = [...values, ...(lo ?? []), ...(hi ?? []), ...lines.map((l) => l.value)].filter((v): v is number => v !== null && Number.isFinite(v));
   if (n < 2 || !all.length) return <svg className="vg-spark" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${label} (no data)`} />;
   const min = Math.min(...all), max = Math.max(...all);
   const span = max - min || 1;
@@ -250,6 +252,10 @@ export function Spark({ values, lo, hi, window: win, label }: {
       {win ? <rect x={x(win[0])} y={0} width={Math.max(1, x(win[1]) - x(win[0]))} height={H}
                    fill="color-mix(in srgb, var(--red) 15%, transparent)" /> : null}
       {band ? <polygon points={band} fill="color-mix(in srgb, var(--accent-text) 16%, transparent)" /> : null}
+      {lines.map((l) => (
+        <line key={l.band} x1={0} x2={W} y1={y(l.value)} y2={y(l.value)} strokeDasharray="6 4" strokeWidth={1.5}
+              stroke={l.band === "sev2" ? "var(--red)" : "var(--amber)"} data-band={l.band} />
+      ))}
       <path d={line} fill="none" stroke="var(--ink)" strokeWidth={1.4} vectorEffect="non-scaling-stroke" />
       {win ? <line x1={x(win[0])} x2={x(win[0])} y1={0} y2={H} stroke="var(--red)" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" /> : null}
     </svg>

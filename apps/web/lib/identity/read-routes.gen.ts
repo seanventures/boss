@@ -931,6 +931,7 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["vigil/engines", "vigil:read"],
   ["vigil/getting-started", "vigil:read"],
   ["vigil/groups", "vigil:read"],
+  ["vigil/groups/samples", "vigil:read"],
   ["vigil/health-skills", "vigil:read"],
   ["vigil/health-skills/demo", "vigil:read"],
   ["vigil/health-skills/jobs", "vigil:read"],

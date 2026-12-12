@@ -69,11 +69,11 @@ def test_regions_crud_and_a_person_s_edit_is_manual(client, org):
 
 def test_groups_rules_discovery_and_the_selector_order(client, org):
     # sort is the groups' priority: a region in several takes the first one's tier.
-    for g in ({"name": "Big-2", "tier": 0, "sort": 0, "rule": {"kind": "top_traffic", "n": 2}},
+    for g in ({"name": "Top 2", "tier": 0, "sort": 0, "rule": {"kind": "top_traffic", "n": 2}},
               {"name": "EU", "tier": 2, "sort": 2, "rule": {"kind": "regex", "pattern": "^eu-"}},
               {"name": "Build-out", "tier": 3, "sort": 3,
                "rule": {"kind": "status", "in": ["building"]}},
-              {"name": "Frontier", "tier": 1, "sort": 1}):
+              {"name": "Newest regions", "tier": 1, "sort": 1}):
         r = client.post("/v1/vigil/groups", json=g)
         assert r.status_code == 201, r.text
     assert client.post("/v1/vigil/groups", json={"name": "Bad", "rule": {"kind": "regex",
@@ -90,7 +90,7 @@ def test_groups_rules_discovery_and_the_selector_order(client, org):
     again = client.post("/v1/vigil/regions/discover", json={"values": ["us-east-1"]}).json()
     assert again["added"] == [] and again["seen"] == 1
     client.patch("/v1/vigil/regions/eu-north-9", json={"status": "building"})
-    client.patch("/v1/vigil/regions/ap-south-1", json={"groups": ["Frontier"]})
+    client.patch("/v1/vigil/regions/ap-south-1", json={"groups": ["Newest regions"]})
     with_engine_weights = {"us-east-1": 100, "eu-west-1": 80, "eu-central-1": 5, "ap-south-1": 70,
                            "eu-north-9": 1}
     from boss_engine.db import begin
@@ -100,11 +100,11 @@ def test_groups_rules_discovery_and_the_selector_order(client, org):
     applied = client.post("/v1/vigil/groups/apply-rules")
     assert applied.status_code == 200, applied.text
     by_key = {r["key"]: r for r in client.get("/v1/vigil/regions").json()["regions"]}
-    assert by_key["us-east-1"]["groups"] == ["Big-2"] and by_key["us-east-1"]["tier"] == 0
-    assert by_key["eu-west-1"]["groups"] == ["Big-2", "EU"] and by_key["eu-west-1"]["tier"] == 0
+    assert by_key["us-east-1"]["groups"] == ["Top 2"] and by_key["us-east-1"]["tier"] == 0
+    assert by_key["eu-west-1"]["groups"] == ["EU", "Top 2"] and by_key["eu-west-1"]["tier"] == 0
     assert by_key["eu-north-9"]["groups"] == ["Build-out", "EU"]
     # A person's groups win over the rules (ap-south-1 is third by traffic, in no rule group).
-    assert by_key["ap-south-1"]["groups"] == ["Frontier"] and by_key["ap-south-1"]["tier"] == 1
+    assert by_key["ap-south-1"]["groups"] == ["Newest regions"] and by_key["ap-south-1"]["tier"] == 1
 
     client.patch("/v1/vigil/regions/eu-central-1", json={"status": "retired"})
     everything = client.post("/v1/vigil/regions/resolve", json={"selector": {"all": True}}).json()
@@ -131,7 +131,7 @@ def test_groups_rules_discovery_and_the_selector_order(client, org):
 
 def test_a_restricted_group_and_its_regions_are_hidden_without_the_permission(client, org):
     assert client.post("/v1/vigil/groups", json={
-        "name": "Sovereign", "restricted": True,
+        "name": "Restricted", "restricted": True,
         "rule": {"kind": "label", "label": "sov", "equals": "y"}}).status_code == 201
     client.post("/v1/vigil/regions/discover", json={"values": [
         {"key": "gov-1", "labels": {"sov": "y"}}, "us-east-1"]})
@@ -149,7 +149,7 @@ def test_a_restricted_group_and_its_regions_are_hidden_without_the_permission(cl
         assert regions.update_region(c, org, "gov-1", {"tier": 0},
                                      may_see_restricted=False) is None
         assert not regions.delete_region(c, org, "gov-1", may_see_restricted=False)
-        assert regions.update_group(c, org, "Sovereign", {"sort": 1},
+        assert regions.update_group(c, org, "Restricted", {"sort": 1},
                                     may_see_restricted=False) is None
 
 
