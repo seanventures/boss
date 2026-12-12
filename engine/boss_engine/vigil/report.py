@@ -145,6 +145,11 @@ def _finding_row(f: Mapping[str, Any], verdict: Mapping[str, Any]) -> dict[str, 
             "severity": int(f.get("severity") or 0), "detectors": sorted(f.get("detectors") or {}),
             "verdict": verdict.get("verdict", "unvalidated"),
             "checks": verdict.get("checks", []), "notes": list(f.get("notes") or []),
+            # S5: the validator agent's word on a disagreement, and the window it settled on.
+            "adjudicated_by": verdict.get("adjudicated_by"), "verdict_note": verdict.get("note")
+            or "", "adjusted": ({"start": iso(verdict["bounds"]["start"]),
+                                 "end": iso(verdict["bounds"]["end"])}
+                                if verdict.get("bounds") else None),
             # S2: judged against a baseline still being learned (less history than asked).
             "learning_baseline": bool(f.get("learning_baseline"))}
 
@@ -307,6 +312,8 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
                      "counts": {k: len(v) for k, v in cards.items()}},
         "pattern_shifts": shifts,
         "customer_impact": list(impact.get("tickets") or []),
+        # S5: hours with an unusual number of tickets that no problem explains.
+        "customer_impact_spikes": list(impact.get("unmatched_spikes") or []),
         "changes": list(scope.get("changes") or []),
         "alert_hygiene": list(scope.get("alert_hygiene") or []),
         "actions": actions,

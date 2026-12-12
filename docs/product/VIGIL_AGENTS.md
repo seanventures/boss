@@ -1,0 +1,128 @@
+# Operation Vigil: agents, root cause, customer impact and health skills
+
+Slice S5 of Operation Vigil (BOSSAPP-1677, epic BOSSAPP-1670). Detection, grouping and health
+cost no tokens; models are used only where this page says, each on the engine and model the org
+chose, through BOSS's agent step (so budgets, the ledger, audit and the engine contract apply).
+
+## The agents
+
+| Agent (role in the Operations project) | When it runs | Engine and model |
+|---|---|---|
+| `vigil_validator` | Only for findings whose deterministic checks disagree, one run per finding (at most 25 per run) | `validator.engine` / `validator.model` |
+| `vigil_root_cause` | Validated problems at or above `root_cause.auto_severity`, at most `root_cause.max_per_run`, within `root_cause.budget_usd`; any other problem on demand ("Investigate") | `root_cause.engine` / `root_cause.model` |
+| `vigil_skill_author` | "Draft with BOSS", and to normalise every imported or repo-sourced health skill | the validator's engine and model |
+
+The validator and the root-cause agent are read-only: `boss.propose_fix`, `knowledge.propose`
+and every other skill that proposes or writes is taken off them and never offered to their runs
+("Create fix" is the explicit, person-pressed path). The engine pin is set only by BOSS's own
+code: a pin inside any caller-supplied `finalize_ctx` is dropped. Under pytest, a Vigil agent
+refuses every engine but the scripted conformance engine (CLIs, HTTP SDK providers, local
+models), at the agent and again at the harness boundary, unless
+`BOSS_VIGIL_TESTS_REAL_ENGINE=1`.
+
+Each role is made in the org's Operations project on first use. It holds BOSS's baseline skills
+(including the knowledge-graph tools `kg_blast_radius`, `kg_callers`, `kg_precedent`), the
+read-only metric tools `vigil.read` (`vigil_series`, `vigil_requery`) and, through `role_skills`,
+the task's health skills. The skill author also holds the Operations project's MCP servers.
+Every run is an ordinary agent run: it shows in the activity log, its turns are in the ledger,
+and the tokens and dollars are written on the finding's verdict (`validation.jsonl`) or the
+root-cause card (`rca/<problem>.json`) and summed in the report's appendix.
+
+## Choosing the engine: Codex for root cause
+
+The validator and the root-cause agent each have their own engine and model in **Vigil
+settings**, separate from each other and from BOSS's global routing:
+
+```json
+PUT /v1/vigil/settings
+{"settings": {
+  "root_cause": {"engine": "codex", "model": "gpt-5.2-codex",
+                 "auto_severity": 80, "max_per_run": 3, "budget_usd": 5},
+  "validator":  {"engine": "claude_code", "model": "", "adjudicate": true}
+}}
+```
+
+- `GET /v1/vigil/engines` lists the engines this install can run and the models each one offers
+  (Codex lists the models of the signed-in account).
+- Saving checks the pair: an engine that is not installed, or a model the engine does not list
+  (`opus` on `codex`), is refused with the reason. An empty model is the engine's default.
+- At run time the agent step is **pinned** to that engine and model (`agent_steps.run(...,
+  engine_pin=...)`): the router records the route as an agent policy pin in both Fixed and Smart
+  mode, and the turn goes through the harness boundary (`model_routing.adapter_for` → the Codex
+  CLI adapter). The project's own routing is not consulted for these runs.
+- `validator.adjudicate: false` turns the validator agent off: disagreements stay inconclusive
+  and no model is called.
+
+## Validation (deterministic first)
+
+`vigil/verify.py` runs on every finding: a 1-minute re-query and a change-point re-check;
+coverage (gaps, lost scrape targets from `up`, counter resets); an alternate source when a
+health skill names one (`investigate.alternates`); baseline sensitivity (3 weeks, 5 weeks, the
+suspect week dropped; the finding must survive 2 of 3); peers (other regions in the group, and
+other replicas/zones of the same series); known changes (deploys BOSS ran, releases and merged
+PRs of the health skill's repositories, maintenance windows from the skill, holidays from
+settings); and exclusions people set through feedback. Missing data and excluded windows
+reject a finding outright; any other disagreement goes to the validator agent, which answers
+confirmed, rejected or inconclusive with a one-line reason and may move the window.
+
+## Root cause
+
+The agent gets facts, not dumps: the problem and its findings; the window's logs as templates
+with at most 20 redacted samples (`vigil/logs.py`, through `telemetry_mining`); the change feed;
+BOSS's statistical hypotheses (`services.investigation`, the knowledge graph's prior causes and
+the service subgraph); the health skill's repos, paths, runbooks, owners and hosts (references
+only: an MCP server, a host-registry id, a kubectl context with a `secret_ref`); and the matched
+tickets. It answers a card — **cause → first failure → impact**, evidence links, a confidence
+and a suggested fix — written to `rca/<problem>.json`. The report is then re-rendered as the
+period's next version (v2 after v1) with the root-cause section.
+
+- `POST /v1/vigil/runs/{run}/problems/{problem}/investigate` runs one on demand (a complete run
+  is amended: its folder re-sealed with the new files; audited as `vigil.root_cause_investigated`).
+- `POST /v1/vigil/runs/{run}/problems/{problem}/fix` opens a BOSS code task on the owning
+  repository (`investigate.repos[].repo` and its BOSS `project`) with the card as the brief.
+
+## Customer impact
+
+`vigil/impact.py` matches tickets opened in the problem's window plus 24 h (`impact.follow_s`)
+that share a service/component/label/CMDB CI (mapped in the health skill), a region (or an
+alias), or the error signature of the problem's log templates. Each match keeps a score and its
+reasons; only ticket keys, titles, links and reasons are stored — never bodies or customer
+names. Hours with an unusual number of unmatched tickets are reported as spikes. Sources: every
+tickets connector of the Operations project (Jira, Linear, GitHub Issues, Azure DevOps, Plane) and
+ServiceNow incidents through a ServiceNow intake connection. BOSS has no Zendesk connector.
+`impact.embedding_similarity` (off by default) adds a similarity score through the project's
+governed embedding slot.
+
+## Health skills (`kind: health_model`)
+
+A health skill is a BOSS skill in the Operations project whose body is one fenced YAML document
+with `kind: health_model` (schema `vigil.health_model/v1`; `GET /v1/vigil/health-skills/schema`
+shows it, `GET /v1/vigil/health-skills/demo` returns the demo fleet's). Three ways in:
+
+1. **Draft with BOSS** — `POST /v1/vigil/health-skills/draft`: the skill-author agent writes it
+   from the org's dashboards, metrics, repos and logs.
+2. **Import** — `POST /v1/vigil/health-skills/import` with the file's text (YAML or markdown).
+3. **From a repo** — `POST /v1/vigil/health-skills/from-repo` through `skill_sources` (a markdown
+   file holding the YAML fence); the source keeps the link for later syncs.
+
+Health-skill YAML is parsed without anchors or aliases and within node, depth and size caps.
+Whatever the way in — including every later upstream sync of a repo-sourced skill, even with
+auto-update on — the skill-author agent normalises it; BOSS refuses any literal credential;
+BOSS checks it against live data (every SLI returns data; every target is plausible against the
+last 4 weeks); and it is proposed as a diff. Nothing goes live until a person approves the
+decision; each approval is a new version. Tasks reference skills by key (and optionally a
+version); each report records the health-model versions it used.
+
+## Feedback
+
+`POST /v1/vigil/runs/{run}/feedback` with `{target: finding|problem, id, verdict}`:
+
+- `confirm` on a problem with a root cause marks the card confirmed and writes the cause to the
+  knowledge graph (`caused_by` from each service to a `root_cause` node; the text has no metric
+  values and no customer names);
+- `not_anomaly` (optionally `reason: expected|maintenance|data_issue`, `every: day|week`) tunes
+  that series in Vigil settings — an exclusion window with a reason, a lower sensitivity without
+  one — as a new settings version;
+- `wrong_cause` (optionally with `correction`) rejects the card; a correction is learned instead.
+
+Every answer is audited (`vigil.feedback`) and kept in the run folder (`feedback.jsonl`).

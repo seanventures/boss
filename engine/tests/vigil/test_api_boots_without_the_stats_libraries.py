@@ -23,8 +23,22 @@ sys.meta_path.insert(0, Block())
 for mod in ("apps.api.app.main", "apps.worker.boss_worker.main",
             "boss_engine.vigil.settings_store", "boss_engine.vigil.runs",
             "boss_engine.vigil.tasks", "boss_engine.vigil.capabilities",
-            "boss_engine.services.workflow_capabilities"):
+            "boss_engine.services.workflow_capabilities",
+            # S5: the router's config paths, the health-skill schema, the agents, feedback,
+            # impact, root cause and change feed import without the statistics libraries.
+            "apps.api.app.routers.vigil", "boss_engine.vigil.skills", "boss_engine.vigil.agents",
+            "boss_engine.vigil.engines", "boss_engine.vigil.feedback",
+            "boss_engine.vigil.impact", "boss_engine.vigil.rootcause",
+            "boss_engine.vigil.validator", "boss_engine.vigil.changes",
+            "boss_engine.vigil.logs", "boss_engine.vigil.redact", "boss_engine.vigil.scripted",
+            "boss_engine.tools.vigil_tools", "boss_engine.services.skill_sources"):
     importlib.import_module(mod)
+# S5's config path, exercised: the demo health skill parsed, normalised, validated (schema
+# and secrets) and turned into the model a task scope carries.
+from boss_engine.vigil import skills as hs
+doc = hs.normalise(hs.parse(hs.demo_skill_text()))
+assert hs.validate(doc) == [], hs.validate(doc)
+hs.to_model(doc, skill_key="health_demo_fleet", version=1)
 print("BOOTED")
 '''
 

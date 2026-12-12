@@ -8,13 +8,15 @@
     vigil.fan_in          peers across groups, problems (topology from health skills, else by
                           service label), health with heatmap and history, lifecycle vs the
                           previous report of the same task
-    vigil.validate        the deterministic checks (verify.py); the validator agent (S5)
-                          adjudicates disagreements, else they stay inconclusive
-    vigil.impact          ticket matching (S5); a pass-through until then
+    vigil.validate        the deterministic checks (verify.py) with the change feed; the
+                          validator agent (validator.py) adjudicates disagreements only
+    vigil.impact          log templates for the problems' windows, then ticket matching
+                          through the tickets connectors (impact.py)
     vigil.render          report/vN.json -> .html, .md, .confluence.xml
     vigil.publish         internal: automatic; Confluence: the existing approve-a-diff proposal
-    vigil.root_cause      the root-cause agent (S5): picks the problems it would take, no model yet
-    vigil.learn           feedback and learning (S5); seals the run folder and ends the run
+    vigil.root_cause      the root-cause agent (rootcause.py) on the root-cause engine and model:
+                          critical problems, at most max_per_run, within budget; report v2
+    vigil.learn           seals the run folder and ends the run (feedback arrives by API)
 
 THE DATA RULE. Every step reads and writes the run folder through the Vigil store, never
 Postgres; the run index (vigil_runs) gets counts (numbers) only. The deterministic steps are
@@ -56,13 +58,15 @@ DECLARATIONS: tuple[dict[str, Any], ...] = (
          produces=("findings", "problems"),
          typical_minutes=1, **_COMMON),
     dict(key="vigil.validate", label="Validate the findings",
-         summary="Deterministic checks on every finding: re-query, coverage, alternate source, "
-                 "baseline sensitivity and peers. Disagreements are marked inconclusive.",
+         summary="Deterministic checks on every finding: re-query and change point, coverage, "
+                 "alternate source, baseline sensitivity, peers and known changes. The "
+                 "validator agent adjudicates only the findings whose checks disagree.",
          risk_tier=0, optional_inputs=("vigil_run_id",),
          produces=("validated", "confirmed", "inconclusive", "rejected"),
          typical_minutes=2, **_COMMON),
     dict(key="vigil.impact", label="Match customer impact",
-         summary="Tickets that share a problem's window, service or region.",
+         summary="Tickets opened in a problem's window that share its service, region or "
+                 "error signature, and unmatched ticket spikes.",
          risk_tier=0, optional_inputs=("vigil_run_id",), produces=("tickets",),
          typical_minutes=1, **_COMMON),
     dict(key="vigil.render", label="Render the report",
@@ -77,9 +81,11 @@ DECLARATIONS: tuple[dict[str, Any], ...] = (
          risk_tier=1, optional_inputs=("vigil_run_id",),
          produces=("published", "confluence"), typical_minutes=1, **_COMMON),
     dict(key="vigil.root_cause", label="Find root causes",
-         summary="Pick the validated problems that get a root-cause investigation (critical "
-                 "ones automatically, at most three per run).",
-         risk_tier=0, optional_inputs=("vigil_run_id",), produces=("candidates", "status"),
+         summary="Investigate the validated critical problems (at most three per run, within "
+                 "budget) on the root-cause engine and model, and re-render the report with "
+                 "the root causes.",
+         risk_tier=0, optional_inputs=("vigil_run_id",),
+         produces=("candidates", "investigated", "report_version", "status"),
          typical_minutes=1, **_COMMON),
     dict(key="vigil.learn", label="Learn and close the run",
          summary="Record feedback for tuning, seal the run folder and close the run.",
@@ -281,16 +287,23 @@ def _validate_step(connection, app_settings, project_id, context, inputs) -> dic
     run_id = _vigil_run_id(context, inputs)
     folder = _folder(connection, app_settings, run_id)
     scope = _scope(folder)
+    from . import changes
+
     requery = tasks.requery_for_scope(connection, app_settings, scope)
+    cov = tasks.coverage_for_scope(connection, app_settings, scope)
+    feed = changes.collect(connection, app_settings, scope)
     settings = _settings_of(scope)
     adjudicate = None
     if ADJUDICATOR is not None and settings.validator.adjudicate:
         from . import engines
 
         engines.agent_engine("validator", settings)       # refuses a real model in tests
-        adjudicate = ADJUDICATOR
 
-    got = pl.validate(folder, scope, settings, requery=requery, adjudicate=adjudicate)
+        def adjudicate(open_, findings, sc):  # noqa: E306 — binds this step's connection
+            return ADJUDICATOR(connection, app_settings, project_id, folder, open_, findings, sc)
+    got = pl.validate(folder, scope, settings, requery=requery,
+                      alternate=cov["alternate"], up=cov["up"], resets=cov["resets"],
+                      changes=feed, adjudicate=adjudicate)
     runs.add_counts(connection, run_id, got)
     return got
 
@@ -301,7 +314,8 @@ def _impact_step(connection, app_settings, project_id, context, inputs) -> dict[
 
     run_id = _vigil_run_id(context, inputs)
     folder = _folder(connection, app_settings, run_id)
-    got = pl.impact(folder, _scope(folder))
+    got = pl.impact(folder, _scope(folder), {"connection": connection,
+                                             "app_settings": app_settings})
     runs.add_counts(connection, run_id, got)
     return got
 
@@ -356,23 +370,28 @@ def _root_cause_step(connection, app_settings, project_id, context, inputs) -> d
     settings = _settings_of(scope)
     version = int(scope.get("report_version") or 1)
     doc = pl.read_json(folder, f"report/v{version}.json") or {}
-    cards = [c for k in ("new", "ongoing", "recurring")
-             for c in (doc.get("problems") or {}).get(k) or []
-             if c.get("verdict") in ("confirmed", "inconclusive")]
-    cards.sort(key=lambda c: (-int(c["severity"]), c["region_tier"], c["id"]))
-    auto = [c["id"] for c in cards if c["severity"] >= settings.root_cause.auto_severity]
-    auto = auto[:settings.root_cause.max_per_run]
+    from .rootcause import select
+
+    auto = select(doc, settings)
     if scope.get("dry_run"):
         auto = []
     if ROOT_CAUSE is not None and auto:
-        from . import engines
+        from . import engines, runs
 
         engines.agent_engine("root_cause", settings)       # refuses a real model in tests
-        return ROOT_CAUSE(connection, app_settings, folder, scope, auto)
+        got = ROOT_CAUSE(connection, app_settings, folder, scope, auto,
+                         run={"vigil_run_id": run_id,
+                              "workflow_run_id": str(context.get("run_id") or "")})
+        runs.add_counts(connection, run_id, {k: got[k] for k in
+                                             ("root_cause_usd", "root_cause_tokens")
+                                             if k in got})
+        return got
     return {"candidates": auto, "engine": settings.root_cause.engine,
             "model": settings.root_cause.model, "status": "succeeded",
-            "note": ("root cause runs with S5 (the root-cause agent); these problems would be "
-                     "investigated automatically") if auto else "no critical problem"}
+            "note": ("the root-cause agent is not connected; these problems would be "
+                     "investigated automatically") if auto else
+            "no validated problem at or above the automatic severity; investigate any "
+            "problem on demand"}
 
 
 def _learn_step(connection, app_settings, project_id, context, inputs) -> dict[str, Any]:
@@ -385,7 +404,8 @@ def _learn_step(connection, app_settings, project_id, context, inputs) -> dict[s
     tasks.note_finished(connection, run_id)
     return {"status": "succeeded", "files": done["file_count"], "bytes": done["bytes"],
             "expires_at": done["expires_at"], "vigil_status": done["status"],
-            "note": "feedback tuning and learning arrive with S5"}
+            "note": "feedback on a finding or problem (POST /v1/vigil/runs/{run}/feedback) tunes "
+                    "its series; a confirmed root cause is written to the knowledge graph"}
 
 
 _HANDLERS = {
@@ -396,10 +416,20 @@ _HANDLERS = {
     "vigil.learn": _learn_step,
 }
 
-#: S5 sets these: the validator agent's adjudication of disagreements, and the root-cause agent
-#: (with the engine and model from Vigil settings).
-ADJUDICATOR = None
-ROOT_CAUSE = None
+#: S5's hooks: the validator agent's adjudication of disagreements (``vigil.validator``) and the
+#: root-cause agent (``vigil.rootcause``), each on the engine and model from Vigil settings. A
+#: test may set either to None to run the deterministic pipeline alone.
+def ADJUDICATOR(connection, app_settings, project_id, folder, open_, findings, scope):  # noqa: N802
+    from .validator import adjudicate
+
+    return adjudicate(connection, app_settings, project_id, folder, open_, findings, scope)
+
+
+def ROOT_CAUSE(connection, app_settings, folder, scope, auto, *, run=None):  # noqa: N802
+    from .rootcause import run_step
+
+    return run_step(connection, app_settings, folder, scope, auto, run=run)
+
 
 
 def now_ts() -> int:

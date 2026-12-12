@@ -377,6 +377,12 @@ def adapter_for(choice: ModelChoice, connection: Any, settings: Any,
     from .openai_adapter import OpenAIAdapter
 
     engine = choice.engine
+    # OPERATION VIGIL'S AGENTS NEVER REACH A REAL MODEL IN A TEST (vigil.engines.check_adapter):
+    # whatever the route or a failover picks, inside a Vigil agent run under pytest only the
+    # scripted engine is built.
+    from ..vigil.engines import check_adapter
+
+    check_adapter(str(engine or ""))
     if engine == "scripted":
         from .scripted_engine import ScriptedChatAdapter
 

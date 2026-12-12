@@ -2768,6 +2768,15 @@ def execute_confluence_read(context: "SkillExecutorContext", inputs: dict[str, A
     return run_bundled_tool(context, "confluence.read", inputs)
 
 
+@register_executor("vigil.read")
+def execute_vigil_read(context: "SkillExecutorContext", inputs: dict[str, Any]) -> dict[str, Any]:
+    """Operation Vigil's metric tools, read-only: vigil_series, vigil_requery (S5).
+    See agent_baseline.VIGIL_READ_TOOLS."""
+    from .agent_baseline import run_bundled_tool
+
+    return run_bundled_tool(context, "vigil.read", inputs)
+
+
 @register_executor("confluence.publish")
 def execute_confluence_publish(context: "SkillExecutorContext", inputs: dict[str, Any]) -> dict[str, Any]:
     """Propose a Confluence page: confluence_publish_page queues a diff a person approves

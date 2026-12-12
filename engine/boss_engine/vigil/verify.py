@@ -1,26 +1,37 @@
 """Deterministic validation checks for each finding (DESIGN §7 step 7). No model, no network
-except the requery and alternate-source checks, which read the same metric sources a run
-collects from.
+except the re-query, coverage and alternate-source checks, which read the same metric sources a
+run collects from.
 
 Each check answers ``agree`` (the finding holds), ``disagree`` (it does not), or ``skipped``
 (the check could not run, with the reason):
 
 - **requery**: the window re-queried at a finer step (1 minute where the source serves it) still
   deviates from the expected value in the finding's direction;
-- **coverage**: the data was there: under ``GAP_SHARE`` of the window is missing, and no counter
-  reset or lost scrape explains it. A drop that is really missing data is a ``disagree`` that
-  REJECTS the finding outright (missing is never zero);
-- **alternate_source**: a second source for the same signal (when the task names one) agrees;
+- **changepoint**: on that finer re-query (padded either side), the strongest single change in
+  level sits where the finding says it starts (a step finding whose onset is somewhere else is a
+  different event, or an artefact of 5-minute buckets);
+- **coverage**: the data was there: under ``GAP_SHARE`` of the window is missing, no scrape
+  targets were lost (``up``), and no counter reset explains it. A drop that is really missing
+  data is a ``disagree`` that REJECTS the finding outright (missing is never zero);
+- **alternate_source**: a second source for the same signal (when the health skill or the signal
+  set names one) agrees;
 - **baseline**: the finding survives detection against 3 baseline weeks, 5 when they were pulled,
-  and with the most recent baseline week dropped;
-- **peers**: how the region's group moved at the same time (informational: a fleet-wide move is
-  still a problem; it never refutes a finding on its own);
-- **changes**: changes in the window (none are collected yet: skipped).
+  and with the most unusual ("suspect") baseline week dropped. It must survive 2 of the 3
+  variants (both when only 2 could be built);
+- **peers**: how the region's group moved at the same time, and how the series' sibling replicas
+  or zones moved (informational: a fleet-wide move is still a problem; it never refutes a
+  finding on its own);
+- **changes**: known changes around the window. A deploy, release, merged PR or CI deploy within
+  the lead time is a likely cause and AGREES (with the change named); a planned maintenance
+  window from the health skill, or a holiday from settings for a traffic drop, DISAGREES
+  (expected, not an incident);
+- **exclusions**: a person said this series' window is not an anomaly (feedback, stored as a
+  per-series exclusion in Vigil settings): the finding is REJECTED.
 
-Verdict: ``rejected`` when coverage disagrees; ``confirmed`` when every check that ran agrees;
-``inconclusive`` when checks disagree. Disagreements are what the validator agent adjudicates
-(S5, ``adjudicate``): until then, and whenever the org turns adjudication off, they stay
-inconclusive.
+Verdict: ``rejected`` when coverage or an exclusion disagrees; ``confirmed`` when every check
+that ran agrees; ``inconclusive`` when checks disagree. Disagreements are what the validator
+agent adjudicates (``vigil.validator``): it is called for those findings only, and whenever the
+org turns adjudication off they stay inconclusive.
 """
 from __future__ import annotations
 
@@ -35,7 +46,14 @@ from .series import Series, SeriesKey
 
 GAP_SHARE = 0.3
 REQUERY_KEEP = 0.5          # the requery must keep at least half the finding's deviation
-CHECKS = ("requery", "coverage", "alternate_source", "baseline", "peers", "changes")
+CHECKS = ("requery", "changepoint", "coverage", "alternate_source", "baseline", "peers",
+          "changes", "exclusions")
+#: Up-share under which a region is said to have lost scrape targets in the window.
+UP_MIN = 0.95
+#: A change this long before a finding starts (or inside it) is a candidate cause.
+CHANGE_LEAD_S = 2 * 3600
+#: Labels that name a replica or a zone of the same series (peers within a region).
+REPLICA_LABELS = ("zone", "availability_zone", "az", "replica", "instance", "pod", "node", "host")
 
 
 @dataclass
@@ -55,11 +73,20 @@ class Verdict:
     checks: list[Check] = field(default_factory=list)
     adjudicated_by: Optional[str] = None
     note: str = ""
+    #: The validator agent's run: engine, model, tokens and cost (only when it adjudicated).
+    cost: Optional[dict] = None
+    #: The validator agent may move the finding's window: {start, end} epoch seconds.
+    bounds: Optional[dict] = None
 
     def as_dict(self) -> dict:
-        return {"finding_id": self.finding_id, "verdict": self.verdict,
-                "checks": [c.as_dict() for c in self.checks],
-                "adjudicated_by": self.adjudicated_by, "note": self.note}
+        out = {"finding_id": self.finding_id, "verdict": self.verdict,
+               "checks": [c.as_dict() for c in self.checks],
+               "adjudicated_by": self.adjudicated_by, "note": self.note}
+        if self.cost is not None:
+            out["cost"] = dict(self.cost)
+        if self.bounds is not None:
+            out["bounds"] = dict(self.bounds)
+        return out
 
 
 @dataclass
@@ -75,6 +102,17 @@ class Context:
     #: (key, start, end) -> Series from another source, or None.
     alternate: Optional[Callable[[SeriesKey, int, int], Optional[Series]]] = None
     baseline_weeks_pulled: int = 0
+    #: (key, start, end) -> the share of the region's scrape targets up per step (``up``), or
+    #: None when the source cannot say.
+    up: Optional[Callable[[SeriesKey, int, int], Optional[Series]]] = None
+    #: (key, start, end) -> how many counter resets the signal's counters had in the window, or
+    #: None when the source cannot say (or the signal is not a counter).
+    resets: Optional[Callable[[SeriesKey, int, int], Optional[int]]] = None
+    #: Known changes in and around the period: {kind, at, end?, title, service?, region?, ref?}
+    #: with kind deploy | release | pr_merged | ci_deploy | maintenance (``vigil.changes``).
+    changes: Sequence[Mapping[str, Any]] = field(default_factory=tuple)
+    #: Holidays (ISO dates) from Vigil settings.
+    holidays: Sequence[str] = field(default_factory=tuple)
 
 
 def _window(s: Series, start: int, end: int) -> np.ndarray:
@@ -112,7 +150,66 @@ def check_coverage(f: Finding, ctx: Context) -> Check:
         return Check("coverage", "disagree",
                      f"the drop sits next to a data gap ({near_missing:.0%} missing around it): "
                      "a scrape gap, not lost traffic")
-    return Check("coverage", "agree", f"{1 - missing:.0%} of the window has data")
+    notes = []
+    if ctx.up is not None:
+        try:
+            up = ctx.up(f.key, f.start, f.end)
+        except Exception:  # noqa: BLE001 — a source that cannot say skips this part
+            up = None
+        if up is not None and len(up.t):
+            uw = _window(up, f.start, f.end)
+            uw = uw[~np.isnan(uw)]
+            if uw.size:
+                share = float(np.min(uw))
+                if share < UP_MIN and f.direction == "down":
+                    return Check("coverage", "disagree",
+                                 f"only {share:.0%} of the region's scrape targets were up during "
+                                 "the window: lost targets, not lost traffic")
+                notes.append(f"scrape targets up {share:.0%}")
+    if ctx.resets is not None and s.meta.counter:
+        try:
+            n = ctx.resets(f.key, f.start, f.end)
+        except Exception:  # noqa: BLE001
+            n = None
+        if n:
+            return Check("coverage", "disagree",
+                         f"the counter reset {int(n)} time(s) in the window (a restart): the rate "
+                         "around a reset is not a real change")
+        if n == 0:
+            notes.append("no counter resets")
+    return Check("coverage", "agree", f"{1 - missing:.0%} of the window has data"
+                 + (f"; {', '.join(notes)}" if notes else ""))
+
+
+#: The finer re-query is padded this much either side (at most), so the change-point re-check
+#: sees the level before and after the window.
+REQUERY_PAD_S = 3600
+REQUERY_MAX_S = 6 * 3600
+
+
+def _requery_padded(f: Finding, ctx: Context) -> tuple[Optional[Series], str]:
+    """The finer re-query of the window, padded either side when the source allows. Memoised on
+    the context so the requery and change-point checks share one source call."""
+    memo = ctx.__dict__.setdefault("_fine", {})
+    if f.id in memo:
+        return memo[f.id]
+    if ctx.requery is None:
+        memo[f.id] = (None, "no source to re-query")
+        return memo[f.id]
+    dur = max(int(f.end) - int(f.start), 0)
+    pad = max(0, min(REQUERY_PAD_S, max(dur, 1800), (REQUERY_MAX_S - dur) // 2))
+    try:
+        fine = ctx.requery(f.key, int(f.start) - pad, int(f.end) + pad)
+        if fine is None and pad:
+            fine = ctx.requery(f.key, int(f.start), int(f.end))
+    except Exception as error:  # noqa: BLE001 — a source that fails here skips the check
+        memo[f.id] = (None, f"re-query failed: {str(error)[:160]}")
+        return memo[f.id]
+    if fine is None or not len(fine.t):
+        memo[f.id] = (None, "the source returned nothing at a finer step")
+        return memo[f.id]
+    memo[f.id] = (fine, "")
+    return memo[f.id]
 
 
 def check_requery(f: Finding, ctx: Context) -> Check:
@@ -120,13 +217,10 @@ def check_requery(f: Finding, ctx: Context) -> Check:
         return Check("requery", "skipped", "no source to re-query")
     if not math.isfinite(f.expected):
         return Check("requery", "skipped", "the finding has no expected value to compare")
-    try:
-        fine = ctx.requery(f.key, f.start, f.end)
-    except Exception as error:  # noqa: BLE001 — a source that fails here skips the check
-        return Check("requery", "skipped", f"re-query failed: {str(error)[:160]}")
-    if fine is None or not len(fine.t):
-        return Check("requery", "skipped", "the source returned nothing at a finer step")
-    dev = _deviation(f, fine.v)
+    fine, why = _requery_padded(f, ctx)
+    if fine is None:
+        return Check("requery", "skipped", why)
+    dev = _deviation(f, _window(fine, f.start, f.end))
     if dev is None:
         return Check("requery", "disagree", "the finer re-query has no data in the window")
     want = f.observed - f.expected if math.isfinite(f.observed) else None
@@ -140,6 +234,55 @@ def check_requery(f: Finding, ctx: Context) -> Check:
     return Check("requery", "disagree", f"at {fine.step_s}s the deviation is "
                                         f"{'reversed' if not same_way else f'{kept:.0%}'} of "
                                         "what was reported")
+
+
+def change_point(t: np.ndarray, v: np.ndarray) -> Optional[tuple[int, float]]:
+    """The strongest single change in level (binary segmentation on the mean): (time, score),
+    score = |mean after - mean before| / pooled robust spread * sqrt(n_l * n_r / n). None when
+    there are too few points."""
+    m = ~np.isnan(v)
+    t, v = t[m], v[m]
+    n = len(v)
+    if n < 8:
+        return None
+    c = np.cumsum(v)
+    total = c[-1]
+    k = np.arange(2, n - 1)
+    left = c[k - 1] / k
+    right = (total - c[k - 1]) / (n - k)
+    mad = float(np.median(np.abs(np.diff(v)))) / 0.6745 / math.sqrt(2) if n > 2 else 0.0
+    spread = mad if mad > 0 else (float(np.std(v)) or 1e-9)
+    score = np.abs(right - left) / spread * np.sqrt(k * (n - k) / n)
+    i = int(np.argmax(score))
+    return int(t[k[i]]), float(score[i])
+
+
+def check_changepoint(f: Finding, ctx: Context) -> Check:
+    """Does the strongest change in the finer re-query sit at the finding's onset?"""
+    if f.kind in ("leak", "pattern_shift", "saturation"):
+        return Check("changepoint", "skipped", f"a {f.kind.replace('_', ' ')} has no single onset")
+    if ctx.requery is None:
+        return Check("changepoint", "skipped", "no source to re-query")
+    fine, why = _requery_padded(f, ctx)
+    if fine is None:
+        return Check("changepoint", "skipped", why)
+    if int(fine.t[0]) >= int(f.start) - fine.step_s:
+        return Check("changepoint", "skipped", "the re-query has no data before the window")
+    got = change_point(fine.t, fine.v)
+    if got is None:
+        return Check("changepoint", "skipped", "too few points at the finer step")
+    at, score = got
+    dur = max(int(f.end) - int(f.start), 0)
+    tol = max(900, 2 * fine.step_s, dur // 4)
+    near_start = abs(at - int(f.start)) <= tol
+    near_end = abs(at - int(f.end)) <= tol
+    if near_start or near_end:
+        return Check("changepoint", "agree",
+                     f"at {fine.step_s}s the level changes {abs(at - int(f.start if near_start else f.end)) // 60} min "
+                     f"from the reported {'start' if near_start else 'end'} (score {score:.1f})")
+    return Check("changepoint", "disagree",
+                 f"at {fine.step_s}s the strongest change is {abs(at - int(f.start)) // 60} min from "
+                 "the reported start: another event, or an artefact of 5-minute buckets")
 
 
 def check_alternate(f: Finding, ctx: Context) -> Check:
@@ -230,36 +373,136 @@ def _peer_history(f: Finding, ctx: Context) -> Check:
                                       "baseline weeks")
 
 
+def _suspect_week(b: Series) -> Optional[int]:
+    """Which baseline week (0 = oldest) is most unlike the others: the one whose median level is
+    furthest from the median of the weekly medians. None with fewer than 3 weeks."""
+    from .detect.baseline_how import WEEK_S
+
+    n_week = WEEK_S // b.step_s
+    weeks = len(b.t) // n_week
+    if weeks < 3:
+        return None
+    meds = []
+    for w in range(weeks):
+        seg = b.v[w * n_week:(w + 1) * n_week]
+        seg = seg[~np.isnan(seg)]
+        meds.append(float(np.median(seg)) if seg.size else math.nan)
+    arr = np.array(meds)
+    if np.isnan(arr).all():
+        return None
+    centre = float(np.nanmedian(arr))
+    dev = np.abs(arr - centre)
+    dev[np.isnan(dev)] = np.inf
+    return int(np.argmax(dev))
+
+
+def _drop_week(b: Series, week: int) -> Optional[Series]:
+    from .detect.baseline_how import WEEK_S
+
+    n_week = WEEK_S // b.step_s
+    keep = np.ones(len(b.t), dtype=bool)
+    keep[week * n_week:(week + 1) * n_week] = False
+    if keep.sum() < n_week:
+        return None
+    # The dropped week's slots stay on the grid as missing, so the weekly alignment holds.
+    v = b.v.copy()
+    v[~keep] = np.nan
+    vol = None if b.volume is None else b.volume.copy()
+    if vol is not None:
+        vol[~keep] = np.nan
+    return Series(b.key, b.meta, b.step_s, b.t.copy(), v, vol)
+
+
+def baseline_variants(b: Series, pulled: int) -> list[tuple[str, Optional[Series]]]:
+    """The baseline variants a finding must survive: 3 weeks, 5 weeks (when 5 were pulled) and
+    the suspect week dropped."""
+    from .detect.baseline_how import WEEK_S
+
+    weeks = len(b.t) * b.step_s // WEEK_S
+    out: list[tuple[str, Optional[Series]]] = []
+    if weeks >= 4:
+        out.append(("3 weeks", _trim_weeks(b, keep_oldest_out=weeks - 3)))
+    if weeks >= 5 and pulled >= 5:
+        out.append(("5 weeks", _trim_weeks(b, keep_oldest_out=weeks - 5)))
+    suspect = _suspect_week(b)
+    if suspect is not None:
+        out.append((f"suspect week {suspect + 1} of {weeks} dropped", _drop_week(b, suspect)))
+    elif weeks >= 2:
+        out.append(("last week dropped", _trim_weeks(b, drop_recent=1)))
+    return [(n, v) for n, v in out if v is not None]
+
+
 def check_baseline(f: Finding, ctx: Context) -> Check:
-    """Does the finding survive a different baseline: 3 weeks, and the last week dropped?"""
+    """Does the finding survive a different baseline? 3 weeks, 5 weeks and the suspect week
+    dropped; it must survive 2 of 3 (all, when fewer variants could be built)."""
     s, b = ctx.series.get(f.key), ctx.baseline.get(f.key)
     if s is None or b is None:
         return Check("baseline", "skipped", "no baseline weeks to vary")
     if f.kind == "peer_outlier":
         return _peer_history(f, ctx)
-    from .detect.baseline_how import WEEK_S
-
-    weeks = len(b.t) * b.step_s // WEEK_S
-    variants = []
-    if weeks >= 4:
-        variants.append(("3 weeks", _trim_weeks(b, keep_oldest_out=weeks - 3)))
-    if weeks >= 2:
-        variants.append(("last week dropped", _trim_weeks(b, drop_recent=1)))
-    variants = [(n, v) for n, v in variants if v is not None]
+    variants = baseline_variants(b, ctx.baseline_weeks_pulled)
     if not variants:
-        return Check("baseline", "skipped", f"only {weeks} baseline week(s) were pulled")
+        from .detect.baseline_how import WEEK_S
+
+        return Check("baseline", "skipped",
+                     f"only {len(b.t) * b.step_s // WEEK_S} baseline week(s) were pulled")
     held = [n for n, v in variants if _survives(f, s, v, ctx)]
-    note = "" if ctx.baseline_weeks_pulled >= 5 else "; 5 weeks not pulled"
-    if len(held) == len(variants):
-        return Check("baseline", "agree", f"holds with {', '.join(held)}{note}")
+    need = min(2, len(variants))
+    note = "" if any(n == "5 weeks" for n, _v in variants) else "; 5 weeks not pulled"
     lost = [n for n, _v in variants if n not in held]
-    return Check("baseline", "disagree", f"gone with {', '.join(lost)}{note}")
+    if len(held) >= need:
+        return Check("baseline", "agree", f"holds with {', '.join(held)} ({len(held)} of "
+                                          f"{len(variants)}){note}"
+                     + (f"; gone with {', '.join(lost)}" if lost else ""))
+    return Check("baseline", "disagree", f"gone with {', '.join(lost)} (holds with "
+                                         f"{len(held)} of {len(variants)}){note}")
+
+
+def _moved(f: Finding, s: Series, b: Optional[Series]) -> Optional[bool]:
+    w = _window(s, f.start, f.end)
+    w = w[~np.isnan(w)]
+    if b is None or not w.size:
+        return None
+    ref = b.v[~np.isnan(b.v)]
+    if not ref.size:
+        return None
+    med, spread = float(np.median(ref)), float(np.median(np.abs(ref - np.median(ref)))) or 1e-9
+    dev = (float(np.median(w)) - med) / (1.4826 * spread)
+    return (dev > 3) if f.direction == "up" else (dev < -3)
+
+
+def _replica_peers(f: Finding, ctx: Context) -> Optional[str]:
+    """Siblings of the series in the same region: the same signal and service, differing only
+    in a replica or zone label. None when there are none."""
+    names = {k for k, _v in f.key.labels if k in REPLICA_LABELS}
+    if not names:
+        return None
+    rest = tuple((k, v) for k, v in f.key.labels if k not in names)
+    sibs = [k for k in ctx.series if k != f.key and k.signal == f.key.signal
+            and k.region == f.key.region and k.service == f.key.service
+            and tuple((a, b) for a, b in k.labels if a not in names) == rest]
+    moved = seen = 0
+    for k in sibs:
+        got = _moved(f, ctx.series[k], ctx.baseline.get(k))
+        if got is None:
+            continue
+        seen += 1
+        moved += int(got)
+    if not seen:
+        return None
+    label = sorted(names)[0]
+    return (f"{moved} of {seen} other {label}s moved too"
+            + (" (all of them: region-wide)" if moved == seen else
+               " (only this one)" if moved == 0 else ""))
 
 
 def check_peers(f: Finding, ctx: Context) -> Check:
     region = f.key.region
     peers = sorted({r for g, rs in ctx.groups.items() if region in rs for r in rs} - {region})
+    replicas = _replica_peers(f, ctx)
     if not region or not peers:
+        if replicas:
+            return Check("peers", "agree", replicas)
         return Check("peers", "skipped", "no peer regions")
     moved, seen = 0, 0
     for r in peers:
@@ -267,43 +510,104 @@ def check_peers(f: Finding, ctx: Context) -> Check:
         s, b = ctx.series.get(k), ctx.baseline.get(k)
         if s is None:
             continue
-        w = _window(s, f.start, f.end)
-        w = w[~np.isnan(w)]
-        if b is None or not w.size:
-            continue
-        ref = b.v[~np.isnan(b.v)]
-        if not ref.size:
+        got = _moved(f, s, b)
+        if got is None:
             continue
         seen += 1
-        med, spread = float(np.median(ref)), float(np.median(np.abs(ref - np.median(ref)))) or 1e-9
-        dev = (float(np.median(w)) - med) / (1.4826 * spread)
-        if (dev > 3) if f.direction == "up" else (dev < -3):
-            moved += 1
+        moved += int(got)
     if not seen:
+        if replicas:
+            return Check("peers", "agree", replicas)
         return Check("peers", "skipped", "no peer data for this signal")
     return Check("peers", "agree",
                  f"{moved} of {seen} peer regions moved the same way at the same time"
-                 + (" (fleet-wide)" if moved > seen / 2 else " (local to this region)"))
+                 + (" (fleet-wide)" if moved > seen / 2 else " (local to this region)")
+                 + (f"; {replicas}" if replicas else ""))
+
+
+CAUSE_KINDS = ("deploy", "release", "pr_merged", "ci_deploy", "config")
+
+
+def _applies(c: Mapping[str, Any], key: SeriesKey) -> bool:
+    """A change applies to a series when it names no service/region, or names its own."""
+    svc, reg = c.get("service"), c.get("region")
+    services = svc if isinstance(svc, (list, tuple)) else ([svc] if svc else [])
+    regions = reg if isinstance(reg, (list, tuple)) else ([reg] if reg else [])
+    return ((not services or key.service in services or "*" in services)
+            and (not regions or key.region in regions or "*" in regions))
+
+
+def _day(ts: int) -> str:
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime("%Y-%m-%d")
 
 
 def check_changes(f: Finding, ctx: Context) -> Check:
-    return Check("changes", "skipped", "no change feed is collected yet")
+    """Known changes: a planned maintenance window or a holiday explains the finding (disagree);
+    a deploy/release/merged PR just before or inside it is a likely cause (agree, named)."""
+    if not ctx.changes and not ctx.holidays:
+        return Check("changes", "skipped", "no change feed, maintenance windows or holidays")
+    for c in ctx.changes:
+        if str(c.get("kind")) != "maintenance" or not _applies(c, f.key):
+            continue
+        cs, ce = int(c.get("at") or 0), int(c.get("end") or c.get("at") or 0)
+        if cs - 300 <= f.start and f.end <= ce + 300:
+            return Check("changes", "disagree",
+                         f"inside planned maintenance: {str(c.get('title') or 'maintenance')[:120]}")
+    if ctx.holidays and f.direction == "down" and f.key and _kind_of(f, ctx) in (
+            "traffic", "business", "other"):
+        days = {_day(f.start), _day(max(f.start, f.end - 1))}
+        hit = sorted(days & set(ctx.holidays))
+        if hit:
+            return Check("changes", "disagree", f"a traffic drop on a holiday ({hit[0]})")
+    near = [c for c in ctx.changes if str(c.get("kind")) in CAUSE_KINDS and _applies(c, f.key)
+            and f.start - CHANGE_LEAD_S <= int(c.get("at") or 0) <= f.end]
+    near.sort(key=lambda c: abs(int(f.start) - int(c.get("at") or 0)))
+    if near:
+        c = near[0]
+        lead = (int(f.start) - int(c.get("at") or 0)) // 60
+        when = f"{lead} min before it started" if lead >= 0 else f"{-lead} min after it started"
+        more = f" (+{len(near) - 1} more)" if len(near) > 1 else ""
+        return Check("changes", "agree",
+                     f"{str(c.get('kind')).replace('_', ' ')} {str(c.get('title') or c.get('ref') or '')[:100]}"
+                     f" {when}{more}: a likely cause")
+    return Check("changes", "agree", "no known change around the window")
+
+
+def _kind_of(f: Finding, ctx: Context) -> str:
+    s = ctx.series.get(f.key)
+    return s.meta.kind if s is not None else "other"
+
+
+def check_exclusions(f: Finding, ctx: Context) -> Check:
+    settings = ctx.settings
+    if settings is None or not getattr(settings, "series_overrides", None):
+        return Check("exclusions", "skipped", "no exclusion windows")
+    w = settings.excluded(f.key, int(f.start), int(f.end))
+    if w is None:
+        return Check("exclusions", "skipped", "not in an exclusion window")
+    return Check("exclusions", "disagree",
+                 "a person marked this window as not an anomaly"
+                 + (f" ({w.get('reason')})" if w.get("reason") else ""))
 
 
 def verify(findings: Sequence[Finding], ctx: Context) -> list[Verdict]:
     """Run every check on every finding; deterministic for the same input."""
     out = []
     for f in findings:
-        checks = [check_requery(f, ctx), check_coverage(f, ctx), check_alternate(f, ctx),
-                  check_baseline(f, ctx), check_peers(f, ctx), check_changes(f, ctx)]
+        checks = [check_requery(f, ctx), check_changepoint(f, ctx), check_coverage(f, ctx),
+                  check_alternate(f, ctx), check_baseline(f, ctx), check_peers(f, ctx),
+                  check_changes(f, ctx), check_exclusions(f, ctx)]
         out.append(Verdict(f.id, decide(checks), checks))
     return out
 
 
 def decide(checks: Sequence[Check]) -> str:
     by = {c.check: c for c in checks}
-    if by.get("coverage") and by["coverage"].result == "disagree":
-        return "rejected"
+    for hard in ("coverage", "exclusions"):
+        if by.get(hard) and by[hard].result == "disagree":
+            return "rejected"
     ran = [c for c in checks if c.result != "skipped" and c.check != "peers"]
     if any(c.result == "disagree" for c in ran):
         return "inconclusive"
@@ -311,5 +615,5 @@ def decide(checks: Sequence[Check]) -> str:
 
 
 def disagreements(verdicts: Sequence[Verdict]) -> list[Verdict]:
-    """What the validator agent would adjudicate (S5): inconclusive verdicts."""
+    """What the validator agent adjudicates: findings whose checks disagree (inconclusive)."""
     return [v for v in verdicts if v.verdict == "inconclusive"]

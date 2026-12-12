@@ -720,6 +720,16 @@ class ScriptedChatAdapter:
     def create_text_response(self, prompt: str, system: str = "",
                              model: Optional[str] = None) -> tuple[str, str, dict[str, Any]]:
         del system, model
+        if "OPERATION VIGIL" in (prompt or ""):
+            # OPERATION VIGIL's agents (vigil/agents.py): the validator, the root-cause agent
+            # and the health-skill author, played deterministically beside their code.
+            from ..vigil.scripted import reply as vigil_reply
+
+            text = vigil_reply(prompt)
+            return (f"scripted-{uuid.uuid4().hex[:12]}", text,
+                    {"model": MODEL, "input_tokens": len(prompt) // 4,
+                     "output_tokens": len(text) // 4, "prompt_tokens": len(prompt) // 4,
+                     "completion_tokens": len(text) // 4, "cost_usd_micros": 0})
         first_line = next((ln.strip() for ln in (prompt or "").splitlines() if ln.strip()), "")
         body = (
             "## Implementation summary\n"

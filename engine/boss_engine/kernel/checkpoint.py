@@ -51,7 +51,14 @@ class AgentRunsStore:
                  finalize_ctx: Optional[dict] = None):
         self.connection = connection
         self.task_id = task_id
-        self.finalize_ctx = dict(finalize_ctx or {})
+        # An engine pin is code's to stamp (services.agent_loop._with_engine_pin), never a
+        # dict's: a run saved through this store carries none.
+        fctx = dict(finalize_ctx or {})
+        if isinstance(fctx.get("agent_step"), dict):
+            fctx["agent_step"] = {k: v for k, v in fctx["agent_step"].items()
+                                  if k != "engine_pin"}
+        fctx.pop("engine_pin", None)
+        self.finalize_ctx = fctx
 
     def save(self, state: RunState) -> None:
         from sqlalchemy import text

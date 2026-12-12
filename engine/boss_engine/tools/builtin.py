@@ -11282,6 +11282,10 @@ def build_default_registry() -> ToolRegistry:
     from .confluence_tools import register_confluence_tools
 
     register_confluence_tools(reg)
+    # Operation Vigil's read-only metric tools for its agents (S5, BOSSAPP-1677).
+    from .vigil_tools import register_vigil_tools
+
+    register_vigil_tools(reg)
     # A PR comment and a fix PR on a repository bound to the project (BOSSAPP-1141 / 1142,
     # BOSSAPP-1141/1142): the API-onboarding workflow's two GitHub effects, as tools.
     from .github_tools import register_github_tools
