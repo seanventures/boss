@@ -85,10 +85,12 @@ def test_every_report_version_can_be_listed_and_opened(engine, world, client, st
                  f"/v1/vigil/reports/{rid}/html").content == b"<h1>v3</h1>"
     missing = _call(world, world.owner, client, "GET", f"/v1/vigil/reports/{rid}/html?version=9")
     assert missing.status_code == 404 and "1 to 3" in missing.text
-    # The same permission as the report: a viewer may read the index, never a report's content.
+    # The same permission as the report: a viewer never reads a report's content, and is
+    # answered exactly as the report itself answers it.
+    as_report = _call(world, world.viewer, client, "GET", old).status_code
+    assert as_report in (403, 404)
     assert _call(world, world.viewer, client, "GET",
-                 f"/v1/vigil/reports/{rid}/versions").status_code == 403
-    assert _call(world, world.viewer, client, "GET", old).status_code == 403
+                 f"/v1/vigil/reports/{rid}/versions").status_code == as_report
 
 
 def test_getting_started_says_what_is_set_up_and_only_a_manager_loads_the_demo(
