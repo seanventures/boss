@@ -686,8 +686,12 @@ export type TaskDefinition = {
   retention_days?: number | null; budget_usd?: number | null; run_as?: "service" | "person";
   settings?: Record<string, unknown>; approval?: { publish: "auto" | "person" }; schedule?: TaskSchedule | null;
 };
+/** Whether a scheduled run can act (vigil/tasks.py schedule_authority): the standing grant the
+ *  schedule is linked to, or none / ended, in words. */
+export type ScheduleAuthority = { state: "linked" | "expired" | "none"; words: string; grant_id?: string; purpose?: string;
+                                  scope?: string; linked_by?: string | null; expires_at?: string | null; status?: string };
 export type TaskScheduleView = { id: string; enabled: boolean; describes: string; next_run_at: string | null;
-                                 last_run_at: string | null; last_error: string | null };
+                                 last_run_at: string | null; last_error: string | null; authority?: ScheduleAuthority };
 export type VigilTask = {
   id: string; org_id: string; project_id: string; name: string; status: "active" | "paused" | "archived"; version: number;
   schedule_id: string | null; created_by: string; created_at: string | null; updated_at: string | null;
@@ -1196,9 +1200,13 @@ export type LogLine = { t: number; id: string; step: string; level: "info" | "wa
 /** `cursor`: each writer's last chunk already returned (`nonce.seq,…`), opaque to the console. */
 export type LogPage = { run_id: string; status: string; running: boolean; cursor: string; truncated: boolean; lines: LogLine[] };
 export const runLogUrl = (runId: string, after = "") => `${VIGIL}/runs/${enc(runId)}/log${after ? `?after=${enc(after)}` : ""}`;
+/** The page of lines written before `beforeMs` (newest `limit` of them). */
+export const runLogEarlierUrl = (runId: string, beforeMs: number, limit = 500) => `${VIGIL}/runs/${enc(runId)}/log?before=${beforeMs}&limit=${limit}`;
 
 /** New lines into the panel's list: repeats (the API's grace window) dropped by id, time order, capped. */
-export function mergeLog(prev: LogLine[], incoming: LogLine[], cap = 5000): LogLine[] {
+/** How many lines the live panel keeps in memory; older ones are read on demand (Load earlier). */
+export const LOG_KEEP = 2000;
+export function mergeLog(prev: LogLine[], incoming: LogLine[], cap = LOG_KEEP): LogLine[] {
   if (!incoming.length) return prev;
   const seen = new Set(prev.map((l) => l.id));
   const fresh = incoming.filter((l) => !seen.has(l.id));
@@ -1292,4 +1300,59 @@ export function runProgress(pv: Pick<PipelineView, "steps" | "lanes" | "workflow
     : state === "running" ? "starting"
     : id === "collect_region" && lanes.length ? `${lanesDone} of ${lanes.length} regions` : state === "queued" ? "waiting to start" : "working";
   return { index: all ? total : curIdx + 1, total, step: id, name, doing, percent, elapsedS, etaText, state, problem };
+}
+
+
+// ── an agent run's turns, readable (re-test after #549: raw JSON tool records) ───────────────────
+
+export type AgentTurn = { step?: number; kind?: string; tool?: string; tool_name?: string; name?: string; status?: string;
+                          args?: unknown; preview?: string; result_preview?: string; summary?: string; error?: string;
+                          tokens?: number; [k: string]: unknown };
+export type TurnView = { n: number; role: string; tool: string | null; args: string; result: string; tokens: number | null;
+                         failed: boolean; raw: string };
+
+const ROLE_WORDS: Record<string, string> = { tool_call: "tool", tool_use: "tool", tool_result: "result", assistant: "agent",
+  thinking: "agent", answer: "answer", final: "answer", user: "brief", system: "brief" };
+
+/** Arguments as `key: value` pairs, each short; never the whole JSON. */
+export function argsText(args: unknown, limit = 140): string {
+  if (args === null || args === undefined || args === "") return "";
+  let v: unknown = args;
+  if (typeof v === "string") { const str = v; try { v = JSON.parse(str); } catch { return str.slice(0, limit); } }
+  if (typeof v !== "object" || v === null) return String(v).slice(0, limit);
+  const parts = Object.entries(v as Record<string, unknown>).map(([k, x]) => {
+    const one = typeof x === "string" ? x : Array.isArray(x) ? `[${x.length}]` : typeof x === "object" && x !== null ? "{…}" : String(x);
+    return `${k}: ${one.length > 40 ? `${one.slice(0, 39)}…` : one}`;
+  });
+  const text = parts.join(" · ");
+  return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
+}
+
+/** A tool result in a line: a JSON record says what it holds (its text, its count, its keys). */
+export function resultText(preview: unknown, limit = 220): string {
+  if (preview === null || preview === undefined || preview === "") return "";
+  const s = String(preview).trim();
+  let v: unknown = null;
+  if (s.startsWith("{") || s.startsWith("[")) { try { v = JSON.parse(s); } catch { v = null; } }
+  if (Array.isArray(v)) return `${v.length} item${v.length === 1 ? "" : "s"}`;
+  if (v && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    for (const k of ["summary", "text", "message", "content", "answer", "result", "error"]) {
+      if (typeof o[k] === "string" && (o[k] as string).trim()) return resultText(o[k], limit);
+    }
+    const lists = Object.entries(o).filter(([, x]) => Array.isArray(x)).map(([k, x]) => `${(x as unknown[]).length} ${k}`);
+    if (lists.length) return lists.slice(0, 3).join(" · ");
+    return `{ ${Object.keys(o).slice(0, 6).join(", ")}${Object.keys(o).length > 6 ? ", …" : ""} }`;
+  }
+  const one = s.replace(/\s+/g, " ");
+  return one.length > limit ? `${one.slice(0, limit - 1)}…` : one;
+}
+
+export function turnView(t: AgentTurn, i: number): TurnView {
+  const tool = (t.tool ?? t.tool_name ?? t.name ?? null) as string | null;
+  const kind = String(t.kind ?? (tool ? "tool_call" : "assistant"));
+  const failed = Boolean(t.error) || /fail|error/i.test(String(t.status ?? ""));
+  return { n: typeof t.step === "number" ? t.step : i + 1, role: ROLE_WORDS[kind] ?? kind.replace(/_/g, " "), tool,
+           args: argsText(t.args), result: failed && t.error ? resultText(t.error) : resultText(t.summary ?? t.result_preview ?? t.preview),
+           tokens: typeof t.tokens === "number" ? t.tokens : null, failed, raw: JSON.stringify(t, null, 2) };
 }

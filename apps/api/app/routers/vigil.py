@@ -584,11 +584,31 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         _audit_read(request, row, "manifest.json", manifest.bytes)
         return {"manifest": manifest.as_dict()}
 
+    @router.post("/tasks/{task_id}/schedule/authority")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def renew_task_authority(request: Request, task_id: str) -> dict[str, Any]:
+        """"Renew authority": link the caller's narrowest standing grant that covers Vigil's agents
+        to the task's schedule (audited as vigil.schedule.grant_linked), replacing an ended or
+        missing one. 409 with the words to fix it when no grant of the caller covers them."""
+        from boss_engine.vigil import tasks as vt
+
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"authority": vt.renew_schedule_authority(c, org, task_id)}
+        except vt.TaskError as error:
+            raise HTTPException(status_code=error.status, detail=str(error)) from None
+        except HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
     @router.get("/runs/{run_id}/log")
     @permit(P.RUN_CONTENT_READ, scope=Scope.of("vigil_run", path="run_id"))
     def get_run_log(request: Request, run_id: str,
                     after: Optional[str] = Query(None, max_length=40_000),
-                    limit: int = Query(2000, ge=1, le=5000)) -> dict[str, Any]:
+                    limit: int = Query(2000, ge=1, le=5000),
+                    before: Optional[int] = Query(None, ge=0)) -> dict[str, Any]:
         """The run's live log (vigil/runlog.py): the lines every step wrote to the run's folder
         (log/<shard>/*.jsonl), merged by time. ``after`` is the ``cursor`` of the previous answer
         (each writer's last chunk already returned; none on the first read, which returns the
@@ -600,7 +620,7 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         row = _content_row(request, run_id)
         try:
             store, prefix = runs.folder_of(settings(), row)
-            got = runlog.read(store, prefix, after=after, limit=int(limit))
+            got = runlog.read(store, prefix, after=after, limit=int(limit), before=before)
         except HTTPException:
             raise
         except Exception as error:  # noqa: BLE001

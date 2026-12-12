@@ -12,7 +12,7 @@
  *   → Proposed: live checks ✓✓✗ · reviewer's note · the diff · answer it in Approvals
  */
 import React, { useRef, useState } from "react";
-import { ArrowSquareOut, Check, ChatCircleDots, FileArrowUp, GitBranch, ListChecks, PaperPlaneTilt } from "@phosphor-icons/react";
+import { ArrowSquareOut, Check, ChatCircleDots, FileArrowUp, GitBranch, ListChecks, PaperPlaneTilt, X } from "@phosphor-icons/react";
 
 import { Sheet } from "../infra/kit";
 import {
@@ -22,6 +22,9 @@ import {
 import { Btn, Chip, Pill, useHere, useVigilRead } from "./kit";
 import { diffLines } from "./confluence";
 import { vgWrite } from "./write";
+import { useIdentity } from "../../components/identity/identity-provider";
+import { couldNot } from "../../lib/action-result";
+import { gettingStartedUrl, type GettingStartedView } from "./getting-started";
 
 const V = "/v1/vigil/health-skills";
 
@@ -94,16 +97,50 @@ export function ProposalView({ p }: { p: SkillProposal }) {
   // The decision as it is now, polled: the view moves to "In use" when a person approves it.
   const decision = useVigilRead<{ status?: string }>(p.decision_id ? `/v1/decisions/${encodeURIComponent(p.decision_id)}` : null, 5_000);
   const st = proposalState(decision.data?.status ?? p.status);
+  // ITS QUEUE IS THE OPERATIONS PROJECT'S (re-test after #549: "Answer in Approvals" opened the
+  // current project's queue, where it is not). The link names that project and the decision.
+  const start = useVigilRead<GettingStartedView>(gettingStartedUrl(), 600_000);
+  const opsId = start.data?.project?.project_id ?? null;
+  const me = useIdentity().me?.principal_id ?? "";
+  const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
+  const [answered, setAnswered] = useState<string | null>(null);
+  const [refused, setRefused] = useState<string | null>(null);
+  // Approve or reject HERE, with the same rule as Approvals: the API takes a person's answer only
+  // (a health skill is approved by a person, whatever the autonomy policy) and asks for a fresh
+  // second factor when its policy wants one (obsWrite asks for it in words).
+  const answer = async (verdict: "approve" | "reject") => {
+    if (!p.decision_id) return;
+    setBusy(verdict);
+    setRefused(null);
+    const got = await vgWrite(`/v1/decisions/${encodeURIComponent(p.decision_id)}/${verdict}`,
+      { actor: me, note: verdict === "approve" ? "Approved from Health models." : "Rejected from Health models." },
+      verdict === "approve" ? "Approve the health skill" : "Reject the health skill", "POST",
+      { done: verdict === "approve" ? "Approved: the skill is in use" : "Rejected: nothing changes", ownError: true });
+    setBusy(null);
+    if (got.ok) { setAnswered(verdict); decision.refresh(); }
+    else setRefused(couldNot(verdict === "approve" ? "approve the health skill" : "reject the health skill", got.error,
+                             "Open it in Approvals to see who may answer it."));
+  };
+  const approvalsHref = here({ area: "approvals", view: null, project_id: opsId, decision: p.decision_id || null,
+                               decision_filter: "needs_action" });
   return (
     <div className="vg-col" data-testid="vg-skill-proposal">
       <div className="vg-head">
         <Pill tone={st.tone} testId="vg-skill-proposal-status">{st.word}</Pill><span className="vg-sub">{p.skill_key} · from {p.origin}</span>
         <span className="vg-spacer" />
-        {st.waiting ? (
-          <a className="button vg-sm" href={here({ area: "approvals", view: null })} data-testid="vg-skill-to-approvals">
-            <ArrowSquareOut size={15} aria-hidden />Answer in Approvals</a>
+        {st.waiting && !answered ? (
+          <span className="vg-acts">
+            <Btn icon={X} busy={busy === "reject"} disabled={busy !== null || !p.decision_id} testId="vg-skill-reject"
+                 title="Nothing changes; the skill stays as it was" onClick={() => answer("reject")}>Reject</Btn>
+            <Btn icon={Check} primary busy={busy === "approve"} disabled={busy !== null || !p.decision_id} testId="vg-skill-approve"
+                 title="The skill goes into use; tasks that attach it read this version" onClick={() => answer("approve")}>Approve</Btn>
+            <a className="button secondary vg-sm" href={approvalsHref} data-testid="vg-skill-to-approvals"
+               title="The Operations project's Approvals, at this decision">
+              <ArrowSquareOut size={15} aria-hidden />In Approvals</a>
+          </span>
         ) : null}
       </div>
+      {refused ? <p className="vg-err" role="alert" data-testid="vg-skill-answer-refused">{refused}</p> : null}
       {p.review ? <p className="vg-note"><b>{p.review.by ?? "Reviewer"}:</b> {p.review.note}</p> : null}
       <LiveChecks live={p.live} />
       {p.document ? (

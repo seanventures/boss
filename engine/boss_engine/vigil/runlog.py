@@ -209,12 +209,14 @@ def cursor_text(marks: Mapping[str, int]) -> str:
 
 
 def read(store: Any, prefix: str, *, after: Optional[str] = None,
-         limit: int = MAX_LINES_PER_READ) -> dict[str, Any]:
+         limit: int = MAX_LINES_PER_READ, before: Optional[int] = None) -> dict[str, Any]:
     """The lines of every chunk past its writer's mark in ``after``, merged by time.
 
     Returns {lines, cursor, truncated}: ``cursor`` marks every chunk read so far (pass it back as
     ``after``); on a first read of a long log only the newest ``limit`` lines come back, with
     ``truncated`` true (the cursor still covers every chunk, so nothing is sent twice)."""
+    if before is not None:
+        return _earlier(store, prefix, int(before), limit)
     marks = parse_cursor(after)
     folder = prefix.rstrip("/") + "/"
     fresh: list[tuple[int, str, int, str]] = []
@@ -258,6 +260,15 @@ def read(store: Any, prefix: str, *, after: Optional[str] = None,
     if len(marks) > MAX_CURSOR_WRITERS:          # a pathological run: keep the newest writers
         marks = dict(sorted(marks.items(), key=lambda kv: kv[1])[-MAX_CURSOR_WRITERS:])
     return {"lines": lines, "cursor": cursor_text(marks), "truncated": truncated}
+
+
+def _earlier(store: Any, prefix: str, before: int, limit: int) -> dict[str, Any]:
+    """An earlier page: the newest ``limit`` lines written before ``before`` (ms). The console keeps
+    only the newest lines of a long log in memory and reads older ones on demand."""
+    got = read(store, prefix, limit=10 ** 9)
+    older = [r for r in got["lines"] if int(r.get("t") or 0) < before]
+    more = len(older) > limit
+    return {"lines": older[-limit:], "cursor": "", "truncated": more}
 
 
 def _order(rec: Mapping[str, Any]) -> tuple:

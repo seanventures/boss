@@ -63106,6 +63106,40 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/tasks/{task_id}/schedule/authority:
+    post:
+      tags:
+      - vigil
+      summary: Renew Task Authority
+      description: '"Renew authority": link the caller''s narrowest standing grant that covers Vigil''s
+        agents
+
+        to the task''s schedule (audited as vigil.schedule.grant_linked), replacing an ended or
+
+        missing one. 409 with the words to fix it when no grant of the caller covers them.'
+      operationId: post_v1_vigil_tasks_task_id_schedule_authority_1e26b9e5
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Renew Task Authority V1 Vigil Tasks  Task Id  Schedule Authority Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/vigil/runs/{run_id}/log:
     get:
       tags:
@@ -63149,6 +63183,15 @@ paths:
           minimum: 1
           default: 2000
           title: Limit
+      - name: before
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+          title: Before
       responses:
         '200':
           description: Successful Response

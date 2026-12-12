@@ -36,7 +36,7 @@ import { actorWords } from "../lib/actor-words";
 import { setConsoleLive } from "../lib/console-live";
 import { PAINTED_EVENT } from "../lib/area-painted";
 import { useAttention } from "../lib/agents-live";
-import { useApprovalCounts } from "../lib/project-experience";
+import { useApprovalCounts, useInternalProjects } from "../lib/project-experience";
 import { useTitleCount } from "../lib/tab-title";
 import { ConverseHost } from "./agents/converse-host";
 import { useLoadIdentities } from "../lib/use-agent-identities";
@@ -599,6 +599,8 @@ function ConsoleShellInner({
   // THE TAB TITLE'S `(n)` HAS ONE OWNER: the shell, from the decisions that need you (the
   // pill's own count), re-applied whenever a navigation rewrites the title (lib/tab-title.ts).
   const titleAttention = useAttention(scope.projectId ?? scope.project);
+  // The Operations project's approvals, for Jump to (it is never a project row).
+  const internalProjects = useInternalProjects();
   // X-14 ONE NUMBER: what waits on you across every project (the Projects page's Need-you tile),
   // for the bell, the rail's Approvals badge and the tab title alike.
   // One set with the Approvals page (stranger test r3): this project's live count + the other
@@ -2501,7 +2503,7 @@ function ConsoleShellInner({
               {/* PROJECT RECORDS (BOSSAPP-914 §9): runs, PRs, builds, deploys and agents of the open
                   project, and the other projects — one keystroke from anywhere. */}
               <JumpResults query={query} projectId={scope.projectId ?? scope.project}
-                           projects={projects?.items ?? []} onDone={() => setPaletteOpen(false)} />
+                           projects={projects?.items ?? []} internal={internalProjects} onDone={() => setPaletteOpen(false)} />
               {/* START SOMETHING: the New project composer, like the top bar's New build. */}
               {!query.trim() || "add project add a project new project new build new app".includes(query.trim().toLowerCase()) ? (
                 <button type="button" className={`bx-palette-item${filtered.length ? "" : " active"}`}

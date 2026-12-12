@@ -98,14 +98,20 @@ def projects_summary(request: Request, include_archived: bool = False) -> dict[s
     from boss_engine.bootstrap import INTERNAL_PROJECT_TYPES
 
     # An internal project (Operation Vigil's repo-less Operations project, BOSSAPP-1675/1678) is
-    # where Vigil keeps its tasks, not a project a person opens: no card, no rail row.
-    rows = [r for r in visible_project_rows(request, include_archived=include_archived)
-            if str(r.get("project_type") or "app") not in INTERNAL_PROJECT_TYPES]
+    # where Vigil keeps its tasks, not a project a person opens: no card, no rail row. But its
+    # DECISIONS need a person (a health skill waits for approval there), so it is returned apart,
+    # as `internal_items`, for the approval counts and Approvals' "also waiting" (re-test #549).
+    visible = visible_project_rows(request, include_archived=include_archived)
+    rows = [r for r in visible if str(r.get("project_type") or "app") not in INTERNAL_PROJECT_TYPES]
+    internal_rows = [r for r in visible if str(r.get("project_type") or "app") in INTERNAL_PROJECT_TYPES]
     with begin(_engine) as connection:
         # The install's untouched bootstrap project is not "a project" (00a-02/13/34): the
         # rail, Projects and first run never list it.
         items = [i for i in overview.summary(connection, [str(r["id"]) for r in rows])
                  if not i.get("placeholder")]
+        internal_items = [{**i, "internal": True, "project_type": str(r.get("project_type") or "")}
+                          for r in internal_rows
+                          for i in overview.summary(connection, [str(r["id"])])]
         # Screen 02's card facts (ring, status lines, crew, caps): cards.extras, batched.
         from boss_engine.services.project_experience import cards
 
@@ -116,7 +122,8 @@ def projects_summary(request: Request, include_archived: bool = False) -> dict[s
     first_run = not any(i.get("repo") for i in items)
     return {"items": items, "first_run": first_run,
             "week_cap_usd": round(sum(caps), 2) if caps else None,
-            "first_run_href": "?area=projects&first_run=1" if first_run else None}
+            "first_run_href": "?area=projects&first_run=1" if first_run else None,
+            "internal_items": internal_items}
 
 
 # ── §2 Overview, §3 Work, §4 Knowledge, §5 Deployments, §12 Health ──────────────────────────

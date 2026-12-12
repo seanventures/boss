@@ -17,7 +17,7 @@ import React, { useState } from "react";
 import { BookOpen, Check, GitBranch, HardDrives, MagnifyingGlass, Prohibit, Scroll, UserCircle, Wrench, X } from "@phosphor-icons/react";
 
 import { Sheet } from "../infra/kit";
-import { problemRootCauseUrl, skillContextFor, type HealthSkillModel, type ReportProblem, type RootCauseAttempt } from "../../lib/vigil";
+import { problemRootCauseUrl, skillContextFor, turnView, type AgentTurn, type HealthSkillModel, type ReportProblem, type RootCauseAttempt } from "../../lib/vigil";
 import { Btn, Card, Chip, Pill, useVigilRead } from "./kit";
 import { vgWrite } from "./write";
 import { couldNot } from "../../lib/action-result";
@@ -175,10 +175,25 @@ export function AgentRunSheet({ id, onClose }: { id: string; onClose: () => void
         <div className="vg-col">
           <p className="vg-sub">{r.role} · {r.engine}{r.model ? ` · ${r.model}` : ""} · {r.status} · {(r.tokens ?? 0).toLocaleString()} tokens · ${Number(r.usd ?? 0).toFixed(2)}</p>
           {r.error ? <p className="vg-err">{r.error}</p> : null}
-          {(r.turns ?? []).map((t, i) => (
-            <div key={i} className="vg-sub"><b>{t.tool ?? t.tool_name ?? "turn"}</b> {t.args ? <code>{JSON.stringify(t.args).slice(0, 200)}</code> : null}
-              {t.result_preview || t.preview ? <div className="muted">{String(t.result_preview ?? t.preview).slice(0, 400)}</div> : null}</div>
-          ))}
+          <ol className="vg-col vg-turns" style={{ gap: 6, margin: 0, paddingLeft: 0, listStyle: "none" }} data-testid="vg-agent-turns">
+            {(r.turns ?? []).map((t, i) => {
+              const v = turnView(t as AgentTurn, i);
+              return (
+                <li key={i} className="vg-turn" data-failed={v.failed || undefined} data-testid="vg-agent-turn">
+                  <div className="vg-head" style={{ gap: 6 }}>
+                    <span className="vg-mono vg-s">{v.n}</span>
+                    <Pill tone={v.failed ? "bad" : v.role === "answer" ? "ok" : "mut"}>{v.role}</Pill>
+                    {v.tool ? <b className="vg-mono">{v.tool}</b> : null}
+                    {v.args ? <span className="vg-s vg-mono" title={v.args}>{v.args}</span> : null}
+                    <span className="vg-spacer" />
+                    {v.tokens !== null ? <span className="vg-s">{v.tokens.toLocaleString()} tok</span> : null}
+                  </div>
+                  {v.result ? <div className={v.failed ? "vg-err" : "vg-s"}>→ {v.result}</div> : null}
+                  <details><summary className="vg-s">show raw</summary><pre className="vg-code" style={{ whiteSpace: "pre-wrap" }}>{v.raw}</pre></details>
+                </li>
+              );
+            })}
+          </ol>
           {r.answer ? <pre className="vg-code">{r.answer}</pre> : null}
         </div>
       )}

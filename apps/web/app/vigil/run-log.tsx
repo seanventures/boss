@@ -20,15 +20,18 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, Copy, Warning } from "@phosphor-icons/react";
 
 import {
-  clockText, durationText, filterLog, logText, mergeLog, runLogUrl, runProgress,
+  clockText, durationText, filterLog, logText, mergeLog, runLogEarlierUrl, runLogUrl, runProgress,
   type LogLine, type LogPage, type PipelineView, type RunProgress,
 } from "../../lib/vigil";
 import { Btn, Card, Chip, Pill } from "./kit";
 import { showToast } from "../client-forms";
+import { couldNot } from "../../lib/action-result";
 
 const POLL_MS = 2_000;
 
-export type RunLogState = { lines: LogLine[]; running: boolean; error: string | null; denied: boolean; truncated: boolean; loaded: boolean };
+export type RunLogState = { lines: LogLine[]; running: boolean; error: string | null; denied: boolean; truncated: boolean; loaded: boolean;
+  /** The run, for Load earlier. */
+  runId?: string | null };
 
 /** The run's log, followed by cursor while the run runs; one last read when it ends. */
 export function useRunLog(runId: string | null, live: boolean): RunLogState {
@@ -59,8 +62,13 @@ export function useRunLog(runId: string | null, live: boolean): RunLogState {
         const page = (await r.json()) as LogPage;
         cursor.current = page.cursor || cursor.current;
         more = page.running;
-        setState((s) => ({ lines: mergeLog(s.lines, page.lines ?? []), running: page.running, error: null, denied: false,
-                           truncated: s.loaded ? s.truncated : page.truncated, loaded: true }));
+        // Capped: the newest LOG_KEEP lines stay in memory, however long the session (re-test
+        // after #549: a long live session must not grow without end); earlier ones on demand.
+        setState((s) => {
+          const lines = mergeLog(s.lines, page.lines ?? []);
+          return { lines, running: page.running, error: null, denied: false, runId,
+                   truncated: (s.loaded ? s.truncated : page.truncated) || s.lines.length + (page.lines?.length ?? 0) > lines.length, loaded: true };
+        });
       } catch (error) {
         setState((s) => ({ ...s, loaded: true, error: error instanceof Error ? error.message : String(error) }));
       }
@@ -126,9 +134,29 @@ export function RunLogPanel({ state, testId = "vg-run-log" }: { state: RunLogSta
   const [errorsOnly, setErrorsOnly] = useState(false);
   const [follow, setFollow] = useState(true);
   const box = useRef<HTMLDivElement>(null);
+  // An earlier page, read on demand and shown frozen in place of the live tail (never merged into it).
+  const [earlier, setEarlier] = useState<LogLine[] | null>(null);
+  const [earlierMore, setEarlierMore] = useState(false);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const loadEarlier = async () => {
+    const first = (earlier ?? state.lines)[0];
+    if (!first || !state.runId) return;
+    setLoadingEarlier(true);
+    try {
+      const r = await fetch(runLogEarlierUrl(state.runId, first.t), { cache: "no-store", credentials: "same-origin" });
+      if (!r.ok) throw new Error(`the API answered ${r.status}`);
+      const page = (await r.json()) as LogPage;
+      setEarlier(page.lines ?? []);
+      setEarlierMore(Boolean(page.truncated));
+      setFollow(false);
+    } catch (error) {
+      showToast("error", couldNot("read the earlier lines", error instanceof Error ? error.message : String(error), "Try again."));
+    }
+    setLoadingEarlier(false);
+  };
   const steps = useMemo(() => [...new Set(state.lines.map((l) => l.step))], [state.lines]);
   const regions = useMemo(() => [...new Set(state.lines.map((l) => l.region).filter(Boolean) as string[])].sort(), [state.lines]);
-  const shown = useMemo(() => filterLog(state.lines, { step, region, errorsOnly }), [state.lines, step, region, errorsOnly]);
+  const shown = useMemo(() => filterLog(earlier ?? state.lines, { step, region, errorsOnly }), [earlier, state.lines, step, region, errorsOnly]);
   useEffect(() => {
     const el = box.current;
     if (el && follow) el.scrollTop = el.scrollHeight;
@@ -177,7 +205,18 @@ export function RunLogPanel({ state, testId = "vg-run-log" }: { state: RunLogSta
         <Chip on={errorsOnly} onClick={() => setErrorsOnly((v) => !v)} testId={`${testId}-errors`}>Errors only</Chip>
       </div>
       {state.error ? <p className="vg-err" role="alert">Couldn't read the run's log: {state.error}. It tries again by itself.</p> : null}
-      {state.truncated ? <p className="vg-note">The earliest lines are not shown: the log is long. Copy the run folder's log/ files for all of it.</p> : null}
+      {earlier ? (
+        <p className="vg-note" role="status" data-testid={`${testId}-earlier`}>
+          Showing {earlier.length} earlier line{earlier.length === 1 ? "" : "s"}.{" "}
+          {earlierMore ? <button type="button" className="text-link" onClick={loadEarlier} disabled={loadingEarlier}>Load earlier</button> : null}{" "}
+          <button type="button" className="text-link" data-testid={`${testId}-back-live`}
+                  onClick={() => { setEarlier(null); setFollow(true); }}>Back to the live log</button>
+        </p>
+      ) : state.truncated ? (
+        <p className="vg-note" data-testid={`${testId}-truncated`}>The newest {state.lines.length.toLocaleString()} lines are kept here.{" "}
+          <button type="button" className="text-link" onClick={loadEarlier} disabled={loadingEarlier} data-testid={`${testId}-load-earlier`}>
+            {loadingEarlier ? "Loading…" : "Load earlier"}</button></p>
+      ) : null}
       <div className="vg-log" ref={box} onScroll={onScroll} role="log" aria-live="off" tabIndex={0} data-testid={`${testId}-lines`}>
         {shown.length ? shown.map((l) => (
           <div key={l.id} className="vg-log-l" data-level={l.level} data-testid="vg-log-line">

@@ -214,3 +214,40 @@ def test_a_fanned_out_step_is_running_until_every_region_is_done():
     assert _step_status(["succeeded", "succeeded"]) == "succeeded"
     assert _step_status(["succeeded", "failed"]) == "failed"
     assert _step_status(["waiting"]) == "waiting"
+
+
+def test_an_earlier_page_is_read_on_demand(folder):
+    store, prefix = folder
+    clock = Clock()
+    log = runlog.RunLog(store, prefix, "collect_region", clock=clock)
+    for i in range(10):
+        log.line(f"line {i}")
+        clock.t += 1
+    log.flush()
+    lines = runlog.read(store, prefix)["lines"]
+    page = runlog.read(store, prefix, before=lines[6]["t"], limit=3)
+    assert [r["msg"] for r in page["lines"]] == ["line 3", "line 4", "line 5"]
+    assert page["truncated"] is True
+
+
+def test_a_schedule_says_whether_it_can_act(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+
+    from boss_engine.identity import grants
+    from boss_engine.vigil import tasks
+
+    assert tasks.schedule_authority(None, None, None)["state"] == "none"
+    now = datetime.now(timezone.utc)
+    good = SimpleNamespace(id="dlg_1", status="active", expires_at=now + timedelta(days=30), agent_ids=("a", "b"),
+                           permissions=frozenset(), project_ids=("operations",), purpose="Vigil scheduled reviews")
+    monkeypatch.setattr(grants, "load", lambda gid, db=None: good)
+    got = tasks.schedule_authority(None, "dlg_1", "usr_1")
+    assert got["state"] == "linked" and got["purpose"] == "Vigil scheduled reviews"
+    assert got["scope"] == "2 agents · 1 project" and got["linked_by"] == "usr_1"
+    ended = SimpleNamespace(**{**good.__dict__, "expires_at": now - timedelta(days=1)})
+    monkeypatch.setattr(grants, "load", lambda gid, db=None: ended)
+    assert tasks.schedule_authority(None, "dlg_1", "usr_1")["state"] == "expired"
+    monkeypatch.setattr(grants, "load", lambda gid, db=None: None)
+    assert tasks.schedule_authority(None, "dlg_1", "usr_1")["state"] == "expired"
+

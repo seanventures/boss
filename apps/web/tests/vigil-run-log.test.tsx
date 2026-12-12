@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { errorLine, filterLog, logText, mergeLog, pipelineNodes, runCost, runProgress, type LogLine, type PipelineView } from "../lib/vigil";
 import { failureReason } from "../app/vigil/failed-run";
+import { LOG_KEEP, argsText, resultText, turnView } from "../lib/vigil";
+import { approvalCountsOf, type ProjectsSummary } from "../lib/project-experience";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -182,6 +184,83 @@ describe("Create fix", () => {
     const sheet = document.querySelector('[data-testid="vg-fix-sheet"]') as HTMLElement;
     expect((sheet.querySelector('[data-testid="vg-fix-send"]') as HTMLButtonElement).disabled).toBe(false);
     expect((sheet.querySelector('[data-testid="vg-fix-project"]') as HTMLInputElement).value).toBe("edge");
+  });
+});
+
+describe("a long live session stays bounded (re-test after #549: memory)", () => {
+  it("keeps the newest lines only, says so, and leaves no timer after unmount", async () => {
+    let n = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      n += 1;
+      const lines = Array.from({ length: 50 }, (_, i) => L(n * 100 + i, `w:${n}:${i}`, "collect_region", `poll ${n} line ${i}`));
+      return new Response(JSON.stringify({ run_id: "vr_1", status: "running", running: true, cursor: `0123456789ab.${n}`, truncated: false, lines }),
+                          { status: 200, headers: { "content-type": "application/json" } });
+    }));
+    vi.useFakeTimers();
+    const { useRunLog } = await import("../app/vigil/run-log");
+    let seen: { lines: LogLine[]; truncated: boolean } = { lines: [], truncated: false };
+    function Probe() { const s = useRunLog("vr_1", true); seen = s; return null; }
+    root = createRoot(host);
+    await act(async () => { root!.render(<Probe />); });
+    for (let i = 0; i < 120; i += 1) await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(n).toBeGreaterThan(100);
+    expect(seen.lines.length).toBe(LOG_KEEP);
+    expect(seen.lines[seen.lines.length - 1].msg).toBe(`poll ${n} line 49`);
+    expect(seen.truncated).toBe(true);
+    act(() => root?.unmount());
+    root = null;
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+  });
+});
+
+describe("Operations decisions are reachable (re-test after #549)", () => {
+  it("counts and lists the Operations project's approvals beside the other projects'", async () => {
+    const card = (id: string, needs: number) => ({ id, name: id, needs_you: needs, archived: false }) as never;
+    const summary = { items: [card("dogfood", 2), card("shop", 1)], week_cap_usd: null, internal: [card("operations", 3)] } as ProjectsSummary;
+    expect(approvalCountsOf(null, summary, "dogfood")).toEqual({ here: 2, elsewhere: 4, total: 6 });
+    const { waitingElsewhere } = await import("../app/decision-inbox-ui");
+    const w = waitingElsewhere(summary, "dogfood");
+    expect(w.projects.find((p) => p.id === "operations")).toMatchObject({ name: "Operations", count: 3 });
+    expect(w.projects.find((p) => p.id === "operations")?.href).toContain("project_id=operations");
+  });
+
+  it("answers a skill proposal where it is shown, and links to the right queue", async () => {
+    const calls: { url: string; method: string }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), method: init?.method ?? "GET" });
+      const u = String(url);
+      const body = u.includes("/getting-started") ? { project: { project_id: "operations", name: "Operations" }, demo: { loaded: true, series: 1, end: null, load_run: null }, counts: { regions: 1, sources: 1, signal_sets: 1, tasks: 1 }, can_manage: true }
+        : u.includes("/v1/decisions/dec_1/approve") ? { ok: true } : u.includes("/v1/decisions/dec_1") ? { status: "pending" } : {};
+      return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    }));
+    const { ProposalView } = await import("../app/vigil/skill-editor");
+    root = createRoot(host);
+    await act(async () => { root!.render(<ProposalView p={{ skill_key: "health_fleet", status: "pending", decision_id: "dec_1", consent_id: "c", diff: "", origin: "a file", live: null, review: null, document: "name: fleet" }} />); });
+    for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    const link = host.querySelector('[data-testid="vg-skill-to-approvals"]')?.getAttribute("href") ?? "";
+    expect(link).toContain("project_id=operations");
+    expect(link).toContain("decision=dec_1");
+    await act(async () => { (host.querySelector('[data-testid="vg-skill-approve"]') as HTMLButtonElement).click(); });
+    for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/v1/decisions/dec_1/approve"))).toBe(true);
+  });
+});
+
+describe("an agent run's turns read as turns, not JSON", () => {
+  it("says the role, the tool, short arguments and what came back, with the raw record kept", () => {
+    const v = turnView({ step: 3, kind: "tool_call", tool: "vigil_series", args: { run_id: "vr_1", finding_id: "F-7", window: { start: 1, end: 2 } },
+                         result_preview: JSON.stringify({ series: [1, 2, 3], points: [4, 5] }), tokens: 812 }, 0);
+    expect([v.n, v.role, v.tool]).toEqual([3, "tool", "vigil_series"]);
+    expect(v.args).toBe("run_id: vr_1 · finding_id: F-7 · window: {…}");
+    expect(v.result).toBe("3 series · 2 points");
+    expect(v.tokens).toBe(812);
+    expect(JSON.parse(v.raw).tool).toBe("vigil_series");
+    expect(resultText(JSON.stringify({ text: "Release r2026.12 leaks worker memory" }))).toBe("Release r2026.12 leaks worker memory");
+    expect(argsText("plain words")).toBe("plain words");
+    const bad = turnView({ kind: "tool_call", tool: "kg_precedent", status: "failed", error: "timed out after 30 s" }, 1);
+    expect(bad.failed).toBe(true);
+    expect(bad.result).toBe("timed out after 30 s");
   });
 });
 
