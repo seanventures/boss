@@ -149,6 +149,8 @@ def test_getting_started_stays_useful_once_tasks_exist_and_ignores_archived_ones
                        "ON CONFLICT DO NOTHING"),
                   {"o": world.org, "i": f"vs_{uuid.uuid4().hex[:12]}",
                    "c": json.dumps({"project_id": ops})})
+    before = _call(world, world.owner, client, "GET", "/v1/vigil/getting-started").json()
+    with engine.begin() as c:
         tid = f"vt_{uuid.uuid4().hex[:16]}"
         c.execute(text("INSERT INTO vigil_tasks (org_id, id, project_id, name, created_by, "
                        "status) VALUES (:o, :i, :p, 'Old', 'test', 'archived')"),
@@ -157,6 +159,16 @@ def test_getting_started_stays_useful_once_tasks_exist_and_ignores_archived_ones
     steps = {s["key"]: s for s in got["steps"]}
     assert got["project"]["exists"] is True
     assert steps["sources"]["status"] == "done" and got["counts"]["sources"] >= 1
-    assert steps["task"]["status"] == "todo" and got["counts"]["tasks_archived"] >= 1
-    assert steps["task"]["next"] in got["next"]
-    assert got["progress"]["of"] == 5 and got["complete"] is False
+    # An archived task changes nothing but its own count.
+    assert got["counts"]["tasks"] == before["counts"]["tasks"]
+    assert got["counts"]["tasks_archived"] == before["counts"]["tasks_archived"] + 1
+    assert got["steps"] == before["steps"] and got["next"] == before["next"]
+    assert got["progress"]["of"] == 5 and isinstance(got["complete"], bool)
+    with engine.begin() as c:
+        # With only archived tasks, the task step is still to do (and says so).
+        c.execute(text("UPDATE vigil_tasks SET status = 'archived' WHERE org_id = :o"),
+                  {"o": world.org})
+    none = _call(world, world.owner, client, "GET", "/v1/vigil/getting-started").json()
+    task = next(s for s in none["steps"] if s["key"] == "task")
+    assert none["counts"]["tasks"] == 0 and task["status"] == "todo"
+    assert task["next"] in none["next"] and none["complete"] is False

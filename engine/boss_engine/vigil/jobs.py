@@ -372,7 +372,7 @@ def merged(first: Answer, final: Optional[Answer]) -> Answer:
                   completion_tokens=first.completion_tokens + final.completion_tokens,
                   cost_usd=first.cost_usd + final.cost_usd,
                   summary=best.summary, status=best.status, answered=best.answered,
-                  ran_as={"final_answer_run_id": final.agent_run_id})
+                  ran_as={**(first.ran_as or {}), "final_answer_run_id": final.agent_run_id})
 
 
 #: A run that ended on a TRANSIENT provider refusal (rate limit, overload) is run again, at most
@@ -501,6 +501,15 @@ def _result_of(body: str) -> str:
     return json.dumps(got, default=str)
 
 
+def run_ids(ans: Answer) -> list[str]:
+    """Every agent run behind an answer: the one that produced it first, then the caller's first
+    run, the runs a provider refused, and its final-answer turn."""
+    ran = ans.ran_as or {}
+    ids = [ans.agent_run_id, ran.get("first_run_id"), *(ran.get("refused_runs") or []),
+           ran.get("final_answer_run_id")]
+    return [str(i) for i in dict.fromkeys(i for i in ids if i)]
+
+
 def final_ask(first: Answer, notes: str = "") -> str:
     """The final-answer turn's ask. What the run found is NOT in here: it is passed as the
     untrusted fact ``findings`` (``final_facts``), fenced as reference data — tool results carry
@@ -562,8 +571,20 @@ def step(connection: Any, app_settings: Any, project_id: str, *, key: str, role:
         first = state(connection, project_id, cur_key, produces)
     ans: Answer = first["answer"]
     if cur_key != key:
-        ans = dataclasses.replace(ans, agent_run_id=str(base_id or ans.agent_run_id),
-                                  ran_as={**ans.ran_as, "retried_as": first["run_id"]})
+        # EVERY ATTEMPT'S REAL SPEND COUNTS (#549 final acceptance M2): the runs refused before
+        # this one (a 429 mid-investigation still spent tokens) are in the answer's cost, so the
+        # card, the report appendix and the run's totals agree. The answer links the run that
+        # produced it (M3); the caller's first run id stays ``run_id``.
+        earlier = [key] + [f"{key}:r{i}" for i in range(1, TRANSIENT_RETRIES + 1)]
+        spent = [state(connection, project_id, k, produces).get("answer")
+                 for k in earlier[:earlier.index(cur_key)]]
+        spent = [a for a in spent if a is not None]
+        ans = dataclasses.replace(
+            ans, prompt_tokens=ans.prompt_tokens + sum(a.prompt_tokens for a in spent),
+            completion_tokens=ans.completion_tokens + sum(a.completion_tokens for a in spent),
+            cost_usd=ans.cost_usd + sum(a.cost_usd for a in spent),
+            ran_as={**ans.ran_as, "first_run_id": base_id,
+                    "refused_runs": [a.agent_run_id for a in spent]})
     if ans.answered or ans.status in ("cancelled", "denied"):
         return {"status": "ended", "run_id": base_id, "answer": ans}
     fkey = f"{cur_key}:final"

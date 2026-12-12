@@ -867,6 +867,8 @@ def sync_run(connection: Connection, workflow_run_id: str, *, wait: bool = True,
                         meeting_run_id=_awaited(output, "meeting"),
                         decision_id=row.get("decision_id"))
             _adopt_build(connection, latest, _awaited(output, "code_task"))
+            if not reconstructed and output.get("act_id") != latest["act_id"]:
+                _stamp_output(connection, row["id"], latest["act_id"])   # skipped earlier
             if terminal:
                 ti, to, cost = _agent_run_usage(connection, output)
                 close_act(connection, latest["act_id"], status=state, tokens_in=ti,
@@ -958,10 +960,18 @@ def _artifacts_of(output: dict[str, Any]) -> list[dict[str, Any]]:
     return found
 
 
-def _stamp_output(connection: Connection, step_run_id: str, act_id: str) -> None:
+def _stamp_output(connection: Connection, step_run_id: str, act_id: str) -> bool:
     """act_id is written into the step's output next to ran_as, so a reader of the run holds
-    the key to its signature without a second query."""
-    connection.execute(
+    the key to its signature without a second query.
+
+    NEVER WAITS ON THE STEP'S ROW (#549 final acceptance M4). Signing runs in the tick's long
+    transaction, which may already hold the run's ``workflow_runs`` row; the advancer holds the
+    STEP row it claimed and then takes the run's row (``_hold_run``). Waiting here was the other
+    half of that cycle: a DeadlockDetected every few seconds while a Vigil step waited on its
+    agents, and the step read "waiting to start". A step row someone holds is skipped (SKIP
+    LOCKED) and stamped by a later sync (``sync_run`` re-stamps an open act whose step lacks
+    it). Returns whether it was stamped."""
+    return bool(connection.execute(
         text(
             """
             UPDATE workflow_step_runs SET output =
@@ -970,11 +980,12 @@ def _stamp_output(connection: Connection, step_run_id: str, act_id: str) -> None
                         THEN jsonb_build_object('ran_as',
                              (output->'ran_as') || jsonb_build_object('act_id', CAST(:a AS text)))
                         ELSE '{}'::jsonb END
-            WHERE id = :i
+            WHERE id = (SELECT id FROM workflow_step_runs WHERE id = :i
+                        FOR UPDATE SKIP LOCKED)
             """
         ),
         {"a": act_id, "i": step_run_id},
-    )
+    ).rowcount)
 
 
 def _record_approval(connection: Connection, run: dict[str, Any], step_act: dict[str, Any],
@@ -1071,6 +1082,7 @@ def reconcile(connection: Connection, project_id: str, *, limit: int = 25) -> in
     ).scalars().all()
     for run_id in runs:
         touched += len(sync_run(connection, str(run_id), wait=False))
+    touched += restamp_closed(connection, project_id, limit=limit)
     tasks = connection.execute(
         text("SELECT DISTINCT a.code_task_run_id FROM agent_acts a "
              "JOIN code_task_runs t ON t.id = a.code_task_run_id "
@@ -1091,6 +1103,30 @@ def reconcile(connection: Connection, project_id: str, *, limit: int = 25) -> in
         touched += len(sync_meeting(connection, str(meeting), wait=False))
     touched += prune_chats(connection, project_id)
     return touched
+
+
+#: How far back ``restamp_closed`` looks for a closed step act its step never got stamped with.
+RESTAMP_HOURS = 24
+
+
+def restamp_closed(connection: Connection, project_id: str, *, limit: int = 25) -> int:
+    """Stamp recently CLOSED step acts whose step output has no ``act_id`` (#552 review). The
+    stamp skips a step row someone holds (``_stamp_output``) and ``sync_run`` re-stamps only
+    open acts, so a step that was already over when its act was opened — signed and closed in
+    one pass while the advancer held its row — would otherwise stay unstamped for good. The
+    newest act of each step is the one stamped; never waits."""
+    rows = connection.execute(
+        text("SELECT DISTINCT ON (a.subject_id) a.subject_id, a.act_id FROM agent_acts a "
+             "JOIN workflow_step_runs s ON s.id = a.subject_id "
+             "WHERE a.project_id = :p AND a.kind = 'step' "
+             "AND a.subject_kind = 'workflow_step_run' AND a.ended_at IS NOT NULL "
+             "AND a.ended_at > now() - make_interval(hours => :h) "
+             "AND NOT COALESCE(a.reconstructed, false) AND s.output->>'act_id' IS NULL "
+             "ORDER BY a.subject_id, a.started_at DESC NULLS LAST LIMIT :n"),
+        {"p": project_id, "h": RESTAMP_HOURS, "n": int(limit)},
+    ).mappings().all()
+    return sum(1 for r in rows if _stamp_output(connection, str(r["subject_id"]),
+                                                str(r["act_id"])))
 
 
 #: Chat turns are kept this long (spec §4.3); every other kind of act is kept for ever.

@@ -218,6 +218,21 @@ def _clean_evidence(raw: Any) -> list[dict[str, str]]:
     return out[:20]
 
 
+def _run_ids(answer: Any) -> list[str]:
+    from .jobs import run_ids
+
+    try:
+        return run_ids(answer)
+    except Exception:  # noqa: BLE001 — an answer without the fields (a test double)
+        rid = getattr(answer, "agent_run_id", "")
+        return [rid] if rid else []
+
+
+def _has_run(attempt: Mapping[str, Any], run_id: str) -> bool:
+    return bool(run_id) and (attempt.get("agent_run_id") == run_id
+                             or run_id in (attempt.get("run_ids") or []))
+
+
 def card_from(answer: Any, problem: Mapping[str, Any], facts: Mapping[str, Any],
               hashes: Sequence[str] = ()) -> dict[str, Any]:
     """The card from the agent's answer. Every piece of prose is passed through
@@ -256,6 +271,9 @@ def card_from(answer: Any, problem: Mapping[str, Any], facts: Mapping[str, Any],
         "confidence": confidence,
         "suggested_fix": str(f.get("suggested_fix") or "").strip()[:800],
         "engine": answer.engine, "model": answer.model, "agent_run_id": answer.agent_run_id,
+        # Every run behind this card (#549 final acceptance M3): the link above is the run that
+        # PRODUCED it; a poll that knows only the first run it was given still finds it.
+        "run_ids": _run_ids(answer),
         "cost": answer.cost(),
         "context": {"changes": len(facts.get("changes") or []),
                     "log_templates": len((facts.get("logs") or {}).get("templates") or []),
@@ -298,9 +316,11 @@ def _write_attempt(folder: Any, pid: str, card: Mapping[str, Any]) -> None:
     history = (pl.read_json(folder, hist_path) or {}).get("attempts") or []
     entry = {k: card.get(k) for k in ("status", "summary", "agent_reason", "engine", "model",
                                       "agent_run_id", "agent_run_status", "generated_at",
-                                      "cost")}
-    history = [entry] + [h for h in history if h.get("agent_run_id") != entry["agent_run_id"]
-                         or not entry["agent_run_id"]]
+                                      "cost", "run_ids")}
+    mine = set(entry.get("run_ids") or []) | ({entry["agent_run_id"]} if entry["agent_run_id"]
+                                               else set())
+    history = [entry] + [h for h in history if not mine or not (
+        h.get("agent_run_id") in mine or mine & set(h.get("run_ids") or []))]
     folder.put(hist_path, pl.dumps({"problem_id": pid, "attempts": history[:50]}))
     path = f"rca/{pl.fs_name(pid)}.json"
     earlier = pl.read_json(folder, path)
@@ -535,7 +555,8 @@ def on_demand(connection: Any, app_settings: Any, org_id: str, run_id: str, prob
                         run_name_hashes(connection, app_settings, scope))
     key = f"{run_id}:investigate:{problem_id}:{int(_time.time() * 1000)}"
     mine = f"{run_id}:investigate:{problem_id}:"
-    written = {a.get("agent_run_id") for a in attempts(folder, problem_id)["attempts"]}
+    written = {r for a in attempts(folder, problem_id)["attempts"]
+               for r in [a.get("agent_run_id"), *(a.get("run_ids") or [])] if r}
 
     def in_flight(own: Any) -> Optional[str]:
         """One Investigate per problem at a time: a second click (or a second tab) gets the
@@ -592,8 +613,7 @@ def finish_investigation(engine_db: Any, app_settings: Any, job: Mapping[str, An
             return
         folder = runs.amend_open(c, app_settings, str(job["run_id"]))
         pid = str(job["problem_id"])
-        already = [a for a in attempts(folder, pid)["attempts"]
-                   if a.get("agent_run_id") == st["run_id"]]
+        already = [a for a in attempts(folder, pid)["attempts"] if _has_run(a, st["run_id"])]
         if already:
             return                                  # a re-delivered hook
         scope = pl.read_json(folder, "scope.json") or {}
@@ -653,7 +673,7 @@ def finish_failed(engine_db: Any, job: Mapping[str, Any], *, key: str,
                            task_id=row["task_id"], period=prefix.split("/")[2],
                            created_at=row["created_at"], expires_at=row["expires_at"])
         pid = str(job["problem_id"])
-        if not rid or any(a.get("agent_run_id") == rid for a in attempts(folder, pid)["attempts"]):
+        if not rid or any(_has_run(a, rid) for a in attempts(folder, pid)["attempts"]):
             return
         reason = f"{type(error).__name__}: {str(error)[:200]}"
         emit_event(c, project_id, "vigil.root_cause_finish_error", str(job.get("actor") or ""),
@@ -709,7 +729,7 @@ def investigation(connection: Any, app_settings: Any, org_id: str, run_id: str,
                                             f"{run_id}:rc:{problem_id}:final")):
             raise RootCauseError("no such investigation", 404)
         got = attempts(folder, problem_id)
-        mine = next((a for a in got["attempts"] if a.get("agent_run_id") == agent_run_id), None)
+        mine = next((a for a in got["attempts"] if _has_run(a, agent_run_id)), None)
         if (mine is None and ":investigate:" in key and not key.endswith(":final")
                 and str(found["status"] or "") in jobs.ENDED):
             # Ended with no attempt written: the worker's after-commit hook was lost (it died
@@ -719,8 +739,7 @@ def investigation(connection: Any, app_settings: Any, org_id: str, run_id: str,
                 jobs.on_agent_run_settled(engine_db, agent_run_id)
                 row = runs.row(connection, run_id, org_id=org_id) or row   # its new version
                 got = attempts(folder, problem_id)
-                mine = next((a for a in got["attempts"]
-                             if a.get("agent_run_id") == agent_run_id), None)
+                mine = next((a for a in got["attempts"] if _has_run(a, agent_run_id)), None)
     else:
         got = attempts(folder, problem_id)
     out = {"problem_id": problem_id, **got, "report_version": int(row.get("version") or 1)}

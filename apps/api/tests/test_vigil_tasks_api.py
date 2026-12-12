@@ -200,7 +200,8 @@ def test_runs_start_rerun_is_idempotent_and_a_dry_run_is_flagged(client, org, st
     view = client.get(f"/v1/vigil/tasks/{tid}/runs/{now['workflow_run_id']}/pipeline")
     assert view.status_code == 200, view.text
     pv = view.json()["pipeline"]
-    assert pv["trigger"] == "run_now" and pv["totals"] == {"tokens": 0, "cost_usd": 0.0}
+    assert pv["trigger"] == "run_now"
+    assert pv["totals"]["tokens"] == 0 and pv["totals"]["cost_usd"] == 0.0
     assert all({"duration_s", "tokens", "cost_usd", "status"} <= set(s) for s in pv["steps"])
     assert client.get(f"/v1/vigil/tasks/{tid}/runs/wfr_nope/pipeline").status_code == 404
     # STATUS AT READ TIME: the workflow ended, so the run reads "failed" at once, no write.

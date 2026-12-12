@@ -1466,7 +1466,7 @@ categories:
         flags: []
       - key: vigil:restricted_read
         title: "See restricted regions"
-        description: "See region groups marked restricted (e.g. sovereign regions) and the regions in them, in the catalogue and in region selectors."
+        description: "See region groups marked restricted (e.g. restricted regions) and the regions in them, in the catalogue and in region selectors."
         roles: [owner, admin]
         scope: org
         flags: []

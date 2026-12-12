@@ -20,7 +20,7 @@ def test_the_defaults_are_valid_and_carry_the_spec_values():
     assert d["root_cause"]["auto_severity"] == 80 and d["root_cause"]["max_per_run"] == 3
     assert d["root_cause"]["engine"] == "claude_code" and d["root_cause"]["model"] == ""
     assert d["validator"]["engine"] == "claude_code"
-    assert d["parallelism"] == {"cap": 12, "cpu_reserve": 1}
+    assert d["parallelism"] == {"cap": 12, "cpu_reserve": 1, "agent_slots": {}}
     bh = d["detectors"]["latency"]["baseline_how"]["params"]
     assert (bh["weeks"], bh["z_open"], bh["z_hold"], bh["spread_floor_rel"]) == (4, 4, 2, 0.05)
     assert d["health"]["availability_cap"] == 69

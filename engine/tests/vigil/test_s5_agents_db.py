@@ -915,3 +915,132 @@ def test_a_drafted_skill_is_never_approved_by_the_person_who_asked_for_it(pg, op
         else:
             assert said is None and waived == 1             # allowed, and recorded
             assert "the only person here" in str(dec["recommendation"])
+
+
+# ── final acceptance (main 65ada8f25) ───────────────────────────────────────────────────────────
+
+def test_a_card_links_the_run_that_produced_it_and_counts_every_attempt(pg, ops):
+    """M2 + M3: a root cause whose first run a provider refused (429) and whose retry found the
+    cause: the answer links the RETRY (the run that produced the card), its cost holds both
+    runs' spend (as the run's totals do), and a poll that knows only the first run finds it."""
+    import json as _j
+
+    from boss_engine.vigil import jobs
+    from boss_engine.vigil.rootcause import _has_run, card_from
+
+    oid, pid = ops
+    key = f"vr_{uuid.uuid4().hex[:20]}:rc:p1"
+    ok = ('Scripted.\n{"outcome": "completed", "cause": "release r2026.12", '
+          '"first_failure": "na-east-1 08:35", "impact": "4 regions", "confidence": 0.8}')
+    with pg.begin() as c:
+        base = _recorded_run(c, pid, key, error=RATE_LIMITED)
+        retry = _recorded_run(c, pid, f"{key}:r1", status="completed")
+        for rid, toks, micros, out in ((base, 40_000, 120_000, ""), (retry, 60_000, 200_000, ok)):
+            c.execute(text("UPDATE agent_runs SET usage = CAST(:u AS jsonb), output_text = :o, "
+                           "updated_at = now() - interval '5 minutes' WHERE id = :i"),
+                      {"i": rid, "o": out, "u": _j.dumps({"prompt_tokens": toks,
+                                                          "completion_tokens": 0,
+                                                          "cost_usd_micros": micros})})
+    with pg.connect() as c:
+        st = jobs.step(c, get_settings(), pid, key=key, role="root_cause", engine="scripted",
+                       model="", ask="ROOT CAUSE.", facts={},
+                       produces=["cause", "first_failure", "impact"])
+        spent = jobs.spent_on(c, pid, key)
+    assert st["status"] == "ended" and st["run_id"] == base, st
+    ans = st["answer"]
+    assert ans.agent_run_id == retry                       # M3: the run that produced it
+    assert ans.tokens == 100_000 == spent["tokens"]        # M2: every attempt's spend
+    assert abs(ans.cost_usd - spent["usd"]) < 1e-9
+    card = card_from(ans, {"id": "p1", "title": "edge"}, {"problem": {"title": "edge"}})
+    assert card["agent_run_id"] == retry and _has_run(card, base) and _has_run(card, retry)
+
+
+def test_signing_a_run_never_waits_on_a_step_row_the_advancer_holds(pg, ops):
+    """M4: the deadlock. The advancer holds a STEP row it claimed and then takes the run's row;
+    the tick's signer held the run's row and waited on that step row (DeadlockDetected on every
+    tick while a Vigil step waited on its agents). The signer now skips a held step row."""
+    from boss_engine.services import agent_acts
+    from boss_engine.vigil import tasks
+
+    oid, pid = ops
+    with pg.begin() as c:
+        tasks.ensure_workflow(c, pid)
+        defn, version = c.execute(text(
+            "SELECT id, active_version_id FROM workflow_definitions WHERE project_id = :p "
+            "AND workflow_key = :k"), {"p": pid, "k": tasks.WORKFLOW_KEY}).one()
+        run = f"wfr_{uuid.uuid4().hex[:12]}"
+        step = f"wfs_{uuid.uuid4().hex[:12]}"
+        c.execute(text("INSERT INTO workflow_runs (id, project_id, workflow_definition_id, "
+                       "workflow_version_id, status, actor) VALUES (:i, :p, :d, :v, 'running', "
+                       "'test')"), {"i": run, "p": pid, "d": defn, "v": version})
+        c.execute(text("INSERT INTO workflow_step_runs (id, workflow_run_id, project_id, step_id, "
+                       "step_kind, status) VALUES (:i, :r, :p, 'root_cause', 'capability', "
+                       "'leased')"), {"i": step, "r": run, "p": pid})
+    advancer, signer = pg.connect(), pg.connect()
+    try:
+        a = advancer.begin()
+        advancer.execute(text("SELECT 1 FROM workflow_step_runs WHERE id = :i FOR UPDATE"),
+                         {"i": step})
+        s = signer.begin()
+        signer.execute(text("SET LOCAL lock_timeout = '3s'"))
+        signer.execute(text("SELECT 1 FROM workflow_runs WHERE id = :i FOR UPDATE"),
+                       {"i": run})
+        # Before the fix this waited on the advancer (and the advancer, next, on the run row).
+        assert agent_acts._stamp_output(signer, step, "act_x") is False
+        s.commit()
+        advancer.execute(text("SELECT 1 FROM workflow_runs WHERE id = :i FOR UPDATE"),
+                         {"i": run})                         # the advancer goes on
+        a.commit()
+        with pg.begin() as c:
+            assert agent_acts._stamp_output(c, step, "act_x") is True   # stamped later
+    finally:
+        advancer.close()
+        signer.close()
+
+
+def test_a_closed_act_whose_stamp_was_skipped_is_stamped_by_reconcile(pg, ops):
+    """#552 review: a step already over when its act was opened is signed and CLOSED in one pass;
+    if the advancer held its row then, the stamp was skipped and sync_run (open acts only) never
+    came back. reconcile re-stamps recently closed acts whose step has no act_id."""
+    from boss_engine.services import agent_acts
+    from boss_engine.vigil import tasks
+
+    oid, pid = ops
+    with pg.begin() as c:
+        tasks.ensure_workflow(c, pid)
+        defn, version = c.execute(text(
+            "SELECT id, active_version_id FROM workflow_definitions WHERE project_id = :p "
+            "AND workflow_key = :k"), {"p": pid, "k": tasks.WORKFLOW_KEY}).one()
+        run = f"wfr_{uuid.uuid4().hex[:12]}"
+        step = f"wfs_{uuid.uuid4().hex[:12]}"
+        c.execute(text("INSERT INTO workflow_runs (id, project_id, workflow_definition_id, "
+                       "workflow_version_id, status, actor) VALUES (:i, :p, :d, :v, 'completed', "
+                       "'test')"), {"i": run, "p": pid, "d": defn, "v": version})
+        c.execute(text("INSERT INTO workflow_step_runs (id, workflow_run_id, project_id, step_id, "
+                       "step_kind, status, output) VALUES (:i, :r, :p, 'root_cause', "
+                       "'capability', 'succeeded', '{\"ran_as\": {}}'::jsonb)"),
+                  {"i": step, "r": run, "p": pid})
+        act = agent_acts.open_act(c, project_id=pid, kind="step", role_key="vigil_root_cause",
+                                  how="named", handed_by_kind="boss", accountable="test",
+                                  subject_kind="workflow_step_run", subject_id=step,
+                                  label="Root cause · test", workflow_run_id=run,
+                                  step_id="root_cause")
+        agent_acts.close_act(c, act, status="complete")
+    advancer = pg.connect()
+    try:
+        held = advancer.begin()
+        advancer.execute(text("SELECT 1 FROM workflow_step_runs WHERE id = :i FOR UPDATE"),
+                         {"i": step})
+        with pg.begin() as c:                                # held: skipped, never waits
+            c.execute(text("SET LOCAL lock_timeout = '3s'"))
+            assert agent_acts.restamp_closed(c, pid) == 0
+        held.commit()
+    finally:
+        advancer.close()
+    with pg.begin() as c:
+        agent_acts.reconcile(c, pid)
+        out = c.execute(text("SELECT output FROM workflow_step_runs WHERE id = :i"),
+                        {"i": step}).scalar()
+    assert out["act_id"] == act and out["ran_as"]["act_id"] == act
+    with pg.begin() as c:
+        assert agent_acts.restamp_closed(c, pid) == 0        # once
