@@ -100,7 +100,25 @@ def _drive(eng, project_id: str, run_id: str, *, budget_s: float = 3600) -> str:
                                {"r": run_id}).scalar()
         if status not in ("running", "validating", "waiting"):
             return str(status)
+        _work(eng)
     return str(status)
+
+
+def _work(eng) -> None:
+    """Vigil's agents run on the worker (vigil/jobs.py): execute their queued agent.run jobs
+    here, as the worker would."""
+    from boss_engine.services import agent_run_worker
+    from boss_engine.services.jobs import JobLeaseService
+
+    jobs = JobLeaseService(get_settings())
+    for _ in range(100):
+        with eng.begin() as c:
+            job = jobs.claim_job(c, "w_vigil_e2e", ["agent.run"], 120)
+        if not job:
+            return
+        agent_run_worker.execute(eng, get_settings(), kind=job["kind"], job_id=job["id"],
+                                 run_id=job["payload"]["run_id"], worker_id="w_vigil_e2e",
+                                 lease_token=job["lease_token"])
 
 
 def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
