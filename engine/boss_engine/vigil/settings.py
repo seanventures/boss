@@ -28,7 +28,12 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
 
-from .series import KINDS, SeriesKey
+from typing import TYPE_CHECKING
+
+from .kinds import KINDS
+
+if TYPE_CHECKING:  # numpy-free at import: settings load at API boot (vigil.kinds)
+    from .series import SeriesKey
 
 DEFAULT_SENSITIVITY = 4.0
 SENSITIVITY_MIN, SENSITIVITY_MAX = 0.1, 10.0
