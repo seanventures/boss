@@ -842,6 +842,19 @@ export const PREVIEW_PICKED_WORDS: Record<string, string> = {
   traffic: "no region crossed a line this period, so the busiest regions",
 };
 
+/** Why THESE regions were read, in words, with each picked region's crossing score when the
+ *  pick was by breaches ("picked: most Sev2/Sev3 crossings this week · eu-central-1 18"). Only
+ *  the picked regions are named: the scores of other candidates are never shown, and an
+ *  unrestricted run's preview never holds a restricted region (pipeline.public_scope). */
+export function previewPickedText(p: PreviewDoc | null | undefined): string {
+  if (!p?.regions?.length) return "";
+  const why = PREVIEW_PICKED_WORDS[p.picked_by ?? ""] ?? "the first regions in run order";
+  if (p.picked_by !== "breaches") return `Read ${p.regions.join(", ")}: ${why}.`;
+  const scored = p.regions.map((r) => [r, p.scores?.[r]] as const).filter(([, s]) => typeof s === "number" && s > 0);
+  const detail = scored.length ? ` · ${scored.map(([r, s]) => `${r} ${Math.round(s as number)}`).join(", ")} (a point past Sev2 counts 2, past Sev3 1)` : "";
+  return `Read ${p.regions.join(", ")}: picked for the most Sev2/Sev3 crossings this period${detail}.`;
+}
+
 export type ReportDoc = {
   schema: "anomaly_report.v1"; version: number; dry_run: boolean; preview?: PreviewDoc;
   task: { id: string; name: string; version: number }; period: { start: string; end: string; start_ts: number; end_ts: number };

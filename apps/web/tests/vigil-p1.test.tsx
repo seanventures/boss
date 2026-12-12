@@ -205,6 +205,7 @@ describe("P1 acceptance walk: breaches from the engine's own record, and a previ
                                          threshold_lines: [{ sev: 2, value: 0.05 }, { sev: 3, value: 0.01 }] });
     const doc = { threshold_breaches: { breaches: [REC], spikes: [], counts: { sev2: 1, sev3: 0, spikes: 0 } }, problems: {},
                   preview: { picked_by: "breaches", regions: ["eu-central-1", "na-east-1", "na-west-1"],
+                             scores: { "eu-central-1": 18, "na-east-1": 4, "ap-south-1": 9 },
                              signals: Object.fromEntries((SET.signals ?? []).map((x) => [x.id, chart("eu-central-1")])) } };
     vi.stubGlobal("fetch", vi.fn(async () => json(doc)));
     const { ThresholdPreview } = await import("../app/vigil/new-task");
@@ -217,7 +218,9 @@ describe("P1 acceptance walk: breaches from the engine's own record, and a previ
     expect(host.querySelector('[data-testid="vg-preview-state-loss"]')?.textContent).toBe("Sev2 crossed");
     expect(host.querySelector('[data-testid="vg-preview-spikes-loss"]')?.textContent).toBe("0 one-bucket spikes ignored");
     expect(host.querySelector('[data-testid="vg-new-preview-read"]')?.textContent)
-      .toBe("Read eu-central-1, na-east-1, na-west-1: the regions whose signals crossed their own lines most this period.");
+      .toBe("Read eu-central-1, na-east-1, na-west-1: picked for the most Sev2/Sev3 crossings this period · eu-central-1 18, na-east-1 4 (a point past Sev2 counts 2, past Sev3 1).");
+    // Only the picked regions are named: another candidate's score (ap-south-1) never shows.
+    expect(host.querySelector('[data-testid="vg-new-preview-read"]')?.textContent).not.toContain("ap-south-1");
   });
 
   it("lets the person pick the preview regions, and sends them with the dry run", async () => {

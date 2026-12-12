@@ -78,18 +78,44 @@ def ensure(connection: Any, settings: Any, org_id: str, *, actor: str = "boss") 
 # ── getting started (the console's empty state; POST /v1/vigil/demo-fleet) ──────────────────────
 
 def demo_state(connection: Any, project_id: str) -> dict[str, Any]:
-    """Whether the demo fleet is in the project's metric floor, and its latest load run."""
+    """Whether the demo fleet is in the project's metric floor, its latest load run, and a load
+    under way (``reloading``, with ``progress`` from the load's own checkpoints). A load that was
+    cut short and then finished by a later run reads as that later run, never as the stale
+    failure: the run shown is the newest one that is still going or that completed, unless the
+    newest of all failed after them."""
     loaded = connection.execute(text(
         "SELECT count(*), max(s.last_at) FROM metric_series s JOIN monitored_services m "
         "ON m.id = s.service_id WHERE s.project_id = :p AND s.labels->>'vigil_demo' = '1' "
         "AND m.onboarding->>'vigil_demo' = 'true'"), {"p": project_id}).first()
-    run = connection.execute(text(
+    runs = connection.execute(text(
         "SELECT r.id, r.status, r.created_at, r.updated_at FROM workflow_runs r "
         "JOIN workflow_definitions d ON d.id = r.workflow_definition_id "
-        "WHERE r.project_id = :p AND d.workflow_key = :k ORDER BY r.created_at DESC LIMIT 1"),
-        {"p": project_id, "k": DEMO_KEY}).mappings().first()
-    return {"loaded": bool(loaded and loaded[0]), "series": int(loaded[0] or 0) if loaded else 0,
+        "WHERE r.project_id = :p AND d.workflow_key = :k ORDER BY r.created_at DESC LIMIT 20"),
+        {"p": project_id, "k": DEMO_KEY}).mappings().all()
+    active = [r for r in runs if r["status"] in ACTIVE]
+    good = [r for r in runs if r["status"] == "completed"]
+    run = active[0] if active else (runs[0] if runs else None)
+    if run is not None and not active and run["status"] != "completed" and good \
+            and good[0]["updated_at"] and run["created_at"] and \
+            good[0]["updated_at"] >= run["created_at"]:
+        run = good[0]           # a later (or overlapping) load finished what this one started
+    marks = connection.execute(text(
+        "SELECT onboarding->'vigil_demo_load' FROM monitored_services WHERE project_id = :p "
+        "AND onboarding->>'vigil_demo' = 'true' AND onboarding ? 'vigil_demo_load'"),
+        {"p": project_id}).scalars().all()
+    written, of = 0, 0
+    for m in marks:
+        if isinstance(m, dict):
+            written += len(m.get("done") or [])
+            parts = str(m.get("sig") or "").split(":")
+            if len(parts) == 3:
+                of = max(of, len([x for x in parts[1].split(",") if x])
+                         * len([x for x in parts[2].split(",") if x]))
+    is_loaded = bool(loaded and loaded[0])
+    return {"loaded": is_loaded, "series": int(loaded[0] or 0) if loaded else 0,
             "end": loaded[1].isoformat() if loaded and loaded[1] else None,
+            "reloading": bool(active) and is_loaded, "loading": bool(active),
+            "progress": {"written": written, "of": of} if marks else None,
             "load_run": None if run is None else {
                 "workflow_run_id": run["id"], "status": run["status"],
                 "started_at": run["created_at"].isoformat() if run["created_at"] else None,
@@ -111,7 +137,9 @@ def getting_started(connection: Any, org_id: str) -> dict[str, Any]:
                     "org_id": org_id, "created": False})
     demo = demo_state(connection, project["project_id"]) if project else \
         {"loaded": False, "series": 0, "end": "", "load_run": {}}
-    demo = {**demo, "end": demo.get("end") or "", "load_run": demo.get("load_run") or {}}
+    demo = {"reloading": False, "loading": False, **demo, "end": demo.get("end") or "",
+            "load_run": demo.get("load_run") or {},
+            "progress": demo.get("progress") or {"written": 0, "of": 0}}
     counts = {
         "sources": _count(connection, "SELECT count(*) FROM vigil_sources WHERE org_id = :o",
                           org_id),

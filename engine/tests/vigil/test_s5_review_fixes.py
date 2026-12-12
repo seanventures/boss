@@ -214,6 +214,56 @@ def test_the_validator_agent_is_asked_only_about_disagreements(tmp_path):
     assert asked == []
 
 
+def test_a_dry_run_never_asks_an_agent_and_says_why(tmp_path):
+    """Acceptance (re-walk after #557): previews with 9-19 findings queued validator agents one
+    at a time (5-10 min a toggle, a real run waiting behind). A dry run validates with the
+    deterministic checks only, makes no agent call and spends nothing."""
+    now = datetime(2026, 12, 11, tzinfo=timezone.utc)
+    folder = RunFolder(LocalStore(tmp_path), run_prefix("org", "vt", "p1", "vr_2"), run_id="vr_2",
+                       org_id="org", task_id="vt", period="p1", created_at=now, expires_at=now)
+    t0 = 1_765_000_000
+    maint = _f("maint", t0 + 86400)
+    folder.put("findings.jsonl", pl.jsonl(f.to_dict() for f in (maint,)))
+    changes = [{"kind": "maintenance", "at": maint.start - 60, "end": maint.end + 60,
+                "title": "patching"}]
+
+    def adjudicate(open_, findings, scope):
+        raise AssertionError("a dry run asked the validator agent")
+
+    got = pl.validate(folder, {"regions": [], "groups": {}, "dry_run": True}, VigilSettings(),
+                      changes=changes, adjudicate=adjudicate)
+    assert got["adjudicated"] == 0 and got["validator_tokens"] == 0 and got["validator_usd"] == 0
+    notes = [v["note"] for v in pl.read_jsonl(folder, "validation.jsonl")]
+    assert notes == [pl.PREVIEW_NOTE] == ["agent check skipped in preview"]
+
+
+def test_the_validate_step_wires_no_agent_for_a_dry_run(monkeypatch):
+    from boss_engine.vigil import capabilities as caps
+
+    calls = []
+    monkeypatch.setattr(caps, "ADJUDICATOR", lambda *a, **k: calls.append(a) or [])
+    seen = {}
+
+    def fake_validate(folder, scope, settings, **kw):
+        seen["adjudicate"] = kw.get("adjudicate")
+        return {"validated": 0}
+
+    monkeypatch.setattr(pl, "validate", fake_validate)
+    monkeypatch.setattr(caps, "_folder", lambda *a: object())
+    monkeypatch.setattr(caps, "_scope", lambda f: {"dry_run": True, "regions": []})
+    monkeypatch.setattr(caps, "_settings_of", lambda scope: VigilSettings())
+    from boss_engine.vigil import changes as ch, runs, tasks
+
+    monkeypatch.setattr(tasks, "requery_for_scope", lambda *a: None)
+    monkeypatch.setattr(tasks, "coverage_for_scope",
+                        lambda *a: {"alternate": None, "up": None, "resets": None})
+    monkeypatch.setattr(ch, "collect", lambda *a: [])
+    monkeypatch.setattr(runs, "add_counts", lambda *a: None)
+    monkeypatch.setattr(runs, "refresh_spend", lambda *a: None)
+    caps._validate_step(None, None, "p", {}, {"vigil_run_id": "vr_x"})
+    assert seen["adjudicate"] is None and calls == []
+
+
 def test_root_cause_card_prose_is_redacted_and_no_name_hash_is_kept():
     from boss_engine.vigil import impact as im
     from boss_engine.vigil import rootcause

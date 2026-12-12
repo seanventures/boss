@@ -17,7 +17,7 @@ import {
 } from "@phosphor-icons/react";
 
 import {
-  NOISE_PROFILES, PREVIEW_PICKED_WORDS, SOURCE_KINDS, breachWords, getIn, groupsUrl, healthSkillsUrl, reportUrl, runCost, signalPreviews, signalSetUrl, thresholdWords,
+  NOISE_PROFILES, previewPickedText, SOURCE_KINDS, breachWords, getIn, groupsUrl, healthSkillsUrl, reportUrl, runCost, signalPreviews, signalSetUrl, thresholdWords,
   type ReportDoc, type ReportProblem, regionsUrl, scheduleOf, selectorText, settingsUrl, signalSetsUrl, sourcesUrl, storeHealthUrl,
   taskRunsUrl, taskUrl, tasksUrl, timezoneSuspect, withSuspect,
   type RegionSelector, type ResolvedSelector, type SettingsView, type SignalDraft, type SignalSet, type SourceKind, type TaskDefinition,
@@ -570,7 +570,7 @@ export function ThresholdPreview({ runId, signals, noise, onNoise, busy }: {
       {!doc && !report.error ? <p className="vg-note">Reading the preview…</p> : null}
       {preview?.regions?.length ? (
         <p className="vg-sub" data-testid="vg-new-preview-read">
-          Read {preview.regions.join(", ")}: {PREVIEW_PICKED_WORDS[preview.picked_by ?? ""] ?? "the first regions in run order"}.</p>
+          {previewPickedText(preview)}</p>
       ) : null}
       {doc ? (
         <div className="vg-table-wrap">

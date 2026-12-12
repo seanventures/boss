@@ -387,7 +387,9 @@ def _validate_step(connection, app_settings, project_id, context, inputs) -> dic
     feed = changes.collect(connection, app_settings, scope)
     settings = _settings_of(scope)
     adjudicate = None
-    if ADJUDICATOR is not None and settings.validator.adjudicate:
+    # A dry run is a preview: deterministic checks only, never an agent (no model spend, and it
+    # never queues behind or ahead of a real run's validator agents).
+    if ADJUDICATOR is not None and settings.validator.adjudicate and not scope.get("dry_run"):
         from . import engines
 
         engines.agent_engine("validator", settings)       # refuses a real model in tests
@@ -515,12 +517,23 @@ def _learn_step(connection, app_settings, project_id, context, inputs) -> dict[s
                     "its series; a confirmed root cause is written to the knowledge graph"}
 
 
+#: How long one pass of the demo load may write before it hands the step back (seconds). The
+#: step's lease is LEASE_SECONDS (120): a pass ends well inside it, waits a moment as a
+#: workflow WAIT (not an attempt), and the next pass carries on from the load's checkpoints.
+DEMO_PASS_S = 45
+
+
 def _demo_load_step(connection, app_settings, project_id, context, inputs) -> dict[str, Any]:
-    """Seed this Operations project's metric floor with the demo fleet. The load commits per
-    region and service on its own connections (millions of points never sit in this step's
-    transaction) and is idempotent, so a retried step writes the same points again."""
+    """Seed this Operations project's metric floor with the demo fleet, in passes that each end
+    inside the step's lease. The load commits per region and service on its own connections and
+    checkpoints as it goes (demo.load: resumable, never wiped first), so a pass cut short, a
+    lost lease or a retry carries on where it stopped and readers keep seeing the previous demo
+    until the new one is complete."""
+    import time as _time
+
     from sqlalchemy import text
 
+    from ..services.workflow_capability_runner import CapabilityWaitError
     from . import operations
     from .demo import load as demo_load
 
@@ -532,9 +545,14 @@ def _demo_load_step(connection, app_settings, project_id, context, inputs) -> di
     from ..db import get_engine
 
     got = demo_load.load_demo(get_engine(app_settings), project_id, weeks=weeks,
-                              actor="vigil-demo")
+                              actor="vigil-demo", deadline=_time.monotonic() + DEMO_PASS_S)
+    if not got.get("complete"):
+        raise CapabilityWaitError(
+            f"loading the demo fleet: {got['written']} of {got['of']} region and service "
+            "pairs written; carrying on", wait_seconds=1, kind="vigil_demo_load")
     return {"series": got["series"], "points": got["points"], "start": got["start"],
-            "end": got["end"], "regions": len(got["regions"]), "status": "succeeded"}
+            "end": got["end"], "regions": len(got["regions"]),
+            "removed_series": got["removed_series"], "status": "succeeded"}
 
 
 _HANDLERS = {
