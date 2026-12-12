@@ -63893,14 +63893,49 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/reports/{run_id}/versions:
+    get:
+      tags:
+      - vigil
+      summary: Report Versions
+      description: 'Every report version the run holds (v1 when it rendered, v2 after root cause, one
+
+        more per on-demand investigation), newest first, each with its formats and the URL
+
+        that serves it (GET /reports/{run_id}/{fmt}?version=N).'
+      operationId: get_v1_vigil_reports_run_id_versions_3f9705c9
+      parameters:
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Report Versions V1 Vigil Reports  Run Id  Versions Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/vigil/reports/{run_id}/{fmt}:
     get:
       tags:
       - vigil
       summary: Get Report
-      description: 'The run''s report (version N of its period) in one format, streamed from the store
+      description: 'The run''s report in one format: its current version, or ``?version=N`` for an earlier
 
-        after the permission check, exactly as the run''s file route streams it.'
+        one (GET /reports/{run_id}/versions lists them), streamed from the store after the
+
+        permission check, exactly as the run''s file route streams it.'
       operationId: get_v1_vigil_reports_run_id_fmt_4a6c4bd1
       parameters:
       - name: run_id
@@ -63915,6 +63950,14 @@ paths:
         schema:
           type: string
           title: Fmt
+      - name: version
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Version
       responses:
         '200':
           description: Successful Response
@@ -64301,6 +64344,58 @@ paths:
                 additionalProperties: true
                 type: object
                 title: Response Operations Project V1 Vigil Operations Project Post
+  /v1/vigil/getting-started:
+    get:
+      tags:
+      - vigil
+      summary: Getting Started
+      description: 'What a first visit needs: the Operations project (or none yet), whether the demo
+
+        fleet is loaded (and its load run), how many regions, sources, signal sets and tasks
+
+        exist, and whether this caller may set things up (vigil:manage).'
+      operationId: get_v1_vigil_getting_started_05ff0d9f
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Getting Started V1 Vigil Getting Started Get
+  /v1/vigil/demo-fleet:
+    post:
+      tags:
+      - vigil
+      summary: Load Demo Fleet
+      description: 'Make the Operations project if there is none and load the demo fleet into it (the
+
+        ``vigil_demo_fleet`` workflow, run by the worker; about two minutes). A load already
+
+        under way is returned rather than started twice.'
+      operationId: post_v1_vigil_demo_fleet_9137762c
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DemoFleetBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Load Demo Fleet V1 Vigil Demo Fleet Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/work-items/{work_item_id}/ticket-sync:
     get:
       tags:
@@ -98668,6 +98763,16 @@ components:
       - display_name
       - purpose
       title: DeliveryStatusChannelUpsertRequest
+    DemoFleetBody:
+      properties:
+        weeks:
+          type: integer
+          maximum: 8.0
+          minimum: 1.0
+          title: Weeks
+          default: 5
+      type: object
+      title: DemoFleetBody
     DepartmentCreateRequest:
       properties:
         project_id:

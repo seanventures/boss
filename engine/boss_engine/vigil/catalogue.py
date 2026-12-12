@@ -65,7 +65,33 @@ def entry(step: Callable[..., dict], from_input: Callable[[str], dict]) -> dict[
     }
 
 
+DEMO_KEY = "vigil_demo_fleet"
+
+
+def demo_entry(step: Callable[..., dict], from_input: Callable[[str], dict]) -> dict[str, Any]:
+    """``vigil_demo_fleet``: load the demo fleet (12 regions x 4 services, labelled incidents)
+    into the Operations project's metric floor, so a first Vigil task has data to review. Run by
+    the getting-started API (POST /v1/vigil/demo-fleet) or by hand."""
+    return {
+        "key": DEMO_KEY,
+        "name": "Load the Vigil demo fleet",
+        "description": "Seed the Operations project with the demo fleet's metrics (with known "
+                       "incidents) to try Vigil on.",
+        "objective": ("Write the demo fleet's five weeks of 5-minute metrics into this project's "
+                      "metric floor through BOSS's own write path, replacing an earlier demo "
+                      "load. No model is used and nothing leaves BOSS."),
+        "work_class": "any",
+        "requires": {"project_type": "operations"},
+        "more_tests": False,
+        "steps": [step("load", "vigil.demo_load", {
+            "weeks": {**from_input("weeks"), "default": 5}}, nxt=[])],
+    }
+
+
 FIELD_TEXT: dict[str, dict[str, Any]] = {
+    "weeks": {"type": "integer", "title": "Weeks of demo data (optional)",
+              "description": "How many weeks of history the demo fleet gets (the baseline needs "
+                             "four, plus the week under review).", "examples": [5]},
     "task_id": {"type": "string", "title": "Vigil task",
                 "description": "The Vigil task to run (Tasks). Its schedule starts this for you.",
                 "examples": ["vt_0123456789abcdef"]},
@@ -84,6 +110,12 @@ FIELD_TEXT: dict[str, dict[str, Any]] = {
     "sample": {"type": "integer", "title": "Dry-run sample (optional)",
                "description": "How many regions a dry run covers (the most important first).",
                "examples": [3]},
+}
+
+DEMO_BRIEF: dict[str, Any] = {
+    "directive": ("Load the demo?",
+                  "Seeds the Operations project with the demo fleet so a Vigil task has data."),
+    "example": {"title": "Demo fleet", "directive": "Load the Vigil demo fleet."},
 }
 
 BRIEF: dict[str, Any] = {

@@ -10,7 +10,10 @@
               no store path, no presigned URL ever reaches the browser),
               PUT /runs/{run_id}/legal-hold (admin, audited)
   store       GET /store/health (write, read back and delete a probe)
-  operations  POST /operations-project (the org's repo-less Operations project)
+  operations  POST /operations-project (the org's repo-less Operations project), GET
+              /getting-started (the empty state: project, demo fleet, what is set up), POST
+              /demo-fleet (make the project if needed and load the demo fleet, on the worker)
+  reports     GET /reports/{run_id}/versions, GET /reports/{run_id}/{fmt}[?version=N]
   S5 agents   POST /runs/{run_id}/problems/{problem_id}/investigate (root cause on demand, on the
               root-cause engine and model from settings), POST .../fix (a BOSS code task on the
               owning repository, the root-cause card as its brief), POST /runs/{run_id}/feedback
@@ -35,6 +38,7 @@ Stateless: every worker process reads the same database and the same store.
 from __future__ import annotations
 
 import mimetypes
+import re
 from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, HTTPException, Request
@@ -162,6 +166,10 @@ class FeedbackBody(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
+class DemoFleetBody(BaseModel):
+    weeks: int = Field(default=5, ge=1, le=8)
+
+
 class FixBody(BaseModel):
     repo: str = Field(default="", max_length=200)
     project: str = Field(default="", max_length=200)
@@ -260,6 +268,18 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
                        db=connection).allowed:
             return True
         return str(getattr(settings(), "authz_mode", "") or "").strip().lower() == "shadow"
+
+    def _allowed(request: Request, permission: Any) -> bool:
+        """May this caller do `permission` org-wide? Identity off means the permit decided."""
+        ctx = _ctx(request)
+        if ctx is None:
+            return True
+        from boss_engine.identity import authz
+        from boss_engine.identity.scope import ResolvedScope
+
+        with begin(engine) as c:
+            return bool(authz.check(ctx, permission.value, ResolvedScope.org_level(_org(request)),
+                                    db=c).allowed)
 
     def _fail(error: Exception):
         if isinstance(error, settings_store.VersionConflict):
@@ -936,17 +956,49 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
     _REPORT_FORMATS = {"json": "json", "html": "html", "markdown": "md",
                        "confluence": "confluence.xml"}
 
+    _VERSION_FILE = re.compile(r"^report/v([1-9][0-9]{0,3})\.(json|html|md|confluence\.xml)$")
+    _EXT_FORMAT = {ext: fmt for fmt, ext in _REPORT_FORMATS.items()}
+
+    @router.get("/reports/{run_id}/versions")
+    @permit(P.RUN_CONTENT_READ, scope=Scope.of("vigil_run", path="run_id"))
+    def report_versions(request: Request, run_id: str) -> dict[str, Any]:
+        """Every report version the run holds (v1 when it rendered, v2 after root cause, one
+        more per on-demand investigation), newest first, each with its formats and the URL
+        that serves it (GET /reports/{run_id}/{fmt}?version=N)."""
+        row = _content_row(request, run_id)
+        try:
+            _store, _prefix, manifest = _manifest(row)
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+        found: dict[int, dict[str, Any]] = {}
+        for f in manifest.files:
+            m = _VERSION_FILE.match(f["path"])
+            if m is None:
+                continue
+            v = int(m.group(1))
+            fmt = _EXT_FORMAT[m.group(2)]
+            item = found.setdefault(v, {"version": v, "formats": {}})
+            item["formats"][fmt] = {"bytes": int(f["bytes"]),
+                                    "url": f"/v1/vigil/reports/{run_id}/{fmt}?version={v}"}
+        current = int(row["version"])
+        out = [{**found[v], "current": v == current} for v in sorted(found, reverse=True)]
+        return {"run_id": run_id, "current": current, "versions": out}
+
     @router.get("/reports/{run_id}/{fmt}")
     @permit(P.RUN_CONTENT_READ, scope=Scope.of("vigil_run", path="run_id"))
-    def get_report(request: Request, run_id: str, fmt: str):
-        """The run's report (version N of its period) in one format, streamed from the store
-        after the permission check, exactly as the run's file route streams it."""
+    def get_report(request: Request, run_id: str, fmt: str, version: Optional[int] = None):
+        """The run's report in one format: its current version, or ``?version=N`` for an earlier
+        one (GET /reports/{run_id}/versions lists them), streamed from the store after the
+        permission check, exactly as the run's file route streams it."""
         ext = _REPORT_FORMATS.get(fmt)
         if ext is None:
             raise HTTPException(status_code=404, detail="a report is json, html, markdown or "
                                 "confluence")
         row = _run_row(run_id)
-        return _stream(request, run_id, f"report/v{int(row['version'])}.{ext}")
+        if version is not None and not 1 <= int(version) <= int(row["version"]):
+            raise HTTPException(status_code=404, detail=f"this run has report versions 1 to "
+                                f"{int(row['version'])}")
+        return _stream(request, run_id, f"report/v{int(version or row['version'])}.{ext}")
 
     # ── S5: root cause, fixes and feedback ──────────────────────────────────────────────────
     @router.post("/runs/{run_id}/problems/{problem_id}/investigate", status_code=202)
@@ -1240,6 +1292,33 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         try:
             with begin(engine) as c:
                 return {"project": operations.ensure(c, settings(), org, actor=_who(request))}
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    # ── getting started (the console's empty state) ─────────────────────────────────────────
+    @router.get("/getting-started")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def getting_started(request: Request) -> dict[str, Any]:
+        """What a first visit needs: the Operations project (or none yet), whether the demo
+        fleet is loaded (and its load run), how many regions, sources, signal sets and tasks
+        exist, and whether this caller may set things up (vigil:manage)."""
+        org = _org(request)
+        with begin(engine) as c:
+            got = operations.getting_started(c, org)
+        got["can_manage"] = _allowed(request, P.VIGIL_MANAGE)
+        return got
+
+    @router.post("/demo-fleet")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def load_demo_fleet(request: Request, body: DemoFleetBody) -> dict[str, Any]:
+        """Make the Operations project if there is none and load the demo fleet into it (the
+        ``vigil_demo_fleet`` workflow, run by the worker; about two minutes). A load already
+        under way is returned rather than started twice."""
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return operations.load_demo_fleet(c, settings(), org, actor=_who(request),
+                                                  weeks=body.weeks)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 

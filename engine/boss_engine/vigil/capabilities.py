@@ -91,6 +91,12 @@ DECLARATIONS: tuple[dict[str, Any], ...] = (
          summary="Record feedback for tuning, seal the run folder and close the run.",
          risk_tier=0, optional_inputs=("vigil_run_id",),
          produces=("status", "files", "expires_at"), typical_minutes=1, **_COMMON),
+    dict(key="vigil.demo_load", label="Load the demo fleet",
+         summary="Write the demo fleet's metrics (12 regions, 4 services, labelled incidents) "
+                 "into this Operations project's metric floor, replacing an earlier demo load.",
+         risk_tier=0, optional_inputs=("weeks",),
+         produces=("series", "points", "start", "end", "regions", "status"),
+         typical_minutes=3, **_COMMON),
 )
 
 
@@ -277,6 +283,15 @@ def _fan_in_step(connection, app_settings, project_id, context, inputs) -> dict[
     counts = {k: got[k] for k in ("findings", "peer_findings", "problems", "resolved",
                                   "regions_collected") if k in got}
     runs.add_counts(connection, run_id, counts)
+    traffic = got.get("traffic") or {}
+    if traffic and not scope.get("dry_run"):
+        # Each real run measures every collected region's traffic and refreshes its weight, so
+        # "Top N by traffic" and the traffic-weighted roll-ups follow the real load. A dry run
+        # changes nothing in the catalogue.
+        from . import regions as rg
+
+        refreshed = rg.refresh_traffic(connection, str(scope["org_id"]), traffic)
+        counts = {**counts, "traffic_weights_updated": refreshed["updated"]}
     return counts
 
 
@@ -420,12 +435,34 @@ def _learn_step(connection, app_settings, project_id, context, inputs) -> dict[s
                     "its series; a confirmed root cause is written to the knowledge graph"}
 
 
+def _demo_load_step(connection, app_settings, project_id, context, inputs) -> dict[str, Any]:
+    """Seed this Operations project's metric floor with the demo fleet. The load commits per
+    region and service on its own connections (millions of points never sit in this step's
+    transaction) and is idempotent, so a retried step writes the same points again."""
+    from sqlalchemy import text
+
+    from . import operations
+    from .demo import load as demo_load
+
+    row = connection.execute(text("SELECT project_type FROM projects WHERE id = :p"),
+                             {"p": project_id}).first()
+    if row is None or row[0] != operations.TYPE:
+        raise ValueError("the demo fleet loads only into an Operations project")
+    weeks = int(inputs.get("weeks") or 5)
+    from ..db import get_engine
+
+    got = demo_load.load_demo(get_engine(app_settings), project_id, weeks=weeks,
+                              actor="vigil-demo")
+    return {"series": got["series"], "points": got["points"], "start": got["start"],
+            "end": got["end"], "regions": len(got["regions"]), "status": "succeeded"}
+
+
 _HANDLERS = {
     "vigil.scope": _scope_step, "vigil.collect_region": _collect_step,
     "vigil.fan_in": _fan_in_step, "vigil.validate": _validate_step,
     "vigil.impact": _impact_step, "vigil.render": _render_step,
     "vigil.publish": _publish_step, "vigil.root_cause": _root_cause_step,
-    "vigil.learn": _learn_step,
+    "vigil.learn": _learn_step, "vigil.demo_load": _demo_load_step,
 }
 
 #: S5's hooks: the validator agent's adjudication of disagreements (``vigil.validator``) and the
