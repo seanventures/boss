@@ -12,9 +12,10 @@ stays inconclusive and says why: never a guessed verdict.
 """
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
-from .verify import Verdict
+if TYPE_CHECKING:  # verify imports numpy; this module is imported at API boot
+    from .verify import Verdict
 
 #: At most this many disagreements are put to the agent in one run; the rest stay inconclusive.
 MAX_PER_RUN = 25
@@ -49,6 +50,7 @@ def adjudicate(connection: Any, app_settings: Any, project_id: str, folder: Any,
     """The agent's verdicts on the disagreements it was asked about (``open_``)."""
     from . import agents
     from .settings import VigilSettings
+    from .verify import Verdict
 
     settings = VigilSettings.from_dict(scope.get("settings") or {})
     engine, model = settings.validator.engine, settings.validator.model

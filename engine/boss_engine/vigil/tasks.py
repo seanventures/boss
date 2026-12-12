@@ -322,7 +322,7 @@ def validate_definition(connection: Any, org_id: str, definition: Mapping[str, A
     if not isinstance(hm, Mapping):
         raise TaskError("health_model is {standard: true, skills: [...]}")
     skills = []
-    from .health import validate_skill
+    from .health_schema import validate_skill
 
     for sk in list(hm.get("skills") or []):
         if isinstance(sk, str):

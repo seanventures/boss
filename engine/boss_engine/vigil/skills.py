@@ -300,7 +300,7 @@ def secret_problems(doc: Any, path: str = "") -> list[str]:
 
 def validate(doc: Mapping[str, Any]) -> list[str]:
     """Every problem with a (normalised) health-skill document; empty when it can go live."""
-    from .health import validate_skill
+    from .health_schema import validate_skill
 
     p: list[str] = []
     if doc.get("kind") != KIND:
