@@ -488,7 +488,10 @@ def log_turns(engine_db: Any, agent_run_id: str, project_id: str, step_ctx: Mapp
             args = t.get("args")
             short = ""
             if isinstance(args, Mapping):
-                short = " · ".join(f"{k}={str(v)[:30]}" for k, v in list(args.items())[:3])
+                # Each value REDACTED WHOLE, then shortened (a value cut first could leave part of
+                # an email or a token the redactor no longer recognises).
+                short = " · ".join(f"{runlog.clip(k, 40)}={runlog.clip(v, 30)}"
+                                   for k, v in list(args.items())[:3])
             log.line(f"{label} {subject} · tool {tool}" + (f" · {short}" if short else ""),
                      agent_run=agent_run_id, **({"problem": subject} if kind != "val" else {"finding": subject}))
             n += 1

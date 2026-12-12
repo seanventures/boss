@@ -311,3 +311,35 @@ def test_a_waiting_step_says_so_once_however_many_ticks(folder, monkeypatch):
     lines = runlog.read(store, prefix)["lines"]
     assert [r["msg"] for r in lines] == ["validate waiting · the validator agent is working (job arun_1)"]
     assert runlog.read(store, prefix, after=first["cursor"])["lines"] == []      # never re-sent
+
+
+def test_tool_arguments_in_the_turn_summary_are_redacted_before_they_are_shortened(folder, monkeypatch):
+    from contextlib import contextmanager
+
+    from boss_engine.vigil import jobs, runs
+
+    store, prefix = folder
+    secretish = "Bearer abcdef0123456789abcdef0123456789"
+    transcript = [{"kind": "tool_call", "tool": "ticket_search",
+                   "args": {"reporter": "a.very.long.person.name@example.com", "auth": secretish, "q": "nginx"}}]
+
+    class Conn:
+        def execute(self, *a, **k):
+            return type("R", (), {"mappings": lambda self: type("M", (), {"first": lambda self: {
+                "status": "completed", "transcript": transcript, "usage": {}}})()})()
+
+    class Engine:
+        @contextmanager
+        def begin(self):
+            yield Conn()
+
+    monkeypatch.setattr(runs, "row", lambda c, rid, **k: {"run_id": rid, "deleted_at": None})
+    monkeypatch.setattr(runs, "folder_of", lambda settings, r, **k: (store, prefix))
+    jobs.log_turns(Engine(), "arun_9", "operations", {"vigil_key": "vr_1:rc:P-1"})
+    tool_line = runlog.read(store, prefix)["lines"][0]["msg"]
+    assert tool_line.startswith("root cause P-1 · tool ticket_search")
+    # Cut to 30 first, this email read "a.very.long.person.name@exampl", which no redactor knows.
+    for leak in ("a.very.long.person", "exampl", "abcdef0123"):
+        assert leak not in tool_line
+    assert "q=nginx" in tool_line
+
