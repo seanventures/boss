@@ -288,6 +288,17 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
                             "why": c["title"], "severity": c["severity"]})
 
     models = health.get("models") or [health.get("model") or {}]
+    # WHAT ROOT CAUSE READS (acceptance D-11): each health model the scores used, with the
+    # services it covers and its investigation context (repos, logs, hosts by reference,
+    # runbooks, owners) from the task's skills, so the problem screen shows where root cause
+    # looks. References only: a skill never holds a credential.
+    skills_by_name = {str(sk.get("name")): sk for sk in
+                      (scope.get("health_model") or {}).get("skills") or []
+                      if isinstance(sk, Mapping)}
+    models = [{**m, **{k: skills_by_name[str(m.get("name"))].get(k)
+                       for k in ("services", "investigate", "skill_key")
+                       if skills_by_name[str(m.get("name"))].get(k) is not None}}
+              if str(m.get("name")) in skills_by_name else dict(m) for m in models]
     method = {
         "pipeline": "scope, per-region collect/profile/detect, peers, grouping, health, "
                     "validation, impact, render",

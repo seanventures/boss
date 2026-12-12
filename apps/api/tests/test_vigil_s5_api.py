@@ -289,3 +289,38 @@ def test_the_demo_task_runs_end_to_end_with_agents_tickets_root_cause_and_feedba
     assert js["version"] == 3
     fix = client.post(f"/v1/vigil/runs/{vrid}/problems/{checkout['id']}/fix", json={})
     assert fix.status_code == 422 and "project" in fix.text   # the demo skill names no project
+
+    # Acceptance D-15: Investigate uses the root-cause engine and model set NOW, not the run's.
+    # Acceptance D-10: an Investigate that finds no root cause makes no new report version.
+    from boss_engine.vigil import agents
+
+    real_run = agents.run_agent
+    asked = []
+
+    def recording(*a, **k):
+        asked.append((k.get("role"), k.get("engine"), k.get("model")))
+        return real_run(*a, **k)
+
+    put = client.put("/v1/vigil/settings", json={"settings": {
+        "root_cause": {"engine": "scripted", "model": "scripted-v1"}}})
+    assert put.status_code == 200, put.text
+    import pytest as _pt
+
+    mp = _pt.MonkeyPatch()
+    try:
+        mp.setattr(agents, "run_agent", recording)
+        again = client.post(f"/v1/vigil/runs/{vrid}/problems/{checkout['id']}/investigate")
+        assert again.status_code == 200, again.text
+        assert ("root_cause", "scripted", "scripted-v1") in asked, asked
+        assert again.json()["report_version"] == 4
+        mp.setattr(agents, "run_agent", lambda *a, **k: agents.Answer(
+            {}, "", "the agent run ended 'budget_wait'", "scripted", "scripted-v1", "arun_x",
+            status="budget_wait", answered=False))
+        empty = client.post(f"/v1/vigil/runs/{vrid}/problems/{checkout['id']}/investigate")
+        assert empty.status_code == 200, empty.text
+        body = empty.json()
+        assert body["report_version"] == 4 and body["card"]["status"] == "incomplete"
+        assert "budget_wait" in body["card"]["summary"] and body["card"]["agent_run_id"] == "arun_x"
+        assert client.get(f"/v1/vigil/reports/{vrid}/json").json()["version"] == 4
+    finally:
+        mp.undo()

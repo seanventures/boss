@@ -39,7 +39,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 SCHEMA = "vigil_root_cause.v1"
 #: A change this long before a problem starts is offered as context.
-CHANGE_LEAD_S = 6 * 3600
+CHANGE_LEAD_S = 24 * 3600
 #: What one investigation is assumed to cost before it runs (for the budget check) when the
 #: engine reports no cost of its own; refined by what earlier cards in the run really cost.
 ESTIMATE_USD = 0.5
@@ -140,7 +140,24 @@ def context_for(connection: Any, folder: Any, scope: Mapping[str, Any],
     services = list(problem.get("services") or [])
     start, end = int(problem["start"]), int(problem["end"])
     feed = (pl.read_json(folder, "changes.json") or {}).get("changes") or []
-    changes = [dict(c) for c in feed if start - CHANGE_LEAD_S <= int(c.get("at") or 0) <= end]
+    # The changes around the window, those naming the problem's services or regions FIRST
+    # (acceptance D-11: a leak's release must reach the agent).
+    regions = set(problem.get("regions") or [])
+
+    def _names(c: Mapping[str, Any], key: str) -> set[str]:
+        v = c.get(key)
+        return set(v) if isinstance(v, (list, tuple)) else ({str(v)} if v else set())
+
+    changes = []
+    for c in feed:
+        if not start - CHANGE_LEAD_S <= int(c.get("at") or 0) <= end:
+            continue
+        svc, reg = _names(c, "service"), _names(c, "region")
+        match = bool((svc & set(services)) or (reg & regions))
+        if (svc and not svc & set(services) and "*" not in svc) and not match:
+            continue                                   # another service's change
+        changes.append({**dict(c), "matches_problem": match})
+    changes.sort(key=lambda c: (not c["matches_problem"], int(c.get("at") or 0)))
     logs = pl.read_json(folder, f"logs/{pl.fs_name(problem['id'])}.json")
     impact = pl.read_json(folder, "impact.json") or {}
     if logs is None and connection is not None:
@@ -224,9 +241,13 @@ def card_from(answer: Any, problem: Mapping[str, Any], facts: Mapping[str, Any],
     return {
         "schema": SCHEMA, "problem_id": problem["id"], "title": facts["problem"].get("title"),
         "status": "proposed" if complete else "incomplete",
+        # Why there is no card, in the agent's own terms (its run's status, its reason), and
+        # the agent run itself, so a person can open what it did.
+        "agent_reason": "" if complete else str(getattr(answer, "reason", "") or ""),
+        "agent_run_status": str(getattr(answer, "status", "") or ""),
         "cause": cause, "first_failure": first, "impact": impact,
         "summary": " → ".join(x for x in (cause, first, impact) if x)
-                   or "the agent gave no root cause",
+                   or f"no root cause: {getattr(answer, 'reason', '') or 'the agent gave none'}",
         "evidence": _clean_evidence(f.get("evidence")),
         "confidence": confidence,
         "suggested_fix": str(f.get("suggested_fix") or "").strip()[:800],
@@ -241,11 +262,11 @@ def card_from(answer: Any, problem: Mapping[str, Any], facts: Mapping[str, Any],
     }
 
 
-def _failed_card(problem_id: str, why: str, settings: Any) -> dict[str, Any]:
+def _failed_card(problem_id: str, why: str, rc: Any) -> dict[str, Any]:
     return {"schema": SCHEMA, "problem_id": problem_id, "status": "failed",
             "summary": f"root cause could not run: {why[:200]}", "cause": "", "first_failure": "",
             "impact": "", "evidence": [], "confidence": None, "suggested_fix": "",
-            "engine": settings.root_cause.engine, "model": settings.root_cause.model,
+            "engine": rc.engine, "model": rc.model, "agent_reason": why[:300],
             "cost": None, "generated_at": int(time.time())}
 
 
@@ -264,7 +285,7 @@ ASK = ("ROOT CAUSE. Find the root cause of this validated Operation Vigil proble
 
 def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[str, Any],
                 problem_ids: Sequence[str], *, on_demand: bool = False,
-                actor: str = "vigil") -> dict[str, Any]:
+                actor: str = "vigil", root_cause: Any = None) -> dict[str, Any]:
     """Investigate ``problem_ids`` in order within the budget; write each card to
     ``rca/<problem>.json``. Returns {investigated, cards, skipped, spent_usd, tokens}."""
     from . import agents
@@ -273,7 +294,12 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
     from .validator import health_skill_keys
 
     settings = VigilSettings.from_dict(scope.get("settings") or {})
-    rc = settings.root_cause
+    # ``root_cause``: the CURRENT setting for an on-demand Investigate (acceptance D-15); a run
+    # step uses the settings the run started with.
+    rc = root_cause or settings.root_cause
+    from .engines import refuse_real_in_tests
+
+    refuse_real_in_tests(rc.engine, "root_cause")
     version = int(scope.get("report_version") or 1)
     doc = pl.read_json(folder, f"report/v{_latest_version(folder, version)}.json") or {}
     cards = {c["id"]: c for c in cards_of(doc)}
@@ -283,14 +309,24 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
 
     # The run's requester/owner names, recomputed in memory (never kept in the folder).
     hashes = run_name_hashes(connection, app_settings, scope) if connection is not None else []
-    spent, tokens, done, skipped = 0.0, 0, [], []
+    # A RETRIED STEP NEVER SPENDS TWICE (#546 review): what this run already spent on root
+    # cause (every card and failed attempt in its folder) counts against the budget, and a
+    # problem that already has a card from this run is not investigated again by the step.
+    prior = spent_in_run(folder)
+    spent, tokens, done, skipped, reused = 0.0, 0, [], [], []
     out_cards = {}
     for pid in problem_ids:
         if pid not in problems or pid not in cards:
             skipped.append({"problem_id": pid, "why": "no such problem in this report"})
             continue
+        existing = pl.read_json(folder, f"rca/{pl.fs_name(pid)}.json")
+        if not on_demand and isinstance(existing, dict) and existing.get("problem_id") == pid:
+            out_cards[pid] = existing
+            reused.append(pid)
+            continue
         est = max(ESTIMATE_USD if not done else spent / len(done), 0.0)
-        if not on_demand and spent + est > float(rc.budget_usd) and float(rc.budget_usd) >= 0:
+        if not on_demand and prior + spent + est > float(rc.budget_usd) \
+                and float(rc.budget_usd) >= 0:
             skipped.append({"problem_id": pid,
                             "why": f"the root-cause budget (${rc.budget_usd:.2f}) would be "
                                    "exceeded; investigate it on demand"})
@@ -306,16 +342,42 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
                 actor=actor, max_steps=16)
             card = card_from(ans, problems[pid], facts, hashes)
         except Exception as error:  # noqa: BLE001 — the card says why; the run goes on
-            card = _failed_card(pid, str(error), settings)
-        folder.put(f"rca/{pl.fs_name(pid)}.json", pl.dumps(card))
+            card = _failed_card(pid, str(error), rc)
+        path = f"rca/{pl.fs_name(pid)}.json"
+        earlier = pl.read_json(folder, path)
+        if (card.get("status") != "proposed" and isinstance(earlier, dict)
+                and earlier.get("status") in ("proposed", "confirmed")):
+            # A failed attempt never replaces a root cause the report already shows; it is kept
+            # beside it, so a person can still see why the attempt failed.
+            folder.put(f"rca/attempts/{pl.fs_name(pid)}-{int(card.get('generated_at') or 0)}.json",
+                       pl.dumps(card))
+        else:
+            folder.put(path, pl.dumps(card))
         out_cards[pid] = card
         cost = card.get("cost") or {}
         spent += float(cost.get("usd") or 0)
         tokens += int(cost.get("tokens") or 0)
         done.append(pid)
-    return {"investigated": done, "cards": out_cards, "skipped": skipped,
+    return {"investigated": done, "reused": reused, "cards": out_cards, "skipped": skipped,
             "spent_usd": round(spent, 6), "tokens": tokens, "engine": rc.engine,
             "model": rc.model}
+
+
+def spent_in_run(folder: Any) -> float:
+    """Dollars this run already spent on root cause: every card and failed attempt it holds."""
+    import json as _json
+
+    total = 0.0
+    base = f"{folder.prefix}/rca/"
+    for item in folder.store.list(folder.prefix):
+        if not (item.key.startswith(base) and item.key.endswith(".json")):
+            continue
+        try:
+            card = _json.loads(folder.store.read(item.key))
+        except Exception:  # noqa: BLE001 — an unreadable card counts as nothing
+            continue
+        total += float(((card or {}).get("cost") or {}).get("usd") or 0)
+    return total
 
 
 def _latest_version(folder: Any, version: int) -> int:
@@ -357,7 +419,10 @@ def run_step(connection: Any, app_settings: Any, folder: Any, scope: Mapping[str
                            "skipped": got["skipped"], "engine": got["engine"],
                            "model": got["model"], "root_cause_usd": got["spent_usd"],
                            "root_cause_tokens": got["tokens"], "status": "succeeded"}
-    if got["investigated"]:
+    # ONLY A ROOT CAUSE MAKES A NEW REPORT VERSION (acceptance D-10): attempts that produced no
+    # card leave the report as it was; their cards still say why.
+    if any((got["cards"].get(pid) or {}).get("status") == "proposed"
+           for pid in got["investigated"]):
         out.update(rerender(connection, folder, scope,
                             run or {"vigil_run_id": folder.manifest.run_id,
                                     "workflow_run_id": scope.get("workflow_run_id") or ""}))
@@ -382,15 +447,22 @@ def on_demand(connection: Any, app_settings: Any, org_id: str, run_id: str, prob
     scope = pl.read_json(folder, "scope.json") or {}
     if scope.get("dry_run"):
         raise RootCauseError("a dry run's problems are not investigated", 409)
+    from . import settings_store
+
+    # THE ENGINE AND MODEL SET NOW, not the ones the run started with (acceptance D-15): a
+    # person who switched root cause to another engine and pressed Investigate gets that one.
+    current = settings_store.resolved(connection, org_id).root_cause
     got = investigate(connection, app_settings, folder, scope, [problem_id], on_demand=True,
-                      actor=actor)
+                      actor=actor, root_cause=current)
     if got["skipped"]:
         raise RootCauseError(got["skipped"][0]["why"], 404)
-    out = {"problem_id": problem_id, "card": got["cards"].get(problem_id),
-           "engine": got["engine"], "model": got["model"]}
-    out.update(rerender(connection, folder, scope, {"vigil_run_id": run_id,
-                                                    "workflow_run_id": scope.get(
-                                                        "workflow_run_id") or ""}))
+    card = got["cards"].get(problem_id) or {}
+    out = {"problem_id": problem_id, "card": card, "engine": got["engine"],
+           "model": got["model"], "report_version": int(row.get("version") or 1)}
+    if card.get("status") == "proposed":
+        out.update(rerender(connection, folder, scope, {"vigil_run_id": run_id,
+                                                        "workflow_run_id": scope.get(
+                                                            "workflow_run_id") or ""}))
     runs.amend_close(connection, folder)
     emit_event(connection, str(row["project_id"]), "vigil.root_cause_investigated", actor,
                "vigil_run", run_id, {"problem_id": problem_id, "engine": got["engine"],

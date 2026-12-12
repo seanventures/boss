@@ -57,6 +57,56 @@ def _unwrapped_final(text: str) -> str:
     return protocol_reply.prose_of_final(obj) or str(obj.get("thought") or "").strip() or text
 
 
+#: The marker agent_steps.OUTCOME_ASK puts in an agent step's ask, and the line that lists
+#: the fields the step asked for (agent_steps.run). Only a conversation carrying the marker asked
+#: for a structured answer.
+_STRUCTURED_MARK = "WHEN YOU HAVE FINISHED, end your reply with a JSON object"
+_ALSO_KEYS = re.compile(r"also include these keys:\n((?:  [A-Za-z_][A-Za-z0-9_]*\n?)+)")
+_OUTCOME_KEYS = ("outcome", "reason", "needs")
+
+
+def asked_fields(messages: list[dict]) -> frozenset:
+    """The answer fields this conversation ASKED for: the agent step's outcome keys and the
+    fields it named (``produces``) — empty for every other caller (chat, deciders, plans)."""
+    for m in messages or ():
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        text = m.get("content") if isinstance(m.get("content"), str) else ""
+        if _STRUCTURED_MARK not in text:
+            continue
+        named = set(_OUTCOME_KEYS)
+        for block in _ALSO_KEYS.findall(text):
+            named |= {ln.strip() for ln in block.splitlines() if ln.strip()}
+        return frozenset(named)
+    return frozenset()
+
+
+def _with_answer_fields(final: str, obj: dict, asked: frozenset = frozenset()) -> str:
+    """THE STRUCTURED ANSWER SURVIVES THE PROTOCOL — FOR A CALLER THAT ASKED FOR ONE (Operation
+    Vigil acceptance, 2026-12-12).
+
+    An agent step asks its agent to end with ONE JSON object: its outcome and the fields the step
+    needs (agent_steps.OUTCOME_ASK, ``produces``). On a CLI brain the model answers inside the
+    tool protocol and puts those keys BESIDE "thought" and "final"; only "final" was kept, so every
+    declared outcome and asked-for field was lost (every Vigil root cause, Codex and Claude).
+
+    Only the keys the conversation ASKED for (``asked``, from ``asked_fields``) are appended, as
+    one JSON object — never anything else, and nothing at all for a caller that asked for no
+    structured answer (a chat's "confidence", a plan's "status" stay out of the reply)."""
+    if not asked or {"action", "confidence"} <= set(obj):
+        return final                      # no structured answer asked for; or a decision
+    extra = {k: v for k, v in obj.items() if k in asked and k not in protocol_reply.PROTOCOL_KEYS}
+    if not extra:
+        return final
+    tail = _first_json_object(final[final.rfind("{"):]) if "{" in final else None
+    if isinstance(tail, dict) and set(extra) <= set(tail):
+        return final
+    whole = _first_json_object(final) if final.strip().startswith(("{", "```")) else None
+    if isinstance(whole, dict) and set(extra) <= set(whole):
+        return final
+    return f"{final}\n{json.dumps(extra)}" if final.strip() else json.dumps(extra)
+
+
 def _first_json_object(text: str) -> Optional[dict]:
     """Best-effort extraction of the first balanced {...} JSON object."""
     s = _strip_fences(text)
@@ -224,7 +274,8 @@ class CliChatBrain:
             return (
                 "You are the reasoning core of BOSS, an autonomous operations system. "
                 "Continue the conversation below and provide your complete final answer "
-                "as plain text (no JSON, no preamble).\n\n"
+                "as plain text, with no preamble. If the conversation asks you to end with a "
+                "JSON object, end with exactly that JSON object.\n\n"
                 f"=== CONVERSATION ===\n{convo}\n=== END ===\n\nYour final answer:"
             )
         return (
@@ -259,7 +310,9 @@ class CliChatBrain:
             "- You have NO tools of your own here. Do not read files, search, or run "
             "commands yourself — you cannot, and attempting it wastes the turn. The tools "
             "listed above are executed by BOSS after you name them in JSON.\n"
-            "- Keep 'thought' short. Put the actual deliverable in 'final'.\n\n"
+            "- Keep 'thought' short. Put the actual deliverable in 'final'. If the "
+            "conversation asks you to end with a JSON object (an outcome and named fields), "
+            "make 'final' that JSON object itself.\n\n"
             f"=== CONVERSATION SO FAR ===\n{convo}\n=== END CONVERSATION ===\n\n"
             "Reply now with exactly one JSON object for the next step. Output the JSON "
             "directly as your message — do not attempt to use any tool of your own to do it:"
@@ -411,9 +464,11 @@ class CliChatBrain:
             # reached the person as the reply (battle test, retry-existing-step). Its "final"
             # is the answer; a call it can no longer make is dropped and its thought kept.
             text_out = _unwrapped_final(result_text)
+            structure = protocol_reply.parse(result_text)
+            if structure and protocol_reply.PROTOCOL_KEYS & set(structure):
+                text_out = _with_answer_fields(text_out, structure, asked_fields(messages))
             message = {"content": text_out, "tool_calls": None,
                        "raw": {"role": "assistant", "content": text_out}}
-            structure = protocol_reply.parse(result_text)
             if structure and protocol_reply.PROTOCOL_KEYS & set(structure):
                 # The loop must know this was a decision structure, not an answer: its thought
                 # is not one (agent/engine_agent.py asks again for prose).
@@ -469,6 +524,7 @@ class CliChatBrain:
             final = thought or result_text
         if not isinstance(final, str):
             final = json.dumps(final)
+        final = _with_answer_fields(final, obj, asked_fields(messages))
         return (
             {"content": final, "tool_calls": None,
              "raw": {"role": "assistant", "content": final}},

@@ -291,6 +291,28 @@ PREFIXES: dict[str, Rule] = {
 #: while customer data/resource access (`grant_builder_authority`), boundary adapters,
 #: production releases, credentials, two-person tiers, and explicit stops still ask.
 PERSON_ONLY_ACTIONS: frozenset[str] = frozenset()
+def person_only(rec: Mapping[str, Any]) -> Optional[str]:
+    """Why a PERSON must answer this card whatever the autonomy policy says, or None.
+
+    OPERATION VIGIL HEALTH SKILLS (BUILD decision 9, acceptance 2026-12-12): every change to a
+    health skill — drafted with BOSS, imported, or synced from a repository — is a diff a
+    person approves. The default autonomy policy approved them in about a minute
+    (human_reviewed: false) and an empty draft went live. Recognised by the CONTENT the card
+    would activate (its body is a `kind: health_model` document), not by a reason string a
+    producer could leave out."""
+    action = str(rec.get("action") or "")
+    if action in PERSON_ONLY_ACTIONS:
+        return "it changes the agents production work runs with; a person approves it"
+    if action == "activate_authored_skill":
+        proposed = rec.get("proposed") if isinstance(rec.get("proposed"), Mapping) else {}
+        from ..vigil.skills import is_health_model
+
+        if is_health_model(str(proposed.get("knowledge") or "")):
+            return ("it changes an Operation Vigil health skill: a person approves every "
+                    "health-skill change, whatever the autonomy policy")
+    return None
+
+
 #: What a SETTING (the autonomy policy's approve_by_policy) never approves.
 #: A workflow BOSS designed (BOSSAPP-1572) is never approved by a setting: BOSS designed it.
 SETTING_NEVER_APPROVES = PERSON_ONLY_ACTIONS | frozenset({"review_architecture",
@@ -551,9 +573,9 @@ def route(connection: Any, decision: Mapping[str, Any], *, policy: Any = None) -
         # environment.
         return Route("ask", ASK_PROD_RELEASE, f"a tier-{two} card needs two people to approve "
                      "it (the two-person rule)", rule.agent, rule.undo, policy=pol)
-    if action in PERSON_ONLY_ACTIONS:
-        return Route("ask", ASK_PROD_RELEASE, "it changes the agents production work runs "
-                     "with; a person approves it", rule.agent, rule.undo, policy=pol)
+    only = person_only(rec)
+    if only:
+        return Route("ask", ASK_PROD_RELEASE, only, rule.agent, rule.undo, policy=pol)
     cls = rule.cls
     # Dynamic classes a card's own facts decide.
     if action == "execute_agent_tool" and str(rec.get("tool") or "") != "publish_document":

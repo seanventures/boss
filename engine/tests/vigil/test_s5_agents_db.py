@@ -184,3 +184,46 @@ def test_a_repo_sourced_health_skill_update_goes_through_the_agent_and_a_person(
         note = c.execute(text("SELECT recommendation FROM decisions WHERE id = :d"),
                          {"d": got["decision_id"]}).scalar()
     assert "vigil_skill_author" in str(note)
+
+
+def test_vigil_agents_commit_their_own_runs_and_two_in_one_step_both_answer(pg, ops):
+    """Acceptance D-01: an agent run is driven on its own connection and committed at every
+    checkpoint — visible from another connection while the step's transaction is still open,
+    and a second agent in the same step answers too."""
+    from boss_engine.vigil import agents
+
+    oid, pid = ops
+    with pg.begin() as c:
+        first = agents.run_agent(c, get_settings(), pid, role="validator", engine="scripted",
+                                 model="", ask="VALIDATOR. Decide.", facts=_facts(),
+                                 produces=["verdict", "reason"])
+        with pg.connect() as other:
+            seen = other.execute(text("SELECT status FROM agent_runs WHERE id = :r"),
+                                 {"r": first.agent_run_id}).scalar()
+        second = agents.run_agent(c, get_settings(), pid, role="validator", engine="scripted",
+                                  model="", ask="VALIDATOR. Decide.", facts=_facts(),
+                                  produces=["verdict", "reason"])
+    assert seen is not None, "the agent run was not committed on its own"
+    assert first.answered and second.answered
+    assert first.fields["verdict"] == second.fields["verdict"] == "confirmed"
+
+
+def test_a_health_skill_change_always_waits_for_a_person(pg, ops):
+    """Acceptance D-02: whatever the autonomy policy, a health-skill decision is answered by a
+    person — dev autonomy asks, and no setting approves it."""
+    from boss_engine.services import autonomy_gate, decisions
+    from boss_engine.vigil import skills as hs
+
+    oid, pid = ops
+    with pg.begin() as c:
+        got = hs.import_text(c, get_settings(), oid, actor="person:test",
+                             text=hs.demo_skill_text())
+        row = dict(c.execute(text("SELECT * FROM decisions WHERE id = :d"),
+                             {"d": got["decision_id"]}).mappings().one())
+        route = autonomy_gate.route(c, row)
+        approved = decisions.approve_by_policy(c, got["decision_id"], project_id=pid,
+                                               actor="autonomy", note="policy")
+        status = c.execute(text("SELECT status FROM decisions WHERE id = :d"),
+                           {"d": got["decision_id"]}).scalar()
+    assert route.answer == "ask" and "health skill" in route.why, route
+    assert approved is False and status == "pending"
