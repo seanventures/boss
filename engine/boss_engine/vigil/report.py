@@ -455,7 +455,7 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
         },
     }
     from . import report_links
-    doc["noc_review"] = impact.get("noc_review", {})
+    doc["upstream_review"] = impact.get("upstream_review", {})
     report_links.attach(doc, scope)
     from .customer_evidence import correlations
     doc["customer_impact"] = correlations(doc)

@@ -1,29 +1,14 @@
 """Weekly ticket origin and service attribution, independent of anomaly detection."""
 import re
 
-from . import incident_evidence
+from . import channels, incident_evidence
 from .impact import _region_reason, mapping_of
 
 
-def filing_channel(description, channel, support_case=""):
-    channel = channel.strip().casefold()
-    if channel in {"alarm", "monitoring", "autocut", "automated"}:
-        return "Autocut"
-    if channel in {"mos", "support case", "customer support"} or re.fullmatch(r"(?:SR[ #:-]*)?\d[\d-]{5,}", support_case.strip(), re.I):
-        return "MOS"
-    if channel in {"manual", "human", "customer"}:
-        return "Manual"
-    if (
-        re.search(r"(?im)^\*?alarm url\*?\s*:", description)
-        and re.search(r"(?im)^\*?alarm status\*?\s*:", description)
-    ):
-        return "Autocut"
-    if channel in {"customer", "customer support", "support case"} or re.search(
-        r"(?im)^\s*(?:the customer (?:reported|reports)|we are experiencing (?:users?|customers?)|customer reported)\b",
-        description,
-    ):
-        return "Customer-reported"
-    return "Unclassified"
+def filing_channel(description, channel, support_case="", config=None):
+    """The neutral filing channel (vigil.channels): Alarm-filed, Support case, Manual or
+    Unclassified, by the org's own ``channels`` config."""
+    return channels.classify(description, channel, support_case, config)
 
 
 def traffic_driver(cause):
@@ -40,14 +25,17 @@ def traffic_driver(cause):
     return False
 
 
-def attributed_nocs(context, scope, tickets, hashes):
-    """Only a structured attribution or service RCA explicitly naming the upstream incident qualifies."""
+def attributed_upstream(context, scope, tickets, hashes):
+    """Upstream operations incidents related to the scoped services. Only a structured
+    attribution or a service RCA explicitly naming the upstream incident qualifies; a region
+    is always required (``require_region`` defaults to true), and an unrestricted run never
+    names a restricted region's incident."""
     configs = [s.get("investigate", {}).get("tickets", {}) for s in scope.get("health_model", {}).get("skills", [])]
     notes, matches = [], {}
     configured = False
     for config in configs:
         jira = config.get("jira_mcp") or {}
-        projects = jira.get("noc_projects")
+        projects = jira.get("upstream_projects")
         if not projects:
             continue
         configured = True
@@ -55,8 +43,11 @@ def attributed_nocs(context, scope, tickets, hashes):
         ctx = {**context, "source_notes": notes, "scope": scope}
         try:
             issues = incident_evidence.read(ctx, {**jira, "projects": projects}, period["start"], period["end"])
+            from .impact import drop_restricted
+            issues = drop_restricted(issues, context.get("restricted_regions") or (),
+                                     mapping_of([{"investigate": {"tickets": config}}]))
         except Exception:
-            notes.append("The NOC project search failed. NOC coverage is incomplete.")
+            notes.append("The upstream operations project search failed; that coverage is incomplete.")
             continue
         region_map = mapping_of([{"investigate": {"tickets": config}}])
         def selected_regions(ticket):
@@ -69,7 +60,7 @@ def attributed_nocs(context, scope, tickets, hashes):
                             or ticket.overlaps(period["start"], period["end"]))):
                 continue
             regions = selected_regions(ticket)
-            if config.get("require_region") and not regions:
+            if config.get("require_region", True) and not regions:
                 continue
             incident = {"key": ticket.key, "regions": regions}
             for line in ticket.cause.splitlines():
@@ -88,7 +79,7 @@ def attributed_nocs(context, scope, tickets, hashes):
                 relations.add("Service impacted")
             regions = {r for i in related for r in i["regions"]}
             regions.update(selected_regions(issue))
-            if not relations or (config.get("require_region") and not regions):
+            if not relations or (config.get("require_region", True) and not regions):
                 continue
             key = (issue.provider, issue.key)
             row = matches.setdefault(key, {**issue.stored(hashes), "roles": [], "regions": [], "support": []})

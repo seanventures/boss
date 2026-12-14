@@ -1015,7 +1015,8 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
         "source_id": d.get("source_id"), "signal_set": {"id": sset.get("id"),
                                                          "version": sset.get("version")},
         "signals": signals, "variables": variables,
-        "dashboard": report_links.dashboard_context(metric_source, sset),
+        "dashboard": report_links.dashboard_context(metric_source, sset,
+                                                    [r.get("key") for r in regions]),
         "region_variable": sset.get("region_variable") or "region",
         "region_label": sset.get("region_label") or "region", "service_label": "service",
         "regions": regions, "regions_selected": resolved["count"],
@@ -1049,6 +1050,10 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
                                               asked=asked, source=source, scope=scope,
                                               private=private)
         scope.update(regions=regions, groups=pl.groups_of(regions), preview=preview)
+        if isinstance(scope.get("dashboard"), dict) and scope["dashboard"].get("regions"):
+            keep = {str(r.get("key")) for r in regions}
+            scope["dashboard"] = {**scope["dashboard"], "regions": {
+                k: v for k, v in scope["dashboard"]["regions"].items() if str(k) in keep}}
     scope["concurrency"] = pl.plan_concurrency(cap=int(settings.parallelism.cap),
                                                cpu_reserve=int(settings.parallelism.cpu_reserve),
                                                rate_limit_per_s=float(caps.rate_limit_per_s))
@@ -1501,6 +1506,16 @@ def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: s
         if steps["collect_region"]["regions_done"] < len(lanes) \
                 and steps["collect_region"]["status"] == "succeeded":
             steps["collect_region"]["status"] = "running"
+    # Each step's model spend from the run's per-step costs (every attempt, the weekly review's
+    # included in render's): the one source of the header, the log and the report appendix.
+    from .runs import step_costs_of
+
+    for step_id, c in step_costs_of(dict(link["counts"] or {})).items():
+        if step_id in steps:
+            steps[step_id].update(
+                tokens=int(c.get("tokens_in") or 0) + int(c.get("tokens_out") or 0),
+                cost_usd=round(float(c.get("usd") or 0), 6), agent_calls=int(c.get("calls") or 0),
+                tokens_in=int(c.get("tokens_in") or 0), tokens_out=int(c.get("tokens_out") or 0))
     return {"workflow_run_id": workflow_run_id, "vigil_run_id": link["vigil_run_id"],
             "workflow_status": link["workflow_status"], "vigil_status": link["vigil_status"],
             "report_version": link["version"], "trigger": link["trigger"],

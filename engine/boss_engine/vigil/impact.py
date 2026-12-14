@@ -336,6 +336,9 @@ def match_problems(problems: Sequence[Mapping[str, Any]], period: tuple[int, int
         tickets, notes = list(context["tickets"]), list(context.get("ticket_notes") or [])
     else:
         tickets, notes = fetch(context, srcs, lo, hi, int(im.max_tickets))
+    # A ticket about a restricted region never reaches an unrestricted run's report: not as a
+    # match, a spike or an incident (enterprise review). The caller passes those regions.
+    tickets = drop_restricted(tickets, context.get("restricted_regions") or (), m)
     from .redact import name_hashes, skill_names
 
     hashes = name_hashes([n for t in tickets for n in t.people()] + skill_names(skills))
@@ -361,10 +364,16 @@ def match_problems(problems: Sequence[Mapping[str, Any]], period: tuple[int, int
                               (int(period[0]), int(period[1])), float(im.spike_factor))
     ledger = []
     unresolved_scope = []
-    scoped = any((s.get("investigate") or {}).get("tickets", {}).get("require_region") is True for s in skills)
+    # A ticket that matches no selected region is left out of the ledger (and counted) unless a
+    # health skill says otherwise (``require_region: false``): a period's every Sev1/Sev2 is not
+    # this review's, and an "Unassigned" row can name another team's or a restricted region.
+    scoped = not any((s.get("investigate") or {}).get("tickets", {}).get("require_region") is False
+                     for s in skills)
     regions = [r["key"] for r in scope.get("regions", [])]
+    from .channels import HUMAN
+
     for t in tickets:
-        if (t.severity not in (1, 2) and t.channel not in {"MOS", "Manual"}) or not (period[0] <= t.created_at < period[1] or t.overlaps(*period)):
+        if (t.severity not in (1, 2) and t.channel not in HUMAN) or not (period[0] <= t.created_at < period[1] or t.overlaps(*period)):
             continue
         matched_regions = [r for r in regions if _region_reason(t, [r], m)]
         if scoped and not matched_regions:
@@ -385,6 +394,31 @@ def match_problems(problems: Sequence[Mapping[str, Any]], period: tuple[int, int
             "sources": [getattr(s, "__name__", "source") for s in srcs],
             "embedding_similarity": bool(im.embedding_similarity and sims),
             **({"notes": notes} if notes else {})}
+
+
+def drop_restricted(tickets: Sequence["Ticket"], private: Sequence[str], m: "TicketMap"
+                    ) -> list["Ticket"]:
+    """The tickets that name none of ``private`` (restricted regions' keys, display names and
+    aliases), by the same matching as a region match."""
+    private = [str(p) for p in private if p]
+    if not private:
+        return list(tickets)
+    return [t for t in tickets if _region_reason(t, private, m) is None]
+
+
+def restricted_regions(connection: Any, org_id: str) -> list[str]:
+    """Every region in a restricted group, as keys and display names (what a ticket may say)."""
+    from . import regions as rg
+
+    hidden = {g["name"] for g in rg.list_groups(connection, org_id, may_see_restricted=True)
+              if g["restricted"]}
+    if not hidden:
+        return []
+    out: list[str] = []
+    for r in rg.list_regions(connection, org_id, may_see_restricted=True):
+        if hidden & set(r.get("groups") or []):
+            out += [r["key"]] + ([r["display_name"]] if r.get("display_name") else [])
+    return sorted(set(out))
 
 
 def fetch(context: Mapping[str, Any], srcs: Sequence[Callable[..., list[Ticket]]], lo: int,

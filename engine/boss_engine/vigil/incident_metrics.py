@@ -4,6 +4,7 @@ import re
 from datetime import datetime
 from urllib.parse import urlsplit
 
+from .channels import HUMAN
 from .sources.base import SignalQuery, SourceBadQuery
 
 
@@ -95,7 +96,7 @@ def attach(context, scope, incidents):
                 if term.search(incident["title"]):
                     for region in incident["regions"]:
                         grouped.setdefault(region, []).append(incident)
-                elif incident.get("channel") in {"Manual", "MOS"} and incident.get("reported_impact"):
+                elif incident.get("channel") in HUMAN and incident.get("reported_impact"):
                     ticket = tickets.get((incident["provider"], incident["key"]))
                     if ticket and ticket.reference_ids:
                         for region in incident["regions"]:

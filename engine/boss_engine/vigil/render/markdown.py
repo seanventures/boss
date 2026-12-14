@@ -39,10 +39,26 @@ def render(doc: Mapping[str, Any]) -> str:
     if f["not_collected"]:
         lines.append("- **Not collected:** " + ", ".join(
             f"{n['region']} ({n['reason']})" for n in f["not_collected"]))
+    from . import breaches as br
     from . import weekly
 
-    lines += ["", weekly.findings(doc), ""]
-    lines += ["", weekly.sev2(doc, graphical=False), "", weekly.nocs(doc)]
+    got = br.rows(doc)
+    lines += ["", f"## {br.HEADING}", "", br.summary(doc), ""]
+    if got:
+        lines += ["| " + " | ".join(br.COLUMNS) + " |", "|" + "---|" * len(br.COLUMNS)]
+        lines += ["| " + " | ".join(_cell(v) for v in r) + " |" for r in got]
+    else:
+        lines.append(br.EMPTY)
+    spikes = br.spike_rows(doc)
+    if spikes:
+        lines += ["", f"### {br.SPIKES_HEADING}", "",
+                  "| " + " | ".join(br.SPIKE_COLUMNS) + " |", "|" + "---|" * len(br.SPIKE_COLUMNS)]
+        lines += ["| " + " | ".join(_cell(v) for v in r) + " |" for r in spikes]
+    from .convert import to_markdown
+
+    lines += ["", to_markdown(weekly.findings(doc)), ""]
+    lines += ["", to_markdown(weekly.sev2(doc, graphical=False)), "",
+              to_markdown(weekly.upstream(doc))]
     lines += ["", "## Region groups", "",
               "| Group | Grade | Score | Worst region | Availability (data) | Availability (control) |",
               "|---|---|---|---|---|---|"]
@@ -100,8 +116,11 @@ def render(doc: Mapping[str, Any]) -> str:
                           if rc else "Root cause: not investigated yet.", ""]
     lines += ["", f"## Resolved since the last report ({len(probs['resolved'])})", ""]
     lines += [f"- {r.get('id')}" for r in probs["resolved"]] or ["None."]
-    lines += ["", weekly.trends(doc), ""]
-    lines += [weekly.customer_section(weekly.correlations(doc))]
+    lines += ["", to_markdown(weekly.trends(doc)), ""]
+    lines += [to_markdown(weekly.customer_section(weekly.correlations(doc)))]
+    if br.ticket_spike_lines(doc):
+        lines += ["", "Ticket spikes no problem explains:"] + [
+            f"- {x}" for x in br.ticket_spike_lines(doc)]
     lines += ["", f"## Weekly pattern shifts ({len(doc['pattern_shifts'])})", ""]
     lines += [f"- {s['region']} · {s['service']} · {s['signal']}: the weekly shape moved from "
               f"{s['start']}" for s in doc["pattern_shifts"]] or ["None."]
@@ -130,6 +149,11 @@ def render(doc: Mapping[str, Any]) -> str:
                      f"{_cell(c.get('reason') or '')} | {_cell(c.get('series'))} | "
                      f"{_cell(c.get('gap_buckets'))} |")
     cost = ap.get("cost") or {}
-    lines += ["", f"**Cost:** {cost.get('tokens', 0)} tokens, ${float(cost.get('usd') or 0):.2f}.",
-              "", f"*{ap['retention']}*", ""]
+    lines += ["", f"**Cost:** {cost.get('tokens', 0)} tokens, ${float(cost.get('usd') or 0):.2f}."]
+    costs = br.cost_rows(doc)
+    if costs:
+        lines += ["", f"### {br.COST_HEADING}", "", "| " + " | ".join(br.COST_COLUMNS) + " |",
+                  "|" + "---|" * len(br.COST_COLUMNS)]
+        lines += ["| " + " | ".join(_cell(v) for v in r) + " |" for r in costs]
+    lines += ["", f"*{ap['retention']}*", ""]
     return "\n".join(lines)

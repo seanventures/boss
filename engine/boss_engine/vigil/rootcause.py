@@ -376,6 +376,8 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
 
     hashes = run_name_hashes(connection, app_settings, scope) if connection is not None else []
     spent = jobs.spent_on(connection, project_id, f"{scope.get('vigil_run_id')}:rc:")
+    weekly = jobs.spent_on(connection, project_id, f"{scope.get('vigil_run_id')}:weekly:")
+    spent = {**spent, "usd": float(spent["usd"]) + float(weekly["usd"])}  # one root-cause budget
     pending, done, skipped, reused, out_cards = [], [], [], [], {}
     for pid in problem_ids:
         if pid not in problems or pid not in cards:
@@ -476,7 +478,9 @@ def rerender(connection: Any, folder: Any, scope: Mapping[str, Any], run: Mappin
 
     version = runs.bump_version(connection, folder.manifest.run_id)
     got = pl.render(folder, {**scope, "report_version": version}, version=version,
-                    expires_at=folder.manifest.expires_at, run=run)
+                    expires_at=folder.manifest.expires_at, run=run,
+                    spend=lambda: runs.refresh_spend(connection, str(scope.get("project_id") or ""),
+                                                     folder.manifest.run_id).get("step_costs"))
     try:
         runs.add_counts(connection, folder.manifest.run_id, {**got["counts"],
                                                              "report_version": version})

@@ -604,17 +604,21 @@ def spent_on(connection: Any, project_id: str, prefix: str) -> dict[str, float]:
     from sqlalchemy import text
 
     if connection is None:
-        return {"tokens": 0, "usd": 0.0, "runs": 0}
+        return {"tokens": 0, "tokens_in": 0, "tokens_out": 0, "usd": 0.0, "runs": 0}
     rows = connection.execute(text(
         "SELECT usage FROM agent_runs WHERE project_id = :p AND "
         "finalize_ctx->'agent_step'->>'vigil_key' LIKE :k"),
         {"p": project_id, "k": prefix.replace("%", "") + "%"}).scalars().all()
-    tokens, usd = 0, 0.0
+    tin, tout, usd = 0, 0, 0.0
     for u in rows:
         u = _jsonb(u)
-        tokens += int(u.get("prompt_tokens") or 0) + int(u.get("completion_tokens") or 0)
+        tin += int(u.get("prompt_tokens") or 0)
+        tout += int(u.get("completion_tokens") or 0)
         usd += int(u.get("cost_usd_micros") or 0) / 1e6
-    return {"tokens": tokens, "usd": round(usd, 6), "runs": len(rows)}
+    # Every admitted agent run counts, whatever its state: refused, rate-limited (429) and
+    # retried attempts spend what they spent.
+    return {"tokens": tin + tout, "tokens_in": tin, "tokens_out": tout, "usd": round(usd, 6),
+            "runs": len(rows)}
 
 
 # ── after a run settles (agent_run_worker._after_commit) ──────────────────────────────────────

@@ -5,7 +5,12 @@ import re
 from importlib.metadata import entry_points
 from uuid import uuid4
 
-from .base import SourceAuthError, SourceBadQuery, as_signal_query
+from .base import SourceAuthError, SourceBadQuery, SourceUnreachable, as_signal_query
+
+#: The largest answer one governed read may return (bytes of its JSON), and the most points one
+#: query may bring back (the source's max_points_per_query). Larger answers are refused, never
+#: parsed: a tool that returns a fleet's raw history in one call would exhaust the worker.
+MAX_READ_BYTES = 32 * 1024 * 1024
 from .mcp import McpMetricSource, parse_series_payload, unwrap_tool_output
 from .grafana import dashboard_uid_from_url
 
@@ -75,7 +80,9 @@ class GovernedSource(McpMetricSource):
             aid = runs.agent_for_role(self.connection, self.project_id, role)
             grant = grants.load(acting.grant_id, db=self.connection)
             principal = credentials.CredentialPrincipal(acting.principal_id, role, aid, acting.grant_id)
-            if not (aid and grant and grants.covers(grant, agent_ids=[aid], permissions=frozenset(),
+            # The grant must let the run invoke a skill (the MCP read is one), not merely exist.
+            if not (aid and grant and grants.covers(grant, agent_ids=[aid],
+                                            permissions=frozenset({"skill:invoke"}),
                                             project_id=self.project_id, repos=(), run_id=acting.run_id,
                                             db=self.connection) and credentials.may_lend(
                                                 self.connection, principal, target=server["id"])):
@@ -87,16 +94,34 @@ class GovernedSource(McpMetricSource):
             principal = credentials.CredentialPrincipal(person_id=ctx.principal.id)
         if server.get("credential_policy") != "per_user":
             raise SourceAuthError("Set the connector account policy to Each person.")
-        outcome = _invoke_mcp_skill(self.connection, self.settings, self.project_id, server,
-                                    tool, arguments, run_id=self.workflow_run or f"import_{uuid4().hex}",
-                                    step=0, actor=principal.person_id, caller=role, agent=role,
-                                    credential_principal=principal, transient_read=True)
+        from ...services.mcp_registry import _personal_read_timeout
+        # AN EXPLICIT CALL TIMEOUT: a per-person read-only (tier 0) tool is called with the
+        # personal-read timeout (BOSS_MCP_PERSONAL_READ_TIMEOUT_SECONDS, capped). Any other tool
+        # would run on the client's default, so it is refused here.
+        if _personal_read_timeout(self.settings, server, tool_name) is None:
+            raise SourceAuthError(f"{tool_name} must be a read-only tool for Vigil to call it.")
+        try:
+            outcome = _invoke_mcp_skill(self.connection, self.settings, self.project_id, server,
+                                        tool, arguments,
+                                        run_id=self.workflow_run or f"import_{uuid4().hex}",
+                                        step=0, actor=principal.person_id, caller=role, agent=role,
+                                        credential_principal=principal, transient_read=True)
+        except (ConnectionError, OSError) as exc:      # incl. timeouts: the source is unreachable
+            raise SourceUnreachable(f"{self.name}: {str(exc)[:200]}", source=self.name) from None
         result = outcome.get("result") or {}
         if result.get("status") == "authentication_required":
             raise SourceAuthError("Reconnect your account for the configured MCP server in Skills & MCP.")
         if outcome.get("status") != "succeeded":
             raise SourceBadQuery(f"{tool_name} failed. Inspect the MCP invocation receipt.")
-        return unwrap_tool_output(result.get("output"))
+        output = unwrap_tool_output(result.get("output"))
+        import json as _json
+
+        size = len(_json.dumps(output, default=str).encode())
+        if size > MAX_READ_BYTES:
+            raise SourceBadQuery(f"{tool_name} answered {size:,} bytes, over the "
+                                 f"{MAX_READ_BYTES:,} a Vigil read may return; narrow the query.",
+                                 source=self.name)
+        return output
 
     def fetch_dashboard(self, url):
         uid = dashboard_uid_from_url(url) if "/" in url else url
@@ -111,8 +136,15 @@ class GovernedSource(McpMetricSource):
     def query_range(self, signal_query, start, end, step_s, dims=None):
         sq = as_signal_query(signal_query)
         series = []
+        cap = int(self.capabilities().max_points_per_query)
         for args in self.profile.requests(sq, start, end, step_s, dims):
             output = self._read(self.query_tool, args)
-            series.extend(parse_series_payload(sq, self.profile.series(output, args), start, end, step_s,
-                                               preserve_native=self.is_positive_event(sq)))
+            got = parse_series_payload(sq, self.profile.series(output, args), start, end, step_s,
+                                       preserve_native=self.is_positive_event(sq))
+            points = sum(len(s.t) for s in got)
+            if points > cap:
+                raise SourceBadQuery(f"{sq.id}: {points:,} points in one answer, over the "
+                                     f"{cap:,} a query may return; narrow it or raise the step.",
+                                     source=self.name)
+            series.extend(got)
         return series

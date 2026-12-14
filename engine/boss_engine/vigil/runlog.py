@@ -318,6 +318,21 @@ STEP_WORDS = {
 }
 
 
+def cost_words(step: str, cost: Optional[Mapping[str, Any]]) -> str:
+    """A step's model spend in words: "validate 1 agent call · 3.2k tokens · $0.21", or
+    "validate 0 agent calls · statistics only"."""
+    c = cost or {}
+    calls = int(c.get("calls") or 0)
+    name = step.replace("_", " ")
+    if not calls:
+        return f"{name} 0 agent calls · statistics only"
+    tokens = int(c.get("tokens_in") or 0) + int(c.get("tokens_out") or 0)
+    tok = f"{tokens / 1000:.1f}k" if tokens >= 1000 else str(tokens)
+    return (f"{name} {calls} agent call{'s' if calls != 1 else ''} · {tok} tokens "
+            f"({int(c.get('tokens_in') or 0):,} in, {int(c.get('tokens_out') or 0):,} out) · "
+            f"${float(c.get('usd') or 0):.2f}")
+
+
 def summary(key: str, out: Mapping[str, Any], *, region: Optional[str] = None,
             seconds: Optional[float] = None) -> str:
     """The one line a step writes when it ends, from its own result (counts, never content)."""

@@ -27,7 +27,8 @@ main:not(:has(.review:target,.review :target)) #scores,main .review:target,main 
 @media print{.review-nav{display:none}.review{display:block!important}.scroll{overflow:visible}}
 """
 TABS = (("scores", "Health scores"), ("anomalies", "Anomalies"), ("sev2", "Weekly Sev2s"),
-        ("nocs", "NOCs"), ("trends", "Weekly trends"), ("impact", "Customer impact"))
+        ("upstream", "Upstream operations incidents"), ("trends", "Weekly trends"),
+        ("impact", "Customer impact"))
 
 
 def anchor(prefix, *keys):
@@ -344,14 +345,16 @@ def sev2(doc, *, graphical=True):
     rows = filings(doc)
     families = {}
     regions = Counter({r["region"]: 0 for r in doc.get("regions", [])})
-    channels = Counter({"Autocut": 0, "Manual": 0, "MOS": 0, "Unclassified": 0})
+    from ..channels import CHANNELS, UNCLASSIFIED
+
+    channels = Counter({c: 0 for c in CHANNELS})
     traffic = []
     probs = doc.get("problems", {})
     problems = {p["id"]: p for kind in ("new", "ongoing", "recurring") for p in probs.get(kind, [])}
     for t in rows:
         names = t.get("regions") or []
         regions[names[0] if len(names) == 1 else "Multiple regions" if names else "Unassigned"] += 1
-        channel = t.get("channel") or "Unclassified"
+        channel = t.get("channel") or UNCLASSIFIED
         channels[channel] += 1
         if traffic_driver(t.get("reported_cause") or ""):
             traffic.append(link(t.get("url"), t["key"]))
@@ -390,15 +393,17 @@ def sev2(doc, *, graphical=True):
     return "".join(out) + ''.join('<p class="muted">' + e(n) + '</p>' for n in doc.get("ticket_coverage", {}).get("notes", []))
 
 
-def nocs(doc):
-    data = doc.get("noc_review") or {}
+def upstream(doc):
+    data = doc.get("upstream_review") or {}
     rows = [[link(t["url"], t["key"]), e(t["title"]), e(", ".join(t["regions"])), e(", ".join(t["roles"])),
              e(", ".join(t["support"]) or "Structured service field")] for t in data.get("rows", [])]
-    return ("<h2>Service-related NOCs</h2><p>Inclusion requires a named causing or impacted service, "
-            "or a scoped service incident whose RCA attributes its failure to the NOC.</p>"
-            + table(("NOC", "What happened", "Region", "Service relationship", "Evidence"), rows,
+    return ("<h2>Upstream operations incidents</h2><p>Inclusion requires a named causing or "
+            "impacted service, or a scoped service incident whose RCA attributes its failure to "
+            "the upstream incident.</p>"
+            + table(("Upstream incident", "What happened", "Region", "Service relationship",
+                     "Evidence"), rows,
                     "No qualifying relationship found in the available records." if data.get("configured")
-                    else "No NOC project was configured for this report.")
+                    else "No upstream operations project was configured for this report.")
             + ''.join('<p class="muted">' + e(n) + '</p>' for n in data.get("notes", [])))
 
 

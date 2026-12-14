@@ -233,6 +233,12 @@ def public_scope(scope: Mapping[str, Any], hidden_groups: Iterable[str],
     out["by_group"] = {g: n for g, n in (scope.get("by_group") or {}).items() if g not in hidden}
     out["group_tiers"] = {g: t for g, t in (scope.get("group_tiers") or {}).items()
                           if g not in hidden}
+    if isinstance(scope.get("dashboard"), Mapping):
+        # The report links' region aliases: never a restricted region's (enterprise review).
+        dash = dict(scope["dashboard"])
+        dash["regions"] = {k: v for k, v in (dash.get("regions") or {}).items()
+                           if str(k) not in keys}
+        out["dashboard"] = dash
     if isinstance(scope.get("preview"), Mapping):
         pv = dict(scope["preview"])
         pv["candidates"] = [k for k in pv.get("candidates") or [] if str(k) not in keys]
@@ -964,6 +970,12 @@ def impact(folder: Any, scope: Mapping[str, Any],
     srcs = list(ctx.get("sources") or im.sources_for({**ctx, "scope": scope}))
     tickets, notes = im.fetch({**ctx, "scope": scope}, srcs, lo, hi,
                             VigilSettings.from_dict(scope.get("settings") or {}).impact.max_tickets)
+    # An unrestricted run never shows a ticket about a restricted region (enterprise review).
+    if ctx.get("restricted_regions") is None and not scope.get("restricted") \
+            and ctx.get("connection") is not None and scope.get("org_id"):
+        ctx["restricted_regions"] = im.restricted_regions(ctx["connection"], str(scope["org_id"]))
+    tickets = im.drop_restricted(tickets, ctx.get("restricted_regions") or (),
+                                 im.mapping_of(skills))
     ctx.update(tickets=tickets, ticket_notes=notes, sources=srcs)
     hashes = name_hashes([n for t in tickets for n in t.people()] + skill_names(skills))
     if ctx.get("connection") is not None and skills:
@@ -980,8 +992,8 @@ def impact(folder: Any, scope: Mapping[str, Any],
                 mined += 1
     ctx.update(scope=scope, templates=templates)
     got = im.match(problems, (int(scope["period"]["start"]), int(scope["period"]["end"])), ctx)
-    from .weekly_incidents import attributed_nocs
-    got["noc_review"] = attributed_nocs(ctx, scope, tickets, hashes)
+    from .weekly_incidents import attributed_upstream
+    got["upstream_review"] = attributed_upstream(ctx, scope, tickets, hashes)
     from .incident_evidence import compare_windows
     compare_windows(folder, scope, got.get("incidents", []))
     from . import incident_metrics
@@ -1000,11 +1012,30 @@ def impact(folder: Any, scope: Mapping[str, Any],
             "ticket_spikes": len(got.get("unmatched_spikes") or []), "log_summaries": mined}
 
 
+def cost_rows(step_costs: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The report appendix's cost-by-step table: every workflow step, its agent calls, tokens in
+    and out and dollars; a step that called no model says "statistics only"."""
+    from .runs import STEP_COSTS
+
+    out = []
+    for step, prefix in STEP_COSTS:
+        c = dict((step_costs or {}).get(step) or {})
+        calls = int(c.get("calls") or 0)
+        out.append({"step": step, "calls": calls, "tokens_in": int(c.get("tokens_in") or 0),
+                    "tokens_out": int(c.get("tokens_out") or 0),
+                    "usd": round(float(c.get("usd") or 0), 6),
+                    "note": "" if calls else ("statistics only" if prefix is None
+                                              else "no agent call this run")})
+    return out
+
+
 def render(folder: Any, scope: Mapping[str, Any], *, version: int, expires_at: str,
            generated_at: Optional[int] = None, run: Optional[Mapping[str, Any]] = None,
-           review_week=None
+           review_week=None, spend: Optional[Callable[[], Any]] = None
            ) -> dict[str, Any]:
-    """report/v<N>.json from the folder, then .html, .md and .confluence.xml from that JSON."""
+    """report/v<N>.json from the folder, then .html, .md and .confluence.xml from that JSON.
+    ``spend``: the run's per-step model spend (runs.refresh_spend's ``step_costs``), read after
+    the weekly review so its own spend is in the appendix's cost table."""
     from . import report as rp
     from .render import confluence, html, markdown
 
@@ -1073,6 +1104,7 @@ def render(folder: Any, scope: Mapping[str, Any], *, version: int, expires_at: s
         cost["tokens"] += int(analysis.get("tokens") or 0)
         cost["usd"] += float(analysis.get("usd") or 0)
         doc["appendix"]["cost"] = cost
+    doc["appendix"]["step_costs"] = cost_rows(spend() if spend is not None else None)
     if scope.get("dry_run"):
         # EVERY SIGNAL GETS A CHART IN THE PREVIEW (P1 acceptance B2c), not only those with a
         # problem: its region nearest its own line, with the Sev2/Sev3 lines drawn on it.

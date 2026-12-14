@@ -26,26 +26,32 @@ def test_triage_does_not_promote_ambiguous_traffic_or_filing_evidence():
     assert not weekly_incidents.traffic_driver("No evidence that high traffic caused errors.")
     assert not weekly_incidents.traffic_driver("Traffic was high during the incident.")
     assert weekly_incidents.filing_channel("Impact to customers", "") == "Unclassified"
-    assert weekly_incidents.filing_channel("*Alarm URL*: alert\n*Alarm status*: firing", "") == "Autocut"
-    assert weekly_incidents.filing_channel("We are experiencing users disconnects", "") == "Customer-reported"
+    # No org vocabulary ships: description markers are the org's own config, empty by default.
+    assert weekly_incidents.filing_channel("*Alarm URL*: alert\n*Alarm status*: firing", "") == "Unclassified"
+    markers = {"alarm_markers": [r"^\*?alarm url\*?\s*:"],
+               "support_case_phrases": [r"^\s*we are experiencing (?:users?|customers?)\b"]}
+    assert weekly_incidents.filing_channel("*Alarm URL*: alert\n*Alarm status*: firing", "",
+                                           config=markers) == "Alarm-filed"
+    assert weekly_incidents.filing_channel("We are experiencing users disconnects", "",
+                                           config=markers) == "Support case"
 
 
-def test_noc_membership_requires_direction_and_scoped_evidence(monkeypatch):
+def test_upstream_membership_requires_direction_and_scoped_evidence(monkeypatch):
     from boss_engine.vigil.impact import Ticket
     site = "https://tickets.example"
-    cfg = {"site": site, "server_id": "issues", "projects": ["APP"], "noc_projects": ["OPS"],
-           "service_names": ["Payments"], "fields": {"causing_service": "owner"}}
+    cfg = {"site": site, "server_id": "issues", "projects": ["APP"], "upstream_projects": ["OPS"],
+           "service_names": ["Data plane"], "fields": {"causing_service": "owner"}}
     scope = {"period": {"start": 10, "end": 50}, "regions": [{"key": "west"}],
              "health_model": {"skills": [{"investigate": {"tickets": {"jira_mcp": cfg, "require_region": True}}}]}}
-    data = {"created": "2030-01-01T00:00:00Z", "summary": "west", "owner": [{"value": "Payments"}]}
+    data = {"created": "2030-01-01T00:00:00Z", "summary": "west", "owner": [{"value": "Data plane"}]}
     caused = incident_evidence.from_jira({"key": "OPS-2", "fields": data}, {**cfg, "projects": ["OPS"]})
-    issues = [Ticket("OPS-1", "[NET-123] An outage", 20), caused, Ticket("OPS-3", "west Payments mentioned", 30)]
+    issues = [Ticket("OPS-1", "[NET-123] An outage", 20), caused, Ticket("OPS-3", "west data plane mentioned", 30)]
     monkeypatch.setattr(incident_evidence, "read", lambda *args: issues)
     ticket = Ticket("APP-7", "west issue", 20, provider=site, cause="Caused by NET-123")
-    review = weekly_incidents.attributed_nocs({}, scope, [ticket], [])
+    review = weekly_incidents.attributed_upstream({}, scope, [ticket], [])
     assert [(t["key"], t["roles"]) for t in review["rows"]] == [
         ("OPS-1", ["Service impacted"]), ("OPS-2", ["Service caused"])]
-    assert "OPS-3" not in weekly.nocs({"noc_review": review})
+    assert "OPS-3" not in weekly.upstream({"upstream_review": review})
 
 
 def test_metric_rollup_preserves_regional_snapshots_and_story():
@@ -76,7 +82,7 @@ def test_weekly_comparison_distinguishes_short_and_distributed_excursions():
 
 
 def test_sev2_groups_alarm_filings_keeps_unmatched_ticket_and_regional_context():
-    base = {"channel": "Autocut", "severity": 2, "regions": ["west"], "created_at": "2025-01-04",
+    base = {"channel": "Alarm-filed", "severity": 2, "regions": ["west"], "created_at": "2025-01-04",
             "title": "queue alarm", "alarm_checks": [{"rule": "Queue full", "region": "west",
             "entity_label": "queue", "status": "observed", "positive_entities": 4,
             "grafana_url": "https://graphs.example/alarm"}]}
@@ -96,17 +102,23 @@ def test_customer_evidence_needs_a_filing_a_symptom_and_a_measured_resource():
              "grafana_url": "https://graphs.example/d/test?from=1&to=2"}
     incident = {"key": "APP-1", "channel": "Manual", "reported_impact": "Clients lost connections.",
                 "created_at": "2030-01-01T00:00:00Z", "entity_matches": [match]}
-    for change in ({"channel": "Autocut"}, {"channel": "Customer-reported"},
+    for change in ({"channel": "Alarm-filed"}, {"channel": "Unclassified"},
                    {"reported_impact": "No customer impact"}, {"entity_matches": []},
                    {"entity_matches": [{**match, "nearby_entities": 0}]}):
         assert correlations({"incidents": [{**incident, **change}]}) == []
-    for channel in ("MOS", "Manual"):
+    for channel in ("Support case", "Manual"):
         case, = correlations({"incidents": [{**incident, "channel": channel}]})
         assert case["measurements"][0]["metric"] == "Queue saturated"
         assert "ticket filing" in case["measurements"][0]["timing"]
-    assert weekly_incidents.filing_channel("Customer reported disconnects", "Autocut", "3-123456") == "Autocut"
+    assert weekly_incidents.filing_channel("Customer reported disconnects", "Alarm", "3-123456") == "Alarm-filed"
     assert weekly_incidents.filing_channel("Alarm URL: pasted", "Human") == "Manual"
-    assert weekly_incidents.filing_channel("", "Human", "3-123456") == "MOS"
+    assert weekly_incidents.filing_channel("", "Desk", "3-123456") == "Support case"
+    # The org maps its own channel names; a support case number by its own pattern only.
+    own = {"values": {"support_case": ["desk"]}, "support_case_pattern": r"\bCASE-(\d{4,})\b"}
+    assert weekly_incidents.filing_channel("", "Desk", "", config=own) == "Support case"
+    from boss_engine.vigil import channels
+    assert channels.support_case_number("see CASE-123456 for details", own) == "123456"
+    assert channels.support_case_number("see SR 3-123456", {}) == ""
 
 
 def test_score_navigation_for_large_fleet_targets_regional_evidence():
@@ -141,3 +153,45 @@ def test_score_navigation_for_large_fleet_targets_regional_evidence():
     assert len(set(links.ids)) == len(links.ids)
     assert "51–60" in markup and "Customer impact linked to anomalies" not in markup
     assert f'href="#{weekly.anchor("filing", "example", "SVC-1")}">70</a>' in markup
+
+
+def test_report_links_cap_variables_and_length():
+    row = {"signal": "requests", "region": "west", "start_ts": 101, "end_ts": 117}
+    doc = {"problems": {"new": [{"findings": [row]}], "ongoing": [], "recurring": []},
+           "appendix": {"inconclusive": [], "rejected": []}, "pattern_shifts": [],
+           "threshold_breaches": {"breaches": [], "spikes": []}}
+    many = {f"v{i:03d}": "x" for i in range(200)}
+    scope = {"dashboard": {"url": "https://graphs.example/d/id/s", "variables": many},
+             "signals": [{"id": "requests", "panel_id": 23}]}
+    report_links.attach(doc, scope)
+    params = parse_qs(urlsplit(row["grafana_url"]).query)
+    assert len([k for k in params if k.startswith("var-")]) == report_links.MAX_VARIABLES
+    long = {"v": "y" * 5000}
+    row2 = dict(row)
+    doc["problems"]["new"][0]["findings"] = [row2]
+    report_links.attach(doc, {**scope, "dashboard": {**scope["dashboard"], "variables": long}})
+    assert row2.get("grafana_url") is None
+
+
+def test_markdown_is_markdown_and_confluence_is_storage_format():
+    import re as _re
+
+    from boss_engine.vigil.render import confluence, markdown
+    from .test_p1_threshold_report import _doc, _finding
+
+    doc = _doc([_finding("f2", 2, "ap-south-1", 5 * 86400, 5400, 2.4, 1.0)])
+    base = {"channel": "Alarm-filed", "severity": 2, "regions": ["ap-south-1"],
+            "created_at": doc["period"]["start"], "title": "queue alarm", "provider": "t",
+            "alarm_checks": [{"rule": "Queue full", "region": "ap-south-1",
+                              "entity_label": "queue", "status": "observed",
+                              "positive_entities": 4, "grafana_url": "https://g.example/a"}]}
+    doc["incidents"] = [{**base, "key": "OPS-1"}, {**base, "key": "OPS-2"}]
+    md = markdown.render(doc)
+    assert not _re.search(r"</?(?:p|div|table|tr|td|th|h\d|span|details|summary|article|meter|"
+                          r"section|nav|small|br|ul|li|a)\b", md), md[:2000]
+    assert "## Weekly Sev2 triage" in md and "| " in md
+    xml = confluence.render(doc)
+    for bad in ("<meter", "<article", "<span id", "<details", "<summary", "<nav", "<section",
+                "<div"):
+        assert bad not in xml, bad
+    assert 'ac:name="anchor"' in xml or 'ac:name="expand"' in xml

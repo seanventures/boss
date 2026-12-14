@@ -774,8 +774,8 @@ investigate:
   tickets:
     services: {<svc>: {components?, labels?, ci?, keywords?}}
     regions: {<region>: [<alias>]}
-    require_region: <boolean, optional>
-    jira_mcp: {server_id: <registered ID>, site: <HTTPS URL>, projects: [<service project key>], noc_projects?: [<operations project key>], service_names?: [<exact Jira service value>], fields?: <field mapping>}
+    require_region: <boolean, optional; default true: a ticket naming no selected region is left out>
+    jira_mcp: {server_id: <registered ID>, site: <HTTPS URL>, projects: [<service project key>], upstream_projects?: [<upstream operations project key>], service_names?: [<exact Jira service value>], fields?: <field mapping>, channels?: {values?: {alarm|support_case|manual: [<channel value>]}, alarm_markers?: [<regex>], support_case_pattern?: <regex with one group>, support_case_phrases?: [<regex>]}}
     alarm_checks: [{name: <alarm>, ticket_term: <literal>, query: <positive predicate>, entity_label: <label>, signal_id?: <dashboard signal for this alarm>, target?: <metric target>}]
     # Preserve supplied connector IDs and predicates. Omit optional fields without a supplied value.
   alternates: {<signal>: <query>}
