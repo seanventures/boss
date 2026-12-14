@@ -104,8 +104,11 @@ def demo_state(connection: Any, project_id: str) -> dict[str, Any]:
         "AND onboarding->>'vigil_demo' = 'true' AND onboarding ? 'vigil_demo_load'"),
         {"p": project_id}).scalars().all()
     written, of = 0, 0
+    # Only the newest load counts (the highest `end`): a stale mark from an earlier, cut-short
+    # load would read as progress the reload has not made.
+    newest = max((int(m.get("end") or 0) for m in marks if isinstance(m, dict)), default=0)
     for m in marks:
-        if isinstance(m, dict):
+        if isinstance(m, dict) and int(m.get("end") or 0) == newest:
             written += len(m.get("done") or [])
             parts = str(m.get("sig") or "").split(":")
             if len(parts) == 3:

@@ -601,7 +601,10 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   // that internal project; nothing else lists it.
   // A deep link the resolver traced to that project (a decision, a workflow run whose step needs a
   // retry) opens it too: the object lives there.
-  const opensDecisions = ["approvals", "decisions"].includes(String(requestedArea ?? ""))
+  // Workflows may open it too (BOSSAPP-1689): Operation Vigil's workflows live there, and the
+  // Library's Operations section and every Vigil task and run link to them. Only a viewer who can
+  // read that project gets it back from the project feed; anyone else stays where they were.
+  const opensDecisions = ["approvals", "decisions", "delivery_workflows"].includes(String(requestedArea ?? ""))
     || Boolean(getParam(resolvedSearchParams?.decision)) || Boolean(resolvedOwnerId);
   const otherProjectFeed = askedProjectId && askedProjectId !== selectedOrg.project_id
     ? await fetchProjectFeed(askedProjectId, opensDecisions ? askedProjectId : null) : null;

@@ -17,7 +17,7 @@ import {
 } from "@phosphor-icons/react";
 
 import {
-  NOISE_PROFILES, previewPickedText, SOURCE_KINDS, breachWords, getIn, groupsUrl, healthSkillsUrl, reportUrl, runCost, signalPreviews, signalSetUrl, thresholdWords,
+  NOISE_PROFILES, PREVIEW_AGENT_SKIPPED, previewPickedText, SOURCE_KINDS, breachWords, getIn, groupsUrl, healthSkillsUrl, reportUrl, runCost, signalPreviews, signalSetUrl, thresholdWords,
   type ReportDoc, type ReportProblem, regionsUrl, scheduleOf, selectorText, settingsUrl, signalSetsUrl, sourcesUrl, storeHealthUrl,
   taskRunsUrl, taskUrl, tasksUrl, timezoneSuspect, withSuspect,
   type RegionSelector, type ResolvedSelector, type SettingsView, type SignalDraft, type SignalSet, type SourceKind, type TaskDefinition,
@@ -604,6 +604,11 @@ export function ThresholdPreview({ runId, signals, noise, onNoise, busy }: {
                     <td>
                       <Pill tone={x.state === "red" ? "bad" : x.state === "amber" ? "warn" : "ok"} testId={`vg-preview-state-${x.signal}`}>
                         {x.worst ? `${x.worst} crossed` : x.thresholds ? "Within" : "No thresholds"}</Pill>
+                      {x.breaches.length ? (
+                        <div className="vg-s" data-testid={`vg-preview-agent-${x.signal}`}
+                             title="A real run has the validator agent settle findings whose checks disagree; a preview runs the deterministic checks only">
+                          {PREVIEW_AGENT_SKIPPED}</div>
+                      ) : null}
                     </td>
                     <td className="vg-col" style={{ gap: 2 }}>
                       {x.breaches.slice(0, 3).map((b, i) => <span key={i} className="vg-s">{breachWords(b, x.unit)}</span>)}
@@ -617,6 +622,9 @@ export function ThresholdPreview({ runId, signals, noise, onNoise, busy }: {
               })}
             </tbody>
           </table>
+          <p className="vg-note" data-testid="vg-new-preview-agent-note">
+            <b>{PREVIEW_AGENT_SKIPPED[0].toUpperCase() + PREVIEW_AGENT_SKIPPED.slice(1)}:</b> the deterministic checks ran; the validator
+            agent that settles disagreements, and root cause, run on a real run only (no model spend here).</p>
         </div>
       ) : null}
     </div>

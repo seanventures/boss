@@ -64633,6 +64633,44 @@ paths:
                 additionalProperties: true
                 type: object
                 title: Response Getting Started V1 Vigil Getting Started Get
+  /v1/vigil/sample-task:
+    get:
+      tags:
+      - vigil
+      summary: Sample Task
+      description: '"Sample: weekly health from a dashboard", read-only: its task definition, trigger,
+
+        workflow and steps, and what its report shows on the demo fleet.'
+      operationId: get_v1_vigil_sample_task_dc9c567e
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Sample Task V1 Vigil Sample Task Get
+  /v1/vigil/sample-task/use:
+    post:
+      tags:
+      - vigil
+      summary: Use Sample Task
+      description: 'Make a real task from the sample, adding only what the org lacks (the neutral
+
+        groups, the demo regions, a floor source, the demo signal set). Asked again, the live
+
+        task made from it is returned (``created: false``).'
+      operationId: post_v1_vigil_sample_task_use_b691fa05
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Use Sample Task V1 Vigil Sample Task Use Post
   /v1/vigil/demo-fleet:
     post:
       tags:
@@ -89144,6 +89182,7 @@ components:
           - operate
           - discuss
           - connected_read
+          - connected_action
           title: Mode
           default: operate
         external_ref:
@@ -90177,6 +90216,12 @@ components:
           maxItems: 256
           minItems: 1
           title: Tools
+        writes:
+          items:
+            type: string
+          type: array
+          maxItems: 256
+          title: Writes
         role:
           anyOf:
           - type: string
@@ -101908,6 +101953,12 @@ components:
           maxItems: 256
           minItems: 1
           title: Tools
+        writes:
+          items:
+            type: string
+          type: array
+          maxItems: 256
+          title: Writes
         project_id:
           type: string
           title: Project Id
@@ -103373,6 +103424,13 @@ components:
           type: array
           maxItems: 256
           title: Runtime Tools
+        runtime_writes:
+          items:
+            type: string
+            pattern: ^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$
+          type: array
+          maxItems: 256
+          title: Runtime Writes
       additionalProperties: false
       type: object
       required:

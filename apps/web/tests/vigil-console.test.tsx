@@ -23,7 +23,7 @@ import {
 } from "../lib/vigil";
 import { definitionOf, draftProblems, scheduleCron, scheduleText, type Draft } from "../app/vigil/new-task";
 import { reposFor, skillsFor } from "../app/vigil/problem-actions";
-import { demoLoading, startSteps } from "../app/vigil/getting-started";
+import { demoLoading, demoProgressWords, startSteps } from "../app/vigil/getting-started";
 import { endedWithoutReport, failureReason, newerFailure } from "../app/vigil/failed-run";
 import { editableText, proposalState } from "../app/vigil/skill-editor";
 import { diffLines } from "../app/vigil/confluence";
@@ -882,6 +882,22 @@ describe("getting started from the console (acceptance D-17)", () => {
     expect(startSteps(gs({ project: { project_id: "o", name: "O" }, demo: { loaded: true, series: 624, end: null, load_run: null },
       counts: { regions: 12, sources: 1, signal_sets: 1, tasks: 1 } }) as never).next).toBeNull();
   });
+
+  it("says reloading N/48 while a demo reload runs over the demo already there, never Done (BOSSAPP-1689)", async () => {
+    routes["/v1/vigil/getting-started"] = gs({ project: { exists: true, project_id: "ops", name: "Operations" },
+      demo: { loaded: true, series: 624, end: null, reloading: true, loading: true, progress: { written: 17, of: 48 },
+              load_run: { workflow_run_id: "wfr_7", status: "running", started_at: null, updated_at: null } },
+      counts: { regions: 12, sources: 0, signal_sets: 1, tasks: 1 } });
+    const { GettingStarted } = await import("../app/vigil/getting-started");
+    await mount(<GettingStarted always />);
+    expect(host.querySelector('[data-testid="vg-start-data-busy"]')?.textContent).toBe("reloading 17/48");
+    expect(host.querySelector('[data-testid="vg-start-data"]')?.textContent).not.toContain("Done");
+    expect(host.querySelector('[data-testid="vg-start-demo-reloading"]')?.textContent).toContain("reloading 17/48");
+    // Step 3 links the built-in sample.
+    expect(host.querySelector('[data-testid="vg-start-sample"]')?.getAttribute("href")).toContain("sample=1");
+    // Done again once the reload finishes.
+    expect(demoProgressWords(gs({ demo: { loaded: true, series: 624, end: null, load_run: { workflow_run_id: "w", status: "completed" } } }) as never)).toBeNull();
+  });
 });
 
 describe("a run that failed never reads as no problems (N-4)", () => {
@@ -956,5 +972,64 @@ describe("a proposal whose SLIs return no data says so (#549 re-test 2)", () => 
       live: { ok: false, checks: [{ sli: "availability", signal: "invented", returns_data: false, note: "no data" }] }, review: null, document: "kind: health_model",
       warnings: ["WARNING: no SLI of this skill returns any data from the metric source"] }} />);
     expect(host.querySelector('[data-testid="vg-skill-proposal-warning"]')?.textContent).toContain("no SLI");
+  });
+});
+
+
+describe("the workflow behind every task and run (BOSSAPP-1689)", () => {
+  const TASK = { id: "vt_1", org_id: "o", project_id: "ops_1", name: "Weekly", status: "active", version: 1, schedule: null,
+                 definition: { name: "Weekly", region_selector: { all: true }, period: { days: 7 }, outputs: { internal: true } } };
+  const TRUN = { workflow_run_id: "wfr_9", task_version: 1, vigil_run_id: "vr_9", trigger: "run_now", period_start: null, period_end: null,
+                 dry_run: false, actor: "ceo", created_at: "2026-12-08T07:00:00Z", workflow_status: "completed", vigil_status: "complete",
+                 counts: {}, report_version: 1 };
+  const SAMPLE = { id: "weekly-health-from-a-dashboard", name: "Sample: weekly health from a dashboard", read_only: true, built_in: true,
+                   summary: "Weekly health and anomaly review of the demo fleet.", definition: { name: "Sample: weekly health from a dashboard",
+                   settings: { noise: { profile: "balanced" } } }, trigger: { schedule: "Mondays 06:00 UTC", run_now: "Run now", api: ["POST /v1/vigil/tasks/{task_id}/run"] },
+                   workflow: { key: "vigil_health_anomaly_report", name: "Health & Anomaly Report", project: "Operations",
+                               steps: [{ id: "scope", capability: "vigil.scope" }, { id: "render", capability: "vigil.render" }] },
+                   expected: { threshold_breaches: ["Sev2: the data-plane 5xx ratio in eu-central-1"], problems: [], pattern_shifts: [], not_reported: [], files: [] },
+                   doc: "docs/product/VIGIL_SAMPLE_TASK.md", needs: ["The Operations project"] };
+
+  it("a task links its workflow, and each run its exact workflow run, in the Operations project", async () => {
+    routes["/v1/vigil/tasks"] = { tasks: [TASK] };
+    routes["/v1/vigil/tasks/vt_1"] = { task: TASK };
+    routes["/v1/vigil/tasks/vt_1/runs"] = { runs: [TRUN] };
+    routes["/v1/vigil/tasks/vt_1/versions"] = { versions: [] };
+    const { TasksTab } = await import("../app/vigil/tasks-list");
+    await mount(<TasksTab projectId="p1" selected="vt_1" onRun={() => {}} onNew={() => {}} onSelect={() => {}} />);
+    const wf = new URLSearchParams(host.querySelector('[data-testid="vg-task-workflow"]')?.getAttribute("href") ?? "");
+    expect([wf.get("area"), wf.get("project_id"), wf.get("wf"), wf.get("tab")]).toEqual(["delivery_workflows", "ops_1", "vigil_health_anomaly_report", "library"]);
+    const run = new URLSearchParams(host.querySelector('[data-testid="vg-task-run-wfr-wfr_9"]')?.getAttribute("href") ?? "");
+    expect([run.get("area"), run.get("project_id"), run.get("wfr"), run.get("tab"), run.get("task")]).toEqual(["delivery_workflows", "ops_1", "wfr_9", "runs", null]);
+    expect(host.querySelector('[data-testid="vg-task-run-wfr-wfr_9"]')?.textContent).toBe("wfr_9");
+  });
+
+  it("shows the built-in sample read-only and makes a real task from it", async () => {
+    routes["/v1/vigil/tasks"] = { tasks: [TASK] };
+    routes["/v1/vigil/sample-task"] = { sample: SAMPLE };
+    routes["POST /v1/vigil/sample-task/use"] = { task: { id: "vt_sample" }, created: true, made: {} };
+    const picked: (string | null)[] = [];
+    const { TasksTab } = await import("../app/vigil/tasks-list");
+    await mount(<TasksTab projectId="p1" selected={null} onRun={() => {}} onNew={() => {}} onSelect={(id) => picked.push(id)} />);
+    expect(host.querySelector('[data-testid="vg-sample-row"]')?.textContent).toContain("Built-in · read-only");
+    await act(async () => { (host.querySelector('[data-testid="vg-sample-view"]') as HTMLButtonElement).click(); });
+    const sheet = document.querySelector('[data-testid="vg-sample-sheet"]');
+    expect(sheet?.querySelector('[data-testid="vg-sample-definition"]')?.textContent).toContain('"profile": "balanced"');
+    expect(sheet?.querySelector('[data-testid="vg-sample-steps"]')?.textContent).toContain("vigil.render");
+    expect(new URLSearchParams(sheet?.querySelector('[data-testid="vg-sample-workflow"]')?.getAttribute("href") ?? "").get("project_id")).toBe("ops_1");
+    await act(async () => { (sheet?.querySelector('[data-testid="vg-sample-use-sheet"]') as HTMLButtonElement).click(); });
+    for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+    expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/v1/vigil/sample-task/use"))).toBe(true);
+    expect(picked).toEqual(["vt_sample"]);
+  });
+
+  it("a dry run's problem page says the agent check was skipped", async () => {
+    const dry = { ...RUN, run_id: "vr_dry", task_id: "vt_checkout-dry" };
+    routes["/v1/vigil/runs"] = { runs: [dry] };
+    routes["/v1/vigil/reports/vr_dry/json"] = reportDoc();
+    window.history.replaceState(null, "", "/?area=health&view=problems&run=vr_dry&problem=P1");
+    const { HealthHome } = await import("../app/vigil/health-home");
+    await mount(<HealthHome projectId="p1" actor="ceo" />);
+    expect(host.querySelector('[data-testid="vg-problem-agent-skipped"]')?.textContent).toBe("agent check skipped in preview");
   });
 });

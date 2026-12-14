@@ -217,6 +217,9 @@ describe("P1 acceptance walk: breaches from the engine's own record, and a previ
     }
     expect(host.querySelector('[data-testid="vg-preview-state-loss"]')?.textContent).toBe("Sev2 crossed");
     expect(host.querySelector('[data-testid="vg-preview-spikes-loss"]')?.textContent).toBe("0 one-bucket spikes ignored");
+    // A preview runs the deterministic checks only (BOSSAPP-1689): said on the row and under the table.
+    expect(host.querySelector('[data-testid="vg-preview-agent-loss"]')?.textContent).toBe("agent check skipped in preview");
+    expect(host.querySelector('[data-testid="vg-new-preview-agent-note"]')?.textContent).toContain("Agent check skipped in preview");
     expect(host.querySelector('[data-testid="vg-new-preview-read"]')?.textContent)
       .toBe("Read eu-central-1, na-east-1, na-west-1: picked for the most Sev2/Sev3 crossings this period · eu-central-1 18, na-east-1 4 (a point past Sev2 counts 2, past Sev3 1).");
     // Only the picked regions are named: another candidate's score (ap-south-1) never shows.
