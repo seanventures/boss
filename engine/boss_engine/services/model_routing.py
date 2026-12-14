@@ -517,6 +517,8 @@ def project_chat_adapter(connection: Any, settings: Any, project_id: Optional[st
         # (RouteRequest.tier): the decision's own engine and model.
         choice = ModelChoice(decision.engine, decision.reason, decision.source_id)
         adapter = adapter_for(choice, connection, resolved, project_id, model=decision.model)
+        if choice.engine == "codex" and getattr(purpose, "reasoning_effort", None) == "high":
+            adapter.reasoning_effort = "high"
         adapter = _failover(adapter, decision, settings, project_id, purpose)
     else:
         choice = choose(connection, resolved, project_id)

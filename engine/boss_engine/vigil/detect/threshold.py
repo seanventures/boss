@@ -11,7 +11,7 @@ How it works, in plain words:
    15 minutes). An alert rule's ``for:`` replaces it: the line must hold for that long.
 4. A breach is a **hard rule**: it does not need the statistical detectors to agree. Its
    severity starts at critical when it reached the Sev2 line, major for Sev3.
-5. **Spike filter**: a single point past the line is dropped, unless it is extreme: past the
+5. **Spike filter**: a short excursion that does not meet persistence is recorded if its peak passes the
    Sev2 line by the Sev3-to-Sev2 gap again (twice the line, or half of it when lower is bad,
    when there is no Sev3); then it is reported as a ``spike``, shown but never an incident.
 
@@ -111,12 +111,14 @@ def detect(x: np.ndarray, lines: Lines, *, n: int, m: int, merge_gap: int,
     spikes: list[Candidate] = []
     bar = lines.extreme()
     for s, e in runs(past & ~keep):
-        if e != s or bar is None:          # only isolated single-bucket breaches
+        if bar is None:
             continue
-        v = float(x[s])
+        segment = x[s:e + 1]
+        peak = s + int(np.argmax(segment) if up else np.argmin(segment))
+        v = float(x[peak])
         if (up and v >= bar) or (not up and v <= bar):
-            spikes.append(Candidate(detector="threshold", s=s, e=s, direction=lines.direction,
-                                    score=_score(v, lines.sev2 or first), peak=s,
+            spikes.append(Candidate(detector="threshold", s=s, e=e, direction=lines.direction,
+                                    score=_score(v, lines.sev2 if lines.sev2 is not None else first), peak=peak,
                                     note="spike"))
     return breaches, spikes
 

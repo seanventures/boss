@@ -27,7 +27,7 @@ class HostAuthorization:
 
     def __init__(self, issuer: str, browser_origin: str, redirect_uri: str,
                  approval_code: str, tools: list[str], ttl: float, renewal_hours: int = 8,
-                 *, pairing=None, connector="", provider_label="Your provider", provider_sign_in_url=None):
+                 *, write_tools=(), pairing=None, connector="", provider_label="Your provider", provider_sign_in_url=None):
         for origin in (issuer, browser_origin):
             parsed = urlsplit(origin)
             if (parsed.scheme != "https" or not parsed.hostname or parsed.username
@@ -66,6 +66,9 @@ class HostAuthorization:
         self.connector = connector
         self.browser_path = "/connect/" + connector if pairing else ""
         self.tools = tuple(tools)
+        self.write_tools = tuple(write_tools)
+        if self.write_tools:
+            self.scope = "tools:read tools:write"
         self.token_ttl = min(ttl, 1800)
         self.pending = {}
         self.codes = {}
@@ -171,7 +174,7 @@ class HostAuthorization:
         @app.get("/.well-known/oauth-protected-resource")
         def resource_metadata():
             return JSONResponse({"resource": self.resource, "authorization_servers": [self.issuer],
-                                 "scopes_supported": [self.scope]}, headers=headers)
+                                 "scopes_supported": self.scope.split()}, headers=headers)
 
         @app.get("/.well-known/oauth-authorization-server")
         def authorization_metadata():
@@ -184,7 +187,7 @@ class HostAuthorization:
                                  "grant_types_supported": ["authorization_code"] + (["refresh_token"] if self.renewal_hours else []),
                                  "code_challenge_methods_supported": ["S256"],
                                  "token_endpoint_auth_methods_supported": ["none"],
-                                 "scopes_supported": [self.scope]}, headers=headers)
+                                 "scopes_supported": self.scope.split()}, headers=headers)
 
         @app.post("/register")
         async def register(request: Request):
@@ -248,6 +251,11 @@ class HostAuthorization:
             self.pending[digest(nonce)] = {"params": params, "browser": digest(browser_secret),
                                            "expires": time.monotonic() + 300}
             tool_list = "".join(f"<li>{escape(tool)}</li>" for tool in self.tools)
+            write_consent = ""
+            if self.write_tools:
+                write_list = "".join(f"<li>{escape(tool)}</li>" for tool in self.write_tools)
+                write_consent = f'<p>Allow BOSS to request changes using your account.</p><ul class="tool-list">{write_list}</ul>'
+            allow_label = "Allow listed tools" if self.write_tools else "Allow read tools"
             paired = self.pairing is not None
             title = "Connect " + self.connector if paired else "Connect your workstation"
             content = ui.pair_form(self.pairing.names) if paired else ""
@@ -257,7 +265,7 @@ class HostAuthorization:
                         if asker else '<p class="asker">BOSS did not say which person is asking.</p>')
             content += (f'<form id="consent" method="post" action="{self.browser_path}/consent"'
                         + (' hidden' if paired else '') + '>'
-                        f'<p>Allow BOSS to use these read tools.</p><ul class="tool-list">{tool_list}</ul>'
+                        f'<p>Allow BOSS to use these read tools.</p><ul class="tool-list">{tool_list}</ul>{write_consent}'
                         f'<p>Return to <code>{escape(self.redirect_uri)}</code>. Only approve a request '
                         'you started in your own BOSS account.</p>'
                         f'<small>{renewal} {escape(self.provider_label)} may ask you to sign in.</small>'
@@ -268,7 +276,7 @@ class HostAuthorization:
             content += ('<input type="hidden" name="paired_session">' if paired else
                         '<label>Local companion approval code<input type="password" name="approval_code" '
                         'autocomplete="off" required></label>')
-            content += ('<div class="actions"><button name="decision" value="allow">Allow read tools</button>'
+            content += (f'<div class="actions"><button name="decision" value="allow">{allow_label}</button>'
                         '<button class="secondary" name="decision" value="deny" formnovalidate>Deny</button></div></form>')
             page = ui.page(title, content, self.connector, paired)
             consent_headers = {**headers, "Referrer-Policy": "same-origin",

@@ -220,3 +220,29 @@ version); each report records the health-model versions it used.
 - `wrong_cause` (optionally with `correction`) rejects the card; a correction is learned instead.
 
 Every answer is audited (`vigil.feedback`) and kept in the run folder (`feedback.jsonl`).
+
+## Reading metrics through a personal MCP connection
+
+Register the MCP server in the organization's Operations project and connect your own account. Grant the reviewed dashboard and metric-query tools to Vigil Validator, with read tier 0 and Allow. Select **Each person** on the connection. For unattended collection, give the Vigil workflow agents a standing Operations grant covering that connector under personal MCP delegation.
+
+In the Vigil task setup, add an MCP metric source with the registered server ID, dashboard read tool and range-query tool. Use the standard profile for tools that accept a dashboard UID and return timestamp/value series. Provider packages can register adapters in the Python entry-point group `boss.vigil.metric_profiles`. Install a trusted adapter on the API and workers, then enter its profile name on the source. Adapters translate dashboard definitions, requests and metric results. BOSS checks the account, agent's tool access and live grant at read time.
+
+Use **Start from a dashboard**, choose this source, review the imported signals and select the regions. Preview the task and check the per-region collection failures before using the report to judge service health. Expired provider sign-in requires reconnecting the selected account. An expired delegation requires renewed authority for the task.
+
+## Weekly incident evidence
+
+A health skill can name a delegated Jira search tool under `investigate.tickets.jira_mcp`. Set its Operations `server_id`, HTTPS `site`, and `projects`. Its optional `fields` mapping accepts Jira field IDs for severity, incident start and end (`started`, `ended`), region, cause, mitigation and customer impact. Set `require_region: true` and supply regional aliases for a regional ledger. The report records the issue creation time, scoped Sev1 and Sev2 tickets, evidence linking tickets to metric problems, and incomplete searches. Ticket descriptions stay out of the report. Explicit impact statements and redacted cause excerpts retain a link back to the ticket.
+
+A service can also register positive alarm predicates under `investigate.tickets.alarm_checks`. Each entry names a `name`, literal `ticket_term`, fixed `query`, `entity_label` and optional metric profile `target`. When a scoped ticket names the alarm, Vigil checks it through the task’s governed metric connection for the report interval. It counts distinct positive entities across query shards and checks whether identifiers mentioned in scoped tickets crossed near the recorded incident start or filing. The report stores counts. A weekly predicate crossing alone establishes neither customer impact nor outage duration.
+
+For weekly trends choose the task’s **Metric sampling interval** to match the source. An API task can set `period.step_s` to 60, 120, 300, 600 or 900 seconds. The default is 300. Vigil compares identical series and UTC slots with at least 80% paired coverage, shows the five strongest relative shifts per region, and labels a zero baseline separately. A preview runs these checks without a model call. On a model-assisted run an explicitly selected Codex validator or root-cause model uses high reasoning. The worker’s provider account must support the selected model.
+
+### Reading the weekly report
+
+Open a completed run in Health & Reports. The Anomalies tab starts with measured changes, followed by threshold crossings for the operator’s timeline. Select a timestamp to open the imported Grafana panel at the region and UTC interval used for the finding. A single-bucket observation opens one collection step. The score links explain the regional roll-up and its coverage. Printing includes every section.
+
+A Grafana source uses its configured address. For an MCP metric source, set the optional **Grafana browser URL** in the source form, or supply it on the installed metric profile as `grafana_url`. Profiles can map selector values with `grafana_region_values` and Grafana UID-to-slug pairs with `grafana_dashboard_slugs`. A profile can pin its Grafana organization and dashboard variables using `grafana_org_id` and `grafana_variables`. These values construct browser links only. Metrics and ticket reads still use the run’s delegated connectors.
+
+Weekly Sev2s count tickets filed within the report’s UTC interval, including tickets without a detector match. Multi-region tickets have one chart bucket. Overlapping earlier filings and ticket coverage gaps are labeled separately. An explicit filing channel or recognizable ticket evidence determines origin. A traffic-driver callout requires attribution in the ticket RCA.
+
+For service-related NOCs, configure the health skill’s `investigate.tickets.jira_mcp` with the service’s Jira `projects` and independent `noc_projects`. Use service-specific projects for RCA attribution. For structured relationships, provide `service_names` and map `fields.causing_service` and/or `fields.impacted_services` to Jira fields. Map `fields.channel` when the tracker records filing origin. The same delegated search tool must be able to read both project sets. A regional task can require a matching selected region. An upstream reference in a service RCA can match a Jira issue key or the bracketed incident ID at the start of the NOC title.

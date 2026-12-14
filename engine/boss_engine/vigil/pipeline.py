@@ -322,7 +322,7 @@ def attach_volume(series: Sequence[Any], step_s: int) -> list[Any]:
         if s.volume is None and s.meta.kind in ("errors", "latency", "availability"):
             tr = traffic.get((s.key.region, s.key.service, s.meta.plane))
             if tr is not None and len(tr.t) == len(s.t) and np.array_equal(tr.t, s.t):
-                s = s.copy(volume=np.clip(tr.v, 0, None) * float(step_s))
+                s = s.copy(volume=np.clip(tr.v, 0, None) * float(tr.step_s))
         out.append(s)
     return out
 
@@ -347,8 +347,12 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
     failed: list[dict[str, str]] = []
     pushed = 0
     t0 = time.monotonic()
+    event_ids = set()
+    event_check = getattr(source, "is_positive_event", None)
     for sig in scope.get("signals") or []:
         sq = signal_query(sig, key, scope)
+        if event_check and event_check(sq):
+            event_ids.add(sq.id)
         last: Optional[BaseException] = None
         for attempt in range(max(1, attempts)):
             try:
@@ -377,6 +381,9 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
     got = [s if s.key.region == key else replace_key(s, region=key) for s in got]
     got = attach_volume(got, step)
     rep, base = _split(got, p_start)
+    from .weekly_trends import compare
+    trends = compare(got, got, p_start, p_end)
+    events = observed_events(got, event_ids, p_start, p_end)
     gap_buckets = int(sum(int(np.isnan(s.v).sum()) for s in rep))
     status = "collected" if rep else "not_collected"
     reason = None
@@ -384,12 +391,35 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
         reason = (failed[0]["detail"] if failed else "the source returned no series for this "
                   "region")
     coverage = {"region": key, "status": status, "reason": reason, "series": len(rep),
-                "baseline_series": len(base), "signals": len(scope.get("signals") or []),
+                "observed_events": events, "weekly_trends": trends, "baseline_series": len(base), "signals": len(scope.get("signals") or []),
                 "signals_failed": failed, "gap_buckets": gap_buckets,
                 "pushed_down": pushed > 0, "pushed_down_signals": pushed,
                 "seconds": round(time.monotonic() - t0, 2), "tier": region.get("tier"),
                 "groups": list(region.get("groups") or [])}
     return {"series": rep, "baseline": base, "coverage": coverage}
+
+
+def observed_events(series, event_ids, start, end):
+    """Summarize explicit event queries independently of statistical baseline coverage."""
+    groups = {}
+    for s in series:
+        if s.key.signal not in event_ids:
+            continue
+        mask = (s.t >= start) & (s.t < end) & np.isfinite(s.v) & (s.v > 0)
+        times, values = s.t[mask], s.v[mask]
+        if not times.size:
+            continue
+        key = (s.key.region, s.key.signal)
+        row = groups.setdefault(key, {"times": set(), "peak": 0.0, "peak_ts": int(times[0])})
+        row["times"].update(map(int, times))
+        i = int(np.argmax(values))
+        if values[i] > row["peak"] or (values[i] == row["peak"] and times[i] < row["peak_ts"]):
+            row["peak"], row["peak_ts"] = float(values[i]), int(times[i])
+    return [{"region": region, "signal": signal, "positive_buckets": len(row["times"]),
+             "first_ts": min(row["times"]), "last_ts": max(row["times"]),
+             "peak": row["peak"], "peak_ts": row["peak_ts"],
+             "start_ts": max(start, row["peak_ts"] - 1800), "end_ts": min(end, row["peak_ts"] + 1800)}
+            for (region, signal), row in sorted(groups.items())]
 
 
 def replace_key(s: Any, **changes: Any) -> Any:
@@ -932,7 +962,8 @@ def impact(folder: Any, scope: Mapping[str, Any],
     lo = min([int(scope["period"]["start"])] + [int(p["start"]) for p in problems])
     hi = max([int(scope["period"]["end"])] + [int(p["end"]) for p in problems]) + follow
     srcs = list(ctx.get("sources") or im.sources_for({**ctx, "scope": scope}))
-    tickets, notes = im.fetch({**ctx, "scope": scope}, srcs, lo, hi)
+    tickets, notes = im.fetch({**ctx, "scope": scope}, srcs, lo, hi,
+                            VigilSettings.from_dict(scope.get("settings") or {}).impact.max_tickets)
     ctx.update(tickets=tickets, ticket_notes=notes, sources=srcs)
     hashes = name_hashes([n for t in tickets for n in t.people()] + skill_names(skills))
     if ctx.get("connection") is not None and skills:
@@ -949,14 +980,29 @@ def impact(folder: Any, scope: Mapping[str, Any],
                 mined += 1
     ctx.update(scope=scope, templates=templates)
     got = im.match(problems, (int(scope["period"]["start"]), int(scope["period"]["end"])), ctx)
+    from .weekly_incidents import attributed_nocs
+    got["noc_review"] = attributed_nocs(ctx, scope, tickets, hashes)
+    from .incident_evidence import compare_windows
+    compare_windows(folder, scope, got.get("incidents", []))
+    from . import incident_metrics
+    incident_metrics.attach(ctx, scope, got.get("incidents", []))
+    from .ticket_validation import reconcile
+    observed = []
+    for region in scope.get("regions", []):
+        cov = read_json(folder, f"coverage/{fs_name(region['key'])}.json") or {}
+        observed.extend(cov.get("observed_events", []))
+    audit = reconcile({"incidents": got.get("incidents", []), "observed_events": observed,
+                       "ticket_coverage": {"notes": got.get("notes", [])}}, got.get("unresolved_scope", []))
+    folder.put("ticket-validation.json", dumps(audit))
     folder.put("impact.json", dumps(got))
-    return {"tickets": len(got.get("tickets") or []), "tickets_matched": int(got.get("matched")
+    return {"eligible_tickets_checked": audit["eligible_tickets"], "tickets": len(got.get("tickets") or []), "tickets_matched": int(got.get("matched")
                                                                              or 0),
             "ticket_spikes": len(got.get("unmatched_spikes") or []), "log_summaries": mined}
 
 
 def render(folder: Any, scope: Mapping[str, Any], *, version: int, expires_at: str,
-           generated_at: Optional[int] = None, run: Optional[Mapping[str, Any]] = None
+           generated_at: Optional[int] = None, run: Optional[Mapping[str, Any]] = None,
+           review_week=None
            ) -> dict[str, Any]:
     """report/v<N>.json from the folder, then .html, .md and .confluence.xml from that JSON."""
     from . import report as rp
@@ -1016,6 +1062,17 @@ def render(folder: Any, scope: Mapping[str, Any], *, version: int, expires_at: s
                    findings=[f.to_dict() for f in findings], verdicts=verdicts,
                    sparklines=sparks, impact=read_json(folder, "impact.json") or {},
                    root_causes=rcas, dry_run=bool(scope.get("dry_run")), run=run)
+    analysis = read_json(folder, "weekly-analysis.json")
+    if analysis is None and review_week:
+        analysis = review_week(doc)
+        if analysis:
+            folder.put("weekly-analysis.json", dumps(analysis))
+    if analysis:
+        doc["weekly_analysis"] = analysis
+        cost["weekly_analysis"] = {k: analysis.get(k, 0) for k in ("tokens", "usd")}
+        cost["tokens"] += int(analysis.get("tokens") or 0)
+        cost["usd"] += float(analysis.get("usd") or 0)
+        doc["appendix"]["cost"] = cost
     if scope.get("dry_run"):
         # EVERY SIGNAL GETS A CHART IN THE PREVIEW (P1 acceptance B2c), not only those with a
         # problem: its region nearest its own line, with the Sev2/Sev3 lines drawn on it.

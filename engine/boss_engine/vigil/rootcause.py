@@ -172,7 +172,8 @@ def context_for(connection: Any, folder: Any, scope: Mapping[str, Any],
             logs = {"errors": [str(error)[:200]], "templates": [], "samples": []}
         if logs is not None:
             folder.put(f"logs/{pl.fs_name(problem['id'])}.json", pl.dumps(logs))
-    tickets = [{"key": t.get("key"), "title": t.get("title"), "reasons": t.get("reasons")}
+    tickets = [{k: t[k] for k in ("key", "title", "url", "reasons", "reported_cause",
+                                      "reported_impact", "mitigation") if k in t}
                for t in (impact.get("by_problem") or {}).get(problem["id"]) or []][:10]
     hyps = []
     if connection is not None and services:

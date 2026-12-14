@@ -214,6 +214,7 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
           <dl className="vg-kv">
             <dt>Regions</dt><dd>{selectorText(d?.region_selector)}</dd>
             <dt>Period</dt><dd>{d?.period?.days ?? 7} days</dd>
+            <dt>Metric sampling interval</dt><dd>{(d?.period?.step_s ?? 300) / 60} min</dd>
             <dt>Health model</dt><dd>Standard{d?.health_model?.skills?.length ? ` + ${d.health_model.skills.length} skill(s)` : ""}</dd>
             <dt>Goes to</dt><dd>HTML report{d?.outputs?.confluence ? `, Confluence space ${d.outputs.confluence.space} (approved by a person)` : ""}</dd>
             <dt>Kept for</dt><dd>{d?.retention_days ?? "—"} days</dd>

@@ -345,11 +345,9 @@ class _SeriesRun:
             out.append(replace(self._pending(c.direction, c.s, c.e, c.peak,
                                              {"threshold": c.score}, 1, HARD_P, "spike",
                                              fdr_on=False,
-                                             notes=[f"one {self.step // 60}-minute point at "
-                                                    f"{float(x[c.peak]):g}, far past the "
-                                                    f"Sev2 line {ref:g} (beyond "
-                                                    f"{lines.extreme():g}): a spike, not an "
-                                                    "incident"],
+                                             notes=[f"{c.e - c.s + 1} samples before persistence; "
+                                                    f"extreme value {float(x[c.peak]):g} "
+                                                    f"at the {ref:g} threshold"],
                                              z=c.score if c.direction == "up" else -c.score),
                                sev="sev2" if lines.sev2 is not None else "sev3", line=ref))
         return out

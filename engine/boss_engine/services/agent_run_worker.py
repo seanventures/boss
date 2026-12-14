@@ -199,6 +199,12 @@ def _agent_loop_runner(connection: Any, settings: Any, run: dict, *, kind: str) 
     run_id = str(run["id"])
     fctx = dict(run["finalize_ctx"] or {})
     role = (fctx.get("agent_step") or {}).get("role_key") or fctx.get("role_key") or "atlas"
+    if kind == "agent.resume" and run["status"] == "awaiting_approval" and (fctx.get("agent_step") or {}).get("mcp_only"):
+        fence = drive_options().get("fence")
+        if not fence:
+            return {"status": "denied", "run_id": run_id, "reason": "A leased approval job is required."}
+        fence(connection)
+        return agent_loop.resume_agent_run(connection, settings, run_id, approved_worker_job=True)
     with _identity_runs.delegated(connection.engine, kind="ag", entity_id=run_id,
                                   project_id=run["project_id"], role_key=role,
                                   scope=_identity_catalogue.delegable(),

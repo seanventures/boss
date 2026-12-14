@@ -200,7 +200,7 @@ def admit(connection: Any, app_settings: Any, project_id: str, *, key: str, role
                     # happens beside the step's transaction, not inside it).
                     route_ref={"step_id": key[:200], "vigil_key": key, "vigil_role": role,
                                **({"vigil_job": dict(job)} if job else {})},
-                    engine_pin={"engine": str(engine), "model": str(model or "")},
+                    engine_pin=agents.engine_pin(role, engine, model),
                     on_worker=True)
         except agent_steps.AgentStepError as error:
             raise agents.AgentError(str(error)) from error

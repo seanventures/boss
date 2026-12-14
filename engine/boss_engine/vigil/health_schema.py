@@ -97,4 +97,21 @@ def _validate_skill(skill: Any) -> list[str]:
         elif comp == "availability" and d.get("source", "request") not in ("request", "probe",
                                                                            "time"):
             p.append("slis.availability.source: request, probe or time")
+    ticket_cfg = (skill.get("investigate") or {}).get("tickets") or {}
+    if "require_region" in ticket_cfg and not isinstance(ticket_cfg["require_region"], bool):
+        p.append("investigate.tickets.require_region must be true or false")
+    cfg = ticket_cfg.get("jira_mcp")
+    rules = ticket_cfg.get("alarm_checks")
+    if rules is not None:
+        from . import incident_metrics
+        try:
+            incident_metrics.validate(rules)
+        except ValueError as exc:
+            p.append(str(exc))
+    if cfg is not None:
+        from .incident_evidence import validate
+        try:
+            validate(cfg)
+        except ValueError as exc:
+            p.append(str(exc))
     return p

@@ -418,17 +418,27 @@ def _impact_step(connection, app_settings, project_id, context, inputs) -> dict[
 
 def _render_step(connection, app_settings, project_id, context, inputs) -> dict[str, Any]:
     from . import pipeline as pl
-    from . import runs
+    from . import runs, weekly_analysis
 
     run_id = _vigil_run_id(context, inputs)
     folder = _folder(connection, app_settings, run_id)
     scope = _scope(folder)
     row = runs.row(connection, run_id) or {}
-    got = pl.render(folder, scope, version=int(row.get("version") or 1),
+    rc = _settings_of(scope).root_cause
+
+    def review_week(doc):
+        if doc["period"]["end_ts"] - doc["period"]["start_ts"] != 7 * 86400:
+            return None
+        if not rc.weekly_analysis or (scope.get("dry_run") and not rc.analyze_previews):
+            return {"status": "skipped", "reason": "Model analysis is disabled for this run or preview."}
+        return weekly_analysis.generate(connection, app_settings, project_id, run_id, doc, rc)
+
+    got = pl.render(folder, scope, review_week=review_week, version=int(row.get("version") or 1),
                     expires_at=folder.manifest.expires_at,
                     run={"vigil_run_id": run_id,
                          "workflow_run_id": str(context.get("run_id") or "")})
     runs.add_counts(connection, run_id, got["counts"])
+    runs.refresh_spend(connection, project_id, run_id)
     return {"report": got["report"], "html": got["html"], "markdown": got["markdown"],
             "confluence": got["confluence"], "report_version": int(row.get("version") or 1),
             "problems_new": got["counts"]["problems_new"]}

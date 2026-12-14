@@ -48,7 +48,7 @@ ERA_TTL_SECONDS = 3600
 #: How long a TCP/TLS connect may take, whatever the read budget (a dead host fails fast).
 CONNECT_TIMEOUT_SECONDS = 10.0
 #: tools/list pages followed before BOSS stops asking (a server that paginates forever).
-MAX_TOOL_PAGES = 10
+MAX_TOOL_PAGES = 128
 #: A task's suggested polling interval is honoured within these bounds (seconds).
 MIN_POLL_SECONDS = 0.05
 MAX_POLL_SECONDS = 5.0
@@ -875,16 +875,20 @@ class MCPClient:
     def list_tools(self, url: str, headers: Optional[dict] = None) -> list[dict]:
         tools: list[dict] = []
         cursor: Optional[str] = None
+        seen = set()
         for _ in range(MAX_TOOL_PAGES):
             result = self._call(url, "tools/list", {"cursor": cursor} if cursor else {},
                                 headers) or {}
-            if not isinstance(result, dict):
-                break
-            tools.extend(t for t in result.get("tools") or [] if isinstance(t, dict))
+            if not isinstance(result, dict) or not isinstance(result.get("tools"), list):
+                raise MCPError("Invalid tool catalog page")
+            tools.extend(t for t in result["tools"] if isinstance(t, dict))
             cursor = result.get("nextCursor")
-            if not cursor:
-                break
-        return tools
+            if cursor is None:
+                return tools
+            if not isinstance(cursor, str) or not cursor or cursor in seen:
+                raise MCPError("Invalid or repeated tool catalog cursor")
+            seen.add(cursor)
+        raise MCPError("Tool catalog exceeded the pagination limit")
 
     def call_tool(self, url: str, name: str, args: dict,
                   headers: Optional[dict] = None, call_headers: Optional[dict] = None,

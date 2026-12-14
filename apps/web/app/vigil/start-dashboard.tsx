@@ -63,7 +63,7 @@ export function StartFromDashboard({ onClose }: { onClose: () => void }) {
   const [noise, setNoise] = useState<string | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const list = sources.data?.sources ?? [];
-  const grafana = list.filter((s) => s.kind === "grafana");
+  const grafana = list.filter((s) => s.kind === "grafana" || s.kind === "mcp");
   const src = sourceId || (grafana.length === 1 ? grafana[0].id : list.length === 1 ? list[0].id : "");
   const lines = urls.split(/\s+/).map((u) => u.trim()).filter(Boolean);
   const orgNoise = String(getIn(settings.data?.effective, "noise.profile") ?? "balanced");
@@ -136,7 +136,7 @@ export function StartFromDashboard({ onClose }: { onClose: () => void }) {
               {!list.length ? <span className="vg-sub">No metric source yet: add one in New task › Signals, or in Getting started.</span> : null}
             </div>
             {lines.length && !grafana.some((g) => g.id === src) ? (
-              <p className="vg-note">A dashboard URL is read through a Grafana source. Pick one, or upload the dashboard's JSON.</p>) : null}
+              <p className="vg-note">Choose a Grafana or MCP source to read the URL, or upload the dashboard JSON.</p>) : null}
           </div>
           {reads.filter((r) => !r.ok).map((r) => <p key={r.what} className="vg-err" role="alert">{r.what}: {r.error}</p>)}
           <div className="vg-acts">

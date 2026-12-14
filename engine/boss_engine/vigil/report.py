@@ -188,7 +188,7 @@ def threshold_breaches(findings: Sequence[Mapping[str, Any]],
     the signal crossed a Grafana threshold line and stayed over it), as service, region, start,
     duration, peak and the line it crossed. Sev2 first, then by region priority and start. A
     rejected breach (the re-query found no crossing) is left out, as it is everywhere else.
-    ``spikes``: the one-bucket spikes the noise rule kept out (shown, never incidents). The unit
+    ``spikes``: extreme excursions shorter than the persistence rule (shown, never incidents). The unit
     is the signal's own (``units``) when the finding has none, so 0.082 reads as 8.2%."""
     rows, spikes = [], []
     units = units or {}
@@ -280,7 +280,8 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
         "why": rollup_why(fleet),
         "regions_total": len(scope.get("regions") or []),
         "regions_collected": sum(1 for c in coverage if c.get("status") == "collected"),
-        "not_collected": not_collected, "partial": bool(fleet.get("partial")),
+        "not_collected": not_collected, "partial": bool(fleet.get("partial") or not_collected or
+                                                     any(c.get("signals_failed") for c in coverage)),
     }
 
     units = health.get("units") or []
@@ -408,6 +409,11 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
         "settings_version": scope.get("settings_version"),
         "signals": len(scope.get("signals") or []),
     }
+    incidents = list(impact.get("incidents") or [])
+    if not fleet_out["regions_collected"] and fleet_out["regions_total"]:
+        summary = "No regional telemetry was collected. Health, anomaly trends and dashboard-linked customer impact could not be assessed."
+    if incidents:
+        summary = " ".join(filter(None, (summary, f"{len(incidents)} incident filings are in scope, including overlaps.")))
     doc = {
         "schema": SCHEMA, "version": int(version), "dry_run": bool(dry_run),
         "task": {"id": task.get("id"), "name": task.get("name"), "version": task.get("version")},
@@ -426,8 +432,13 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
         "notices": [dict(n) for c in coverage for n in c.get("notices") or []],
         "problems": {**cards, "resolved": [dict(r) for r in resolved],
                      "counts": {k: len(v) for k, v in cards.items()}},
+        "incidents": incidents,
+        "ticket_coverage": {"seen": impact.get("seen", 0), "notes": list(impact.get("notes") or [])},
+        "observed_events": [dict(row) for c in coverage for row in c.get("observed_events") or []],
+        "weekly_trends": [dict(row) for c in coverage for row in c.get("weekly_trends") or []],
         "pattern_shifts": shifts,
-        "customer_impact": list(impact.get("tickets") or []),
+        "ticket_correlations": list(impact.get("tickets") or []),
+        "customer_impact": [],
         # S5: hours with an unusual number of tickets that no problem explains.
         "customer_impact_spikes": list(impact.get("unmatched_spikes") or []),
         "changes": list(scope.get("changes") or []),
@@ -443,6 +454,13 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
             "retention": f"This report's data is kept until {expires_at[:10]}.",
         },
     }
+    from . import report_links
+    doc["noc_review"] = impact.get("noc_review", {})
+    report_links.attach(doc, scope)
+    from .customer_evidence import correlations
+    doc["customer_impact"] = correlations(doc)
+    from .ticket_validation import reconcile
+    doc["ticket_validation"] = reconcile(doc, impact.get("unresolved_scope", []))
     check(doc)
     return doc
 

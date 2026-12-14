@@ -312,6 +312,8 @@ class RootCauseSettings:
     customer may run root cause on Codex with a chosen model, BUILD decision 8)."""
     engine: str = DEFAULT_AGENT_ENGINE
     model: str = ""
+    weekly_analysis: bool = True
+    analyze_previews: bool = False
     auto_severity: float = 80
     max_per_run: int = 3
     budget_usd: float = 5.0

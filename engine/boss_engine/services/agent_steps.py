@@ -715,6 +715,7 @@ def run(
     on_worker: bool = False,
     mcp_only_named: bool = False,
     engine_pin: Optional[dict[str, str]] = None,
+    mcp_only: bool = False,
 ) -> dict[str, Any]:
     """Hand one instruction to one agent and let it work.
 
@@ -792,7 +793,7 @@ def run(
     # scopes its skills; with no list the agent reaches every server it holds.
     servers = offered_servers(connection, project_id, role, mcp, only_named=mcp_only_named)
 
-    skills_offered = held
+    skills_offered = [] if mcp_only else held
     if not skills_offered and not servers:
         raise AgentStepError(empty_handed_problem(
             role, holdings(connection, settings, project_id, role).get(role) or {}))
@@ -842,6 +843,12 @@ def run(
                              for k, v in context.items() if v not in (None, "", {}, [])))
 
     from .agent_loop import admit_agent_run, load_agent_run, run_agent_loop
+    requester = None
+    if mcp_only:
+        from .connection_credentials import principal_from_context
+        requester = principal_from_context(connection, project_id).person_id
+        if not requester:
+            raise AgentStepError("Connected actions require a signed-in person.")
 
     route = {k: v for k, v in (route_ref or {}).items() if v}
     start = run_agent_loop
@@ -863,7 +870,9 @@ def run(
         # THE WHOLE BOUND, IN ONE PLACE. `agent_loop` reads this and offers these skills as the
         # only tools — no natives, no MCP servers the agent was not given.
         finalize_ctx={
+            **({"role_key": role} if mcp_only else {}),
             "agent_step": {
+                **({"mcp_only": True, "requester": requester} if mcp_only else {}),
                 "role_key": role,
                 "skill_ids": [str(s["id"]) for s in skills_offered],
                 # The ONLY MCP servers this run may reach: what the agent holds, narrowed by the

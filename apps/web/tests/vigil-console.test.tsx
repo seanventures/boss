@@ -659,6 +659,24 @@ describe("Health & Reports", () => {
     expect(host.querySelector('[data-testid="vg-breach-spikes"]')?.textContent).toBe("0 one-bucket spikes ignored");
   });
 
+  it("shows filed tickets, supporting observations and weekly trends", async () => {
+    routes["/v1/vigil/runs"] = { runs: [RUN] };
+    routes["/v1/vigil/reports/vr_1/json"] = { ...reportDoc(), incidents: [{
+      key: "PAY-51", title: "Worker restarted", severity: 2, regions: ["west"], created_at: "2030-01-01",
+      url: "https://tickets.example/browse/PAY-51", metric_matches: [], reported_cause: "Queue exhausted",
+      alarm_checks: [{ rule: "Restarts", status: "observed", entity_label: "worker", positive_entities: 2 }]
+    }], weekly_trends: [{ region: "west", signal: "latency", current: 4, previous: 2, series: 1,
+      coverage: 0.9, change_pct: 100 }] };
+    const { HealthHome } = await import("../app/vigil/health-home");
+    await mount(<HealthHome projectId="p1" actor="ceo" />);
+    const card = host.querySelector('[data-testid="vg-incidents"]');
+    expect(card?.querySelector("summary")?.textContent).toContain("PAY-51");
+    expect(card?.querySelector("a")?.getAttribute("href")).toBe("https://tickets.example/browse/PAY-51");
+    expect(card?.textContent).toContain("Queue exhausted");
+    expect(card?.textContent).toContain("2 distinct worker");
+    expect(host.querySelector('[data-testid="vg-weekly-trends"]')?.textContent).toContain("90% paired coverage");
+  });
+
   it("shows hours of tickets that no problem explains", async () => {
     routes["/v1/vigil/runs"] = { runs: [RUN] };
     routes["/v1/vigil/reports/vr_1/json"] = { ...reportDoc(), customer_impact_spikes: [

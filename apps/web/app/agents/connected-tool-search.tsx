@@ -19,8 +19,8 @@ function MessagePair({ question, answer, agent }: { question: string; answer: st
 
 export const ConnectedToolSearch = forwardRef<ConnectedToolSearchHandle, {
   projectId: string; actor: string; roleKey: string; question: string;
-  agentName?: string; integrated?: boolean; onBusyChange?: (busy: boolean) => void;
-}>(function ConnectedToolSearch({ projectId, actor, roleKey, question, agentName = "Agent", integrated, onBusyChange }, ref) {
+  actions?: boolean; agentName?: string; integrated?: boolean; onBusyChange?: (busy: boolean) => void;
+}>(function ConnectedToolSearch({ projectId, actor, roleKey, question, actions = false, agentName = "Agent", integrated, onBusyChange }, ref) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -87,7 +87,7 @@ export const ConnectedToolSearch = forwardRef<ConnectedToolSearchHandle, {
       const response = await apiWrite("/api/agent-chat", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ project_id: projectId, actor, role: roleKey,
-          mode: "connected_read", message: message.trim(), thread_id: threadId,
+          mode: actions ? "connected_action" : "connected_read", message: message.trim(), thread_id: threadId,
           agent_id: `connected-read:${roleKey}` }),
       });
       const data = await response.json();
@@ -111,7 +111,7 @@ export const ConnectedToolSearch = forwardRef<ConnectedToolSearchHandle, {
       {open ? "Close connected search" : "Search connected tools"}
     </GatedButton> : null}
     {open || integrated ? <div>
-      <span>Read-only · Uses your connected account</span>
+      <span>{actions ? "Actions · Uses your connected account and project approval rules" : "Read-only · Uses your connected account"}</span>
       {!integrated ? <><textarea aria-label="Connected search question" value={draft} disabled={busy}
         onChange={(event) => setDraft(event.target.value)} />
       <GatedButton permission="assistant:chat" type="button" className="ag-btn"
@@ -124,7 +124,7 @@ export const ConnectedToolSearch = forwardRef<ConnectedToolSearchHandle, {
       {busy && <div className="ag-search-wait" role="status" data-chat-turn="assistant">
         <span data-chat-label>{agentName}</span>
         <span className="ag-search-pulse" aria-hidden="true"><i /><i /><i /></span>
-        <span>Searching connected tools…</span>
+        <span>{actions ? "Working with connected tools…" : "Searching connected tools…"}</span>
         <small>If a sign-in window opens, finish signing in there. This search will keep waiting.</small>
       </div>}
       {error && <p role="alert" data-user-text>{error}</p>}

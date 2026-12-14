@@ -744,13 +744,16 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         name = entry["path"].rsplit("/", 1)[-1]
         ext = "." + name.rsplit(".", 1)[-1].lower() if "." in name else ""
         media = _TYPES.get(ext) or mimetypes.types_map.get(ext) or "application/octet-stream"
+        # Only a versioned report may open its evidence links in a new browser tab.
+        sandbox = ("sandbox allow-popups allow-popups-to-escape-sandbox"
+                   if re.fullmatch(r"report/v[1-9][0-9]*\.html", entry["path"]) else "sandbox")
         headers = {
             "Content-Length": str(entry["bytes"]),
             "X-Vigil-Sha256": entry["sha256"],
             "X-Content-Type-Options": "nosniff",
             "Cache-Control": "private, no-store",
             # A report opened from the API's origin runs nothing: sandboxed, no scripts.
-            "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; "
+            "Content-Security-Policy": f"{sandbox}; default-src 'none'; style-src 'unsafe-inline'; "
                                        "img-src data:",
             "Content-Disposition": f'inline; filename="{name}"',
         }

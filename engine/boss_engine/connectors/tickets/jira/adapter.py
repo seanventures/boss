@@ -44,7 +44,7 @@ CATEGORY_OF = {"new": "todo", "undefined": "todo", "indeterminate": "doing", "do
 TARGET_KEY = {"todo": "new", "doing": "indeterminate", "done": "done"}
 JQL_CATEGORY = {"todo": '"To Do"', "doing": '"In Progress"', "done": "Done"}
 BASE_FIELDS = ["summary", "description", "issuetype", "status", "priority", "labels", "assignee",
-               "reporter", "parent", "attachment", "updated", "subtasks", "project"]
+               "reporter", "parent", "attachment", "created", "updated", "subtasks", "project"]
 PAGE = 50
 _KEY_ONLY = re.compile(r"^[A-Z][A-Z0-9_]+-\d+$")
 
@@ -128,7 +128,7 @@ class JiraTicketAdapter(JiraWorkTrackerAdapter, TicketAdapterBase):
                 len(subtasks) if isinstance(subtasks, list) else None),
             attachments=[TicketAttachment(str(a.get("filename") or ""), a.get("content"),
                                           a.get("size")) for a in fields.get("attachment") or []],
-            updated_at=fields.get("updated"))
+            created_at=fields.get("created"), updated_at=fields.get("updated"))
 
     def _fields(self, conn: TicketConnection) -> list[str]:
         extra = self.settings(conn).get("acceptance_criteria_field")

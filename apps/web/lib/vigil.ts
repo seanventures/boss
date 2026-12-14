@@ -677,13 +677,14 @@ export const validRegionKey = (key: string) => REGION_KEY_RE.test(key);
 
 // ── S4: sources, signal sets, tasks, reports (apps/api/app/routers/vigil.py) ───────────────────
 
-export type SourceKind = "prometheus" | "mimir" | "victoriametrics" | "thanos" | "grafana" | "boss_floor";
+export type SourceKind = "prometheus" | "mimir" | "victoriametrics" | "thanos" | "grafana" | "boss_floor" | "mcp";
 export const SOURCE_KINDS: { kind: SourceKind; label: string; tip: string }[] = [
   { kind: "prometheus", label: "Prometheus", tip: "Prometheus, or anything that answers its query API" },
   { kind: "grafana", label: "Grafana", tip: "Any datasource behind Grafana, through its query API" },
   { kind: "mimir", label: "Mimir", tip: "Grafana Mimir (Prometheus API)" },
   { kind: "victoriametrics", label: "VictoriaMetrics", tip: "VictoriaMetrics (Prometheus API)" },
   { kind: "thanos", label: "Thanos", tip: "Thanos Query (Prometheus API)" },
+  { kind: "mcp", label: "MCP connection", tip: "Read dashboards and metrics with a delegated Operations connection" },
   { kind: "boss_floor", label: "BOSS metrics", tip: "The metrics BOSS itself stores for a project (OTLP, remote write, the demo fleet)" },
 ];
 export type VigilSource = { id: string; name: string; kind: SourceKind; config: Record<string, unknown>; secret_ref?: string | null };
@@ -717,7 +718,7 @@ export type TaskSchedule = { cadence?: "hourly" | "daily" | "weekly"; minute?: n
                              timezone?: string; cron?: string };
 export type TaskDefinition = {
   name: string; description?: string; signal_set_id: string; source_id?: string; region_selector: RegionSelector;
-  health_model?: { standard: boolean; skills: ({ skill_key: string; version?: number } | Record<string, unknown>)[] }; period?: { days: number };
+  health_model?: { standard: boolean; skills: ({ skill_key: string; version?: number } | Record<string, unknown>)[] }; period?: { days: number; step_s?: number };
   outputs?: { internal: true; confluence?: { space: string; title?: string } | null };
   retention_days?: number | null; budget_usd?: number | null; run_as?: "service" | "person";
   settings?: Record<string, unknown>; approval?: { publish: "auto" | "person" }; schedule?: TaskSchedule | null;
@@ -873,6 +874,16 @@ export type ReportDoc = {
               counts: Record<string, number> };
   pattern_shifts: ReportFinding[];
   /** S5: hours with unusually many tickets that no problem explains. */
+  incidents?: { key: string; title: string; url: string; severity: number; regions: string[];
+    created_at: string; reported_cause?: string; reported_impact?: string; mitigation?: string;
+    metric_matches: { id: string; reasons: string[] }[];
+    entity_matches?: { rule: string; weekly_entities: number; nearby_entities: number; alarm_tickets: string[] }[];
+    alarm_checks?: { rule: string; status: string; entity_label: string; positive_entities?: number; grafana_url?: string }[];
+    window_evidence?: { signal: string; samples: number; peak: number | null; anchor: string; grafana_url?: string }[] }[];
+  ticket_coverage?: { seen: number; notes: string[] };
+  weekly_trends?: { region: string; signal: string; unit?: string | null; current: number; previous: number;
+    series: number; coverage: number; change_pct: number | null; excursion_days?: number;
+    grafana_url?: string; excursion_url?: string; peak_url?: string; trough_url?: string }[];
   customer_impact_spikes?: { start: string; end: string; count: number; usual_per_hour: number; common_words?: string[]; keys?: string[] }[];
   actions: { problem_id: string; action: string; why: string; severity: number }[];
   appendix: { method: Record<string, unknown>; health_models: HealthSkillModel[]; rejected: ReportFinding[];

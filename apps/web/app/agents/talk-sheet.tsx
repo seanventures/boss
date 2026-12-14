@@ -43,6 +43,7 @@ export function TalkSheet({ projectId, actor, conversationId, greet, draft, book
   // so making it everyone's default answered every other question with "no read tools".
   const [chosenMode, setReadMode] = useState<boolean | null>(null);
   const [holdsMcp, setHoldsMcp] = useState(false);
+  const [actions, setActions] = useState(false);
   const [readBusy, setReadBusy] = useState(false);
   const { conversation, busy, answering, speaking, thinking, problem, setProblem } = live;
   const roleKey = conversation?.seats[0] ?? "";
@@ -122,16 +123,18 @@ export function TalkSheet({ projectId, actor, conversationId, greet, draft, book
           {!conversation ? <span className="ag-muted">Opening…</span> : null}
           </RateScope.Provider>
           {!plan && roleKey ? <ConnectedToolSearch key={conversationId} ref={connectedSearch}
-            integrated agentName={merged.get(roleKey)?.callsign || merged.get(roleKey)?.name || roleKey} projectId={projectId} actor={actor} roleKey={roleKey} question=""
+            integrated actions={actions} agentName={merged.get(roleKey)?.callsign || merged.get(roleKey)?.name || roleKey} projectId={projectId} actor={actor} roleKey={roleKey} question=""
             onBusyChange={setReadBusy} /> : null}
         </div>
         {problem ? <ProblemNote problem={problem} onClose={() => setProblem(null)} /> : null}
         {!plan ? <div className="ag-talk-tools-note" role="group" aria-label="Message mode">
-          <button type="button" className="ag-btn" aria-pressed={readMode} disabled={busy || readBusy}
-            onClick={() => setReadMode(true)} title="Answer with this agent's granted, read-only MCP tools"><PlugsConnected size={15} aria-hidden="true"/>Connected tools · Read-only</button>
+          <button type="button" className="ag-btn" aria-pressed={readMode && !actions} disabled={busy || readBusy}
+            onClick={() => { setActions(false); setReadMode(true); }}><PlugsConnected size={15} aria-hidden="true"/>Connected tools · Read-only</button>
+          <button type="button" className="ag-btn" aria-pressed={readMode && actions} disabled={busy || readBusy}
+            onClick={() => { setActions(true); setReadMode(true); }}>Connected actions</button>
           <button type="button" className="ag-btn" aria-pressed={!readMode} disabled={busy || readBusy}
-            onClick={() => setReadMode(false)} title="Talk without calling any tool"><ChatCircleText size={15} aria-hidden="true"/>Advice only</button>
-          <span title="Connected mode uses only authorized read tools. Advice mode cannot call tools.">{readMode ? "Send uses connected tools" : "Send uses no tools"}</span>
+            onClick={() => setReadMode(false)}><ChatCircleText size={15} aria-hidden="true"/>Advice only</button>
+          <span title="Connected actions use this agent’s grants and project approval rules.">{readMode ? "Send uses connected tools" : "Send uses no tools"}</span>
         </div> : null}
         <Composer
           sendPermission={!plan && readMode ? "assistant:chat" : "meeting:convene"}

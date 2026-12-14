@@ -166,7 +166,7 @@ KNOBS: dict[str, dict[str, Any]] = {
                "explains, is reported on its own: customers felt something the metrics missed."},
     "impact.max_tickets": {
         "label": "Tickets read per run", "lo": 1, "hi": 5000, "step": 50,
-        "doc": "At most this many tickets are read for a period, newest first."},
+        "doc": "The report caps its ticket inventory here and prioritizes known high-severity tickets when merging sources."},
     "holidays": {
         "label": "Public holidays",
         "doc": "Dates (YYYY-MM-DD) when lower traffic is expected. A drop on one of these days "
@@ -181,7 +181,7 @@ KNOBS: dict[str, dict[str, Any]] = {
                "deterministic checks, set apart from BOSS's global routing."},
     "validator.model": {
         "label": "Validator model",
-        "doc": "The model that engine uses for validation. Empty: the engine's default."},
+        "doc": "The model that engine uses for validation. Empty uses the engine's default. An explicit Codex report model uses high reasoning."},
     "validator.adjudicate": {
         "label": "Agent settles disagreements",
         "doc": "On: when the checks disagree, the validator agent decides. Off: the finding is "
@@ -193,7 +193,11 @@ KNOBS: dict[str, dict[str, Any]] = {
                "example Codex."},
     "root_cause.model": {
         "label": "Root-cause model",
-        "doc": "The model that engine uses for root cause. Empty: the engine's default."},
+        "doc": "The model that engine uses for root cause. Empty uses the engine's default. An explicit Codex report model uses high reasoning."},
+    "root_cause.weekly_analysis": {"label": "Model-written weekly evidence review",
+        "doc": "Use the RCA model to interpret weekly metrics and incident evidence before publication."},
+    "root_cause.analyze_previews": {"label": "Include model analysis in weekly previews",
+        "doc": "Run the same governed review in a preview. Uses the RCA budget."},
     "root_cause.auto_severity": {
         "label": "Investigate on its own from severity", "lo": 0, "hi": 100, "step": 1,
         "doc": "Confirmed problems at or above this severity get a root cause without anyone "

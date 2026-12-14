@@ -329,6 +329,13 @@ def reference_block(facts: Mapping[str, Any]) -> str:
             + body + "\nREFERENCE DATA>>>")
 
 
+def engine_pin(role, engine, model):
+    pin = {"engine": str(engine), "model": str(model or "")}
+    if engine == "codex" and model and role in ("validator", "root_cause"):
+        pin["reasoning_effort"] = "high"
+    return pin
+
+
 def _drive(connection: Any, app_settings: Any, project_id: str, *, role: str, engine: str,
            model: str, ask: str, facts: Optional[Mapping[str, Any]], produces: Sequence[str],
            skills: Sequence[str], mcp: Optional[Sequence[str]], ref: Optional[Mapping[str, str]],
@@ -354,7 +361,7 @@ def _drive(connection: Any, app_settings: Any, project_id: str, *, role: str, en
             max_steps=max_steps, produces=list(produces), skills=scope_skills,
             mcp=list(mcp) if mcp is not None else None, mcp_only_named=mcp is not None,
             route_ref={k: str(v) for k, v in (ref or {}).items() if v},
-            engine_pin={"engine": str(engine), "model": str(model or "")})
+            engine_pin=engine_pin(role, engine, model))
     except agent_steps.AgentStepError as error:
         raise AgentError(str(error)) from error
     summary = str(got.get("summary") or "")

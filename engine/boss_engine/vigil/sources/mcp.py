@@ -53,6 +53,8 @@ def unwrap_tool_output(delivered: Any) -> Any:
     """call_tool_with_receipt's answer -> the JSON the tool returned."""
     out = delivered.get("output", delivered) if isinstance(delivered, dict) else delivered
     if isinstance(out, dict):
+        if out.get("isError"):
+            raise SourceBadQuery("the MCP tool reported an error")
         if isinstance(out.get("structuredContent"), (dict, list)):
             return out["structuredContent"]
         if "content" in out and isinstance(out["content"], list):
@@ -65,13 +67,11 @@ def unwrap_tool_output(delivered: Any) -> Any:
                     except RecursionError:
                         raise SourceBadQuery("the MCP tool answered JSON nested too deeply") from None
             raise SourceBadQuery("the MCP tool answered no JSON content")
-        if out.get("isError"):
-            raise SourceBadQuery("the MCP tool reported an error")
     return out
 
 
 def parse_series_payload(sq: SignalQuery, payload: Any, start: int, end: int,
-                         step_s: int) -> list[Series]:
+                         step_s: int, *, preserve_native: bool = False) -> list[Series]:
     items = payload.get("series") if isinstance(payload, dict) else payload
     if not isinstance(items, list):
         raise SourceBadQuery(f"{sq.id}: the tool answer has no 'series' list")
@@ -79,6 +79,9 @@ def parse_series_payload(sq: SignalQuery, payload: Any, start: int, end: int,
     for i, s in enumerate(items):
         if not isinstance(s, dict):
             raise SourceBadQuery(f"{sq.id}: series {i} is not an object")
+        if "points" not in s and not (isinstance(s.get("t"), list) and isinstance(s.get("v"), list)
+                                      and len(s["t"]) == len(s["v"])):
+            raise SourceBadQuery(f"{sq.id}: series {i} has no valid points or timestamp/value arrays")
         labels = {str(k): str(v) for k, v in (s.get("labels") or {}).items()}
         try:
             if "points" in s:
@@ -89,7 +92,15 @@ def parse_series_payload(sq: SignalQuery, payload: Any, start: int, end: int,
                 and s["volume"] and isinstance(s["volume"][0], (list, tuple)) else None
         except (TypeError, ValueError, IndexError):
             raise SourceBadQuery(f"{sq.id}: series {i} has unreadable points") from None
-        out.append(points_to_series(sq, labels, pts, start, end, step_s, volume=vol))
+        native = s.get("native_step_s", step_s)
+        if "native_step_s" in s and (type(native) is not int or not 1 <= native <= 86400):
+            raise SourceBadQuery(f"{sq.id}: invalid source sampling interval")
+        # Leave absent buckets missing. Repeating an hourly value thirty times
+        # would invent evidence, while using a two-minute grid discards its coverage.
+        grid_step = native if preserve_native else max(native, step_s)
+        if grid_step > step_s and any(ts % grid_step for ts, _ in pts):
+            raise SourceBadQuery(f"{sq.id}: points are off the declared native grid")
+        out.append(points_to_series(sq, labels, pts, start, end, grid_step, volume=vol))
     return out
 
 

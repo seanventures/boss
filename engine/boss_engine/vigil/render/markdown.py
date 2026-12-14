@@ -31,18 +31,18 @@ def render(doc: Mapping[str, Any]) -> str:
               f"- **Availability:** {_pct(f['availability'])} (last week "
               f"{_pct(f['availability_last_week'])}, 4-week average {_pct(f['availability_4w_avg'])})",
               f"- **Regions collected:** {f['regions_collected']} of {f['regions_total']}"]
+    for region in doc.get("appendix", {}).get("coverage", []):
+        failed = len(region.get("signals_failed") or [])
+        if failed:
+            lines.append(f"- **Incomplete signal coverage** · {_cell(region['region'])} · "
+                         f"{failed} of {region.get('signals', doc['appendix']['method'].get('signals', failed))} signals failed collection.")
     if f["not_collected"]:
         lines.append("- **Not collected:** " + ", ".join(
             f"{n['region']} ({n['reason']})" for n in f["not_collected"]))
-    from . import breaches as br
+    from . import weekly
 
-    got = br.rows(doc)
-    lines += ["", f"## {br.HEADING}", "", br.summary(doc), ""]
-    if got:
-        lines += ["| " + " | ".join(br.COLUMNS) + " |", "|" + "---|" * len(br.COLUMNS)]
-        lines += ["| " + " | ".join(_cell(v) for v in r) + " |" for r in got]
-    else:
-        lines.append(br.EMPTY)
+    lines += ["", weekly.findings(doc), ""]
+    lines += ["", weekly.sev2(doc, graphical=False), "", weekly.nocs(doc)]
     lines += ["", "## Region groups", "",
               "| Group | Grade | Score | Worst region | Availability (data) | Availability (control) |",
               "|---|---|---|---|---|---|"]
@@ -100,21 +100,18 @@ def render(doc: Mapping[str, Any]) -> str:
                           if rc else "Root cause: not investigated yet.", ""]
     lines += ["", f"## Resolved since the last report ({len(probs['resolved'])})", ""]
     lines += [f"- {r.get('id')}" for r in probs["resolved"]] or ["None."]
+    lines += ["", weekly.trends(doc), ""]
+    lines += [weekly.customer_section(weekly.correlations(doc))]
     lines += ["", f"## Weekly pattern shifts ({len(doc['pattern_shifts'])})", ""]
     lines += [f"- {s['region']} · {s['service']} · {s['signal']}: the weekly shape moved from "
               f"{s['start']}" for s in doc["pattern_shifts"]] or ["None."]
-    for key, heading in (("customer_impact", "Customer impact"),
-                         ("changes", "Changes in the period"), ("alert_hygiene", "Alert hygiene")):
+    for key, heading in (("changes", "Changes in the period"), ("alert_hygiene", "Alert hygiene")):
         lines += ["", f"## {heading}", ""]
         lines += [f"- {(i.get('key') + ' ') if isinstance(i, dict) and i.get('key') else ''}"
                   f"{i.get('title') if isinstance(i, dict) else i}"
                   + (f" ({'; '.join(i.get('reasons') or [])})"
                      if isinstance(i, dict) and i.get("reasons") else "")
                   for i in doc[key]] or ["Nothing recorded."]
-        if key == "customer_impact" and doc.get("customer_impact_spikes"):
-            lines += ["", "Ticket spikes no problem explains:"] + [
-                f"- {sp['start']}: {sp['count']} tickets (usually {sp['usual_per_hour']}/h)"
-                for sp in doc["customer_impact_spikes"]]
     lines += ["", "## Actions", ""]
     lines += [f"- {a['action']}: {a['why']}" for a in doc["actions"]] or ["No actions."]
     ap = doc["appendix"]

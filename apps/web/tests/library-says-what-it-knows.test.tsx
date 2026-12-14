@@ -18,6 +18,7 @@ import type { KitWithCrew } from "../lib/kit-api";
 
 vi.mock("../lib/dock-subject", () => ({ openDockAbout: () => {} }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }) }));
+const { KitHome } = await import("../app/skills/kit-home");
 const { Library } = await import("../app/skills/library");
 const { readKitParams } = await import("../app/skills/kit-url");
 const { McpServersSection } = await import("../app/skills/mcp-servers");
@@ -87,22 +88,17 @@ describe("the MCP drawer (K12, K22)", () => {
       { name: "jira-team", state: "needs_runtime", server_id: null },
       { name: "code-review", state: "disabled", server_id: null },
     ].map(row => ({ source: "codex", ...row }));
-    const kit = clone(KITS.fresh);
-    installKitApi(kit, url => {
+    window.history.replaceState(null, "", "/?area=skills&tab=library&lib=mcp");
+    installKitApi(clone(KITS.fresh), url => {
       if (url.includes("view=sync")) return { items: inventory };
       if (url.startsWith("/api/mcp?project_id")) {
         return { items: [SERVERS[0], { ...SERVERS[1], name: "personal-confluence" }] };
       }
     });
-    function Catalog() {
-      const [openId, onOpen] = React.useState<string | null>(null);
-      return <McpServersSection projectId="p1" actor="ceo" crew={kit.crew ?? []} abilities={kit.abilities} query=""
-        openId={openId} onOpen={onOpen} onAdd={() => {}} version={0} onKitChanged={() => {}} />;
-    }
-    await render(<Catalog />);
+    await render(<KitHome projectId="p1" actor="ceo" />);
     for (const name of [...inventory.map(row => row.name), "web-intel"]) {
       const title = $$(".mcp-import-row strong").find(el => el.textContent === name)!;
-      await click(name === "web-intel" ? '[data-testid="kit-mcp-open-web-intel"]' : title.closest("button")!);
+      await click(title?.closest("button") ?? `[data-testid="kit-mcp-open-${name}"]`);
       const drawer = $('[data-testid="kit-mcp-drawer"]')!;
       expect(drawer.querySelector(".kit-drawer-title")?.textContent).toBe(name);
       const sections = Array.from(drawer.querySelectorAll('[data-testid^="kit-section-"]'), el => el.getAttribute("data-testid"));
@@ -113,6 +109,22 @@ describe("the MCP drawer (K12, K22)", () => {
       await click(drawer.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!);
       expect($('[data-testid="kit-mcp-drawer"]')).toBeNull();
     }
+  });
+
+  it("shows saved servers while a provider health check is still pending", async () => {
+    let finishProbe: (() => void) | undefined;
+    await mountMcp(clone(KITS.fresh), "", url => {
+      if (url.includes("check=stale")) {
+        return new Promise<Response>(resolve => {
+          finishProbe = () => resolve(Response.json({ items: [] }));
+        }) as unknown as Response;
+      }
+    });
+    expect(finishProbe).toBeTypeOf("function");
+    expect($('[data-testid="kit-mcp-list"]')?.textContent).toContain("context7");
+    finishProbe!();
+    await settle();
+    expect($('[data-testid="kit-mcp-empty"]')).not.toBeNull();
   });
 
   it("stars the agents its ability recommends, first, and offers Try it", async () => {
@@ -136,6 +148,7 @@ describe("the MCP drawer (K12, K22)", () => {
     granted[1].references.agents = [{ role_key: "software_engineer", tools: [] }];
     await mountMcp(kit, "mcp_c7", (url, _body, method) => {
       if (!url.startsWith("/api/mcp") || method !== "GET" || url.includes("view=")) return undefined;
+      if (url.includes("check=stale")) return undefined;
       lists += 1;
       if (lists === 2) {
         // The review's re-read: answered only after the grant's, with the row as it was.

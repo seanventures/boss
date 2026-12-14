@@ -385,6 +385,8 @@ def _mcp_tool_policy(server: dict[str, Any], tool: dict[str, Any], *,
     """Allow / Ask / Off for one offered tool: mcp_registry.tool_policy, the one statement."""
     from .mcp_registry import tool_policy
 
+    if tool.get("x-boss-access") == "catalog":
+        return "off"
     annotations = tool.get("annotations") or {}
     return tool_policy(server, str(tool.get("name") or ""),
                        declared=tool.get("risk_tier", annotations.get("risk_tier")
@@ -412,8 +414,9 @@ def _mcp_tool_risk(server: dict[str, Any], tool: dict[str, Any]) -> int:
     from .mcp_registry import tool_tier
 
     annotations = tool.get("annotations") or {}
-    return tool_tier(server, str(tool.get("name") or ""),
+    risk = tool_tier(server, str(tool.get("name") or ""),
                      declared=tool.get("risk_tier", annotations.get("risk_tier")))
+    return max(2, risk) if tool.get("x-boss-access") == "write" else risk
 
 
 def _mcp_skill_spec(
@@ -500,6 +503,7 @@ def _invoke_mcp_skill(
     agent: Optional[str] = None,
     step_attempt: Any = None,
     credential_principal: Any = None,
+    transient_read: bool = False,
 ) -> dict[str, Any]:
     """`step_attempt` (step_attempt.StepAttempt): the workflow step attempt a custom step's
     tool call serves. The tool is told it (`_meta`, headers) and the receipt is per attempt."""
@@ -522,6 +526,8 @@ def _invoke_mcp_skill(
         step_attempt=step_attempt,
     )
 
+    transient_output = {}
+
     def execute(inputs: dict[str, Any]) -> dict[str, Any]:
         # THE EFFECT is shared with the authored `mcp_tool` skill executor
         # (skill_executors.execute_mcp_tool), so a tool reached directly and one reached through
@@ -537,7 +543,12 @@ def _invoke_mcp_skill(
             # ONE RECEIPT PER ATTEMPT of a workflow step: a failed attempt's receipt must not
             # refuse the retry, and the tool deduplicates the WORK on the stable key it is sent.
             occasion = f"step:{step_attempt.work_id}:a{step_attempt.attempt}"
-        return call_tool_with_receipt(
+        if transient_read:
+            # Time series belong in Vigil's retained report store. Each read gets a
+            # new receipt because a metadata-only receipt cannot replay the samples.
+            from uuid import uuid4
+            occasion += f":read:{uuid4().hex}"
+        delivered = call_tool_with_receipt(
             connection,
             settings,
             project_id,
@@ -552,10 +563,16 @@ def _invoke_mcp_skill(
             # The audit row names the run's agent, not the loop (BOSSAPP-819).
             agent=agent or actor,
             credential_principal=credential_principal,
+            **({"transient_read": True, "principal": actor} if transient_read else {}),
             policy_context={"role_key": agent or actor, "run_id": run_id},
         )
 
-    return SkillRuntimeService(settings).invoke(
+        if transient_read:
+            transient_output["output"] = delivered["output"]
+            return {key: value for key, value in delivered.items() if key != "output"}
+        return delivered
+
+    outcome = SkillRuntimeService(settings).invoke(
         connection,
         project_id,
         str(skill_spec["id"]),
@@ -567,6 +584,9 @@ def _invoke_mcp_skill(
         skill_spec=skill_spec,
         actor=actor,
     )
+    if transient_read and outcome.get("status") == "succeeded":
+        outcome = {**outcome, "result": {**outcome["result"], **transient_output}}
+    return outcome
 
 # ============================================================
 # Read tools — internal/local data only (no external side effects).
@@ -1842,7 +1862,7 @@ def _skill_resolution_for_run(
         specs = held_skills(connection, settings, str(run["project_id"]),
                             str(step["role_key"]))
         wanted = {str(i) for i in (step.get("skill_ids") or [])}
-        if wanted:
+        if wanted or step.get("mcp_only"):
             # Pinned at the moment the step started. A skill revoked mid-run stops being
             # offered on resume, which is the correct direction for a revocation to travel.
             specs = [spec for spec in specs if str(spec["id"]) in wanted]
@@ -1947,6 +1967,8 @@ def _with_engine_pin(finalize_ctx: Optional[dict], engine_pin: Optional[dict]) -
         out["agent_step"] = {**(out.get("agent_step") if isinstance(out.get("agent_step"), dict)
                                 else {}), "engine_pin": {"engine": pin["engine"].lower(),
                                                          "model": pin.get("model", "")}}
+        if pin["engine"].lower() == "codex" and engine_pin.get("reasoning_effort") == "high":
+            out["agent_step"]["engine_pin"]["reasoning_effort"] = "high"
     return out
 
 
@@ -1981,6 +2003,11 @@ def run_agent_loop(
     # K4: which loop drives this run, stamped so it resumes on the same one (finalize_ctx["loop"]).
     finalize_ctx = {**(finalize_ctx or {}),
                     "loop": KERNEL_LOOP if kernel_steps() else LEGACY_LOOP}
+    from .connection_credentials import CONNECTED_ACTION_SCOPE, connected_action_grant
+    step_scope = finalize_ctx.get("agent_step") or {}
+    account = connected_action_grant(connection, project_id, step_scope) if step_scope.get("mcp_only") else None
+    if account:
+        step_scope["account_grant_id"] = account.grant_id
     _save_run(connection, run_id, project_id, task_id, "running", messages, [], _zero_usage(), finalize_ctx or {}, step=0)
     emit_event(connection, project_id, "agent.run_started", "agent_loop", "agent_run", run_id, {"task_id": task_id})
     # IDENTITY (IDENTITY.md §7.2): with a verified person + grant in context, the loop runs as
@@ -1997,8 +2024,8 @@ def run_agent_loop(
 
     with _identity_runs.delegated(connection.engine, kind="ag", entity_id=run_id, project_id=project_id,
                                   role_key=(finalize_ctx or {}).get("role_key") or "atlas",
-                                  scope=_identity_catalogue.delegable(),
-                                  job_id=(finalize_ctx or {}).get("created_by_job_id")), \
+                                  scope=CONNECTED_ACTION_SCOPE if step_scope.get("mcp_only") else _identity_catalogue.delegable(),
+                                  acting=account, job_id=(finalize_ctx or {}).get("created_by_job_id")), \
             _acting_agent((finalize_ctx or {}).get("role_key")):
         return _drive_run(connection, settings, run_id, max_steps)
 
@@ -2146,6 +2173,9 @@ def _agent_tool_permission(name: str, *, mcp_map: dict, repo_map: dict, skill_ma
     """The catalogue permission one call of this run needs: a held skill or MCP tool (and the
     on-demand loader) `skill:invoke`; a bundle tool its bundle's; a native tool what the native
     registry declares; anything else None — refused inside a delegated run."""
+    if name == "search_connected_tools":
+        # This pages only the agent's already-granted callable schemas.
+        return "skill:invoke"
     if name in mcp_map or name in skill_map or (on_demand_loader is not None and name == on_demand_loader):
         return "skill:invoke"
     if name in repo_map:
@@ -2186,7 +2216,7 @@ def _replace_deferred_tool_result(messages: list, result: dict) -> None:
             return
 
 
-def resume_agent_run(connection: Connection, settings: Settings, run_id: str) -> dict:
+def resume_agent_run(connection: Connection, settings: Settings, run_id: str, *, approved_worker_job: bool = False) -> dict:
     """Resume a suspended run: execute the approved deferred tool, feed its real
     result back into the conversation, and continue the loop."""
     run = load_agent_run(connection, run_id)
@@ -2195,146 +2225,156 @@ def resume_agent_run(connection: Connection, settings: Settings, run_id: str) ->
     if run["status"] != "awaiting_approval":
         return {"status": run["status"], "run_id": run_id}
     project_id = run["project_id"]
-    pending = run["pending"] or {}
-    released: dict = {}
+    step_scope = (run.get("finalize_ctx") or {}).get("agent_step") or {}
+    if step_scope.get("mcp_only"):
+        from .connection_credentials import connected_resume
+        identity_scope = connected_resume(connection, project_id, run_id, step_scope, worker=approved_worker_job)
+    else:
+        from contextlib import nullcontext
+        identity_scope = nullcontext()
+    with identity_scope as authorized:
+        if authorized is False:
+            return {"status": "denied", "run_id": run_id, "reason": "The original personal MCP delegation is unavailable."}
+        pending = run["pending"] or {}
+        released: dict = {}
 
-    def _binding_refusal() -> Optional[dict]:
-        # Governance invariant: deferred high-risk tools only execute after the linked
-        # Decision is approved. The HTTP resume endpoint is worker-facing and historically
-        # had no actor check — without this gate, anyone who knew a suspended run_id could
-        # POST /v1/agent-runs/{id}/resume and execute the pending tool as if approved.
-        # Pending args can be replaced after the person approved a different call.
-        # No digest on an unstamped decision means an older one; that resume is unchanged. A v2
-        # decision needs its digest and signature (argument_binding.binding_holds, BOSSAPP-816).
-        decision_id = str(pending.get("decision_id") or "").strip()
-        if not decision_id:
-            return {
-                "status": "denied",
-                "run_id": run_id,
-                "reason": "missing approval decision for suspended run",
-            }
-        decision = connection.execute(
-            text(
-                "SELECT status, recommendation FROM decisions "
-                "WHERE id = :id AND project_id = :project_id"
-            ),
-            {"id": decision_id, "project_id": project_id},
-        ).mappings().first()
-        if decision is None or decision["status"] != "approved":
-            return {
-                "status": "denied",
-                "run_id": run_id,
-                "decision_id": decision_id,
-                "reason": (
-                    "decision not approved"
-                    if decision is not None
-                    else "approval decision not found"
+        def _binding_refusal() -> Optional[dict]:
+            # Governance invariant: deferred high-risk tools only execute after the linked
+            # Decision is approved. The HTTP resume endpoint is worker-facing and historically
+            # had no actor check — without this gate, anyone who knew a suspended run_id could
+            # POST /v1/agent-runs/{id}/resume and execute the pending tool as if approved.
+            # Pending args can be replaced after the person approved a different call.
+            # No digest on an unstamped decision means an older one; that resume is unchanged. A v2
+            # decision needs its digest and signature (argument_binding.binding_holds, BOSSAPP-816).
+            decision_id = str(pending.get("decision_id") or "").strip()
+            if not decision_id:
+                return {
+                    "status": "denied",
+                    "run_id": run_id,
+                    "reason": "missing approval decision for suspended run",
+                }
+            decision = connection.execute(
+                text(
+                    "SELECT status, recommendation FROM decisions "
+                    "WHERE id = :id AND project_id = :project_id"
                 ),
-                "decision_status": None if decision is None else decision["status"],
-            }
-        recommendation = decision["recommendation"]
-        if isinstance(recommendation, str):
-            try:
-                recommendation = json.loads(recommendation)
-            except ValueError:
+                {"id": decision_id, "project_id": project_id},
+            ).mappings().first()
+            if decision is None or decision["status"] != "approved":
+                return {
+                    "status": "denied",
+                    "run_id": run_id,
+                    "decision_id": decision_id,
+                    "reason": (
+                        "decision not approved"
+                        if decision is not None
+                        else "approval decision not found"
+                    ),
+                    "decision_status": None if decision is None else decision["status"],
+                }
+            recommendation = decision["recommendation"]
+            if isinstance(recommendation, str):
+                try:
+                    recommendation = json.loads(recommendation)
+                except ValueError:
+                    recommendation = {}
+            if not isinstance(recommendation, dict):
                 recommendation = {}
-        if not isinstance(recommendation, dict):
-            recommendation = {}
-        tool_name = recommendation.get("tool") or pending.get("tool") or ""
-        if not isinstance(tool_name, str):
-            tool_name = str(tool_name)
-        if not binding_holds(tool_name, pending.get("args"), recommendation):
-            return {
-                "status": "denied",
-                "run_id": run_id,
-                "decision_id": decision_id,
-                "reason": CHANGED,
-            }
-        released["recommendation"] = recommendation
-        released["decision_id"] = decision_id
-        return None
+            tool_name = recommendation.get("tool") or pending.get("tool") or ""
+            if not isinstance(tool_name, str):
+                tool_name = str(tool_name)
+            if not binding_holds(tool_name, pending.get("args"), recommendation):
+                return {
+                    "status": "denied",
+                    "run_id": run_id,
+                    "decision_id": decision_id,
+                    "reason": CHANGED,
+                }
+            released["recommendation"] = recommendation
+            released["decision_id"] = decision_id
+            return None
 
-    if _on_kernel(run) and _waits_on_a_subagent(pending):
-        # AP-P7: A SUB-AGENT'S INTERRUPT, carried by this run's `task` call. Its approval binds
-        # the CHILD's held call (which this run does not hold); the kernel hands every answer —
-        # approved, declined, a typed answer — to the child, whose resume checks the binding.
-        from .interrupts import answers_for_run
+        if _on_kernel(run) and _waits_on_a_subagent(pending):
+            # AP-P7: A SUB-AGENT'S INTERRUPT, carried by this run's `task` call. Its approval binds
+            # the CHILD's held call (which this run does not hold); the kernel hands every answer —
+            # approved, declined, a typed answer — to the child, whose resume checks the binding.
+            from .interrupts import answers_for_run
 
-        answers = answers_for_run(connection, pending)
-        if not answers:
-            return {"status": "denied", "run_id": run_id,
-                    "reason": "the sub-agent's question is not answered yet"}
-        emit_event(connection, project_id, "agent.run_resumed", "decision_answer", "agent_run",
-                   run_id, {"tool": pending.get("tool"), "subagent": True,
-                            "interrupts": sorted(answers)})
-        return _drive_run_on_kernel(connection, settings, run_id, None, answers=answers)
-    from .typed_forms import is_parked_question, resume_with_answer
+            answers = answers_for_run(connection, pending)
+            if not answers:
+                return {"status": "denied", "run_id": run_id,
+                        "reason": "the sub-agent's question is not answered yet"}
+            emit_event(connection, project_id, "agent.run_resumed", "decision_answer", "agent_run",
+                       run_id, {"tool": pending.get("tool"), "subagent": True,
+                                "interrupts": sorted(answers)})
+            return _drive_run_on_kernel(connection, settings, run_id, None, answers=answers)
+        from .typed_forms import is_parked_question, resume_with_answer
 
-    if is_parked_question(pending):
-        # A TYPED QUESTION, answered or declined (BOSSAPP-832): nothing is executed, so there is
-        # no held call to check; the typed answer replaces the parked result and arrives as a
-        # structured user message.
-        return resume_with_answer(connection, settings, run)
-    refused = _binding_refusal()
-    if refused is not None:
-        return refused
-    recommendation = released["recommendation"]
-    decision_id = released["decision_id"]
-    if _on_kernel(run):
-        # K4: a run the kernel drove resumes on the kernel — the held call runs down the same
-        # governed tool chain, bound again to the approval's argument digest
-        # (kernel/governance.approval_refusal), and its result replaces the deferral.
+        if is_parked_question(pending):
+            # A TYPED QUESTION, answered or declined (BOSSAPP-832): nothing is executed, so there is
+            # no held call to check; the typed answer replaces the parked result and arrives as a
+            # structured user message.
+            return resume_with_answer(connection, settings, run)
+        refused = _binding_refusal()
+        if refused is not None:
+            return refused
+        recommendation = released["recommendation"]
+        decision_id = released["decision_id"]
+        if _on_kernel(run):
+            # K4: a run the kernel drove resumes on the kernel — the held call runs down the same
+            # governed tool chain, bound again to the approval's argument digest
+            # (kernel/governance.approval_refusal), and its result replaces the deferral.
+            #
+            # AP-P2: RESUMED BY ID. Every interrupt the run waits on is answered from the decision
+            # that carries its stable id (services/interrupts.answers_for_run), never by order; the
+            # kernel checks each against its binding before anything runs.
+            from .interrupts import answers_for_run
+
+            answers = answers_for_run(connection, pending)
+            emit_event(connection, project_id, "agent.run_resumed", "decision_approval",
+                       "agent_run", run_id, {"tool": pending.get("tool"),
+                                             "interrupts": sorted(answers)})
+            return _drive_run_on_kernel(connection, settings, run_id, None, decision={
+                **recommendation, "approved": True, "decision_id": decision_id},
+                answers=answers or None)
+        result = _execute_approved(connection, settings, run, run_id, pending, decision_id)
+        messages = run["messages"]
+        # THE DEFERRED TOOL PAYLOAD IS NOT THE RESULT.
         #
-        # AP-P2: RESUMED BY ID. Every interrupt the run waits on is answered from the decision
-        # that carries its stable id (services/interrupts.answers_for_run), never by order; the
-        # kernel checks each against its binding before anything runs.
-        from .interrupts import answers_for_run
-
-        answers = answers_for_run(connection, pending)
-        emit_event(connection, project_id, "agent.run_resumed", "decision_approval",
-                   "agent_run", run_id, {"tool": pending.get("tool"),
-                                         "interrupts": sorted(answers)})
-        return _drive_run_on_kernel(connection, settings, run_id, None, decision={
-            **recommendation, "approved": True, "decision_id": decision_id},
-            answers=answers or None)
-    result = _execute_approved(connection, settings, run, run_id, pending, decision_id)
-    messages = run["messages"]
-    # THE DEFERRED TOOL PAYLOAD IS NOT THE RESULT.
-    #
-    # The loop writes `deferred_for_approval` into the tool message and stops. Resume
-    # used to tell the model what happened in a user message and leave that payload as
-    # the deferral. A workflow step reads tool payloads to learn what the agent
-    # produced, so the skill a person just approved — the publish, the render, the
-    # program — never reached the next step.
-    if isinstance(messages, list):
-        _replace_deferred_tool_result(messages, result)
-    messages.append(
-        {
-            "role": "user",
-            "content": (
-                f"APPROVED & EXECUTED: a human approved the deferred action "
-                f"'{pending.get('tool')}'. Result: {json.dumps(result)[:2000]}. "
-                "Continue and finalize your plan, incorporating this outcome."
-            ),
-        }
-    )
-    transcript = run["transcript"]
-    transcript.append(
-        {
-            "step": int(run["step"] or 0),
-            "tool": pending.get("tool"),
-            "args": pending.get("args"),
-            "result_preview": _preview_of(result),
-            "deferred": False,
-            "resumed": True,
-        }
-    )
-    _save_run(
-        connection, run_id, project_id, run["task_id"], "running", messages, transcript,
-        run["usage"] or _zero_usage(), run["finalize_ctx"] or {}, step=int(run["step"] or 0), pending=None,
-    )
-    emit_event(connection, project_id, "agent.run_resumed", "decision_approval", "agent_run", run_id, {"tool": pending.get("tool")})
-    return _drive_run(connection, settings, run_id, None)
+        # The loop writes `deferred_for_approval` into the tool message and stops. Resume
+        # used to tell the model what happened in a user message and leave that payload as
+        # the deferral. A workflow step reads tool payloads to learn what the agent
+        # produced, so the skill a person just approved — the publish, the render, the
+        # program — never reached the next step.
+        if isinstance(messages, list):
+            _replace_deferred_tool_result(messages, result)
+        messages.append(
+            {
+                "role": "user",
+                "content": (
+                    f"APPROVED & EXECUTED: a human approved the deferred action "
+                    f"'{pending.get('tool')}'. Result: {json.dumps(result)[:2000]}. "
+                    "Continue and finalize your plan, incorporating this outcome."
+                ),
+            }
+        )
+        transcript = run["transcript"]
+        transcript.append(
+            {
+                "step": int(run["step"] or 0),
+                "tool": pending.get("tool"),
+                "args": pending.get("args"),
+                "result_preview": _preview_of(result),
+                "deferred": False,
+                "resumed": True,
+            }
+        )
+        _save_run(
+            connection, run_id, project_id, run["task_id"], "running", messages, transcript,
+            run["usage"] or _zero_usage(), run["finalize_ctx"] or {}, step=int(run["step"] or 0), pending=None,
+        )
+        emit_event(connection, project_id, "agent.run_resumed", "decision_approval", "agent_run", run_id, {"tool": pending.get("tool")})
+        return _drive_run(connection, settings, run_id, None)
 
 
 def _waits_on_a_subagent(pending: Any) -> bool:
@@ -2353,16 +2393,11 @@ def _execute_approved(connection: Connection, settings: Settings, run: dict, run
     (AgentStepToolSet.invoke with `approved`)."""
     project_id = run["project_id"]
     if pending.get("kind") == "mcp":
-        server = next(
-            (
-                item
-                for item in list_mcp_servers(
-                    connection, project_id, enabled_only=True
-                )
-                if item["id"] == pending.get("server_id")
-            ),
-            None,
-        )
+        scope = (run.get("finalize_ctx") or {}).get("agent_step")
+        servers = (_granted_mcp_servers(connection, project_id, scope) if isinstance(scope, dict)
+                   else list_mcp_servers(connection, project_id, enabled_only=True))
+        server = next((item for item in servers if item["id"] == pending.get("server_id")
+                       and (not item.get("granted_tools") or pending.get("tool_name") in item["granted_tools"])), None)
         tool = None
         if server is not None:
             try:
@@ -3283,6 +3318,7 @@ class AgentStepToolSet:
         mcp_map: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
         from .mcp_registry import known_unreachable, record_reachability_quietly
         from .mcp_registry import needs_person
+        from .connection_credentials import CredentialUnavailable
 
         # ONE OWNERSHIP MODEL (integration of the agents and skills-mcp streams): a bounded run is
         # offered what its agent HOLDS (role_mcp_servers, via agents.held_mcp_servers); the
@@ -3302,8 +3338,9 @@ class AgentStepToolSet:
                 server_tools = mcp.list_tools(
                     server["url"], headers=auth_headers(connection, settings, project_id, server))
             except Exception as exc:
-                record_reachability_quietly(connection, project_id, server, reachable=False,
-                                            error=f"{type(exc).__name__}: {exc}")
+                if not isinstance(exc, CredentialUnavailable):
+                    record_reachability_quietly(connection, project_id, server, reachable=False,
+                                                error=f"{type(exc).__name__}: {exc}")
                 emit_event(
                     connection,
                     project_id,
@@ -3350,6 +3387,20 @@ class AgentStepToolSet:
                 )
                 mcp_map[ns] = (server, t)
 
+        # A large connector can exceed the model's function limit by itself.
+        # Keep the complete governed map for dispatch and rotate only the offered schemas.
+        self.mcp_catalog = {s["function"]["name"]: s for s in schemas if s["function"]["name"] in mcp_map}
+        if len(self.mcp_catalog) > 24:
+            schemas[:] = [s for s in schemas if s["function"]["name"] not in self.mcp_catalog]
+            schemas.append({"type": "function", "function": {
+                "name": "search_connected_tools",
+                "description": "Search all available MCP actions across connectors, including reads, ticket edits and comments. Matching functions become callable on the next turn. Use offset for more matches.",
+                "parameters": {"type": "object", "properties": {
+                    "query": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}},
+                    "required": ["query"], "additionalProperties": False}}})
+            brief = (finalize_ctx.get("agent_step") or {}).get("brief", "")
+            page = self.catalog_page(brief, 0)
+            schemas.extend(self.mcp_catalog[n] for n in page["tools"])
         skill_resolution = _skill_resolution_for_run(connection, settings, run)
         # OFF IN SKILLS & MCP MEANS NOT OFFERED (kit.skill_policy): the model cannot call what the
         # operator turned off, so it does not spend a turn finding out.
@@ -3429,6 +3480,20 @@ class AgentStepToolSet:
         return {"mcp_map": self.mcp_map, "repo_map": self.repo_map, "skill_map": self.skill_map,
                 "on_demand_loader": self.on_demand_loader}
 
+    def catalog_page(self, query, offset):
+        terms = set(re.findall(r"[^\W_]+", str(query).casefold()))
+        ranked = []
+        for name, schema in self.mcp_catalog.items():
+            names = set(re.findall(r"[^\W_]+", name.casefold()))
+            description = str(schema["function"].get("description") or "").casefold()
+            words = set(re.findall(r"[^\W_]+", description))
+            score = 4 * len(terms & names) + len(terms & words)
+            if score or not terms:
+                ranked.append((-score, name))
+        ranked.sort()
+        return {"tools": [name for _, name in ranked[offset:offset + 12]], "matched": len(ranked),
+                "next_offset": offset + 12 if offset + 12 < len(ranked) else None}
+
     def permission_of(self, name: str) -> str:
         """The call's catalogue permission; UNDECLARED (refused inside a delegated run) when
         the run's grants and the native registry know of none."""
@@ -3451,7 +3516,7 @@ class AgentStepToolSet:
             server, tool = self.mcp_map[name][:2] if isinstance(self.mcp_map[name], (tuple, list)) \
                 else (None, None)
             if isinstance(server, dict) and isinstance(tool, dict) \
-                    and _mcp_tool_risk(server, tool) > self.threshold:
+                    and (_mcp_tool_risk(server, tool) > self.threshold or tool.get("x-boss-access") == "write"):
                 return idempotency.IRREVERSIBLE
         return None
 
@@ -3463,7 +3528,8 @@ class AgentStepToolSet:
         for schema in self.openai_schemas:
             name = str(schema["function"]["name"])
             out.append(ToolSchema.from_openai(
-                schema, kind="write" if name in _WRITE_FNS else "read",
+                schema, kind="write" if (name in _WRITE_FNS or (name in self.mcp_map and
+                    _mcp_tool_risk(*self.mcp_map[name]) >= 2)) else "read",
                 permission=self.permission_of(name), origin=self.origin_of(name),
                 # An MCP result comes through the receipt door, which screened it already.
                 prescreened=name in self.mcp_map,
@@ -3532,6 +3598,13 @@ class AgentStepToolSet:
                 connection, project_id, task_id, run_id, step, name, args, sink,
                 untrusted_hold, mcp_map, skill_map, skill_resolution,
             )
+        elif name == "search_connected_tools" and len(self.mcp_catalog) > 24:
+            offset = args.get("offset", 0)
+            if type(offset) is not int or offset < 0:
+                return {"status": "invalid_offset"}, None, None
+            result = self.catalog_page(args.get("query") or "", offset)
+            schemas[:] = [s for s in schemas if s["function"]["name"] not in self.mcp_catalog]
+            schemas.extend(self.mcp_catalog[n] for n in result["tools"])
         elif on_demand_loader is not None and name == on_demand_loader:
             requested_id = str(args.get("skill_id") or "")
             current_resolution = _skill_resolution_for_run(
@@ -3629,14 +3702,14 @@ class AgentStepToolSet:
                     arguments=args if isinstance(args, dict) else None,
                     role_key=_run_role(finalize_ctx) or None),
             )
-            asks = policy == "ask"
+            asks = policy == "ask" or tool.get("x-boss-access") == "write"
             chosen = (server.get("tool_policy") or {}).get(tool_name)
             from .mcp_registry import tool_quarantined
 
             quarantined = tool_quarantined(server, tool_name)
             if (asks and getattr(self, "dev_autonomy", False) and risk <= min(threshold, 2)
                     and chosen not in ("ask", "off") and not (screen_hold and risk >= 2)
-                    and _server_is_development(server)):
+                    and tool.get("x-boss-access") != "write" and _server_is_development(server)):
                 if not quarantined:
                     # DEV AUTONOMY (BOSSAPP-1441): the tier-2 floor's "ask" is not a person's
                     # choice; in development the write acts and is logged. A tool a person set
@@ -4014,7 +4087,7 @@ def _agent_purpose(connection, run_id: str, project_id: str, messages: Any,
                         ref=step.get("step_id") or None,
                         role=role, text=str(brief)[:6000],
                         agent_policy=policy,
-                        sticky=True)
+                        reasoning_effort=pin.get("reasoning_effort"), sticky=True)
 
 
 def _key_words(value):

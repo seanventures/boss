@@ -238,6 +238,9 @@ def install(monkeypatch, world, *, loop, adapter, skills=(), mcp=(), budget_busy
         return {"ok": True, "filed": True}
 
     monkeypatch.setattr(agent_loop, "_invoke_mcp_skill", invoke_mcp)
+    from boss_engine.services import skill_executors
+    for skill in skills:
+        monkeypatch.setitem(skill_executors._EXECUTORS, skill["id"], invoke_skill)
     monkeypatch.setattr(agent_loop, "_invoke_agent_skill", invoke_skill)
     monkeypatch.setattr(agent_loop, "execute_agent_tool", execute)
     monkeypatch.setattr(agent_loop, "_native_tool_schemas", lambda settings: [

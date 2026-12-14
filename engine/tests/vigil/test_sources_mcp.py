@@ -62,3 +62,27 @@ def test_label_values_and_errors(calls):
         _src(tool="broken").query_range(SignalQuery(id="s", query="q"), T0, T0, 300)
     with pytest.raises(SourceBadQuery, match="unreviewed"):
         _src(tool="refused").query_range(SignalQuery(id="s", query="q"), T0, T0, 300)
+
+
+def test_native_source_cadence_counts_hourly_samples_once_and_preserves_gaps():
+    from boss_engine.vigil.sources.base import SignalQuery, SourceBadQuery
+    from boss_engine.vigil.sources.mcp import parse_series_payload
+    sq = SignalQuery(id="space")
+    item = {"native_step_s": 3600, "points": [[0, 2], [7200, 6]]}
+    s, = parse_series_payload(sq, [item], 0, 7200, 120)
+    assert s.step_s == 3600 and s.t.tolist() == [0, 3600, 7200]
+    assert s.v[0] == 2 and s.v[1] != s.v[1] and s.v[2] == 6
+    with pytest.raises(SourceBadQuery):
+        parse_series_payload(sq, [{**item, "points": [[1800, 5]]}], 0, 7200, 120)
+
+
+def test_explicit_event_counts_unique_positive_times_and_excludes_boundary():
+    from boss_engine.vigil.pipeline import observed_events
+    from boss_engine.vigil.sources.base import SignalQuery
+    from boss_engine.vigil.sources.mcp import parse_series_payload
+    s = parse_series_payload(SignalQuery(id="failed"), [
+        {"labels": {"region": "west", "host": h}, "points": [[0, 0], [3600, v], [7200, 90]]}
+        for h, v in [("a", 2), ("b", 4)]], 0, 7200, 120)
+    r, = observed_events(s, {"failed"}, 0, 7200)
+    assert (r["positive_buckets"], r["first_ts"], r["last_ts"], r["peak"]) == (1, 3600, 3600, 4)
+    assert observed_events(s, {"unrelated"}, 0, 7200) == []

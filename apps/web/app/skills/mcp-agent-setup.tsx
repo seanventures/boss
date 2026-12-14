@@ -35,8 +35,9 @@ export function McpAgentSetup({ row, projectId, actor, crew = [], onEnabled }: {
   }
   return <fieldset className="mcp-agent-setup" disabled={busy}>
     <legend>Agent access</legend>
-    <small>Marks these tools read-only and grants them to the agent you choose. Each person still uses their own account.</small>
+    <small>Grants the listed tools to the agent you choose. Writes require approval. Each person still uses their own account.</small>
     <code>{row.properties?.runtime_tools?.join(", ")}</code>
+    {!!row.properties?.runtime_writes?.length && <p>Actions requiring approval · {row.properties.runtime_writes.join(", ")}</p>}
     <label className="kit-field"><span className="kit-field-label">Agent</span>
       <select value={target} onChange={e => setTarget(e.target.value)} aria-label="Agent to grant">
         <option value="">Choose an agent</option>
@@ -45,8 +46,8 @@ export function McpAgentSetup({ row, projectId, actor, crew = [], onEnabled }: {
       </select></label>
     <GatedButton permission="agent_ability:assign" projectId={projectId} type="button" className="kit-btn kit-btn-primary"
       disabled={!target || !reviewGate.allowed} onClick={() => void enable()}
-      title={reviewGate.allowed ? "Mark these tools read-only and grant them to the chosen agent" : reviewGate.reason}>
-      <ShieldCheck size={15} aria-hidden="true"/>{busy ? "Applying…" : "Grant reads"}</GatedButton>
+      title={reviewGate.allowed ? "Grant the listed tools to the chosen agent" : reviewGate.reason}>
+      <ShieldCheck size={15} aria-hidden="true"/>{busy ? "Applying…" : (row.properties?.runtime_writes?.length ? "Grant tools" : "Grant reads")}</GatedButton>
     {message && <span role="status">{message}</span>}
   </fieldset>;
 }

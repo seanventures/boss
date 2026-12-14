@@ -35,6 +35,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "actor is required" }, { status: 400 });
   }
 
+  const connected = body.mode === "connected_read" || body.mode === "connected_action";
   try {
     const r = await apiWrite(`${API_URL}/v1/engine/agent/chat`, {
       method: "POST",
@@ -44,10 +45,10 @@ export async function POST(req: Request) {
         actor,
         message,
         surface: "chat",
-        background: body.mode === "connected_read",
+        background: connected,
         // WHAT THIS CONVERSATION IS FOR. "discuss" is the idea surface: it asks the questions
         // that decide, disagrees when it has reason to, and starts nothing.
-        mode: body.mode === "connected_read" ? "connected_read"
+        mode: connected ? body.mode
           : String(body.mode ?? "").trim() === "discuss" ? "discuss" : undefined,
         // WHO IS BEING ASKED. Without it the reply comes from BOSS-in-general even when the
         // operator clicked "Ask" on a named member of the workforce.
@@ -55,7 +56,7 @@ export async function POST(req: Request) {
         thread_id: String(body.thread_id ?? "").trim() || undefined,
         // Scopes the turn to one agent, so a conversation with the CTO stays with the CTO
         // rather than joining one shared thread.
-        external_ref: body.mode === "connected_read" ? undefined : String(body.agent_id ?? "").trim() || undefined,
+        external_ref: connected ? undefined : String(body.agent_id ?? "").trim() || undefined,
       }),
       cache: "no-store",
     });

@@ -160,29 +160,40 @@ def to_parquet_bytes(series: Sequence[Series]) -> bytes:
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    entries, ts, vs, vols = [], [], [], []
+    entries = []
     offset = 0
     for s in series:
         s.validate()
-        n = len(s)
         entries.append({"key": s.key.to_dict(), "meta": s.meta.to_dict(), "step_s": s.step_s,
-                        "offset": offset, "length": n, "has_volume": s.volume is not None})
-        ts.append(s.t)
-        vs.append(s.v)
-        vols.append(s.volume if s.volume is not None else np.full(n, np.nan))
-        offset += n
-    t_all = np.concatenate(ts) if ts else np.zeros(0, dtype=np.int64)
-    v_all = np.concatenate(vs) if vs else np.zeros(0, dtype=np.float64)
-    vol_all = np.concatenate(vols) if vols else np.zeros(0, dtype=np.float64)
-    # NaN volume is stored as null so other readers (SQL engines, pandas) see "unknown".
-    vol_arr = pa.array(vol_all, type=pa.float64(), mask=np.isnan(vol_all))
-    table = pa.table({"ts": pa.array(t_all, type=pa.int64()),
-                      "value": pa.array(v_all, type=pa.float64()),
-                      "volume": vol_arr})
+                        "offset": offset, "length": len(s), "has_volume": s.volume is not None})
+        offset += len(s)
     meta = {"version": PARQUET_FORMAT_VERSION, "series": entries}
-    table = table.replace_schema_metadata({PARQUET_META_KEY: json.dumps(meta, sort_keys=True)})
+    schema = pa.schema([("ts", pa.int64()), ("value", pa.float64()), ("volume", pa.float64())],
+                       metadata={PARQUET_META_KEY: json.dumps(meta, sort_keys=True)})
     buf = io.BytesIO()
-    pq.write_table(table, buf, compression="zstd")
+    # Regional shards can contain hundreds of millions of mostly empty historical buckets.
+    # Keep the logical schema and row order, write bounded batches, and delta-encode regular timestamps.
+    limit = 131072
+    batches = []
+    buffered = 0
+    with pq.ParquetWriter(buf, schema, compression="zstd", use_dictionary=["value", "volume"],
+                          column_encoding={"ts": "DELTA_BINARY_PACKED"}) as writer:
+        for s in series:
+            pos = 0
+            while pos < len(s):
+                stop = min(len(s), pos + limit - buffered)
+                part = slice(pos, stop)
+                volume = pa.nulls(stop - pos, type=pa.float64()) if s.volume is None else pa.array(
+                    s.volume[part], type=pa.float64(), mask=np.isnan(s.volume[part]))
+                batches.append(pa.record_batch([pa.array(s.t[part]), pa.array(s.v[part]), volume], schema=schema))
+                buffered += stop - pos
+                pos = stop
+                if buffered == limit:
+                    writer.write_table(pa.Table.from_batches(batches, schema=schema))
+                    batches.clear()
+                    buffered = 0
+        if batches:
+            writer.write_table(pa.Table.from_batches(batches, schema=schema))
     return buf.getvalue()
 
 

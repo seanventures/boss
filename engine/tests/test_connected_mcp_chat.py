@@ -112,3 +112,22 @@ def test_explicit_search_filters_inventory_before_the_tool_limit(monkeypatch):
                                      message='Search Confluence for "example"', thread_id="t")
     assert [name for name, _ in calls] == ["discover_mcp_read_tools", "read_mcp_tool"]
     assert "no matching pages" in turn.reply
+
+
+def test_discovery_only_panel_answer_requires_measurements():
+    tools = [{"tool": "search_grafana_dashboards"}, {"tool": "get_logs"}]
+    reply = connected_mcp_chat._discovery_only_reply(
+        "Is there any anomaly in the API p99 latency by operation panel?", tools)
+    assert "No time-series samples were retrieved" in reply
+    assert "can't tell" in reply
+    assert "get_logs" in reply
+    assert "Available read tools" not in reply
+
+    # Even if a measurement tool is available, discovery alone has no observations.
+    reply = connected_mcp_chat._discovery_only_reply("Show metrics for this dashboard", [{"tool": "query_metrics"}])
+    assert "No time-series samples were retrieved" in reply
+    assert "get_logs" not in reply
+
+    inventory = connected_mcp_chat._discovery_only_reply(
+        "Which tools can I use? https://example.com/dashboard/p99", tools)
+    assert "Available read tools" in inventory

@@ -97,9 +97,9 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
     || agentName(a.role_key).localeCompare(agentName(b.role_key)));
 
   const tools: KitTool[] = server.tools.map((t) => {
-    const tier = toolTier(server, t.name) as 0 | 1 | 2 | 3;
+    const tier = Math.max(toolTier(server, t.name), ["catalog", "write"].includes(t["x-boss-access"] ?? "") ? 2 : 0) as 0 | 1 | 2 | 3;
     return { ref: `mcp:${server.name}.${t.name}`, label: t.name, tier,
-             policy: effective(tier, server.tool_policy?.[t.name]), floor: tier >= 2 ? "ask" : null, kind: "mcp" };
+             policy: t["x-boss-access"] === "catalog" ? "off" : effective(tier, server.tool_policy?.[t.name]), floor: tier >= 2 ? "ask" : null, kind: "mcp" };
   });
 
   const saveTest = async () => {
@@ -159,7 +159,7 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
 
   const toggleAgent = async (role: string) => {
     const on = holders.includes(role);
-    const reads = imported && hasPublishedReads(imported) ? imported.properties?.runtime_tools : undefined;
+    const reads = imported && hasPublishedReads(imported) ? [...(imported.properties?.runtime_tools ?? []), ...(imported.properties?.runtime_writes ?? [])] : undefined;
     const r = on ? await mcpApi.revoke(projectId, actor, server.id, role)
       : reads?.length ? await mcpApi.roleTools(projectId, actor, server.id, role, reads)
       : await mcpApi.grant(projectId, actor, server.id, role);
@@ -281,8 +281,10 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
             <div key={t.ref} className="kit-tool" data-testid={`kit-tool-${t.ref}`}>
               <span className="kit-tool-label" data-tip={server.tools.find((x) => x.name === t.label)?.description || t.label}>{t.label}</span>
               <RiskDot tier={t.tier} />
-              <PolicySeg tool={t} permission="mcp_server:review" onPick={(p) => void pick(t, p)} />
-              {t.tier !== 0 ? <GatedButton permission="mcp_server:review" type="button" className="kit-btn"
+              {server.tools.find(x => x.name === t.label)?.["x-boss-access"] === "catalog"
+                ? <small>Available in provider · needs workstation grant</small>
+                : <PolicySeg tool={t} permission="mcp_server:review" onPick={(p) => void pick(t, p)} />}
+              {t.tier !== 0 && !["catalog", "write"].includes(server.tools.find(x => x.name === t.label)?.["x-boss-access"] ?? "") ? <GatedButton permission="mcp_server:review" type="button" className="kit-btn"
                 disabled={busy || !server.trusted} title="Only after verifying this tool cannot modify upstream data. This does not change its Allow/Ask/Off policy."
                 onClick={async () => {
                   if (!window.confirm(`Have you verified that ${t.label} only reads data? This marks it tier 0 for connected-read chat. Do not approve write tools.`)) return;

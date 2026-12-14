@@ -48,26 +48,19 @@ def test_breaches_list_sev2_first_with_service_region_start_duration_peak_and_li
     assert rp.counts(doc)["threshold_breaches"] == 2
 
 
-def test_every_renderer_shows_the_breaches_after_the_kpis():
+def test_every_renderer_annotates_the_metric_with_the_alert():
     doc = _doc([_finding("f2", 2, "ap-south-1", 5 * DAY, 5400, 2.4, 1.0)])
-    page = html.render(doc)
-    assert page.index("Threshold breaches (Sev2 and Sev3)") < page.index("Region groups")
-    assert page.index("Fleet health") < page.index("Threshold breaches")
-    assert "1 h 30 min" in page and "above 1" in page and "Sev2" in page
-    md = markdown.render(doc)
-    assert md.index("## Threshold breaches") < md.index("## Region groups")
-    assert "| Sev2 | checkout-api | ap-south-1 |" in md
-    xml = confluence.render(doc)
-    assert xml.index("Threshold breaches") < xml.index("Region groups")
-    assert "<td>ap-south-1</td>" in xml and "<td>1 h 30 min</td>" in xml
-
-
-def test_no_breach_is_said_not_left_blank():
-    doc = _doc([])
-    assert doc["threshold_breaches"] == {"breaches": [], "spikes": [],
-                                         "counts": {"sev2": 0, "sev3": 0, "spikes": 0}}
     for out in (html.render(doc), markdown.render(doc), confluence.render(doc)):
-        assert "No signal crossed a Sev2 or Sev3 threshold line in this period." in out
+        assert "Threshold breaches (Sev2 and Sev3)" not in out
+        assert "Alert annotations" in out
+        assert "Sev2 in ap-south-1, above 1 for 1 h 30 min" in out
+
+
+def test_no_empty_alert_section():
+    doc = _doc([])
+    for out in (html.render(doc), markdown.render(doc), confluence.render(doc)):
+        assert "No metric findings" in out
+        assert "Alert annotations" not in out
 
 
 def test_sev2_and_sev3_lines_come_from_the_signals_thresholds():
@@ -145,3 +138,14 @@ def test_one_bucket_spikes_are_listed_apart_and_counted():
     assert [b["id"] for b in tb["breaches"]] == ["f2"]
     assert [b["id"] for b in tb["spikes"]] == ["sp"] and tb["spikes"][0]["spike"] is True
     assert tb["counts"] == {"sev2": 1, "sev3": 0, "spikes": 1}
+
+
+def test_extreme_two_bucket_excursion_remains_visible_below_persistence():
+    import numpy as np
+    from boss_engine.vigil.detect.threshold import Lines, detect
+    for direction, values, line in [("up", [0, 350, 800, 0], 200),
+                                    ("down", [100, 19, 8, 100], 40)]:
+        breaches, bursts = detect(np.array(values), Lines(line, None, direction), n=3, m=4, merge_gap=0)
+        assert not breaches
+        burst, = bursts
+        assert (burst.s, burst.e, burst.peak) == (1, 2, 2)
