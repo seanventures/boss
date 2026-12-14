@@ -358,6 +358,11 @@ def test_background_resume_needs_original_mint_and_live_grant(monkeypatch):
     class DB:
         engine = object()
         def execute(self, query, params):
+            if "approved_by" in str(query):
+                # ent/authz-fixes #1: the resume reads who approved the held write — its
+                # requester here.
+                assert params == {"d": "dec_a", "p": "p"}
+                return SimpleNamespace(scalar=lambda: "usr_a")
             assert params == {"run": "run_ag:arun_test", "grant": "dlg_a", "person": "usr_a",
                               "project": "p", "instance": "agt_helm#run_ag:arun_test"}
             return SimpleNamespace(scalar=lambda: org[0])
@@ -370,7 +375,8 @@ def test_background_resume_needs_original_mint_and_live_grant(monkeypatch):
     monkeypatch.setattr(runs, "delegated", mint)
     step = {"requester": "usr_a", "account_grant_id": "dlg_a", "role_key": "helm"}
     def permitted(worker=True):
-        with cred.connected_resume(DB(), "p", "arun_test", step, worker=worker) as allowed:
+        with cred.connected_resume(DB(), "p", "arun_test", step, worker=worker,
+                                   decision_id="dec_a") as allowed:
             return allowed
     assert not permitted()
     org[0] = "org_a"
