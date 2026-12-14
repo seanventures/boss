@@ -47,8 +47,9 @@ ERA_TTL_SECONDS = 3600
 
 #: How long a TCP/TLS connect may take, whatever the read budget (a dead host fails fast).
 CONNECT_TIMEOUT_SECONDS = 10.0
-#: tools/list pages followed before BOSS stops asking (a server that paginates forever).
-MAX_TOOL_PAGES = 128
+#: tools/list pages followed before BOSS stops asking (a server that paginates forever). Kept
+#: small: the catalogue is listed while an agent is being offered its tools (ent review #5).
+MAX_TOOL_PAGES = 20
 #: A task's suggested polling interval is honoured within these bounds (seconds).
 MIN_POLL_SECONDS = 0.05
 MAX_POLL_SECONDS = 5.0
@@ -876,19 +877,32 @@ class MCPClient:
         tools: list[dict] = []
         cursor: Optional[str] = None
         seen = set()
-        for _ in range(MAX_TOOL_PAGES):
+        import logging
+
+        log = logging.getLogger(__name__)
+        for page in range(MAX_TOOL_PAGES):
             result = self._call(url, "tools/list", {"cursor": cursor} if cursor else {},
                                 headers) or {}
             if not isinstance(result, dict) or not isinstance(result.get("tools"), list):
-                raise MCPError("Invalid tool catalog page")
+                if not page:
+                    raise MCPError("Invalid tool catalog page")
+                # A BROKEN LATER PAGE KEEPS WHAT WAS LISTED (ent review #5): the tools already
+                # read are real; the server's paging is what failed. Said in the log.
+                log.warning("mcp: tools/list page %d from %s is malformed; keeping the %d tools "
+                            "listed so far", page + 1, url, len(tools))
+                return tools
             tools.extend(t for t in result["tools"] if isinstance(t, dict))
             cursor = result.get("nextCursor")
             if cursor is None:
                 return tools
             if not isinstance(cursor, str) or not cursor or cursor in seen:
-                raise MCPError("Invalid or repeated tool catalog cursor")
+                log.warning("mcp: tools/list from %s gave an invalid or repeated cursor after "
+                            "page %d; keeping the %d tools listed", url, page + 1, len(tools))
+                return tools
             seen.add(cursor)
-        raise MCPError("Tool catalog exceeded the pagination limit")
+        log.warning("mcp: tools/list from %s still had more after %d pages; keeping the %d "
+                    "tools listed", url, MAX_TOOL_PAGES, len(tools))
+        return tools
 
     def call_tool(self, url: str, name: str, args: dict,
                   headers: Optional[dict] = None, call_headers: Optional[dict] = None,

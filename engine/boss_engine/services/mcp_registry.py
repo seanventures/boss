@@ -2531,7 +2531,7 @@ def _call_tool_with_receipt(
         connection,
         receipt["id"],
         f"{server['id']}:{tool_name}",
-        {"transient_read": True} if transient_read else (output if isinstance(output, dict) else {"value": output}),
+        _transient_receipt(output) if transient_read else (output if isinstance(output, dict) else {"value": output}),
     )
     delivered, verdict = _screened({
         "output": output,
@@ -2540,6 +2540,21 @@ def _call_tool_with_receipt(
     })
     _audit_tool_call("succeeded", policy, latency_ms=elapsed_ms, screen=verdict)
     return delivered
+
+
+def _transient_receipt(output: Any) -> dict[str, Any]:
+    """What a TRANSIENT READ's receipt keeps (ent review #4): never the samples (they belong
+    in the caller's own retained store), but proof of exactly what was read — the sha256 and
+    byte size of the output's canonical JSON — so an auditor can match a stored copy to it."""
+    import hashlib
+    import json as _json
+
+    try:
+        body = _json.dumps(output, sort_keys=True, separators=(",", ":"), default=str).encode()
+    except (TypeError, ValueError):
+        body = repr(output).encode()
+    return {"transient_read": True, "sha256": hashlib.sha256(body).hexdigest(),
+            "bytes": len(body)}
 
 
 def _refusal(tool_name: str, server: dict[str, Any], approved_by: Optional[str]) -> str:

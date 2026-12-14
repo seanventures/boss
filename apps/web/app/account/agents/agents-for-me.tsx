@@ -36,7 +36,11 @@ export const ABILITIES: { id: string; label: string; tip: string; permissions: P
   { id: "previews", label: "Run previews", tip: "Start and stop preview apps", permissions: ["preview:read", "preview:manage"] },
   { id: "github", label: "Sync with GitHub", tip: "Push branches and open pull requests", permissions: ["repository:read", "github:read", "github:sync"] },
   { id: "workflows", label: "Run workflows", tip: "Start workflow runs and read them", permissions: ["workflow:read", "workflow_run:read", "workflow_run:start"] },
-  { id: "mcp", label: "Use my MCP connections", tip: "Use your selected connector accounts under their tool policies", permissions: ["skill:invoke"] },
+  // HONEST ABOUT WHAT IT GRANTS (ent review #3): this is plain skill:invoke, so it lets the agent
+  // invoke ANY skill for you — your selected connector accounts included — in any run that needs
+  // skills, not only connected MCP actions. (A dedicated permission would need every agent
+  // Passport's ceiling widened; until then the label says what it really does.)
+  { id: "mcp", label: "Use my connections and run skills", tip: "Lets this agent invoke skills for you, in any of its runs — including your selected connector accounts (MCP), under their tool policies. Writes still wait for your approval.", permissions: ["skill:invoke"] },
   { id: "read", label: "Read the factory", tip: "See builds, artifacts and runs", permissions: ["code_task:read", "artifact:read", "workflow_run:read"] },
 ];
 

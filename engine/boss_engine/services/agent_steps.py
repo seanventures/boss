@@ -860,6 +860,16 @@ def run(
 
         def start(*args: Any, **kwargs: Any) -> dict[str, Any]:  # noqa: F811
             return admit_agent_run(*args, **kwargs, thread_ref=thread_ref, actor=actor)
+    if mcp_only:
+        from .connection_credentials import NoDelegation
+
+        _drive = start
+
+        def start(*args: Any, **kwargs: Any) -> dict[str, Any]:  # noqa: F811
+            try:
+                return _drive(*args, **kwargs)
+            except NoDelegation as refused:
+                raise AgentStepError(str(refused)) from None
     result = start(
         connection,
         settings,

@@ -185,6 +185,18 @@ def _permits_account(grant: Any, resource: str, target: str) -> bool:
 
 CONNECTED_ACTION_SCOPE = frozenset({"skill:invoke"})
 
+#: Said when a connected action starts with no personal delegation to act under (ent review #2).
+NO_DELEGATION = ("No delegation lets this agent use your connections. Create one in My account › "
+                 "Agents for me (choose this agent and \"Use my connections and run skills\"), then ask again.")
+
+
+class NoDelegation(CredentialError):
+    """A connected action (``mcp_only``) has no standing delegation from its person: refused
+    before the run starts, never carried on without one."""
+
+    def __init__(self, message: str = NO_DELEGATION):
+        super().__init__(message)
+
 
 def connected_action_grant(connection: Connection, project_id: str, step: dict, *, resume: bool = False):
     """Select an existing standing grant for this signed-in person's bounded chat turn."""
@@ -217,9 +229,63 @@ def connected_action_grant(connection: Connection, project_id: str, step: dict, 
     return replace(actor, grant_id=best.id) if best else None
 
 
+#: Who may answer a held write on a person's own account.
+OWN_ACCOUNT_REFUSAL = ("This write runs with {who}'s own account (their personal MCP delegation): "
+                       "only {who} can approve it. Ask them to answer it.")
+
+
+def account_owner(connection: Connection, run_id: Any) -> Optional[str]:
+    """The person whose OWN ACCOUNT a held call of this agent run would use: the requester of
+    an ``mcp_only`` run that selected a personal delegation (``account_grant_id``); else None."""
+    if not run_id:
+        return None
+    fctx = connection.execute(text("SELECT finalize_ctx FROM agent_runs WHERE id = :r"),
+                              {"r": str(run_id)}).scalar()
+    if isinstance(fctx, str):
+        import json as _json
+
+        try:
+            fctx = _json.loads(fctx)
+        except ValueError:
+            fctx = None
+    step = (fctx or {}).get("agent_step") if isinstance(fctx, dict) else None
+    if not isinstance(step, dict) or not step.get("mcp_only") or not step.get("account_grant_id"):
+        return None
+    return str(step.get("requester") or "") or None
+
+
+def own_account_refusal(connection: Connection, decision: Any, actor: Any, *,
+                        system_policy: bool = False) -> Optional[str]:
+    """WHY ``actor`` may not approve this held call, or None (ent review #1). A write held in an
+    ``mcp_only`` run that carries a personal delegation runs with the REQUESTER's own account,
+    so only that person approves it — never another approver (Bob approving Alice's write would
+    act as Alice), and never a policy or an agent."""
+    rec = decision.get("recommendation") if isinstance(decision, dict) else None
+    if isinstance(rec, str):
+        import json as _json
+
+        try:
+            rec = _json.loads(rec)
+        except ValueError:
+            rec = None
+    if not isinstance(rec, dict) or rec.get("action") != "resume_agent_run":
+        return None
+    owner = account_owner(connection, rec.get("run_id"))
+    if not owner:
+        return None
+    if system_policy or str(actor or "").strip() != owner:
+        return OWN_ACCOUNT_REFUSAL.format(who=owner)
+    return None
+
+
 @contextlib.contextmanager
-def connected_resume(connection: Connection, project_id: str, run_id: str, step: dict, *, worker: bool):
-    """Restore the original account only for this approved run, then recheck the grant at token mint."""
+def connected_resume(connection: Connection, project_id: str, run_id: str, step: dict, *, worker: bool,
+                     decision_id: Optional[str] = None):
+    """Restore the original account only for this approved run, then recheck the grant at token mint.
+
+    A write on the requester's own account (``account_grant_id``) resumes only when the decision
+    that released it was approved BY THAT REQUESTER (ent review #1): checked again here, on
+    resume, whoever or whatever resumes it — the worker included."""
     from ..identity import grants, lineage, runs
     from ..identity.cascade import run_id as identity_run_id
 
@@ -229,6 +295,14 @@ def connected_resume(connection: Connection, project_id: str, run_id: str, step:
         yield False
         return
     grant_id = step.get("account_grant_id")
+    if grant_id:
+        approved_by = connection.execute(text(
+            "SELECT approved_by FROM decisions WHERE id = :d AND project_id = :p "
+            "AND status IN ('approved', 'executed')"),
+            {"d": str(decision_id or ""), "p": project_id}).scalar() if decision_id else None
+        if str(approved_by or "") != str(person):
+            yield False
+            return
     if not grant_id:
         if who.person_id != person:
             yield False
@@ -238,7 +312,8 @@ def connected_resume(connection: Connection, project_id: str, run_id: str, step:
         return
     if worker:
         # The lease resumes a recorded run. Its original token ledger binds person, project,
-        # passport and grant independently of the job payload and of the person approving.
+        # passport and grant independently of the job payload; the approver was checked above
+        # (only the requester approves a write on their own account).
         agent = runs.agent_for_role(connection, project_id, step["role_key"])
         rid = identity_run_id("ag", run_id)
         org = connection.execute(text(
