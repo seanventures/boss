@@ -11,6 +11,7 @@ import { ArrowsClockwise, Clock, GithubLogo, Laptop, Plus, Prohibit, Robot, Warn
 
 import { AgentAvatar } from "../../agent-avatar";
 import { IdentityError, errorSentence, idDelete, idGet, idPost, refusalSentence } from "../../../lib/identity/api";
+import { mcpApi } from "../../../lib/kit-api";
 import { EmptyState } from "../../../components/identity/states";
 import { ListHeader } from "../../../components/identity/list-header";
 import { plainText } from "../../../lib/identity/plain";
@@ -314,8 +315,13 @@ function GrantSheet({ agents, untilRevokedAllowed, onClose, onDone }: {
     setConnectors([]);
     setConnectorError(false);
     if (useMcp) Promise.all(chosen.map(async project => {
-      const rows = await idGet<{items: {id: string; name: string; credential_policy?: string}[]}>(
-        "/v1/mcp/servers?" + new URLSearchParams({ project_id: project, check: "none" }));
+      // THROUGH THE LIBRARY'S OWN READ (lib/kit-api mcpApi.list, the /api/mcp proxy): the one
+      // home for MCP servers, which also reads the server list's writing GET through its POST
+      // twin — a raw GET of /v1/mcp/servers here was refused 403 (writes_on_get) and broke the
+      // console's writing-GET and one-home rules.
+      const listed = await mcpApi.list(project, "none");
+      if (!listed.ok) throw new Error(listed.error);
+      const rows = { items: listed.data.items as { id: string; name: string; credential_policy?: string }[] };
       return rows.items.filter(s => ["per_user", "per_user_fallback"].includes(s.credential_policy ?? ""))
         .map(s => ({ id: s.id, name: s.name, project }));
     })).then(groups => { if (active) setConnectors(groups.flat()); })

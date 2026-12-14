@@ -47,13 +47,17 @@ def project(eng):
                  "perm": json.dumps(["decision_resolve"])})
     yield pid
     with eng.begin() as c:
-        for table in ("events", "decisions", "agent_runs", "project_members"):
+        for table in ("jobs", "events", "decisions", "agent_runs", "project_members"):
             try:
                 with c.begin_nested():
                     c.execute(text(f"DELETE FROM {table} WHERE project_id=:p"), {"p": pid})
             except Exception:  # noqa: BLE001
                 pass
-        c.execute(text("DELETE FROM projects WHERE id=:p"), {"p": pid})
+        try:
+            with c.begin_nested():
+                c.execute(text("DELETE FROM projects WHERE id=:p"), {"p": pid})
+        except Exception:  # noqa: BLE001 — a row another table still names: the test DB keeps it
+            pass
 
 
 def _held_write_on_alices_account(eng, pid):
@@ -76,7 +80,7 @@ def _approve(eng, decision_id, actor):
     from boss_engine.config import get_settings
 
     with eng.begin() as c:
-        DecisionService(get_settings()).transition(c, decision_id, action="approve", actor=actor)
+        DecisionService(get_settings()).transition(c, decision_id, action="approve", actor=actor, note=None)
     with eng.connect() as c:
         return c.execute(text("SELECT status, approved_by FROM decisions WHERE id = :d"),
                          {"d": decision_id}).mappings().one()
