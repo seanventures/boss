@@ -1506,6 +1506,16 @@ def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: s
         if steps["collect_region"]["regions_done"] < len(lanes) \
                 and steps["collect_region"]["status"] == "succeeded":
             steps["collect_region"]["status"] = "running"
+    # Each step's model spend from the run's per-step costs (every attempt, the weekly review's
+    # included in render's): the one source of the header, the log and the report appendix.
+    from .runs import step_costs_of
+
+    for step_id, c in step_costs_of(dict(link["counts"] or {})).items():
+        if step_id in steps:
+            steps[step_id].update(
+                tokens=int(c.get("tokens_in") or 0) + int(c.get("tokens_out") or 0),
+                cost_usd=round(float(c.get("usd") or 0), 6), agent_calls=int(c.get("calls") or 0),
+                tokens_in=int(c.get("tokens_in") or 0), tokens_out=int(c.get("tokens_out") or 0))
     return {"workflow_run_id": workflow_run_id, "vigil_run_id": link["vigil_run_id"],
             "workflow_status": link["workflow_status"], "vigil_status": link["vigil_status"],
             "report_version": link["version"], "trigger": link["trigger"],

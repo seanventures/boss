@@ -319,8 +319,11 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store, model_
     assert collect["regions_done"] == collect["regions_total"] == len(p.regions), collect
     assert collect["duration_s"] is not None and collect["duration_s"] <= collect["busy_s"] + 1
     assert collect["duration_s"] <= run_s + 1, (collect["duration_s"], run_s)
-    vt = int((steps["validate"]["output"] or {}).get("validator_tokens") or 0)
-    assert by_step["validate"]["tokens"] == vt
+    # A step's spend is the run's per-step cost (every attempt), the weekly review's in render.
+    vc = view["counts"]
+    for sid in ("validate", "render", "root_cause"):
+        assert by_step[sid]["tokens"] == int(vc.get(f"step_{sid}_tokens_in", 0)) + int(
+            vc.get(f"step_{sid}_tokens_out", 0)), (sid, by_step[sid])
     assert view["totals"]["tokens"] == sum(s["tokens"] for s in view["steps"])
     print(json.dumps({k: v for k, v in out.items() if k != "score"}, default=str))
     print(json.dumps(score["overall"]), json.dumps(score["per_type"]))

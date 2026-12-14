@@ -1081,7 +1081,8 @@ export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes"> & { co
     const own = stepCost(s.step_id, view.counts);
     const tokens = s.tokens > 0 ? s.tokens : own.tokens;
     const usd = s.tokens > 0 ? s.cost_usd : own.usd;
-    const tok = s.tokens <= 0 && own.calls !== undefined ? stepCostWords(own.calls, tokens, usd)
+    const calls = (s as { agent_calls?: number }).agent_calls ?? own.calls;
+    const tok = calls !== undefined ? stepCostWords(calls, tokens, usd)
       : tokens > 0 || usd > 0 ? `${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tok · $${usd.toFixed(2)}`
       : w.model ? (s.step_id === "root_cause" ? "capped · 0 tok" : "model on ties · 0 tok") : "0 tok";
     // A lane is finished once it is collected, not collected or failed (the API says "collected").
