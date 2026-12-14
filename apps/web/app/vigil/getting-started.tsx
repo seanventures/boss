@@ -48,6 +48,8 @@ export function demoLoading(g: GettingStartedView | null | undefined): boolean {
   const status = g?.demo?.load_run?.status;
   return Boolean(status && LOADING.has(String(status).toLowerCase()) && !g?.demo?.loaded);
 }
+/** The demo fleet's (region, service) pairs: 12 regions × 4 services. */
+const DEMO_PAIRS = 48;
 /** A demo load under way, first or a reload over the demo already there (BOSSAPP-1689). */
 export function demoBusy(g: GettingStartedView | null | undefined): boolean {
   const status = g?.demo?.load_run?.status;
@@ -57,8 +59,10 @@ export function demoBusy(g: GettingStartedView | null | undefined): boolean {
 export function demoProgressWords(g: GettingStartedView | null | undefined): string | null {
   if (!demoBusy(g)) return null;
   const verb = g?.demo?.loaded ? "reloading" : "loading";
+  // Before the load's first checkpoint there is no count yet: 0 of the fleet's 12 × 4 pairs.
   const pr = g?.demo?.progress;
-  return pr && pr.of ? `${verb} ${Math.min(pr.written, pr.of)}/${pr.of}` : verb;
+  const of = pr?.of || DEMO_PAIRS;
+  return `${verb} ${Math.min(pr?.written ?? 0, of)}/${of}`;
 }
 /** Which of the three steps are done, and the one to do next. */
 export function startSteps(g: GettingStartedView | null | undefined) {

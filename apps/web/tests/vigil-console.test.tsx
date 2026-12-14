@@ -897,6 +897,9 @@ describe("getting started from the console (acceptance D-17)", () => {
     expect(host.querySelector('[data-testid="vg-start-sample"]')?.getAttribute("href")).toContain("sample=1");
     // Done again once the reload finishes.
     expect(demoProgressWords(gs({ demo: { loaded: true, series: 624, end: null, load_run: { workflow_run_id: "w", status: "completed" } } }) as never)).toBeNull();
+    // Before the reload's first checkpoint: 0 of 48, never a bare "reloading".
+    expect(demoProgressWords(gs({ demo: { loaded: true, series: 624, end: null, reloading: true, progress: null,
+      load_run: { workflow_run_id: "w", status: "running" } } }) as never)).toBe("reloading 0/48");
   });
 });
 

@@ -32,7 +32,9 @@ export function OperationsLibrary({ projectId }: { projectId: string }) {
   useEffect(() => {
     if (!ops || ops.id === projectId) return;
     let live = true;
-    fetchLibrary(ops.id).then((got) => { if (live) { setItems(got); setFailed(""); } })
+    // Only Vigil's own (vigil_*): the Operations project is seeded like any project, so its
+    // Library also holds the standards every project has, which this section is not about.
+    fetchLibrary(ops.id).then((got) => { if (live) { setItems(got.filter((w) => w.workflow_key.startsWith("vigil_"))); setFailed(""); } })
       .catch((e) => { if (live) setFailed(e instanceof Error ? e.message : String(e)); });
     return () => { live = false; };
   }, [ops?.id, projectId]); // eslint-disable-line react-hooks/exhaustive-deps

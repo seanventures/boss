@@ -24,7 +24,8 @@ beforeEach(() => {
     return new Response(JSON.stringify({ items: [
       { definition_id: "d1", workflow_key: "vigil_health_anomaly_report", name: "Health & Anomaly Report", version: 3, step_count: 11,
         steps: [], run_count: 14, last_run: { status: "completed", at: "2026-12-12T06:00:00Z" } },
-      { definition_id: "d2", workflow_key: "vigil_demo_fleet", name: "Load the Vigil demo fleet", version: 1, step_count: 1, steps: [], run_count: 2 }] }),
+      { definition_id: "d2", workflow_key: "vigil_demo_fleet", name: "Load the Vigil demo fleet", version: 1, step_count: 1, steps: [], run_count: 2 },
+      { definition_id: "d3", workflow_key: "backend_service_setup", name: "Backend Service Setup", version: 1, step_count: 12, steps: [], run_count: 0 }] }),
       { status: 200, headers: { "content-type": "application/json" } });
   }));
 });
@@ -48,6 +49,8 @@ describe("the Library's Operations section", () => {
     expect([q.get("org"), q.get("project_id"), q.get("area"), q.get("wf"), q.get("tab")])
       .toEqual(["o1", "ops_1", "delivery_workflows", "vigil_health_anomaly_report", "library"]);
     expect(host.querySelector('[data-testid="dw-ops-wf-vigil_demo_fleet"]')).not.toBeNull();
+    // The standards every project is seeded with are not Vigil's: not listed here.
+    expect(host.querySelector('[data-testid="dw-ops-wf-backend_service_setup"]')).toBeNull();
     const runs = new URLSearchParams(host.querySelector('[data-testid="dw-ops-runs"]')?.getAttribute("href") ?? "");
     expect([runs.get("project_id"), runs.get("tab"), runs.get("wf")]).toEqual(["ops_1", "runs", null]);
   });
