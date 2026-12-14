@@ -1967,8 +1967,12 @@ def _with_engine_pin(finalize_ctx: Optional[dict], engine_pin: Optional[dict]) -
         out["agent_step"] = {**(out.get("agent_step") if isinstance(out.get("agent_step"), dict)
                                 else {}), "engine_pin": {"engine": pin["engine"].lower(),
                                                          "model": pin.get("model", "")}}
-        if pin["engine"].lower() == "codex" and engine_pin.get("reasoning_effort") == "high":
-            out["agent_step"]["engine_pin"]["reasoning_effort"] = "high"
+        from .engine_contract import REASONING_EFFORTS
+
+        effort = str(engine_pin.get("reasoning_effort") or "").strip().lower()
+        if effort in REASONING_EFFORTS:
+            # Any engine: each maps it or says it has none (engine_contract).
+            out["agent_step"]["engine_pin"]["reasoning_effort"] = effort
     return out
 
 
@@ -2003,9 +2007,14 @@ def run_agent_loop(
     # K4: which loop drives this run, stamped so it resumes on the same one (finalize_ctx["loop"]).
     finalize_ctx = {**(finalize_ctx or {}),
                     "loop": KERNEL_LOOP if kernel_steps() else LEGACY_LOOP}
-    from .connection_credentials import CONNECTED_ACTION_SCOPE, connected_action_grant
+    from .connection_credentials import CONNECTED_ACTION_SCOPE, NoDelegation, connected_action_grant
     step_scope = finalize_ctx.get("agent_step") or {}
     account = connected_action_grant(connection, project_id, step_scope) if step_scope.get("mcp_only") else None
+    if step_scope.get("mcp_only") and not account:
+        # REFUSED AT ONCE (ent review #2): a connected action acts with the person's own
+        # connections, so with no delegation to act under there is nothing to run — never a run
+        # that carries on and fails later, or acts under some other authority.
+        raise NoDelegation()
     if account:
         step_scope["account_grant_id"] = account.grant_id
     _save_run(connection, run_id, project_id, task_id, "running", messages, [], _zero_usage(), finalize_ctx or {}, step=0)
@@ -2173,7 +2182,7 @@ def _agent_tool_permission(name: str, *, mcp_map: dict, repo_map: dict, skill_ma
     """The catalogue permission one call of this run needs: a held skill or MCP tool (and the
     on-demand loader) `skill:invoke`; a bundle tool its bundle's; a native tool what the native
     registry declares; anything else None — refused inside a delegated run."""
-    if name == "search_connected_tools":
+    if name == SEARCH_TOOLS:
         # This pages only the agent's already-granted callable schemas.
         return "skill:invoke"
     if name in mcp_map or name in skill_map or (on_demand_loader is not None and name == on_demand_loader):
@@ -2228,7 +2237,8 @@ def resume_agent_run(connection: Connection, settings: Settings, run_id: str, *,
     step_scope = (run.get("finalize_ctx") or {}).get("agent_step") or {}
     if step_scope.get("mcp_only"):
         from .connection_credentials import connected_resume
-        identity_scope = connected_resume(connection, project_id, run_id, step_scope, worker=approved_worker_job)
+        identity_scope = connected_resume(connection, project_id, run_id, step_scope, worker=approved_worker_job,
+                                          decision_id=str(((run.get("pending") or {}).get("decision_id")) or ""))
     else:
         from contextlib import nullcontext
         identity_scope = nullcontext()
@@ -3066,7 +3076,7 @@ def _drive_run_legacy(connection: Connection, settings: Settings, run_id: str, m
                            skill_id="model.agent_turn", ref=run_id)
     # WHAT THIS RUN MAY CALL, assembled once from its grants (AgentStepToolSet).
     tools = AgentStepToolSet(connection, settings, run, run_id)
-    schemas = tools.openai_schemas
+    schemas = tools.offered
     mcp_map, skill_map = tools.mcp_map, tools.skill_map
     # Spans survive a clipped tool message: the run row keeps them, and a resumed drive
     # rebuilds from that plus any tool message that still carries the mark.
@@ -3271,6 +3281,48 @@ def _drive_run_legacy(connection: Connection, settings: Settings, run_id: str, m
     return {"status": "completed", "run_id": run_id, "output_text": final_text, "usage": total, "transcript": transcript, "tool_calls": len(transcript)}
 
 
+#: A run holding more granted MCP tools than this is offered a core page plus a search.
+MCP_OFFER_ALL = 24
+#: How many MCP tools one page (the core page, one search) offers.
+MCP_PAGE = 12
+SEARCH_TOOLS = "search_connected_tools"
+SEARCH_TOOLS_DESCRIPTION = (
+    "Find more tools from the connectors you hold (they are not all listed, to keep the list "
+    "short). Describe what you want to do; the best-matching tools are returned and become "
+    "callable from your next step, and every tool found earlier stays callable. Use offset for "
+    "more matches.")
+
+
+def _mcp_is_write(server: Any, tool: Any) -> bool:
+    """Does this MCP tool WRITE? Its reviewed access: the tool's own ``x-boss-access``, else the
+    server catalogue's review of it (mcp_registry._companion_access)."""
+    if not isinstance(tool, dict):
+        return False
+    access = tool.get("x-boss-access")
+    if access is None and isinstance(server, dict):
+        from .mcp_registry import _companion_access
+
+        access = _companion_access(server, str(tool.get("name") or ""))
+    return access == "write"
+
+
+def _rank_text(finalize_ctx: dict, run: dict) -> str:
+    """What the core page of a large MCP catalogue is ranked against: the step's brief, else the
+    run's latest user message (never an empty query, which would mean alphabetical)."""
+    brief = str((finalize_ctx.get("agent_step") or {}).get("brief") or "").strip()
+    if brief:
+        return brief
+    for message in reversed(run.get("messages") or []):
+        if isinstance(message, dict) and message.get("role") == "user":
+            content = message.get("content")
+            if isinstance(content, list):
+                content = " ".join(str(c.get("text") or "") for c in content
+                                   if isinstance(c, dict))
+            if str(content or "").strip():
+                return str(content)
+    return ""
+
+
 class AgentStepToolSet:
     """THE AGENT STEP'S TOOLS, AS ONE TOOLSET (K4, AP-P1b).
 
@@ -3387,20 +3439,25 @@ class AgentStepToolSet:
                 )
                 mcp_map[ns] = (server, t)
 
-        # A large connector can exceed the model's function limit by itself.
-        # Keep the complete governed map for dispatch and rotate only the offered schemas.
+        # A LARGE CONNECTOR CAN EXCEED THE MODEL'S FUNCTION LIMIT BY ITSELF. The run keeps its
+        # WHOLE granted catalogue resolvable — every MCP tool stays in `schemas()` for routing,
+        # governance and an approved resume (ent review, agent loop blocker: a held write that
+        # was not on the current page came back `unknown_tool` and never ran) — and only what is
+        # OFFERED to the model is narrowed: a stable core page ranked against the brief (else the
+        # latest user message), plus the tools `search_connected_tools` found, appended in the
+        # order they were found (the offered prefix never changes mid-run). The kernel narrows
+        # through its tool policy (ScopedTools reads `deferred` and the search's results); the
+        # old loop through `self.offered`.
         self.mcp_catalog = {s["function"]["name"]: s for s in schemas if s["function"]["name"] in mcp_map}
-        if len(self.mcp_catalog) > 24:
-            schemas[:] = [s for s in schemas if s["function"]["name"] not in self.mcp_catalog]
+        self.mcp_core: list = list(self.mcp_catalog)
+        if len(self.mcp_catalog) > MCP_OFFER_ALL:
             schemas.append({"type": "function", "function": {
-                "name": "search_connected_tools",
-                "description": "Search all available MCP actions across connectors, including reads, ticket edits and comments. Matching functions become callable on the next turn. Use offset for more matches.",
+                "name": SEARCH_TOOLS,
+                "description": SEARCH_TOOLS_DESCRIPTION,
                 "parameters": {"type": "object", "properties": {
                     "query": {"type": "string"}, "offset": {"type": "integer", "minimum": 0}},
                     "required": ["query"], "additionalProperties": False}}})
-            brief = (finalize_ctx.get("agent_step") or {}).get("brief", "")
-            page = self.catalog_page(brief, 0)
-            schemas.extend(self.mcp_catalog[n] for n in page["tools"])
+            self.mcp_core = self.core_page(_rank_text(finalize_ctx, run))
         skill_resolution = _skill_resolution_for_run(connection, settings, run)
         # OFF IN SKILLS & MCP MEANS NOT OFFERED (kit.skill_policy): the model cannot call what the
         # operator turned off, so it does not spend a turn finding out.
@@ -3458,6 +3515,11 @@ class AgentStepToolSet:
 
         self.bounded = bounded
         self.openai_schemas = schemas
+        # What the OLD loop offers the model (BOSS_KERNEL_STEPS=0): everything but the MCP tools
+        # beyond the core page; a search appends what it found.
+        core = set(self.mcp_core)
+        self.offered = [s for s in schemas if s["function"]["name"] not in self.mcp_catalog
+                        or s["function"]["name"] in core]
         self.occupied = occupied
         self.mcp_map = mcp_map
         self.repo_map = repo_map
@@ -3480,6 +3542,20 @@ class AgentStepToolSet:
         return {"mcp_map": self.mcp_map, "repo_map": self.repo_map, "skill_map": self.skill_map,
                 "on_demand_loader": self.on_demand_loader}
 
+    def deferred_names(self) -> set:
+        """The granted MCP tools NOT offered until a search finds them (empty for a small
+        catalogue: everything is offered)."""
+        if len(self.mcp_catalog) <= MCP_OFFER_ALL:
+            return set()
+        return set(self.mcp_catalog) - set(self.mcp_core)
+
+    def core_page(self, query: str) -> list:
+        """The MCP tools offered from the start: the best matches for the run's ask, filled up
+        to a page from the rest (catalogue order) when fewer match — never an empty offer."""
+        best = self.catalog_page(query, 0)["tools"]
+        rest = [n for n in self.mcp_catalog if n not in best]
+        return (best + rest)[:MCP_PAGE]
+
     def catalog_page(self, query, offset):
         terms = set(re.findall(r"[^\W_]+", str(query).casefold()))
         ranked = []
@@ -3491,8 +3567,9 @@ class AgentStepToolSet:
             if score or not terms:
                 ranked.append((-score, name))
         ranked.sort()
-        return {"tools": [name for _, name in ranked[offset:offset + 12]], "matched": len(ranked),
-                "next_offset": offset + 12 if offset + 12 < len(ranked) else None}
+        return {"tools": [name for _, name in ranked[offset:offset + MCP_PAGE]],
+                "matched": len(ranked),
+                "next_offset": offset + MCP_PAGE if offset + MCP_PAGE < len(ranked) else None}
 
     def permission_of(self, name: str) -> str:
         """The call's catalogue permission; UNDECLARED (refused inside a delegated run) when
@@ -3522,22 +3599,42 @@ class AgentStepToolSet:
 
     # ── the kernel's ToolSet ──────────────────────────────────────────────────────────────
     def schemas(self, *, step: int, state: Any) -> list:
-        from ..kernel.types import ToolSchema
+        import dataclasses as _dc
+
+        from ..kernel.scoped_tools import found_in_order
 
         out = []
-        for schema in self.openai_schemas:
+        deferred = self.deferred_names()
+        # Deferred tools come LAST, those found first in the order they were found: offering a
+        # newly found tool only ever appends to what the model was offered before.
+        found = [n for n in found_in_order(getattr(state, "trace", None) or []) if n in deferred]
+        rank = {n: i for i, n in enumerate(found)}
+        ordered = sorted(self.openai_schemas, key=lambda sc: (
+            str(sc["function"]["name"]) in deferred,
+            rank.get(str(sc["function"]["name"]), len(rank))))
+        for schema in ordered:
             name = str(schema["function"]["name"])
-            out.append(ToolSchema.from_openai(
-                schema, kind="write" if (name in _WRITE_FNS or (name in self.mcp_map and
-                    _mcp_tool_risk(*self.mcp_map[name]) >= 2)) else "read",
-                permission=self.permission_of(name), origin=self.origin_of(name),
-                # An MCP result comes through the receipt door, which screened it already.
-                prescreened=name in self.mcp_map,
-                # What a resumed run may do with this call if its outcome was never recorded
-                # (kernel/idempotency.py): a native write's declared class; a skill or MCP tool
-                # above the autonomous risk floor acts on the world — irreversible.
-                idempotency=self.idempotency_of(name)))
+            out.append(_dc.replace(self._kernel_schema(schema, name),
+                                   deferred=name in deferred))
         return out
+
+    def _kernel_schema(self, schema: dict, name: str) -> Any:
+        from ..kernel.types import ToolSchema
+
+        # A WRITE BY WHAT IT DOES, NOT BY ITS TIER (ent review should-fix 1): an MCP tool is a
+        # write when its access says so (`x-boss-access`, the read/write review), so a tier-2
+        # READ stays a read and a read-only sub-agent (ChildTools) keeps it. That writes need a
+        # person is decided by the tier and the policy at dispatch, unchanged.
+        return ToolSchema.from_openai(
+            schema, kind="write" if (name in _WRITE_FNS or (name in self.mcp_map and
+                _mcp_is_write(*self.mcp_map[name][:2]))) else "read",
+            permission=self.permission_of(name), origin=self.origin_of(name),
+            # An MCP result comes through the receipt door, which screened it already.
+            prescreened=name in self.mcp_map,
+            # What a resumed run may do with this call if its outcome was never recorded
+            # (kernel/idempotency.py): a native write's declared class; a skill or MCP tool
+            # above the autonomous risk floor acts on the world — irreversible.
+            idempotency=self.idempotency_of(name))
 
     def invoke(self, call: Any, *, state: Any, approved: Optional[dict] = None) -> Any:
         from ..kernel.toolset import result_from
@@ -3598,13 +3695,17 @@ class AgentStepToolSet:
                 connection, project_id, task_id, run_id, step, name, args, sink,
                 untrusted_hold, mcp_map, skill_map, skill_resolution,
             )
-        elif name == "search_connected_tools" and len(self.mcp_catalog) > 24:
+        elif name == SEARCH_TOOLS and len(self.mcp_catalog) > MCP_OFFER_ALL:
             offset = args.get("offset", 0)
             if type(offset) is not int or offset < 0:
                 return {"status": "invalid_offset"}, None, None
             result = self.catalog_page(args.get("query") or "", offset)
-            schemas[:] = [s for s in schemas if s["function"]["name"] not in self.mcp_catalog]
-            schemas.extend(self.mcp_catalog[n] for n in result["tools"])
+            # Found tools are ADDED to what is offered (never swapped for the earlier ones), and
+            # every granted tool stays callable whatever was found: the kernel reads `names`
+            # from the trace (scoped_tools.found_in_order); the old loop appends here.
+            result["names"] = list(result["tools"])
+            offered = {s["function"]["name"] for s in self.offered}
+            self.offered.extend(self.mcp_catalog[n] for n in result["tools"] if n not in offered)
         elif on_demand_loader is not None and name == on_demand_loader:
             requested_id = str(args.get("skill_id") or "")
             current_resolution = _skill_resolution_for_run(

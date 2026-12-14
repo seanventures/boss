@@ -869,3 +869,32 @@ def run_verdict(agent: Any, prompt: str, *, max_turns: Optional[int] = None,
                                   max_turns=max_turns) or {})
     out["transport"] = "agentic"
     return out
+
+
+# ── Reasoning effort for chat turns (ent review should-fix 3: BOSS is model-agnostic) ─────────
+
+#: The reasoning efforts a caller may ask a chat turn for. Each engine MAPS one onto its own
+#: setting (`set_reasoning_effort`) or says it has none; it is never dropped silently.
+REASONING_EFFORTS = ("low", "medium", "high")
+
+
+def apply_reasoning_effort(adapter: Any, effort: Any, *, engine: str = "") -> dict:
+    """Ask ``adapter`` for ``effort``: the adapter's own ``set_reasoning_effort(effort)`` maps
+    it (Codex: ``model_reasoning_effort``; Claude Code: its thinking budget) and returns what it
+    did, in words; an adapter without one ignores it WITH A NOTE (logged, and returned). The
+    answer is {"asked", "applied", "note"}."""
+    asked = str(effort or "").strip().lower()
+    if asked not in REASONING_EFFORTS:
+        return {"asked": None, "applied": False, "note": ""}
+    setter = getattr(adapter, "set_reasoning_effort", None)
+    if callable(setter):
+        note = setter(asked)
+        if note is not None and not isinstance(note, str):
+            note = None
+        return {"asked": asked, "applied": True,
+                "note": note or f"{engine or 'the engine'} runs this turn at {asked} effort"}
+    note = (f"{engine or 'this engine'} has no reasoning-effort setting: the {asked} effort "
+            "asked for is ignored and the turn runs at its default")
+    logging.getLogger(__name__).info("reasoning effort: %s", note)
+    setattr(adapter, "reasoning_effort_note", note)
+    return {"asked": asked, "applied": False, "note": note}

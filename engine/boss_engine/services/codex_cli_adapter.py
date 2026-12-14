@@ -48,6 +48,12 @@ class CodexCliAdapter(CliChatBrain):
     _engine_name = "codex"
     reasoning_effort = None
 
+    def set_reasoning_effort(self, effort: str) -> str:
+        """The engine contract's reasoning effort (engine_contract.apply_reasoning_effort),
+        mapped onto Codex's own ``model_reasoning_effort``."""
+        self.reasoning_effort = effort
+        return f"codex runs this turn with model_reasoning_effort={effort}"
+
     def _codex_bin(self) -> str:
         return (getattr(self.settings, "codex_cli_path", "") or "codex").strip() or "codex"
 
@@ -112,8 +118,8 @@ class CodexCliAdapter(CliChatBrain):
         model = self.model_override or (getattr(self.settings, "codex_cli_model", "") or "")
         if model:
             cmd += ["--model", model]
-        if self.reasoning_effort == "high":
-            cmd += ["-c", 'model_reasoning_effort="high"']
+        if self.reasoning_effort in ("low", "medium", "high"):
+            cmd += ["-c", f'model_reasoning_effort="{self.reasoning_effort}"']
         cmd.append("-")  # read the prompt from stdin
         try:
             proc = owned_process.run(

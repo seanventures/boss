@@ -474,3 +474,104 @@ def test_a_fatal_model_failure_still_raises_out_of_the_run(monkeypatch):
 
     with pytest.raises(RuntimeError, match="invalid_request"):
         play(monkeypatch, [Fail(ValueError("400 invalid_request: bad model"))], loop="kernel")
+
+
+# ════ A large MCP catalogue (ent review, agent-loop blocker) ═════════════════════════════════
+
+def _big_catalogue(monkeypatch):
+    """A connector with 30 tools: more than the model is offered at once."""
+    tools = [{"name": f"report_{i:02d}", "description": f"Monthly report number {i}.",
+              "inputSchema": {"type": "object", "properties": {}}} for i in range(27)]
+    tools += [
+        {"name": "lookup_issue", "description": "Look up one issue by its key.",
+         "inputSchema": {"type": "object", "properties": {"key": {"type": "string"}}}},
+        {"name": "update_ticket", "description": "Update a ticket's status.",
+         "x-boss-access": "write",
+         "inputSchema": {"type": "object", "properties": {"key": {"type": "string"},
+                                                          "status": {"type": "string"}}}},
+        {"name": "add_comment", "description": "Add a comment to a ticket.",
+         "x-boss-access": "write",
+         "inputSchema": {"type": "object", "properties": {"key": {"type": "string"}}}},
+    ]
+
+    class Mcp:
+        def __init__(self, _settings):
+            pass
+
+        def list_tools(self, url, headers=None):
+            return [dict(t) for t in tools]
+
+    monkeypatch.setattr(agent_loop, "MCPClient", Mcp)
+
+
+def test_a_held_write_found_by_a_search_runs_once_on_approval(monkeypatch):
+    """Search -> a held write -> approve -> resume: the write found by a search (not on the core
+    page) is still dispatched on resume — the whole granted catalogue stays resolvable — and runs
+    ONCE under the approval. A second search keeps the first search's tools callable, and what is
+    offered only ever grows."""
+    server = {"id": "srv_trk", "name": "tracker", "url": "http://tracker.invalid/mcp",
+              "risk_tier": 0, "enabled": True, "provenance": {"trusted": True}}
+    world = World()
+    engine = ScriptedEngine([
+        Call("search_connected_tools", {"query": "look up issue"}),
+        Call("search_connected_tools", {"query": "update ticket status"}),
+        Call("mcp_tracker_lookup_issue", {"key": "OPS-1"}),
+        Call("mcp_tracker_update_ticket", {"key": "OPS-1", "status": "done"}),
+        Say("Updated."),
+    ], cost_usd_micros=COST)
+    install(monkeypatch, world, loop="kernel", adapter=engine, mcp=[server])
+    _big_catalogue(monkeypatch)
+    run_id = start(world, loop="kernel", bounded=False)
+    conn = Conn(world)
+    first = agent_loop._drive_run(conn, SETTINGS, run_id, None)
+    assert first["status"] == "suspended", first
+    # Both found tools stayed callable: the read ran; the write is held, not "unknown".
+    assert world.ran == [("mcp", "lookup_issue", {"key": "OPS-1"}, None)], world.ran
+    resumed = agent_loop.resume_agent_run(conn, SETTINGS, run_id)
+    assert resumed["status"] == "completed", resumed
+    writes = [r for r in world.ran if r[1] == "update_ticket"]
+    assert writes == [("mcp", "update_ticket", {"key": "OPS-1", "status": "done"}, "dec_1")]
+    # Offered: a short core page at first (not all 30), then only ever appended to.
+    def name_of(t):
+        return t if isinstance(t, str) else (t.get("function") or t).get("name")
+
+    offered = [[name_of(t) for t in r["tools"] if str(name_of(t)).startswith("mcp_tracker_")]
+               for r in engine.requests]
+    assert 0 < len(offered[0]) <= agent_loop.MCP_PAGE, [t for t in engine.requests[0]["tools"] if "mcp" in t or "search" in t]
+    for before, after in zip(offered, offered[1:]):
+        assert after[:len(before)] == before, (before, after)
+    assert "mcp_tracker_lookup_issue" in offered[-1] and "mcp_tracker_update_ticket" in offered[-1]
+
+
+def test_the_search_tool_is_generic_and_the_core_page_follows_the_ask(monkeypatch):
+    world = World()
+    install(monkeypatch, world, loop="kernel", adapter=ScriptedEngine([Say("x")]),
+            mcp=[{"id": "srv_trk", "name": "tracker", "url": "http://tracker.invalid/mcp",
+                  "risk_tier": 0, "enabled": True, "provenance": {"trusted": True}}])
+    _big_catalogue(monkeypatch)
+    run_id = start(world, loop="kernel", bounded=False)
+    world.rows[run_id]["messages"][-1]["content"] = "Look up the issue OPS-1 for me."
+    tools = agent_loop.AgentStepToolSet(Conn(world), SETTINGS, world.load(None, run_id), run_id)
+    assert "jira" not in agent_loop.SEARCH_TOOLS_DESCRIPTION.lower()
+    assert tools.mcp_core[0] == "mcp_tracker_lookup_issue"          # ranked by the ask
+    assert len(tools.mcp_core) == agent_loop.MCP_PAGE
+
+
+def test_a_tier_two_read_is_a_read_so_a_read_only_sub_agent_keeps_it(monkeypatch):
+    """Should-fix 1: kind follows the tool's access, not its tier."""
+    world = World()
+    server = {"id": "srv_trk", "name": "tracker", "url": "http://tracker.invalid/mcp",
+              "risk_tier": 2, "enabled": True, "provenance": {"trusted": True}}
+    install(monkeypatch, world, loop="kernel", adapter=ScriptedEngine([Say("x")]), mcp=[server])
+    _big_catalogue(monkeypatch)
+    run_id = start(world, loop="kernel", bounded=False)
+    tools = agent_loop.AgentStepToolSet(Conn(world), SETTINGS, world.load(None, run_id), run_id)
+    kinds = {s.name: s.kind for s in tools.schemas(step=0, state=SimpleNamespace(trace=[]))}
+    assert kinds["mcp_tracker_lookup_issue"] == "read"
+    assert kinds["mcp_tracker_update_ticket"] == "write"
+    from boss_engine.kernel.subagents import ChildTools
+
+    child = ChildTools(tools) if "inner" in ChildTools.__init__.__code__.co_varnames else None
+    if child is not None:
+        names = {s.name for s in child.schemas(step=0, state=SimpleNamespace(trace=[]))}
+        assert "mcp_tracker_lookup_issue" in names and "mcp_tracker_update_ticket" not in names

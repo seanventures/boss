@@ -117,8 +117,9 @@ def discover(ctx, *, project_id, actor, args):
         raise ValueError("offset must be a nonnegative integer")
     return {"tools": [entry[2] for entry in ranked[offset:offset + 30]],
             "next_offset": offset + 30 if offset + 30 < len(ranked) else None, "servers": counts, "matched": len(ranked),
-            "role": role, "blocked": blocked[offset:offset + 30],
-            "next_blocked_offset": offset + 30 if offset + 30 < len(blocked) else None,
+            # The blockers are not a page of the tools: the first 30 on EVERY page (ent review
+            # should-fix 4), so page 2 of the tools never hides why a source is blocked.
+            "role": role, "blocked": blocked[:30], "blocked_total": len(blocked),
             "next": "Use read_mcp_tool with the returned server_id, tool and input schema. "
                     "Use next_offset for the next page of matches. "
                     "If a named source has no match or blocker, report that no matching connector was found. "

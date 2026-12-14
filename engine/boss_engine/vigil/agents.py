@@ -330,8 +330,10 @@ def reference_block(facts: Mapping[str, Any]) -> str:
 
 
 def engine_pin(role, engine, model):
+    """The validator's and root cause's engine and model, asked to think hard on ANY engine
+    (the engine contract's reasoning effort: each engine maps it or notes it has none)."""
     pin = {"engine": str(engine), "model": str(model or "")}
-    if engine == "codex" and model and role in ("validator", "root_cause"):
+    if role in ("validator", "root_cause"):
         pin["reasoning_effort"] = "high"
     return pin
 

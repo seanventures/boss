@@ -305,6 +305,13 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
             <McpAgentSetup row={imported} projectId={projectId} actor={actor} crew={crew} onEnabled={() => onChanged()}/>
           </details>}
           <AccessGrantsList projectId={projectId} actor={actor} serverId={server.id} onChanged={() => onChanged()} />
+          {/* SAID BEFORE IT IS GRANTED (ent review should-fix 5): switching an agent on here also
+              grants the reviewed write actions, so they are listed, as mcp-agent-setup lists them. */}
+          {imported && hasPublishedReads(imported) && !!imported.properties?.runtime_writes?.length && (
+            <p className="kit-faint" data-testid="kit-mcp-agent-writes">
+              Switching an agent on also grants actions requiring approval · {imported.properties.runtime_writes.join(", ")}
+            </p>
+          )}
           <ul className="kit-agent-grid">
             {ordered.map((c) => {
               const on = holders.includes(c.role_key);

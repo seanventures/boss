@@ -78,12 +78,16 @@ def test_weekly_means_pair_only_identical_slots_and_series():
     assert weekly_trends.compare([values(T, 2, counter=True)], [base], T, T + week) == []
 
 
-def test_reasoning_pin_applies_only_to_the_explicit_codex_report_model():
+def test_reasoning_pin_applies_to_the_report_roles_on_any_engine():
+    # Model-agnostic (ent review should-fix 3): the validator and root cause ask for high
+    # effort on every engine; each engine maps it or notes that it has none.
     from boss_engine.services.agent_loop import _with_engine_pin
     pin = agents.engine_pin("root_cause", "codex", "model-name")
     assert _with_engine_pin({}, pin)["agent_step"]["engine_pin"]["reasoning_effort"] == "high"
     assert "reasoning_effort" not in agents.engine_pin("skill_author", "codex", "model-name")
-    assert "reasoning_effort" not in agents.engine_pin("validator", "codex", "")
+    assert agents.engine_pin("validator", "codex", "")["reasoning_effort"] == "high"
+    claude = agents.engine_pin("validator", "claude_code", "")
+    assert _with_engine_pin({}, claude)["agent_step"]["engine_pin"]["reasoning_effort"] == "high"
     assert _with_engine_pin({"agent_step": {"engine_pin": pin}}, None) == {"agent_step": {}}
     assert not evidence.safe_url("javascript:alert(1)")
 

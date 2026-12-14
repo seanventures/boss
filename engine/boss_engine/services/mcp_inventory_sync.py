@@ -317,10 +317,12 @@ def enable_workstation_reads(connection, settings, project, actor, source, name,
                 continue
             if role_key in assigned:
                 # This explicit review adds only the published set shown to the administrator.
+                # Only the reviewed WRITES are added (ent review should-fix 2): a read an admin
+                # removed from this role stays removed; `current | granted_tools` re-added it.
                 current = assigned[role_key]
-                if current and writes and not set(granted_tools).issubset(current):
+                if current and writes and not set(writes).issubset(current):
                     agents.grant_mcp(connection, project, actor=actor, role_key=role_key, mcp_server_id=sid,
-                                     tools=sorted(set(current) | set(granted_tools)))
+                                     tools=sorted(set(current) | set(writes)))
                 continue
             agents.grant_mcp(connection, project, actor=actor, role_key=role_key, mcp_server_id=sid, tools=granted_tools)
     elif role not in assigned or (assigned[role] and not set(granted_tools).issubset(assigned[role])):

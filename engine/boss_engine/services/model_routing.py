@@ -517,8 +517,12 @@ def project_chat_adapter(connection: Any, settings: Any, project_id: Optional[st
         # (RouteRequest.tier): the decision's own engine and model.
         choice = ModelChoice(decision.engine, decision.reason, decision.source_id)
         adapter = adapter_for(choice, connection, resolved, project_id, model=decision.model)
-        if choice.engine == "codex" and getattr(purpose, "reasoning_effort", None) == "high":
-            adapter.reasoning_effort = "high"
+        # REASONING EFFORT IS THE ENGINE CONTRACT'S, NOT CODEX'S (ent review should-fix 3):
+        # every engine maps it onto its own setting or says, in a note, that it has none.
+        from .engine_contract import apply_reasoning_effort
+
+        apply_reasoning_effort(adapter, getattr(purpose, "reasoning_effort", None),
+                               engine=choice.engine)
         adapter = _failover(adapter, decision, settings, project_id, purpose)
     else:
         choice = choose(connection, resolved, project_id)
