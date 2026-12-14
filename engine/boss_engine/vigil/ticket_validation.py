@@ -1,4 +1,5 @@
 """Reconcile every eligible ticket returned by the configured incident sources."""
+from .channels import HUMAN
 from collections import Counter
 
 
@@ -26,7 +27,7 @@ def event_matches(ticket, events):
 def reconcile(doc, unresolved_scope=()):
     rows = []
     for ticket in doc.get("incidents", []):
-        if ticket.get("severity") not in (1, 2) and ticket.get("channel") not in ("MOS", "Manual"):
+        if ticket.get("severity") not in (1, 2) and ticket.get("channel") not in HUMAN:
             continue
         matched = [m for m in ticket.get("entity_matches", []) if m.get("nearby_entities", 0) > 0]
         candidates = [m["id"] for m in ticket.get("metric_matches", [])]

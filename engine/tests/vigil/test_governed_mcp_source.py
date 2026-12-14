@@ -14,7 +14,7 @@ from boss_engine.vigil.sources.mcp import unwrap_tool_output
 
 @pytest.fixture
 def connector(monkeypatch):
-    server = {"id": "metrics", "credential_policy": "per_user"}
+    server = {"id": "metrics", "credential_policy": "per_user", "risk_tier": 0}
     tool = {"name": "dashboard"}
     db = Mock()
     db.execute.return_value.scalar.return_value = "vigil-run"
@@ -26,7 +26,9 @@ def connector(monkeypatch):
     monkeypatch.setattr(grants, "covers", lambda *a, **k: True)
     invoke = Mock(return_value={"status": "succeeded", "result": {"output": {"uid": "weekly"}}})
     monkeypatch.setattr(agent_loop, "_invoke_mcp_skill", invoke)
-    return GovernedSource(db, None, "ops", server, {"query_tool": "series", "dashboard_tool": "dashboard"},
+    settings = SimpleNamespace(mcp_personal_read_timeout_seconds=30)
+    return GovernedSource(db, settings, "ops", server,
+                          {"query_tool": "series", "dashboard_tool": "dashboard"},
                           run_id="workflow"), invoke
 
 
@@ -97,3 +99,40 @@ def test_transient_skill_retains_only_receipt(monkeypatch):
     assert saved == [{"receipt_id": "receipt"}]
     assert calls[0]["transient_read"] is True
     assert calls[0]["principal"] == "person"
+
+
+def test_a_governed_read_is_bounded_and_its_failures_are_named(connector, monkeypatch):
+    """Review should-fixes: an explicit timeout (read-only tools only), a byte cap, a point cap,
+    a lost connection as SourceUnreachable, and a grant that must cover skill:invoke."""
+    from boss_engine.vigil.sources import governed_mcp
+    from boss_engine.vigil.sources.base import SignalQuery, SourceUnreachable
+
+    source, invoke = connector
+    monkeypatch.setattr(connection_credentials, "may_lend", Mock(return_value=True))
+    seen = {}
+    monkeypatch.setattr(grants, "covers", lambda *a, **k: seen.update(k) or True)
+    source.fetch_dashboard("weekly")
+    assert seen["permissions"] == frozenset({"skill:invoke"})
+    # Not a read-only tool: refused before any call (it would run without the read timeout).
+    source.server["risk_tier"] = 2
+    with pytest.raises(SourceAuthError):
+        source.fetch_dashboard("weekly")
+    source.server["risk_tier"] = 0
+    invoke.side_effect = TimeoutError("timed out")
+    with pytest.raises(SourceUnreachable):
+        source.fetch_dashboard("weekly")
+    invoke.side_effect = None
+    monkeypatch.setattr(governed_mcp, "MAX_READ_BYTES", 10)
+    invoke.return_value = {"status": "succeeded", "result": {"output": {"uid": "x" * 50}}}
+    with pytest.raises(SourceBadQuery, match="bytes"):
+        source.fetch_dashboard("weekly")
+    monkeypatch.setattr(governed_mcp, "MAX_READ_BYTES", 32 * 1024 * 1024)
+    points = [[600 * i, 1.0] for i in range(20)]
+    invoke.return_value = {"status": "succeeded",
+                           "result": {"output": {"series": [{"labels": {}, "points": points}]}}}
+    from dataclasses import replace
+    monkeypatch.setattr(source, "_caps", replace(source._caps, max_points_per_query=5))
+    monkeypatch.setattr(mcp_read_tools, "_available", lambda *a: (
+        [(source.server, {"name": "series"})], "vigil_validator"))
+    with pytest.raises(SourceBadQuery, match="points"):
+        source.query_range(SignalQuery(id="s", query="up"), 0, 600 * 20, 600)

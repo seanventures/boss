@@ -205,6 +205,26 @@ def render(doc: Mapping[str, Any]) -> str:
     if f.get("why"):
         out.append('<p class="muted">' + _e("; ".join(f["why"])) + "</p>")
 
+    # 1b. Threshold breaches (Sev2/Sev3 lines crossed), right after the KPIs (P1)
+    from . import breaches as br
+
+    out.append(f'<h2 id="threshold-breaches">{_e(br.HEADING)}</h2>'
+               f'<p class="muted">{_e(br.summary(doc))}</p>')
+    got = br.rows(doc)
+    if got:
+        out.append('<div class="scroll"><table><tr>' + "".join(
+            f"<th>{_e(c)}</th>" for c in br.COLUMNS) + "</tr>" + "".join(
+            "<tr>" + "".join(f"<td>{_e(v)}</td>" for v in r) + "</tr>" for r in got)
+            + "</table></div>")
+    else:
+        out.append(f'<p class="muted">{_e(br.EMPTY)}</p>')
+    spikes = br.spike_rows(doc)
+    if spikes:
+        out.append(f"<h3>{_e(br.SPIKES_HEADING)}</h3>" + '<div class="scroll"><table><tr>' + "".join(
+            f"<th>{_e(c)}</th>" for c in br.SPIKE_COLUMNS) + "</tr>" + "".join(
+            "<tr>" + "".join(f"<td>{_e(v)}</td>" for v in r) + "</tr>" for r in spikes)
+            + "</table></div>")
+
     # 2. Region groups
     out.append("<h2>Region groups</h2><div class=\"scroll\"><table><tr><th>Group</th>"
                "<th>Grade</th><th>Score</th><th>Worst region</th><th>Availability (data)</th>"
@@ -327,7 +347,7 @@ def render(doc: Mapping[str, Any]) -> str:
     if resolved:
         out.append("<p>Resolved since the last report: " + _e(", ".join(str(r.get("id")) for r in resolved)) + "</p>")
     out += ["</section>", weekly.section("sev2"), weekly.sev2(doc), weekly.ticket_validation(doc), "</section>",
-            weekly.section("nocs"), weekly.nocs(doc), "</section>"]
+            weekly.section("upstream"), weekly.upstream(doc), "</section>"]
     # 6. Pattern shifts
     out += [weekly.section("trends"), weekly.trends(doc)]
     out.append(f"<h2>Weekly pattern shifts ({len(doc['pattern_shifts'])})</h2>")
@@ -339,7 +359,13 @@ def render(doc: Mapping[str, Any]) -> str:
         out.append('<p class="muted">None.</p>')
 
     out.append("</section>")
-    if cases:
-        out.extend([weekly.section("impact"), weekly.customer_section(cases), "</section>"])
+    ticket_spikes = br.ticket_spike_lines(doc)
+    if cases or ticket_spikes:
+        out.extend([weekly.section("impact"), weekly.customer_section(cases) if cases else
+                    "<h2>Customer impact</h2>"])
+        if ticket_spikes:
+            out.append("<p><b>Ticket spikes no problem explains</b></p><ul>" + "".join(
+                f"<li>{_e(x)}</li>" for x in ticket_spikes) + "</ul>")
+        out.append("</section>")
     out.append("</main></body></html>")
     return "".join(out)

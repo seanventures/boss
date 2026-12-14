@@ -233,6 +233,12 @@ def public_scope(scope: Mapping[str, Any], hidden_groups: Iterable[str],
     out["by_group"] = {g: n for g, n in (scope.get("by_group") or {}).items() if g not in hidden}
     out["group_tiers"] = {g: t for g, t in (scope.get("group_tiers") or {}).items()
                           if g not in hidden}
+    if isinstance(scope.get("dashboard"), Mapping):
+        # The report links' region aliases: never a restricted region's (enterprise review).
+        dash = dict(scope["dashboard"])
+        dash["regions"] = {k: v for k, v in (dash.get("regions") or {}).items()
+                           if str(k) not in keys}
+        out["dashboard"] = dash
     if isinstance(scope.get("preview"), Mapping):
         pv = dict(scope["preview"])
         pv["candidates"] = [k for k in pv.get("candidates") or [] if str(k) not in keys]
@@ -964,6 +970,12 @@ def impact(folder: Any, scope: Mapping[str, Any],
     srcs = list(ctx.get("sources") or im.sources_for({**ctx, "scope": scope}))
     tickets, notes = im.fetch({**ctx, "scope": scope}, srcs, lo, hi,
                             VigilSettings.from_dict(scope.get("settings") or {}).impact.max_tickets)
+    # An unrestricted run never shows a ticket about a restricted region (enterprise review).
+    if ctx.get("restricted_regions") is None and not scope.get("restricted") \
+            and ctx.get("connection") is not None and scope.get("org_id"):
+        ctx["restricted_regions"] = im.restricted_regions(ctx["connection"], str(scope["org_id"]))
+    tickets = im.drop_restricted(tickets, ctx.get("restricted_regions") or (),
+                                 im.mapping_of(skills))
     ctx.update(tickets=tickets, ticket_notes=notes, sources=srcs)
     hashes = name_hashes([n for t in tickets for n in t.people()] + skill_names(skills))
     if ctx.get("connection") is not None and skills:
@@ -980,8 +992,8 @@ def impact(folder: Any, scope: Mapping[str, Any],
                 mined += 1
     ctx.update(scope=scope, templates=templates)
     got = im.match(problems, (int(scope["period"]["start"]), int(scope["period"]["end"])), ctx)
-    from .weekly_incidents import attributed_nocs
-    got["noc_review"] = attributed_nocs(ctx, scope, tickets, hashes)
+    from .weekly_incidents import attributed_upstream
+    got["upstream_review"] = attributed_upstream(ctx, scope, tickets, hashes)
     from .incident_evidence import compare_windows
     compare_windows(folder, scope, got.get("incidents", []))
     from . import incident_metrics

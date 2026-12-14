@@ -3,6 +3,7 @@ includes a restricted region group is left out of the task list's last run, the 
 its reports for a caller without vigil:restricted_read, and is 404 when fetched directly."""
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -137,3 +138,59 @@ def test_reading_tasks_and_runs_writes_nothing(engine, world, client, store, mon
     monkeypatch.setattr(tasks, "reconcile", boom)
     monkeypatch.setattr(tasks, "reconcile_all", boom)
     assert _get(world, world.owner, client, "/v1/vigil/tasks").status_code == 200
+
+
+def test_the_report_links_never_carry_a_region_outside_the_run(monkeypatch):
+    """Enterprise review: the governed MCP profile's Grafana alias map named every region,
+    restricted ones included, in scope.json (read by anyone with run_content:read). Only the
+    run's own regions' aliases are kept, and an unrestricted run drops a restricted one's."""
+    from types import SimpleNamespace
+
+    from boss_engine.vigil import pipeline as pl
+    from boss_engine.vigil import report_links
+    from boss_engine.vigil.sources import governed_mcp
+
+    profile = SimpleNamespace(grafana_url="https://grafana.example.com", grafana_org_id=1,
+                              grafana_variables={}, grafana_dashboard_slugs={},
+                              grafana_region_values={"eu-west-1": "EUW", "gov-1": "SECRET-GOV",
+                                                     "na-east-1": "NAE"})
+    monkeypatch.setattr(governed_mcp, "profile_for", lambda name: profile)
+    ctx = report_links.dashboard_context({"kind": "mcp", "config": {"profile": "x"}},
+                                         {"dashboard_uid": "abc"}, ["eu-west-1", "gov-1"])
+    assert ctx["regions"] == {"eu-west-1": "EUW", "gov-1": "SECRET-GOV"}
+    out = pl.public_scope({"dashboard": ctx, "by_group": {}, "group_tiers": {}},
+                          ["Restricted"], ["gov-1"])
+    assert out["dashboard"]["regions"] == {"eu-west-1": "EUW"}
+    assert "SECRET-GOV" not in json.dumps(out)
+    assert report_links.dashboard_context({"kind": "mcp", "config": {}},
+                                          {"dashboard_uid": "abc"})["regions"] == {}
+
+
+def test_the_incident_ledger_drops_unmatched_and_restricted_tickets():
+    """Enterprise review: the ledger took every Sev1/Sev2 of the period, including tickets
+    matching no selected region (shown "Unassigned") and tickets about a restricted region.
+    Unmatched tickets are left out by default (require_region defaults to true; counted in
+    unresolved_scope), and a restricted region's ticket never reaches an unrestricted run."""
+    from boss_engine.vigil import impact as im
+
+    period = (1_000_000, 1_000_000 + 7 * 86400)
+    at = period[0] + 3600
+    tickets = [im.Ticket("APP-1", "eu-west-1 errors", at, severity=2, provider="t"),
+               im.Ticket("APP-2", "an unrelated region's outage", at, severity=1, provider="t"),
+               im.Ticket("APP-3", "gov-1 and eu-west-1 data plane down", at, severity=2,
+                         provider="t"),
+               im.Ticket("APP-4", "Sovereign Cloud One outage", at, severity=2, provider="t",
+                         region="sovereign cloud one")]
+    scope = {"regions": [{"key": "eu-west-1"}], "health_model": {"skills": []}, "settings": {}}
+    ctx = {"scope": scope, "tickets": tickets, "sources": [lambda *a: []],
+           "restricted_regions": ["gov-1", "Sovereign Cloud One"]}
+    got = im.match_problems([], period, ctx)
+    assert [r["key"] for r in got["incidents"]] == ["APP-1"]
+    assert [r["key"] for r in got["unresolved_scope"]] == ["APP-2"]
+    assert "Unassigned" not in json.dumps(got)
+    assert "gov-1" not in json.dumps(got) and "APP-3" not in json.dumps(got)
+    # A skill may ask for every ticket (require_region: false); restricted ones still never show.
+    loose = {**scope, "health_model": {"skills": [
+        {"investigate": {"tickets": {"require_region": False}}}]}}
+    got = im.match_problems([], period, {**ctx, "scope": loose})
+    assert sorted(r["key"] for r in got["incidents"]) == ["APP-1", "APP-2"]

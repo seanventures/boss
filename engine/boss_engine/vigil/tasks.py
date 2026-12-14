@@ -1015,7 +1015,8 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
         "source_id": d.get("source_id"), "signal_set": {"id": sset.get("id"),
                                                          "version": sset.get("version")},
         "signals": signals, "variables": variables,
-        "dashboard": report_links.dashboard_context(metric_source, sset),
+        "dashboard": report_links.dashboard_context(metric_source, sset,
+                                                    [r.get("key") for r in regions]),
         "region_variable": sset.get("region_variable") or "region",
         "region_label": sset.get("region_label") or "region", "service_label": "service",
         "regions": regions, "regions_selected": resolved["count"],
@@ -1049,6 +1050,10 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
                                               asked=asked, source=source, scope=scope,
                                               private=private)
         scope.update(regions=regions, groups=pl.groups_of(regions), preview=preview)
+        if isinstance(scope.get("dashboard"), dict) and scope["dashboard"].get("regions"):
+            keep = {str(r.get("key")) for r in regions}
+            scope["dashboard"] = {**scope["dashboard"], "regions": {
+                k: v for k, v in scope["dashboard"]["regions"].items() if str(k) in keep}}
     scope["concurrency"] = pl.plan_concurrency(cap=int(settings.parallelism.cap),
                                                cpu_reserve=int(settings.parallelism.cpu_reserve),
                                                rate_limit_per_s=float(caps.rate_limit_per_s))

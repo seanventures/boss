@@ -7,8 +7,8 @@ from .agents import AgentError
 FIELDS = ("executive_summary", "stories")
 ASK = """Write the service team's weekly anomaly review for its on-call handoff. Analyse the supplied
 evidence yourself. Do not use a prior report, run commands, change systems or invent evidence.
-Prioritise customer symptoms and material new behaviour. Group repeat autocuts describing the
-same event. Distinguish different mechanisms within a region. Include consequential unexplained
+Prioritise customer symptoms and material new behaviour. Group repeat alarm-filed tickets
+describing the same event. Distinguish different mechanisms within a region. Include consequential unexplained
 metric changes even without a ticket. Do not treat temporal overlap as a cause, a weekly count as
 concurrent customers, a signal name as proof of impact, or a mitigation plan as proof of recovery.
 A dashboard threshold alone belongs in the annotations unless evidence adds operational meaning.
@@ -20,14 +20,16 @@ next_check (specific operator action, which signal/interval or record to inspect
 would support or rule out the hypothesis), confidence (ticket-reported, corroborated, or unresolved),
 and refs (an array of exact evidence IDs from the supplied packet). Use plain English, specific
 numbers and short paragraphs. Each claim must be supported by its cited evidence; cite both
-sources when correlating. For customer attribution use only Manual or MOS filings with a reported
-symptom and matching measured behavior. Autocut filings document alarm activity. Distinguish
+sources when correlating. For customer attribution use only Manual or Support case filings with a
+reported symptom and matching measured behavior. Alarm-filed tickets document alarm activity. Distinguish
 the time of a filing from symptom onset and subsequent samples from preceding samples. Avoid tables within the JSON, links in prose, raw identifiers for
 customers/hosts, and boilerplate advice. Summarize material limitations. Return only JSON."""
 
 
 def packet(doc):
-    """Bound each evidence family separately; references resolve only to artifacts of this run."""
+    """Bound each evidence family separately; references resolve only to artifacts of this run.
+    It holds only this run's report, so in an unrestricted run no restricted region or ticket
+    reaches the model (impact.drop_restricted removed them before the report was built)."""
     rows = {}
     def add(key, row, names, url=None):
         item = {k: row[k] for k in names if row.get(k) not in (None, "", [], {})}
@@ -78,8 +80,8 @@ def packet(doc):
             if t.get(name):
                 rows["ticket/" + t["key"]][name] = [{k: v for k, v in item.items() if k != "grafana_url"}
                                                   for item in t[name][:3]]
-    for t in (doc.get("noc_review") or {}).get("rows", [])[:40]:
-        add("noc/" + t["key"], t, ("title", "regions", "roles", "support", "created_at"), t.get("url"))
+    for t in (doc.get("upstream_review") or {}).get("rows", [])[:40]:
+        add("upstream/" + t["key"], t, ("title", "regions", "roles", "support", "created_at"), t.get("url"))
     for i, change in enumerate(doc.get("changes", [])[:40]):
         add(f"change/{i+1}", change, ("at", "title", "service", "region", "kind"), change.get("url"))
     for c in doc.get("appendix", {}).get("coverage", []):
@@ -143,7 +145,7 @@ def generate(connection, app_settings, project, run_id, doc, rc):
                                        for k, row in records.items()},
                            "reverse_ticket_counts": doc.get("ticket_validation", {}).get("counts", {}),
                            "coverage_notes": [*(doc.get("ticket_coverage") or {}).get("notes", []),
-                                              *(doc.get("noc_review") or {}).get("notes", [])],
+                                              *(doc.get("upstream_review") or {}).get("notes", [])],
                            "scope": "Selected findings and incident excerpts. An omitted record does not establish absence."}},
                        produces=FIELDS, max_steps=2)
         except jobs.EngineBusy:

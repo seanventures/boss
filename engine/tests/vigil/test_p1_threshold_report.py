@@ -48,19 +48,51 @@ def test_breaches_list_sev2_first_with_service_region_start_duration_peak_and_li
     assert rp.counts(doc)["threshold_breaches"] == 2
 
 
-def test_every_renderer_annotates_the_metric_with_the_alert():
+def test_every_renderer_shows_the_breaches_after_the_kpis():
+    doc = _doc([_finding("f2", 2, "ap-south-1", 5 * DAY, 5400, 2.4, 1.0)])
+    page = html.render(doc)
+    assert page.index("Threshold breaches (Sev2 and Sev3)") < page.index("Region groups")
+    assert page.index("Fleet health") < page.index("Threshold breaches")
+    assert "1 h 30 min" in page and "above 1" in page and "Sev2" in page
+    md = markdown.render(doc)
+    assert md.index("## Threshold breaches") < md.index("## Region groups")
+    assert "| Sev2 | checkout-api | ap-south-1 |" in md
+    xml = confluence.render(doc)
+    assert xml.index("Threshold breaches") < xml.index("Region groups")
+    assert "<td>ap-south-1</td>" in xml and "<td>1 h 30 min</td>" in xml
+
+
+def test_no_breach_is_said_not_left_blank():
+    doc = _doc([])
+    assert doc["threshold_breaches"] == {"breaches": [], "spikes": [],
+                                         "counts": {"sev2": 0, "sev3": 0, "spikes": 0}}
+    for out in (html.render(doc), markdown.render(doc), confluence.render(doc)):
+        assert "No signal crossed a Sev2 or Sev3 threshold line in this period." in out
+
+
+def test_every_renderer_also_annotates_the_metric_with_the_alert():
+    """The enterprise addition: a per-metric "Alert annotations" line, beside the table."""
     doc = _doc([_finding("f2", 2, "ap-south-1", 5 * DAY, 5400, 2.4, 1.0)])
     for out in (html.render(doc), markdown.render(doc), confluence.render(doc)):
-        assert "Threshold breaches (Sev2 and Sev3)" not in out
         assert "Alert annotations" in out
         assert "Sev2 in ap-south-1, above 1 for 1 h 30 min" in out
 
 
-def test_no_empty_alert_section():
+def test_no_empty_alert_annotation_section():
     doc = _doc([])
     for out in (html.render(doc), markdown.render(doc), confluence.render(doc)):
         assert "No metric findings" in out
         assert "Alert annotations" not in out
+
+
+def test_spikes_and_ticket_spikes_are_listed_in_every_renderer():
+    spike = {**_finding("sp", 2, "na-east-1", DAY, 300, 0.2, 0.05), "kind": "spike"}
+    doc = _doc([spike])
+    doc["customer_impact_spikes"] = [{"start": "2026-12-08T10:00:00Z", "count": 9,
+                                      "usual_per_hour": 1.5, "common_words": ["login"]}]
+    for out in (html.render(doc), markdown.render(doc), confluence.render(doc)):
+        assert "One-bucket spikes (shown, never incidents)" in out and "na-east-1" in out
+        assert "Ticket spikes no problem explains" in out and "9 tickets (usually 1.5/h)" in out
 
 
 def test_sev2_and_sev3_lines_come_from_the_signals_thresholds():

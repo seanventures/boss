@@ -4,6 +4,12 @@ from datetime import datetime
 from urllib.parse import quote, urlencode, urlsplit
 
 
+#: A link carries at most this many dashboard variables and is at most this long; a longer one
+#: is left out (browsers and proxies cut long URLs, and a profile could carry any number).
+MAX_VARIABLES = 20
+MAX_URL = 4000
+
+
 def valid_base(value):
     try:
         p = urlsplit(value)
@@ -14,7 +20,10 @@ def valid_base(value):
         return False
 
 
-def dashboard_context(source, signal_set):
+def dashboard_context(source, signal_set, region_keys=None):
+    """The Grafana dashboard a report links to. ``region_keys``: the run's own regions; only
+    their aliases are kept (a profile's full alias map names regions outside the run, restricted
+    ones included, and scope.json is read by anyone with run_content:read)."""
     source = source or {}
     cfg = source.get("config", {})
     base = cfg.get("base_url") if source.get("kind") == "grafana" else None
@@ -32,7 +41,9 @@ def dashboard_context(source, signal_set):
     if not base or not valid_base(base) or not re.fullmatch(r"[\w-]+", uid or ""):
         return {}
     return {"url": base.rstrip("/") + "/d/" + quote(uid, safe="") + "/" + quote(slugs.get(uid, "_"), safe=""),
-            "org": org, "regions": dict(aliases), "variables": dict(variables)}
+            "org": org, "variables": dict(variables),
+            "regions": {k: v for k, v in dict(aliases).items()
+                        if region_keys is not None and str(k) in {str(x) for x in region_keys}}}
 
 
 def attach(doc, scope):
@@ -54,19 +65,20 @@ def attach(doc, scope):
             params["viewPanel"] = panel
         if dashboard.get("org"):
             params["orgId"] = dashboard["org"]
-        for name, value in dashboard.get("variables", {}).items():
-            params["var-" + name] = value
+        for name, value in sorted((dashboard.get("variables") or {}).items())[:MAX_VARIABLES]:
+            params["var-" + str(name)] = value
         if region and scope.get("region_variable"):
             params["var-" + scope["region_variable"]] = dashboard.get("regions", {}).get(region, region)
-        return dashboard["url"] + "?" + urlencode(params)
+        url = dashboard["url"] + "?" + urlencode(params)
+        return url if len(url) <= MAX_URL else None
 
     for ticket in doc.get("incidents", []):
         stamp = ticket.get("started_at") or ticket.get("created_at")
         if dashboard.get("url") and stamp:
             center = int(datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp())
             ticket["regional_dashboards"] = [
-                {"region": region, "url": chart(region, center - 1800, center + 1800)}
-                for region in ticket.get("regions") or []]
+                {"region": region, "url": url} for region in ticket.get("regions") or []
+                if (url := chart(region, center - 1800, center + 1800))]
         rows.extend(a for a in ticket.get("alarm_checks", []) if a.get("signal") and not a.get("grafana_url"))
         for w in ticket.get("window_evidence", []):
             if w.get("signal") and w.get("from") is not None and w.get("to") is not None:

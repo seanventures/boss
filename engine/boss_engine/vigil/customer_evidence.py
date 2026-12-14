@@ -2,6 +2,8 @@
 from datetime import datetime, timezone
 import re
 
+from .channels import HUMAN
+
 
 def sample_timing(timestamp, anchor, anchor_name):
     sample = datetime.fromtimestamp(timestamp, timezone.utc)
@@ -18,7 +20,7 @@ def correlations(doc):
     rows = []
     for ticket in doc.get("incidents", []):
         symptom = (ticket.get("reported_impact") or "").strip()
-        if ticket.get("channel") not in {"MOS", "Manual"} or not symptom:
+        if ticket.get("channel") not in HUMAN or not symptom:
             continue
         if re.search(r"\b(no|without|unknown|unconfirmed|unverified|undetermined|potential|possible)\b"
                      r".{0,20}\bimpact\b|\bimpact\s+(?:is\s+)?(?:unknown|unconfirmed|unverified)\b", symptom, re.I

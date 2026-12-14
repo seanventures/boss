@@ -21,9 +21,11 @@ def validate(config):
     if not isinstance(projects, list) or not projects or not all(
             isinstance(p, str) and PROJECT.fullmatch(p) for p in projects):
         raise ValueError("jira_mcp needs a list of Jira project keys")
-    if "noc_projects" in config and (not isinstance(config["noc_projects"], list) or not all(
-            isinstance(p, str) and PROJECT.fullmatch(p) for p in config["noc_projects"])):
-        raise ValueError("noc_projects must be a list of Jira project keys")
+    if "upstream_projects" in config and (not isinstance(config["upstream_projects"], list) or not all(
+            isinstance(p, str) and PROJECT.fullmatch(p) for p in config["upstream_projects"])):
+        raise ValueError("upstream_projects must be a list of Jira project keys")
+    from . import channels
+    channels.validate(config.get("channels"))
     aliases = config.get("support_case_sources", [])
     if not isinstance(aliases, list) or any(not isinstance(v, str) or not v.strip() for v in aliases):
         raise ValueError("support_case_sources must list provider filing source names")
@@ -103,13 +105,16 @@ def from_jira(row, config):
     description = str(data.get("description") or "")
     source = custom.get("channel", "").strip()
     support_case = custom.get("support_case") or custom.get("support_reference", "")
-    # A provider can advertise its own support integration. Require an explicit SR
-    # in that integration's record before counting it as a support case.
+    # A provider can advertise its own support integration. Require a support case number, by
+    # the org's own pattern (channels.support_case_pattern; none by default), in that
+    # integration's record before counting it as a support case.
+    chan_cfg = config.get("channels") or {}
     if source and source.casefold() in {v.casefold() for v in config.get("support_case_sources", [])}:
-        case_number = re.search(r"(?i)\b(?:MOS\s+)?SR\s*[:#-]?\s*(\d[\d-]{5,})\b", description)
+        from . import channels
+        case_number = channels.support_case_number(description, chan_cfg)
         if case_number and not support_case:
-            support_case = case_number[1]
-    channel = filing_channel(description, source, support_case)
+            support_case = case_number
+    channel = filing_channel(description, source, support_case, chan_cfg)
     regions = []
     for name in ("region", "affected_regions", "region_domain"):
         raw = data.get(config.get("fields", {}).get(name))
