@@ -35,7 +35,7 @@ import { openDockAbout } from "../../lib/dock-subject";
 import {
   GRADE_TONE, LEARNING_BASELINE_TIP, availText, breachDetail, breachesOf, contentReadError, dayLabel, sevWords, isLearningBaseline, keptText, manifestUrl,
   openProblems, periodText, reportUrl, reportVersions, reportVersionsUrl, runFileUrl, type ReportVersion, runsUrl, setLegalHold, severityOf, shortDate, tasksUrl,
-  suspectsFromReport, timezoneSuspect, validationRows,
+  PREVIEW_AGENT_SKIPPED, suspectsFromReport, timezoneSuspect, validationRows,
   type HealthSkillModel, type ReportDoc, type ReportProblem, type Sparkline, type TimezoneSuspect, type VigilManifest, type VigilRun,
 } from "../../lib/vigil";
 import {
@@ -103,7 +103,9 @@ export function HealthHome({ projectId, actor, incidents, sre }: {
   const all = (runs.data?.runs ?? []).filter((r) => !isDryRun(r));
   const readable = all.filter((r) => r.status === "complete" && r.available);
   const latest = latestReadable(all);
-  const focus = url.run ? all.find((r) => r.run_id === url.run) ?? null : latest;
+  // A link that names a run opens it even when it is a dry run (its problem page says the agent
+  // check was skipped, BOSSAPP-1689); lists and the latest report never show dry runs.
+  const focus = url.run ? (runs.data?.runs ?? []).find((r) => r.run_id === url.run) ?? null : latest;
   // N-4: the newest run failed or was stopped, after the last good report. Said on every Vigil tab.
   const failure = url.run ? null : newerFailure(all, latest);
   const report = useReport(focus?.available && focus.status === "complete" ? focus.run_id : null);
@@ -539,6 +541,8 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
         <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>{p.title}</h2>
         <Pill tone={sev.tone}>{sev.word} · {p.severity}</Pill>
         <Pill tone={v.tone}>{v.word}</Pill>
+        {isDryRun(run) ? <Pill tone="mut" testId="vg-problem-agent-skipped"
+                               title="A preview runs the deterministic checks only: no validator agent, no root cause">{PREVIEW_AGENT_SKIPPED}</Pill> : null}
       </div>
       {run.tombstone || isDryRun(run) ? null : <FeedbackBar runId={run.run_id} p={p} hasCause={steps.length > 0} onDone={onChanged} />}
       <div className="vg-row">
@@ -580,6 +584,8 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
               ))}
             </div>
           ) : <p className="vg-note">No validation checks recorded for this problem.</p>}
+          {isDryRun(run) ? <p className="vg-note" data-testid="vg-problem-agent-skipped-note">{PREVIEW_AGENT_SKIPPED[0].toUpperCase() + PREVIEW_AGENT_SKIPPED.slice(1)}:
+            the validator agent settles disagreements on a real run only.</p> : null}
           {findings.filter((f) => f.adjudicated_by).slice(0, 3).map((f) => (
             <p key={f.id} className="vg-note" data-testid={`vg-adjudicated-${f.id}`}>
               <b>Settled by {f.adjudicated_by}</b>{findings.length > 1 ? ` (${f.region})` : ""}: {f.verdict_note || "the checks disagreed"}</p>

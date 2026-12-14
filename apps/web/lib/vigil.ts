@@ -746,6 +746,39 @@ export const sourcesUrl = () => `${VIGIL}/sources`;
 export const signalSetsUrl = () => `${VIGIL}/signal-sets`;
 export const signalSetUrl = (id: string) => `${VIGIL}/signal-sets/${enc(id)}`;
 export const tasksUrl = () => `${VIGIL}/tasks`;
+export const sampleTaskUrl = () => `${VIGIL}/sample-task`;
+
+/** A dry run (preview) runs the deterministic checks only, never the validator agent (BOSSAPP-1689). */
+export const PREVIEW_AGENT_SKIPPED = "agent check skipped in preview";
+
+// ── the workflow behind every task and run (BOSSAPP-1689) ─────────────────────────────────────
+
+/** The catalogue workflow every Vigil task runs, in the Operations project. */
+export const VIGIL_WORKFLOW_KEY = "vigil_health_anomaly_report";
+/** The demo-fleet load's workflow, in the same project. */
+export const VIGIL_DEMO_WORKFLOW_KEY = "vigil_demo_fleet";
+
+const CLEAR_VIGIL = { task: null, run: null, view: null, problem: null, new: null, sample: null, step: null } as const;
+
+/** URL params that open the Operations project's workflow (its steps, versions and runs) in Workflows. */
+export function workflowParams(projectId: string, key: string = VIGIL_WORKFLOW_KEY): Record<string, string | null> {
+  return { ...CLEAR_VIGIL, area: "delivery_workflows", project_id: projectId, wf: key, tab: "library", wfr: null };
+}
+
+/** URL params that open one exact workflow run of a Vigil task in Workflows. */
+export function workflowRunParams(projectId: string, workflowRunId: string): Record<string, string | null> {
+  return { ...CLEAR_VIGIL, area: "delivery_workflows", project_id: projectId, wf: null, tab: "runs", wfr: workflowRunId };
+}
+
+/** The built-in sample task (GET /v1/vigil/sample-task): read-only, "Use this sample" makes a real one. */
+export type SampleTask = {
+  id: string; name: string; read_only: boolean; built_in: boolean; summary: string;
+  definition: Record<string, unknown>;
+  trigger: { schedule: string; run_now: string; api: string[] };
+  workflow: { key: string; name: string; project: string; steps: { id: string; capability: string }[] };
+  expected: { threshold_breaches: string[]; problems: string[]; pattern_shifts: string[]; not_reported: string[]; files: string[] };
+  doc: string; needs: string[];
+};
 export const taskUrl = (id: string) => `${VIGIL}/tasks/${enc(id)}`;
 export const taskRunsUrl = (id: string, limit = 30) => `${VIGIL}/tasks/${enc(id)}/runs?limit=${limit}`;
 export const taskVersionsUrl = (id: string) => `${VIGIL}/tasks/${enc(id)}/versions`;

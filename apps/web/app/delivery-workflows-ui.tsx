@@ -58,6 +58,7 @@ import { MonitoringPackCard, packForStep, type MonitoringPack } from "./workflow
 import { DefineStepForm } from "./workflows/define-step-form";
 import { CaptainCanRunIt } from "./workflows/captain-can-run-it";
 import { Library, type Schedule } from "./workflows/library";
+import { OperationsLibrary } from "./workflows/operations-library";
 import { get, post } from "./workflows/delivery-api";
 import { useIdentity } from "../components/identity/identity-provider";
 import { NewProjectComposer } from "./workflows/new-project-composer";
@@ -1349,6 +1350,7 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId, embed = nul
       {/* THE START FORM FIRST: Library › Start opens it from the Library tab (BOSSAPP-989). */}
       {shownTab === "library" && !startWith ? (
         <div role="tabpanel" id="dw-panel-library" aria-labelledby="dw-tab-library">
+        <OperationsLibrary projectId={projectId} />
         <DesignedByBoss projectId={projectId}
                         onOpen={(id) => { setDesign(id); setAreaUrl({ ...EDITOR_PARAMS, [DESIGN_PARAM]: id }); }} />
         <Library

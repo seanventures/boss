@@ -1482,6 +1482,31 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         got["can_manage"] = _allowed(request, P.VIGIL_MANAGE)
         return got
 
+    # ── the built-in sample task (BOSSAPP-1689) ─────────────────────────────────────────────
+    @router.get("/sample-task")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def sample_task() -> dict[str, Any]:
+        """"Sample: weekly health from a dashboard", read-only: its task definition, trigger,
+        workflow and steps, and what its report shows on the demo fleet."""
+        from boss_engine.vigil import sample
+
+        return {"sample": sample.describe()}
+
+    @router.post("/sample-task/use", status_code=201)
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def use_sample_task(request: Request) -> dict[str, Any]:
+        """Make a real task from the sample, adding only what the org lacks (the neutral
+        groups, the demo regions, a floor source, the demo signal set). Asked again, the live
+        task made from it is returned (``created: false``)."""
+        from boss_engine.vigil import sample
+
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return sample.use(c, settings(), org, actor=_who(request))
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
     @router.post("/demo-fleet")
     @permit(P.VIGIL_MANAGE, scope=Scope.org())
     def load_demo_fleet(request: Request, body: DemoFleetBody) -> dict[str, Any]:

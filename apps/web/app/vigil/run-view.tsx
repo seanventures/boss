@@ -21,7 +21,7 @@ import { ArrowLeft, FlowArrow } from "@phosphor-icons/react";
 import { Empty, Skeleton } from "../infra/kit";
 import {
   contentReadError, fmtBytes, groupsUrl, lanesFor, lanesFromPipeline, periodText, pipelineNodes, regionsInScope, regionsUrl,
-  errorLine, runCost, runFileUrl, runUrl, settingsUrl, stepsFromFiles, taskPipelineUrl, taskRunsUrl, taskUrl, type VigilTask,
+  errorLine, runCost, runFileUrl, runUrl, settingsUrl, stepsFromFiles, taskPipelineUrl, taskRunsUrl, taskUrl, workflowParams, workflowRunParams, type VigilTask,
   type PipelineView, type SettingsView, type TaskRun, type VigilGroup, type VigilRegion, type VigilRun,
 } from "../../lib/vigil";
 import { Btn, Card, Lanes, Pill, Pipeline, ReadError, StoreLine, useHere, useVigilRead } from "./kit";
@@ -114,9 +114,18 @@ export function RunView({ runId, workflowRunId, taskId, projectId, onBack }: {
         <span className="vg-sub" data-testid="vg-run-totals">{r ? `v${r.version} · ` : ""}{status === "complete" ? countsText(counts) : "—"}
           {pv || cost.usd ? ` · ${cost.tokens.toLocaleString()} tokens · $${cost.usd.toFixed(2)}` : ""}</span>
         <span className="vg-spacer" />
+        {r && runId && r.status === "complete" && r.task_id.endsWith("-dry") ? (
+          <a className="button secondary vg-sm" data-testid="vg-run-problems" href={here({ area: "health", view: "problems", run: runId, task: null, problem: null, wfr: null })}
+             title="What this preview found, problem by problem (no agent check in a preview)">Problems</a>
+        ) : null}
+        {r?.project_id ? (
+          <a className="button secondary vg-sm" data-testid="vg-run-workflow" href={here(workflowParams(r.project_id))}
+             title="The workflow this run followed: its steps, versions and runs (Operations project)"><FlowArrow size={15} aria-hidden />View workflow</a>
+        ) : null}
         {wfr ? (
-          <a className="button secondary vg-sm" href={here({ area: "delivery_workflows", wfr, view: null, run: null, task: null })}
-             title="Every step of this run, its inputs and outputs, in Workflows"><FlowArrow size={15} aria-hidden />Workflow run</a>
+          <a className="button secondary vg-sm" data-testid="vg-run-workflow-run"
+             href={here(r?.project_id ? workflowRunParams(r.project_id, wfr) : { area: "delivery_workflows", wfr, view: null, run: null, task: null })}
+             title={`This exact run in Workflows (${wfr}): every step, its inputs and outputs`}><FlowArrow size={15} aria-hidden />Workflow run</a>
         ) : null}
       </div>
       <ReadError error={pipeline.errorStatus === 404 ? null : pipeline.error} onRetry={pipeline.refresh} what="The run's steps" />

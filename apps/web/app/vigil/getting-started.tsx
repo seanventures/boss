@@ -25,7 +25,9 @@ export type GettingStartedView = {
   /** Never null: `exists: false` until the org has its Operations project (older APIs sent null). */
   project: { exists?: boolean; project_id: string; name: string; slug?: string } | null;
   demo: { loaded: boolean; series: number; end: string | null;
-          load_run: { workflow_run_id?: string; status?: string; started_at?: string | null; updated_at?: string | null } | null };
+          load_run: { workflow_run_id?: string; status?: string; started_at?: string | null; updated_at?: string | null } | null;
+          /** A load under way over a demo already there (BOSSAPP-1689: it said Done), and how far: (region, service) pairs written. */
+          reloading?: boolean; loading?: boolean; progress?: { written: number; of: number } | null };
   counts: { regions: number; sources: number; signal_sets: number; tasks: number; skills?: number; reports?: number; groups?: number };
   /** Each setup step's status, and what to do next (always there, even once tasks exist). */
   steps?: StartStep[];
@@ -45,6 +47,22 @@ const LOADING = new Set(["queued", "pending", "running", "leased", "waiting"]);
 export function demoLoading(g: GettingStartedView | null | undefined): boolean {
   const status = g?.demo?.load_run?.status;
   return Boolean(status && LOADING.has(String(status).toLowerCase()) && !g?.demo?.loaded);
+}
+/** The demo fleet's (region, service) pairs: 12 regions × 4 services. */
+const DEMO_PAIRS = 48;
+/** A demo load under way, first or a reload over the demo already there (BOSSAPP-1689). */
+export function demoBusy(g: GettingStartedView | null | undefined): boolean {
+  const status = g?.demo?.load_run?.status;
+  return Boolean(g?.demo?.loading || g?.demo?.reloading || (status && LOADING.has(String(status).toLowerCase())));
+}
+/** "reloading 17/48" (or "loading"): the load's own checkpoints, (region, service) pairs written. */
+export function demoProgressWords(g: GettingStartedView | null | undefined): string | null {
+  if (!demoBusy(g)) return null;
+  const verb = g?.demo?.loaded ? "reloading" : "loading";
+  // Before the load's first checkpoint there is no count yet: 0 of the fleet's 12 × 4 pairs.
+  const pr = g?.demo?.progress;
+  const of = pr?.of || DEMO_PAIRS;
+  return `${verb} ${Math.min(pr?.written ?? 0, of)}/${of}`;
 }
 /** Which of the three steps are done, and the one to do next. */
 export function startSteps(g: GettingStartedView | null | undefined) {
@@ -66,7 +84,7 @@ export function GettingStarted({ onNewTask, testId = "vg-start", fallback = null
   const [busy, setBusy] = useState<"project" | "demo" | null>(null);
   const [adding, setAdding] = useState(false);
   const first = useVigilRead<GettingStartedView>(gettingStartedUrl(), 60_000);
-  const loading = demoLoading(first.data);
+  const loading = demoBusy(first.data);
   const live = useVigilRead<GettingStartedView>(loading ? gettingStartedUrl() : null, 5_000);
   const g = (loading ? live.data : null) ?? first.data;
   if (first.loading) return <Skeleton testId={`${testId}-loading`} />;
@@ -90,13 +108,15 @@ export function GettingStarted({ onNewTask, testId = "vg-start", fallback = null
     if (got.ok) refresh();
   };
   const run = g.demo?.load_run?.workflow_run_id ? g.demo.load_run as { workflow_run_id: string; status: string } : null;
-  const node = (n: number, done: boolean, on: boolean, title: string, body: React.ReactNode, testIdPart: string) => (
+  const reload = demoProgressWords(g);
+  const node = (n: number, done: boolean, on: boolean, title: string, body: React.ReactNode, testIdPart: string, busyWords: string | null = null) => (
     <section className="vg-card vg-pad vg-col vg-start-step" data-done={done || undefined} data-next={on || undefined}
              data-testid={`${testId}-${testIdPart}`} style={{ flex: "1 1 220px", gap: 8 }}>
       <span className="vg-head" style={{ gap: 8 }}>
-        {done ? <CheckCircle size={18} weight="fill" color="var(--green)" aria-hidden /> : <span className="vg-start-n" aria-hidden>{n}</span>}
+        {done && !busyWords ? <CheckCircle size={18} weight="fill" color="var(--green)" aria-hidden /> : <span className="vg-start-n" aria-hidden>{n}</span>}
         <b>{title}</b>
-        {done ? <Pill tone="ok">Done</Pill> : on ? <Pill tone="info">Next</Pill> : null}
+        {busyWords ? <Pill tone="info" testId={`${testId}-${testIdPart}-busy`}>{busyWords}</Pill>
+          : done ? <Pill tone="ok">Done</Pill> : on ? <Pill tone="info">Next</Pill> : null}
       </span>
       {body}
     </section>
@@ -118,14 +138,21 @@ export function GettingStarted({ onNewTask, testId = "vg-start", fallback = null
             </>
           ), "project")}
         {node(2, st.data, st.next === "data", "Metrics",
-          st.data ? (
+          st.data && reload && run ? (
+            <>
+              <span className="vg-s" role="status" data-testid={`${testId}-demo-reloading`}>
+                Reloading the demo fleet ({reload}): 12 regions × 4 services. The current demo stays readable until it is done.</span>
+              <span><a className="button secondary vg-sm" href={here({ area: "delivery_workflows", wfr: run.workflow_run_id, view: null })}>
+                <FlowArrow size={15} aria-hidden />Watch the load</a></span>
+            </>
+          ) : st.data ? (
             <span className="vg-s"><Database size={13} aria-hidden />{" "}
               {g.demo?.loaded ? `The demo fleet: ${(g.demo?.series ?? 0).toLocaleString()} series` : ""}
               {g.demo?.loaded && g.counts?.sources ? " · " : ""}
               {g.counts?.sources ? `${g.counts.sources} metric source${g.counts.sources === 1 ? "" : "s"}` : ""}</span>
           ) : loading && run ? (
             <>
-              <span className="vg-s" role="status" data-testid={`${testId}-demo-loading`}>Loading the demo fleet ({run.status}): 12 regions × 4 services, about two minutes.</span>
+              <span className="vg-s" role="status" data-testid={`${testId}-demo-loading`}>Loading the demo fleet ({reload ?? run.status}): 12 regions × 4 services, about two minutes.</span>
               <span><a className="button secondary vg-sm" href={here({ area: "delivery_workflows", wfr: run.workflow_run_id, view: null })}>
                 <FlowArrow size={15} aria-hidden />Watch the load</a></span>
             </>
@@ -143,10 +170,12 @@ export function GettingStarted({ onNewTask, testId = "vg-start", fallback = null
                      title={st.project ? undefined : "Set up Operations first"} onClick={() => setAdding(true)}>Connect a metrics source</Btn>
               </span>
             </>
-          ), "data")}
+          ), "data", reload)}
         {node(3, st.task, st.next === "task", "First task",
           <>
-            <span className="vg-s">Import a Grafana dashboard, pick regions, try it on three, then schedule it.</span>
+            <span className="vg-s">Import a Grafana dashboard, pick regions, try it on three, then schedule it. Or start from the
+              {" "}<a className="text-link" data-testid={`${testId}-sample`} href={here({ area: "tasks", view: null, task: null, new: null, sample: "1" })}>
+                sample: weekly health from a dashboard</a>.</span>
             <span>{onNewTask
               ? <Btn icon={Plus} primary={st.next === "task"} disabled={!st.data} permission="vigil:manage" testId={`${testId}-task-btn`} onClick={onNewTask}>New task</Btn>
               : <a className={`button${st.next === "task" ? "" : " secondary"} vg-sm`} href={here({ area: "tasks", new: "1", view: null })}
