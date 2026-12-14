@@ -18,7 +18,7 @@ import { isCommunityPrimaryNavVisible } from "../lib/edition";
 import {
   availText, enginesFrom, gradeOf, gradeText, keptText, lanesFor, overridesFrom, paramDoc, parseRegionInput,
   periodText, regionsInScope, reportFiles, ruleMatches, ruleText, setIn, stepsFromFiles, trafficShares,
-  contentReadError, isLearningBaseline, suspectsFromReport, timezoneSuspect, pipelineNodes, validationRows, lanesFromPipeline, vigilPublishOf, skillContextFor, withSuspect,
+  contentReadError, isLearningBaseline, suspectsFromReport, timezoneSuspect, pipelineNodes, stepCostWords, validationRows, lanesFromPipeline, vigilPublishOf, skillContextFor, withSuspect,
   type SettingsRegistry, type VigilRegion,
 } from "../lib/vigil";
 import { definitionOf, draftProblems, scheduleCron, scheduleText, type Draft } from "../app/vigil/new-task";
@@ -247,6 +247,13 @@ describe("what the engine doubts", () => {
     expect(nodes.map((n) => [n.name, n.state, n.meta])).toEqual([["Scope", "done", "3 s"], ["Collect + Detect", "running", "4 m 10 s"], ["Validate", "done", "12 s"], ["Learn", "todo", "<1 s"]]);
     expect(nodes[1].count).toBe("1 / 3 regions");
     expect(nodes[2].tok).toBe("2.4k tok · $0.03");
+    // Per step from the run's counts (every attempt): calls, tokens and dollars; none says so.
+    const costed = pipelineNodes({ ...(pv as object), counts: { step_costs: {
+      validate: { calls: 1, tokens_in: 3000, tokens_out: 200, usd: 0.21 },
+      scope: { calls: 0, tokens_in: 0, tokens_out: 0, usd: 0 } } } } as never);
+    expect(costed.find((n) => n.key === "scope")?.tok).toBe("0 agent calls · statistics only");
+    expect(stepCostWords(1, 3200, 0.21)).toBe("1 agent call · 3.2k tokens · $0.21");
+    expect(stepCostWords(3, 900, 1.5)).toBe("3 agent calls · 900 tokens · $1.50");
     // The API names a finished lane "collected" or "not_collected"; both count as done.
     const finishedRun = { steps: [{ step_id: "collect_region", kind: "x", status: "completed", started_at: null, completed_at: null, duration_s: 210, tokens: 0, cost_usd: 0, attempts: 12, items: 12, last_error: null }],
       lanes: ["collected", "collected", "not_collected"].map((status, index) => ({ region: `r${index}`, tier: 0, index, status, series: 1, findings: 0, reason: null, seconds: 60 })) } as never;

@@ -10,11 +10,11 @@ from boss_engine.vigil.settings import RootCauseSettings
 def document():
     return {"period": {"start": "Monday", "end": "Sunday"},
             "problems": {"new": [], "ongoing": [], "recurring": []},
-            "incidents": [{"key": "PAY-7", "reported_impact": "Sessions reset",
-                           "url": "https://issues.example/browse/PAY-7"}]}
+            "incidents": [{"key": "OPS-7", "reported_impact": "Sessions reset",
+                           "url": "https://issues.example/browse/OPS-7"}]}
 
 
-def answer(ref="ticket/PAY-7"):
+def answer(ref="ticket/OPS-7"):
     story = dict(title="Recurring resets", observed="Repeated connection resets", impact="Sessions ended",
                  cause="Ticket attributes resets to restarts", recovery="Unverified",
                  next_check="Compare restarts with resets during the ticket window",
@@ -37,20 +37,20 @@ def test_review_uses_admitted_run_and_resolves_only_collected_evidence(monkeypat
         review.generate(*args)
     assert len(admitted) == 1
     job = admitted[0]
-    assert (job["key"], job["role"], job["model"]) == ("run:rc:weekly-review", "root_cause", settings.model)
-    assert "url" not in job["facts"]["findings"]["records"]["ticket/PAY-7"]
+    assert (job["key"], job["role"], job["model"]) == ("run:weekly:review", "root_cause", settings.model)
+    assert "url" not in job["facts"]["findings"]["records"]["ticket/OPS-7"]
     current.update(status="ended", answer=answer())
     result = review.generate(*args)
     assert result["tokens"] == 20 and result["status"] == "completed"
     html = analysis_html(result)
     assert "Sessions ended &lt;early&gt;" in html
-    assert "Compare restarts" in html and 'href="https://issues.example/browse/PAY-7"' in html
+    assert "Compare restarts" in html and 'href="https://issues.example/browse/OPS-7"' in html
     assert "configured-model" in html and "agent7" in html
 
 
 def test_incomplete_unsupported_or_scripted_analysis_never_presents_a_model_rca():
     evidence = review.packet(document())
-    candidate = answer("ticket/PAY-99")
+    candidate = answer("ticket/OPS-99")
     assert review.validated(candidate, evidence)["status"] == "incomplete"
     candidate = answer()
     del candidate.fields["stories"][0]["next_check"]

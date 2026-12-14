@@ -76,6 +76,40 @@ def org(pg, monkeypatch):
     yield oid
 
 
+@pytest.fixture()
+def model_calls(monkeypatch):
+    """A COUNTING ENGINE: every model call a Vigil step starts (an agent run admitted for it, or
+    a synchronous agent turn), recorded against the step running at the time. The calls go
+    through to the scripted engine unchanged."""
+    from boss_engine.vigil import agents, capabilities, jobs
+
+    calls: list[tuple[str, str]] = []
+    current = {"step": "outside a step"}
+    run = capabilities.run
+
+    def counted_run(key, *a, **k):
+        before, current["step"] = current["step"], key.split(".", 1)[-1]
+        try:
+            return run(key, *a, **k)
+        finally:
+            current["step"] = before
+
+    admit, run_agent = jobs.admit, agents.run_agent
+
+    def counted_admit(*a, **k):
+        calls.append((current["step"], str(k.get("key") or "")))
+        return admit(*a, **k)
+
+    def counted_agent(*a, **k):
+        calls.append((current["step"], "sync:" + str(k.get("role") or "")))
+        return run_agent(*a, **k)
+
+    monkeypatch.setattr(capabilities, "run", counted_run)
+    monkeypatch.setattr(jobs, "admit", counted_admit)
+    monkeypatch.setattr(agents, "run_agent", counted_agent)
+    return calls
+
+
 def _fleet():
     if FLEET == "small":
         return (("na-east-1", "eu-west-1", "ap-south-1", "sa-east-1", "na-west-1",
@@ -124,7 +158,7 @@ def _work(eng) -> None:
                 jobs.complete(c, "w_vigil_e2e", job["id"], job["lease_token"], result)
 
 
-def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
+def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store, model_calls):
     from boss_engine.vigil import operations, regions, runs, sources_config, tasks
     from boss_engine.vigil.demo import demo_dashboard, load_demo, regions_catalogue
     from boss_engine.vigil.demo.health_model import demo_health_model, demo_task_settings
@@ -294,3 +328,42 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store):
     # Every injected incident is in a reported problem, and nine in ten problems are real.
     assert score["problems"]["recall"] == 1.0, score["problems"]["missed"]
     assert score["problems"]["precision"] >= 0.9, score["problems"]["false_problems"]
+
+    # TOKENS ONLY WHERE JUDGMENT IS NEEDED (operator, hard rule). Statistics steps call no
+    # model; validate only for findings its deterministic checks left undecided; render only
+    # for the weekly review; root cause may.
+    from boss_engine.vigil import verify as vf
+
+    by: dict[str, list[str]] = {}
+    for step_name, key in model_calls:
+        by.setdefault(step_name, []).append(key)
+    print(json.dumps({k: len(v) for k, v in by.items()}))
+    for step_name in ("scope", "collect_region", "fan_in", "impact", "publish", "learn"):
+        assert step_name not in by, (step_name, by.get(step_name))
+    assert set(by) <= {"validate", "render", "root_cause"}, by
+    checked = [vf.Verdict.from_dict(v) for v in pl.read_jsonl(folder, "validation.checks.jsonl")]
+    undecided = {v.finding_id for v in vf.disagreements(checked)}
+    for key in by.get("validate", []):
+        assert ":val:" in key and key.split(":val:")[1].split(":")[0] in undecided, key
+    assert all(":weekly:" in k for k in by.get("render", [])), by.get("render")
+    assert len({k.split(":r")[0] for k in by.get("render", [])}) <= 1
+    assert all(":rc:" in k for k in by.get("root_cause", [])), by.get("root_cause")
+    # The per-step cost is in the run JSON and the report appendix (every step, zero or not).
+    with pg.begin() as c:
+        counts = runs.row(c, vrid)["counts"]
+    step_costs = counts["step_costs"]
+    assert set(step_costs) >= {"scope", "collect_region", "fan_in", "validate", "impact",
+                               "render", "publish", "root_cause", "learn", "investigate"}
+    for step_name in ("scope", "collect_region", "fan_in", "impact", "publish", "learn"):
+        assert step_costs[step_name] == {"calls": 0, "tokens_in": 0, "tokens_out": 0, "usd": 0.0}
+    final = pl.read_json(folder, f"report/v{int(row['version'])}.json")
+    table = {r["step"]: r for r in final["appendix"]["step_costs"]}
+    assert table["fan_in"]["note"] == "statistics only" and table["fan_in"]["calls"] == 0
+    assert "Cost by step" in store.read(prefix + f"/report/v{int(row['version'])}.html").decode()
+
+    # A DRY RUN (a preview, analyze_previews off) MAKES NO MODEL CALL AT ALL.
+    model_calls.clear()
+    with pg.begin() as c:
+        dry = tasks.start(c, settings, org, task["id"], actor="e2e", trigger="dry_run")
+    assert _drive(pg, ops, dry["workflow_run_id"], budget_s=RUN_BUDGET_S) == "completed"
+    assert model_calls == [], model_calls

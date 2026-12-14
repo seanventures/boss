@@ -1012,11 +1012,30 @@ def impact(folder: Any, scope: Mapping[str, Any],
             "ticket_spikes": len(got.get("unmatched_spikes") or []), "log_summaries": mined}
 
 
+def cost_rows(step_costs: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The report appendix's cost-by-step table: every workflow step, its agent calls, tokens in
+    and out and dollars; a step that called no model says "statistics only"."""
+    from .runs import STEP_COSTS
+
+    out = []
+    for step, prefix in STEP_COSTS:
+        c = dict((step_costs or {}).get(step) or {})
+        calls = int(c.get("calls") or 0)
+        out.append({"step": step, "calls": calls, "tokens_in": int(c.get("tokens_in") or 0),
+                    "tokens_out": int(c.get("tokens_out") or 0),
+                    "usd": round(float(c.get("usd") or 0), 6),
+                    "note": "" if calls else ("statistics only" if prefix is None
+                                              else "no agent call this run")})
+    return out
+
+
 def render(folder: Any, scope: Mapping[str, Any], *, version: int, expires_at: str,
            generated_at: Optional[int] = None, run: Optional[Mapping[str, Any]] = None,
-           review_week=None
+           review_week=None, spend: Optional[Callable[[], Any]] = None
            ) -> dict[str, Any]:
-    """report/v<N>.json from the folder, then .html, .md and .confluence.xml from that JSON."""
+    """report/v<N>.json from the folder, then .html, .md and .confluence.xml from that JSON.
+    ``spend``: the run's per-step model spend (runs.refresh_spend's ``step_costs``), read after
+    the weekly review so its own spend is in the appendix's cost table."""
     from . import report as rp
     from .render import confluence, html, markdown
 
@@ -1085,6 +1104,7 @@ def render(folder: Any, scope: Mapping[str, Any], *, version: int, expires_at: s
         cost["tokens"] += int(analysis.get("tokens") or 0)
         cost["usd"] += float(analysis.get("usd") or 0)
         doc["appendix"]["cost"] = cost
+    doc["appendix"]["step_costs"] = cost_rows(spend() if spend is not None else None)
     if scope.get("dry_run"):
         # EVERY SIGNAL GETS A CHART IN THE PREVIEW (P1 acceptance B2c), not only those with a
         # problem: its region nearest its own line, with the Sev2/Sev3 lines drawn on it.

@@ -131,12 +131,16 @@ def generate(connection, app_settings, project, run_id, doc, rc):
     records = packet(doc)
     if not any(not k.startswith("coverage/") for k in records):
         return {"status": "unavailable", "reason": "No metric or ticket evidence was collected for the weekly review."}
-    key = run_id + ":rc:weekly-review"
+    # Its own key family (":weekly:"), so its spend is its own step's in the run's cost
+    # breakdown; it shares the root-cause budget (spent_on both).
+    key = run_id + ":weekly:review"
     state = jobs.state(connection, project, key, FIELDS)
     if state["status"] == "ended":
         return validated(state["answer"], records)
     if state["status"] == "none":
-        if jobs.spent_on(connection, project, run_id + ":rc:")["usd"] + ESTIMATE_USD > rc.budget_usd:
+        spent = (jobs.spent_on(connection, project, run_id + ":rc:")["usd"]
+                 + jobs.spent_on(connection, project, run_id + ":weekly:")["usd"])
+        if spent + ESTIMATE_USD > rc.budget_usd:
             return {"status": "unavailable", "reason": "The configured RCA budget cannot admit the weekly review."}
         try:
             jobs.admit(connection, app_settings, project, key=key, role="root_cause", engine=rc.engine,

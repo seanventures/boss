@@ -347,7 +347,26 @@ def increment_counts(connection: Any, run_id: str, deltas: Mapping[str, Any]) ->
 #: attempts, retries, final-answer and correction turns), never incremented, so nothing is
 #: counted twice and an Investigate made after the run is in the totals.
 SPEND_KINDS = (("agent", ""), ("validator", "val:"), ("root_cause", "rc:"),
-               ("investigate", "investigate:"))
+               ("investigate", "investigate:"), ("weekly_analysis", "weekly:"))
+
+#: The workflow steps of a Vigil run, in order, and the agent work each one may start (by job
+#: key family). Every other step is statistics only and never calls a model. ``investigate``
+#: (on-demand root cause) belongs to no step: it is shown after them.
+STEP_COSTS: tuple[tuple[str, Optional[str]], ...] = (
+    ("scope", None), ("collect_region", None), ("fan_in", None), ("validate", "val:"),
+    ("impact", None), ("render", "weekly:"), ("publish", None), ("root_cause", "rc:"),
+    ("learn", None), ("investigate", "investigate:"))
+
+
+def step_costs(spent: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Per step: agent calls, tokens in and out, dollars (``spent``: prefix -> jobs.spent_on)."""
+    out = {}
+    for step, prefix in STEP_COSTS:
+        got = spent.get(prefix or "", {}) if prefix else {}
+        out[step] = {"calls": int(got.get("runs") or 0), "tokens_in": int(got.get("tokens_in") or 0),
+                     "tokens_out": int(got.get("tokens_out") or 0),
+                     "usd": round(float(got.get("usd") or 0), 6)}
+    return out
 
 
 def refresh_spend(connection: Any, project_id: str, run_id: str) -> dict[str, Any]:
@@ -358,12 +377,16 @@ def refresh_spend(connection: Any, project_id: str, run_id: str) -> dict[str, An
     out: dict[str, Any] = {}
     if connection is None:
         return out
+    spent: dict[str, Mapping[str, Any]] = {}
     for kind, part in SPEND_KINDS:
         got = jobs.spent_on(connection, project_id, f"{run_id}:{part}")
+        spent[part] = got
         out[f"{kind}_usd"] = round(float(got["usd"]), 6)
         out[f"{kind}_tokens"] = int(got["tokens"])
         if kind == "agent":
             out["agent_runs"] = int(got["runs"])
+    # Per workflow step (the run JSON's weekly roll-up, the run view and the report appendix).
+    out["step_costs"] = step_costs(spent)
     connection.execute(text(
         "UPDATE vigil_runs SET counts = counts || CAST(:c AS jsonb) "
         "WHERE run_id = :r AND status IN ('running', 'complete')"),

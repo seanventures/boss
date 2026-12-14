@@ -304,7 +304,9 @@ def test_the_root_cause_step_never_waits_on_a_model_and_reuses_cards(tmp_path, m
 
     monkeypatch.setattr(jobs, "step", fake_step)
     monkeypatch.setattr(jobs, "find", lambda c, p, k: None)
-    monkeypatch.setattr(jobs, "spent_on", lambda c, p, k: {"usd": 1.2, "tokens": 9, "runs": 3})
+    # $1.20 on root cause, nothing on the weekly review (which shares the root-cause budget).
+    monkeypatch.setattr(jobs, "spent_on", lambda c, p, k: {"usd": 0.0 if ":weekly:" in k else 1.2,
+                                                           "tokens": 9, "runs": 3})
     scope = {"settings": VigilSettings.from_dict({"root_cause": {
         "engine": "scripted", "budget_usd": 5.0}}).to_dict(), "report_version": 1,
         "vigil_run_id": "vr_1", "project_id": "ops"}

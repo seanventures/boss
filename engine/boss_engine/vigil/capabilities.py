@@ -138,7 +138,7 @@ def run(key: str, connection: Any, ctx: Any, project_id: str, step: Mapping[str,
             log.flush()
         raise
     _log_end(connection, app_settings, key, context, inputs, out, log,
-             seconds=time.monotonic() - t0)
+             seconds=time.monotonic() - t0, project_id=project_id)
     return {"capability": key, "tool": None, "status": out.pop("status", "succeeded"), **out}
 
 
@@ -178,7 +178,8 @@ def _open_log(connection, app_settings, key, context, inputs, run_id=None):
     return log
 
 
-def _log_end(connection, app_settings, key, context, inputs, out, log, *, seconds) -> None:
+def _log_end(connection, app_settings, key, context, inputs, out, log, *, seconds,
+             project_id: str = "") -> None:
     from . import runlog
 
     if key in _NO_END_LINE or out.get("status") == "not_applicable":
@@ -192,7 +193,29 @@ def _log_end(connection, app_settings, key, context, inputs, out, log, *, second
     if key == "vigil.collect_region" and not out.get("collected"):
         level = "warn"
     log.line(runlog.summary(key, out, region=log.region, seconds=seconds), level=level)
+    if key in _MODEL_STEPS:
+        # What the step spent on models, on its own line (every attempt counted).
+        try:
+            from . import runs
+
+            spent = runs.refresh_spend(connection, project_id or _project_of(
+                connection, inputs, context), _vigil_run_id(context, inputs))
+            step = key.split(".", 1)[-1]
+            log.line(runlog.cost_words(step, (spent.get("step_costs") or {}).get(step)))
+        except Exception:  # noqa: BLE001 — a cost line never fails a step
+            pass
     log.flush()
+
+
+#: The steps that may call a model (and say what they spent in the run log).
+_MODEL_STEPS = ("vigil.validate", "vigil.render", "vigil.root_cause")
+
+
+def _project_of(connection, inputs, context) -> str:
+    from . import runs
+
+    row = runs.row(connection, _vigil_run_id(context, inputs)) or {}
+    return str(row.get("project_id") or "")
 
 
 def _vigil_run_id(context: Mapping[str, Any], inputs: Mapping[str, Any]) -> str:
@@ -436,7 +459,9 @@ def _render_step(connection, app_settings, project_id, context, inputs) -> dict[
     got = pl.render(folder, scope, review_week=review_week, version=int(row.get("version") or 1),
                     expires_at=folder.manifest.expires_at,
                     run={"vigil_run_id": run_id,
-                         "workflow_run_id": str(context.get("run_id") or "")})
+                         "workflow_run_id": str(context.get("run_id") or "")},
+                    spend=lambda: runs.refresh_spend(connection, project_id, run_id)
+                    .get("step_costs"))
     runs.add_counts(connection, run_id, got["counts"])
     runs.refresh_spend(connection, project_id, run_id)
     return {"report": got["report"], "html": got["html"], "markdown": got["markdown"],

@@ -1051,11 +1051,23 @@ export function runCost(counts: Record<string, unknown> | null | undefined, tota
 }
 
 /** A step's own agent spend from the run's counts, when its row says 0 (the agent ran on the worker). */
-function stepCost(stepId: string, counts: Record<string, unknown> | null | undefined): { tokens: number; usd: number } {
+function stepCost(stepId: string, counts: Record<string, unknown> | null | undefined): { tokens: number; usd: number; calls?: number } {
   const n = (k: string) => { const v = Number((counts ?? {})[k]); return Number.isFinite(v) ? v : 0; };
+  // Per step, every attempt counted (runs.refresh_spend `step_costs`): calls, tokens in/out, $.
+  const per = ((counts ?? {}) as { step_costs?: Record<string, StepCost> }).step_costs?.[stepId];
+  if (per) return { tokens: (per.tokens_in ?? 0) + (per.tokens_out ?? 0), usd: per.usd ?? 0, calls: per.calls ?? 0 };
   if (stepId === "root_cause") return { tokens: n("root_cause_tokens"), usd: n("root_cause_usd") };
   if (stepId === "validate") return { tokens: n("validator_tokens") || n("validate_tokens"), usd: n("validator_usd") || n("validate_usd") };
   return { tokens: 0, usd: 0 };
+}
+
+export type StepCost = { calls: number; tokens_in: number; tokens_out: number; usd: number };
+
+/** A step's model spend in words: "1 agent call · 3.2k tokens · $0.21". */
+export function stepCostWords(calls: number, tokens: number, usd: number): string {
+  if (!calls) return "0 agent calls · statistics only";
+  const tok = tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
+  return `${calls} agent call${calls === 1 ? "" : "s"} · ${tok} tokens · $${usd.toFixed(2)}`;
 }
 
 export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes"> & { counts?: Record<string, unknown> }) {
@@ -1066,7 +1078,8 @@ export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes"> & { co
     const own = stepCost(s.step_id, view.counts);
     const tokens = s.tokens > 0 ? s.tokens : own.tokens;
     const usd = s.tokens > 0 ? s.cost_usd : own.usd;
-    const tok = tokens > 0 || usd > 0 ? `${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tok · $${usd.toFixed(2)}`
+    const tok = s.tokens <= 0 && own.calls !== undefined ? stepCostWords(own.calls, tokens, usd)
+      : tokens > 0 || usd > 0 ? `${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tok · $${usd.toFixed(2)}`
       : w.model ? (s.step_id === "root_cause" ? "capped · 0 tok" : "model on ties · 0 tok") : "0 tok";
     // A lane is finished once it is collected, not collected or failed (the API says "collected").
     const finished = (st: string) => !["queued", "running", "pending", "ready", "leased", "waiting"].includes(st.toLowerCase());

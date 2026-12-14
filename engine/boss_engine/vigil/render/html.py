@@ -339,6 +339,12 @@ def render(doc: Mapping[str, Any]) -> str:
     cost = ap.get("cost") or {}
     out.append(f"<p><b>Cost:</b> {_e(cost.get('tokens', 0))} tokens, "
                f"${float(cost.get('usd') or 0):.2f}.</p>")
+    costs = br.cost_rows(doc)
+    if costs:
+        out.append(f"<h3>{_e(br.COST_HEADING)}</h3>" + '<div class="scroll"><table><tr>' + "".join(
+            f"<th>{_e(c)}</th>" for c in br.COST_COLUMNS) + "</tr>" + "".join(
+            "<tr>" + "".join(f"<td>{_e(v)}</td>" for v in r) + "</tr>" for r in costs)
+            + "</table></div>")
     out.append(f"<footer>{_e(ap['retention'])} Report schema {_e(doc['schema'])}.</footer>")
     out.append("</details>")
     out.append("</section>")

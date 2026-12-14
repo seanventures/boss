@@ -86,3 +86,21 @@ def ticket_spike_lines(doc: Mapping[str, Any]) -> list[str]:
     return [f"{sp.get('start')}: {sp.get('count')} tickets (usually {sp.get('usual_per_hour')}/h)"
             + (f" {', '.join(sp.get('common_words') or [])}" if sp.get("common_words") else "")
             for sp in doc.get("customer_impact_spikes") or []]
+
+
+COST_HEADING = "Cost by step"
+COST_COLUMNS = ("Step", "Agent calls", "Tokens in", "Tokens out", "Cost")
+
+
+def cost_rows(doc: Mapping[str, Any]) -> list[tuple[str, ...]]:
+    """The appendix's cost-by-step table (pipeline.cost_rows): a step that called no model reads
+    "0 · statistics only"."""
+    out = []
+    for r in (doc.get("appendix") or {}).get("step_costs") or []:
+        step = str(r.get("step") or "").replace("_", " ")
+        if not r.get("calls"):
+            out.append((step, f"0 · {r.get('note') or 'statistics only'}", "0", "0", "$0.00"))
+            continue
+        out.append((step, str(int(r["calls"])), f"{int(r.get('tokens_in') or 0):,}",
+                    f"{int(r.get('tokens_out') or 0):,}", f"${float(r.get('usd') or 0):.2f}"))
+    return out

@@ -136,7 +136,14 @@ def render(doc: Mapping[str, Any]) -> str:
             "<table><tbody><tr><th>Region</th><th>Status</th><th>Series</th></tr>" + "".join(
                 f"<tr><td>{_e(c.get('region'))}</td><td>{_e(c.get('status'))}</td>"
                 f"<td>{_e(c.get('series'))}</td></tr>" for c in ap["coverage"])
-            + "</tbody></table>", f"<p><em>{_e(ap['retention'])}</em></p>"]
+            + "</tbody></table>"]
+    costs = br.cost_rows(doc)
+    if costs:
+        body.append(f"<h3>{_e(br.COST_HEADING)}</h3><table><tbody><tr>" + "".join(
+            f"<th>{_e(c)}</th>" for c in br.COST_COLUMNS) + "</tr>" + "".join(
+            "<tr>" + "".join(f"<td>{_e(v)}</td>" for v in r) + "</tr>" for r in costs)
+            + "</tbody></table>")
+    body.append(f"<p><em>{_e(ap['retention'])}</em></p>")
     out.append('<ac:structured-macro ac:name="expand"><ac:parameter ac:name="title">Appendix'
                "</ac:parameter><ac:rich-text-body>" + "".join(body)
                + "</ac:rich-text-body></ac:structured-macro>")

@@ -149,6 +149,11 @@ def render(doc: Mapping[str, Any]) -> str:
                      f"{_cell(c.get('reason') or '')} | {_cell(c.get('series'))} | "
                      f"{_cell(c.get('gap_buckets'))} |")
     cost = ap.get("cost") or {}
-    lines += ["", f"**Cost:** {cost.get('tokens', 0)} tokens, ${float(cost.get('usd') or 0):.2f}.",
-              "", f"*{ap['retention']}*", ""]
+    lines += ["", f"**Cost:** {cost.get('tokens', 0)} tokens, ${float(cost.get('usd') or 0):.2f}."]
+    costs = br.cost_rows(doc)
+    if costs:
+        lines += ["", f"### {br.COST_HEADING}", "", "| " + " | ".join(br.COST_COLUMNS) + " |",
+                  "|" + "---|" * len(br.COST_COLUMNS)]
+        lines += ["| " + " | ".join(_cell(v) for v in r) + " |" for r in costs]
+    lines += ["", f"*{ap['retention']}*", ""]
     return "\n".join(lines)
