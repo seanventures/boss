@@ -332,3 +332,38 @@ def test_the_owner_is_the_published_workstation_person_and_old_endpoints_learn_i
         assert {s["provenance"].get("owner_principal") for s in mcp_registry.list_mcp_servers(conn, project)} == {"usr_publisher_420"}
         conn.rollback()
     engine.dispose()
+
+
+def test_a_review_with_writes_adds_the_writes_and_keeps_a_removed_read_removed(tmp_path, monkeypatch):
+    """ent review should-fix 2: an admin narrowed a role's reads; a later review that includes
+    writes adds exactly the reviewed writes (current | writes) and never re-adds the read the
+    admin removed (it used to grant current | every published tool)."""
+    from boss_engine.services import agents
+
+    project = "narrowed-" + uuid.uuid4().hex
+    entry = sync.Entry(name="tickets", kind="stdio", auth="oauth", url="https://tickets.example/mcp",
+                       runtime_tools=["search", "read_issue"], runtime_writes=["update_issue"])
+    monkeypatch.setattr(sync, "SNAPSHOTS", tmp_path)
+    (tmp_path / f"{project}--codex.json").write_text(
+        sync.Inventory(project_id=project, source="codex", entries=[entry]).model_dump_json())
+    engine = create_engine(os.environ["BOSS_TEST_DATABASE_URL"])
+    try:
+        with engine.begin() as c:
+            c.execute(text("INSERT INTO projects (id,workspace_id,name,slug) VALUES (:p,'workspace_test',:p,:p)"),
+                      {"p": project})
+            c.execute(text("INSERT INTO roles (id,project_id,role_key,display_name) VALUES (:id,:p,'dev','dev')"),
+                      {"id": project + "dev", "p": project})
+
+            def review(writes=()):
+                return sync.enable_workstation_reads(c, None, project, "admin", "codex", "tickets", entry.url,
+                                                     ["search", "read_issue"], all_agents=True, writes=writes)
+
+            sid = review()
+            assert agents.list_role_mcp(c, project, "dev")[0]["tools"] == ["read_issue", "search"]
+            # The admin narrows the role: no more read_issue.
+            agents.grant_mcp(c, project, actor="admin", role_key="dev", mcp_server_id=sid, tools=["search"])
+            # A later review that includes the published writes.
+            assert review(writes=["update_issue"]) == sid
+            assert agents.list_role_mcp(c, project, "dev")[0]["tools"] == ["search", "update_issue"]
+    finally:
+        engine.dispose()

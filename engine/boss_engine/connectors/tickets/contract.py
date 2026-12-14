@@ -171,6 +171,8 @@ class Ticket:
     #: {"mode", "verdict": clean|suspicious|unscreened, "rules": [...]}.
     screen: dict[str, Any] = field(default_factory=dict)
 
+    created_at: Optional[str] = None
+
     @property
     def untrusted(self) -> bool:
         return self.screen.get("verdict") == "suspicious"

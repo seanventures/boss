@@ -744,13 +744,16 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         name = entry["path"].rsplit("/", 1)[-1]
         ext = "." + name.rsplit(".", 1)[-1].lower() if "." in name else ""
         media = _TYPES.get(ext) or mimetypes.types_map.get(ext) or "application/octet-stream"
+        # Only a versioned report may open its evidence links in a new browser tab.
+        sandbox = ("sandbox allow-popups allow-popups-to-escape-sandbox"
+                   if re.fullmatch(r"report/v[1-9][0-9]*\.html", entry["path"]) else "sandbox")
         headers = {
             "Content-Length": str(entry["bytes"]),
             "X-Vigil-Sha256": entry["sha256"],
             "X-Content-Type-Options": "nosniff",
             "Cache-Control": "private, no-store",
             # A report opened from the API's origin runs nothing: sandboxed, no scripts.
-            "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'; "
+            "Content-Security-Policy": f"{sandbox}; default-src 'none'; style-src 'unsafe-inline'; "
                                        "img-src data:",
             "Content-Disposition": f'inline; filename="{name}"',
         }
@@ -1478,6 +1481,31 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             got = operations.getting_started(c, org)
         got["can_manage"] = _allowed(request, P.VIGIL_MANAGE)
         return got
+
+    # ── the built-in sample task (BOSSAPP-1689) ─────────────────────────────────────────────
+    @router.get("/sample-task")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def sample_task() -> dict[str, Any]:
+        """"Sample: weekly health from a dashboard", read-only: its task definition, trigger,
+        workflow and steps, and what its report shows on the demo fleet."""
+        from boss_engine.vigil import sample
+
+        return {"sample": sample.describe()}
+
+    @router.post("/sample-task/use", status_code=201)
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def use_sample_task(request: Request) -> dict[str, Any]:
+        """Make a real task from the sample, adding only what the org lacks (the neutral
+        groups, the demo regions, a floor source, the demo signal set). Asked again, the live
+        task made from it is returned (``created: false``)."""
+        from boss_engine.vigil import sample
+
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return sample.use(c, settings(), org, actor=_who(request))
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
 
     @router.post("/demo-fleet")
     @permit(P.VIGIL_MANAGE, scope=Scope.org())

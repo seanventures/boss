@@ -40,6 +40,8 @@ def render(doc: Mapping[str, Any]) -> str:
                    "sample of regions: not published.</p></ac:rich-text-body></ac:structured-macro>")
     out.append(f"<p>{_e(doc['period']['start'])} → {_e(doc['period']['end'])} · available until "
                f"{_e(doc.get('available_until'))}</p>")
+    if doc.get("summary"):
+        out.append(f"<p>{_e(doc['summary'])}</p>")
     out.append("<h2>Fleet health</h2><table><tbody>"
                f"<tr><th>Grade</th><td>{_status(f['grade'])} score {_n(f['score'])}</td></tr>"
                f"<tr><th>Availability</th><td>{_pct(f['availability'])} (last week "
@@ -48,6 +50,7 @@ def render(doc: Mapping[str, Any]) -> str:
                f"<tr><th>Regions collected</th><td>{f['regions_collected']} of "
                f"{f['regions_total']}</td></tr></tbody></table>")
     from . import breaches as br
+    from . import weekly
 
     got = br.rows(doc)
     out.append(f"<h2>{_e(br.HEADING)}</h2><p>{_e(br.summary(doc))}</p>")
@@ -57,6 +60,12 @@ def render(doc: Mapping[str, Any]) -> str:
                                        + "</tr>" for r in got) + "</tbody></table>")
     else:
         out.append(f"<p>{_e(br.EMPTY)}</p>")
+    spikes = br.spike_rows(doc)
+    if spikes:
+        out.append(f"<h3>{_e(br.SPIKES_HEADING)}</h3><table><tbody><tr>" + "".join(
+            f"<th>{_e(c)}</th>" for c in br.SPIKE_COLUMNS) + "</tr>" + "".join(
+            "<tr>" + "".join(f"<td>{_e(v)}</td>" for v in r) + "</tr>" for r in spikes)
+            + "</tbody></table>")
     out.append("<h2>Region groups</h2><table><tbody><tr><th>Group</th><th>Grade</th>"
                "<th>Score</th><th>Worst region</th><th>Data plane</th><th>Control plane</th></tr>")
     for g in doc["groups"]:
@@ -73,6 +82,18 @@ def render(doc: Mapping[str, Any]) -> str:
             out.append(f"<tr><td>{_e(row['region'])}</td>" + "".join(
                 f"<td>{_status(c.get('grade', 'Unknown'))}</td>" for c in row["cells"]) + "</tr>")
         out.append("</tbody></table>")
+    from .convert import to_storage
+
+    out.append(to_storage(weekly.findings(doc, storage=True)))
+    out.extend((to_storage(weekly.sev2(doc, graphical=False)), to_storage(weekly.upstream(doc))))
+    out.append(to_storage(weekly.trends(doc)))
+    out.append(to_storage(weekly.customer_section(weekly.correlations(doc))))
+    if br.ticket_spike_lines(doc):
+        out.append("<p><strong>Ticket spikes no problem explains</strong></p><ul>" + "".join(
+            f"<li>{_e(x)}</li>" for x in br.ticket_spike_lines(doc)) + "</ul>")
+    # Full detector cards and investigation records stay available below the weekly review.
+    out.append('<ac:structured-macro ac:name="expand"><ac:parameter ac:name="title">Finding details'
+               '</ac:parameter><ac:rich-text-body>')
     probs = doc["problems"]
     for key, heading in (("new", "New problems"), ("ongoing", "Ongoing problems"),
                          ("recurring", "Recurring problems")):
@@ -100,6 +121,7 @@ def render(doc: Mapping[str, Any]) -> str:
                            f"{_e(rc.get('impact'))}</p>"
                            + (f"<p><strong>Suggested fix:</strong> {_e(rc.get('suggested_fix'))}"
                               "</p>" if rc.get("suggested_fix") else ""))
+    out.append("</ac:rich-text-body></ac:structured-macro>")
     out.append(f"<h2>Weekly pattern shifts ({len(doc['pattern_shifts'])})</h2>")
     out.append("<ul>" + "".join(f"<li>{_e(s['region'])} · {_e(s['service'])} · "
                                 f"{_e(s['signal'])} from {_e(s['start'])}</li>"
@@ -114,7 +136,14 @@ def render(doc: Mapping[str, Any]) -> str:
             "<table><tbody><tr><th>Region</th><th>Status</th><th>Series</th></tr>" + "".join(
                 f"<tr><td>{_e(c.get('region'))}</td><td>{_e(c.get('status'))}</td>"
                 f"<td>{_e(c.get('series'))}</td></tr>" for c in ap["coverage"])
-            + "</tbody></table>", f"<p><em>{_e(ap['retention'])}</em></p>"]
+            + "</tbody></table>"]
+    costs = br.cost_rows(doc)
+    if costs:
+        body.append(f"<h3>{_e(br.COST_HEADING)}</h3><table><tbody><tr>" + "".join(
+            f"<th>{_e(c)}</th>" for c in br.COST_COLUMNS) + "</tr>" + "".join(
+            "<tr>" + "".join(f"<td>{_e(v)}</td>" for v in r) + "</tr>" for r in costs)
+            + "</tbody></table>")
+    body.append(f"<p><em>{_e(ap['retention'])}</em></p>")
     out.append('<ac:structured-macro ac:name="expand"><ac:parameter ac:name="title">Appendix'
                "</ac:parameter><ac:rich-text-body>" + "".join(body)
                + "</ac:rich-text-body></ac:structured-macro>")

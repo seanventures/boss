@@ -401,3 +401,34 @@ def test_adapter_state_file_is_private_to_one_resource_and_stable_after_restart(
                 assert "result" in call(client, token).json()
     assert commands[0] == commands[1] and commands[1] != commands[2]
     assert all(Path(name).parent == tmp_path for name in commands)
+
+
+def test_full_catalog_and_personal_jira_update_round_trip():
+    from boss_engine.config import get_settings
+    from boss_engine.services import mcp_client, mcp_registry
+
+    writes = ["jira_update_issue"]
+    auth = HostAuthorization(ORIGIN, ORIGIN, CALLBACK, APPROVAL, ["read_ticket"], 1800,
+                             write_tools=writes)
+    app = create_app([*COMMAND, "--paged"], ["read_ticket"], APPROVAL, tls=True,
+                     authorization=auth, write_tools=writes, full_catalog=True)
+    with TestClient(app, base_url=ORIGIN) as client, pytest.MonkeyPatch.context() as patch:
+        assert begin(client).status_code == 400
+        consent_page = begin(client, scope="tools:read tools:write")
+        assert "jira_update_issue" in consent_page.text
+        token = exchange(client, consent(client, consent_page)).json()["access_token"]
+        headers = {"Authorization": "Bearer " + token}
+        patch.setattr(mcp_client.httpx, "post", lambda url, **kwargs: client.post(
+            "/mcp", json=kwargs["json"], headers=kwargs["headers"]))
+        caller = mcp_client.MCPClient(get_settings())
+        catalog = caller.list_tools(ORIGIN + "/mcp", headers)
+        server = {"tools": mcp_registry._tool_summary(catalog), "risk_tier": 0,
+                  "tool_policy": {"jira_update_issue": "allow"}}
+        assert {t["name"] for t in catalog} == {"read_ticket", "delete_ticket", "confluence_search", *writes}
+        assert mcp_registry.tool_policy(server, "delete_ticket") == "off"
+        assert mcp_registry.tool_policy(server, "jira_update_issue") == "ask"
+        result = caller.call_tool(ORIGIN + "/mcp", "jira_update_issue", {"summary": "Updated"}, headers)
+        assert result["summary"] == "Updated"
+        assert caller.call_tool(ORIGIN + "/mcp", "read_ticket", {}, headers)["summary"] == "Updated"
+        with pytest.raises(mcp_client.MCPError):
+            caller.call_tool(ORIGIN + "/mcp", "delete_ticket", {}, headers)

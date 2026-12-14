@@ -114,7 +114,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "project_id and actor are required" }, { status: 400 });
   }
   if (action === "enable_import_reads") return forward("/v1/mcp/sync/enable-reads", { method: "POST", body: {
-    project_id: projectId, actor, source: body.source, name: body.name, url: body.url, tools: body.tools, role: body.role, all_agents: body.all_agents } });
+    project_id: projectId, actor, source: body.source, name: body.name, url: body.url, tools: body.tools, writes: body.writes, role: body.role, all_agents: body.all_agents } });
   if (action === "configure_import") return forward("/v1/mcp/sync/configure", { method: "POST", body: { project_id: projectId, actor, source: body.source, name: body.name, target: body.target, url: body.url } });
   if (action === "sync_workstation") return forward("/v1/mcp/sync/workstation", { method: "POST", body: { project_id: projectId, actor, agent_reads: body.agent_reads } });
   if (action === "test") {

@@ -22,9 +22,10 @@ from typing import Any, Callable, Mapping, Optional
 
 from sqlalchemy import text
 
-KINDS = ("prometheus", "mimir", "victoriametrics", "thanos", "grafana", "boss_floor")
+KINDS = ("prometheus", "mimir", "victoriametrics", "thanos", "grafana", "boss_floor", "mcp")
 HTTP_KINDS = ("prometheus", "mimir", "victoriametrics", "thanos", "grafana")
 _CONFIG_KEYS = {
+    "mcp": ("server_id", "query_tool", "dashboard_tool", "profile", "grafana_url"),
     "prometheus": ("base_url", "proxy_prefix", "timeout_s", "rate_limit_per_s",
                    "scrape_interval_s", "bearer_env"),
     "grafana": ("base_url", "datasource_uid", "datasource_type", "prometheus_uid", "org_id",
@@ -73,6 +74,19 @@ def check_config(connection: Any, org_id: str, kind: str, config: Mapping[str, A
     if extra:
         raise SourceConfigError(f"unknown config field(s) for {kind}: {', '.join(extra)}")
     out = json.loads(json.dumps(dict(config)))
+    if kind == "mcp":
+        if secret_ref or not all(isinstance(out.get(k), str) and out[k].strip()
+                                 for k in ("server_id", "query_tool", "dashboard_tool")):
+            raise SourceConfigError("An MCP source needs a server ID and two read tools. It uses the person's account.")
+        from .report_links import valid_base
+        if "grafana_url" in out and not valid_base(out["grafana_url"]):
+            raise SourceConfigError("grafana_url must be a browser base URL without credentials or query parameters")
+        from .sources.governed_mcp import profile_for
+        try:
+            profile_for(out.get("profile", "standard"))
+        except ValueError as error:
+            raise SourceConfigError(str(error)) from None
+        return out
     if kind == "boss_floor":
         pid = str(out.get("project_id") or "")
         if not pid or org_of_project(connection, pid) != org_id:
@@ -154,7 +168,7 @@ def _same(connection: Any):
 
 def build(connection: Any, app_settings: Any, org_id: str, source_id: str, *,
           connect: Optional[Callable[[], Any]] = None, resolve: Optional[Callable] = None,
-          operations_project: Optional[str] = None) -> Any:
+          operations_project: Optional[str] = None, workflow_run: Optional[str] = None) -> Any:
     """The MetricSource for a configured source, allowlist checked (again) now."""
     r = connection.execute(text(
         "SELECT id, name, kind, config, secret_ref FROM vigil_sources "
@@ -163,6 +177,17 @@ def build(connection: Any, app_settings: Any, org_id: str, source_id: str, *,
         raise SourceConfigError("the task's metric source no longer exists", 404)
     kind, config = r["kind"], dict(r["config"] or {})
     connect = connect or (lambda: _same(connection))
+    if kind == "mcp":
+        from . import operations
+        from .sources.governed_mcp import GovernedSource
+        from ..services.mcp_registry import get_mcp_server
+        project = operations.find(connection, org_id)
+        if not project or (operations_project and operations_project != project["project_id"]):
+            raise SourceConfigError("The connector belongs in this organization's Operations project.", 403)
+        server = get_mcp_server(connection, project["project_id"], config["server_id"])
+        if not server:
+            raise SourceConfigError("Sync the MCP server into the Operations project.", 404)
+        return GovernedSource(connection, app_settings, project["project_id"], server, config, workflow_run)
     if kind == "boss_floor":
         from .sources.floor import BossFloorSource
 

@@ -64,3 +64,43 @@ def rows(doc: Mapping[str, Any]) -> list[tuple[str, ...]]:
 def summary(doc: Mapping[str, Any]) -> str:
     c = (doc.get("threshold_breaches") or {}).get("counts") or {}
     return f"{int(c.get('sev2') or 0)} Sev2 · {int(c.get('sev3') or 0)} Sev3"
+
+
+SPIKES_HEADING = "One-bucket spikes (shown, never incidents)"
+SPIKE_COLUMNS = ("Line", "Service", "Region", "Signal", "At", "Peak", "Line crossed")
+
+
+def spike_rows(doc: Mapping[str, Any]) -> list[tuple[str, ...]]:
+    """The excursions too short for the persistence rule: listed apart, never a breach."""
+    out = []
+    for b in (doc.get("threshold_breaches") or {}).get("spikes") or []:
+        out.append((f"Sev{b['sev']}" if b.get("sev") else "—", str(b.get("service") or "—"),
+                    str(b.get("region") or "—"), str(b.get("signal") or "—"),
+                    str(b.get("start") or "—"), value_text(b.get("peak"), b.get("unit")),
+                    line_text(b)))
+    return out
+
+
+def ticket_spike_lines(doc: Mapping[str, Any]) -> list[str]:
+    """Hours with an unusual number of tickets that no problem explains (S5)."""
+    return [f"{sp.get('start')}: {sp.get('count')} tickets (usually {sp.get('usual_per_hour')}/h)"
+            + (f" {', '.join(sp.get('common_words') or [])}" if sp.get("common_words") else "")
+            for sp in doc.get("customer_impact_spikes") or []]
+
+
+COST_HEADING = "Cost by step"
+COST_COLUMNS = ("Step", "Agent calls", "Tokens in", "Tokens out", "Cost")
+
+
+def cost_rows(doc: Mapping[str, Any]) -> list[tuple[str, ...]]:
+    """The appendix's cost-by-step table (pipeline.cost_rows): a step that called no model reads
+    "0 · statistics only"."""
+    out = []
+    for r in (doc.get("appendix") or {}).get("step_costs") or []:
+        step = str(r.get("step") or "").replace("_", " ")
+        if not r.get("calls"):
+            out.append((step, f"0 · {r.get('note') or 'statistics only'}", "0", "0", "$0.00"))
+            continue
+        out.append((step, str(int(r["calls"])), f"{int(r.get('tokens_in') or 0):,}",
+                    f"{int(r.get('tokens_out') or 0):,}", f"${float(r.get('usd') or 0):.2f}"))
+    return out

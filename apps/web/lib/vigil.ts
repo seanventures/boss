@@ -677,13 +677,14 @@ export const validRegionKey = (key: string) => REGION_KEY_RE.test(key);
 
 // ── S4: sources, signal sets, tasks, reports (apps/api/app/routers/vigil.py) ───────────────────
 
-export type SourceKind = "prometheus" | "mimir" | "victoriametrics" | "thanos" | "grafana" | "boss_floor";
+export type SourceKind = "prometheus" | "mimir" | "victoriametrics" | "thanos" | "grafana" | "boss_floor" | "mcp";
 export const SOURCE_KINDS: { kind: SourceKind; label: string; tip: string }[] = [
   { kind: "prometheus", label: "Prometheus", tip: "Prometheus, or anything that answers its query API" },
   { kind: "grafana", label: "Grafana", tip: "Any datasource behind Grafana, through its query API" },
   { kind: "mimir", label: "Mimir", tip: "Grafana Mimir (Prometheus API)" },
   { kind: "victoriametrics", label: "VictoriaMetrics", tip: "VictoriaMetrics (Prometheus API)" },
   { kind: "thanos", label: "Thanos", tip: "Thanos Query (Prometheus API)" },
+  { kind: "mcp", label: "MCP connection", tip: "Read dashboards and metrics with a delegated Operations connection" },
   { kind: "boss_floor", label: "BOSS metrics", tip: "The metrics BOSS itself stores for a project (OTLP, remote write, the demo fleet)" },
 ];
 export type VigilSource = { id: string; name: string; kind: SourceKind; config: Record<string, unknown>; secret_ref?: string | null };
@@ -717,7 +718,7 @@ export type TaskSchedule = { cadence?: "hourly" | "daily" | "weekly"; minute?: n
                              timezone?: string; cron?: string };
 export type TaskDefinition = {
   name: string; description?: string; signal_set_id: string; source_id?: string; region_selector: RegionSelector;
-  health_model?: { standard: boolean; skills: ({ skill_key: string; version?: number } | Record<string, unknown>)[] }; period?: { days: number };
+  health_model?: { standard: boolean; skills: ({ skill_key: string; version?: number } | Record<string, unknown>)[] }; period?: { days: number; step_s?: number };
   outputs?: { internal: true; confluence?: { space: string; title?: string } | null };
   retention_days?: number | null; budget_usd?: number | null; run_as?: "service" | "person";
   settings?: Record<string, unknown>; approval?: { publish: "auto" | "person" }; schedule?: TaskSchedule | null;
@@ -745,6 +746,39 @@ export const sourcesUrl = () => `${VIGIL}/sources`;
 export const signalSetsUrl = () => `${VIGIL}/signal-sets`;
 export const signalSetUrl = (id: string) => `${VIGIL}/signal-sets/${enc(id)}`;
 export const tasksUrl = () => `${VIGIL}/tasks`;
+export const sampleTaskUrl = () => `${VIGIL}/sample-task`;
+
+/** A dry run (preview) runs the deterministic checks only, never the validator agent (BOSSAPP-1689). */
+export const PREVIEW_AGENT_SKIPPED = "agent check skipped in preview";
+
+// ── the workflow behind every task and run (BOSSAPP-1689) ─────────────────────────────────────
+
+/** The catalogue workflow every Vigil task runs, in the Operations project. */
+export const VIGIL_WORKFLOW_KEY = "vigil_health_anomaly_report";
+/** The demo-fleet load's workflow, in the same project. */
+export const VIGIL_DEMO_WORKFLOW_KEY = "vigil_demo_fleet";
+
+const CLEAR_VIGIL = { task: null, run: null, view: null, problem: null, new: null, sample: null, step: null } as const;
+
+/** URL params that open the Operations project's workflow (its steps, versions and runs) in Workflows. */
+export function workflowParams(projectId: string, key: string = VIGIL_WORKFLOW_KEY): Record<string, string | null> {
+  return { ...CLEAR_VIGIL, area: "delivery_workflows", project_id: projectId, wf: key, tab: "library", wfr: null };
+}
+
+/** URL params that open one exact workflow run of a Vigil task in Workflows. */
+export function workflowRunParams(projectId: string, workflowRunId: string): Record<string, string | null> {
+  return { ...CLEAR_VIGIL, area: "delivery_workflows", project_id: projectId, wf: null, tab: "runs", wfr: workflowRunId };
+}
+
+/** The built-in sample task (GET /v1/vigil/sample-task): read-only, "Use this sample" makes a real one. */
+export type SampleTask = {
+  id: string; name: string; read_only: boolean; built_in: boolean; summary: string;
+  definition: Record<string, unknown>;
+  trigger: { schedule: string; run_now: string; api: string[] };
+  workflow: { key: string; name: string; project: string; steps: { id: string; capability: string }[] };
+  expected: { threshold_breaches: string[]; problems: string[]; pattern_shifts: string[]; not_reported: string[]; files: string[] };
+  doc: string; needs: string[];
+};
 export const taskUrl = (id: string) => `${VIGIL}/tasks/${enc(id)}`;
 export const taskRunsUrl = (id: string, limit = 30) => `${VIGIL}/tasks/${enc(id)}/runs?limit=${limit}`;
 export const taskVersionsUrl = (id: string) => `${VIGIL}/tasks/${enc(id)}/versions`;
@@ -873,6 +907,16 @@ export type ReportDoc = {
               counts: Record<string, number> };
   pattern_shifts: ReportFinding[];
   /** S5: hours with unusually many tickets that no problem explains. */
+  incidents?: { key: string; title: string; url: string; severity: number; regions: string[];
+    created_at: string; reported_cause?: string; reported_impact?: string; mitigation?: string;
+    metric_matches: { id: string; reasons: string[] }[];
+    entity_matches?: { rule: string; weekly_entities: number; nearby_entities: number; alarm_tickets: string[] }[];
+    alarm_checks?: { rule: string; status: string; entity_label: string; positive_entities?: number; grafana_url?: string }[];
+    window_evidence?: { signal: string; samples: number; peak: number | null; anchor: string; grafana_url?: string }[] }[];
+  ticket_coverage?: { seen: number; notes: string[] };
+  weekly_trends?: { region: string; signal: string; unit?: string | null; current: number; previous: number;
+    series: number; coverage: number; change_pct: number | null; excursion_days?: number;
+    grafana_url?: string; excursion_url?: string; peak_url?: string; trough_url?: string }[];
   customer_impact_spikes?: { start: string; end: string; count: number; usual_per_hour: number; common_words?: string[]; keys?: string[] }[];
   actions: { problem_id: string; action: string; why: string; severity: number }[];
   appendix: { method: Record<string, unknown>; health_models: HealthSkillModel[]; rejected: ReportFinding[];
@@ -1040,11 +1084,26 @@ export function runCost(counts: Record<string, unknown> | null | undefined, tota
 }
 
 /** A step's own agent spend from the run's counts, when its row says 0 (the agent ran on the worker). */
-function stepCost(stepId: string, counts: Record<string, unknown> | null | undefined): { tokens: number; usd: number } {
+function stepCost(stepId: string, counts: Record<string, unknown> | null | undefined): { tokens: number; usd: number; calls?: number } {
   const n = (k: string) => { const v = Number((counts ?? {})[k]); return Number.isFinite(v) ? v : 0; };
+  // Per step, every attempt counted (runs.refresh_spend `step_costs`): calls, tokens in/out, $.
+  // The run index holds flat numbers: step_<step>_calls / _tokens_in / _tokens_out / _usd.
+  if (counts && `step_${stepId}_calls` in counts) {
+    return { tokens: n(`step_${stepId}_tokens_in`) + n(`step_${stepId}_tokens_out`), usd: n(`step_${stepId}_usd`),
+             calls: n(`step_${stepId}_calls`) };
+  }
   if (stepId === "root_cause") return { tokens: n("root_cause_tokens"), usd: n("root_cause_usd") };
   if (stepId === "validate") return { tokens: n("validator_tokens") || n("validate_tokens"), usd: n("validator_usd") || n("validate_usd") };
   return { tokens: 0, usd: 0 };
+}
+
+export type StepCost = { calls: number; tokens_in: number; tokens_out: number; usd: number };
+
+/** A step's model spend in words: "1 agent call · 3.2k tokens · $0.21". */
+export function stepCostWords(calls: number, tokens: number, usd: number): string {
+  if (!calls) return "0 agent calls · statistics only";
+  const tok = tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : String(tokens);
+  return `${calls} agent call${calls === 1 ? "" : "s"} · ${tok} tokens · $${usd.toFixed(2)}`;
 }
 
 export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes"> & { counts?: Record<string, unknown> }) {
@@ -1055,7 +1114,9 @@ export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes"> & { co
     const own = stepCost(s.step_id, view.counts);
     const tokens = s.tokens > 0 ? s.tokens : own.tokens;
     const usd = s.tokens > 0 ? s.cost_usd : own.usd;
-    const tok = tokens > 0 || usd > 0 ? `${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tok · $${usd.toFixed(2)}`
+    const calls = (s as { agent_calls?: number }).agent_calls ?? own.calls;
+    const tok = calls !== undefined ? stepCostWords(calls, tokens, usd)
+      : tokens > 0 || usd > 0 ? `${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tok · $${usd.toFixed(2)}`
       : w.model ? (s.step_id === "root_cause" ? "capped · 0 tok" : "model on ties · 0 tok") : "0 tok";
     // A lane is finished once it is collected, not collected or failed (the API says "collected").
     const finished = (st: string) => !["queued", "running", "pending", "ready", "leased", "waiting"].includes(st.toLowerCase());

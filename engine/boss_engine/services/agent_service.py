@@ -1119,7 +1119,8 @@ class AgentService:
                     connection,
                     project_id=project_id,
                     actor=actor,
-                    messages=messages,
+                    messages=([{"role": "user", "content": user_content}]
+                              if mode == "connected_action" else messages),
                     manifest=manifest,
                     confirm_plan_id=confirm_plan_id,
                     pending_plan_id=thread.get("pending_plan_id"),

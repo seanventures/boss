@@ -65,6 +65,34 @@ class Ticket:
     #: Who filed it (reporter, caller): read to redact the name everywhere, never stored.
     requester: str = ""
 
+    severity: Optional[int] = None
+    started_at: Optional[int] = None
+    ended_at: Optional[int] = None
+    channel: str = "Unclassified"
+    service_roles: tuple[str, ...] = ()
+    cause: str = ""
+    impact_text: str = ""
+    closed_at: Optional[int] = None
+    mitigation: str = ""
+    related: list[str] = field(default_factory=list)
+    reference_ids: frozenset[str] = field(default_factory=frozenset, repr=False)
+
+    def overlaps(self, start, end):
+        when = self.started_at if self.started_at is not None else self.created_at
+        if when >= end:
+            return False
+        if when >= start:
+            return True
+        # Without a recorded start or end an old open ticket has no dated evidence this week.
+        boundary = self.ended_at if self.ended_at is not None else self.closed_at
+        return boundary > start if boundary is not None else self.started_at is not None
+
+    def evidence(self, hashes):
+        from .redact import line
+        return {k: line(v, hashes=hashes, names=self.names())[:500]
+                for k, v in (("reported_cause", self.cause), ("reported_impact", self.impact_text),
+                             ("mitigation", self.mitigation)) if v}
+
     def names(self) -> list[str]:
         """Names masked in this ticket's own stored title: its customer and requester."""
         return [n for n in (self.customer, self.requester) if n]
@@ -209,7 +237,9 @@ def score_ticket(t: Ticket, problem: Mapping[str, Any], m: TicketMap, phrases: S
     """The match (score and reasons) of one ticket against one problem, or None: it must be in
     the window AND share a service, a region or the error signature."""
     start, end = int(problem["start"]), int(problem["end"])
-    if not start <= int(t.created_at) <= end + int(follow_s):
+    when = t.started_at if t.started_at is not None else t.created_at
+    if not start <= when <= end + int(follow_s) and not (
+            t.started_at is not None and t.started_at < start and t.ended_at is not None and t.ended_at > start):
         return None
     reasons: list[str] = []
     score = 0.0
@@ -227,19 +257,31 @@ def score_ticket(t: Ticket, problem: Mapping[str, Any], m: TicketMap, phrases: S
     if sig:
         reasons.append(f"error signature '{sig}'")
         score += 0.4
+    if r_reason and not sig:
+        # Scope and two distinct identifying terms are independent evidence. A region
+        # by itself stays below the normal matching threshold.
+        ignore = {"total", "region", "service", "request", "requests", "rate", "signal",
+                  "seconds", "high", "count", "metric", "number", "error", "errors", "alarm"}
+        terms = set(words(" ".join(problem.get("signals") or []))) - ignore
+        terms -= set(words(" ".join(problem.get("regions") or [])))
+        hit = sorted(terms.intersection(words(t.title)))
+        if len(hit) >= 2:
+            reasons.append("shared signal terms " + ", ".join(hit[:4]))
+            score += 0.3
     if not reasons:
         return None
     if similarity is not None and similarity > 0.5:
         reasons.append(f"similar text ({similarity:.2f})")
         score += 0.2 * min(1.0, (similarity - 0.5) / 0.4)
-    lag = max(0, int(t.created_at) - start)
+    lag = max(0, int(when) - start)
     span = max(1, end - start + int(follow_s))
     score += 0.2 * (1 - lag / span)
-    after = int(t.created_at) - end
-    reasons.append("opened during the problem" if after <= 0
+    after = int(when) - end
+    reasons.append("recorded incident interval overlaps the problem" if t.started_at is not None and after <= 0
+                   else "opened during the problem" if after <= 0
                    else "opened just after it ended" if after < 3600
                    else f"opened {after // 3600} h after it ended")
-    return {**t.stored(hashes), "score": round(min(1.0, score), 3), "reasons": reasons}
+    return {**t.stored(hashes), **t.evidence(hashes), "score": round(min(1.0, score), 3), "reasons": reasons}
 
 
 def unmatched_spikes(tickets: Sequence[Ticket], period: tuple[int, int], factor: float
@@ -294,6 +336,9 @@ def match_problems(problems: Sequence[Mapping[str, Any]], period: tuple[int, int
         tickets, notes = list(context["tickets"]), list(context.get("ticket_notes") or [])
     else:
         tickets, notes = fetch(context, srcs, lo, hi, int(im.max_tickets))
+    # A ticket about a restricted region never reaches an unrestricted run's report: not as a
+    # match, a spike or an incident (enterprise review). The caller passes those regions.
+    tickets = drop_restricted(tickets, context.get("restricted_regions") or (), m)
     from .redact import name_hashes, skill_names
 
     hashes = name_hashes([n for t in tickets for n in t.people()] + skill_names(skills))
@@ -317,11 +362,63 @@ def match_problems(problems: Sequence[Mapping[str, Any]], period: tuple[int, int
     flat.sort(key=lambda r: (r["problem_id"], -r["score"], r["key"]))
     spikes = unmatched_spikes([t for t in tickets if t.key not in matched],
                               (int(period[0]), int(period[1])), float(im.spike_factor))
-    return {"tickets": flat, "by_problem": by_problem, "matched": len(matched),
+    ledger = []
+    unresolved_scope = []
+    # A ticket that matches no selected region is left out of the ledger (and counted) unless a
+    # health skill says otherwise (``require_region: false``): a period's every Sev1/Sev2 is not
+    # this review's, and an "Unassigned" row can name another team's or a restricted region.
+    scoped = not any((s.get("investigate") or {}).get("tickets", {}).get("require_region") is False
+                     for s in skills)
+    regions = [r["key"] for r in scope.get("regions", [])]
+    from .channels import HUMAN
+
+    for t in tickets:
+        if (t.severity not in (1, 2) and t.channel not in HUMAN) or not (period[0] <= t.created_at < period[1] or t.overlaps(*period)):
+            continue
+        matched_regions = [r for r in regions if _region_reason(t, [r], m)]
+        if scoped and not matched_regions:
+            unresolved_scope.append({"key": t.key, "provider": t.provider, "url": t.url,
+                                     "severity": t.severity, "channel": t.channel,
+                                     "created_at": _iso(t.created_at)})
+            continue
+        ledger.append({**t.stored(hashes), **t.evidence(hashes), "severity": t.severity, "channel": t.channel,
+                       "regions": matched_regions, "started_at": _iso(t.started_at),
+                       "ended_at": _iso(t.ended_at), "linked_tickets": t.related,
+                       "metric_matches": [{"id": r["problem_id"], "reasons": r["reasons"]}
+                                          for r in flat if (r["key"], r["provider"]) == (t.key, t.provider)]})
+    if unresolved_scope:
+        notes.append(f"{len(unresolved_scope)} tickets could not be assigned to a selected region")
+    ledger.sort(key=lambda r: (r["severity"] or 99, r["created_at"], r["provider"], r["key"]))
+    return {"incidents": ledger, "unresolved_scope": unresolved_scope, "tickets": flat, "by_problem": by_problem, "matched": len(matched),
             "seen": len(tickets), "unmatched_spikes": spikes,
             "sources": [getattr(s, "__name__", "source") for s in srcs],
             "embedding_similarity": bool(im.embedding_similarity and sims),
             **({"notes": notes} if notes else {})}
+
+
+def drop_restricted(tickets: Sequence["Ticket"], private: Sequence[str], m: "TicketMap"
+                    ) -> list["Ticket"]:
+    """The tickets that name none of ``private`` (restricted regions' keys, display names and
+    aliases), by the same matching as a region match."""
+    private = [str(p) for p in private if p]
+    if not private:
+        return list(tickets)
+    return [t for t in tickets if _region_reason(t, private, m) is None]
+
+
+def restricted_regions(connection: Any, org_id: str) -> list[str]:
+    """Every region in a restricted group, as keys and display names (what a ticket may say)."""
+    from . import regions as rg
+
+    hidden = {g["name"] for g in rg.list_groups(connection, org_id, may_see_restricted=True)
+              if g["restricted"]}
+    if not hidden:
+        return []
+    out: list[str] = []
+    for r in rg.list_regions(connection, org_id, may_see_restricted=True):
+        if hidden & set(r.get("groups") or []):
+            out += [r["key"]] + ([r["display_name"]] if r.get("display_name") else [])
+    return sorted(set(out))
 
 
 def fetch(context: Mapping[str, Any], srcs: Sequence[Callable[..., list[Ticket]]], lo: int,
@@ -329,15 +426,26 @@ def fetch(context: Mapping[str, Any], srcs: Sequence[Callable[..., list[Ticket]]
     """Tickets from every source in [lo, hi], de-duplicated, oldest first (and what failed)."""
     tickets: list[Ticket] = []
     notes: list[str] = []
+    context = {**context, "source_notes": notes}
     for src in srcs:
         try:
             tickets += list(src(context, lo, hi))
         except Exception as error:  # noqa: BLE001 — one source that fails is named, not fatal
             notes.append(f"{getattr(src, '__name__', 'a ticket source')}: {str(error)[:160]}")
-    seen: dict[str, Ticket] = {}
+    seen: dict[tuple, Ticket] = {}
+    # Native and delegated adapters may use different provider labels for one URL.
+    def completeness(ticket):
+        return (ticket.severity is not None, bool(ticket.cause or ticket.impact_text),
+                bool(ticket.reference_ids), bool(ticket.mitigation))
+
     for t in tickets:
-        seen.setdefault(f"{t.provider}:{t.key}", t)
-    return sorted(seen.values(), key=lambda t: (t.created_at, t.key))[:int(limit)], notes
+        key = ("url", t.url.rstrip("/")) if t.url else (t.provider, t.key)
+        if key not in seen or completeness(t) > completeness(seen[key]):
+            seen[key] = t
+    ordered = sorted(seen.values(), key=lambda t: (t.severity or 99, t.created_at, t.key))
+    if len(ordered) > limit:
+        notes.append(f"Ticket limit retained {limit} of {len(ordered)} distinct tickets, highest severity first")
+    return ordered[:int(limit)], notes
 
 
 def _similarities(context: Mapping[str, Any], problems: Sequence[Mapping[str, Any]],
@@ -383,6 +491,13 @@ def sources_for(context: Mapping[str, Any]) -> list[Callable[..., list[Ticket]]]
     out: list[Callable[..., list[Ticket]]] = list(SOURCES)
     if context.get("connection") is not None:
         out += [connector_tickets, servicenow_incidents]
+        from . import incident_evidence
+        for skill in (context.get("scope", {}).get("health_model") or {}).get("skills", []):
+            config = (skill.get("investigate") or {}).get("tickets", {}).get("jira_mcp")
+            if config:
+                def read(ctx, start, end, config=config):
+                    return incident_evidence.read(ctx, config, start, end)
+                out.append(read)
     return out
 
 
@@ -398,6 +513,12 @@ def _ts(v: Any) -> Optional[int]:
             continue
         return int((d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp())
     return None
+
+
+def _explicit_severity(ticket):
+    from .incident_evidence import severity
+    value = getattr(ticket, "priority", "")
+    return severity(value) if isinstance(value, str) and value.lower().startswith("sev") else None
 
 
 def connector_tickets(context: Mapping[str, Any], start: int, end: int) -> list[Ticket]:
@@ -420,14 +541,19 @@ def connector_tickets(context: Mapping[str, Any], start: int, end: int) -> list[
             s = datetime.fromtimestamp(start, tz=timezone.utc).strftime(fmt)
             e = datetime.fromtimestamp(end, tz=timezone.utc).strftime(fmt)
             filters["jql"] = f'created >= "{s}" AND created <= "{e}"'
-        for t in adapter.search(conn, "", None, filters, limit=200):
+        cap = min(500, int(context["scope"].get("settings", {}).get("impact", {}).get("max_tickets", 500)))
+        found = adapter.search(conn, "", None, filters, limit=cap)
+        if len(found) >= cap:
+            context.get("source_notes", []).append(f"{conn.provider} reached its search limit of {cap}")
+        for t in found:
             at = _ts(getattr(t, "created_at", None)) or _ts(t.updated_at)
             if at is None or not start <= at <= end:
                 continue
             out.append(Ticket(key=t.key, title=t.title, created_at=at, provider=t.provider,
                               url=t.url or "", labels=list(t.labels or []),
                               text=str(t.body_markdown or "")[:4000],
-                              requester=str(t.reporter or "")))
+                              requester=str(t.reporter or ""),
+                              severity=_explicit_severity(t)))
     return out
 
 

@@ -130,20 +130,28 @@ def _dashboard(connection: Any, app_settings: Any, org_id: str, *,
     from . import sources_config as sc
 
     if dashboard is not None:
-        return gi.unwrap(dict(dashboard)), "upload"
+        doc = gi.unwrap(dict(dashboard))
+        src = sc.get(connection, org_id, source_id) if source_id else None
+        if src and src["kind"] == "mcp":
+            from .sources.governed_mcp import profile_for
+            try:
+                doc = gi.unwrap(profile_for(src["config"].get("profile", "standard")).dashboard(doc))
+            except ValueError as error:
+                raise TaskError(str(error)) from None
+        return doc, "upload"
     if not (source_id and url):
         raise TaskError("give the dashboard JSON, or a Grafana source and the dashboard's URL "
                         "or uid")
     src = sc.get(connection, org_id, source_id)
-    if src is None or src["kind"] != "grafana":
+    if src is None or src["kind"] not in ("grafana", "mcp"):
         raise TaskError("that is not a configured Grafana source", 404)
     built = sc.build(connection, app_settings, org_id, source_id)
     dash = gi.unwrap(built.fetch_dashboard(str(url)))
-    if rules_out is not None:
+    if rules_out is not None and src["kind"] == "grafana":
         got = _alert_rules(built)
         if got:
             rules_out.append(got)
-    return dash, "grafana"
+    return dash, src["kind"]
 
 
 def import_signal_set(connection: Any, app_settings: Any, org_id: str, *, actor: str,
@@ -227,7 +235,7 @@ def reimport_signal_set(connection: Any, app_settings: Any, org_id: str, set_id:
         raise TaskError("no such signal set", 404)
     rules: list = []
     dash, _origin = _dashboard(connection, app_settings, org_id, dashboard=dashboard,
-                               source_id=cur["source_id"] if dashboard is None else None,
+                               source_id=cur["source_id"],
                                url=url or cur["dashboard_uid"], rules_out=rules)
     kw = {"alert_rules": _flat_rules(rules)}
     d = gi.diff(cur["signals"], dash, **kw)
@@ -379,7 +387,8 @@ def validate_definition(connection: Any, org_id: str, definition: Mapping[str, A
     if sset is None:
         raise TaskError("signal_set_id names an imported signal set of this organization")
     d["source_id"] = str(d.get("source_id") or sset.get("source_id") or "")
-    if not d["source_id"] or sc.get(connection, org_id, d["source_id"]) is None:
+    source = sc.get(connection, org_id, d["source_id"]) if d["source_id"] else None
+    if source is None:
         raise TaskError("source_id names a configured metric source of this organization")
     sel = d.get("region_selector")
     if not isinstance(sel, Mapping) or not sel:
@@ -428,6 +437,11 @@ def validate_definition(connection: Any, org_id: str, definition: Mapping[str, A
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= MAX_PERIOD_DAYS:
         raise TaskError(f"period.days is a whole number of days, 1-{MAX_PERIOD_DAYS}")
     d["period"] = {"days": days}
+    if "step_s" in period:
+        step = period["step_s"]
+        if type(step) is not int or step not in (60, 120, 300, 600, 900):
+            raise TaskError("period.step_s must be 60, 120, 300, 600 or 900 seconds")
+        d["period"]["step_s"] = step
     outputs = d.get("outputs") or {"internal": True}
     if not isinstance(outputs, Mapping) or set(outputs) - {"internal", "confluence"}:
         raise TaskError("outputs has internal (always on) and confluence")
@@ -453,7 +467,7 @@ def validate_definition(connection: Any, org_id: str, definition: Mapping[str, A
     run_as = d.get("run_as") or "service"
     if run_as not in RUN_AS:
         raise TaskError(f"run_as is one of {', '.join(RUN_AS)}")
-    d["run_as"] = run_as
+    d["run_as"] = "person" if source["kind"] == "mcp" else run_as
     try:
         d["settings"] = ss.check_task_overrides(org, d.get("settings") or {})
     except ss.SettingsError as error:
@@ -586,12 +600,20 @@ def renew_schedule_authority(connection: Any, org_id: str, task_id: str) -> dict
         "SELECT on_behalf_of, grant_id FROM workflow_schedules WHERE id = :i"),
         {"i": r["schedule_id"]}).mappings().first() or {}
     cur = schedule_authority(connection, now.get("grant_id"), now.get("on_behalf_of"))
+    definition = get_task(connection, org_id, task_id)["definition"]
+    server_id = _connector_id(connection, org_id, definition)
+    if cur["state"] == "linked" and server_id:
+        from ..services import connection_credentials as credentials
+        holder = credentials.CredentialPrincipal(now["on_behalf_of"], "vigil_validator",
+                                                 grant_id=now["grant_id"])
+        if not credentials.may_lend(connection, holder, target=server_id):
+            cur = {"state": "unlinked"}
     if cur["state"] == "linked":
         return cur
     connection.execute(text(
         "UPDATE workflow_schedules SET on_behalf_of = NULL, grant_id = NULL WHERE id = :i"),
         {"i": r["schedule_id"]})
-    _link_schedule(connection, str(r["project_id"]), str(r["schedule_id"]))
+    _link_schedule(connection, str(r["project_id"]), str(r["schedule_id"]), server_id)
     after = connection.execute(text(
         "SELECT on_behalf_of, grant_id FROM workflow_schedules WHERE id = :i"),
         {"i": r["schedule_id"]}).mappings().first() or {}
@@ -674,11 +696,12 @@ def _sync_schedule(connection: Any, task: Mapping[str, Any], definition: Mapping
                      input_data={"task_id": task["id"], "fired_at": "{{fired_at}}"},
                      enabled=enabled, concurrency_policy="skip_if_active", catch_up="one")
     if not made.get("on_behalf_of"):
-        _link_schedule(connection, project_id, str(made["id"]))
+        _link_schedule(connection, project_id, str(made["id"]),
+                       _connector_id(connection, task["org_id"], definition))
     return str(made["id"])
 
 
-def _link_schedule(connection: Any, project_id: str, schedule_id: str) -> None:
+def _link_schedule(connection: Any, project_id: str, schedule_id: str, server_id: str = "") -> None:
     """A scheduled run acts under its schedule's STANDING GRANT (#549 re-test P-1): its agents
     (validator, root cause) are admitted on the worker under it (consent.schedule_acting,
     re-checked at every firing and every admission). The Vigil workflow names no agents on its
@@ -693,7 +716,7 @@ def _link_schedule(connection: Any, project_id: str, schedule_id: str) -> None:
         return
     try:
         with connection.begin_nested():
-            _link_standing(connection, project_id, schedule_id, ctx)
+            _link_standing(connection, project_id, schedule_id, ctx, server_id)
     except Exception:  # noqa: BLE001 — no link is the unlinked rule, never a failed save
         import logging
 
@@ -701,7 +724,7 @@ def _link_schedule(connection: Any, project_id: str, schedule_id: str) -> None:
                                                   schedule_id, exc_info=True)
 
 
-def _link_standing(connection: Any, project_id: str, schedule_id: str, ctx: Any) -> None:
+def _standing_grant(connection: Any, project_id: str, ctx: Any, server_id: str = "") -> Any:
     from ..identity import consent, grants
     from . import agents as va
     keys = [va.ensure_role(connection, project_id, r, actor=str(ctx.principal.id))
@@ -715,6 +738,11 @@ def _link_standing(connection: Any, project_id: str, schedule_id: str, ctx: Any)
                 and grants.covers(g, agent_ids=ids, permissions=frozenset(),
                                   project_id=project_id, repos=(), run_id=None,
                                   db=connection)]
+    if server_id:
+        from ..services import connection_credentials as credentials
+        standing = [g for g in standing if credentials.may_lend(
+            connection, credentials.CredentialPrincipal(ctx.principal.id, keys[0], ids[0], g.id),
+            target=server_id)]
     if not standing:
         return
     # THE NARROWEST grant that covers Vigil's agents: fewest agents, permissions, projects and
@@ -725,7 +753,20 @@ def _link_standing(connection: Any, project_id: str, schedule_id: str, ctx: Any)
                 len(json.dumps(dict(x.resources or {}), default=str)), x.expires_at or far,
                 x.id)
 
-    g = sorted(standing, key=breadth)[0]
+    return min(standing, key=breadth)
+
+
+def _connector_id(connection, org_id, definition):
+    from . import sources_config
+    source = sources_config.get(connection, org_id, definition["source_id"])
+    return source["config"]["server_id"] if source and source["kind"] == "mcp" else ""
+
+
+def _link_standing(connection: Any, project_id: str, schedule_id: str, ctx: Any,
+                   server_id: str = "") -> None:
+    g = _standing_grant(connection, project_id, ctx, server_id)
+    if g is None:
+        return
     linked = connection.execute(text(
         "UPDATE workflow_schedules SET on_behalf_of = :o, grant_id = :g WHERE id = :i "
         "AND on_behalf_of IS NULL"), {"o": ctx.principal.id, "g": g.id, "i": schedule_id}).rowcount
@@ -886,6 +927,16 @@ def start(connection: Any, app_settings: Any, org_id: str, task_id: str, *, acto
 
     who = lineage.current()
     obo = None if who is None or who.system or who.org_id not in ("", org_id) else who
+    grant_id = obo.grant_id if obo else None
+    ctx = lineage.current_context()
+    if obo and not grant_id and ctx and ctx.is_human_session and ctx.principal.id == obo.principal_id:
+        server_id = _connector_id(connection, org_id, d)
+        if server_id:
+            standing = _standing_grant(connection, task["project_id"], ctx, server_id)
+            if standing is None:
+                raise TaskError("Grant Vigil Validator and Root Cause standing access in Operations "
+                                "and allow personal MCP access to this server before starting.", 403)
+            grant_id = standing.id
     connection.execute(text(
         "INSERT INTO vigil_task_runs (workflow_run_id, org_id, task_id, task_version, trigger, "
         "period_start, period_end, rerun_key, dry_run, actor, on_behalf_of, grant_id) VALUES "
@@ -894,7 +945,7 @@ def start(connection: Any, app_settings: Any, org_id: str, task_id: str, *, acto
         {"w": run["id"], "o": org_id, "t": task_id, "v": task["version"], "tr": trigger,
          "ps": _dt(ps) if ps is not None else None, "pe": _dt(pe) if pe is not None else None,
          "k": key, "d": trigger == "dry_run", "a": str(actor)[:200],
-         "obo": obo.principal_id if obo else None, "g": obo.grant_id if obo else None})
+         "obo": obo.principal_id if obo else None, "g": grant_id})
     _event(connection, task["project_id"], "vigil.task.run_started", actor, task_id,
            {"trigger": trigger, "workflow_run_id": run["id"], "task_version": task["version"]})
     return {"workflow_run_id": run["id"], "vigil_run_id": None, "duplicate": False,
@@ -930,12 +981,13 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
     days = int((d.get("period") or {}).get("days") or 7)
     pe = _ts(inputs.get("period_end") or run_input.get("period_end"))
     ps = _ts(inputs.get("period_start") or run_input.get("period_start"))
+    step_s = int((d.get("period") or {}).get("step_s", pl.STEP_S))
     if pe is None:
         fired = _ts(inputs.get("fired_at") or run_input.get("fired_at")) or int(_now().timestamp())
-        ps, pe = pl.period_ending(fired, days * 86400)
+        ps, pe = pl.period_ending(fired, days * 86400, step_s)
     elif ps is None:
         ps = pe - days * 86400
-    ps, pe = int(ps) - int(ps) % pl.STEP_S, int(pe) - int(pe) % pl.STEP_S
+    ps, pe = int(ps) - int(ps) % step_s, int(pe) - int(pe) % step_s
     task_tz = str((d.get("schedule") or {}).get("timezone") or "")
     overrides = dict(d.get("settings") or {})
     if task_tz and "timezone" not in overrides:
@@ -952,15 +1004,19 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
     variables = {v.get("name"): "$__all" for v in sset.get("variables") or []
                  if v.get("name")}
     skills = resolve_skills(connection, org_id, (d.get("health_model") or {}).get("skills"))
+    from . import report_links, sources_config
+    metric_source = sources_config.get(connection, org_id, d["source_id"]) if d.get("source_id") else None
     weeks = int(settings.detectors["other"]["baseline_how"].params.get("weeks", 4))
     scope: dict[str, Any] = {
         "schema": "vigil_scope.v1", "org_id": org_id, "project_id": project_id,
         "task": {"id": task_id, "name": d.get("name") or r["name"], "version": version},
         "workflow_run_id": workflow_run_id, "trigger": link["trigger"] if link else "schedule",
-        "period": {"start": ps, "end": pe}, "step_s": pl.STEP_S, "baseline_weeks": weeks,
+        "period": {"start": ps, "end": pe}, "step_s": step_s, "baseline_weeks": weeks,
         "source_id": d.get("source_id"), "signal_set": {"id": sset.get("id"),
                                                          "version": sset.get("version")},
         "signals": signals, "variables": variables,
+        "dashboard": report_links.dashboard_context(metric_source, sset,
+                                                    [r.get("key") for r in regions]),
         "region_variable": sset.get("region_variable") or "region",
         "region_label": sset.get("region_label") or "region", "service_label": "service",
         "regions": regions, "regions_selected": resolved["count"],
@@ -994,6 +1050,10 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
                                               asked=asked, source=source, scope=scope,
                                               private=private)
         scope.update(regions=regions, groups=pl.groups_of(regions), preview=preview)
+        if isinstance(scope.get("dashboard"), dict) and scope["dashboard"].get("regions"):
+            keep = {str(r.get("key")) for r in regions}
+            scope["dashboard"] = {**scope["dashboard"], "regions": {
+                k: v for k, v in scope["dashboard"]["regions"].items() if str(k) in keep}}
     scope["concurrency"] = pl.plan_concurrency(cap=int(settings.parallelism.cap),
                                                cpu_reserve=int(settings.parallelism.cpu_reserve),
                                                rate_limit_per_s=float(caps.rate_limit_per_s))
@@ -1063,7 +1123,8 @@ def source_for_scope(connection: Any, app_settings: Any, scope: Mapping[str, Any
     from . import sources_config as sc
 
     return sc.build(connection, app_settings, str(scope["org_id"]), str(scope["source_id"]),
-                    operations_project=str(scope.get("project_id") or ""))
+                    operations_project=str(scope.get("project_id") or ""),
+                    workflow_run=scope.get("workflow_run_id"))
 
 
 #: At most this many regions a person can pick for a dry run's preview.
@@ -1445,6 +1506,16 @@ def pipeline_view(connection: Any, org_id: str, task_id: str, workflow_run_id: s
         if steps["collect_region"]["regions_done"] < len(lanes) \
                 and steps["collect_region"]["status"] == "succeeded":
             steps["collect_region"]["status"] = "running"
+    # Each step's model spend from the run's per-step costs (every attempt, the weekly review's
+    # included in render's): the one source of the header, the log and the report appendix.
+    from .runs import step_costs_of
+
+    for step_id, c in step_costs_of(dict(link["counts"] or {})).items():
+        if step_id in steps:
+            steps[step_id].update(
+                tokens=int(c.get("tokens_in") or 0) + int(c.get("tokens_out") or 0),
+                cost_usd=round(float(c.get("usd") or 0), 6), agent_calls=int(c.get("calls") or 0),
+                tokens_in=int(c.get("tokens_in") or 0), tokens_out=int(c.get("tokens_out") or 0))
     return {"workflow_run_id": workflow_run_id, "vigil_run_id": link["vigil_run_id"],
             "workflow_status": link["workflow_status"], "vigil_status": link["vigil_status"],
             "report_version": link["version"], "trigger": link["trigger"],

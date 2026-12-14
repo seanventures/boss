@@ -60,6 +60,7 @@ class PublishedReads(BaseModel):
     name: str = Field(pattern=inventory.NAME)
     url: str = Field(max_length=512)
     tools: list[str] = Field(min_length=1, max_length=256)
+    writes: list[str] = Field(default_factory=list, max_length=256)
 
 
 class AgentReads(PublishedReads):
@@ -212,7 +213,7 @@ def build_mcp_connect_router(
                     with connection.begin_nested():
                         sid = inventory.enable_workstation_reads(connection, config, body.project_id, actor,
                             profile.source, profile.name, profile.url, profile.tools, profile.role,
-                            all_agents=profile.all_agents)
+                            all_agents=profile.all_agents, writes=profile.writes)
                     outcomes.append({"source": profile.source, "name": profile.name, "server_id": sid})
                 except ValueError as err:
                     outcomes.append({"source": profile.source, "name": profile.name, "error": str(err)})
@@ -228,7 +229,7 @@ def build_mcp_connect_router(
             require_write_actor(connection, body.project_id, body.actor, "workflow_manage")
             try:
                 sid = inventory.enable_workstation_reads(connection, settings(), body.project_id, actor,
-                    body.source, body.name, body.url, body.tools, body.role, all_agents=body.all_agents)
+                    body.source, body.name, body.url, body.tools, body.role, all_agents=body.all_agents, writes=body.writes)
             except (ValueError, OSError) as err:
                 raise HTTPException(409, str(err) if isinstance(err, ValueError) else "Workstation profile unavailable.") from err
             return {"server_id": sid}

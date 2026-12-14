@@ -220,3 +220,34 @@ def test_enterprise_roots_supplement_workstation_roots(tmp_path, monkeypatch):
     assert set(context.get_ca_certs(binary_form=True)) == {
         ssl.PEM_cert_to_DER_cert(cert.read_text()) for cert in (public, private)}
     assert "PRIVATE KEY" not in bundle.read_text()
+
+
+def test_configured_upstream_base_url_reaches_only_the_selected_adapter(monkeypatch):
+    from tools.mcp_personal_bridge import Adapter
+
+    captured = []
+    original = Adapter.start
+
+    async def start(adapter):
+        captured.append(adapter.environment.get("METRICS_BASE_URL"))
+        await original(adapter)
+
+    monkeypatch.setattr(Adapter, "start", start)
+    url = "https://monitoring.example.test/grafana"
+    for endpoint in ({"variable": "METRICS_BASE_URL", "url": url}, None):
+        app = create_app(COMMAND, ["read_ticket"], TOKEN, upstream_base_url=endpoint)
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            assert "result" in request(client).json()
+    assert captured == [url, None]
+
+
+@pytest.mark.parametrize("variable,url", [
+    ("PATH", "https://metrics.example.test"),
+    ("GRAFANA_BASE_URL", "http://metrics.example.test"),
+    ("GRAFANA_BASE_URL", "https://name:pass@metrics.example.test"),
+    ("GRAFANA_BASE_URL", "https://metrics.example.test/?token=value"),
+    ("GRAFANA_BASE_URL", "https://metrics.example.test:invalid/"),
+])
+def test_invalid_adapter_base_url_fails_at_setup(variable, url):
+    with pytest.raises(ValueError):
+        create_app(COMMAND, ["read_ticket"], TOKEN, upstream_base_url={"variable": variable, "url": url})

@@ -251,7 +251,7 @@ def applications(config, directory):
         token = secrets.token_urlsafe(48)
         auth = HostAuthorization(issuer, origin, config["callback"], token, profile["read_tools"],
                                  profile.get("ttl", 1800), profile.pop("renewal_hours", config.get("renewal_hours", 8)),
-                                 pairing=pairing, connector=name,
+                                 pairing=pairing, connector=name, write_tools=profile.get("write_tools", ()),
                                  provider_label=entry.get("provider_label", config.get("provider_label", "Your provider")),
                                  provider_sign_in_url=entry.get("provider_sign_in_url", config.get("provider_sign_in_url")))
         auth.persist_in(directory / (name + ".grant.json"), profile)
@@ -287,7 +287,8 @@ def publish(config):
         profile = adapter_profile(entry)
         with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as f:
             try:
-                json.dump({"url": entry["issuer"] + "/mcp", "read_tools": profile["read_tools"]}, f)
+                json.dump({"url": entry["issuer"] + "/mcp", "read_tools": profile["read_tools"],
+                           **({"write_tools": profile["write_tools"]} if profile.get("write_tools") else {})}, f)
                 f.flush()
                 os.replace(f.name, folder / (name + ".json"))
             finally:

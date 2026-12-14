@@ -35,7 +35,7 @@ import { openDockAbout } from "../../lib/dock-subject";
 import {
   GRADE_TONE, LEARNING_BASELINE_TIP, availText, breachDetail, breachesOf, contentReadError, dayLabel, sevWords, isLearningBaseline, keptText, manifestUrl,
   openProblems, periodText, reportUrl, reportVersions, reportVersionsUrl, runFileUrl, type ReportVersion, runsUrl, setLegalHold, severityOf, shortDate, tasksUrl,
-  suspectsFromReport, timezoneSuspect, validationRows,
+  PREVIEW_AGENT_SKIPPED, suspectsFromReport, timezoneSuspect, validationRows,
   type HealthSkillModel, type ReportDoc, type ReportProblem, type Sparkline, type TimezoneSuspect, type VigilManifest, type VigilRun,
 } from "../../lib/vigil";
 import {
@@ -103,7 +103,9 @@ export function HealthHome({ projectId, actor, incidents, sre }: {
   const all = (runs.data?.runs ?? []).filter((r) => !isDryRun(r));
   const readable = all.filter((r) => r.status === "complete" && r.available);
   const latest = latestReadable(all);
-  const focus = url.run ? all.find((r) => r.run_id === url.run) ?? null : latest;
+  // A link that names a run opens it even when it is a dry run (its problem page says the agent
+  // check was skipped, BOSSAPP-1689); lists and the latest report never show dry runs.
+  const focus = url.run ? (runs.data?.runs ?? []).find((r) => r.run_id === url.run) ?? null : latest;
   // N-4: the newest run failed or was stopped, after the last good report. Said on every Vigil tab.
   const failure = url.run ? null : newerFailure(all, latest);
   const report = useReport(focus?.available && focus.status === "complete" ? focus.run_id : null);
@@ -306,7 +308,7 @@ function FleetOverview({ run, doc, onOpenReport, onOpenProblem }: {
             {problems.slice(0, 5).map((p) => <ProblemCard key={p.id} p={p} onOpen={() => onOpenProblem(p.id)} />)}
           </div>
         </Card>
-      ) : <p className="vg-note" data-testid="vg-no-problems">No open problems in this period.</p>}
+      ) : <p className="vg-note" data-testid="vg-no-problems">No metric problems passed detection and validation in this period.</p>}
       {(() => {
         // THRESHOLD BREACHES (P1, S4's report section): each signal past its own Sev2/Sev3 line,
         // longest first; one-bucket spikes counted apart, never as incidents.
@@ -314,7 +316,7 @@ function FleetOverview({ run, doc, onOpenReport, onOpenProblem }: {
         if (!breaches.length && !spikes.length) return null;
         const sorted = [...breaches].sort((x, y) => (x.band === y.band ? (y.minutes ?? 0) - (x.minutes ?? 0) : x.band === "sev2" ? -1 : 1));
         return (
-          <Card title="Threshold breaches" sub="against each signal's own Sev2/Sev3 lines, sustained only" testId="vg-threshold-breaches">
+          <details data-testid="vg-threshold-breaches"><summary>Alert annotations ({sorted.length})</summary>
             {sorted.slice(0, 8).map((b, i) => (
               <div key={i} className="vg-head" style={{ gap: 8 }}>
                 <Pill tone={b.band === "sev2" ? "bad" : "warn"} testId={`vg-breach-sev-${i}`}>{sevWords(b)}</Pill>
@@ -325,9 +327,40 @@ function FleetOverview({ run, doc, onOpenReport, onOpenProblem }: {
             ))}
             {sorted.length > 8 ? <span className="vg-sub">+{sorted.length - 8} more</span> : null}
             <span className="vg-sub" data-testid="vg-breach-spikes">{spikes.length} one-bucket spike{spikes.length === 1 ? "" : "s"} ignored</span>
-          </Card>
+          </details>
         );
       })()}
+      {doc.incidents?.length || doc.ticket_coverage?.notes.length ? (
+        <Card title="Filed incidents" sub="Source tickets and evidence from the report window" testId="vg-incidents">
+          {doc.incidents?.map((t) => (
+            <details key={t.url || t.key}>
+              <summary><b>Sev{t.severity} · {t.key}</b> · {t.title}</summary>
+              <p className="vg-s">{t.regions.join(", ")} · Filed {t.created_at}</p>
+              <dl>
+                <dt>Cause reported in ticket</dt><dd>{t.reported_cause || "Unknown"}</dd>
+                <dt>Customer impact reported in ticket</dt><dd>{t.reported_impact || "Unverified"}</dd>
+                <dt>Mitigation</dt><dd>{t.mitigation || "Unverified"}</dd>
+                <dt>Metric associations</dt><dd>{t.metric_matches.map(m => m.id + " (" + m.reasons.join(", ") + ")").join(" · ") || "No matching metric problem"}</dd>
+              </dl>
+              {t.entity_matches?.map(m => <p key={m.rule}>{m.rule} · {m.weekly_entities} referenced entities crossed during the week, {m.nearby_entities} within 30 minutes of start or filing · {m.alarm_tickets.join(", ")}</p>)}
+              {t.alarm_checks?.map(a => <p key={a.rule}>{a.rule} · {a.status === "observed" ? a.positive_entities + " distinct " + a.entity_label + " values crossed in the report week" : a.status} <ChartLink url={a.grafana_url} label="Inspect alarm" /></p>)}
+              {t.window_evidence?.map(w => <p key={w.signal}>{w.signal} · {w.samples} samples within 30 minutes of {w.anchor}{w.peak != null ? " · peak " + w.peak : ""} <ChartLink url={w.grafana_url} label="Inspect metric window" /></p>)}
+              {/^https?:\/\//i.test(t.url) ? <a className="text-link" href={t.url} target="_blank" rel="noreferrer">Open ticket <ArrowSquareOut size={12} aria-hidden /></a> : null}
+            </details>
+          ))}
+          {doc.ticket_coverage?.notes.map(n => <p key={n} className="vg-note">{n}</p>)}
+        </Card>
+      ) : null}
+      {doc.weekly_trends?.length ? (
+        <Card title="Weekly trends" sub="Largest changes per region across the same series and UTC slots" testId="vg-weekly-trends">
+          <details><summary>Compare {doc.weekly_trends.length} weekly means</summary>
+            {doc.weekly_trends.map((w, i) => <p key={i}><b>{w.region} · {w.signal}</b><br />
+              The weekly average {w.current > w.previous ? "rose" : "fell"} from {Number(w.previous.toPrecision(4))} to {Number(w.current.toPrecision(4))} {w.unit || ""}.
+              {" · "}{w.change_pct == null ? "from zero" : w.change_pct.toFixed(1) + "%"}
+              {" · "}{w.series} series · {Math.round(w.coverage * 100)}% paired coverage. {w.excursion_days ? `Samples exceeded the previous range on ${w.excursion_days} of 7 days.` : w.excursion_days === 0 ? "Samples stayed within the prior range." : ""} <ChartLink url={w.excursion_url || w.grafana_url} label={w.excursion_url ? "View excursion" : "Compare the week"} /></p>)}
+          </details>
+        </Card>
+      ) : null}
       {doc.customer_impact_spikes?.length ? (
         <Card title="Ticket spikes no problem explains" sub="customers felt something the metrics did not show" testId="vg-ticket-spikes">
           {doc.customer_impact_spikes.slice(0, 5).map((s) => (
@@ -342,6 +375,11 @@ function FleetOverview({ run, doc, onOpenReport, onOpenProblem }: {
       <StoreLine run={run} />
     </div>
   );
+}
+
+function ChartLink({ url, label }: { url?: string; label: string }) {
+  return url && /^https?:\/\//i.test(url)
+    ? <a className="text-link" href={url} target="_blank" rel="noreferrer">{label}</a> : null;
 }
 
 export function gradeWords(score: number | null, grade?: string | null): string {
@@ -503,6 +541,8 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
         <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>{p.title}</h2>
         <Pill tone={sev.tone}>{sev.word} · {p.severity}</Pill>
         <Pill tone={v.tone}>{v.word}</Pill>
+        {isDryRun(run) ? <Pill tone="mut" testId="vg-problem-agent-skipped"
+                               title="A preview runs the deterministic checks only: no validator agent, no root cause">{PREVIEW_AGENT_SKIPPED}</Pill> : null}
       </div>
       {run.tombstone || isDryRun(run) ? null : <FeedbackBar runId={run.run_id} p={p} hasCause={steps.length > 0} onDone={onChanged} />}
       <div className="vg-row">
@@ -544,6 +584,8 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
               ))}
             </div>
           ) : <p className="vg-note">No validation checks recorded for this problem.</p>}
+          {isDryRun(run) ? <p className="vg-note" data-testid="vg-problem-agent-skipped-note">{PREVIEW_AGENT_SKIPPED[0].toUpperCase() + PREVIEW_AGENT_SKIPPED.slice(1)}:
+            the validator agent settles disagreements on a real run only.</p> : null}
           {findings.filter((f) => f.adjudicated_by).slice(0, 3).map((f) => (
             <p key={f.id} className="vg-note" data-testid={`vg-adjudicated-${f.id}`}>
               <b>Settled by {f.adjudicated_by}</b>{findings.length > 1 ? ` (${f.region})` : ""}: {f.verdict_note || "the checks disagreed"}</p>
@@ -729,7 +771,7 @@ function ReportView({ run, doc, versions, onBack, onVersion, onChanged }: {
     <div className="vg-col" data-testid="vg-report-view">
       <div className="vg-head">
         <Btn icon={ArrowLeft} onClick={onBack} testId="vg-report-back" title="Back">Reports</Btn>
-        {f ? <GradeTile score={f.score} grade={f.grade} testId="vg-report-grade" /> : null}
+        {f ? <a href={fileOf("html") + "#scores"} target="_blank" rel="noreferrer" aria-label="Explain fleet health score"><GradeTile score={f.score} grade={f.grade} testId="vg-report-grade" /></a> : null}
         <div className="vg-col" style={{ gap: 2, flex: "1 1 320px" }}>
           <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>{doc?.task.name ?? "Report"} · {periodText(run.period_start, run.period_end)}</h2>
           <span className="vg-note">
@@ -774,7 +816,7 @@ function ReportView({ run, doc, versions, onBack, onVersion, onChanged }: {
             return (
               <section key={g.name} className="vg-card vg-gcard">
                 <span className="vg-eyebrow">{g.name}</span>
-                <span className="vg-gval" data-tone={GRADE_TONE[grade]}>{g.score === null ? "—" : Math.round(g.score)}</span>
+                <a className="vg-gval" data-tone={GRADE_TONE[grade]} href={fileOf("html") + (g.worst_region ? "#why-" + encodeURIComponent(g.worst_region) : "#scores")} target="_blank" rel="noreferrer">{g.score === null ? "—" : Math.round(g.score)}</a>
                 <span className="vg-s">{g.worst_region ? `${g.worst_region} worst · ` : ""}{availText(g.availability)}</span>
               </section>
             );
@@ -783,7 +825,7 @@ function ReportView({ run, doc, versions, onBack, onVersion, onChanged }: {
       ) : null}
       {/* Sandboxed: the API serves it with a CSP sandbox too, so a report can run nothing. */}
       <iframe className="vg-report-frame" title={`Report ${run.task_id} ${periodText(run.period_start, run.period_end)}`}
-              sandbox="" src={fileOf("html")} data-testid="vg-report-frame" />
+              sandbox="allow-popups allow-popups-to-escape-sandbox" src={fileOf("html")} data-testid="vg-report-frame" />
       {shown ? (
         <p className="vg-note" data-testid="vg-report-appendix">
           <b>Appendix.</b> Health model: {shown.appendix.health_models.map((m) => `${m.name ?? "standard"} v${m.version ?? "?"}`).join(", ")}.

@@ -77,12 +77,12 @@ export const kitApi = {
     write<CrewTest>("/api/kit", { action: "test_crew", project_id: projectId, actor, live }, "Test crew"),
 };
 
-export type McpInventoryEntry = { source: string; name: string; state: string; server_id: string | null; properties?: { kind?: string; launcher?: string; url?: string; auth?: string; runtime_tools?: string[] } };
+export type McpInventoryEntry = { source: string; name: string; state: string; server_id: string | null; properties?: { kind?: string; launcher?: string; url?: string; auth?: string; runtime_tools?: string[]; runtime_writes?: string[] } };
 
 export const mcpApi = {
   enableImportedReads: (projectId: string, actor: string, row: McpInventoryEntry, to: { role: string } | { all_agents: true }) =>
     write<{ server_id: string }>("/api/mcp", { action: "enable_import_reads", project_id: projectId, actor,
-      source: row.source, name: row.name, url: row.properties?.url, tools: row.properties?.runtime_tools,
+      source: row.source, name: row.name, url: row.properties?.url, tools: row.properties?.runtime_tools, writes: row.properties?.runtime_writes,
       ...("role" in to ? { role: to.role } : { all_agents: true }) }, "Enable agent reads"),
   configureImport: (projectId: string, actor: string, row: McpInventoryEntry, target: string | null, url: string | null) =>
     write<{ server_id: string }>("/api/mcp", { action: "configure_import", project_id: projectId, actor, source: row.source, name: row.name, target, url }, "Connect imported server"),
@@ -249,7 +249,7 @@ export type AccessGrant = {
 export type McpServer = {
   id: string; name: string; url: string; enabled: boolean; risk_tier: number; data_boundary: string;
   description?: string | null; trusted: boolean; reachable: boolean | null; last_error?: string | null;
-  last_checked_at?: string | null; tools: { name: string; description?: string }[];
+  last_checked_at?: string | null; tools: { name: string; description?: string; "x-boss-access"?: "catalog" | "write" | "read" }[];
   tool_policy: Record<string, string>; tool_risk_overrides: Record<string, number>;
   provenance: Record<string, unknown>; publisher: Record<string, unknown>;
   auth: { type: string; header_name: string | null; set: boolean; last4: string | null;

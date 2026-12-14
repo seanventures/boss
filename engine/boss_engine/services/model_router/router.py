@@ -98,6 +98,8 @@ class RouteRequest:
     #: BOSSAPP-781: repository full name (optional) for repo-scoped outcome priors.
     repo: Optional[str] = None
 
+    reasoning_effort: Optional[str] = None
+
     def signal(self, *, prior_hint: str = "") -> TaskSignal:
         return TaskSignal(kind=self.kind, step=self.step, text=self.text,
                           task_kind=self.task_kind, repo_files=self.repo_files,

@@ -1,0 +1,159 @@
+"""Evidence-backed interpretation of a weekly run by the configured Vigil RCA agent."""
+from datetime import datetime, timezone
+
+from . import jobs
+from .agents import AgentError
+
+FIELDS = ("executive_summary", "stories")
+ASK = """Write the service team's weekly anomaly review for its on-call handoff. Analyse the supplied
+evidence yourself. Do not use a prior report, run commands, change systems or invent evidence.
+Prioritise customer symptoms and material new behaviour. Group repeat alarm-filed tickets
+describing the same event. Distinguish different mechanisms within a region. Include consequential unexplained
+metric changes even without a ticket. Do not treat temporal overlap as a cause, a weekly count as
+concurrent customers, a signal name as proof of impact, or a mitigation plan as proof of recovery.
+A dashboard threshold alone belongs in the annotations unless evidence adds operational meaning.
+Write a short executive_summary and an array of stories in priority order. Each story must have:
+title, observed (region, UTC window, measured change/baseline, units where known), impact (who
+experienced what and the evidence limit), cause (mechanism, source and competing explanations
+where relevant), recovery (action taken and what verifies recovery or remains unknown),
+next_check (specific operator action, which signal/interval or record to inspect, and what result
+would support or rule out the hypothesis), confidence (ticket-reported, corroborated, or unresolved),
+and refs (an array of exact evidence IDs from the supplied packet). Use plain English, specific
+numbers and short paragraphs. Each claim must be supported by its cited evidence; cite both
+sources when correlating. For customer attribution use only Manual or Support case filings with a
+reported symptom and matching measured behavior. Alarm-filed tickets document alarm activity. Distinguish
+the time of a filing from symptom onset and subsequent samples from preceding samples. Avoid tables within the JSON, links in prose, raw identifiers for
+customers/hosts, and boilerplate advice. Summarize material limitations. Return only JSON."""
+
+
+def packet(doc):
+    """Bound each evidence family separately; references resolve only to artifacts of this run.
+    It holds only this run's report, so in an unrestricted run no restricted region or ticket
+    reaches the model (impact.drop_restricted removed them before the report was built)."""
+    rows = {}
+    def add(key, row, names, url=None):
+        item = {k: row[k] for k in names if row.get(k) not in (None, "", [], {})}
+        if url:
+            item["url"] = url
+        rows[key] = item
+
+    probs = doc["problems"]
+    for group in ("new", "ongoing", "recurring"):
+        for problem in probs[group]:
+            card = problem.get("root_cause")
+            if isinstance(card, dict) and card.get("cause"):
+                add("rca/" + str(problem["id"]), card, ("cause", "first_failure", "impact",
+                    "confidence", "suggested_fix", "status"))
+    findings = [f for kind in ("new", "ongoing", "recurring") for p in probs[kind] for f in p["findings"]]
+    findings.extend(doc.get("pattern_shifts", []))
+    thresholds = doc.get("threshold_breaches") or {}
+    findings.extend(thresholds.get("breaches", []))
+    findings.extend(thresholds.get("spikes", []))
+    by_id = {}
+    for f in findings:
+        if f.get("id"):
+            by_id.setdefault(f["id"], {}).update(f)
+    for f in list(by_id.values())[:120]:
+        add("finding/" + str(f["id"]), f, ("signal", "signal_title", "region", "start", "end", "kind",
+            "verdict", "observed", "expected", "peak", "peak_at", "line", "unit", "duration_s"),
+            f.get("grafana_url"))
+    for i, row in enumerate(doc.get("observed_events", [])[:100]):
+        add(f"event/{i+1}", row, ("region", "signal_title", "positive_buckets", "first_ts",
+                                  "last_ts", "peak", "peak_ts"), row.get("grafana_url"))
+    for i, t in enumerate(doc.get("weekly_trends", [])[:100]):
+        add(f"trend/{i+1}", t, ("signal", "signal_title", "region", "current", "previous", "unit", "coverage",
+                                "change_pct", "excursion_days", "excursion_slots", "excursion_first", "excursion_last"),
+            t.get("excursion_url") or t.get("grafana_url"))
+        for bound, value, baseline in (("peak", "highest_series_sample", "previous_series_max"),
+                                       ("trough", "lowest_series_sample", "previous_series_min")):
+            if t.get(bound + "_ts") is not None:
+                when = datetime.fromtimestamp(t[bound + "_ts"], timezone.utc).isoformat()
+                add(f"trend/{i+1}/{bound}", {**t, "start": when},
+                    ("signal_title", "region", "unit", "series", "start", value, baseline),
+                    t.get(bound + "_url"))
+    incidents = sorted(doc.get("incidents", []), key=lambda t: (
+        not t.get("reported_impact"), not t.get("reported_cause"), t.get("severity") or 9, t["key"]))
+    for t in incidents[:100]:
+        add("ticket/" + t["key"], t, ("title", "regions", "created_at", "started_at", "ended_at",
+            "reported_impact", "reported_cause", "mitigation", "metric_matches", "channel"), t.get("url"))
+        for name in ("alarm_checks", "entity_matches", "window_evidence"):
+            if t.get(name):
+                rows["ticket/" + t["key"]][name] = [{k: v for k, v in item.items() if k != "grafana_url"}
+                                                  for item in t[name][:3]]
+    for t in (doc.get("upstream_review") or {}).get("rows", [])[:40]:
+        add("upstream/" + t["key"], t, ("title", "regions", "roles", "support", "created_at"), t.get("url"))
+    for i, change in enumerate(doc.get("changes", [])[:40]):
+        add(f"change/{i+1}", change, ("at", "title", "service", "region", "kind"), change.get("url"))
+    for c in doc.get("appendix", {}).get("coverage", []):
+        rows["coverage/" + c["region"]] = {"signals": c.get("signals"), "failed": len(c.get("signals_failed") or []),
+                                           "collected_series": c.get("series"), "skipped_series": len(c.get("skipped") or [])}
+    return rows
+
+
+def source(ref, record):
+    label = ref.split("/", 1)[1]
+    if record.get("signal_title") or record.get("signal"):
+        label = " · ".join(str(part) for part in (record.get("region"),
+                            record.get("signal_title") or record.get("signal"), record.get("start")) if part)
+    return {"ref": ref, "label": label, "url": record.get("url", "")}
+
+
+def validated(answer, records):
+    from .redact import line
+    result = {"engine": answer.engine, "model": answer.model, "agent_run_id": answer.agent_run_id,
+              "tokens": answer.prompt_tokens + answer.completion_tokens, "usd": answer.cost_usd}
+    if answer.engine == "scripted":
+        return {**result, "status": "simulated", "reason": "The scripted test engine ran. A live model review is still needed."}
+    stories = answer.fields.get("stories")
+    summary = answer.fields.get("executive_summary")
+    if answer.status != "completed" or not isinstance(stories, list) or not stories or not isinstance(summary, str) or not summary.strip():
+        return {**result, "status": "incomplete", "reason": line(answer.reason or "The model did not return a complete evidence review.")[:300]}
+    clean = []
+    for story in stories:
+        keys = ("title", "observed", "impact", "cause", "recovery", "next_check", "confidence")
+        if not isinstance(story, dict) or not all(isinstance(story.get(k), str) and story[k].strip() for k in keys):
+            break
+        refs = story.get("refs")
+        if not isinstance(refs, list) or not refs or not all(isinstance(k, str) and k in records for k in refs):
+            break
+        if story["confidence"] not in ("ticket-reported", "corroborated", "unresolved"):
+            break
+        clean.append({**{k: line(story[k]) for k in keys},
+                      "sources": [source(k, records[k]) for k in dict.fromkeys(refs)]})
+    if len(clean) != len(stories):
+        return {**result, "status": "incomplete", "reason": "The model returned an incomplete finding or an unknown evidence reference."}
+    return {**result, "status": "completed", "summary": line(summary), "stories": clean}
+
+
+def generate(connection, app_settings, project, run_id, doc, rc):
+    from ..services.workflow_capability_runner import CapabilityWaitError
+    from .rootcause import ESTIMATE_USD
+    records = packet(doc)
+    if not any(not k.startswith("coverage/") for k in records):
+        return {"status": "unavailable", "reason": "No metric or ticket evidence was collected for the weekly review."}
+    # Its own key family (":weekly:"), so its spend is its own step's in the run's cost
+    # breakdown; it shares the root-cause budget (spent_on both).
+    key = run_id + ":weekly:review"
+    state = jobs.state(connection, project, key, FIELDS)
+    if state["status"] == "ended":
+        return validated(state["answer"], records)
+    if state["status"] == "none":
+        spent = (jobs.spent_on(connection, project, run_id + ":rc:")["usd"]
+                 + jobs.spent_on(connection, project, run_id + ":weekly:")["usd"])
+        if spent + ESTIMATE_USD > rc.budget_usd:
+            return {"status": "unavailable", "reason": "The configured RCA budget cannot admit the weekly review."}
+        try:
+            jobs.admit(connection, app_settings, project, key=key, role="root_cause", engine=rc.engine,
+                       model=rc.model, ask=ASK, facts={"period": doc["period"], "findings": {
+                           "records": {k: {n: v for n, v in row.items() if n != "url"}
+                                       for k, row in records.items()},
+                           "reverse_ticket_counts": doc.get("ticket_validation", {}).get("counts", {}),
+                           "coverage_notes": [*(doc.get("ticket_coverage") or {}).get("notes", []),
+                                              *(doc.get("upstream_review") or {}).get("notes", [])],
+                           "scope": "Selected findings and incident excerpts. An omitted record does not establish absence."}},
+                       produces=FIELDS, max_steps=2)
+        except jobs.EngineBusy:
+            pass
+        except AgentError as error:
+            return {"status": "unavailable", "reason": str(error)[:300]}
+    raise CapabilityWaitError("Waiting for Vigil's weekly evidence review", wait_seconds=jobs.WAIT_SECONDS, kind="agent_run")

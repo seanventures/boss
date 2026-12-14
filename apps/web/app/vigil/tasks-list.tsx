@@ -16,7 +16,7 @@ import { ArrowLeft, ArrowCounterClockwise, ArrowRight, Flask, FlowArrow, Pause, 
 
 import { Empty, Skeleton } from "../infra/kit";
 import {
-  periodText, selectorText, shortDate, taskRunsUrl, taskUrl, taskVersionsUrl, tasksUrl,
+  periodText, selectorText, shortDate, taskRunsUrl, taskUrl, taskVersionsUrl, tasksUrl, workflowParams, workflowRunParams,
   type ScheduleAuthority, type StartedRun, type TaskRun, type VigilTask,
 } from "../../lib/vigil";
 import { Btn, Card, GradePill, Pill, ReadError, useHere, useVigilRead } from "./kit";
@@ -26,6 +26,7 @@ import { useIdentity } from "../../components/identity/identity-provider";
 import { vgWrite } from "./write";
 import { couldNot } from "../../lib/action-result";
 import { GettingStarted } from "./getting-started";
+import { SampleTaskCard } from "./sample-task";
 
 export function TasksTab({ selected, onRun, onNew, onSelect }: {
   projectId: string; selected: string | null; onRun: (runId: string | null, workflowRunId?: string | null) => void; onNew: () => void;
@@ -58,6 +59,7 @@ export function TasksTab({ selected, onRun, onNew, onSelect }: {
           </div>
         </section>
       )}
+      <SampleTaskCard opsProjectId={all[0]?.project_id ?? null} onUsed={(id) => { tasks.refresh(); onSelect(id); }} />
     </div>
   );
 }
@@ -196,6 +198,9 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
         <Pill tone={t.status === "active" ? "ok" : "mut"}>{t.status === "active" ? "Active" : t.status === "paused" ? "Paused" : "Archived"}</Pill>
         <span className="vg-sub">v{t.version} · {t.schedule ? t.schedule.describes : "on demand"}</span>
         <span className="vg-spacer" />
+        <a className="button secondary vg-sm" data-testid="vg-task-workflow" href={here(workflowParams(t.project_id))}
+           title="The workflow every run of this task follows: its steps, versions and runs (Operations project)">
+          <FlowArrow size={15} aria-hidden />View workflow</a>
         <Btn icon={Play} primary permission="vigil:manage" busy={busy === "run"} testId="vg-task-run"
              onClick={() => act("run", `${taskUrl(t.id)}/run`, {}, "Run now", "Started for the latest period")}>Run now</Btn>
         <Btn icon={Repeat} permission="vigil:manage" busy={busy === "rerun"} testId="vg-task-rerun"
@@ -214,6 +219,7 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
           <dl className="vg-kv">
             <dt>Regions</dt><dd>{selectorText(d?.region_selector)}</dd>
             <dt>Period</dt><dd>{d?.period?.days ?? 7} days</dd>
+            <dt>Metric sampling interval</dt><dd>{(d?.period?.step_s ?? 300) / 60} min</dd>
             <dt>Health model</dt><dd>Standard{d?.health_model?.skills?.length ? ` + ${d.health_model.skills.length} skill(s)` : ""}</dd>
             <dt>Goes to</dt><dd>HTML report{d?.outputs?.confluence ? `, Confluence space ${d.outputs.confluence.space} (approved by a person)` : ""}</dd>
             <dt>Kept for</dt><dd>{d?.retention_days ?? "—"} days</dd>
@@ -243,7 +249,7 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
         {!(runs.data?.runs ?? []).length ? <p className="vg-note">No runs yet. Run now covers the latest period.</p> : (
           <div className="vg-table-wrap">
             <table className="vg-table">
-              <thead><tr><th>Started</th><th>Why</th><th>Period</th><th>State</th><th>Found</th><th /></tr></thead>
+              <thead><tr><th>Started</th><th>Why</th><th>Period</th><th>State</th><th>Found</th><th>Workflow run</th><th /></tr></thead>
               <tbody>
                 {(runs.data?.runs ?? []).map((r) => (
                   <tr key={r.workflow_run_id} data-testid={`vg-task-run-${r.workflow_run_id}`} data-clickable="true"
@@ -255,6 +261,10 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
                     <td><Pill tone={r.vigil_status === "complete" ? "ok" : r.vigil_status === "failed" || r.workflow_status === "failed" ? "bad" : "info"}>
                       {r.vigil_status ?? r.workflow_status ?? "starting"}</Pill></td>
                     <td className="vg-s">{r.vigil_status === "complete" ? countsText(r.counts) : "—"}</td>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      <a className="text-link vg-mono" data-testid={`vg-task-run-wfr-${r.workflow_run_id}`} href={here(workflowRunParams(t.project_id, r.workflow_run_id))}
+                         title="This run in Workflows: every step, its inputs and outputs">{r.workflow_run_id}</a>
+                    </td>
                     <td onClick={(e) => e.stopPropagation()}>
                       <Btn icon={ArrowRight} testId={`vg-task-run-open-${r.workflow_run_id}`} title="Its steps, time, tokens and region lanes, live while it runs"
                            onClick={() => onRun(r.vigil_run_id, r.workflow_run_id)}>Open</Btn>

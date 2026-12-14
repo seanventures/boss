@@ -56,18 +56,29 @@ def cli_text_default() -> bool:
     return (os.environ.get(FLAG) or "").strip().lower() not in _OFF_WORDS
 
 
-def found_in_trace(trace: Iterable[Mapping]) -> set:
-    """Every tool name a `find_tools` call in `trace` returned — the one reading of a trace both
-    loops use (the kernel's RunState.trace and EngineAgent's own list carry the same
-    tool/result rows)."""
-    out: set = set()
-    for entry in trace:
-        if entry.get("tool") != FIND_TOOLS:
+#: Tools whose results NAME tools that join the run's offer: the registry's `find_tools`, and
+#: the agent step's search over its own large MCP catalogue (agent_loop.SEARCH_TOOLS).
+FINDERS = frozenset({FIND_TOOLS, "search_connected_tools"})
+
+
+def found_in_order(trace: Iterable[Mapping]) -> list:
+    """Every tool name a finder call in `trace` returned, in the order first found."""
+    out: dict = {}
+    for entry in trace or ():
+        if not isinstance(entry, Mapping) or entry.get("tool") not in FINDERS:
             continue
         result = entry.get("result")
         if isinstance(result, Mapping):
-            out.update(str(name) for name in (result.get("names") or []))
-    return out
+            for name in result.get("names") or []:
+                out.setdefault(str(name), None)
+    return list(out)
+
+
+def found_in_trace(trace: Iterable[Mapping]) -> set:
+    """Every tool name a finder call (`find_tools`, an agent step's catalogue search) in `trace`
+    returned — the one reading of a trace both loops use (the kernel's RunState.trace and
+    EngineAgent's own list carry the same tool/result rows)."""
+    return set(found_in_order(trace))
 
 
 def found_names(state: RunState) -> set:

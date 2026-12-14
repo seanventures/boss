@@ -27,9 +27,13 @@ class Entry(BaseModel):
     launcher: Literal["uvx", "uv", "npx", "node", "node_repl", "python", "python3", "docker", "bash", "sh"] | None = None
     runtime_tools: list[Annotated[str, Field(pattern=NAME)]] = Field(default_factory=list, max_length=256)
 
+    runtime_writes: list[Annotated[str, Field(pattern=NAME)]] = Field(default_factory=list, max_length=256)
+
     @model_validator(mode="after")
     def portable(self):
-        if self.runtime_tools and not (self.kind == "stdio" and self.url):
+        if set(self.runtime_writes).intersection(self.runtime_tools):
+            raise ValueError("Read and write grants must be distinct.")
+        if (self.runtime_tools or self.runtime_writes) and not (self.kind == "stdio" and self.url):
             raise ValueError("Tool profiles require a workstation endpoint.")
         if self.kind == "https" or (self.kind == "stdio" and self.url):
             if self.kind == "stdio" and self.auth != "oauth":
@@ -255,7 +259,7 @@ def configure(connection, settings, project, actor, source, name, target, url, o
 
 
 def enable_workstation_reads(connection, settings, project, actor, source, name, url, tools, role=None, *,
-                             all_agents=False, owner=None):
+                             all_agents=False, owner=None, writes=()):
     """Review the published reads and grant a role or the current crew, preserving explicit opt-outs."""
     if all_agents == bool(role):
         # Nobody by default (review of #409): one named agent, or every agent said explicitly.
@@ -267,6 +271,9 @@ def enable_workstation_reads(connection, settings, project, actor, source, name,
     if (not entry or entry.kind != "stdio" or entry.auth != "oauth" or entry.url != url
             or not tools or set(tools) != set(entry.runtime_tools)):
         raise ValueError("The workstation profile changed. Refresh and review its endpoint and tools.")
+    if writes and set(writes) != set(entry.runtime_writes):
+        raise ValueError("The workstation write profile changed. Review the published actions.")
+    granted_tools = sorted(set(tools) | set(writes))
     prior = connection.execute(text("""SELECT binding FROM mcp_inventory_entries
         WHERE project_id=:p AND source=:s AND name=:n"""), {"p":project,"s":source,"n":name}).mappings().first()
     servers = mcp_registry.list_mcp_servers(connection, project)
@@ -289,6 +296,8 @@ def enable_workstation_reads(connection, settings, project, actor, source, name,
                 or overrides.get(tool, 0) != 0 or mcp_registry.tool_quarantined(server, tool)):
             raise ValueError(f"Review the existing policy for {tool} in Tools before enabling access.")
         overrides[tool] = 0
+    for tool in writes:
+        overrides[tool] = max(2, overrides.get(tool, server.get("risk_tier") if server.get("risk_tier") is not None else 2))
     if not server["trusted"]:
         mcp_registry.review_mcp_server(connection, project, sid, actor=actor)
     if overrides != server.get("tool_risk_overrides"):
@@ -304,11 +313,20 @@ def enable_workstation_reads(connection, settings, project, actor, source, name,
                                         "ORDER BY role_key"), {"p": project}).scalars().all()
         excluded = seed_exclusions.excluded(connection, project, "role_skill")
         for role_key in roles:
-            if role_key in assigned or agents.role_mcp_subject(role_key, server["name"]) in excluded:
+            if agents.role_mcp_subject(role_key, server["name"]) in excluded:
                 continue
-            agents.grant_mcp(connection, project, actor=actor, role_key=role_key, mcp_server_id=sid, tools=tools)
-    elif role not in assigned or (assigned[role] and not set(tools).issubset(assigned[role])):
-        allowed = sorted(set(tools).union(assigned.get(role, [])))
+            if role_key in assigned:
+                # This explicit review adds only the published set shown to the administrator.
+                # Only the reviewed WRITES are added (ent review should-fix 2): a read an admin
+                # removed from this role stays removed; `current | granted_tools` re-added it.
+                current = assigned[role_key]
+                if current and writes and not set(writes).issubset(current):
+                    agents.grant_mcp(connection, project, actor=actor, role_key=role_key, mcp_server_id=sid,
+                                     tools=sorted(set(current) | set(writes)))
+                continue
+            agents.grant_mcp(connection, project, actor=actor, role_key=role_key, mcp_server_id=sid, tools=granted_tools)
+    elif role not in assigned or (assigned[role] and not set(granted_tools).issubset(assigned[role])):
+        allowed = sorted(set(granted_tools).union(assigned.get(role, [])))
         agents.grant_mcp(connection, project, actor=actor, role_key=role, mcp_server_id=sid, tools=allowed)
     _store(connection, project, source, entry, state, server, prior)
     return sid

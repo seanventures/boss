@@ -70,6 +70,31 @@ def test_no_breach_is_said_not_left_blank():
         assert "No signal crossed a Sev2 or Sev3 threshold line in this period." in out
 
 
+def test_every_renderer_also_annotates_the_metric_with_the_alert():
+    """The enterprise addition: a per-metric "Alert annotations" line, beside the table."""
+    doc = _doc([_finding("f2", 2, "ap-south-1", 5 * DAY, 5400, 2.4, 1.0)])
+    for out in (html.render(doc), markdown.render(doc), confluence.render(doc)):
+        assert "Alert annotations" in out
+        assert "Sev2 in ap-south-1, above 1 for 1 h 30 min" in out
+
+
+def test_no_empty_alert_annotation_section():
+    doc = _doc([])
+    for out in (html.render(doc), markdown.render(doc), confluence.render(doc)):
+        assert "No metric findings" in out
+        assert "Alert annotations" not in out
+
+
+def test_spikes_and_ticket_spikes_are_listed_in_every_renderer():
+    spike = {**_finding("sp", 2, "na-east-1", DAY, 300, 0.2, 0.05), "kind": "spike"}
+    doc = _doc([spike])
+    doc["customer_impact_spikes"] = [{"start": "2026-12-08T10:00:00Z", "count": 9,
+                                      "usual_per_hour": 1.5, "common_words": ["login"]}]
+    for out in (html.render(doc), markdown.render(doc), confluence.render(doc)):
+        assert "One-bucket spikes (shown, never incidents)" in out and "na-east-1" in out
+        assert "Ticket spikes no problem explains" in out and "9 tickets (usually 1.5/h)" in out
+
+
 def test_sev2_and_sev3_lines_come_from_the_signals_thresholds():
     got = sparkline.threshold_lines([
         {"value": None, "color": "green"}, {"value": 0.5, "color": "orange"},
@@ -145,3 +170,14 @@ def test_one_bucket_spikes_are_listed_apart_and_counted():
     assert [b["id"] for b in tb["breaches"]] == ["f2"]
     assert [b["id"] for b in tb["spikes"]] == ["sp"] and tb["spikes"][0]["spike"] is True
     assert tb["counts"] == {"sev2": 1, "sev3": 0, "spikes": 1}
+
+
+def test_extreme_two_bucket_excursion_remains_visible_below_persistence():
+    import numpy as np
+    from boss_engine.vigil.detect.threshold import Lines, detect
+    for direction, values, line in [("up", [0, 350, 800, 0], 200),
+                                    ("down", [100, 19, 8, 100], 40)]:
+        breaches, bursts = detect(np.array(values), Lines(line, None, direction), n=3, m=4, merge_gap=0)
+        assert not breaches
+        burst, = bursts
+        assert (burst.s, burst.e, burst.peak) == (1, 2, 2)

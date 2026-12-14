@@ -249,3 +249,139 @@ def test_personal_reads_beyond_the_cap_are_deferred_before_any_receipt(monkeypat
     with pytest.raises(mcp_registry.PersonalReadDeferred):
         mcp_registry.call_tool_with_receipt(None, settings, "p", server, "search", {},
                                             dedupe_key="k", tenant_scope=("o", "w"))
+
+def test_ranked_catalog_reaches_every_granted_tool_and_update():
+    toolset = object.__new__(agent_loop.AgentStepToolSet)
+    names = [f"mcp_test_read_{i}" for i in range(51)] + ["mcp_jira_update_issue"]
+    toolset.mcp_catalog = {name: {"function": {"name": name, "description": ""}} for name in names}
+    assert toolset.catalog_page("update issue", 0)["tools"] == ["mcp_jira_update_issue"]
+    pages = [toolset.catalog_page("", i)["tools"] for i in range(0, len(names), 12)]
+    assert [name for page in pages for name in page] == sorted(names)
+
+
+def test_connected_write_holds_arguments_and_rechecks_tool_grant(configured, monkeypatch):
+    ctx, server, calls = configured
+    name = "mcp_tickets_jira_update_issue"
+    tool = {"name": "jira_update_issue", "x-boss-access": "write"}
+    server.update(url="https://tickets.example/mcp", tools=[tool], granted_tools=[tool["name"]])
+    flags = {"agent_step": {"role_key": "helm", "mcp_server_ids": [server["id"]]}}
+    run = {"project_id": "p", "finalize_ctx": flags, "step": 1}
+    toolset = object.__new__(agent_loop.AgentStepToolSet)
+    vars(toolset).update(connection=None, settings=ctx.settings, run=run, run_id="run_fixture",
+                         project_id="p", task_id=None, mcp_map={name: (server, tool)}, skill_map={},
+                         repo_map={}, openai_schemas=[], occupied=set(), skill_resolution={}, bounded=True,
+                         threshold=3, on_demand_loader=None, waiter=None, dev_autonomy=True)
+    monkeypatch.setattr(agent_loop, "_open_hold_interrupt", lambda *args, **kwargs: "decision_fixture")
+    monkeypatch.setattr(agent_loop, "emit_event", lambda *args, **kwargs: None)
+    args = {"key": "TEST-1", "summary": "Changed"}
+    result, held, _ = toolset.dispatch(name, args, step=1, flags=flags, ledger=agent_loop.Ledger.load(None))
+    assert result["status"] == "deferred_for_approval"
+    assert held["decision_id"] == "decision_fixture" and held["args"] == args and not calls
+    server["granted_tools"] = ["read_ticket"]
+    refused = agent_loop._execute_approved(None, ctx.settings, run, "run_fixture", held, "decision_fixture")
+    assert refused["status"] == "denied" and not calls
+    server["granted_tools"] = [tool["name"]]
+    monkeypatch.setattr(agent_loop, "auth_headers", lambda *args: {})
+    monkeypatch.setattr(agent_loop, "MCPClient", lambda settings: SimpleNamespace(list_tools=lambda *a, **kw: [tool]))
+    result = agent_loop._execute_approved(None, ctx.settings, run, "run_fixture", held, "decision_fixture")
+    assert result["status"] == "succeeded"
+    assert len(calls) == 1 and calls[0]["approved_by"] == "decision_fixture"
+
+
+def test_connected_action_resume_keeps_original_person(configured, monkeypatch):
+    ctx, _, calls = configured
+    run = {"status": "awaiting_approval", "project_id": "p", "finalize_ctx": {"agent_step": {
+        "mcp_only": True, "requester": "usr_someone_else", "role_key": "helm"}}}
+    monkeypatch.setattr(agent_loop, "load_agent_run", lambda *args: run)
+    result = agent_loop.resume_agent_run(None, ctx.settings, "run_fixture")
+    assert result["status"] == "denied" and not calls
+
+
+def test_personal_connector_grant_is_scoped_and_pinned_on_resume(monkeypatch):
+    from dataclasses import replace
+    from datetime import datetime, timezone
+    from boss_engine.identity import delegation, grants, lineage, runs
+
+    actor = lineage.Acting("usr_alice", "org_test")
+    context = SimpleNamespace(is_human_session=True, principal=SimpleNamespace(id="usr_alice"), ambient=None)
+    monkeypatch.setattr(lineage, "current", lambda: actor)
+    monkeypatch.setattr(lineage, "current_context", lambda: context)
+    monkeypatch.setattr(runs, "agent_for_role", lambda *a: "agt_helm")
+    base = delegation.DelegationGrant(
+        id="dlg_tickets", org_id=actor.org_id, user_principal_id=actor.principal_id,
+        agent_ids=("agt_helm",), permissions=connection_credentials.CONNECTED_ACTION_SCOPE,
+        project_ids=("project",), resources={"mcp": {"as_user": True, "servers": ["tickets"]}},
+        allow_subdelegation=False, allowed_children=(), max_depth=1, status=delegation.GrantStatus.ACTIVE,
+        created_at=datetime.now(timezone.utc), expires_at=None)
+    rows = [base]
+    monkeypatch.setattr(grants, "for_person", lambda *a, **kw: rows)
+    step = {"mcp_only": True, "requester": "usr_alice", "role_key": "helm", "mcp_server_ids": ["tickets"]}
+    select = connection_credentials.connected_action_grant
+    assert connection_credentials.CONNECTED_ACTION_SCOPE == {"skill:invoke"}
+    assert agent_loop._agent_tool_permission("search_connected_tools", mcp_map={}, repo_map={},
+                                            skill_map={}, on_demand_loader=None) == "skill:invoke"
+    assert select(None, "project", step).grant_id == base.id
+    assert select(None, "other", step) is None
+    assert select(None, "project", {**step, "mcp_server_ids": ["other"]}) is None
+    assert select(None, "project", {**step, "requester": "usr_bob"}) is None
+    assert select(None, "project", step, resume=True) is None
+    step["account_grant_id"] = base.id
+    assert select(None, "project", step, resume=True).grant_id == base.id
+    rows[:] = [replace(base, status=delegation.GrantStatus.REVOKED), replace(base, id="dlg_new")]
+    assert select(None, "project", step, resume=True) is None
+    rows[:] = [replace(base, authority_kind="captain"), replace(base, task_run_id="pending:test"),
+               replace(base, agent_ids=("agt_other",))]
+    assert select(None, "project", step) is None
+    rows[:] = [base]
+    context.is_human_session = False
+    assert select(None, "project", step) is None
+
+
+def test_personal_signin_failure_does_not_hide_server_from_other_users():
+    from datetime import datetime, timezone
+    down = {"reachable": False, "last_checked_at": datetime.now(timezone.utc).isoformat()}
+    assert mcp_registry.known_unreachable({**down, "last_error": "TimeoutError: server unavailable"})
+    for reason in ["CredentialUnavailable: delegation required", "CredentialNeedsReauth: sign in"]:
+        assert not mcp_registry.known_unreachable({**down, "last_error": reason})
+
+
+def test_background_resume_needs_original_mint_and_live_grant(monkeypatch):
+    from boss_engine.identity import grants, runs
+    cred = connection_credentials
+    monkeypatch.setattr(cred, "principal_from_context", lambda *a: cred.CredentialPrincipal())
+    monkeypatch.setattr(runs, "agent_for_role", lambda *a: "agt_helm")
+    grant = SimpleNamespace(user_principal_id="usr_a", org_id="org_a", task_run_id=None, authority_kind=None)
+    monkeypatch.setattr(grants, "load", lambda *a, **kw: grant)
+    live = [True]
+    monkeypatch.setattr(grants, "covers", lambda *a, **kw: live[0])
+    org = [None]
+    class DB:
+        engine = object()
+        def execute(self, query, params):
+            if "approved_by" in str(query):
+                # ent/authz-fixes #1: the resume reads who approved the held write — its
+                # requester here.
+                assert params == {"d": "dec_a", "p": "p"}
+                return SimpleNamespace(scalar=lambda: "usr_a")
+            assert params == {"run": "run_ag:arun_test", "grant": "dlg_a", "person": "usr_a",
+                              "project": "p", "instance": "agt_helm#run_ag:arun_test"}
+            return SimpleNamespace(scalar=lambda: org[0])
+    calls = []
+    @contextmanager
+    def mint(engine, **kw):
+        assert kw["scope"] == cred.CONNECTED_ACTION_SCOPE
+        calls.append(kw["acting"].grant_id)
+        yield object()
+    monkeypatch.setattr(runs, "delegated", mint)
+    step = {"requester": "usr_a", "account_grant_id": "dlg_a", "role_key": "helm"}
+    def permitted(worker=True):
+        with cred.connected_resume(DB(), "p", "arun_test", step, worker=worker,
+                                   decision_id="dec_a") as allowed:
+            return allowed
+    assert not permitted()
+    org[0] = "org_a"
+    assert not permitted(worker=False)
+    assert permitted()
+    live[0] = False
+    assert not permitted()
+    assert calls == ["dlg_a"]

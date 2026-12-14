@@ -166,7 +166,7 @@ KNOBS: dict[str, dict[str, Any]] = {
                "explains, is reported on its own: customers felt something the metrics missed."},
     "impact.max_tickets": {
         "label": "Tickets read per run", "lo": 1, "hi": 5000, "step": 50,
-        "doc": "At most this many tickets are read for a period, newest first."},
+        "doc": "The report caps its ticket inventory here and prioritizes known high-severity tickets when merging sources."},
     "holidays": {
         "label": "Public holidays",
         "doc": "Dates (YYYY-MM-DD) when lower traffic is expected. A drop on one of these days "
@@ -181,11 +181,13 @@ KNOBS: dict[str, dict[str, Any]] = {
                "deterministic checks, set apart from BOSS's global routing."},
     "validator.model": {
         "label": "Validator model",
-        "doc": "The model that engine uses for validation. Empty: the engine's default."},
+        "doc": "The model that engine uses for validation. Empty uses the engine's default. An explicit Codex report model uses high reasoning."},
     "validator.adjudicate": {
         "label": "Agent settles disagreements",
         "doc": "On: when the checks disagree, the validator agent decides. Off: the finding is "
-               "marked inconclusive and no model is called."},
+               "marked inconclusive and no model is called. Spends tokens on every run that has "
+               "disagreements: one agent call per undecided finding (agreed findings and "
+               "previews cost nothing)."},
     "root_cause.engine": {
         "label": "Root-cause engine",
         "doc": "The coding agent that investigates problems, with the repos, logs and hosts the "
@@ -193,14 +195,25 @@ KNOBS: dict[str, dict[str, Any]] = {
                "example Codex."},
     "root_cause.model": {
         "label": "Root-cause model",
-        "doc": "The model that engine uses for root cause. Empty: the engine's default."},
+        "doc": "The model that engine uses for root cause. Empty uses the engine's default. An explicit Codex report model uses high reasoning."},
+    "root_cause.weekly_analysis": {"label": "Model-written weekly evidence review",
+        "doc": "The root-cause model reads the week's metrics and incident evidence (ticket "
+               "reported impact, cause and mitigation, redacted) and writes the review before "
+               "publication. Spends tokens on every weekly run: one agent run, typically "
+               "$0.10-0.50, within the root-cause budget. Off: metrics-only report, $0."},
+    "root_cause.analyze_previews": {"label": "Include model analysis in weekly previews",
+        "doc": "Run the same weekly review in a preview (dry run) too. Off by default, so a "
+               "preview costs $0; on, every preview spends tokens like a weekly run, within "
+               "the root-cause budget."},
     "root_cause.auto_severity": {
         "label": "Investigate on its own from severity", "lo": 0, "hi": 100, "step": 1,
         "doc": "Confirmed problems at or above this severity get a root cause without anyone "
-               "asking. The rest wait for a click."},
+               "asking. The rest wait for a click. Spends tokens on every run with such a "
+               "problem: one agent run each, up to the per-run cap and budget."},
     "root_cause.max_per_run": {
         "label": "Automatic root causes per run", "lo": 0, "hi": 50, "step": 1,
-        "doc": "At most this many root causes start on their own in one run."},
+        "doc": "At most this many root causes start on their own in one run (each spends "
+               "tokens; 0 means none start on their own)."},
     "root_cause.budget_usd": {
         "label": "Root-cause budget per run", "unit": "USD", "lo": 0, "hi": 100000, "step": 1,
         "doc": "Root-cause spend in one run stops at this amount. Empty: the task's budget."},

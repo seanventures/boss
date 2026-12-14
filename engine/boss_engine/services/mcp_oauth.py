@@ -431,7 +431,8 @@ def prepare(begin: Begin, settings: Any, project_id: str, server_id: str, *, red
     manual = current.get("client_source") == "manual" and current.get("client_id")
     same_as = current.get("authorization_server") == meta["authorization_server"]
     reusable = (current.get("client_source") == "dynamic" and current.get("client_id") and same_as
-                and current.get("client_redirect_uri") == redirect_uri)
+                and current.get("client_redirect_uri") == redirect_uri
+                and set((current.get("scope") or "").split()) == set((meta.get("scope") or "").split()))
     secret_ref: Optional[dict[str, Any]] = None
     cimd = (client_metadata_url(redirect_uri)
             if meta.get("client_id_metadata_document_supported") else None)

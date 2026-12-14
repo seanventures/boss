@@ -10,7 +10,7 @@ from __future__ import annotations
 from html import escape
 from typing import Any, Mapping, Optional
 
-from . import sparkline
+from . import sparkline, weekly
 
 GRADE_CLASS = {"Healthy": "g-ok", "Watch": "g-watch", "At risk": "g-risk",
                "Unhealthy": "g-bad", "Unknown": "g-unknown"}
@@ -143,7 +143,7 @@ def _problem(p: Mapping[str, Any]) -> str:
     rc_html = root_cause_html(p.get("root_cause"))
     rows = "".join(
         f"<tr><td>{_e(f['region'])}</td><td>{_e(f['service'])}</td><td>{_e(f['signal'])}</td>"
-        f"<td>{_e(f['kind'])} {_e(f['direction'])}</td><td>{_e(f['start'])}</td>"
+        f"<td>{_e(f['kind'])} {_e(f['direction'])}</td><td>{weekly.window(f)}</td>"
         f"<td>{_e(f['severity'])}</td><td>{_verdict(f['verdict'])}</td></tr>"
         for f in p.get("findings") or [])
     return (
@@ -165,7 +165,7 @@ def render(doc: Mapping[str, Any]) -> str:
     title = f"{doc['task'].get('name') or 'Health & anomaly report'} · v{doc['version']}"
     out = ["<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">",
            '<meta name="viewport" content="width=device-width,initial-scale=1">',
-           f"<title>{_e(title)}</title><style>{CSS}</style></head><body><main>",
+           f"<title>{_e(title)}</title><style>{CSS}{weekly.CSS}</style></head><body><main>",
            f"<h1>{_e(title)}</h1>",
            f'<p class="muted">{_e(doc["period"]["start"])} → {_e(doc["period"]["end"])} · '
            f'generated {_e(doc.get("generated_at"))} · available until '
@@ -178,7 +178,7 @@ def render(doc: Mapping[str, Any]) -> str:
     # 1. Fleet health
     out.append("<h2>Fleet health</h2><div class=\"row\">")
     out.append(f'<div class="card kpi"><div class="muted">Grade</div><div class="v">'
-               f'{_grade(f["grade"])}</div><div class="muted">score {_num(f["score"])}</div></div>')
+               f'{_grade(f["grade"])}</div><div class="muted"><a href="#scores">Score {_num(f["score"])} · why?</a></div></div>')
     out.append(f'<div class="card kpi"><div class="muted">Availability</div><div class="v">'
                f'{_pct(f["availability"])}</div><div class="muted">last week '
                f'{_pct(f["availability_last_week"])} · 4-week avg '
@@ -186,13 +186,26 @@ def render(doc: Mapping[str, Any]) -> str:
     out.append(f'<div class="card kpi"><div class="muted">Regions</div><div class="v">'
                f'{f["regions_collected"]}/{f["regions_total"]}</div><div class="muted">collected'
                f'</div></div></div>')
+    cases = weekly.correlations(doc)
+    targets = weekly.region_targets(doc)
+    out.append(weekly.navigation(bool(cases)))
+    out.append(weekly.section("scores"))
+    for region in doc.get("appendix", {}).get("coverage", []):
+        failed = len(region.get("signals_failed") or [])
+        if region.get("skipped"):
+            out.append(f"<p><b>Detection coverage</b> · {_e(region['region'])} · "
+                       f"{len(region['skipped'])} of {_e(region.get('series', 'unknown'))} collected "
+                       "series were skipped by statistical detection. See the coverage evidence for reasons.</p>")
+        if failed:
+            out.append(f"<p><b>Incomplete signal coverage</b> · {_e(region['region'])} · "
+                       f"{failed} of {_e(region.get('signals', doc['appendix']['method'].get('signals', failed)))} signals failed collection.</p>")
     if f["not_collected"]:
         out.append("<p><b>Not collected:</b> " + ", ".join(
             f"{_e(n['region'])} ({_e(n['reason'])})" for n in f["not_collected"]) + "</p>")
     if f.get("why"):
         out.append('<p class="muted">' + _e("; ".join(f["why"])) + "</p>")
 
-    # 1b. Threshold breaches (Sev2/Sev3 lines crossed), right after the KPIs
+    # 1b. Threshold breaches (Sev2/Sev3 lines crossed), right after the KPIs (P1)
     from . import breaches as br
 
     out.append(f'<h2 id="threshold-breaches">{_e(br.HEADING)}</h2>'
@@ -205,25 +218,53 @@ def render(doc: Mapping[str, Any]) -> str:
             + "</table></div>")
     else:
         out.append(f'<p class="muted">{_e(br.EMPTY)}</p>')
+    spikes = br.spike_rows(doc)
+    if spikes:
+        out.append(f"<h3>{_e(br.SPIKES_HEADING)}</h3>" + '<div class="scroll"><table><tr>' + "".join(
+            f"<th>{_e(c)}</th>" for c in br.SPIKE_COLUMNS) + "</tr>" + "".join(
+            "<tr>" + "".join(f"<td>{_e(v)}</td>" for v in r) + "</tr>" for r in spikes)
+            + "</table></div>")
 
     # 2. Region groups
     out.append("<h2>Region groups</h2><div class=\"scroll\"><table><tr><th>Group</th>"
                "<th>Grade</th><th>Score</th><th>Worst region</th><th>Availability (data)</th>"
                "<th>Availability (control)</th><th>Why</th></tr>")
+    known_regions = {r["region"] for r in doc.get("regions", [])}
     for g in doc["groups"]:
+        group_score = _num(g["score"])
+        if g.get("worst_region") in known_regions:
+            region = g["worst_region"]
+            target = next((ident for _, ident in targets.get(region, {})), "region-" + region)
+            group_score = f'<a href="#{_e(target)}">{group_score}</a>'
         out.append(f"<tr><td>{_e(g['name'])}</td><td>{_grade(g['grade'])}</td>"
-                   f"<td>{_num(g['score'])}</td><td>{_e(g['worst_region'])}</td>"
+                   f"<td>{group_score}</td><td>{_e(g['worst_region'])}</td>"
                    f"<td>{_pct(g['availability_data'])}</td>"
                    f"<td>{_pct(g['availability_control'])}</td>"
                    f"<td>{_e('; '.join(g.get('why') or []))}</td></tr>")
     out.append("</table></div>")
-    out.append("<h2>Regions</h2><div class=\"scroll\"><table><tr><th>Region</th><th>Tier</th>"
-               "<th>Grade</th><th>Score</th><th>Availability</th><th>Why</th></tr>")
-    for r in doc.get("regions") or []:
-        out.append(f"<tr><td>{_e(r['region'])}</td><td>{_e(r['tier'])}</td>"
-                   f"<td>{_grade(r['grade'])}</td><td>{_num(r['score'])}</td>"
+    out.append("<h2>Regions</h2>")
+    ordered = sorted(doc.get("regions") or [], key=lambda row: (row["score"] is not None, row["score"] or 0, row["region"]))
+    if len(ordered) > 20:
+        jumps = [f'<a href="#region-{_e(row["region"])}">{i+1}–{min(i+10, len(ordered))}</a>'
+                 for i, row in enumerate(ordered) if i % 10 == 0]
+        out.append('<p>Regional score ranks · ' + " · ".join(jumps) + "</p>")
+    out.append('<div class="scroll"><table><tr><th>Region</th><th>Tier</th><th>Grade</th>'
+               '<th>Score</th><th>Availability</th><th>Why and regional evidence</th></tr>')
+    for r in ordered:
+        refs = targets.get(r["region"], {})
+        score = _num(r["score"])
+        detail = ""
+        if refs:
+            first = next(iter(refs))[1]
+            score = f'<a href="#{first}">{score}</a>'
+            links = [f'<a href="#{ident}">{_e(kind)} · {_e(title)}</a>' for (kind, ident), title in refs.items()]
+            detail = links[0]
+            if len(links) > 1:
+                detail += f'<details><summary>{len(links)-1} more</summary>' + '<br/>'.join(links[1:]) + '</details>'
+        out.append(f'<tr id="region-{_e(r["region"])}"><td>{_e(r["region"])}</td><td>{_e(r["tier"])}</td>'
+                   f"<td>{_grade(r['grade'])}</td><td>{score}</td>"
                    f"<td>{_pct(r['availability'])}</td><td>{_e('; '.join(r.get('why') or []))}"
-                   "</td></tr>")
+                   f"<br/>{detail}</td></tr>")
     out.append("</table></div>")
     if doc.get("notices"):
         out.append("<h2>Notices</h2><ul>" + "".join(
@@ -241,6 +282,8 @@ def render(doc: Mapping[str, Any]) -> str:
     hm = doc["heatmap"]
     days = hm.get("days") or []
     if days:
+        if len(ordered) > 20:
+            out.append('<details><summary>Daily scores for all regions</summary>')
         out.append("<h2>Health by region and day</h2><div class=\"scroll\"><table class=\"heat\">"
                    "<tr><th>Region</th>" + "".join(f"<th>{_e(d[5:])}</th>" for d in days)
                    + "</tr>")
@@ -253,50 +296,18 @@ def render(doc: Mapping[str, Any]) -> str:
                        f'{_e(row.get("tier"))}</span></td>{cells}</tr>')
         out.append("</table></div>")
 
-    # 4-5. Problems
-    probs = doc["problems"]
-    for key, heading in (("new", "New problems"), ("ongoing", "Ongoing problems"),
-                         ("recurring", "Recurring problems")):
-        out.append(f"<h2>{heading} ({len(probs[key])})</h2>")
-        if not probs[key]:
-            out.append('<p class="muted">None.</p>')
-        out += [_problem(p) for p in probs[key]]
-    out.append(f"<h2>Resolved since the last report ({len(probs['resolved'])})</h2>")
-    if probs["resolved"]:
-        out.append("<ul>" + "".join(f"<li>{_e(r.get('id'))}</li>" for r in probs["resolved"])
-                   + "</ul>")
-    else:
-        out.append('<p class="muted">None.</p>')
+        if len(ordered) > 20:
+            out.append("</details>")
 
-    # 6. Pattern shifts
-    out.append(f"<h2>Weekly pattern shifts ({len(doc['pattern_shifts'])})</h2>")
-    if doc["pattern_shifts"]:
-        out.append("<ul>" + "".join(
-            f"<li>{_e(s['region'])} · {_e(s['service'])} · {_e(s['signal'])}: the weekly shape "
-            f"moved from {_e(s['start'])}</li>" for s in doc["pattern_shifts"]) + "</ul>")
-    else:
-        out.append('<p class="muted">None.</p>')
-
-    # 7-10
-    for key, heading in (("customer_impact", "Customer impact"), ("changes", "Changes in the "
-                         "period"), ("alert_hygiene", "Alert hygiene")):
-        items = doc[key]
-        out.append(f"<h2>{heading}</h2>")
-        out.append("<ul>" + "".join(
-            f"<li>{_e((i.get('key') + ' ') if i.get('key') else '')}{_e(i.get('title') or i)}"
-            + (f' <span class="muted">({_e("; ".join(i.get("reasons") or []))})</span>'
-               if isinstance(i, Mapping) and i.get("reasons") else "") + "</li>"
-            for i in items) + "</ul>" if items else '<p class="muted">Nothing recorded.</p>')
-        if key == "customer_impact" and doc.get("customer_impact_spikes"):
-            out.append("<p><b>Ticket spikes no problem explains</b></p><ul>" + "".join(
-                f"<li>{_e(sp['start'])}: {_e(sp['count'])} tickets (usually "
-                f"{_e(sp['usual_per_hour'])}/h) {_e(', '.join(sp.get('common_words') or []))}"
-                "</li>" for sp in doc["customer_impact_spikes"]) + "</ul>")
-    out.append("<h2>Actions</h2>")
-    out.append("<ul>" + "".join(f"<li>{_e(a['action'])}: {_e(a['why'])}</li>"
-                                for a in doc["actions"]) + "</ul>"
-               if doc["actions"] else '<p class="muted">No actions.</p>')
-
+    # Keep method, coverage and actions with the scores they explain.
+    out.append('<details id="coverage"><summary>Review notes and collection coverage</summary>')
+    for key, heading in (("changes", "Changes in the period"), ("alert_hygiene", "Alert hygiene")):
+        if doc.get(key):
+            out.append(f"<h3>{heading}</h3><ul>" + "".join(
+                "<li>" + _e(i.get("title") or i if isinstance(i, Mapping) else i) + "</li>" for i in doc[key]) + "</ul>")
+    if doc.get("actions"):
+        out.append("<h3>Actions</h3><ul>" + "".join(
+            f"<li>{_e(a['action'])} · {_e(a['why'])}</li>" for a in doc["actions"]) + "</ul>")
     # 11. Appendix
     ap = doc["appendix"]
     out.append("<h2>Appendix</h2>")
@@ -313,7 +324,7 @@ def render(doc: Mapping[str, Any]) -> str:
             out.append('<div class="scroll"><table><tr><th>Region</th><th>Service</th>'
                        "<th>Signal</th><th>Start</th><th>Why</th></tr>" + "".join(
                            f"<tr><td>{_e(r['region'])}</td><td>{_e(r['service'])}</td>"
-                           f"<td>{_e(r['signal'])}</td><td>{_e(r['start'])}</td><td>"
+                           f"<td>{_e(r['signal'])}</td><td>{weekly.window(r)}</td><td>"
                            + _e("; ".join(c.get("detail", "") for c in r.get("checks") or []
                                           if c.get("result") == "disagree"))
                            + "</td></tr>" for r in rows) + "</table></div>")
@@ -328,6 +339,39 @@ def render(doc: Mapping[str, Any]) -> str:
     cost = ap.get("cost") or {}
     out.append(f"<p><b>Cost:</b> {_e(cost.get('tokens', 0))} tokens, "
                f"${float(cost.get('usd') or 0):.2f}.</p>")
+    costs = br.cost_rows(doc)
+    if costs:
+        out.append(f"<h3>{_e(br.COST_HEADING)}</h3>" + '<div class="scroll"><table><tr>' + "".join(
+            f"<th>{_e(c)}</th>" for c in br.COST_COLUMNS) + "</tr>" + "".join(
+            "<tr>" + "".join(f"<td>{_e(v)}</td>" for v in r) + "</tr>" for r in costs)
+            + "</table></div>")
     out.append(f"<footer>{_e(ap['retention'])} Report schema {_e(doc['schema'])}.</footer>")
+    out.append("</details>")
+    out.append("</section>")
+    out += [weekly.section("anomalies"), weekly.findings(doc, snapshot=_problem)]
+    resolved = doc["problems"]["resolved"]
+    if resolved:
+        out.append("<p>Resolved since the last report: " + _e(", ".join(str(r.get("id")) for r in resolved)) + "</p>")
+    out += ["</section>", weekly.section("sev2"), weekly.sev2(doc), weekly.ticket_validation(doc), "</section>",
+            weekly.section("upstream"), weekly.upstream(doc), "</section>"]
+    # 6. Pattern shifts
+    out += [weekly.section("trends"), weekly.trends(doc)]
+    out.append(f"<h2>Weekly pattern shifts ({len(doc['pattern_shifts'])})</h2>")
+    if doc["pattern_shifts"]:
+        out.append("<ul>" + "".join(
+            f"<li>{_e(s['region'])} · {_e(s['service'])} · {_e(s['signal'])}: the weekly shape "
+            f"moved from {weekly.window(s)}</li>" for s in doc["pattern_shifts"]) + "</ul>")
+    else:
+        out.append('<p class="muted">None.</p>')
+
+    out.append("</section>")
+    ticket_spikes = br.ticket_spike_lines(doc)
+    if cases or ticket_spikes:
+        out.extend([weekly.section("impact"), weekly.customer_section(cases) if cases else
+                    "<h2>Customer impact</h2>"])
+        if ticket_spikes:
+            out.append("<p><b>Ticket spikes no problem explains</b></p><ul>" + "".join(
+                f"<li>{_e(x)}</li>" for x in ticket_spikes) + "</ul>")
+        out.append("</section>")
     out.append("</main></body></html>")
     return "".join(out)

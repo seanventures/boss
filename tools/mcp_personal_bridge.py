@@ -13,6 +13,7 @@ import ssl
 import re
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
@@ -142,7 +143,8 @@ class Adapter:
 def create_app(command: list[str], read_tools: list[str], token: str, *,
                env_names: list[str] = (), ttl: float = 1800, timeout: float = 120,
                allowed_hosts: list[str] = (), tls: bool = False, authorization=None, credential_provider=None,
-               upstream_extra_ca_file=None, state_file_env=None):
+               upstream_extra_ca_file=None, state_file_env=None, upstream_base_url=None,
+               write_tools=(), full_catalog=False):
     if not command or not all(isinstance(arg, str) and arg for arg in command):
         raise ValueError("An operator-reviewed command is required")
     if not Path(command[0]).is_absolute():
@@ -157,13 +159,30 @@ def create_app(command: list[str], read_tools: list[str], token: str, *,
         raise ValueError("Host aliases require TLS and exact lowercase host names")
     hosts = {"127.0.0.1", "localhost", *allowed_hosts}
     if authorization is not None:
-        from urllib.parse import urlsplit
-
         if not tls or urlsplit(authorization.issuer).hostname not in hosts:
             raise ValueError("Companion authorization requires TLS and an explicitly allowed issuer host")
+    if upstream_base_url is not None:
+        if not isinstance(upstream_base_url, dict) or set(upstream_base_url) != {"variable", "url"}:
+            raise ValueError("An upstream base URL needs a variable and an HTTPS URL")
+        variable, url = upstream_base_url["variable"], upstream_base_url["url"]
+        if not isinstance(variable, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*_BASE_URL", variable):
+            raise ValueError("An adapter URL variable must end in _BASE_URL")
+        if not isinstance(url, str) or any(c.isspace() or not c.isprintable() for c in url):
+            raise ValueError("Invalid upstream base URL")
+        parsed = urlsplit(url)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or parsed.password is not None or "?" in url or "#" in url or "\\" in url):
+            raise ValueError("Use an HTTPS upstream base URL without credentials, query or fragment")
+        _ = parsed.port  # Reject malformed ports at setup.
     deadline = time.monotonic() + ttl
     lock = asyncio.Lock()
-    allowed = frozenset(read_tools)
+    if (not isinstance(write_tools, (list, tuple)) or type(full_catalog) is not bool
+            or not all(isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", n) for n in write_tools)
+            or set(read_tools).intersection(write_tools)):
+        raise ValueError("Review distinct read and write tool names.")
+    if write_tools and (authorization is None or set(write_tools) != set(authorization.write_tools)):
+        raise ValueError("Write tools require matching personal OAuth consent.")
+    allowed = frozenset(read_tools) | frozenset(write_tools)
     state = {"adapter": None, "tools": None, "generation": 0}
 
     provider = ProviderCredential(**credential_provider) if credential_provider is not None else None
@@ -190,6 +209,8 @@ def create_app(command: list[str], read_tools: list[str], token: str, *,
         with (authorization.session() if authorization else nullcontext()), tempfile.TemporaryDirectory(prefix="boss-personal-mcp-") as home:
             os.chmod(home, 0o700)
             state["adapter"] = Adapter(command, env_names, home, timeout, upstream_extra_ca_file)
+            if upstream_base_url:
+                state["adapter"].environment[variable] = url
             if state_file_env:
                 store = authorization.store
                 # Let the adapter maintain its own sign-in inside this operator's private directory.
@@ -284,16 +305,44 @@ def create_app(command: list[str], read_tools: list[str], token: str, *,
                 if state["tools"] is None:
                     await adapter.start()
                     stage = "adapter tool discovery"
-                    listing = await adapter.request("tools/list", {})
-                    if listing.get("nextCursor"):
+                    catalog = {}
+                    cursors = set()
+                    page_args = {}
+                    for _ in range(128):
+                        listing = await adapter.request("tools/list", page_args)
+                        if not isinstance(listing.get("tools"), list):
+                            raise AdapterUnavailable
+                        for tool in listing["tools"]:
+                            name = tool["name"]
+                            if not isinstance(name, str) or not name or name in catalog:
+                                raise AdapterUnavailable
+                            catalog[name] = tool
+                        cursor = listing.get("nextCursor")
+                        if cursor is None:
+                            break
+                        if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                            raise AdapterUnavailable
+                        cursors.add(cursor)
+                        page_args = {"cursor": cursor}
+                    else:
                         raise AdapterUnavailable
-                    tools = listing.get("tools", [])
-                    selected = [tool for tool in tools if tool["name"] in allowed]
-                    if {tool["name"] for tool in selected} != allowed:
+                    if not allowed.issubset(catalog):
                         raise AdapterUnavailable
-                    state["tools"] = selected
+                    state["tools"] = [
+                        {**tool, "x-boss-access": "write" if name in write_tools else
+                         "read" if name in allowed else "catalog"}
+                        for name, tool in catalog.items() if full_catalog or name in allowed]
                 if method == "tools/list":
-                    result = {"tools": state["tools"]}
+                    cursor = params.get("cursor", "0")
+                    if not isinstance(cursor, str) or not re.fullmatch(r"0|[1-9][0-9]{0,6}", cursor):
+                        return error(request_id, -32602, "Invalid catalog cursor")
+                    offset = int(cursor)
+                    listing = state["tools"]
+                    if offset and offset >= len(listing):
+                        return error(request_id, -32602, "Invalid catalog cursor")
+                    result = {"tools": listing[offset:offset + 25]}
+                    if offset + 25 < len(listing):
+                        result["nextCursor"] = str(offset + 25)
                 else:
                     stage = "upstream tool call"
                     result = await adapter.request("tools/call", {
@@ -371,7 +420,7 @@ def main():
             if not all(oauth_options):
                 raise ValueError("All companion authorization URLs are required")
             authorization = HostAuthorization(*oauth_options, token, config["read_tools"], config.get("ttl", 1800),
-                                              config.pop("renewal_hours", 8))
+                                              config.pop("renewal_hours", 8), write_tools=config.get("write_tools", ()))
             authorization.persist_in(options.key_file.with_suffix(".grant.json"), config)
         app = create_app(token=token, tls=bool(options.tls_cert), authorization=authorization, **config)
         if not options.reuse_approval_key:
@@ -400,7 +449,8 @@ def main():
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as descriptor:
                 try:
-                    json.dump({"url": authorization.resource, "read_tools": config["read_tools"]}, descriptor)
+                    json.dump({"url": authorization.resource, "read_tools": config["read_tools"],
+                               **({"write_tools": config["write_tools"]} if config.get("write_tools") else {})}, descriptor)
                     descriptor.flush()
                     os.replace(descriptor.name, folder / (name + ".json"))
                 finally:

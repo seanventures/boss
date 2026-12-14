@@ -206,3 +206,12 @@ describe("a sheet keeps your place", () => {
     expect(document.activeElement?.getAttribute("data-testid")).toBe("purpose");
   });
 });
+
+it("sends only the selected personal connectors in a delegation", () => {
+  const base = { agents: ["agt_example"], permissions: ["skill:invoke" as const],
+    projects: ["project"], repos: [], pushes: false, days: 7, purpose: "Triage" };
+  expect(grantBody({ ...base, mcpServers: [] })).not.toHaveProperty("resources");
+  expect(grantBody({ ...base, mcpServers: ["tickets"] }).resources).toEqual({
+    mcp: { as_user: true, servers: ["tickets"] },
+  });
+});

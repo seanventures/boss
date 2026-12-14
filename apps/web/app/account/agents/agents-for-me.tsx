@@ -11,6 +11,7 @@ import { ArrowsClockwise, Clock, GithubLogo, Laptop, Plus, Prohibit, Robot, Warn
 
 import { AgentAvatar } from "../../agent-avatar";
 import { IdentityError, errorSentence, idDelete, idGet, idPost, refusalSentence } from "../../../lib/identity/api";
+import { mcpApi } from "../../../lib/kit-api";
 import { EmptyState } from "../../../components/identity/states";
 import { ListHeader } from "../../../components/identity/list-header";
 import { plainText } from "../../../lib/identity/plain";
@@ -36,6 +37,11 @@ export const ABILITIES: { id: string; label: string; tip: string; permissions: P
   { id: "previews", label: "Run previews", tip: "Start and stop preview apps", permissions: ["preview:read", "preview:manage"] },
   { id: "github", label: "Sync with GitHub", tip: "Push branches and open pull requests", permissions: ["repository:read", "github:read", "github:sync"] },
   { id: "workflows", label: "Run workflows", tip: "Start workflow runs and read them", permissions: ["workflow:read", "workflow_run:read", "workflow_run:start"] },
+  // HONEST ABOUT WHAT IT GRANTS (ent review #3): this is plain skill:invoke, so it lets the agent
+  // invoke ANY skill for you — your selected connector accounts included — in any run that needs
+  // skills, not only connected MCP actions. (A dedicated permission would need every agent
+  // Passport's ceiling widened; until then the label says what it really does.)
+  { id: "mcp", label: "Use my connections and run skills", tip: "Lets this agent invoke skills for you, in any of its runs — including your selected connector accounts (MCP), under their tool policies. Writes still wait for your approval.", permissions: ["skill:invoke"] },
   { id: "read", label: "Read the factory", tip: "See builds, artifacts and runs", permissions: ["code_task:read", "artifact:read", "workflow_run:read"] },
 ];
 
@@ -256,10 +262,11 @@ export type RepoChoice = { full_name: string; local: boolean };
  * that asked for the local one was refused by it.
  */
 export function grantBody(input: { agents: string[]; permissions: Permission[]; projects: string[]; repos: string[];
-  localRepos?: string[]; pushes: boolean; days: number | null; purpose: string }) {
+  mcpServers?: string[]; localRepos?: string[]; pushes: boolean; days: number | null; purpose: string }) {
   return {
     agents: input.agents, permissions: input.permissions, projects: input.projects, kind: "standing" as const,
     days: input.days, purpose: input.purpose,
+    ...(input.mcpServers?.length ? { resources: { mcp: { as_user: true, servers: input.mcpServers } } } : {}),
     ...(input.pushes && input.repos.length ? { github: { repos: input.repos, ...GITHUB_NEEDS } } : {}),
     ...(input.pushes && input.localRepos?.length ? { local: { repos: input.localRepos } } : {}),
   };
@@ -299,6 +306,29 @@ function GrantSheet({ agents, untilRevokedAllowed, onClose, onDone }: {
     return () => { live = false; };
   }, []);
 
+  const useMcp = abilities.includes("mcp");
+  const [connectors, setConnectors] = useState<{id: string; name: string; project: string}[]>([]);
+  const [connectorError, setConnectorError] = useState(false);
+  const [pickedServers, setPickedServers] = useState<string[]>([]);
+  useEffect(() => {
+    let active = true;
+    setConnectors([]);
+    setConnectorError(false);
+    if (useMcp) Promise.all(chosen.map(async project => {
+      // THROUGH THE LIBRARY'S OWN READ (lib/kit-api mcpApi.list, the /api/mcp proxy): the one
+      // home for MCP servers, which also reads the server list's writing GET through its POST
+      // twin — a raw GET of /v1/mcp/servers here was refused 403 (writes_on_get) and broke the
+      // console's writing-GET and one-home rules.
+      const listed = await mcpApi.list(project, "none");
+      if (!listed.ok) throw new Error(listed.error);
+      const rows = { items: listed.data.items as { id: string; name: string; credential_policy?: string }[] };
+      return rows.items.filter(s => ["per_user", "per_user_fallback"].includes(s.credential_policy ?? ""))
+        .map(s => ({ id: s.id, name: s.name, project }));
+    })).then(groups => { if (active) setConnectors(groups.flat()); })
+      .catch(() => { if (active) setConnectorError(true); });
+    return () => { active = false; };
+  }, [useMcp, chosen]);
+  const mcpServers = useMcp ? connectors.filter(s => chosen.includes(s.project) && pickedServers.includes(s.id)).map(s => s.id) : [];
   const pushes = abilities.some((a) => GITHUB_ABILITIES.has(a));
   useEffect(() => {
     if (!pushes) return;
@@ -326,7 +356,8 @@ function GrantSheet({ agents, untilRevokedAllowed, onClose, onDone }: {
   const selected = offered.filter((r) => !unticked.includes(r.full_name));
   const selectedRepos = selected.filter((r) => !r.local).map((r) => r.full_name);
   const selectedLocal = selected.filter((r) => r.local).map((r) => r.full_name);
-  const ready = picked.length > 0 && permissions.length > 0 && chosen.length > 0;
+  const ready = picked.length > 0 && permissions.length > 0 && chosen.length > 0 &&
+    (!useMcp || (mcpServers.length > 0 && permissions.includes("skill:invoke")));
   const first = ABILITIES.find((a) => abilities.includes(a.id));
   const placeholder = `${first ? first.label : "Act for me"}${chosen.length ? ` in ${nameOf(chosen[0])}` : ""}`;
 
@@ -336,7 +367,7 @@ function GrantSheet({ agents, untilRevokedAllowed, onClose, onDone }: {
     try {
       await guarded("Letting agents act for you.", () => idPost("/v1/identity/me/delegations", grantBody({
         agents: picked, permissions, projects: chosen, repos: selectedRepos, localRepos: selectedLocal, pushes, days,
-        purpose: purpose.trim() || placeholder,
+        mcpServers, purpose: purpose.trim() || placeholder,
       })));
       showToast("success", "Grant created");
       onDone();
@@ -377,6 +408,15 @@ function GrantSheet({ agents, untilRevokedAllowed, onClose, onDone }: {
             );
           })}
         </div>
+        {useMcp && <fieldset className="idn-field">
+          <legend className="idn-label">Personal MCP connections</legend>
+          {connectors.map(s => <label key={s.id} className="idn-row"><input type="checkbox"
+            checked={pickedServers.includes(s.id)} onChange={e => setPickedServers(xs =>
+              e.target.checked ? [...xs, s.id] : xs.filter(id => id !== s.id))} />
+            {s.name} · {nameOf(s.project)}</label>)}
+          {!connectors.length && <span role="status">{connectorError ? "Could not load the project's connections." :
+            "Choose a project with personal MCP connections."}</span>}
+        </fieldset>}
         <div className="idn-need" aria-label="Permissions granted">{permissions.map((p) => <Perm key={p} p={p} sm />)}</div>
       </div>
       <div className="idn-field">

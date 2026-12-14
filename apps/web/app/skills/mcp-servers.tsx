@@ -70,7 +70,13 @@ export function McpServersSection({ projectId, actor, crew, abilities, query, op
     return r.data.items;
   }, [projectId]);
 
-  useEffect(() => { void load(version ? "none" : "stale"); }, [load, version]);
+  useEffect(() => {
+    // Render the registry first. An unavailable provider can take seconds to probe.
+    void load("none").then(items => {
+      if (items?.length && !version) void load("stale");
+    });
+    return () => { seq.current++; };
+  }, [load, version]);
 
   /** Probe now and say what this server answered. The API has no single-server check yet (its
    *  list's `check=now` probes every enabled server; `servers_with_tools(server_id=)` exists in the

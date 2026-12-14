@@ -651,6 +651,14 @@ class DecisionService:
                 refuse_policy_approval(row, system_policy=system_policy, actor=actor)
             except InstallRefused as refused:
                 raise InvalidDecisionTransitionError(str(refused)) from refused
+            # A WRITE ON A PERSON'S OWN ACCOUNT IS APPROVED BY THAT PERSON (ent review #1): a
+            # held call of an mcp_only run with a personal delegation runs as the requester, so
+            # nobody else — another approver, a policy, an agent — may release it.
+            from .connection_credentials import own_account_refusal
+
+            mine = own_account_refusal(connection, row, actor, system_policy=system_policy)
+            if mine:
+                raise InvalidDecisionTransitionError(mine)
             # SEPARATION OF DUTIES (a workflow gate with `approval.distinct_from`): the person
             # who approved a change never also answers the gate that carries it out.
             from .workflows import separation_of_duties_refusal

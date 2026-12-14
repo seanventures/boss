@@ -19440,7 +19440,7 @@ CREATE TABLE IF NOT EXISTS vigil_sources (
   id TEXT NOT NULL CHECK (id ~ '^vs_[a-z0-9]{8,40}$'),
   name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 120),
   kind TEXT NOT NULL CHECK (kind IN ('prometheus', 'mimir', 'victoriametrics', 'thanos',
-                                     'grafana', 'boss_floor')),
+                                     'grafana', 'boss_floor', 'mcp')),
   config JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(config) = 'object'),
   secret_ref TEXT,
   created_by TEXT NOT NULL,
@@ -19449,6 +19449,18 @@ CREATE TABLE IF NOT EXISTS vigil_sources (
   PRIMARY KEY (org_id, id),
   UNIQUE (org_id, name)
 );
+
+-- Upgrade an existing Vigil installation as well as a new one.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'vigil_sources'::regclass
+             AND conname = 'vigil_sources_kind_check'
+             AND position('mcp' in pg_get_constraintdef(oid)) = 0) THEN
+    ALTER TABLE vigil_sources DROP CONSTRAINT vigil_sources_kind_check;
+    ALTER TABLE vigil_sources ADD CONSTRAINT vigil_sources_kind_check CHECK
+      (kind IN ('prometheus','mimir','victoriametrics','thanos','grafana','boss_floor','mcp'));
+  END IF;
+END $$;
 
 -- Signal sets: an imported Grafana dashboard's signals (vigil/grafana_import.py), as config.
 CREATE TABLE IF NOT EXISTS vigil_signal_sets (

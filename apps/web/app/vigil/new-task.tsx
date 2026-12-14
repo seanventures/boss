@@ -17,7 +17,7 @@ import {
 } from "@phosphor-icons/react";
 
 import {
-  NOISE_PROFILES, previewPickedText, SOURCE_KINDS, breachWords, getIn, groupsUrl, healthSkillsUrl, reportUrl, runCost, signalPreviews, signalSetUrl, thresholdWords,
+  NOISE_PROFILES, PREVIEW_AGENT_SKIPPED, previewPickedText, SOURCE_KINDS, breachWords, getIn, groupsUrl, healthSkillsUrl, reportUrl, runCost, signalPreviews, signalSetUrl, thresholdWords,
   type ReportDoc, type ReportProblem, regionsUrl, scheduleOf, selectorText, settingsUrl, signalSetsUrl, sourcesUrl, storeHealthUrl,
   taskRunsUrl, taskUrl, tasksUrl, timezoneSuspect, withSuspect,
   type RegionSelector, type ResolvedSelector, type SettingsView, type SignalDraft, type SignalSet, type SourceKind, type TaskDefinition,
@@ -62,6 +62,7 @@ export type Draft = {
   retentionDays: number | null;
   budget: number | null;
   periodDays: number;
+  stepSeconds?: number;
   /** The task's noise profile (P1: strict, balanced or sensitive), when it differs from the org's. */
   noise?: string | null;
   /** Health skills attached (S5: references to the Operations project's skills, current version at each run). */
@@ -77,7 +78,7 @@ export function definitionOf(d: Draft): TaskDefinition {
     ? { space: d.confluenceSpace.trim(), ...(d.confluenceTitle.trim() ? { title: d.confluenceTitle.trim() } : {}) } : null;
   return {
     name: d.name.trim(), description: d.purpose.trim(), signal_set_id: d.signalSet?.id ?? "", source_id: d.sourceId || undefined,
-    region_selector: d.selector, health_model: { standard: true, skills: (d.skills ?? []).map((k) => ({ skill_key: k })) }, period: { days: d.periodDays },
+    region_selector: d.selector, health_model: { standard: true, skills: (d.skills ?? []).map((k) => ({ skill_key: k })) }, period: { days: d.periodDays, ...(d.stepSeconds ? { step_s: d.stepSeconds } : {}) },
     outputs: { internal: true, confluence: conf }, retention_days: d.retentionDays, budget_usd: d.budget,
     run_as: "service", approval: { publish: conf ? "person" : "auto" }, schedule: scheduleOf(d.schedule),
     ...(d.noise ? { settings: { noise: { profile: d.noise } } } : {}),
@@ -195,11 +196,11 @@ function SignalsStep({ d, patch }: StepProps) {
     let body: Record<string, unknown>;
     if (text.startsWith("{")) {
       try { body = { dashboard: JSON.parse(text) }; } catch { setError("That is not valid dashboard JSON."); return; }
-      if (source?.kind === "grafana") body.source_id = source.id;
-    } else if (source?.kind === "grafana") {
+      if (source?.kind === "grafana" || source?.kind === "mcp") body.source_id = source.id;
+    } else if (source?.kind === "grafana" || source?.kind === "mcp") {
       body = { source_id: source.id, url: text };
     } else {
-      setError("A dashboard URL is read through a Grafana source: pick one, or paste the dashboard's JSON.");
+      setError("Choose a Grafana or MCP source to read the URL, or paste the dashboard JSON.");
       return;
     }
     setBusy(true);
@@ -240,7 +241,7 @@ function SignalsStep({ d, patch }: StepProps) {
             </div>
           </div>
         ) : null}
-        <p className="vg-note">Or import a Grafana dashboard: paste its URL (read through a Grafana source) or its JSON. BOSS reads its panels,
+        <p className="vg-note">Or import a Grafana dashboard: paste its URL to read through your Grafana or MCP source, or paste its JSON. BOSS reads its panels,
           queries, units and the <span className="vg-mono">$region</span> variable and proposes a kind and direction for each panel.</p>
         <textarea className="textarea" rows={4} value={d.dashboard} data-testid="vg-new-dashboard"
                   placeholder="https://grafana.example.com/d/checkout-slo   or the dashboard JSON"
@@ -293,13 +294,18 @@ export function AddSource({ onDone, defaultProject = "" }: { onDone: (sourceId: 
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [project, setProject] = useState(defaultProject);
+  const [server, setServer] = useState("");
+  const [grafanaUrl, setGrafanaUrl] = useState("");
+  const [profile, setProfile] = useState("standard");
+  const [dashboardTool, setDashboardTool] = useState("");
+  const [queryTool, setQueryTool] = useState("");
   const [secret, setSecret] = useState("");
   const [busy, setBusy] = useState(false);
   const save = async () => {
     setBusy(true);
-    const config: Record<string, unknown> = kind === "boss_floor" ? { project_id: project.trim() } : { base_url: url.trim() };
+    const config: Record<string, unknown> = kind === "mcp" ? { server_id: server.trim(), profile: profile.trim(), ...(grafanaUrl.trim() ? { grafana_url: grafanaUrl.trim() } : {}), dashboard_tool: dashboardTool.trim(), query_tool: queryTool.trim() } : kind === "boss_floor" ? { project_id: project.trim() } : { base_url: url.trim() };
     const got = await vgWrite<{ source: VigilSource }>("/v1/vigil/sources",
-      { name: name.trim(), kind, config, ...(secret.trim() ? { secret_ref: secret.trim() } : {}) }, `Add source ${name.trim()}`, "POST");
+      { name: name.trim(), kind, config, ...(kind !== "mcp" && secret.trim() ? { secret_ref: secret.trim() } : {}) }, `Add source ${name.trim()}`, "POST");
     setBusy(false);
     if (got.ok) onDone(got.body?.source?.id ?? null);
   };
@@ -310,20 +316,26 @@ export function AddSource({ onDone, defaultProject = "" }: { onDone: (sourceId: 
       </div>
       <div className="vg-form">
         <label className="field"><span>Name</span><input className="input" value={name} placeholder="Production Prometheus" data-testid="vg-source-name" onChange={(e) => setName(e.target.value)} /></label>
-        {kind === "boss_floor" ? (
+        {kind === "mcp" ? <>
+          <label className="field">Operations MCP server ID<input className="input" value={server} onChange={e => setServer(e.target.value)} /></label>
+          <label className="field">Installed metric profile<input className="input" value={profile} onChange={e => setProfile(e.target.value)} /></label>
+          <label className="field">Grafana browser URL (optional)<input className="input" type="url" placeholder="https://grafana.example.com" value={grafanaUrl} onChange={e => setGrafanaUrl(e.target.value)} /></label>
+          <label className="field">Dashboard read tool<input className="input" value={dashboardTool} onChange={e => setDashboardTool(e.target.value)} /></label>
+          <label className="field">Metric query tool<input className="input" value={queryTool} onChange={e => setQueryTool(e.target.value)} /></label>
+        </> : kind === "boss_floor" ? (
           <label className="field" title="The project whose metrics BOSS stores (OTLP, remote write, the demo fleet)"><span>Project</span>
             <input className="input vg-mono" value={project} placeholder="project id" data-testid="vg-source-project" onChange={(e) => setProject(e.target.value)} /></label>
         ) : (
           <label className="field"><span>Address</span><input className="input vg-mono" value={url} placeholder="https://prometheus.example.com" data-testid="vg-source-url" onChange={(e) => setUrl(e.target.value)} /></label>
         )}
-        {kind !== "boss_floor" ? (
+        {kind !== "boss_floor" && kind !== "mcp" ? (
           <label className="field" title="A secret stored in BOSS (Setup › Secrets), by its reference: never the token itself"><span>Credential (secret ref)</span>
             <input className="input vg-mono" value={secret} placeholder="sr_… (optional)" data-testid="vg-source-secret" onChange={(e) => setSecret(e.target.value)} /></label>
         ) : null}
       </div>
       <div className="vg-acts">
         <Btn icon={Check} primary permission="vigil:manage" busy={busy} testId="vg-source-save"
-             disabled={!name.trim() || (kind === "boss_floor" ? !project.trim() : !url.trim())} onClick={save}>Add source</Btn>
+             disabled={!name.trim() || (kind === "mcp" ? !(server.trim() && profile.trim() && dashboardTool.trim() && queryTool.trim()) : kind === "boss_floor" ? !project.trim() : !url.trim())} onClick={save}>Add source</Btn>
         <Btn icon={X} onClick={() => onDone(null)}>Cancel</Btn>
       </div>
     </div>
@@ -592,6 +604,11 @@ export function ThresholdPreview({ runId, signals, noise, onNoise, busy }: {
                     <td>
                       <Pill tone={x.state === "red" ? "bad" : x.state === "amber" ? "warn" : "ok"} testId={`vg-preview-state-${x.signal}`}>
                         {x.worst ? `${x.worst} crossed` : x.thresholds ? "Within" : "No thresholds"}</Pill>
+                      {x.breaches.length ? (
+                        <div className="vg-s" data-testid={`vg-preview-agent-${x.signal}`}
+                             title="A real run has the validator agent settle findings whose checks disagree; a preview runs the deterministic checks only">
+                          {PREVIEW_AGENT_SKIPPED}</div>
+                      ) : null}
                     </td>
                     <td className="vg-col" style={{ gap: 2 }}>
                       {x.breaches.slice(0, 3).map((b, i) => <span key={i} className="vg-s">{breachWords(b, x.unit)}</span>)}
@@ -605,6 +622,9 @@ export function ThresholdPreview({ runId, signals, noise, onNoise, busy }: {
               })}
             </tbody>
           </table>
+          <p className="vg-note" data-testid="vg-new-preview-agent-note">
+            <b>{PREVIEW_AGENT_SKIPPED[0].toUpperCase() + PREVIEW_AGENT_SKIPPED.slice(1)}:</b> the deterministic checks ran; the validator
+            agent that settles disagreements, and root cause, run on a real run only (no model spend here).</p>
         </div>
       ) : null}
     </div>
@@ -750,6 +770,12 @@ function ReviewStep({ d, patch, onCreated }: StepProps & { onCreated: (taskId: s
                   onChange={(e) => patch({ periodDays: Number(e.target.value) })}>
             <option value={7}>the previous week</option><option value={1}>the previous day</option><option value={14}>two weeks</option>
           </select></dd>
+        <dt><label htmlFor="vg-sampling-step">Metric sampling interval</label></dt><dd>
+          <select id="vg-sampling-step" className="input" value={d.stepSeconds ?? 300}
+                  onChange={e => patch({ stepSeconds: Number(e.target.value) })}>
+            {[60, 120, 300, 600, 900].map(n => <option key={n} value={n}>{n / 60} min</option>)}
+          </select>
+        </dd>
         <dt>When</dt><dd>{scheduleText(d.schedule)}</dd>
         <dt>Where</dt><dd>HTML and Markdown{d.confluence ? `, Confluence space ${d.confluenceSpace || "?"} (approved by a person)` : ""}</dd>
         <dt>Kept for</dt><dd>{d.retentionDays ? `${d.retentionDays} days` : "the org default"}</dd>

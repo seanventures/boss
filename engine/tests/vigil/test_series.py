@@ -128,3 +128,14 @@ def test_join_history_and_reindex_put_baseline_before_the_report():
     assert j.t[nh] == cur.t[0]
     r = reindex(cur, cur.start - 600, cur.end)
     assert len(r) == 8 and np.isnan(r.v[0]) and r.v[2] == 0.0
+
+
+def test_parquet_batches_preserve_series_across_row_group_boundaries():
+    a, b = _s(n=131075), _s(sig="second", vol=False)
+    data = to_parquet_bytes([a, b])
+    first, second = from_parquet_bytes(data)
+    np.testing.assert_equal(first.t, a.t)
+    np.testing.assert_equal(first.v, a.v)
+    np.testing.assert_equal(first.volume, a.volume)
+    np.testing.assert_equal(second.v, b.v)
+    assert second.key == b.key and second.volume is None

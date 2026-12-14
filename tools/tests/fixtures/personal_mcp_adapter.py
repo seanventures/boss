@@ -3,6 +3,7 @@ import os
 import sys
 import time
 
+ticket = {"key": "TEST-1", "summary": "Original"}
 for line in sys.stdin:
     message = json.loads(line)
     if "id" not in message:
@@ -15,8 +16,15 @@ for line in sys.stdin:
                             for name in ("read_ticket", "delete_ticket")] + [
             {"name": "confluence_search", "inputSchema": {"type": "object",
              "properties": {"query": {"type": "string"}}, "required": ["query"]}}]}
+        if "--paged" in sys.argv:
+            if message.get("params", {}).get("cursor") == "next":
+                result = {"tools": [{"name": "jira_update_issue", "inputSchema": {"type": "object"}}]}
+            else:
+                result["nextCursor"] = "next"
     elif method == "tools/call":
         args = message["params"].get("arguments", {})
+        if message["params"]["name"] == "jira_update_issue":
+            ticket["summary"] = args["summary"]
         if args.get("slow"):
             time.sleep(2)
         if args.get("fail"):
@@ -26,7 +34,7 @@ for line in sys.stdin:
             result = {"content": [{"type": "text", "text": json.dumps(pages)}]}
         else:
             result = {"content": [{"type": "text", "text": json.dumps({
-                "ticket": "TEST-1", "home": os.environ["HOME"],
+                "summary": ticket["summary"], "ticket": "TEST-1", "home": os.environ["HOME"],
                 "secret_inherited": "UNRELATED_SECRET" in os.environ})}]}
     else:
         result = {}

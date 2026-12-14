@@ -388,9 +388,9 @@ def _validate(doc: Mapping[str, Any]) -> list[str]:
             p.append(f"investigate.hosts[{i}]: reach it through mcp_server, host_id (the host "
                      "registry) or kubectl_context")
     tk = inv.get("tickets") or {}
-    if not isinstance(tk, Mapping) or set(tk) - {"services", "regions"}:
+    if not isinstance(tk, Mapping) or set(tk) - {"services", "regions", "jira_mcp", "require_region", "alarm_checks"}:
         p.append("investigate.tickets: {services: {svc: {components, labels, ci, keywords}}, "
-                 "regions: {region: [aliases]}}")
+                 "regions: {region: [aliases]}, jira_mcp?, require_region?, alarm_checks?}")
     alts = inv.get("alternates") or {}
     if not isinstance(alts, Mapping) or not all(isinstance(v, str) for v in alts.values()):
         p.append("investigate.alternates: signal -> query")
@@ -771,7 +771,13 @@ investigate:
   hosts: [{name?, service?, kind?, mcp_server | host_id | kubectl_context, secret_ref?, notes?}]
   runbooks: [<url or title>]
   owners: [<team or channel>]
-  tickets: {services: {<svc>: {components?, labels?, ci?, keywords?}}, regions: {<region>: [<alias>]}}
+  tickets:
+    services: {<svc>: {components?, labels?, ci?, keywords?}}
+    regions: {<region>: [<alias>]}
+    require_region: <boolean, optional; default true: a ticket naming no selected region is left out>
+    jira_mcp: {server_id: <registered ID>, site: <HTTPS URL>, projects: [<service project key>], upstream_projects?: [<upstream operations project key>], service_names?: [<exact Jira service value>], fields?: <field mapping>, channels?: {values?: {alarm|support_case|manual: [<channel value>]}, alarm_markers?: [<regex>], support_case_pattern?: <regex with one group>, support_case_phrases?: [<regex>]}}
+    alarm_checks: [{name: <alarm>, ticket_term: <literal>, query: <positive predicate>, entity_label: <label>, signal_id?: <dashboard signal for this alarm>, target?: <metric target>}]
+    # Preserve supplied connector IDs and predicates. Omit optional fields without a supplied value.
   alternates: {<signal>: <query>}
 EXAMPLE:
 kind: health_model

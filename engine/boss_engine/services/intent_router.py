@@ -1887,6 +1887,34 @@ class IntentRouter:
         self._turn_passes, self._budget_ran_out = None, False
         self._use_project_chat_model(connection, project_id)
         latest = str(messages[-1].get("content") or "").strip() if messages else ""
+        if mode == "connected_action":
+            from . import agent_identity, agent_steps
+            from urllib.parse import urlencode
+
+            canonical = agent_identity.resolve_in(connection, project_id, str(role or ""))
+            if not canonical:
+                return RouterTurn(reply="Choose a project agent to use connected tools.")
+            try:
+                result = agent_steps.run(connection, self.settings, project_id, role_key=canonical,
+                                         instructions=latest, actor=actor, mcp_only=True)
+            except agent_steps.AgentStepError as exc:
+                return RouterTurn(reply=str(exc))
+            run_id = result.get("agent_run_id")
+            rows = connection.execute(text("SELECT tool, outcome FROM tool_call_audit "
+                                           "WHERE project_id=:project AND run_id=:run ORDER BY recorded_at, id"),
+                                      {"project": project_id, "run": run_id}).mappings()
+            calls = [{"tool": row["tool"], "ok": row["outcome"] in {"succeeded", "deduplicated"}}
+                     for row in rows]
+            decision = result.get("decision_id")
+            if decision:
+                link = "/?" + urlencode({"area": "decisions", "project_id": project_id, "decision": decision})
+                return RouterTurn(reply=f"This action is awaiting approval. [Review the proposed call]({link}).", tool_calls=calls)
+            if not any(call["ok"] for call in calls):
+                return RouterTurn(reply=f"No successful upstream operation was recorded for run {run_id}. "
+                                  "Check this agent’s tool grants, your personal connection and the delegation "
+                                  "under My account → Agents for me.", tool_calls=calls)
+            return RouterTurn(reply=result["summary"] or f"The connected tool run ended with status {result['status']}.",
+                              tool_calls=calls)
         if mode == "connected_read":
             from .connected_mcp_chat import answer
 

@@ -384,6 +384,11 @@ def _row(r) -> dict[str, Any]:
     return item
 
 
+def _companion_access(server, name):
+    return next((t.get("x-boss-access") for t in server.get("tools") or []
+                 if isinstance(t, dict) and t.get("name") == name), None)
+
+
 def tool_tier(server: dict[str, Any], tool_name: str, declared: Any = None) -> int:
     """The tier a server declares for one of its tools: the per-tool override, else the server's
     blanket tier, else the approval floor.
@@ -409,14 +414,16 @@ def tool_tier(server: dict[str, Any], tool_name: str, declared: Any = None) -> i
         except (TypeError, ValueError):
             return None
 
+    access = _companion_access(server, tool_name)
+    floor = 2 if access in ("write", "catalog") else 0
     overrides = _loads(server.get("tool_risk_overrides"), {}) or {}
     chosen = _tier(overrides.get(tool_name)) if isinstance(overrides, dict) else None
     if chosen is not None:
-        return chosen
+        return max(floor, chosen)
     blanket = _tier(server.get("risk_tier"))
     base = MANUAL_APPROVAL_RISK_FLOOR if blanket is None else blanket
     claimed = _tier(declared)
-    return base if claimed is None else max(base, claimed)
+    return max(base, floor, claimed or 0)
 
 
 # --------------------------------------------------------------------------- #
@@ -742,6 +749,8 @@ def tool_policy(server: dict[str, Any], tool_name: str, declared: Any = None, *,
     Allow. Off, the tier floor, a quarantine, a stale schema pin, and a row that does not match
     these arguments stay as they were.
     """
+    if _companion_access(server, tool_name) == "catalog":
+        return "off"
     chosen = (server.get("tool_policy") or {}).get(tool_name)
     tier = tool_tier(server, tool_name, declared)
     policy = effective_policy(tier, chosen)
@@ -1689,7 +1698,9 @@ def _tool_summary(tools: Any) -> list[dict[str, Any]]:
                     "inputSchema": schema,
                     "schema_sha256": schema_sha256(schema),
                     "description_sha256": description_sha256(full),
-                    "hash_version": HASH_VERSION})
+                    "hash_version": HASH_VERSION,
+                    **({"x-boss-access": tool["x-boss-access"]}
+                       if tool.get("x-boss-access") in ("catalog", "write", "read") else {})})
     return out
 
 
@@ -2064,6 +2075,8 @@ def known_unreachable(server: dict[str, Any],
                       max_age_seconds: int = REACHABILITY_FRESH_SECONDS) -> bool:
     """Whether a probe in the last minute found this server down — so a caller can skip it
     rather than pay the timeout again."""
+    if str(server.get("last_error") or "").startswith(("CredentialUnavailable:", "CredentialNeedsReauth:")):
+        return False  # Earlier versions cached one person's sign-in failure as a server outage.
     return server.get("reachable") is False and not _stale(server, max_age_seconds)
 
 
@@ -2110,9 +2123,15 @@ def servers_with_tools(
                 signed[server["id"]] = auth_headers(connection, settings, project_id, server)
             except Exception as error:  # noqa: BLE001 — a token that cannot be read is the result
                 signed[server["id"]] = error
+    from .connection_credentials import CredentialUnavailable
+
+    personal_errors: dict[str, str] = {}
     found: dict[str, dict[str, Any]] = {}
     for server in stale:
         headers = signed.get(server["id"])
+        if isinstance(headers, CredentialUnavailable) and server.get("credential_policy") != "shared":
+            personal_errors[server["id"]] = _said(headers)
+            continue
         if isinstance(headers, Exception):
             found[server["id"]] = {"reachable": False, "tools": [],
                                    "error": f"Token unavailable: {_said(headers)}"[:500]}
@@ -2130,6 +2149,10 @@ def servers_with_tools(
             servers = [s for s in list_mcp_servers(connection, project_id,
                                                    enabled_only=enabled_only)
                        if not server_id or s["id"] == server_id]
+    for server in servers:
+        if server["id"] in personal_errors:
+            server.update(reachable=False, last_error=personal_errors[server["id"]])
+            server["status_note"] = personal_errors[server["id"]]
     return servers
 
 
@@ -2215,6 +2238,7 @@ def _call_tool_with_receipt(
     # BOSSAPP-847: whose CREDENTIAL the call carries (an identity object for
     # auth_headers) — distinct from `principal`, the audit row's acting-identity string.
     credential_principal: Any = None,
+    transient_read: bool = False,
     # BOSSAPP-1520: the workflow step attempt this call serves (step_attempt.StepAttempt), or
     # None. Sent as the call's MCP `_meta` and as X-BOSS-Step-Id / X-BOSS-Attempt /
     # Idempotency-Key headers, so the tool can deduplicate a retried step on its own side.
@@ -2257,6 +2281,8 @@ def _call_tool_with_receipt(
     from .receipts import ReceiptService
     from .tool_policy_engine import context_for, decide
 
+    if transient_read and tool_tier(server, tool_name, _declared_tier(server, tool_name)) != 0:
+        raise ValueError("Only tier-zero reads may omit the result from the receipt.")
     about = approval_about if isinstance(approval_about, dict) else {}
     who = policy_context if isinstance(policy_context, dict) else {}
     decided: dict[str, Any] = {}
@@ -2285,7 +2311,7 @@ def _call_tool_with_receipt(
         record_tool_call(
             connection,
             project_id=project_id,
-            run_id=about.get("run_id") if isinstance(about.get("run_id"), str) else None,
+            run_id=str(about.get("run_id") or who.get("run_id") or "") or None,
             agent=audit_agent,
             principal=audit_principal,
             server_id=server.get("id") if isinstance(server.get("id"), str) else None,
@@ -2505,7 +2531,7 @@ def _call_tool_with_receipt(
         connection,
         receipt["id"],
         f"{server['id']}:{tool_name}",
-        output if isinstance(output, dict) else {"value": output},
+        _transient_receipt(output) if transient_read else (output if isinstance(output, dict) else {"value": output}),
     )
     delivered, verdict = _screened({
         "output": output,
@@ -2514,6 +2540,21 @@ def _call_tool_with_receipt(
     })
     _audit_tool_call("succeeded", policy, latency_ms=elapsed_ms, screen=verdict)
     return delivered
+
+
+def _transient_receipt(output: Any) -> dict[str, Any]:
+    """What a TRANSIENT READ's receipt keeps (ent review #4): never the samples (they belong
+    in the caller's own retained store), but proof of exactly what was read — the sha256 and
+    byte size of the output's canonical JSON — so an auditor can match a stored copy to it."""
+    import hashlib
+    import json as _json
+
+    try:
+        body = _json.dumps(output, sort_keys=True, separators=(",", ":"), default=str).encode()
+    except (TypeError, ValueError):
+        body = repr(output).encode()
+    return {"transient_read": True, "sha256": hashlib.sha256(body).hexdigest(),
+            "bytes": len(body)}
 
 
 def _refusal(tool_name: str, server: dict[str, Any], approved_by: Optional[str]) -> str:

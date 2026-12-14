@@ -169,6 +169,10 @@ def may_lend(connection: Connection, principal: CredentialPrincipal, *,
     grant = grants.load(principal.grant_id, db=connection)
     if not grants.is_live(grant) or grant.user_principal_id != principal.person_id:
         return False
+    return _permits_account(grant, resource, target)
+
+
+def _permits_account(grant: Any, resource: str, target: str) -> bool:
     resources = grant.resources or {}
     broad = resources.get(resource) if isinstance(resources.get(resource), dict) else {}
     if broad.get("as_user") is True:
@@ -177,6 +181,164 @@ def may_lend(connection: Connection, principal: CredentialPrincipal, *,
             return True
     narrow = resources.get(f"{resource}:{target}")
     return isinstance(narrow, dict) and narrow.get("as_user") is True
+
+
+CONNECTED_ACTION_SCOPE = frozenset({"skill:invoke"})
+
+#: Said when a connected action starts with no personal delegation to act under (ent review #2).
+NO_DELEGATION = ("No delegation lets this agent use your connections. Create one in My account › "
+                 "Agents for me (choose this agent and \"Use my connections and run skills\"), then ask again.")
+
+
+class NoDelegation(CredentialError):
+    """A connected action (``mcp_only``) has no standing delegation from its person: refused
+    before the run starts, never carried on without one."""
+
+    def __init__(self, message: str = NO_DELEGATION):
+        super().__init__(message)
+
+
+def connected_action_grant(connection: Connection, project_id: str, step: dict, *, resume: bool = False):
+    """Select an existing standing grant for this signed-in person's bounded chat turn."""
+    from dataclasses import replace
+    from ..identity import grants, lineage, runs
+
+    ctx = lineage.current_context()
+    actor = lineage.current()
+    if not (step.get("mcp_only") and ctx and ctx.is_human_session and actor and
+            ctx.ambient is None and not actor.chain and not actor.grant_id and
+            actor.principal_id == ctx.principal.id == step.get("requester")):
+        return None
+    agent = runs.agent_for_role(connection, project_id, step["role_key"])
+    if not agent:
+        return None
+    servers = set(step.get("mcp_server_ids") or ())
+    best = None
+    best_count = 0
+    for grant in grants.for_person(actor.principal_id, db=connection):
+        if (grant.org_id != actor.org_id or grant.user_principal_id != actor.principal_id or
+                grant.task_run_id or grant.parent_grant_id or grants.is_boss_kept_authority(grant) or
+                (resume and grant.id != step.get("account_grant_id"))):
+            continue
+        if not grants.covers(grant, agent_ids=[agent], permissions=CONNECTED_ACTION_SCOPE,
+                             project_id=project_id, repos=(), run_id=None, db=connection):
+            continue
+        count = sum(_permits_account(grant, GRANT_RESOURCE, server) for server in servers)
+        if count > best_count:
+            best, best_count = grant, count
+    return replace(actor, grant_id=best.id) if best else None
+
+
+#: Who may answer a held write on a person's own account.
+OWN_ACCOUNT_REFUSAL = ("This write runs with {who}'s own account (their personal MCP delegation): "
+                       "only {who} can approve it. Ask them to answer it.")
+
+
+def account_owner(connection: Connection, run_id: Any) -> Optional[str]:
+    """The person whose OWN ACCOUNT a held call of this agent run would use: the requester of
+    an ``mcp_only`` run that selected a personal delegation (``account_grant_id``); else None."""
+    if not run_id:
+        return None
+    fctx = connection.execute(text("SELECT finalize_ctx FROM agent_runs WHERE id = :r"),
+                              {"r": str(run_id)}).scalar()
+    if isinstance(fctx, str):
+        import json as _json
+
+        try:
+            fctx = _json.loads(fctx)
+        except ValueError:
+            fctx = None
+    step = (fctx or {}).get("agent_step") if isinstance(fctx, dict) else None
+    if not isinstance(step, dict) or not step.get("mcp_only") or not step.get("account_grant_id"):
+        return None
+    return str(step.get("requester") or "") or None
+
+
+def own_account_refusal(connection: Connection, decision: Any, actor: Any, *,
+                        system_policy: bool = False) -> Optional[str]:
+    """WHY ``actor`` may not approve this held call, or None (ent review #1). A write held in an
+    ``mcp_only`` run that carries a personal delegation runs with the REQUESTER's own account,
+    so only that person approves it — never another approver (Bob approving Alice's write would
+    act as Alice), and never a policy or an agent."""
+    rec = decision.get("recommendation") if isinstance(decision, dict) else None
+    if isinstance(rec, str):
+        import json as _json
+
+        try:
+            rec = _json.loads(rec)
+        except ValueError:
+            rec = None
+    if not isinstance(rec, dict) or rec.get("action") != "resume_agent_run":
+        return None
+    owner = account_owner(connection, rec.get("run_id"))
+    if not owner:
+        return None
+    if system_policy or str(actor or "").strip() != owner:
+        return OWN_ACCOUNT_REFUSAL.format(who=owner)
+    return None
+
+
+@contextlib.contextmanager
+def connected_resume(connection: Connection, project_id: str, run_id: str, step: dict, *, worker: bool,
+                     decision_id: Optional[str] = None):
+    """Restore the original account only for this approved run, then recheck the grant at token mint.
+
+    A write on the requester's own account (``account_grant_id``) resumes only when the decision
+    that released it was approved BY THAT REQUESTER (ent review #1): checked again here, on
+    resume, whoever or whatever resumes it — the worker included."""
+    from ..identity import grants, lineage, runs
+    from ..identity.cascade import run_id as identity_run_id
+
+    who = principal_from_context(connection, project_id)
+    person = step.get("requester")
+    if not person or (who.person_id != person and (not worker or who.person_id)):
+        yield False
+        return
+    grant_id = step.get("account_grant_id")
+    if grant_id:
+        approved_by = connection.execute(text(
+            "SELECT approved_by FROM decisions WHERE id = :d AND project_id = :p "
+            "AND status IN ('approved', 'executed')"),
+            {"d": str(decision_id or ""), "p": project_id}).scalar() if decision_id else None
+        if str(approved_by or "") != str(person):
+            yield False
+            return
+    if not grant_id:
+        if who.person_id != person:
+            yield False
+            return
+        with acting_agent(step["role_key"]):
+            yield True
+        return
+    if worker:
+        # The lease resumes a recorded run. Its original token ledger binds person, project,
+        # passport and grant independently of the job payload; the approver was checked above
+        # (only the requester approves a write on their own account).
+        agent = runs.agent_for_role(connection, project_id, step["role_key"])
+        rid = identity_run_id("ag", run_id)
+        org = connection.execute(text(
+            "SELECT org_id FROM identity_run_credentials WHERE run_id=:run AND grant_id=:grant "
+            "AND subject_principal_id=:person AND mode='obo' AND task->>'project'=:project "
+            "AND jsonb_array_length(chain)=1 AND chain->>0=:instance LIMIT 1"),
+            {"run": rid, "grant": grant_id, "person": person, "project": project_id,
+             "instance": f"{agent}#{rid}"}).scalar()
+        grant = grants.load(grant_id, db=connection) if org else None
+        if not (grant and grant.user_principal_id == person and grant.org_id == org and
+                not grant.task_run_id and not grants.is_boss_kept_authority(grant) and
+                grants.covers(grant, agent_ids=[agent], permissions=CONNECTED_ACTION_SCOPE,
+                              project_id=project_id, repos=(), run_id=None, db=connection)):
+            yield False
+            return
+        account = lineage.Acting(person, org, grant_id=grant_id)
+    else:
+        account = connected_action_grant(connection, project_id, step, resume=True)
+    if not account:
+        yield False
+        return
+    with runs.delegated(connection.engine, kind="ag", entity_id=run_id, project_id=project_id,
+                        role_key=step["role_key"], scope=CONNECTED_ACTION_SCOPE, acting=account) as ctx:
+        with acting_agent(step["role_key"]):
+            yield ctx is not None
 
 
 # --------------------------------------------------------------------------- #

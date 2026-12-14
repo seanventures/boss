@@ -87,7 +87,14 @@ def apply_runtimes(rows, path):
         if (not url or not isinstance(tools, list) or len(tools) > 256 or
                 not all(isinstance(tool, str) and NAME.fullmatch(tool) for tool in tools)):
             raise ValueError("Invalid personal MCP runtime profile.")
+        writes = profile.get("write_tools", [])
+        if (not isinstance(writes, list) or len(writes) > 256
+                or not all(isinstance(name, str) and NAME.fullmatch(name) for name in writes)
+                or set(writes).intersection(tools)):
+            raise ValueError("Invalid personal MCP write tool profile.")
         row.update(url=url, auth="oauth", runtime_tools=sorted(set(tools)))
+        if writes:
+            row["runtime_writes"] = sorted(set(writes))
 
 
 def inventory(source, config):

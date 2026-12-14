@@ -516,6 +516,8 @@ function ModelsCard(ctx: Ctx & { engines: EngineOption[]; enginesError: string |
       <Knob path="validator.adjudicate" ctx={ctx}><Toggle path="validator.adjudicate" ctx={ctx} on="Agent decides" off="Mark inconclusive" /></Knob>
       <h4 className="vg-eyebrow" style={{ margin: "10px 0 0" }}>Root cause</h4>
       <EngineModel prefix="root_cause" ctx={ctx} engines={ctx.engines} />
+      <Knob path="root_cause.weekly_analysis" ctx={ctx}><Toggle path="root_cause.weekly_analysis" ctx={ctx} on="Model review" off="Metrics only" /></Knob>
+      <Knob path="root_cause.analyze_previews" ctx={ctx}><Toggle path="root_cause.analyze_previews" ctx={ctx} on="Analyze previews" off="Metrics only" /></Knob>
       <Knob path="root_cause.auto_severity" ctx={ctx}><NumberIn path="root_cause.auto_severity" ctx={ctx} /></Knob>
       <Knob path="root_cause.max_per_run" ctx={ctx}><NumberIn path="root_cause.max_per_run" ctx={ctx} /></Knob>
       <Knob path="root_cause.budget_usd" ctx={ctx}><NumberIn path="root_cause.budget_usd" ctx={ctx} nullable /></Knob>

@@ -115,8 +115,7 @@ owners were recorded) signs in nobody until its workstation publishes `boss_user
 
 In a connector’s **Agents** section, the avatar switches show the saved assignments. Switch any agent off to
 revoke its grant. Later syncs preserve that choice and any existing per-agent tool restrictions.
-Switch the agent on to grant the published tools again. Project access defaults also apply to newly added
-agents on the next console sync. Each person authorizes their own upstream account in **Account & access**.
+Switch the agent on to grant the published tools again. Use Agent access to assign newly added agents. Each person authorizes their own upstream account in **Account & access**.
 
 Verify a read from an assigned agent using Connected tools. Registration, an agent grant and an
 authenticated upstream read are distinct states.
@@ -289,3 +288,46 @@ grant. Use `--install` for the macOS user service, or supervise the command
 without flags on Linux. A successful live read from a governed BOSS agent is the
 acceptance check for each connector. An empty search result can be valid if the
 upstream service confirms the query completed.
+
+An adapter that supports a configurable service URL can set `"upstream_base_url": {"variable": "GRAFANA_BASE_URL", "url": "https://metrics.example.com"}` in its reviewed adapter profile. BOSS passes this setting only to that adapter. Supply the enterprise service base URL, including any deployment path. Changing the reviewed resource profile requires a fresh personal grant.
+
+## Rolling out to another workstation
+
+Pin the BOSS revision and adapter builds used in acceptance. Distribute the reviewed catalog,
+adapter packages and public trust material through the enterprise's usual provisioning channel.
+Provision the workstation's own TLS private key and enroll each employee's account during setup.
+
+Start each adapter twice in fresh processes and compare its allowed tools' input schemas.
+An adapter that builds a default string from an unordered collection can prompt another
+schema review on every restart. Stabilize its output in the distributed adapter package,
+review the resulting change once in BOSS, and repeat the two-start check.
+
+After syncing, open the connection from the library and run one known read through a BOSS
+agent as the employee. Check the tool activity and returned issue key, source link, region,
+or query result. Also repeat a read after a companion restart and a permitted token refresh.
+Record any provider that requires another interactive sign-in. Discovery and companion
+pairing alone do not establish upstream access.
+
+
+## Search and update tools from agent chat
+
+Set `full_catalog` to `true` on a workstation adapter to publish every tool it advertises. BOSS follows catalog pages. A failed page leaves discovery incomplete. Inspect the connection drawer to see which tools the workstation authorizes.
+
+List verified reads under `read_tools`. List operations that can change state under `write_tools`. A personal OAuth grant covers the exact reviewed profile. Changing the grant requires the user to consent again. Verify the adapter itself is configured to offer the intended operations.
+
+```json
+{
+  "command": ["/opt/company/bin/ticket-mcp"],
+  "full_catalog": true,
+  "read_tools": ["search_issues", "get_issue"],
+  "write_tools": ["update_issue", "add_comment"]
+}
+```
+
+After syncing, review published reads and approval-required actions in the connector’s **Agent access** section. Select a named agent or explicitly select every agent, then grant the displayed tools. A tool outside the workstation grant remains visible in the drawer. Provider permissions, BOSS grants, tool policy and schema quarantine apply at invocation.
+
+In a named agent's chat, choose **Connected actions** to work with ticket updates, comments or other authorized tools. Specify the connector, issue and requested change. The agent can search across its granted tools, including later catalog pages. Follow the approval link to inspect the exact arguments. The existing governed run resumes after approval. **Connected tools · Read-only** remains available for investigations.
+
+For acceptance, use a disposable issue, approve a single edit, then read it back using the same account. Check the resulting receipt and confirm that a second user cannot use the first user's grant.
+
+For personal connectors in **Connected actions**, sign in to BOSS and open **My account → Agents for me → Let an agent act for me**. Select the agent and project, choose **Use my MCP connections**, and check the specific connectors it may use. Save the grant with an expiry. A connected chat turn selects an active standing grant covering the agent, project and connector. Select together the connectors a single request should use. BOSS checks the same grant again when an approved write resumes. An expired or revoked delegation requires a new request. The connector's own sign-in and each tool's approval policy still apply.

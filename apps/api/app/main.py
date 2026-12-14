@@ -14513,17 +14513,22 @@ def agent_turn(payload: AgentChatRequest, request: Request, *, endpoint: str) ->
             "agent_chat",
         )
     try:
+        connected = payload.mode in ("connected_read", "connected_action")
+        if payload.mode == "connected_action":
+            from .routers.identity_access import require_permission
+            require_permission(request, P.SKILL_INVOKE, payload.project_id, label="connected_action")
+            require_permission(request, P.MCP_SERVER_READ, payload.project_id, label="connected_action")
         result = orchestration_agent.chat_durably(
             engine,
             background=bool(payload.background),
             idempotency_key=payload.idempotency_key,
             project_id=payload.project_id,
             actor=payload.actor,
-            thread_id=None if payload.mode == "connected_read" else payload.thread_id,
+            thread_id=None if connected else payload.thread_id,
             message=payload.message,
             confirm_plan_id=payload.confirm_plan_id,
-            surface="connected_read" if payload.mode == "connected_read" else payload.surface,
-            external_ref=None if payload.mode == "connected_read" else payload.external_ref,
+            surface="connected_read" if connected else payload.surface,
+            external_ref=None if connected else payload.external_ref,
             role=payload.role,
             mode=payload.mode,
             depth=payload.depth,

@@ -205,7 +205,10 @@ class CliChatBrain:
 
         cred = resolve_for_pick(self.settings, split_pick(self.model_override)[0])
         self._billing = cred.billing
-        return cred.apply(agent_environment(os.environ))
+        env = cred.apply(agent_environment(os.environ))
+        if self.reasoning_effort in self.THINKING_TOKENS:
+            env["MAX_THINKING_TOKENS"] = str(self.THINKING_TOKENS[self.reasoning_effort])
+        return env
 
     def _usage(self, data: dict) -> dict:  # pragma: no cover - subclass responsibility
         raise NotImplementedError
@@ -616,6 +619,17 @@ class ClaudeCliAdapter(CliChatBrain):
     #: and what the coding pipeline's fix rounds already ride): a chat turn runs as ONE
     #: session, each tool step a delta on it (BOSSAPP-1007).
     _chat_resume = True
+    #: The engine contract's reasoning effort, as Claude Code's thinking budget
+    #: (MAX_THINKING_TOKENS): None leaves the CLI's own default.
+    reasoning_effort = None
+    THINKING_TOKENS = {"low": 4_000, "medium": 16_000, "high": 31_999}
+
+    def set_reasoning_effort(self, effort: str) -> str:
+        """engine_contract.apply_reasoning_effort, mapped onto Claude Code's extended-thinking
+        budget (the ``MAX_THINKING_TOKENS`` the CLI reads)."""
+        self.reasoning_effort = effort
+        return (f"claude_code thinks up to {self.THINKING_TOKENS[effort]:,} tokens this turn "
+                f"({effort} effort)")
 
     # ---------------------------------------------------------------- cli
     def _claude_bin(self) -> str:
@@ -997,7 +1011,10 @@ class ClaudeCliAdapter(CliChatBrain):
         # ANTHROPIC_API_KEY in the environment. Exactly one of them reaches the child.
         cred = resolve_for_pick(self.settings, split_pick(self.model_override)[0])
         self._billing = cred.billing
-        return cred.apply(agent_environment(os.environ))
+        env = cred.apply(agent_environment(os.environ))
+        if self.reasoning_effort in self.THINKING_TOKENS:
+            env["MAX_THINKING_TOKENS"] = str(self.THINKING_TOKENS[self.reasoning_effort])
+        return env
 
     def _usage(self, data: dict) -> dict:
         u = data.get("usage") or {}
