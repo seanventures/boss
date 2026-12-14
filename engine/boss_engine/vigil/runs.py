@@ -385,12 +385,27 @@ def refresh_spend(connection: Any, project_id: str, run_id: str) -> dict[str, An
         out[f"{kind}_tokens"] = int(got["tokens"])
         if kind == "agent":
             out["agent_runs"] = int(got["runs"])
-    # Per workflow step (the run JSON's weekly roll-up, the run view and the report appendix).
-    out["step_costs"] = step_costs(spent)
+    # Per workflow step (the run JSON's weekly roll-up, the run view and the report appendix),
+    # as flat numbers: the index holds numbers only (step_<step>_calls/_tokens_in/_tokens_out/
+    # _usd).
+    per = step_costs(spent)
+    for step, c in per.items():
+        for k, v in c.items():
+            out[f"step_{step}_{k}"] = v
     connection.execute(text(
         "UPDATE vigil_runs SET counts = counts || CAST(:c AS jsonb) "
         "WHERE run_id = :r AND status IN ('running', 'complete')"),
         {"c": json.dumps(out), "r": run_id})
+    return {**out, "step_costs": per}
+
+
+def step_costs_of(counts: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """The per-step costs back from a run's flat counts (``step_<step>_<field>``)."""
+    out: dict[str, dict[str, Any]] = {}
+    for step, _prefix in STEP_COSTS:
+        if f"step_{step}_calls" in (counts or {}):
+            out[step] = {k: counts.get(f"step_{step}_{k}", 0)
+                         for k in ("calls", "tokens_in", "tokens_out", "usd")}
     return out
 
 

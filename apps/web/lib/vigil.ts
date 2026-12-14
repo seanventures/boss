@@ -1054,8 +1054,11 @@ export function runCost(counts: Record<string, unknown> | null | undefined, tota
 function stepCost(stepId: string, counts: Record<string, unknown> | null | undefined): { tokens: number; usd: number; calls?: number } {
   const n = (k: string) => { const v = Number((counts ?? {})[k]); return Number.isFinite(v) ? v : 0; };
   // Per step, every attempt counted (runs.refresh_spend `step_costs`): calls, tokens in/out, $.
-  const per = ((counts ?? {}) as { step_costs?: Record<string, StepCost> }).step_costs?.[stepId];
-  if (per) return { tokens: (per.tokens_in ?? 0) + (per.tokens_out ?? 0), usd: per.usd ?? 0, calls: per.calls ?? 0 };
+  // The run index holds flat numbers: step_<step>_calls / _tokens_in / _tokens_out / _usd.
+  if (counts && `step_${stepId}_calls` in counts) {
+    return { tokens: n(`step_${stepId}_tokens_in`) + n(`step_${stepId}_tokens_out`), usd: n(`step_${stepId}_usd`),
+             calls: n(`step_${stepId}_calls`) };
+  }
   if (stepId === "root_cause") return { tokens: n("root_cause_tokens"), usd: n("root_cause_usd") };
   if (stepId === "validate") return { tokens: n("validator_tokens") || n("validate_tokens"), usd: n("validator_usd") || n("validate_usd") };
   return { tokens: 0, usd: 0 };

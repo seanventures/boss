@@ -351,7 +351,8 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store, model_
     # The per-step cost is in the run JSON and the report appendix (every step, zero or not).
     with pg.begin() as c:
         counts = runs.row(c, vrid)["counts"]
-    step_costs = counts["step_costs"]
+    assert all(isinstance(v, (int, float)) for v in counts.values())   # numbers only
+    step_costs = runs.step_costs_of(counts)
     assert set(step_costs) >= {"scope", "collect_region", "fan_in", "validate", "impact",
                                "render", "publish", "root_cause", "learn", "investigate"}
     for step_name in ("scope", "collect_region", "fan_in", "impact", "publish", "learn"):

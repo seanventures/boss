@@ -248,9 +248,9 @@ describe("what the engine doubts", () => {
     expect(nodes[1].count).toBe("1 / 3 regions");
     expect(nodes[2].tok).toBe("2.4k tok · $0.03");
     // Per step from the run's counts (every attempt): calls, tokens and dollars; none says so.
-    const costed = pipelineNodes({ ...(pv as object), counts: { step_costs: {
-      validate: { calls: 1, tokens_in: 3000, tokens_out: 200, usd: 0.21 },
-      scope: { calls: 0, tokens_in: 0, tokens_out: 0, usd: 0 } } } } as never);
+    const costed = pipelineNodes({ ...(pv as object), counts: {
+      step_validate_calls: 1, step_validate_tokens_in: 3000, step_validate_tokens_out: 200, step_validate_usd: 0.21,
+      step_scope_calls: 0, step_scope_tokens_in: 0, step_scope_tokens_out: 0, step_scope_usd: 0 } } as never);
     expect(costed.find((n) => n.key === "scope")?.tok).toBe("0 agent calls · statistics only");
     expect(stepCostWords(1, 3200, 0.21)).toBe("1 agent call · 3.2k tokens · $0.21");
     expect(stepCostWords(3, 900, 1.5)).toBe("3 agent calls · 900 tokens · $1.50");
