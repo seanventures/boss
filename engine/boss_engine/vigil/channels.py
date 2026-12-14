@@ -20,6 +20,7 @@ them in the health skill (``investigate.tickets.jira_mcp.channels``); nothing or
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Any, Mapping, Optional
 
 ALARM = "Alarm-filed"
@@ -37,6 +38,9 @@ DEFAULT_VALUES: dict[str, tuple[str, ...]] = {
 }
 _NAMES = {"alarm": ALARM, "support_case": SUPPORT, "manual": MANUAL}
 MAX_PATTERN = 300
+#: An org pattern runs on at most this much of a field (timeout-free backtracking bound: a
+#: pathological pattern on 2,000 characters stays small), and on nothing else.
+MAX_INPUT = 2000
 
 
 def _patterns(values: Any) -> list[str]:
@@ -66,21 +70,38 @@ def validate(config: Any) -> None:
             raise ValueError("channels.support_case_pattern needs exactly one group: the number")
 
 
+@lru_cache(maxsize=256)
+def _compiled(pattern: str) -> "re.Pattern[str]":
+    return re.compile(pattern, re.I | re.M)
+
+
 def _compile(pattern: Any, key: str) -> "re.Pattern[str]":
     if not isinstance(pattern, str) or not 0 < len(pattern) <= MAX_PATTERN:
         raise ValueError(f"channels.{key}: a pattern is 1-{MAX_PATTERN} characters")
     try:
-        return re.compile(pattern, re.I | re.M)
+        return _compiled(pattern)
     except re.error as error:
         raise ValueError(f"channels.{key}: not a valid pattern: {error}") from None
 
 
+def _usable(pattern: Any) -> Optional["re.Pattern[str]"]:
+    """An org pattern ready to run, or None: too long or not compiling is rejected, never run."""
+    try:
+        return _compile(pattern, "pattern")
+    except ValueError:
+        return None
+
+
+def _field(text: Any) -> str:
+    return str(text or "")[:MAX_INPUT]
+
+
 def support_case_number(description: str, config: Optional[Mapping[str, Any]]) -> str:
     """The support case number in a description, by the org's own pattern (none by default)."""
-    pattern = (config or {}).get("support_case_pattern")
-    if not pattern:
+    rx = _usable((config or {}).get("support_case_pattern"))
+    if rx is None or rx.groups != 1:
         return ""
-    got = _compile(pattern, "support_case_pattern").search(description or "")
+    got = rx.search(_field(description))
     return got[1] if got else ""
 
 
@@ -97,11 +118,10 @@ def classify(description: str, channel: str, support_case: str = "",
             return _NAMES[key]
     if (support_case or "").strip():
         return SUPPORT
-    text = description or ""
-    if any(_compile(p, "alarm_markers").search(text)
-           for p in _patterns(config.get("alarm_markers"))):
-        return ALARM
-    if any(_compile(p, "support_case_phrases").search(text)
-           for p in _patterns(config.get("support_case_phrases"))):
-        return SUPPORT
+    text = _field(description)
+    for key, name in (("alarm_markers", ALARM), ("support_case_phrases", SUPPORT)):
+        for p in _patterns(config.get(key)):
+            rx = _usable(p)
+            if rx is not None and rx.search(text):
+                return name
     return UNCLASSIFIED

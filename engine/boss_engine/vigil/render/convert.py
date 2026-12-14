@@ -14,6 +14,33 @@ from html import escape, unescape
 from html.parser import HTMLParser
 
 
+#: Every character Markdown (CommonMark, GFM tables) gives meaning in running text. Ticket and
+#: metric text is data: an escaped "<script>", "[x](javascript:...)" or "![](...)" stays text.
+_MD_SPECIAL = re.compile(r"([\\`*_\[\]()<>!|])")
+
+
+def md_text(text: str) -> str:
+    """Text with every Markdown control character escaped (no live link, image, tag or cell)."""
+    return _MD_SPECIAL.sub(r"\\\1", text)
+
+
+def md_url(href: str) -> str:
+    """A link target for Markdown: only an http(s) URL (evidence.safe_url), written in angle
+    brackets with the characters that could end or break it percent-encoded; else ""."""
+    from .evidence import safe_url
+
+    href = (href or "").strip()
+    if not href or not safe_url(href):
+        return ""
+    for ch, enc in (("%", "%25"), (" ", "%20"), ("<", "%3C"), (">", "%3E"), ("(", "%28"),
+                    (")", "%29"), ("\n", ""), ("\r", "")):
+        if ch == "%":
+            href = re.sub(r"%(?![0-9A-Fa-f]{2})", enc, href)
+        else:
+            href = href.replace(ch, enc)
+    return f"<{href}>"
+
+
 class _Md(HTMLParser):
     BLOCK = {"p", "div", "article", "section", "details", "h1", "h2", "h3", "h4", "h5", "h6",
              "ul", "ol", "table", "figure"}
@@ -85,7 +112,7 @@ class _Md(HTMLParser):
             self._emit("_")
         elif tag == "a":
             href = self.href.pop() if self.href else ""
-            self._emit(f"]({href})" if href else "]")
+            self._emit(f"]({md_url(href)})" if md_url(href) else "]")
         elif tag in ("ul", "ol"):
             self.list_depth = max(0, self.list_depth - 1)
             self._emit("\n")
@@ -111,7 +138,7 @@ class _Md(HTMLParser):
         if self.skip:
             return
         text = data if self.cell is not None else re.sub(r"\s+", " ", data)
-        self._emit(text.replace("*", "\\*") if text.strip() else text)
+        self._emit(md_text(text) if text.strip() else text)
 
 
 def to_markdown(html: str) -> str:

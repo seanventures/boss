@@ -8,11 +8,11 @@ from boss_engine.vigil.render import evidence
 from boss_engine.vigil.series import Series, SeriesKey, SignalMeta, to_parquet_bytes
 
 T = 1893456000
-CFG = {"server_id": "team-tracker", "site": "https://tickets.example", "projects": ["PAY"],
+CFG = {"server_id": "team-tracker", "site": "https://tickets.example", "projects": ["DPL"],
        "fields": {"severity": "priority_band", "cause": "analysis"}}
 
 
-def ticket(key="PAY-7"):
+def ticket(key="DPL-7"):
     return {"key": key, "fields": {"summary": "west Gateway WorkerLost", "created": "2030-01-01T00:00:00Z",
             "updated": "2030-02-01T00:00:00Z", "priority_band": {"value": "Sev2"},
             "analysis": "Worker restarted", "description": "private account detail"}}
@@ -24,7 +24,7 @@ def test_incident_survives_quiet_metrics_and_redacts_body():
     result = impact.match_problems([], (T, T + 86400), {
         "tickets": [issue], "scope": {"regions": [{"key": "west"}]}})
     row, = result["incidents"]
-    assert row["key"] == "PAY-7" and row["reported_cause"] == "Worker restarted"
+    assert row["key"] == "DPL-7" and row["reported_cause"] == "Worker restarted"
     assert row["metric_matches"] == [] and "reported_impact" not in row
     assert "private account detail" not in str(row)
     assert not issue.overlaps(T - 100, T)
@@ -40,10 +40,10 @@ def test_nonseverity_priority_is_not_graded_as_a_major_incident():
 def test_duplicate_page_keeps_verified_rows_and_reports_partial_coverage():
     context = {"scope": {}}
     def repeated(tool, args):
-        assert "project in (PAY)" in args["jql"]
+        assert "project in (DPL)" in args["jql"]
         return {"issues": [ticket()], "total": 4}
     rows = incident_evidence.pages(repeated, "search", CFG, T, T + 1000, context)
-    assert [t.key for t in rows] == ["PAY-7"]
+    assert [t.key for t in rows] == ["DPL-7"]
     assert "pagination stopped" in context["source_notes"][0]
 
 
@@ -95,7 +95,7 @@ def test_reasoning_pin_applies_to_the_report_roles_on_any_engine():
 def test_regional_alarm_deduplicates_entities_and_respects_time_and_region():
     from boss_engine.vigil import incident_metrics
     first, second = "worker-123456789012", "worker-333333333333"
-    case = ("example", "PAY-51")
+    case = ("example", "DPL-51")
     rule = {"name": "Worker restart predicate", "ticket_term": "RestartBurst",
             "query": "worker_restart > 2", "entity_label": "worker"}
     profile = SimpleNamespace(requests=lambda *args: iter([{}, {}]), series=lambda payload, args: payload)
@@ -108,7 +108,7 @@ def test_regional_alarm_deduplicates_entities_and_respects_time_and_region():
     assert counts == {"observed_entities": 2, "positive_entities": 1, "queries": 2}
     assert matches[case] == ({first}, {first})
     from boss_engine.vigil.skills import validate
-    assert validate({"kind": "health_model", "name": "Payments", "investigate": {
+    assert validate({"kind": "health_model", "name": "Data plane", "investigate": {
         "tickets": {"jira_mcp": CFG, "alarm_checks": [rule], "require_region": True}}}) == []
 
 
@@ -150,14 +150,14 @@ def test_reverse_audit_keeps_region_gaps_and_separates_alarm_from_detector():
     from boss_engine.vigil.ticket_validation import reconcile
     from boss_engine.vigil.customer_evidence import correlations
 
-    issue = {"key": "PAY-7", "channel": "Manual", "severity": 2, "regions": ["west"],
-             "created_at": "2030-01-01T00:00:00Z", "reported_impact": "Payment requests timed out.",
+    issue = {"key": "DPL-7", "channel": "Manual", "severity": 2, "regions": ["west"],
+             "created_at": "2030-01-01T00:00:00Z", "reported_impact": "Data-plane requests timed out.",
              "metric_matches": [{"id": "p1", "reasons": ["shared signal terms payment timeout"]}]}
     finding = {"signal": "pay", "region": "west", "verdict": "confirmed", "kind": "spike",
                "start": issue["created_at"], "end": issue["created_at"], "grafana_url": "https://graphs.example"}
     doc = {"incidents": [issue], "problems": {"new": [{"id": "p1", "findings": [finding]}]}}
     assert correlations(doc) == []
-    audit = reconcile(doc, [{"key": "PAY-8", "severity": 2}])
+    audit = reconcile(doc, [{"key": "DPL-8", "severity": 2}])
     assert audit["counts"] == {"Detector candidate needs corroboration": 1, "Selected region unverified": 1}
     issue["entity_matches"] = [{"nearby_entities": 1, "rule": "queue"}]
     assert reconcile(doc)["rows"][0]["disposition"] == "Resource threshold corroborated"
@@ -170,7 +170,7 @@ def test_multi_region_field_and_partial_duplicate_page():
     assert incident_evidence.from_jira(one, config).region == "west north"
     context = {"scope": {}}
     def search(tool, args):
-        rows = [one, ticket("PAY-8")] if args["start_at"] == 0 else [ticket("PAY-8"), ticket("PAY-9")]
+        rows = [one, ticket("DPL-8")] if args["start_at"] == 0 else [ticket("DPL-8"), ticket("DPL-9")]
         return {"issues": rows, "total": 4}
     assert len(incident_evidence.pages(search, "search", config, T, T + 3600, context)) == 3
     assert any("distinct issues" in n for n in context["source_notes"])

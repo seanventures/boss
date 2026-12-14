@@ -195,3 +195,38 @@ def test_markdown_is_markdown_and_confluence_is_storage_format():
                 "<div"):
         assert bad not in xml, bad
     assert 'ac:name="anchor"' in xml or 'ac:name="expand"' in xml
+
+
+def test_ticket_and_metric_text_never_comes_out_live_in_markdown():
+    """Review: ticket text is data. A script tag, a javascript: link and an image stay text, and
+    a URL with a ")" in it keeps its link whole."""
+    from boss_engine.vigil.render.convert import to_markdown
+
+    payloads = ("<script>alert(1)</script>", "[click](javascript:alert(1))",
+                "![x](https://evil.example/p.png)")
+    html = "".join(f"<p>{weekly.e(p)}</p>" for p in payloads)
+    html += '<p><a href="https://g.example/d/x?q=(a)b)">panel</a> <a href="javascript:alert(1)">no</a></p>'
+    md = to_markdown(html)
+    assert "<script>" not in md and "\\<script\\>" in md
+    assert "](javascript" not in md and "\\[click\\]\\(javascript:alert\\(1\\)\\)" in md
+    assert "![x](" not in md and "\\!\\[x\\]" in md
+    assert "[panel](<https://g.example/d/x?q=%28a%29b%29>)" in md
+    assert "[no]" in md and "javascript:alert(1))" not in md.replace("\\", "")[-40:]
+
+
+def test_org_patterns_are_bounded_and_a_bad_one_never_runs():
+    from boss_engine.vigil import channels
+
+    long = "a" * (channels.MAX_PATTERN + 1)
+    bad = {"alarm_markers": ["(unclosed", long], "support_case_pattern": "(["}
+    # Rejected at validation, and skipped (never raised, never run) at classification.
+    import pytest as _pt
+
+    with _pt.raises(ValueError):
+        channels.validate(bad)
+    assert channels.classify("anything", "", config=bad) == "Unclassified"
+    assert channels.support_case_number("CASE-123456", bad) == ""
+    # A field is matched on its first MAX_INPUT characters only (a timeout-free bound).
+    far = "x" * (channels.MAX_INPUT + 10) + "ALARM"
+    assert channels.classify(far, "", config={"alarm_markers": ["ALARM"]}) == "Unclassified"
+    assert channels.classify("ALARM fired", "", config={"alarm_markers": ["ALARM"]}) == "Alarm-filed"
