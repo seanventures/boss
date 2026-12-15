@@ -1097,6 +1097,20 @@ function stepCost(stepId: string, counts: Record<string, unknown> | null | undef
   return { tokens: 0, usd: 0 };
 }
 
+/** MCP metric profiles (GET /v1/vigil/sources/profiles) and the Grafana MCP datasource pick. */
+export type SourceProfile = { name: string; label: string; built_in: boolean; needs_datasource: boolean };
+export type DatasourceChoice = { uid: string; name: string; type: string; default: boolean };
+export const sourceProfilesUrl = () => "/v1/vigil/sources/profiles";
+export type SourceTestResult = { ok: boolean; query: string; series: number; points: number; seconds?: number; start?: number; end?: number;
+                                  /** Set when the signal's own query could not run: "fell back to count(up): <reason>". */
+                                  fell_back?: string };
+export const sourceTestUrl = (id: string) => `/v1/vigil/sources/${encodeURIComponent(id)}/test`;
+/** A Test's answer in words: "3 series · 180 points in the last hour (count(up))". */
+export function sourceTestWords(r: SourceTestResult): string {
+  const read = `${r.series} series · ${r.points.toLocaleString()} points in the last hour (${r.query})`;
+  return r.fell_back ? `${read} · ${r.fell_back}` : read;
+}
+
 export type StepCost = { calls: number; tokens_in: number; tokens_out: number; usd: number };
 
 /** A step's model spend in words: "1 agent call · 3.2k tokens · $0.21". */

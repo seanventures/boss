@@ -1,0 +1,168 @@
+{
+ "get_dashboard_by_uid": {
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "uid": {
+     "type": "string",
+     "description": "The UID of the dashboard"
+    },
+    "version": {
+     "type": "integer",
+     "minimum": 1,
+     "description": "Optional saved version. Omit for the current dashboard"
+    }
+   },
+   "required": [
+    "uid"
+   ],
+   "additionalProperties": false
+  }
+ },
+ "list_datasources": {
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "limit": {
+     "type": "integer",
+     "description": "Maximum number of datasources to return (max 100)",
+     "default": 50
+    },
+    "name": {
+     "type": "string",
+     "description": "Case-insensitive substring match on the datasource name. For example, 'prod' matches datasources named 'prometheus-prod-eu' and 'loki-prod-us'. Useful on instances with many datasources where filtering by type alone returns too many results."
+    },
+    "offset": {
+     "type": "integer",
+     "description": "Number of datasources to skip for pagination",
+     "default": 0
+    },
+    "type": {
+     "type": "string",
+     "description": "The type of datasources to search for. For example, 'prometheus', 'loki', 'tempo', etc..."
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ "list_prometheus_label_values": {
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "datasourceUid": {
+     "type": "string",
+     "description": "The UID of the datasource to query"
+    },
+    "endRfc3339": {
+     "type": "string",
+     "description": "Optionally, the end time of the query. Supports RFC3339 or relative time (e.g. 'now')"
+    },
+    "labelName": {
+     "type": "string",
+     "description": "The name of the label to query"
+    },
+    "limit": {
+     "type": "integer",
+     "description": "Optionally, the maximum number of results to return",
+     "default": 100
+    },
+    "matches": {
+     "items": {
+      "oneOf": [
+       {
+        "type": "string",
+        "description": "A Prometheus selector such as {job=\"api\"}"
+       },
+       {
+        "properties": {
+         "filters": {
+          "items": {
+           "properties": {
+            "name": {
+             "type": "string",
+             "description": "The name of the label to match against"
+            },
+            "value": {
+             "type": "string",
+             "description": "The value to match against"
+            },
+            "type": {
+             "type": "string",
+             "description": "One of the '=' or '!=' or '=~' or '!~'"
+            }
+           },
+           "type": "object",
+           "required": [
+            "name",
+            "value",
+            "type"
+           ]
+          },
+          "type": "array"
+         }
+        },
+        "type": "object"
+       }
+      ]
+     },
+     "type": "array",
+     "description": "Optionally, a list of selectors to filter the results by"
+    },
+    "projectName": {
+     "type": "string",
+     "description": "GCP project name to query (Cloud Monitoring datasources only). Overrides or substitutes the defaultProject configured on the datasource."
+    },
+    "startRfc3339": {
+     "type": "string",
+     "description": "Optionally, the start time of the query. Supports RFC3339 or relative time (e.g. 'now-1h')"
+    }
+   },
+   "required": [
+    "datasourceUid",
+    "labelName"
+   ],
+   "additionalProperties": false
+  }
+ },
+ "query_prometheus": {
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "datasourceUid": {
+     "type": "string",
+     "description": "The UID of the datasource to query"
+    },
+    "endTime": {
+     "type": "string",
+     "description": "The end time. Supported formats are RFC3339 or relative to now (e.g. 'now', 'now-1.5h', 'now-2h45m'). Valid time units are 'ns', 'us' (or '\u00b5s'), 'ms', 's', 'm', 'h', 'd'."
+    },
+    "expr": {
+     "type": "string",
+     "description": "The PromQL expression to query"
+    },
+    "projectName": {
+     "type": "string",
+     "description": "GCP project name to query (Cloud Monitoring datasources only). Overrides or substitutes the defaultProject configured on the datasource."
+    },
+    "queryType": {
+     "type": "string",
+     "description": "The type of query to use. Either 'range' or 'instant'"
+    },
+    "startTime": {
+     "type": "string",
+     "description": "The start time. Required if queryType is 'range', ignored if queryType is 'instant' Supported formats are RFC3339 or relative to now (e.g. 'now', 'now-1.5h', 'now-2h45m'). Valid time units are 'ns', 'us' (or '\u00b5s'), 'ms', 's', 'm', 'h', 'd'."
+    },
+    "stepSeconds": {
+     "type": "integer",
+     "description": "The time series step size in seconds. Required if queryType is 'range', ignored if queryType is 'instant'"
+    }
+   },
+   "required": [
+    "datasourceUid",
+    "expr",
+    "endTime"
+   ],
+   "additionalProperties": false
+  }
+ }
+}

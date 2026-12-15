@@ -31,7 +31,7 @@ def dashboard_context(source, signal_set, region_keys=None):
     org = cfg.get("org_id")
     if source.get("kind") == "mcp":
         from .sources.governed_mcp import profile_for
-        profile = profile_for(cfg.get("profile", "standard"))
+        profile = profile_for(cfg.get("profile", "standard"), cfg.get("profile_options") or None)
         base = cfg.get("grafana_url") or getattr(profile, "grafana_url", "")
         org = org or getattr(profile, "grafana_org_id", None)
         variables = getattr(profile, "grafana_variables", {})

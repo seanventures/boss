@@ -225,9 +225,39 @@ Every answer is audited (`vigil.feedback`) and kept in the run folder (`feedback
 
 Register the MCP server in the organization's Operations project and connect your own account. Grant the reviewed dashboard and metric-query tools to Vigil Validator, with read tier 0 and Allow. Select **Each person** on the connection. For unattended collection, give the Vigil workflow agents a standing Operations grant covering that connector under personal MCP delegation.
 
-In the Vigil task setup, add an MCP metric source with the registered server ID, dashboard read tool and range-query tool. Use the standard profile for tools that accept a dashboard UID and return timestamp/value series. Provider packages can register adapters in the Python entry-point group `boss.vigil.metric_profiles`. Install a trusted adapter on the API and workers, then enter its profile name on the source. Adapters translate dashboard definitions, requests and metric results. BOSS checks the account, agent's tool access and live grant at read time.
+In the Vigil task setup, add an MCP metric source with the registered server ID, dashboard read tool and range-query tool. For Grafana's official MCP server, use the built-in `grafana_mcp` profile (see *Use Grafana's official MCP server*). Use the standard profile for tools that accept a dashboard UID and return timestamp/value series. Provider packages can register adapters in the Python entry-point group `boss.vigil.metric_profiles`. Install a trusted adapter on the API and workers, then enter its profile name on the source. Adapters translate dashboard definitions, requests and metric results. BOSS checks the account, agent's tool access and live grant at read time.
 
 Use **Start from a dashboard**, choose this source, review the imported signals and select the regions. Preview the task and check the per-region collection failures before using the report to judge service health. Expired provider sign-in requires reconnecting the selected account. An expired delegation requires renewed authority for the task.
+
+## Use Grafana's official MCP server
+
+Most teams already run Grafana in front of Prometheus (or Mimir, Thanos or VictoriaMetrics). Vigil can read through Grafana's official MCP server, [grafana/mcp-grafana](https://github.com/grafana/mcp-grafana), with the built-in **`grafana_mcp`** profile. No adapter needs to be installed.
+
+1. **Run mcp-grafana for Vigil.**
+   - Use streamable-HTTP mode (`--transport streamable-http`), on an address only BOSS can reach.
+   - Give it a Grafana service account with the **Viewer** role, and only read access to the dashboards and datasources Vigil reviews.
+   - Start it with `--disable-write`, so no write tool is offered.
+   - Start it with `--allowed-hosts`, listing the host name BOSS uses for it.
+   - Require a caller bearer token. Keep the token in the server's own secret store or environment, never in a dashboard, a source or a report.
+2. **Register it per person.** In the Operations project (Skills & MCP), register the server and set its connection policy to **Each person**. Each person connects their own account. Review its tools and allow these read-only (tier 0) tools:
+   - `get_dashboard_by_uid`
+   - `query_prometheus`
+   - `list_prometheus_label_values`
+   - `list_datasources`
+3. **Grant the read tools to the Vigil agents.** Grant those four tools to Vigil Validator. For scheduled runs, give the Vigil workflow agents a standing Operations grant covering this connector (personal MCP delegation). BOSS checks the account, the agent's tool access and the live grant on every read.
+4. **Add the metric source.** In Tasks › Signals › **Add a source**, choose **MCP**, the server, and the profile **Grafana MCP**.
+   - Press **Detect**. It lists the server's Prometheus datasources, the Grafana default first. Pick one. Its UID is saved as `profile_options.datasource_uid`. It is never read from the environment.
+   - The tools are filled in for you: `query_prometheus` reads metrics and `get_dashboard_by_uid` reads dashboards.
+   - Optionally, set the **Grafana browser URL**. It is used only for links in the report.
+   - By API: `POST /v1/vigil/sources` with `{"kind": "mcp", "config": {"server_id": "<id>", "profile": "grafana_mcp", "profile_options": {"datasource_uid": "<uid>"}}}`.
+5. **Test it.** Select the source and press **Test**, or call `POST /v1/vigil/sources/{id}/test`. Test runs one read-only range query over the last hour: the first signal imported from this source, else `count(up)`. It shows how many series and points came back, and it changes nothing.
+6. **Discover regions.** Use Regions › **Discover**. It reads the region label's values through `list_prometheus_label_values` (the last 7 days).
+
+**How the queries are built:**
+- Each signal's PromQL is built exactly as the direct Prometheus source builds it: template variables are filled and escaped, a variable left without a value is refused, and the region and service are pinned on every selector.
+- A long range is read in chunks under Prometheus' 11,000-point cap.
+- NaN and infinite samples become gaps.
+- A Grafana error or warning answer is a source error for that region. It is not counted as data.
 
 ## Weekly incident evidence
 

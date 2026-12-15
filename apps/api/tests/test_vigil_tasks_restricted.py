@@ -154,7 +154,7 @@ def test_the_report_links_never_carry_a_region_outside_the_run(monkeypatch):
                               grafana_variables={}, grafana_dashboard_slugs={},
                               grafana_region_values={"eu-west-1": "EUW", "gov-1": "SECRET-GOV",
                                                      "na-east-1": "NAE"})
-    monkeypatch.setattr(governed_mcp, "profile_for", lambda name: profile)
+    monkeypatch.setattr(governed_mcp, "profile_for", lambda name, options=None: profile)
     ctx = report_links.dashboard_context({"kind": "mcp", "config": {"profile": "x"}},
                                          {"dashboard_uid": "abc"}, ["eu-west-1", "gov-1"])
     assert ctx["regions"] == {"eu-west-1": "EUW", "gov-1": "SECRET-GOV"}

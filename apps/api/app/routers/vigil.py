@@ -111,6 +111,11 @@ class SettingsBody(BaseModel):
     expected_version: Optional[int] = None
 
 
+class DetectDatasourcesBody(BaseModel):
+    server_id: str = Field(min_length=1, max_length=200)
+    profile: str = Field(default="grafana_mcp", max_length=128)
+
+
 class SourceBody(BaseModel):
     name: str
     kind: str
@@ -329,6 +334,12 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         with begin(engine) as c:
             return bool(authz.check(ctx, permission.value, ResolvedScope.org_level(_org(request)),
                                     db=c).allowed)
+
+    def _redacted(text: Any) -> str:
+        """A source's own error text (Grafana's), redacted before it reaches the caller."""
+        from boss_engine.vigil.redact import line
+
+        return line(str(text or ""))[:500]
 
     def _fail(error: Exception):
         if isinstance(error, settings_store.VersionConflict):
@@ -821,6 +832,54 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         org = _org(request)
         with begin(engine) as c:
             return {"sources": sources_config.list_sources(c, org)}
+
+    @router.get("/sources/profiles")
+    @permit(P.VIGIL_READ, scope=Scope.org())
+    def source_profiles() -> dict[str, Any]:
+        """The metric profiles an MCP source may use: the built-ins (standard, grafana_mcp)
+        and any installed ``boss.vigil.metric_profiles`` entry points."""
+        from boss_engine.vigil.sources.governed_mcp import BUILT_IN, installed_profiles
+
+        words = {"standard": "Standard (the connector's own query tool)",
+                 "grafana_mcp": "Grafana MCP (grafana/mcp-grafana, a Prometheus datasource)"}
+        return {"profiles": [{"name": n, "label": words.get(n, n), "built_in": n in BUILT_IN,
+                              "needs_datasource": n == "grafana_mcp"}
+                             for n in installed_profiles()]}
+
+    @router.post("/sources/detect-datasources")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def detect_datasources(request: Request, body: DetectDatasourcesBody) -> dict[str, Any]:
+        """The Prometheus datasources the MCP server can read (its list_datasources tool, as
+        the signed-in person), the Grafana default first. Saves nothing."""
+        from boss_engine.vigil.sources.base import SourceError
+
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return sources_config.detect_datasources(c, settings(), org,
+                                                         server_id=body.server_id,
+                                                         profile=body.profile)
+        except SourceError as error:
+            raise HTTPException(status_code=502, detail=_redacted(error.message)) from None
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.post("/sources/{source_id}/test")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def test_source(request: Request, source_id: str) -> dict[str, Any]:
+        """One read-only range query over the last hour (the first signal imported from this
+        source, else count(up)): how many series and points came back. Writes nothing to the
+        catalogue."""
+        from boss_engine.vigil.sources.base import SourceError
+
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return sources_config.test_source(c, settings(), org, source_id)
+        except SourceError as error:
+            raise HTTPException(status_code=502, detail=_redacted(error.message)) from None
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
 
     @router.post("/sources", status_code=201)
     @permit(P.VIGIL_MANAGE, scope=Scope.org())

@@ -16,6 +16,7 @@ request (``allowed_hosts`` on the source, so a DNS answer that changes mid-run i
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from contextlib import contextmanager
 from typing import Any, Callable, Mapping, Optional
@@ -25,7 +26,8 @@ from sqlalchemy import text
 KINDS = ("prometheus", "mimir", "victoriametrics", "thanos", "grafana", "boss_floor", "mcp")
 HTTP_KINDS = ("prometheus", "mimir", "victoriametrics", "thanos", "grafana")
 _CONFIG_KEYS = {
-    "mcp": ("server_id", "query_tool", "dashboard_tool", "profile", "grafana_url"),
+    "mcp": ("server_id", "query_tool", "dashboard_tool", "profile", "profile_options",
+            "grafana_url"),
     "prometheus": ("base_url", "proxy_prefix", "timeout_s", "rate_limit_per_s",
                    "scrape_interval_s", "bearer_env"),
     "grafana": ("base_url", "datasource_uid", "datasource_type", "prometheus_uid", "org_id",
@@ -75,17 +77,27 @@ def check_config(connection: Any, org_id: str, kind: str, config: Mapping[str, A
         raise SourceConfigError(f"unknown config field(s) for {kind}: {', '.join(extra)}")
     out = json.loads(json.dumps(dict(config)))
     if kind == "mcp":
+        from .sources.governed_mcp import profile_for
+        # A profile that knows its tools (grafana_mcp: query_prometheus, get_dashboard_by_uid)
+        # fills them in; its options are checked by the profile itself, never read from the
+        # environment.
+        if "profile_options" in out and not isinstance(out["profile_options"], dict):
+            raise SourceConfigError("profile_options is an object")
+        try:
+            profile = profile_for(out.get("profile", "standard"), out.get("profile_options") or None)
+        except ValueError as error:
+            raise SourceConfigError(str(error)) from None
+        for k, v in (getattr(profile, "default_tools", None) or {}).items():
+            if not (isinstance(out.get(k), str) and out[k].strip()):
+                out[k] = v
+        if getattr(profile, "options", None) is not None:
+            out["profile_options"] = dict(profile.options)
         if secret_ref or not all(isinstance(out.get(k), str) and out[k].strip()
                                  for k in ("server_id", "query_tool", "dashboard_tool")):
             raise SourceConfigError("An MCP source needs a server ID and two read tools. It uses the person's account.")
         from .report_links import valid_base
         if "grafana_url" in out and not valid_base(out["grafana_url"]):
             raise SourceConfigError("grafana_url must be a browser base URL without credentials or query parameters")
-        from .sources.governed_mcp import profile_for
-        try:
-            profile_for(out.get("profile", "standard"))
-        except ValueError as error:
-            raise SourceConfigError(str(error)) from None
         return out
     if kind == "boss_floor":
         pid = str(out.get("project_id") or "")
@@ -213,3 +225,100 @@ def build(connection: Any, app_settings: Any, org_id: str, source_id: str, *,
     src = from_spec(spec, auth=auth)
     src.allowed_hosts = tuple(hosts)
     return src
+
+
+# ── a source's read-only checks (the console's Test and Detect) ───────────────────────────────
+
+#: The window a Test reads: the last hour, one point a minute.
+TEST_WINDOW_S = 3600
+TEST_STEP_S = 60
+TEST_DEFAULT_QUERY = "count(up)"
+
+
+def test_query(connection: Any, org_id: str, source_id: str) -> tuple[str, dict[str, Any]]:
+    """What Test reads: the first signal of a signal set imported from this source (its
+    template variables at their "All" value), else ``count(up)``."""
+    r = connection.execute(text(
+        "SELECT signals, variables FROM vigil_signal_sets WHERE org_id = :o AND source_id = :s "
+        "ORDER BY updated_at DESC LIMIT 1"), {"o": org_id, "s": source_id}).mappings().first()
+    for sig in (r["signals"] if r else None) or []:
+        q = str((sig or {}).get("query") or "").strip()
+        if q:
+            names = [v.get("name") for v in (r["variables"] or []) if isinstance(v, Mapping)]
+            return all_as_regex(q), {n: "$__all" for n in names if n}
+    return TEST_DEFAULT_QUERY, {}
+
+
+_EQ_VARIABLE = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"(\$\{?[A-Za-z_][A-Za-z0-9_]*'
+                          r'(?::[A-Za-z]+)?\}?|\[\[[A-Za-z_][A-Za-z0-9_]*\]\])"')
+
+
+def all_as_regex(query: str) -> str:
+    """A template variable at its "All" value is a regex (``.*``), as Grafana itself sends it:
+    an equality matcher on it (``region="$region"``) becomes a regex matcher
+    (``region=~"$region"``), so the variable expands to every value instead of to none."""
+    return _EQ_VARIABLE.sub(r'\1=~"\2"', query or "")
+
+
+def test_source(connection: Any, app_settings: Any, org_id: str, source_id: str, *,
+                now: Optional[float] = None) -> dict[str, Any]:
+    """One read-only range query over the last hour: how many series and points came back.
+    Writes nothing to the catalogue (no source, region, signal or run changes)."""
+    import time as _time
+
+    from .sources.base import SignalQuery
+
+    src = build(connection, app_settings, org_id, source_id)
+    end = int(now if now is not None else _time.time())
+    end -= end % TEST_STEP_S
+    start = end - TEST_WINDOW_S
+    query, variables = test_query(connection, org_id, source_id)
+    t0 = _time.monotonic()
+    fell_back = ""
+    try:
+        got = src.query_range(SignalQuery(id="test", query=query, variables=variables),
+                              start, end, TEST_STEP_S)
+    except Exception as error:
+        if query == TEST_DEFAULT_QUERY:
+            raise
+        # The signal's query could not run here: say why, then read count(up) instead.
+        from .redact import line
+
+        fell_back = "fell back to count(up): " + line(
+            str(getattr(error, "message", "") or error) or type(error).__name__)[:300]
+        query, variables = TEST_DEFAULT_QUERY, {}
+        got = src.query_range(SignalQuery(id="test", query=query), start, end, TEST_STEP_S)
+    import numpy as np
+
+    points = int(sum(int(np.count_nonzero(~np.isnan(s.v))) for s in got))
+    return {"ok": True, "query": query, "start": start, "end": end, "step_s": TEST_STEP_S,
+            "series": len(got), "points": points, "fell_back": fell_back,
+            "seconds": round(_time.monotonic() - t0, 2)}
+
+
+def detect_datasources(connection: Any, app_settings: Any, org_id: str, *, server_id: str,
+                       profile: str) -> dict[str, Any]:
+    """The datasources a profile can read through the org's MCP server (``list_datasources``,
+    on the governed read path, as the signed-in person). Nothing is saved: the person picks
+    one, and it becomes the source's ``profile_options.datasource_uid``."""
+    from . import operations
+    from ..services.mcp_registry import get_mcp_server
+    from .sources.governed_mcp import GovernedSource
+
+    project = operations.find(connection, org_id)
+    if not project:
+        raise SourceConfigError("Set up the Operations project first.", 409)
+    server = get_mcp_server(connection, project["project_id"], str(server_id or ""))
+    if not server:
+        raise SourceConfigError("Sync the MCP server into the Operations project.", 404)
+    if profile != "grafana_mcp":
+        raise SourceConfigError(f"the {profile} profile has no datasource to pick")
+    from .sources.grafana_mcp import DASHBOARD_TOOL, DATASOURCES_TOOL, GrafanaMcpProfile
+
+    # A placeholder datasource: list_datasources reads none.
+    src = GovernedSource(connection, app_settings, project["project_id"], server,
+                         {"query_tool": DATASOURCES_TOOL, "dashboard_tool": DASHBOARD_TOOL,
+                          "profile": profile, "profile_options": {"datasource_uid": "detect"}})
+    found = src.datasources()
+    default = next((d["uid"] for d in found if d["default"]), found[0]["uid"] if found else None)
+    return {"datasources": found, "default": default}

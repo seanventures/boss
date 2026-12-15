@@ -13,7 +13,7 @@
  */
 import React, { useEffect, useMemo, useState } from "react";
 import {
-  ArrowLeft, ArrowRight, Broadcast, CalendarBlank, Check, Database, Flask, Heartbeat, Play, Plus, UploadSimple, X,
+  ArrowLeft, ArrowRight, Broadcast, CalendarBlank, Check, Database, Flask, Heartbeat, MagnifyingGlass, Play, Plus, Pulse, UploadSimple, X,
 } from "@phosphor-icons/react";
 
 import {
@@ -22,6 +22,7 @@ import {
   taskRunsUrl, taskUrl, tasksUrl, timezoneSuspect, withSuspect,
   type RegionSelector, type ResolvedSelector, type SettingsView, type SignalDraft, type SignalSet, type SourceKind, type TaskDefinition,
   type HealthSkillItem, type TaskRun, type VigilGroup, type VigilRegion, type VigilSource, type VigilTask,
+  sourceProfilesUrl, sourceTestUrl, sourceTestWords, type DatasourceChoice, type SourceProfile, type SourceTestResult,
 } from "../../lib/vigil";
 import { Btn, Card, Chip, Pill, ReadError, Spark, useHere, useVigilRead } from "./kit";
 import { DraftSheet } from "./skill-editor";
@@ -226,6 +227,7 @@ function SignalsStep({ d, patch }: StepProps) {
           </dd>
         </dl>
         {adding ? <AddSource onDone={(id) => { setAdding(false); sources.refresh(); if (id) patch({ sourceId: id }); }} /> : null}
+        {source && !adding ? <SourceTest sourceId={source.id} /> : null}
         {(sets.data?.signal_sets ?? []).length ? (
           <div className="vg-col" style={{ gap: 6 }}>
             <span className="vg-sub">Use a signal set already imported</span>
@@ -287,6 +289,27 @@ function SignalsStep({ d, patch }: StepProps) {
 
 /** + Add a source: a name, a kind and where it is; a credential only as a stored secret
  *  reference (never the credential itself). */
+/** Test a source: one read-only range query over the last hour (POST /sources/{id}/test). */
+export function SourceTest({ sourceId }: { sourceId: string }) {
+  const [busy, setBusy] = useState(false);
+  const [got, setGot] = useState<SourceTestResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { setGot(null); setError(null); }, [sourceId]);
+  const run = async () => {
+    setBusy(true); setError(null);
+    const r = await vgWrite<SourceTestResult>(sourceTestUrl(sourceId), {}, "Test the source", "POST", { quiet: true });
+    setBusy(false);
+    if (r.ok && r.body) setGot(r.body); else { setGot(null); setError(r.error); }
+  };
+  return (
+    <div className="vg-head" style={{ gap: 8 }} data-testid="vg-source-test">
+      <Btn icon={Pulse} permission="vigil:manage" busy={busy} testId="vg-source-test-btn" title="One read-only query over the last hour; saves nothing" onClick={run}>Test</Btn>
+      {got ? <span className="vg-sub" data-testid="vg-source-test-result">{sourceTestWords(got)}</span> : null}
+      {error ? <span className="vg-err" role="alert">{error}</span> : null}
+    </div>
+  );
+}
+
 export function AddSource({ onDone, defaultProject = "" }: { onDone: (sourceId: string | null) => void;
   /** BOSS metrics' project, prefilled (the Operations project, where the demo fleet lands): never typed by hand. */
   defaultProject?: string }) {
@@ -301,9 +324,29 @@ export function AddSource({ onDone, defaultProject = "" }: { onDone: (sourceId: 
   const [queryTool, setQueryTool] = useState("");
   const [secret, setSecret] = useState("");
   const [busy, setBusy] = useState(false);
+  const [datasource, setDatasource] = useState("");
+  const [found, setFound] = useState<DatasourceChoice[] | null>(null);
+  const [detecting, setDetecting] = useState(false);
+  const [detectError, setDetectError] = useState<string | null>(null);
+  const profiles = useVigilRead<{ profiles: SourceProfile[] }>(kind === "mcp" ? sourceProfilesUrl() : null, 3_600_000);
+  const picked = (profiles.data?.profiles ?? []).find((p) => p.name === profile);
+  // A profile that knows its tools (Grafana MCP) needs a datasource, not tool names.
+  const needsDatasource = picked?.needs_datasource ?? profile === "grafana_mcp";
+  const detect = async () => {
+    setDetecting(true); setDetectError(null);
+    const got = await vgWrite<{ datasources: DatasourceChoice[]; default: string | null }>("/v1/vigil/sources/detect-datasources",
+      { server_id: server.trim(), profile }, "Detect datasources", "POST", { quiet: true });
+    setDetecting(false);
+    if (got.ok && got.body) { setFound(got.body.datasources); if (!datasource && got.body.default) setDatasource(got.body.default); }
+    else setDetectError(got.error);
+  };
   const save = async () => {
     setBusy(true);
-    const config: Record<string, unknown> = kind === "mcp" ? { server_id: server.trim(), profile: profile.trim(), ...(grafanaUrl.trim() ? { grafana_url: grafanaUrl.trim() } : {}), dashboard_tool: dashboardTool.trim(), query_tool: queryTool.trim() } : kind === "boss_floor" ? { project_id: project.trim() } : { base_url: url.trim() };
+    const config: Record<string, unknown> = kind === "mcp"
+      ? { server_id: server.trim(), profile: profile.trim(), ...(grafanaUrl.trim() ? { grafana_url: grafanaUrl.trim() } : {}),
+          ...(needsDatasource ? { profile_options: { datasource_uid: datasource.trim() } }
+            : { dashboard_tool: dashboardTool.trim(), query_tool: queryTool.trim() }) }
+      : kind === "boss_floor" ? { project_id: project.trim() } : { base_url: url.trim() };
     const got = await vgWrite<{ source: VigilSource }>("/v1/vigil/sources",
       { name: name.trim(), kind, config, ...(kind !== "mcp" && secret.trim() ? { secret_ref: secret.trim() } : {}) }, `Add source ${name.trim()}`, "POST");
     setBusy(false);
@@ -318,10 +361,30 @@ export function AddSource({ onDone, defaultProject = "" }: { onDone: (sourceId: 
         <label className="field"><span>Name</span><input className="input" value={name} placeholder="Production Prometheus" data-testid="vg-source-name" onChange={(e) => setName(e.target.value)} /></label>
         {kind === "mcp" ? <>
           <label className="field">Operations MCP server ID<input className="input" value={server} onChange={e => setServer(e.target.value)} /></label>
-          <label className="field">Installed metric profile<input className="input" value={profile} onChange={e => setProfile(e.target.value)} /></label>
+          <div className="field"><span>Metric profile</span>
+            <div className="vg-chips" data-testid="vg-source-profiles">
+              {(profiles.data?.profiles ?? [{ name: "standard", label: "Standard", built_in: true, needs_datasource: false }]).map((p) => (
+                <Chip key={p.name} on={profile === p.name} title={p.label} testId={`vg-source-profile-${p.name}`} onClick={() => setProfile(p.name)}>
+                  {p.name === "grafana_mcp" ? "Grafana MCP" : p.name === "standard" ? "Standard" : p.name}</Chip>))}
+            </div>
+          </div>
+          {needsDatasource ? (
+            <div className="field" title="The Prometheus-compatible datasource Vigil queries through Grafana"><span>Datasource</span>
+              <div className="vg-head" style={{ gap: 6 }}>
+                <input className="input vg-mono" value={datasource} placeholder="datasource UID" data-testid="vg-source-datasource" onChange={(e) => setDatasource(e.target.value)} />
+                <Btn icon={MagnifyingGlass} permission="vigil:manage" busy={detecting} disabled={!server.trim()} testId="vg-source-detect" onClick={detect}>Detect</Btn>
+              </div>
+              {found ? (found.length ? (
+                <div className="vg-chips" data-testid="vg-source-datasources">
+                  {found.map((d) => <Chip key={d.uid} on={datasource === d.uid} testId={`vg-source-ds-${d.uid}`} onClick={() => setDatasource(d.uid)}>{d.name}{d.default ? " · default" : ""}</Chip>)}
+                </div>) : <span className="vg-sub">No Prometheus datasource on that server.</span>) : null}
+              {detectError ? <span className="vg-err" role="alert">{detectError}</span> : null}
+            </div>
+          ) : <>
+            <label className="field">Dashboard read tool<input className="input" value={dashboardTool} onChange={e => setDashboardTool(e.target.value)} /></label>
+            <label className="field">Metric query tool<input className="input" value={queryTool} onChange={e => setQueryTool(e.target.value)} /></label>
+          </>}
           <label className="field">Grafana browser URL (optional)<input className="input" type="url" placeholder="https://grafana.example.com" value={grafanaUrl} onChange={e => setGrafanaUrl(e.target.value)} /></label>
-          <label className="field">Dashboard read tool<input className="input" value={dashboardTool} onChange={e => setDashboardTool(e.target.value)} /></label>
-          <label className="field">Metric query tool<input className="input" value={queryTool} onChange={e => setQueryTool(e.target.value)} /></label>
         </> : kind === "boss_floor" ? (
           <label className="field" title="The project whose metrics BOSS stores (OTLP, remote write, the demo fleet)"><span>Project</span>
             <input className="input vg-mono" value={project} placeholder="project id" data-testid="vg-source-project" onChange={(e) => setProject(e.target.value)} /></label>
@@ -335,7 +398,7 @@ export function AddSource({ onDone, defaultProject = "" }: { onDone: (sourceId: 
       </div>
       <div className="vg-acts">
         <Btn icon={Check} primary permission="vigil:manage" busy={busy} testId="vg-source-save"
-             disabled={!name.trim() || (kind === "mcp" ? !(server.trim() && profile.trim() && dashboardTool.trim() && queryTool.trim()) : kind === "boss_floor" ? !project.trim() : !url.trim())} onClick={save}>Add source</Btn>
+             disabled={!name.trim() || (kind === "mcp" ? !(server.trim() && profile.trim() && (needsDatasource ? datasource.trim() : dashboardTool.trim() && queryTool.trim())) : kind === "boss_floor" ? !project.trim() : !url.trim())} onClick={save}>Add source</Btn>
         <Btn icon={X} onClick={() => onDone(null)}>Cancel</Btn>
       </div>
     </div>

@@ -135,7 +135,9 @@ def _dashboard(connection: Any, app_settings: Any, org_id: str, *,
         if src and src["kind"] == "mcp":
             from .sources.governed_mcp import profile_for
             try:
-                doc = gi.unwrap(profile_for(src["config"].get("profile", "standard")).dashboard(doc))
+                doc = gi.unwrap(profile_for(src["config"].get("profile", "standard"),
+                                            src["config"].get("profile_options") or None
+                                            ).dashboard(doc))
             except ValueError as error:
                 raise TaskError(str(error)) from None
         return doc, "upload"
