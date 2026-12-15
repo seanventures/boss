@@ -64,12 +64,14 @@ def profile_for(name, options=None):
         return StandardProfile()
     import inspect
 
+    # Options go ONLY to a factory that declares a parameter named ``options``, by keyword: a
+    # legacy profile's own parameters (``__init__(self, timeout=30)``) never receive them.
     try:
-        takes = bool(inspect.signature(factory).parameters)
+        takes = "options" in inspect.signature(factory).parameters
     except (TypeError, ValueError):
         takes = False
     if takes:
-        return factory(dict(options or {}))
+        return factory(options=dict(options or {}))
     if options:
         raise ValueError(f"The {name} profile takes no profile options.")
     return factory()

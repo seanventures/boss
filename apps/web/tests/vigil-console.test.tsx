@@ -236,6 +236,8 @@ describe("what the engine doubts", () => {
     expect(sourceTestWords({ ok: true, query: "count(up)", series: 3, points: 1800 }))
       .toBe("3 series · 1,800 points in the last hour (count(up))");
     expect(sourceTestUrl("vs_a/b")).toBe("/v1/vigil/sources/vs_a%2Fb/test");
+    expect(sourceTestWords({ ok: true, query: "count(up)", series: 1, points: 60, fell_back: "fell back to count(up): no value for $cluster" }))
+      .toBe("1 series · 60 points in the last hour (count(up)) · fell back to count(up): no value for $cluster");
   });
 
   it("draws S4's pipeline view: time, tokens and cost per step, and lanes while the run writes", () => {

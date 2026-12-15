@@ -16,6 +16,7 @@ request (``allowed_hosts`` on the source, so a DNS answer that changes mid-run i
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from contextlib import contextmanager
 from typing import Any, Callable, Mapping, Optional
@@ -244,8 +245,19 @@ def test_query(connection: Any, org_id: str, source_id: str) -> tuple[str, dict[
         q = str((sig or {}).get("query") or "").strip()
         if q:
             names = [v.get("name") for v in (r["variables"] or []) if isinstance(v, Mapping)]
-            return q, {n: "$__all" for n in names if n}
+            return all_as_regex(q), {n: "$__all" for n in names if n}
     return TEST_DEFAULT_QUERY, {}
+
+
+_EQ_VARIABLE = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"(\$\{?[A-Za-z_][A-Za-z0-9_]*'
+                          r'(?::[A-Za-z]+)?\}?|\[\[[A-Za-z_][A-Za-z0-9_]*\]\])"')
+
+
+def all_as_regex(query: str) -> str:
+    """A template variable at its "All" value is a regex (``.*``), as Grafana itself sends it:
+    an equality matcher on it (``region="$region"``) becomes a regex matcher
+    (``region=~"$region"``), so the variable expands to every value instead of to none."""
+    return _EQ_VARIABLE.sub(r'\1=~"\2"', query or "")
 
 
 def test_source(connection: Any, app_settings: Any, org_id: str, source_id: str, *,
@@ -262,19 +274,25 @@ def test_source(connection: Any, app_settings: Any, org_id: str, source_id: str,
     start = end - TEST_WINDOW_S
     query, variables = test_query(connection, org_id, source_id)
     t0 = _time.monotonic()
+    fell_back = ""
     try:
         got = src.query_range(SignalQuery(id="test", query=query, variables=variables),
                               start, end, TEST_STEP_S)
-    except Exception:
+    except Exception as error:
         if query == TEST_DEFAULT_QUERY:
             raise
+        # The signal's query could not run here: say why, then read count(up) instead.
+        from .redact import line
+
+        fell_back = "fell back to count(up): " + line(
+            str(getattr(error, "message", "") or error) or type(error).__name__)[:300]
         query, variables = TEST_DEFAULT_QUERY, {}
         got = src.query_range(SignalQuery(id="test", query=query), start, end, TEST_STEP_S)
     import numpy as np
 
     points = int(sum(int(np.count_nonzero(~np.isnan(s.v))) for s in got))
     return {"ok": True, "query": query, "start": start, "end": end, "step_s": TEST_STEP_S,
-            "series": len(got), "points": points,
+            "series": len(got), "points": points, "fell_back": fell_back,
             "seconds": round(_time.monotonic() - t0, 2)}
 
 

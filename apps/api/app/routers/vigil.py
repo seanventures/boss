@@ -335,6 +335,12 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             return bool(authz.check(ctx, permission.value, ResolvedScope.org_level(_org(request)),
                                     db=c).allowed)
 
+    def _redacted(text: Any) -> str:
+        """A source's own error text (Grafana's), redacted before it reaches the caller."""
+        from boss_engine.vigil.redact import line
+
+        return line(str(text or ""))[:500]
+
     def _fail(error: Exception):
         if isinstance(error, settings_store.VersionConflict):
             raise HTTPException(status_code=409, detail=str(error)) from error
@@ -854,7 +860,7 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
                                                          server_id=body.server_id,
                                                          profile=body.profile)
         except SourceError as error:
-            raise HTTPException(status_code=502, detail=error.message) from None
+            raise HTTPException(status_code=502, detail=_redacted(error.message)) from None
         except Exception as error:  # noqa: BLE001
             _fail(error)
 
@@ -871,7 +877,7 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             with begin(engine) as c:
                 return sources_config.test_source(c, settings(), org, source_id)
         except SourceError as error:
-            raise HTTPException(status_code=502, detail=error.message) from None
+            raise HTTPException(status_code=502, detail=_redacted(error.message)) from None
         except Exception as error:  # noqa: BLE001
             _fail(error)
 

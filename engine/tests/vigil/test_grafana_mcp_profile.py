@@ -232,3 +232,62 @@ def test_every_caller_makes_the_profile_with_the_sources_options():
     calls = [n for n in ast.walk(ast.parse(inspect.getsource(tasks)))
              if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "profile_for"]
     assert calls and all(len(c.args) == 2 for c in calls)
+
+
+
+def test_options_go_only_to_a_factory_that_names_them(monkeypatch):
+    """A legacy profile's own parameter (timeout) never receives the source's options."""
+    from boss_engine.vigil.sources import governed_mcp
+
+    class Legacy:
+        def __init__(self, timeout=30):
+            self.timeout = timeout
+
+    class Modern:
+        def __init__(self, options=None, timeout=30):
+            self.options, self.timeout = options, timeout
+
+    class Point:
+        def __init__(self, cls):
+            self.cls = cls
+
+        def load(self):
+            return self.cls
+
+    monkeypatch.setattr(governed_mcp, "entry_points",
+                        lambda name=None, **k: [Point(Legacy if name == "legacy" else Modern)])
+    assert profile_for("legacy").timeout == 30
+    with pytest.raises(ValueError, match="takes no profile options"):
+        profile_for("legacy", {"datasource_uid": "vm"})
+    got = profile_for("modern", {"x": 1})
+    assert got.options == {"x": 1} and got.timeout == 30
+
+
+def test_an_all_variable_in_an_equality_matcher_is_read_as_a_regex():
+    from boss_engine.vigil.sources.base import expand_variables
+    from boss_engine.vigil.sources_config import all_as_regex
+
+    q = all_as_regex('sum(rate(x{region="$region", job="${job}", code!="5xx"}[5m]))')
+    assert q == 'sum(rate(x{region=~"$region", job=~"${job}", code!="5xx"}[5m]))'
+    got = expand_variables(q, {"region": "$__all", "job": "$__all"})
+    assert 'region=~".*"' in got and 'job=~".*"' in got
+
+
+def test_a_test_that_falls_back_says_why_redacted(monkeypatch):
+    from boss_engine.vigil import sources_config as sc
+
+    asked = []
+
+    class Src:
+        def query_range(self, sq, start, end, step):
+            asked.append(sq.query)
+            if sq.query != "count(up)":
+                raise SourceBadQuery("parse error near token=abc123secret at 10.0.0.12")
+            return []
+
+    monkeypatch.setattr(sc, "build", lambda *a, **k: Src())
+    monkeypatch.setattr(sc, "test_query", lambda *a: ('up{region=~"$region"}', {"region": "$__all"}))
+    got = sc.test_source(None, None, "org", "vs_x", now=7200)
+    assert asked == ['up{region=~"$region"}', "count(up)"] and got["query"] == "count(up)"
+    assert got["fell_back"].startswith("fell back to count(up): parse error")
+    assert "10.0.0.12" not in got["fell_back"]
