@@ -260,24 +260,67 @@ def all_as_regex(query: str) -> str:
     return _EQ_VARIABLE.sub(r'\1=~"\2"', query or "")
 
 
+TEST_MAX_WINDOW_S = 24 * 3600
+TEST_MAX_POINTS = 1440
+
+
+def test_window(start: Any = None, end: Any = None, *, now: Optional[float] = None
+                ) -> tuple[int, int, int]:
+    """(start, end, step) for a source test: the hour before ``end`` (default now), or the
+    ``start``-``end`` window asked for, at most 24 h, at a step that keeps it under 1,440
+    points. Epoch seconds or ISO 8601 date-times."""
+    import math
+    import time as _time
+
+    def ts(v: Any, what: str) -> Optional[int]:
+        if v is None or v == "":
+            return None
+        if isinstance(v, bool):
+            raise SourceConfigError(f"{what} is epoch seconds or an ISO date-time")
+        if isinstance(v, (int, float)):
+            return int(v)
+        from datetime import datetime, timezone
+        try:
+            d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        except ValueError:
+            raise SourceConfigError(f"{what} is epoch seconds or an ISO date-time") from None
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        return int(d.timestamp())
+
+    e = ts(end, "end")
+    st = ts(start, "start")
+    e = int(now if now is not None else _time.time()) if e is None else e
+    st = e - TEST_WINDOW_S if st is None else st
+    if st >= e:
+        raise SourceConfigError("the test window's start must be before its end")
+    if e - st > TEST_MAX_WINDOW_S:
+        raise SourceConfigError("a source test reads at most 24 hours")
+    step = max(TEST_STEP_S, int(math.ceil((e - st) / TEST_MAX_POINTS / TEST_STEP_S))
+               * TEST_STEP_S)
+    e -= e % step
+    st -= st % step
+    return st, e, step
+
+
 def test_source(connection: Any, app_settings: Any, org_id: str, source_id: str, *,
-                now: Optional[float] = None) -> dict[str, Any]:
-    """One read-only range query over the last hour: how many series and points came back.
-    Writes nothing to the catalogue (no source, region, signal or run changes)."""
+                now: Optional[float] = None, start: Any = None, end: Any = None
+                ) -> dict[str, Any]:
+    """One read-only range query over the hour before ``end`` (default now), or the window
+    ``start``-``end`` (at most 24 h): how many series and points came back. Writes nothing to
+    the catalogue (no source, region, signal or run changes)."""
     import time as _time
 
     from .sources.base import SignalQuery
 
+    start, end, step = test_window(start, end, now=now)
     src = build(connection, app_settings, org_id, source_id)
-    end = int(now if now is not None else _time.time())
-    end -= end % TEST_STEP_S
-    start = end - TEST_WINDOW_S
     query, variables = test_query(connection, org_id, source_id)
     t0 = _time.monotonic()
     fell_back = ""
     try:
         got = src.query_range(SignalQuery(id="test", query=query, variables=variables),
-                              start, end, TEST_STEP_S)
+                              start, end, step)
     except Exception as error:
         if query == TEST_DEFAULT_QUERY:
             raise
@@ -287,11 +330,11 @@ def test_source(connection: Any, app_settings: Any, org_id: str, source_id: str,
         fell_back = "fell back to count(up): " + line(
             str(getattr(error, "message", "") or error) or type(error).__name__)[:300]
         query, variables = TEST_DEFAULT_QUERY, {}
-        got = src.query_range(SignalQuery(id="test", query=query), start, end, TEST_STEP_S)
+        got = src.query_range(SignalQuery(id="test", query=query), start, end, step)
     import numpy as np
 
     points = int(sum(int(np.count_nonzero(~np.isnan(s.v))) for s in got))
-    return {"ok": True, "query": query, "start": start, "end": end, "step_s": TEST_STEP_S,
+    return {"ok": True, "query": query, "start": start, "end": end, "step_s": step,
             "series": len(got), "points": points, "fell_back": fell_back,
             "seconds": round(_time.monotonic() - t0, 2)}
 

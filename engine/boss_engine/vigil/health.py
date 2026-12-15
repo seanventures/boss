@@ -93,6 +93,9 @@ from .settings import HealthSettings, VigilSettings
 MODEL_NAME = "standard"
 MODEL_VERSION = "1.0"
 from .health_schema import COMPONENTS, validate_skill  # noqa: F401 — re-exported
+
+#: 4xx (client errors) count for half as much as server errors in the error budget.
+CLIENT_ERROR_WEIGHT = 0.5
 GRADES = ("Healthy", "Watch", "At risk", "Unhealthy", "Unknown")
 
 
@@ -272,7 +275,8 @@ def _source_of(s: Series, model: Model) -> Optional[str]:
     if pin and pin.get("signal") == s.key.signal:
         return pin.get("source", "request")
     if s.meta.kind == "errors" and s.volume is not None:
-        return "request"
+        # a 4xx is the caller's mistake: never (un)availability
+        return None if getattr(s.meta, "client_errors", False) else "request"
     if s.meta.kind != "availability":
         return None
     src = s.key.label("sli_source")
@@ -427,7 +431,8 @@ def _unit(region, service, series: list[Series], findings: list[Finding],
         r = s.v / 100.0 if u in ("%", "percent", "pct") else s.v
         m = _wmean(r, s.volume)
         if m is not None:
-            burns.append(m / (1.0 - model.error_slo))
+            weight = CLIENT_ERROR_WEIGHT if getattr(s.meta, "client_errors", False) else 1.0
+            burns.append(weight * m / (1.0 - model.error_slo))
     if burns:
         b = max(burns)
         comp["errors"] = budget_score(b)

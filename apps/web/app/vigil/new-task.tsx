@@ -22,7 +22,7 @@ import {
   taskRunsUrl, taskUrl, tasksUrl, timezoneSuspect, withSuspect,
   type RegionSelector, type ResolvedSelector, type SettingsView, type SignalDraft, type SignalSet, type SourceKind, type TaskDefinition,
   type HealthSkillItem, type TaskRun, type VigilGroup, type VigilRegion, type VigilSource, type VigilTask,
-  sourceProfilesUrl, sourceTestUrl, sourceTestWords, type DatasourceChoice, type SourceProfile, type SourceTestResult,
+  sourceProfilesUrl, sourceTestBody, sourceTestUrl, sourceTestWords, type DatasourceChoice, type SourceProfile, type SourceTestResult,
 } from "../../lib/vigil";
 import { Btn, Card, Chip, Pill, ReadError, Spark, useHere, useVigilRead } from "./kit";
 import { DraftSheet } from "./skill-editor";
@@ -289,21 +289,26 @@ function SignalsStep({ d, patch }: StepProps) {
 
 /** + Add a source: a name, a kind and where it is; a credential only as a stored secret
  *  reference (never the credential itself). */
-/** Test a source: one read-only range query over the last hour (POST /sources/{id}/test). */
+/** Test a source: one read-only range query over the hour before "at" (default now; POST
+ *  /sources/{id}/test). A pinned sample with no recent data is tested at a time it has data. */
 export function SourceTest({ sourceId }: { sourceId: string }) {
   const [busy, setBusy] = useState(false);
   const [got, setGot] = useState<SourceTestResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [at, setAt] = useState("");
   useEffect(() => { setGot(null); setError(null); }, [sourceId]);
   const run = async () => {
     setBusy(true); setError(null);
-    const r = await vgWrite<SourceTestResult>(sourceTestUrl(sourceId), {}, "Test the source", "POST", { quiet: true });
+    const r = await vgWrite<SourceTestResult>(sourceTestUrl(sourceId), sourceTestBody(at), "Test the source", "POST", { quiet: true });
     setBusy(false);
     if (r.ok && r.body) setGot(r.body); else { setGot(null); setError(r.error); }
   };
   return (
     <div className="vg-head" style={{ gap: 8 }} data-testid="vg-source-test">
-      <Btn icon={Pulse} permission="vigil:manage" busy={busy} testId="vg-source-test-btn" title="One read-only query over the last hour; saves nothing" onClick={run}>Test</Btn>
+      <label className="vg-sub" title="Test the hour before this time (UTC). Empty is now.">at{" "}
+        <input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} data-testid="vg-source-test-at" aria-label="Test at (UTC), empty for now" />
+      </label>
+      <Btn icon={Pulse} permission="vigil:manage" busy={busy} testId="vg-source-test-btn" title="One read-only query over the hour before 'at' (now when empty); saves nothing" onClick={run}>Test</Btn>
       {got ? <span className="vg-sub" data-testid="vg-source-test-result">{sourceTestWords(got)}</span> : null}
       {error ? <span className="vg-err" role="alert">{error}</span> : null}
     </div>

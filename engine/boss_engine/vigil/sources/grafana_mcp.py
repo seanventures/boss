@@ -13,6 +13,16 @@ Tools (mcp-grafana 2.x):
   list_prometheus_label_values   {datasourceUid, labelName, matches?, startRfc3339?, endRfc3339?}
   list_datasources               {type?, limit?, offset?} -> {datasources: [{uid, name, type,
                                                                               isDefault}]}
+  alerting_rules_read            {operation: "list", limit_alerts: 0, cursor?}
+                                                       -> {rules: [{uid, title, for, labels,
+                                                           annotations}], next_cursor?}
+                                 {operation: "get", rule_uid, limit_alerts: 1}
+                                                       -> {uid, title, for, labels,
+                                                           annotations, condition, data: [...]}
+
+Alert rules are optional context for a dashboard import: when the source's account has a
+reviewed grant for ``alerting_rules_read``, the rules whose annotations name the dashboard are
+read and their threshold and ``for:`` become the signals' lines and persistence.
 
 The expression is built exactly as the direct Prometheus source builds it (template variables
 filled and escaped, anything left unresolved refused, dims pinned on every selector), and long
@@ -33,6 +43,11 @@ QUERY_TOOL = "query_prometheus"
 DASHBOARD_TOOL = "get_dashboard_by_uid"
 LABEL_TOOL = "list_prometheus_label_values"
 DATASOURCES_TOOL = "list_datasources"
+#: Grafana-managed alert rules (mcp-grafana ``alerting_rules_read``: operation list | get).
+ALERT_RULES_TOOL = "alerting_rules_read"
+#: At most this many rule pages, and full rules fetched, per dashboard import.
+ALERT_RULE_PAGES = 10
+ALERT_RULE_GETS = 100
 #: Prometheus' own per-query point cap (a range is chunked under it).
 MAX_POINTS = 11_000
 #: How far back a label-values listing looks (Regions › Discover).
@@ -168,6 +183,38 @@ class GrafanaMcpProfile:
         if not isinstance(vals, list):
             raise SourceBadQuery(f"{LABEL_TOOL}: the answer has no list of values")
         return sorted({str(v) for v in vals if str(v)})
+
+    # ── alert rules (dashboard import) ─────────────────────────────────────────────────────
+    @staticmethod
+    def alert_rules_list_request(cursor: Optional[str] = None) -> tuple[str, dict[str, Any]]:
+        args: dict[str, Any] = {"operation": "list", "limit_alerts": 0}
+        if cursor:
+            args["cursor"] = str(cursor)
+        return ALERT_RULES_TOOL, args
+
+    @staticmethod
+    def alert_rules_get_request(uid: str) -> tuple[str, dict[str, Any]]:
+        return ALERT_RULES_TOOL, {"operation": "get", "rule_uid": str(uid), "limit_alerts": 1}
+
+    @staticmethod
+    def alert_rules_page(response: Any) -> tuple[list[dict[str, Any]], Optional[str]]:
+        err = _error_of(response)
+        if err:
+            raise SourceBadQuery(f"{ALERT_RULES_TOOL}: {err}")
+        rows = response.get("rules") if isinstance(response, Mapping) else response
+        if not isinstance(rows, list):
+            raise SourceBadQuery(f"{ALERT_RULES_TOOL}: the answer has no rules list")
+        nxt = response.get("next_cursor") if isinstance(response, Mapping) else None
+        return [r for r in rows if isinstance(r, Mapping)], (str(nxt) if nxt else None)
+
+    @staticmethod
+    def alert_rule(response: Any) -> dict[str, Any]:
+        err = _error_of(response)
+        if err:
+            raise SourceBadQuery(f"{ALERT_RULES_TOOL}: {err}")
+        if not isinstance(response, Mapping):
+            raise SourceBadQuery(f"{ALERT_RULES_TOOL}: the answer is not a rule")
+        return {k: v for k, v in response.items() if k != "alerts"}
 
     # ── datasources (the source form's Detect) ────────────────────────────────────────────
     @staticmethod

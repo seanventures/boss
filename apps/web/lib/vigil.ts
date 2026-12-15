@@ -1105,10 +1105,25 @@ export type SourceTestResult = { ok: boolean; query: string; series: number; poi
                                   /** Set when the signal's own query could not run: "fell back to count(up): <reason>". */
                                   fell_back?: string };
 export const sourceTestUrl = (id: string) => `/v1/vigil/sources/${encodeURIComponent(id)}/test`;
-/** A Test's answer in words: "3 series · 180 points in the last hour (count(up))". */
-export function sourceTestWords(r: SourceTestResult): string {
-  const read = `${r.series} series · ${r.points.toLocaleString()} points in the last hour (${r.query})`;
+/** A Test's answer in words: "3 series · 180 points in the last hour (count(up))", or "… in
+ *  the hour to 30 Nov, 14:00 UTC" when the test read an earlier window (the "at" picker). */
+export function sourceTestWords(r: SourceTestResult, nowS: number = Date.now() / 1000): string {
+  const end = r.end;
+  let when = "in the last hour";
+  if (end != null && nowS - end >= 600) {
+    const span = r.start != null && end - r.start > 3600 ? `${Math.round((end - r.start) / 3600)} hours` : "hour";
+    const at = new Date(end * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+    when = `in the ${span} to ${at} UTC`;
+  }
+  const read = `${r.series} series · ${r.points.toLocaleString()} points ${when} (${r.query})`;
   return r.fell_back ? `${read} · ${r.fell_back}` : read;
+}
+/** The test window for an "at" time (a datetime-local value, read as UTC): the hour before it.
+ *  Empty means now (the server's default). */
+export function sourceTestBody(at: string): { start?: number; end?: number } {
+  if (!at) return {};
+  const end = Math.floor(Date.parse(`${at}:00Z`) / 1000);
+  return Number.isFinite(end) ? { start: end - 3600, end } : {};
 }
 
 export type StepCost = { calls: number; tokens_in: number; tokens_out: number; usd: number };
