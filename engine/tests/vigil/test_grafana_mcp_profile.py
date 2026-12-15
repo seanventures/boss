@@ -213,3 +213,22 @@ def test_the_sample_answer_reads_end_to_end_through_the_governed_source():
 
 def test_rfc3339_is_utc_z():
     assert rfc3339(0) == "1970-01-01T00:00:00Z"
+
+
+def test_every_caller_makes_the_profile_with_the_sources_options():
+    """A profile built without the source's options fails (grafana_mcp needs its datasource):
+    the report links and the dashboard import must pass them, as the source does."""
+    from boss_engine.vigil import report_links
+
+    src = {"kind": "mcp", "config": {"profile": "grafana_mcp",
+                                     "profile_options": {"datasource_uid": "vm"},
+                                     "grafana_url": "https://grafana.example.com"}}
+    got = report_links.dashboard_context(src, {"dashboard_uid": "abc"}, ["eu-west-1"])
+    assert got["url"].startswith("https://grafana.example.com/d/abc")
+    import ast
+    import inspect
+
+    from boss_engine.vigil import tasks
+    calls = [n for n in ast.walk(ast.parse(inspect.getsource(tasks)))
+             if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "profile_for"]
+    assert calls and all(len(c.args) == 2 for c in calls)
