@@ -63350,6 +63350,87 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/sources/profiles:
+    get:
+      tags:
+      - vigil
+      summary: Source Profiles
+      description: 'The metric profiles an MCP source may use: the built-ins (standard, grafana_mcp)
+
+        and any installed ``boss.vigil.metric_profiles`` entry points.'
+      operationId: get_v1_vigil_sources_profiles_81dae80d
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Source Profiles V1 Vigil Sources Profiles Get
+  /v1/vigil/sources/detect-datasources:
+    post:
+      tags:
+      - vigil
+      summary: Detect Datasources
+      description: 'The Prometheus datasources the MCP server can read (its list_datasources tool, as
+
+        the signed-in person), the Grafana default first. Saves nothing.'
+      operationId: post_v1_vigil_sources_detect_datasources_d7a811af
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DetectDatasourcesBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Detect Datasources V1 Vigil Sources Detect Datasources Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/sources/{source_id}/test:
+    post:
+      tags:
+      - vigil
+      summary: Test Source
+      description: 'One read-only range query over the last hour (the first signal imported from this
+
+        source, else count(up)): how many series and points came back. Writes nothing to the
+
+        catalogue.'
+      operationId: post_v1_vigil_sources_source_id_test_cd267a57
+      parameters:
+      - name: source_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Source Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Test Source V1 Vigil Sources  Source Id  Test Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/vigil/sources/{source_id}:
     delete:
       tags:
@@ -100846,6 +100927,22 @@ components:
       - kind
       - endpoint
       title: DestinationIn
+    DetectDatasourcesBody:
+      properties:
+        server_id:
+          type: string
+          maxLength: 200
+          minLength: 1
+          title: Server Id
+        profile:
+          type: string
+          maxLength: 128
+          title: Profile
+          default: grafana_mcp
+      type: object
+      required:
+      - server_id
+      title: DetectDatasourcesBody
     Detected:
       properties:
         provider:

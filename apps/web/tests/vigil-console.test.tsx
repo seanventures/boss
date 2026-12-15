@@ -18,7 +18,7 @@ import { isCommunityPrimaryNavVisible } from "../lib/edition";
 import {
   availText, enginesFrom, gradeOf, gradeText, keptText, lanesFor, overridesFrom, paramDoc, parseRegionInput,
   periodText, regionsInScope, reportFiles, ruleMatches, ruleText, setIn, stepsFromFiles, trafficShares,
-  contentReadError, isLearningBaseline, suspectsFromReport, timezoneSuspect, pipelineNodes, stepCostWords, validationRows, lanesFromPipeline, vigilPublishOf, skillContextFor, withSuspect,
+  contentReadError, isLearningBaseline, suspectsFromReport, timezoneSuspect, pipelineNodes, stepCostWords, sourceTestWords, sourceTestUrl, validationRows, lanesFromPipeline, vigilPublishOf, skillContextFor, withSuspect,
   type SettingsRegistry, type VigilRegion,
 } from "../lib/vigil";
 import { definitionOf, draftProblems, scheduleCron, scheduleText, type Draft } from "../app/vigil/new-task";
@@ -230,6 +230,12 @@ describe("what the engine doubts", () => {
     expect(timezoneSuspect(withSuspect({ key: "ap-south-1", timezone: "UTC", timezone_suspect: null }, suspects))?.suggest).toBe("Asia/Kolkata");
     expect(withSuspect({ key: "ap-south-1", timezone: "Asia/Kolkata", timezone_suspect: null }, suspects).timezone_suspect).toBeNull();
     expect(timezoneSuspect({ timezone: "UTC", timezone_suspect: { suggested_offset_h: -3 } })?.text).toContain("-3h from UTC");
+  });
+
+  it("says what a source Test read, and tests a source at its own route", () => {
+    expect(sourceTestWords({ ok: true, query: "count(up)", series: 3, points: 1800 }))
+      .toBe("3 series · 1,800 points in the last hour (count(up))");
+    expect(sourceTestUrl("vs_a/b")).toBe("/v1/vigil/sources/vs_a%2Fb/test");
   });
 
   it("draws S4's pipeline view: time, tokens and cost per step, and lanes while the run writes", () => {

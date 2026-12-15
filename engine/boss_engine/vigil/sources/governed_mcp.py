@@ -30,24 +30,95 @@ class StandardProfile:
         return response
 
 
-def profile_for(name):
+#: Profiles BOSS ships (no entry point needed). Others are installed as
+#: ``boss.vigil.metric_profiles`` entry points.
+BUILT_IN = ("standard", "grafana_mcp")
+
+
+def _built_in(name):
+    if name == "standard":
+        return StandardProfile
+    if name == "grafana_mcp":
+        from .grafana_mcp import GrafanaMcpProfile
+        return GrafanaMcpProfile
+    return None
+
+
+def profile_for(name, options=None):
+    """The metric profile ``name``, made with the source's ``profile_options``. A built-in
+    profile, or one installed entry point; an entry-point profile that takes no options is made
+    without them (and refuses options it cannot take)."""
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name):
         raise ValueError("The metric profile must be an installed profile name.")
-    if name == "standard":
+    if options is not None and not isinstance(options, dict):
+        raise ValueError("profile_options is an object")
+    factory = _built_in(name)
+    if factory is None:
+        registered = list(entry_points(group="boss.vigil.metric_profiles", name=name))
+        if len(registered) != 1:
+            raise ValueError(f"Install one metric profile named {name!r} on the API and workers.")
+        factory = registered[0].load()
+    if factory is StandardProfile:
+        if options:
+            raise ValueError("The standard profile takes no profile options.")
         return StandardProfile()
-    registered = list(entry_points(group="boss.vigil.metric_profiles", name=name))
-    if len(registered) != 1:
-        raise ValueError(f"Install one metric profile named {name!r} on the API and workers.")
-    return registered[0].load()()
+    import inspect
+
+    try:
+        takes = bool(inspect.signature(factory).parameters)
+    except (TypeError, ValueError):
+        takes = False
+    if takes:
+        return factory(dict(options or {}))
+    if options:
+        raise ValueError(f"The {name} profile takes no profile options.")
+    return factory()
+
+
+def installed_profiles():
+    """Every profile a source may name: the built-ins, then installed entry points."""
+    names = list(BUILT_IN)
+    try:
+        names += sorted({ep.name for ep in entry_points(group="boss.vigil.metric_profiles")}
+                        - set(BUILT_IN))
+    except Exception:  # noqa: BLE001 — a broken package never hides the built-ins
+        pass
+    return names
 
 
 class GovernedSource(McpMetricSource):
     def __init__(self, connection, settings, project, server, config, run_id=None):
         super().__init__(connection, settings, project, server, config["query_tool"],
                          tenant_scope=("", project))
-        self.profile = profile_for(config.get("profile", "standard"))
+        self.profile = profile_for(config.get("profile", "standard"),
+                                   config.get("profile_options") or None)
         self.dashboard_tool = config["dashboard_tool"]
         self.workflow_run = run_id
+        # A profile that can list label values (Regions › Discover) says so.
+        if hasattr(self.profile, "label_values_request"):
+            from dataclasses import replace
+            self._caps = replace(self._caps, label_values=True)
+
+    def label_values(self, label, match=None):
+        """Values of ``label`` through the profile's label tool (``label_values_request`` /
+        ``label_values`` hooks), on the governed read path."""
+        import time
+
+        hook = getattr(self.profile, "label_values_request", None)
+        if hook is None:
+            raise SourceBadQuery(f"{self.name}: the {getattr(self.profile, 'name', 'metric')} "
+                                 "profile cannot list label values", source=self.name)
+        tool, args = hook(label, match, time.time())
+        return self.profile.label_values(self._read(tool, args))
+
+    def datasources(self):
+        """The datasources the profile can read (the source form's Detect), read-only."""
+        hook = getattr(self.profile, "datasources_request", None)
+        if hook is None:
+            raise SourceBadQuery(f"{self.name}: this profile has no datasource to pick",
+                                 source=self.name)
+        tool, args = hook()
+        return self.profile.datasources(self._read(tool, args))
 
     def _read(self, tool_name, arguments):
         from sqlalchemy import text
@@ -134,17 +205,22 @@ class GovernedSource(McpMetricSource):
         return bool(check and check(signal))
 
     def query_range(self, signal_query, start, end, step_s, dims=None):
+        from .base import merge_chunks
+
         sq = as_signal_query(signal_query)
-        series = []
+        parts = []
         cap = int(self.capabilities().max_points_per_query)
         for args in self.profile.requests(sq, start, end, step_s, dims):
             output = self._read(self.query_tool, args)
-            got = parse_series_payload(sq, self.profile.series(output, args), start, end, step_s,
-                                       preserve_native=self.is_positive_event(sq))
-            points = sum(len(s.t) for s in got)
+            payload = self.profile.series(output, args)
+            items = payload.get("series") if isinstance(payload, dict) else payload
+            points = sum(len(s.get("points") or s.get("t") or []) for s in items or []
+                         if isinstance(s, dict))
             if points > cap:
                 raise SourceBadQuery(f"{sq.id}: {points:,} points in one answer, over the "
                                      f"{cap:,} a query may return; narrow it or raise the step.",
                                      source=self.name)
-            series.extend(got)
-        return series
+            parts.append(parse_series_payload(sq, payload, start, end, step_s,
+                                              preserve_native=self.is_positive_event(sq)))
+        # A long range read in chunks is one series per key again.
+        return parts[0] if len(parts) == 1 else merge_chunks(parts, start, end, step_s)

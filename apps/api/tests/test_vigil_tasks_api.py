@@ -236,3 +236,45 @@ def test_engines_list_what_the_agents_can_run_on(client, org, monkeypatch):
     monkeypatch.setattr(engines, "_offered", lambda e: ("gpt-5-codex",) if e == "codex" else ())
     got = {e["engine"]: e for e in client.get("/v1/vigil/engines").json()["engines"]}
     assert got["codex"]["models"] == ["gpt-5-codex"] and "claude_code" in got
+
+
+def test_mcp_sources_pick_a_profile_and_a_source_test_writes_nothing(client, org, store):
+    """Grafana MCP (v1.5.3): the built-in grafana_mcp profile needs a datasource (validated,
+    its tools filled in); Test reads once and writes nothing to the catalogue."""
+    profiles = client.get("/v1/vigil/sources/profiles").json()["profiles"]
+    assert [p["name"] for p in profiles][:2] == ["standard", "grafana_mcp"]
+    assert next(p for p in profiles if p["name"] == "grafana_mcp")["needs_datasource"] is True
+    bad = client.post("/v1/vigil/sources", json={"name": "G", "kind": "mcp", "config": {
+        "server_id": "mcp_x", "profile": "grafana_mcp"}})
+    assert bad.status_code == 422 and "datasource_uid" in bad.text
+    good = client.post("/v1/vigil/sources", json={"name": "G", "kind": "mcp", "config": {
+        "server_id": "mcp_x", "profile": "grafana_mcp",
+        "profile_options": {"datasource_uid": "vm"}}})
+    assert good.status_code == 201, good.text
+    cfg = good.json()["source"]["config"]
+    assert (cfg["query_tool"], cfg["dashboard_tool"]) == ("query_prometheus", "get_dashboard_by_uid")
+    assert cfg["profile_options"] == {"datasource_uid": "vm"}
+    # Detect is for profiles that pick a datasource, and needs the server in Operations.
+    assert client.post("/v1/vigil/sources/detect-datasources",
+                       json={"server_id": "mcp_none"}).status_code in (404, 409)
+
+    ops = client.post("/v1/vigil/operations-project").json()["project"]["project_id"]
+    floor = client.post("/v1/vigil/sources", json={"name": "Floor", "kind": "boss_floor",
+                                                   "config": {"project_id": ops}}).json()["source"]
+
+    from boss_engine.db import begin
+
+    def snapshot():
+        with begin() as c:
+            return {t: c.execute(text(f"SELECT count(*), max(updated_at) FROM {t} WHERE org_id = :o"),
+                                 {"o": org}).first()
+                    for t in ("vigil_sources", "vigil_regions", "vigil_signal_sets", "vigil_tasks")}
+
+    before = snapshot()
+    got = client.post(f"/v1/vigil/sources/{floor['id']}/test")
+    assert got.status_code == 200, got.text
+    body = got.json()
+    assert body["ok"] and body["query"] == "count(up)" and body["end"] - body["start"] == 3600
+    assert isinstance(body["series"], int) and isinstance(body["points"], int)
+    assert snapshot() == before
+    assert client.post("/v1/vigil/sources/vs_nonexistent0/test").status_code == 404

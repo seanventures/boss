@@ -115,8 +115,17 @@ The task's shape stays the same. Only the source, the signal set and the regions
    - `server_id`: an MCP server registered in the Operations project;
    - `dashboard_tool`: the tool that reads a dashboard definition;
    - `query_tool`: the tool that runs a range query;
-   - `profile`: `standard`, or an installed metric profile;
+   - `profile`: `standard`, `grafana_mcp` (Grafana's official MCP server: it fills in the tools and takes `profile_options.datasource_uid`), or an installed metric profile;
    - optionally `grafana_url`, which is used only to build browser links.
+
+   **Use Grafana's official MCP server** (grafana/mcp-grafana) when Grafana already fronts your Prometheus:
+   - run it in streamable-HTTP mode with a Viewer service account, `--disable-write`, `--allowed-hosts` and a caller bearer token;
+   - register it per person in the Operations project;
+   - choose the **Grafana MCP** profile and **Detect** the datasource;
+   - grant its read tools to the Vigil agents;
+   - press **Test**.
+
+   The full steps are in `VIGIL_AGENTS.md` under *Use Grafana's official MCP server*.
 
    The source uses each person's own connection. For scheduled runs, Vigil's agents need a standing Operations grant covering that connector. See *Reading metrics through a personal MCP connection* in `VIGIL_AGENTS.md`.
 2. **Import your dashboard.** Use **Start from a dashboard** with that source, or `POST /v1/vigil/signal-sets/import`. Each panel's Sev2/Sev3 lines become the signal's thresholds. Check *what we understood* for the region variable and the services.
