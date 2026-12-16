@@ -90,6 +90,7 @@ class _Pending:
     sev: Optional[str] = None    # threshold / spike: which Grafana line
     line: Optional[float] = None
     below_threshold: bool = False
+    minor: bool = False          # kept out of the headline (severity at most 44)
 
 
 def _ceil_pts(seconds: float, step: int) -> int:
@@ -163,6 +164,15 @@ class _SeriesRun:
         self.key, self.meta, self.step = s.key, s.meta, s.step_s
         self.t_rep = s.t
         self.kind = s.meta.kind
+        self.primaries = rs.primaries
+        self.error_rate = False
+        if self.kind == "errors" and not errors.is_ratio(s.meta.unit, prep.x, prep.volume) \
+                and "slo" not in rs.explicit.get("errors", ()):
+            # Errors per second (5xx/s, failures/s) are not a share of anything: no error
+            # budget, no binomial test. They get the normal detectors and the panel's lines.
+            self.kind = "other"
+            self.error_rate = True
+            self.primaries = ("baseline_how",)
         self.plan = set(prep.profile.plan)
         st = self.step
         self.merge_gap = _ceil_pts(rs.p("baseline_how", "merge_gap_s"), st)
@@ -171,8 +181,12 @@ class _SeriesRun:
         self.z_open = rs.p("baseline_how", "z_open") * self.scale
         self.z_hold = rs.p("baseline_how", "z_hold") * self.scale
         # bad direction: latency and errors only count upward
-        self.direction = "up_bad" if self.kind in ("latency", "errors") else s.meta.direction
+        self.direction = "up_bad" if (self.kind in ("latency", "errors") or self.error_rate) \
+            else s.meta.direction
         self.notes: list[str] = list(prep.profile.notes)
+        if self.error_rate:
+            self.notes.append("an error rate, not a ratio: scored like any series, without an "
+                              "error budget")
         self.offsets = utc_offsets(tz_name, prep.t)
         self.tz_name = tz_name
         self.traffic_share = traffic_share
@@ -366,6 +380,11 @@ class _SeriesRun:
                 which = "Sev3" if lines.sev3 is not None else "Sev2"
                 q.notes.append(f"below threshold: never reached the {which} line "
                                f"{lines.first:g}")
+                if primary_line(self.meta.unit):
+                    # A percent or time line is the team's own definition of bad: a
+                    # statistical window under it is context, not an incident on its own.
+                    q.minor = True
+                    q.notes.append("the panel's line is primary for this signal")
 
     def _explain(self, out: list[_Pending], pr) -> None:
         """Daily windows that merely trace a reshaped week are explained by the pattern shift:
@@ -551,7 +570,7 @@ class _SeriesRun:
         strong = 1.5 * self.z_open * self.bl.strict
         n_rep = len(self.t_rep)
         for cl in ensemble.cluster(cands, self.merge_gap):
-            ensemble.decide(cl, rule=rs.ensemble, primary=rs.primaries,
+            ensemble.decide(cl, rule=rs.ensemble, primary=self.primaries,
                             applicable=max(1, applicable), hard_rules=rs.hard_rules,
                             strong_z=strong, strong_len=2 * self.min_len_eff)
             if not cl.accepted:
@@ -773,13 +792,99 @@ def detect(series_list: Sequence[Series], settings: Optional[VigilSettings] = No
         sug = suspects.get(p.key.region)
         if sug:
             p.notes.append(_suspect_text(sug))
-    findings = _finish(pending, rejected, settings.fdr_q)
+    steps = {s.key: s.step_s for s in series_list}
+    findings = episodes(_finish(pending, rejected, settings.fdr_q), settings, tiers, steps)
     if peers:
         # Peer windows are their own false-discovery family, exactly as in peers_fan_in, so
         # one process and shards + fan-in report the same peer findings.
-        findings = sort_findings(findings + _finish(_peer_pending(summ, peers, settings, tiers),
-                                                    0, settings.fdr_q))
+        findings = sort_findings(findings + episodes(
+            _finish(_peer_pending(summ, peers, settings, tiers), 0, settings.fdr_q),
+            settings, tiers, steps))
     return findings
+
+
+#: Which finding speaks for an episode: the team's own line first, then hard limits, trends,
+#: statistics, peers, and standing conditions last.
+EPISODE_PRIORITY = {"threshold": 0, "saturation": 1, "leak": 2, "anomaly": 3, "peer_outlier": 4,
+                    "chronic_burn": 5, "spike": 6}
+
+
+def episodes(findings: Sequence[Finding], settings: VigilSettings,
+             tiers: Optional[Mapping[str, int]] = None,
+             steps: Optional[Mapping[SeriesKey, int]] = None) -> list[Finding]:
+    """One finding per episode: findings on the same series (signal x labels x region) that
+    overlap, or sit within one persistence gap (M points of the noise profile) of each other,
+    become one finding. It spans the whole window and speaks with its strongest evidence: the
+    representative is a threshold breach before a hard limit, a trend, a statistical window and
+    a peer comparison (then the most severe); severity is the highest, the p-value the lowest,
+    and every detector that voted is kept. Weekly pattern shifts are never merged; peer
+    outliers merge only with peer outliers (their own false-discovery family)."""
+    tiers = tiers or {}
+    steps = steps or {}
+    groups: dict[tuple, list[Finding]] = {}
+    out: list[Finding] = []
+    for f in findings:
+        if f.kind == "pattern_shift":
+            out.append(f)
+            continue
+        fam = "peer" if f.kind == "peer_outlier" else "series"
+        groups.setdefault((f.key, fam), []).append(f)
+    for (key, _fam), fs in groups.items():
+        fs = sorted(fs, key=lambda f: (f.start, f.end, f.id))
+        tier = tiers.get(key.region) if key.region is not None else None
+        rs = settings.resolve(key, "other", tier)
+        gap = int(rs.persistence[1]) * int(steps.get(key, 300))
+        cur: list[Finding] = []
+        end = None
+        for f in fs:
+            if cur and f.start <= end + gap:
+                cur.append(f)
+                end = max(end, f.end)
+                continue
+            if cur:
+                out.append(_merge(cur))
+            cur, end = [f], f.end
+        if cur:
+            out.append(_merge(cur))
+    return sort_findings(out)
+
+
+def _merge(fs: list[Finding]) -> Finding:
+    if len(fs) == 1:
+        return fs[0]
+    rep = min(fs, key=lambda f: (EPISODE_PRIORITY.get(f.kind, 9), -f.severity, f.start, f.id))
+    start, end = min(f.start for f in fs), max(f.end for f in fs)
+    detectors: dict[str, float] = {}
+    for f in fs:
+        for k, v in f.detectors.items():
+            detectors[k] = max(detectors.get(k, float("-inf")), v)
+    thr_f = next((f for f in fs if f.kind == "threshold"), None)
+    kinds = sorted({f.kind for f in fs})
+    notes = list(dict.fromkeys(rep.notes + [n for f in fs if f is not rep for n in f.notes]))
+    notes = notes[:12] + [f"one episode of {len(fs)} findings ({', '.join(kinds)})"]
+    return Finding(
+        id=finding_id(rep.key, start, detectors.keys(), rep.kind), key=rep.key, kind=rep.kind,
+        direction=rep.direction, start=start, end=end, peak_ts=rep.peak_ts,
+        observed=rep.observed, expected=rep.expected, band_lo=rep.band_lo, band_hi=rep.band_hi,
+        z=rep.z, p_value=min(f.p_value for f in fs if math.isfinite(f.p_value))
+        if any(math.isfinite(f.p_value) for f in fs) else rep.p_value,
+        magnitude_rel=rep.magnitude_rel, duration_s=end - start,
+        detectors={k: float(v) for k, v in sorted(detectors.items())},
+        severity=max(f.severity for f in fs), notes=notes,
+        learning_baseline=any(f.learning_baseline for f in fs),
+        explained=all(f.explained for f in fs),
+        sev=thr_f.sev if thr_f else rep.sev, line=thr_f.line if thr_f else rep.line,
+        below_threshold=all(f.below_threshold for f in fs))
+
+
+#: Units whose Grafana lines are primary over statistical findings: percentages and times.
+PRIMARY_LINE_UNITS = frozenset({"percent", "percentunit", "%", "ratio", "s", "ms", "m", "h",
+                                "us", "µs", "ns", "dtdurations", "dtdurationms", "clocks",
+                                "clockms"})
+
+
+def primary_line(unit: Optional[str]) -> bool:
+    return (unit or "").strip().lower() in PRIMARY_LINE_UNITS
 
 
 def _suspect_text(sug: dict) -> str:
@@ -799,8 +904,9 @@ def peers_fan_in(summaries: Sequence[peers_mod.PeerSummary],
     same, so both paths give identical peer findings.
     """
     settings = settings or VigilSettings()
-    return _finish(_peer_pending(list(summaries), groups, settings, tiers or {}), 0,
-                   settings.fdr_q)
+    steps = {s.key: s.step_s for s in summaries}
+    return episodes(_finish(_peer_pending(list(summaries), groups, settings, tiers or {}), 0,
+                            settings.fdr_q), settings, tiers, steps)
 
 
 def _finish(pending: list[_Pending], rejected: int, q: float) -> list[Finding]:
@@ -871,7 +977,7 @@ def _finding(p: _Pending) -> Finding:
                          voted=len(p.votes), applicable=p.applicable, kind=p.meta.kind,
                          direction=p.direction, plane=p.meta.plane, budget_consumed=p.budget,
                          traffic_share=p.traffic_share, hard=p.hard)
-    if p.kind in ("pattern_shift", "chronic_burn", "spike") or p.explained:
+    if p.kind in ("pattern_shift", "chronic_burn", "spike") or p.explained or p.minor:
         sev = min(sev, 44)   # a standing condition or a spike: worth knowing, never critical
     if math.isfinite(p.observed) and math.isfinite(p.expected):
         mag = (p.observed - p.expected) / max(abs(p.expected), 1e-12)

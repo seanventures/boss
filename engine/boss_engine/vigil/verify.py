@@ -265,6 +265,28 @@ def change_point(t: np.ndarray, v: np.ndarray) -> Optional[tuple[int, float]]:
     return int(t[k[i]]), float(score[i])
 
 
+COARSE_STEP_S = 300
+
+
+def blip_free(v: np.ndarray, step_s: int, bucket_s: int = COARSE_STEP_S) -> np.ndarray:
+    """``v`` with blips of up to one coarse bucket removed: a centred rolling median over two
+    buckets (and at least 3 points), so a single 5-minute artefact cannot be the change."""
+    w = max(3, 2 * int(math.ceil(bucket_s / max(int(step_s), 1))) + 1)
+    if len(v) < w:
+        return v
+    half = w // 2
+    pad = np.concatenate([np.full(half, np.nan), np.asarray(v, dtype=float),
+                          np.full(half, np.nan)])
+    win = np.lib.stride_tricks.sliding_window_view(pad, w)
+    with np.errstate(all="ignore"):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            out = np.nanmedian(win, axis=1)
+    out[np.isnan(v)] = np.nan
+    return out
+
+
 def check_changepoint(f: Finding, ctx: Context) -> Check:
     """Does the strongest change in the finer re-query sit at the finding's onset?"""
     if f.kind in ("leak", "pattern_shift", "saturation"):
@@ -276,12 +298,16 @@ def check_changepoint(f: Finding, ctx: Context) -> Check:
         return Check("changepoint", "skipped", why)
     if int(fine.t[0]) >= int(f.start) - fine.step_s:
         return Check("changepoint", "skipped", "the re-query has no data before the window")
-    got = change_point(fine.t, fine.v)
+    # A single coarse-bucket blip is not an onset: persistence would never count it. Smooth
+    # the finer data with a rolling median as wide as two buckets before looking for the
+    # strongest change, and allow a bucket either side of the reported edges.
+    v = blip_free(fine.v, fine.step_s, COARSE_STEP_S)
+    got = change_point(fine.t, v)
     if got is None:
         return Check("changepoint", "skipped", "too few points at the finer step")
     at, score = got
     dur = max(int(f.end) - int(f.start), 0)
-    tol = max(900, 2 * fine.step_s, dur // 4)
+    tol = max(900, 2 * fine.step_s, dur // 4) + COARSE_STEP_S
     near_start = abs(at - int(f.start)) <= tol
     near_end = abs(at - int(f.end)) <= tol
     if near_start or near_end:

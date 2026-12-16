@@ -561,18 +561,48 @@ def colour_class(colour: Any) -> str:
 
 
 _SEV_VALUE = re.compile(r"\bsev\s*([23])\b\s*(?:>=|<=|>|<|=|:|at|above|below|over|under)?\s*"
-                        r"(-?\d+(?:\.\d+)?)", re.I)
+                        r"(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*"
+                        r"(ms|µs|us|ns|sec|secs|seconds?|s\b|min|mins|minutes?|m\b|h\b|hrs?|"
+                        r"hours?|d\b|days?|%|pps|ops|rps|/s|/min|[kmgt]i?b\b|bytes?)?", re.I)
+#: Seconds per unit written in panel text, and in Grafana's time units.
+_TEXT_TIME = {"ns": 1e-9, "µs": 1e-6, "us": 1e-6, "ms": 1e-3, "s": 1.0, "sec": 1.0,
+              "secs": 1.0, "second": 1.0, "seconds": 1.0, "m": 60.0, "min": 60.0, "mins": 60.0,
+              "minute": 60.0, "minutes": 60.0, "h": 3600.0, "hr": 3600.0, "hrs": 3600.0,
+              "hour": 3600.0, "hours": 3600.0, "d": 86400.0, "day": 86400.0, "days": 86400.0}
+_TEXT_BYTES = {"b": 1, "byte": 1, "bytes": 1, "kb": 1e3, "mb": 1e6, "gb": 1e9, "tb": 1e12,
+               "kib": 1024, "mib": 1024 ** 2, "gib": 1024 ** 3, "tib": 1024 ** 4}
+_PANEL_BYTES = {"bytes": 1, "decbytes": 1, "kbytes": 1024, "mbytes": 1024 ** 2,
+                "gbytes": 1024 ** 3, "deckbytes": 1e3, "decmbytes": 1e6, "decgbytes": 1e9}
+
+
+def to_panel_unit(value: float, text_unit: Optional[str], panel_unit: Optional[str]) -> float:
+    """A threshold written in the panel's text ("3 min", "5%", "4 MB") in the panel's own unit
+    (the unit its series come in): "Sev2 > 3 min" on a panel in seconds is 180."""
+    tu = (text_unit or "").strip().lower()
+    pu = (panel_unit or "").strip()
+    if not tu:
+        return value
+    if tu in _TEXT_TIME and pu in TIME_UNITS:
+        return value * _TEXT_TIME[tu] / TIME_UNITS[pu]
+    if tu == "%":
+        return value / 100.0 if pu == "percentunit" else value
+    if tu in _TEXT_BYTES and pu in _PANEL_BYTES:
+        return value * _TEXT_BYTES[tu] / _PANEL_BYTES[pu]
+    return value
 _SEV_COLOUR = re.compile(r"\b(red|orange|yellow)\b\s*(?:=|is|->|means|:)\s*sev\s*([23])\b", re.I)
 
 
-def text_overrides(*texts: str) -> tuple[dict[str, float], dict[str, str]]:
+def text_overrides(*texts: str, unit: Optional[str] = None
+                   ) -> tuple[dict[str, float], dict[str, str]]:
     """Severity named in a panel's title or description: ``"Sev2 > 500"`` gives the line's
-    value, ``"orange = Sev2"`` remaps a colour for this panel. These win over colours."""
+    value (a unit written beside it, "3 min", "5%", "4 MB", is converted into the panel's
+    ``unit``), ``"orange = Sev2"`` remaps a colour for this panel."""
     values: dict[str, float] = {}
     colours: dict[str, str] = {}
     for t in texts:
         for m in _SEV_VALUE.finditer(t or ""):
-            values.setdefault(f"sev{m.group(1)}", float(m.group(2)))
+            values.setdefault(f"sev{m.group(1)}",
+                              to_panel_unit(float(m.group(2)), m.group(3), unit))
         for m in _SEV_COLOUR.finditer(t or ""):
             colours[m.group(1).lower()] = f"sev{m.group(2)}"
     return values, colours
@@ -657,10 +687,14 @@ def threshold_from_legacy(items: Sequence[dict[str, Any]],
 
 def threshold_of_panel(panel: dict[str, Any],
                        colour_sev: Optional[dict[str, str]] = None) -> Optional[dict[str, Any]]:
-    """The panel's Sev2/Sev3 lines: from its threshold steps or legacy thresholds, with a
-    severity named in its title or description winning over colours."""
+    """The panel's Sev2/Sev3 lines: from its threshold steps or legacy thresholds (the values
+    the series are drawn against, so in the series' own unit), with a line only named in the
+    title or description ("Sev2 > 3 min", converted into the panel's unit) filling a line the
+    colours do not draw. When both give a line and they disagree, the colours win and the
+    reason says so."""
     values, colours = text_overrides(str(panel.get("title") or ""),
-                                     str(panel.get("description") or ""))
+                                     str(panel.get("description") or ""),
+                                     unit=_unit_of(panel))
     cmap = dict(DEFAULT_COLOUR_SEV if colour_sev is None else colour_sev)
     cmap.update(colours)
     th = ((panel.get("fieldConfig") or {}).get("defaults") or {}).get("thresholds") or {}
@@ -679,8 +713,15 @@ def threshold_of_panel(panel: dict[str, Any],
                                    and values["sev2"] < values["sev3"]) else "up"
             out = {"sev2": None, "sev3": None, "persistence_s": None, "direction": direction,
                    "source": "title", "why": "severity named in the panel text"}
-        out.update(values)
-        out["why"] = (out.get("why") or "") + "; Sev line named in the panel text"
+        said = []
+        for k, v in sorted(values.items()):
+            if out.get(k) is None:
+                out[k] = v
+                said.append(f"{k} {v:g} from the panel text")
+            elif abs(out[k] - v) > 1e-9 * max(1.0, abs(v)):
+                said.append(f"panel text says {k} {v:g}, the colours {out[k]:g}: colours used")
+        if said:
+            out["why"] = (out.get("why") or "") + "; " + "; ".join(said)
     return out
 
 
