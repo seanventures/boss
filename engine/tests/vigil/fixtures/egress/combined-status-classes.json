@@ -1,0 +1,134 @@
+{
+ "uid": "combined-status",
+ "title": "Status classes",
+ "templating": {
+  "list": [
+   {
+    "name": "region",
+    "type": "query"
+   }
+  ]
+ },
+ "panels": [
+  {
+   "id": 1,
+   "type": "timeseries",
+   "title": "API errors/s (4xx + 5xx)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "reqps"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (operation) (rate(api_requests_total{region=~\"$region\",code=~\"4..|5..\"}[$__rate_interval]))"
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "type": "timeseries",
+   "title": "Bad responses/s",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "reqps"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(rate(http_responses_total{region=~\"$region\",status_code=~\"^(4|5)[0-9]{2}$\"}[$__rate_interval]))"
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "type": "timeseries",
+   "title": "Client errors/s",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "reqps"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(rate(api_requests_total{region=~\"$region\",code=~\"4..\"}[$__rate_interval]))"
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "type": "timeseries",
+   "title": "Throttled requests/s",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "reqps"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(rate(api_requests_total{region=~\"$region\",code=\"429\"}[$__rate_interval]))"
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "type": "timeseries",
+   "title": "Auth rejections/s",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "reqps"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(rate(api_requests_total{region=~\"$region\",code=~\"401|403\"}[$__rate_interval]))"
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "type": "timeseries",
+   "title": "TCP retransmits %",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "100 * sum(rate(node_netstat_Tcp_RetransSegs{region=~\"$region\"}[5m])) / sum(rate(node_netstat_Tcp_OutSegs{region=~\"$region\"}[5m]))"
+    }
+   ]
+  }
+ ]
+}

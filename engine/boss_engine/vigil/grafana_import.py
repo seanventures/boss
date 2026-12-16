@@ -75,6 +75,10 @@ class SignalDraft:
     #: "direction": "up"|"down", "persistence_s", "source": "steps"|"legacy"|"alert"|"manual",
     #: "why"}``, or None when the panel draws none Vigil can read.
     threshold: Optional[dict[str, Any]] = None
+    #: 4xx: client errors, weighed below server errors in severity and never availability.
+    client_errors: bool = False
+    #: Context (top-N, inventory counts), not a line to defend.
+    informational: bool = False
 
     def to_meta(self) -> SignalMeta:
         th = self.threshold or {}
@@ -82,6 +86,7 @@ class SignalDraft:
             th = {}
         return SignalMeta(kind=self.kind, direction=self.direction, unit=self.unit,  # type: ignore[arg-type]
                           counter=self.counter, plane=self.plane, quantile=self.quantile,  # type: ignore[arg-type]
+                          client_errors=self.client_errors,
                           sev2=_num(th.get("sev2")), sev3=_num(th.get("sev3")),
                           threshold_direction=th.get("direction") if th.get("direction")
                           in ("up", "down") else None,
@@ -376,6 +381,46 @@ _Q = re.compile(r"histogram_quantile\(\s*([0-9.]+)")
 _P = re.compile(r"\bp(50|75|90|95|99|999)\b", re.I)
 _5XX = re.compile(r"""(code|status(_code)?|response_code|http_status)\s*=~?\s*["'](5|\^?5)""", re.I)
 _CW_STAT_P = re.compile(r"^p(\d+(?:\.\d+)?)$", re.I)
+_4XX = re.compile(r"""(code|status(_code)?|response_code|http_status|code_class)"""
+                  r"""\s*=~?\s*["'](4|\^?4)|\b4xx\b|\b4\.\.|rq_4xx|client.?errors?""", re.I)
+#: The status values a query selects: ``code=~"4..|5.."`` -> "4..|5..".
+_CODE_MATCH = re.compile(r"""(?:code|status(?:_code)?|response_code|http_status|code_class)"""
+                         r"""\s*=~?\s*["']([^"']*)["']""", re.I)
+#: A server-error class written anywhere (5.., 5xx); numeric codes (503) count only inside a
+#: status matcher, so a "Sev2 > 500" title is not a 5xx panel.
+_ANY_5XX = re.compile(r"\b5\.\.|\b5\.\*|\b5xx\b|_5xx|rq_5xx|code_class=~?\"5", re.I)
+
+
+def status_codes(query: str) -> list[str]:
+    """Every alternative the query's status matchers select, e.g. ["4..", "5.."]."""
+    out: list[str] = []
+    for m in _CODE_MATCH.finditer(query or ""):
+        out += [a.strip("^$()") for a in m.group(1).split("|") if a.strip("^$()")]
+    return out
+
+
+def selects_5xx(text: str, query: str) -> bool:
+    """Does the panel count server errors anywhere (a combined ``4..|5..`` included)?"""
+    return bool(_ANY_5XX.search(text) or any(a.startswith("5") for a in status_codes(query)))
+
+
+#: Counters of bad events: higher is always bad, whatever they count. Ones that mean failed
+#: work are errors; ones that mean a full pipe (packets or work dropped for lack of room) are
+#: saturation.
+BAD_EVENT_ERRORS = re.compile(
+    r"retrans|\bretr(y|ies)\b|_retry|eject|\bresets?\b|_reset|timeouts?\b|time.?outs?|_timeout|"
+    r"errors?\b|_errs?\b|_error|fail|reject|\boom\b|oom.?kill|restart|crash", re.I)
+BAD_EVENT_SATURATION = re.compile(
+    r"drops?\b|dropped|_drop|discard|overlimit|overflow|unhealthy|throttled", re.I)
+
+
+def bad_event(text: str) -> Optional[str]:
+    """``errors`` or ``saturation`` when ``text`` (title + query) counts bad events."""
+    if BAD_EVENT_ERRORS.search(text):
+        return "errors"
+    if BAD_EVENT_SATURATION.search(text):
+        return "saturation"
+    return None
 
 
 @dataclass
@@ -386,6 +431,8 @@ class _Class:
     quantile: Optional[float] = None
     counter: bool = False
     reason: str = ""
+    client_errors: bool = False     # 4xx: the caller's mistake, weighed below 5xx
+    informational: bool = False     # top-N style panels: context, not a line to defend
 
 
 def classify(title: str, query: str, unit: Optional[str], ds_type: str,
@@ -426,15 +473,45 @@ def classify(title: str, query: str, unit: Optional[str], ds_type: str,
             conf = 0.9 if latency_name else 0.8
         return _Class("latency", "up_bad", conf, quantile=quant, reason="time unit / latency name")
 
+    # Client errors (4xx): errors, higher is bad, weighed below server errors. Only when no
+    # server-error class appears anywhere: a combined "4..|5.." panel carries 5xx outages.
+    codes = status_codes(q)
+    mixed = selects_5xx(text, q) or bool(re.search(r"\b4xx\b|4\.\.", text))
+    if (codes and all(c == "429" for c in codes)) or \
+            (re.search(r"\b429\b|throttl|rate.?limit", t) and not mixed):
+        # Too many requests: the service is shedding load, a saturation signal.
+        return _Class("saturation", "up_bad", 0.85, counter=counter,
+                      reason="429 throttling (saturation)")
+    if (codes and all(c in ("401", "403") for c in codes)) or \
+            (re.search(r"\b40[13]\b|unauthori[sz]ed|forbidden", t) and not mixed):
+        # Auth failures can be an identity backend outage: errors at full weight.
+        return _Class("errors", "up_bad", 0.85, counter=counter,
+                      reason="401/403 auth failures (full weight: an auth backend can fail)")
+    if _4XX.search(text) and not selects_5xx(text, q):
+        return _Class("errors", "up_bad", 0.85, counter=counter, client_errors=True,
+                      reason="4xx client errors (weighed below 5xx)")
+
     # Errors: 5xx selector, error ratio, failures.
-    if _5XX.search(q) or re.search(r"5xx|5\.\.|error|fail|exception|fault|rejected|denied|timeout|"
+    if _5XX.search(q) or selects_5xx(text, q) or re.search(r"5xx|5\.\.|error|fail|exception|fault|rejected|denied|timeout|"
                                    r"deadline exceeded|restart|crash|oom", text):
         if re.search(r"success|availability|uptime|\bslo\b", t) and not re.search(r"error|5xx|fail", t):
             return _Class("availability", "down_bad", 0.75, counter=counter, reason="success ratio")
-        conf = 0.9 if (_5XX.search(q) or "5xx" in text) else 0.75
+        conf = 0.9 if (_5XX.search(q) or selects_5xx(text, q)) else 0.75
         if ds_type == "loki":
             conf = 0.7
         return _Class("errors", "up_bad", conf, counter=counter, reason="5xx / errors / failures")
+
+    # Counters of bad events (drops, retries, ejections, overflows...): higher is bad.
+    ev = bad_event(text)
+    if ev == "errors" and (u in ("percent", "percentunit") or re.search(r"\b100\s*\*", ql)):
+        # A percentage of bad events (retransmits per segment, ...) is not a share of failed
+        # requests: no error budget. Read it as how full the pipe is.
+        ev = "saturation"
+    if ev and not re.search(r"success|availability|uptime|\bslo\b", t):
+        conf = 0.85 if counter or u in RATE_UNITS or u in ("pps", "ops", "short") else 0.75
+        return _Class(ev, "up_bad", conf, counter=counter,
+                      reason=f"counts bad events ({'failed work' if ev == 'errors' else 'no room'})"
+                             ": higher is bad")
 
     # Availability: up, probe success, availability/uptime/SLO.
     if re.search(r"\bup\b\s*(\{|$|==|\))|probe_success|availability|uptime|\bslo\b|healthy.?host|health",
@@ -452,6 +529,27 @@ def classify(title: str, query: str, unit: Optional[str], ds_type: str,
             conf = 0.85 if re.search(r"cpu|memory|heap|disk|utili", text) else 0.7
             return _Class("saturation", "up_bad", conf, counter=counter,
                           reason="cpu / memory / bytes / percent")
+
+    # Running containers / pods / replicas: capacity, bad when it falls.
+    if re.search(r"running.?containers|containers?.?running|container_states|pods?.?running|"
+                 r"replicas?.?(available|ready)|ready.?replicas", text):
+        return _Class("saturation", "down_bad", 0.75, counter=counter,
+                      reason="running containers: capacity, bad when it falls")
+
+    # Top-N panels: context about the biggest consumers, not a line to defend.
+    if re.search(r"^\s*top\s*\d+|\btopk\s*\(", text):
+        return _Class("saturation", "up_bad", 0.7, counter=counter, informational=True,
+                      reason="top-N panel (informational)")
+
+    # Connections: how much is being served.
+    if re.search(r"connections?\b|_cx_active|_cx_total|\bsessions?\b", text):
+        return _Class("traffic", "down_bad", 0.75, counter=counter,
+                      reason="connections: how much is served")
+
+    # Inventory: a count of managed things (resources, objects, nodes); informational.
+    if re.search(r"managed|resources?\b|inventory|\bobjects?\b|_resources", text) and not counter:
+        return _Class("other", "both", 0.75, counter=False, informational=True,
+                      reason="resource count (inventory)")
 
     # Business: orders, revenue, sign-ups (a drop is the usual problem).
     if re.search(r"orders?\b|revenue|sign.?ups?|purchases|bookings|checkouts|payments per|gmv", text):
@@ -908,8 +1006,13 @@ def apply_alert_rules(signals: Sequence[SignalDraft], rules: Any,
             if th.get("direction") not in (None, p["direction"]):
                 th = {"sev2": None, "sev3": None}           # the alert's direction wins
             th.pop("conflict", None)               # an alert rule is explicit
+            per = dict(th.get("persistence_by_sev") or {})
+            if p["persistence_s"] is not None:
+                per[p["sev"]] = p["persistence_s"]
             th.update({p["sev"]: p["value"], "direction": p["direction"], "source": "alert",
-                       "persistence_s": p["persistence_s"],
+                       # one breach line opens the window: the sooner rule's for: holds it
+                       "persistence_s": min(per.values()) if per else None,
+                       "persistence_by_sev": per,
                        "why": f"Grafana alert rule {p['title'] or p['uid']}"})
             s.threshold = th
             matched.append({"uid": p["uid"], "signal": s.id, "sev": p["sev"]})
@@ -1031,12 +1134,21 @@ def _import(doc: Any, *, region_variables: Sequence[str] = REGION_VARIABLES,
                 review = True
                 conf = min(conf, 0.5)
                 reasons.append(f"variables not defined in the dashboard: {', '.join(missing)}")
-            if cls.kind == "other":
+            if cls.kind == "other" and not cls.informational:
                 review = True
             if conf < review_below:
                 review = True
             sig_th = copy.deepcopy(threshold)
             bad = {"up_bad": "up", "down_bad": "down"}.get(cls.direction)
+            ev = bad_event(f"{title} {legend} {query}")
+            if sig_th and bad and sig_th.get("direction") == "up" and bad == "down" and ev:
+                # The colours say higher is bad and the panel counts bad events: believe the
+                # colours rather than the kind's default (a drop counter is not traffic).
+                cls = _Class(ev, "up_bad", max(conf, 0.75), quantile=cls.quantile,
+                             counter=cls.counter, reason=f"colours say higher is bad and it "
+                                                         f"counts bad events: {ev}")
+                reasons.append(f"kind={cls.kind}: {cls.reason}")
+                bad = "up"
             if sig_th and bad and sig_th.get("direction") != bad:
                 sig_th["conflict"] = True
                 review = True
@@ -1053,7 +1165,8 @@ def _import(doc: Any, *, region_variables: Sequence[str] = REGION_VARIABLES,
                 quantile=cls.quantile, confidence=round(conf, 2), counter=cls.counter,
                 needs_review=review, reasons=reasons, panel_id=panel.get("id"),
                 panel_title=title, ref_id=ref, thresholds=thresholds,
-                threshold=sig_th,
+                threshold=sig_th, client_errors=cls.client_errors,
+                informational=cls.informational,
                 target={k: v for k, v in tgt.items() if k not in ("datasource",)},
                 variables=refs))
 

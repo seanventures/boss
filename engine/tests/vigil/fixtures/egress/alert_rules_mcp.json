@@ -1,0 +1,3581 @@
+{
+ "list": {
+  "rules": [
+   {
+    "uid": "apigw-dp-5xx-sev2",
+    "title": "API GW DP 5xx ratio > 5% (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-dp",
+    "for": "5m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "5xx ratio above 5% in {{ $labels.region }}",
+     "__dashboardUid__": "egress-data-plane-a",
+     "__panelId__": "4"
+    }
+   },
+   {
+    "uid": "apigw-dp-5xx-sev3",
+    "title": "API GW DP 5xx ratio > 1% (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-dp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "5xx ratio above 1% in {{ $labels.region }}",
+     "__dashboardUid__": "egress-data-plane-a",
+     "__panelId__": "4"
+    }
+   },
+   {
+    "uid": "apigw-dp-p99-sev2",
+    "title": "API GW DP p99 latency > 500 ms (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-dp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "p99 latency high in {{ $labels.region }}",
+     "__dashboardUid__": "egress-data-plane-a",
+     "__panelId__": "7"
+    }
+   },
+   {
+    "uid": "apigw-dp-p99-sev3",
+    "title": "API GW DP p99 latency > 250 ms (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-dp",
+    "for": "15m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "p99 latency elevated in {{ $labels.region }}",
+     "__dashboardUid__": "egress-data-plane-a",
+     "__panelId__": "7"
+    }
+   },
+   {
+    "uid": "apigw-dp-healthy-sev2",
+    "title": "API GW DP healthy upstreams < 80% (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-dp",
+    "for": "5m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "Upstream health degraded in {{ $labels.region }}",
+     "__dashboardUid__": "egress-data-plane-a",
+     "__panelId__": "16"
+    }
+   },
+   {
+    "uid": "apigw-dp-healthy-sev3",
+    "title": "API GW DP healthy upstreams < 95% (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-dp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "Upstream health below 95% in {{ $labels.region }}",
+     "__dashboardUid__": "egress-data-plane-a",
+     "__panelId__": "16"
+    }
+   },
+   {
+    "uid": "apigw-dp-tls-sev2",
+    "title": "API GW DP TLS handshake errors > 5% (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-dp",
+    "for": "5m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "TLS handshake failures in {{ $labels.region }}",
+     "__dashboardUid__": "egress-data-plane-a",
+     "__panelId__": "20"
+    }
+   },
+   {
+    "uid": "apigw-dp-qdisc-sev3",
+    "title": "API GW DP qdisc TBF drops > 10/s on a host (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-dp",
+    "for": "15m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "Shaper drops on {{ $labels.host }}",
+     "__dashboardUid__": "egress-data-plane-a",
+     "__panelId__": "25"
+    }
+   },
+   {
+    "uid": "apigw-dp-qdisc-sev2",
+    "title": "API GW DP qdisc TBF drops > 200/s on a host (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-dp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "Heavy shaper drops on {{ $labels.host }}",
+     "__dashboardUid__": "egress-data-plane-a",
+     "__panelId__": "25"
+    }
+   },
+   {
+    "uid": "apigw-dp-nic-sev3",
+    "title": "API GW DP NIC rx drops > 10/s on a host (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-dp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "NIC rx drops on {{ $labels.host }}",
+     "__dashboardUid__": "egress-data-plane-a",
+     "__panelId__": "29"
+    }
+   },
+   {
+    "uid": "apigw-cp-api5xx-sev3",
+    "title": "API GW CP API 5xx ratio > 1% (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-cp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "CP API errors in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-a",
+     "__panelId__": "3"
+    }
+   },
+   {
+    "uid": "apigw-cp-wffail-sev2",
+    "title": "API GW CP workflow failures > 5% (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-cp",
+    "for": "5m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "Workflow failures in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-a",
+     "__panelId__": "10"
+    }
+   },
+   {
+    "uid": "apigw-cp-wffail-sev3",
+    "title": "API GW CP workflow failures > 2% (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-cp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "Workflow failures in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-a",
+     "__panelId__": "10"
+    }
+   },
+   {
+    "uid": "apigw-cp-xdsrej-sev2",
+    "title": "API GW CP xDS rejected pushes > 5% (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-cp",
+    "for": "5m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "Envoy rejecting config in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-a",
+     "__panelId__": "17"
+    }
+   },
+   {
+    "uid": "apigw-cp-apply-sev2",
+    "title": "API GW CP xDS time-to-apply p95 > 15 s (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-cp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "Config apply slow in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-a",
+     "__panelId__": "18"
+    }
+   },
+   {
+    "uid": "apigw-cp-drift-sev2",
+    "title": "API GW CP config drift lag > 10 min (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-cp",
+    "for": "5m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "Applied config lagging desired in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-a",
+     "__panelId__": "19"
+    }
+   },
+   {
+    "uid": "apigw-cp-drift-sev3",
+    "title": "API GW CP config drift lag > 2 min (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-cp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "Applied config lagging desired in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-a",
+     "__panelId__": "19"
+    }
+   },
+   {
+    "uid": "apigw-cp-queue-sev3",
+    "title": "API GW CP workflow queue depth > 100 (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-cp",
+    "for": "15m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "Workflow backlog in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-a",
+     "__panelId__": "13"
+    }
+   },
+   {
+    "uid": "apigw-cp-queue-sev2",
+    "title": "API GW CP workflow queue depth > 500 (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "apigw-cp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "apigw",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "Large workflow backlog in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-a",
+     "__panelId__": "13"
+    }
+   },
+   {
+    "uid": "lb-dp-5xx-sev2",
+    "title": "LB DP 5xx ratio > 5% (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "lb-dp",
+    "for": "5m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "5xx ratio above 5% in {{ $labels.region }}",
+     "__dashboardUid__": "egress-data-plane-b",
+     "__panelId__": "4"
+    }
+   },
+   {
+    "uid": "lb-dp-5xx-sev3",
+    "title": "LB DP 5xx ratio > 1% (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "lb-dp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "5xx ratio above 1% in {{ $labels.region }}",
+     "__dashboardUid__": "egress-data-plane-b",
+     "__panelId__": "4"
+    }
+   },
+   {
+    "uid": "lb-dp-p99-sev2",
+    "title": "LB DP p99 latency > 200 ms (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "lb-dp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "p99 latency high in {{ $labels.region }}",
+     "__dashboardUid__": "egress-data-plane-b",
+     "__panelId__": "7"
+    }
+   },
+   {
+    "uid": "lb-dp-p99-sev3",
+    "title": "LB DP p99 latency > 100 ms (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "lb-dp",
+    "for": "15m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "p99 latency elevated in {{ $labels.region }}",
+     "__dashboardUid__": "egress-data-plane-b",
+     "__panelId__": "7"
+    }
+   },
+   {
+    "uid": "lb-dp-healthy-sev2",
+    "title": "LB DP healthy upstreams < 80% (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "lb-dp",
+    "for": "5m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "Upstream health degraded in {{ $labels.region }}",
+     "__dashboardUid__": "egress-data-plane-b",
+     "__panelId__": "16"
+    }
+   },
+   {
+    "uid": "lb-dp-healthy-sev3",
+    "title": "LB DP healthy upstreams < 95% (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "lb-dp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "Upstream health below 95% in {{ $labels.region }}",
+     "__dashboardUid__": "egress-data-plane-b",
+     "__panelId__": "16"
+    }
+   },
+   {
+    "uid": "lb-dp-tls-sev2",
+    "title": "LB DP TLS handshake errors > 5% (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "lb-dp",
+    "for": "5m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "TLS handshake failures in {{ $labels.region }}",
+     "__dashboardUid__": "egress-data-plane-b",
+     "__panelId__": "20"
+    }
+   },
+   {
+    "uid": "lb-dp-qdisc-sev3",
+    "title": "LB DP qdisc TBF drops > 10/s on a host (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "lb-dp",
+    "for": "15m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "Shaper drops on {{ $labels.host }}",
+     "__dashboardUid__": "egress-data-plane-b",
+     "__panelId__": "25"
+    }
+   },
+   {
+    "uid": "lb-dp-qdisc-sev2",
+    "title": "LB DP qdisc TBF drops > 200/s on a host (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "lb-dp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "Heavy shaper drops on {{ $labels.host }}",
+     "__dashboardUid__": "egress-data-plane-b",
+     "__panelId__": "25"
+    }
+   },
+   {
+    "uid": "lb-dp-nic-sev3",
+    "title": "LB DP NIC rx drops > 10/s on a host (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "lb-dp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "dp"
+    },
+    "annotations": {
+     "summary": "NIC rx drops on {{ $labels.host }}",
+     "__dashboardUid__": "egress-data-plane-b",
+     "__panelId__": "29"
+    }
+   },
+   {
+    "uid": "lb-cp-api5xx-sev3",
+    "title": "LB CP API 5xx ratio > 1% (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "lb-cp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "CP API errors in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-b",
+     "__panelId__": "3"
+    }
+   },
+   {
+    "uid": "lb-cp-wffail-sev2",
+    "title": "LB CP workflow failures > 5% (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "lb-cp",
+    "for": "5m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "Workflow failures in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-b",
+     "__panelId__": "10"
+    }
+   },
+   {
+    "uid": "lb-cp-wffail-sev3",
+    "title": "LB CP workflow failures > 2% (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "lb-cp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "Workflow failures in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-b",
+     "__panelId__": "10"
+    }
+   },
+   {
+    "uid": "lb-cp-xdsrej-sev2",
+    "title": "LB CP xDS rejected pushes > 5% (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "lb-cp",
+    "for": "5m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "Envoy rejecting config in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-b",
+     "__panelId__": "17"
+    }
+   },
+   {
+    "uid": "lb-cp-apply-sev2",
+    "title": "LB CP xDS time-to-apply p95 > 15 s (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "lb-cp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "Config apply slow in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-b",
+     "__panelId__": "18"
+    }
+   },
+   {
+    "uid": "lb-cp-drift-sev2",
+    "title": "LB CP config drift lag > 10 min (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "lb-cp",
+    "for": "5m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "Applied config lagging desired in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-b",
+     "__panelId__": "19"
+    }
+   },
+   {
+    "uid": "lb-cp-drift-sev3",
+    "title": "LB CP config drift lag > 2 min (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "lb-cp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "Applied config lagging desired in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-b",
+     "__panelId__": "19"
+    }
+   },
+   {
+    "uid": "lb-cp-queue-sev3",
+    "title": "LB CP workflow queue depth > 100 (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "lb-cp",
+    "for": "15m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "Workflow backlog in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-b",
+     "__panelId__": "13"
+    }
+   },
+   {
+    "uid": "lb-cp-queue-sev2",
+    "title": "LB CP workflow queue depth > 500 (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "lb-cp",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "service": "lb",
+     "plane": "cp"
+    },
+    "annotations": {
+     "summary": "Large workflow backlog in {{ $labels.region }}",
+     "__dashboardUid__": "egress-control-plane-b",
+     "__panelId__": "13"
+    }
+   },
+   {
+    "uid": "host-conntrack-sev2",
+    "title": "Host conntrack table > 90% (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "hosts",
+    "for": "5m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "plane": "host"
+    },
+    "annotations": {
+     "summary": "Conntrack nearly full on {{ $labels.host }}",
+     "__dashboardUid__": "egress-hosts",
+     "__panelId__": "9"
+    }
+   },
+   {
+    "uid": "host-conntrack-sev3",
+    "title": "Host conntrack table > 75% (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "hosts",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "plane": "host"
+    },
+    "annotations": {
+     "summary": "Conntrack high on {{ $labels.host }}",
+     "__dashboardUid__": "egress-hosts",
+     "__panelId__": "9"
+    }
+   },
+   {
+    "uid": "host-fd-sev2",
+    "title": "Host file descriptors > 90% (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "hosts",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "plane": "host"
+    },
+    "annotations": {
+     "summary": "FD exhaustion risk on {{ $labels.host }}",
+     "__dashboardUid__": "egress-hosts",
+     "__panelId__": "6"
+    }
+   },
+   {
+    "uid": "host-fd-sev3",
+    "title": "Host file descriptors > 70% (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "hosts",
+    "for": "30m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "plane": "host"
+    },
+    "annotations": {
+     "summary": "FD usage high on {{ $labels.host }}",
+     "__dashboardUid__": "egress-hosts",
+     "__panelId__": "6"
+    }
+   },
+   {
+    "uid": "host-mem-sev2",
+    "title": "Host memory used > 95% (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "hosts",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "plane": "host"
+    },
+    "annotations": {
+     "summary": "Memory nearly exhausted on {{ $labels.host }}",
+     "__dashboardUid__": "egress-hosts",
+     "__panelId__": "5"
+    }
+   },
+   {
+    "uid": "host-mem-sev3",
+    "title": "Host memory used > 85% (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "hosts",
+    "for": "30m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "plane": "host"
+    },
+    "annotations": {
+     "summary": "Memory high on {{ $labels.host }}",
+     "__dashboardUid__": "egress-hosts",
+     "__panelId__": "5"
+    }
+   },
+   {
+    "uid": "host-cpu-sev3",
+    "title": "Host CPU busy > 75% (Sev3)",
+    "folder_uid": "egress",
+    "rule_group": "hosts",
+    "for": "15m0s",
+    "labels": {
+     "severity": "sev3",
+     "team": "egress-proxy",
+     "plane": "host"
+    },
+    "annotations": {
+     "summary": "CPU high on {{ $labels.host }}",
+     "__dashboardUid__": "egress-hosts",
+     "__panelId__": "2"
+    }
+   },
+   {
+    "uid": "host-cpu-sev2",
+    "title": "Host CPU busy > 90% (Sev2)",
+    "folder_uid": "egress",
+    "rule_group": "hosts",
+    "for": "10m0s",
+    "labels": {
+     "severity": "sev2",
+     "team": "egress-proxy",
+     "plane": "host"
+    },
+    "annotations": {
+     "summary": "CPU saturated on {{ $labels.host }}",
+     "__dashboardUid__": "egress-hosts",
+     "__panelId__": "2"
+    }
+   }
+  ],
+  "truncated": false
+ },
+ "get": {
+  "apigw-dp-5xx-sev2": {
+   "uid": "apigw-dp-5xx-sev2",
+   "title": "API GW DP 5xx ratio > 5% (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-dp",
+   "for": "5m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "5xx ratio above 5% in {{ $labels.region }}",
+    "__dashboardUid__": "egress-data-plane-a",
+    "__panelId__": "4"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (rate(envoy_http_downstream_rq_xx{service=\"apigw\",plane=\"dp\",envoy_response_code_class=\"5\"}[5m])) / sum by (region) (rate(envoy_http_downstream_rq_total{service=\"apigw\",plane=\"dp\"}[5m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          5
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-dp-5xx-sev3": {
+   "uid": "apigw-dp-5xx-sev3",
+   "title": "API GW DP 5xx ratio > 1% (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-dp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "5xx ratio above 1% in {{ $labels.region }}",
+    "__dashboardUid__": "egress-data-plane-a",
+    "__panelId__": "4"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (rate(envoy_http_downstream_rq_xx{service=\"apigw\",plane=\"dp\",envoy_response_code_class=\"5\"}[5m])) / sum by (region) (rate(envoy_http_downstream_rq_total{service=\"apigw\",plane=\"dp\"}[5m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          1
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-dp-p99-sev2": {
+   "uid": "apigw-dp-p99-sev2",
+   "title": "API GW DP p99 latency > 500 ms (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-dp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "p99 latency high in {{ $labels.region }}",
+    "__dashboardUid__": "egress-data-plane-a",
+    "__panelId__": "7"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "histogram_quantile(0.99, sum by (region, le) (rate(envoy_http_downstream_rq_time_bucket{service=\"apigw\",plane=\"dp\"}[5m])))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          500
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-dp-p99-sev3": {
+   "uid": "apigw-dp-p99-sev3",
+   "title": "API GW DP p99 latency > 250 ms (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-dp",
+   "for": "15m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "p99 latency elevated in {{ $labels.region }}",
+    "__dashboardUid__": "egress-data-plane-a",
+    "__panelId__": "7"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "histogram_quantile(0.99, sum by (region, le) (rate(envoy_http_downstream_rq_time_bucket{service=\"apigw\",plane=\"dp\"}[5m])))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          250
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-dp-healthy-sev2": {
+   "uid": "apigw-dp-healthy-sev2",
+   "title": "API GW DP healthy upstreams < 80% (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-dp",
+   "for": "5m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "Upstream health degraded in {{ $labels.region }}",
+    "__dashboardUid__": "egress-data-plane-a",
+    "__panelId__": "16"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (envoy_cluster_membership_healthy{service=\"apigw\",plane=\"dp\"}) / sum by (region) (envoy_cluster_membership_total{service=\"apigw\",plane=\"dp\"})",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "lt",
+         "params": [
+          80
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-dp-healthy-sev3": {
+   "uid": "apigw-dp-healthy-sev3",
+   "title": "API GW DP healthy upstreams < 95% (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-dp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "Upstream health below 95% in {{ $labels.region }}",
+    "__dashboardUid__": "egress-data-plane-a",
+    "__panelId__": "16"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (envoy_cluster_membership_healthy{service=\"apigw\",plane=\"dp\"}) / sum by (region) (envoy_cluster_membership_total{service=\"apigw\",plane=\"dp\"})",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "lt",
+         "params": [
+          95
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-dp-tls-sev2": {
+   "uid": "apigw-dp-tls-sev2",
+   "title": "API GW DP TLS handshake errors > 5% (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-dp",
+   "for": "5m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "TLS handshake failures in {{ $labels.region }}",
+    "__dashboardUid__": "egress-data-plane-a",
+    "__panelId__": "20"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (rate(envoy_listener_ssl_connection_error{service=\"apigw\",plane=\"dp\"}[5m])) / sum by (region) (rate(envoy_listener_ssl_handshake{service=\"apigw\",plane=\"dp\"}[5m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          5
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-dp-qdisc-sev3": {
+   "uid": "apigw-dp-qdisc-sev3",
+   "title": "API GW DP qdisc TBF drops > 10/s on a host (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-dp",
+   "for": "15m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "Shaper drops on {{ $labels.host }}",
+    "__dashboardUid__": "egress-data-plane-a",
+    "__panelId__": "25"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "sum by (region, host) (rate(node_qdisc_drops_total{service=\"apigw\",plane=\"dp\",kind=\"tbf\"}[5m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          10
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-dp-qdisc-sev2": {
+   "uid": "apigw-dp-qdisc-sev2",
+   "title": "API GW DP qdisc TBF drops > 200/s on a host (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-dp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "Heavy shaper drops on {{ $labels.host }}",
+    "__dashboardUid__": "egress-data-plane-a",
+    "__panelId__": "25"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "sum by (region, host) (rate(node_qdisc_drops_total{service=\"apigw\",plane=\"dp\",kind=\"tbf\"}[5m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          200
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-dp-nic-sev3": {
+   "uid": "apigw-dp-nic-sev3",
+   "title": "API GW DP NIC rx drops > 10/s on a host (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-dp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "NIC rx drops on {{ $labels.host }}",
+    "__dashboardUid__": "egress-data-plane-a",
+    "__panelId__": "29"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "sum by (region, host) (rate(node_network_receive_drop_total{service=\"apigw\",plane=\"dp\"}[5m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          10
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-cp-api5xx-sev3": {
+   "uid": "apigw-cp-api5xx-sev3",
+   "title": "API GW CP API 5xx ratio > 1% (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-cp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "CP API errors in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-a",
+    "__panelId__": "3"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (rate(cp_api_requests_total{service=\"apigw\",plane=\"cp\",code=~\"5..\"}[10m])) / sum by (region) (rate(cp_api_requests_total{service=\"apigw\",plane=\"cp\"}[10m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          1
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-cp-wffail-sev2": {
+   "uid": "apigw-cp-wffail-sev2",
+   "title": "API GW CP workflow failures > 5% (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-cp",
+   "for": "5m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "Workflow failures in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-a",
+    "__panelId__": "10"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (rate(cp_workflow_executions_total{service=\"apigw\",plane=\"cp\",status=\"failed\"}[10m])) / sum by (region) (rate(cp_workflow_executions_total{service=\"apigw\",plane=\"cp\",status=~\"succeeded|failed\"}[10m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          5
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-cp-wffail-sev3": {
+   "uid": "apigw-cp-wffail-sev3",
+   "title": "API GW CP workflow failures > 2% (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-cp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "Workflow failures in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-a",
+    "__panelId__": "10"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (rate(cp_workflow_executions_total{service=\"apigw\",plane=\"cp\",status=\"failed\"}[10m])) / sum by (region) (rate(cp_workflow_executions_total{service=\"apigw\",plane=\"cp\",status=~\"succeeded|failed\"}[10m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          2
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-cp-xdsrej-sev2": {
+   "uid": "apigw-cp-xdsrej-sev2",
+   "title": "API GW CP xDS rejected pushes > 5% (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-cp",
+   "for": "5m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "Envoy rejecting config in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-a",
+    "__panelId__": "17"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (rate(cp_envoy_config_push_total{service=\"apigw\",plane=\"cp\",result=\"rejected\"}[10m])) / sum by (region) (rate(cp_envoy_config_push_total{service=\"apigw\",plane=\"cp\"}[10m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          5
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-cp-apply-sev2": {
+   "uid": "apigw-cp-apply-sev2",
+   "title": "API GW CP xDS time-to-apply p95 > 15 s (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-cp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "Config apply slow in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-a",
+    "__panelId__": "18"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "histogram_quantile(0.95, sum by (region, le) (rate(cp_envoy_config_apply_duration_seconds_bucket{service=\"apigw\",plane=\"cp\"}[10m])))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          15
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-cp-drift-sev2": {
+   "uid": "apigw-cp-drift-sev2",
+   "title": "API GW CP config drift lag > 10 min (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-cp",
+   "for": "5m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "Applied config lagging desired in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-a",
+    "__panelId__": "19"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "max by (region) (cp_envoy_config_drift_seconds{service=\"apigw\",plane=\"cp\"})",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          600
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-cp-drift-sev3": {
+   "uid": "apigw-cp-drift-sev3",
+   "title": "API GW CP config drift lag > 2 min (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-cp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "Applied config lagging desired in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-a",
+    "__panelId__": "19"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "max by (region) (cp_envoy_config_drift_seconds{service=\"apigw\",plane=\"cp\"})",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          120
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-cp-queue-sev3": {
+   "uid": "apigw-cp-queue-sev3",
+   "title": "API GW CP workflow queue depth > 100 (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-cp",
+   "for": "15m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "Workflow backlog in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-a",
+    "__panelId__": "13"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "sum by (region) (cp_workflow_queue_depth{service=\"apigw\",plane=\"cp\"})",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          100
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "apigw-cp-queue-sev2": {
+   "uid": "apigw-cp-queue-sev2",
+   "title": "API GW CP workflow queue depth > 500 (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "apigw-cp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "apigw",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "Large workflow backlog in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-a",
+    "__panelId__": "13"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "sum by (region) (cp_workflow_queue_depth{service=\"apigw\",plane=\"cp\"})",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          500
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-dp-5xx-sev2": {
+   "uid": "lb-dp-5xx-sev2",
+   "title": "LB DP 5xx ratio > 5% (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "lb-dp",
+   "for": "5m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "5xx ratio above 5% in {{ $labels.region }}",
+    "__dashboardUid__": "egress-data-plane-b",
+    "__panelId__": "4"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (rate(envoy_http_downstream_rq_xx{service=\"lb\",plane=\"dp\",envoy_response_code_class=\"5\"}[5m])) / sum by (region) (rate(envoy_http_downstream_rq_total{service=\"lb\",plane=\"dp\"}[5m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          5
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-dp-5xx-sev3": {
+   "uid": "lb-dp-5xx-sev3",
+   "title": "LB DP 5xx ratio > 1% (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "lb-dp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "5xx ratio above 1% in {{ $labels.region }}",
+    "__dashboardUid__": "egress-data-plane-b",
+    "__panelId__": "4"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (rate(envoy_http_downstream_rq_xx{service=\"lb\",plane=\"dp\",envoy_response_code_class=\"5\"}[5m])) / sum by (region) (rate(envoy_http_downstream_rq_total{service=\"lb\",plane=\"dp\"}[5m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          1
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-dp-p99-sev2": {
+   "uid": "lb-dp-p99-sev2",
+   "title": "LB DP p99 latency > 200 ms (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "lb-dp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "p99 latency high in {{ $labels.region }}",
+    "__dashboardUid__": "egress-data-plane-b",
+    "__panelId__": "7"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "histogram_quantile(0.99, sum by (region, le) (rate(envoy_http_downstream_rq_time_bucket{service=\"lb\",plane=\"dp\"}[5m])))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          200
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-dp-p99-sev3": {
+   "uid": "lb-dp-p99-sev3",
+   "title": "LB DP p99 latency > 100 ms (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "lb-dp",
+   "for": "15m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "p99 latency elevated in {{ $labels.region }}",
+    "__dashboardUid__": "egress-data-plane-b",
+    "__panelId__": "7"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "histogram_quantile(0.99, sum by (region, le) (rate(envoy_http_downstream_rq_time_bucket{service=\"lb\",plane=\"dp\"}[5m])))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          100
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-dp-healthy-sev2": {
+   "uid": "lb-dp-healthy-sev2",
+   "title": "LB DP healthy upstreams < 80% (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "lb-dp",
+   "for": "5m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "Upstream health degraded in {{ $labels.region }}",
+    "__dashboardUid__": "egress-data-plane-b",
+    "__panelId__": "16"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (envoy_cluster_membership_healthy{service=\"lb\",plane=\"dp\"}) / sum by (region) (envoy_cluster_membership_total{service=\"lb\",plane=\"dp\"})",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "lt",
+         "params": [
+          80
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-dp-healthy-sev3": {
+   "uid": "lb-dp-healthy-sev3",
+   "title": "LB DP healthy upstreams < 95% (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "lb-dp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "Upstream health below 95% in {{ $labels.region }}",
+    "__dashboardUid__": "egress-data-plane-b",
+    "__panelId__": "16"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (envoy_cluster_membership_healthy{service=\"lb\",plane=\"dp\"}) / sum by (region) (envoy_cluster_membership_total{service=\"lb\",plane=\"dp\"})",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "lt",
+         "params": [
+          95
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-dp-tls-sev2": {
+   "uid": "lb-dp-tls-sev2",
+   "title": "LB DP TLS handshake errors > 5% (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "lb-dp",
+   "for": "5m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "TLS handshake failures in {{ $labels.region }}",
+    "__dashboardUid__": "egress-data-plane-b",
+    "__panelId__": "20"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (rate(envoy_listener_ssl_connection_error{service=\"lb\",plane=\"dp\"}[5m])) / sum by (region) (rate(envoy_listener_ssl_handshake{service=\"lb\",plane=\"dp\"}[5m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          5
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-dp-qdisc-sev3": {
+   "uid": "lb-dp-qdisc-sev3",
+   "title": "LB DP qdisc TBF drops > 10/s on a host (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "lb-dp",
+   "for": "15m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "Shaper drops on {{ $labels.host }}",
+    "__dashboardUid__": "egress-data-plane-b",
+    "__panelId__": "25"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "sum by (region, host) (rate(node_qdisc_drops_total{service=\"lb\",plane=\"dp\",kind=\"tbf\"}[5m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          10
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-dp-qdisc-sev2": {
+   "uid": "lb-dp-qdisc-sev2",
+   "title": "LB DP qdisc TBF drops > 200/s on a host (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "lb-dp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "Heavy shaper drops on {{ $labels.host }}",
+    "__dashboardUid__": "egress-data-plane-b",
+    "__panelId__": "25"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "sum by (region, host) (rate(node_qdisc_drops_total{service=\"lb\",plane=\"dp\",kind=\"tbf\"}[5m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          200
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-dp-nic-sev3": {
+   "uid": "lb-dp-nic-sev3",
+   "title": "LB DP NIC rx drops > 10/s on a host (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "lb-dp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "dp"
+   },
+   "annotations": {
+    "summary": "NIC rx drops on {{ $labels.host }}",
+    "__dashboardUid__": "egress-data-plane-b",
+    "__panelId__": "29"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "sum by (region, host) (rate(node_network_receive_drop_total{service=\"lb\",plane=\"dp\"}[5m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          10
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-cp-api5xx-sev3": {
+   "uid": "lb-cp-api5xx-sev3",
+   "title": "LB CP API 5xx ratio > 1% (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "lb-cp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "CP API errors in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-b",
+    "__panelId__": "3"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (rate(cp_api_requests_total{service=\"lb\",plane=\"cp\",code=~\"5..\"}[10m])) / sum by (region) (rate(cp_api_requests_total{service=\"lb\",plane=\"cp\"}[10m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          1
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-cp-wffail-sev2": {
+   "uid": "lb-cp-wffail-sev2",
+   "title": "LB CP workflow failures > 5% (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "lb-cp",
+   "for": "5m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "Workflow failures in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-b",
+    "__panelId__": "10"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (rate(cp_workflow_executions_total{service=\"lb\",plane=\"cp\",status=\"failed\"}[10m])) / sum by (region) (rate(cp_workflow_executions_total{service=\"lb\",plane=\"cp\",status=~\"succeeded|failed\"}[10m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          5
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-cp-wffail-sev3": {
+   "uid": "lb-cp-wffail-sev3",
+   "title": "LB CP workflow failures > 2% (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "lb-cp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "Workflow failures in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-b",
+    "__panelId__": "10"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (rate(cp_workflow_executions_total{service=\"lb\",plane=\"cp\",status=\"failed\"}[10m])) / sum by (region) (rate(cp_workflow_executions_total{service=\"lb\",plane=\"cp\",status=~\"succeeded|failed\"}[10m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          2
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-cp-xdsrej-sev2": {
+   "uid": "lb-cp-xdsrej-sev2",
+   "title": "LB CP xDS rejected pushes > 5% (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "lb-cp",
+   "for": "5m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "Envoy rejecting config in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-b",
+    "__panelId__": "17"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * sum by (region) (rate(cp_envoy_config_push_total{service=\"lb\",plane=\"cp\",result=\"rejected\"}[10m])) / sum by (region) (rate(cp_envoy_config_push_total{service=\"lb\",plane=\"cp\"}[10m]))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          5
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-cp-apply-sev2": {
+   "uid": "lb-cp-apply-sev2",
+   "title": "LB CP xDS time-to-apply p95 > 15 s (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "lb-cp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "Config apply slow in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-b",
+    "__panelId__": "18"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "histogram_quantile(0.95, sum by (region, le) (rate(cp_envoy_config_apply_duration_seconds_bucket{service=\"lb\",plane=\"cp\"}[10m])))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          15
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-cp-drift-sev2": {
+   "uid": "lb-cp-drift-sev2",
+   "title": "LB CP config drift lag > 10 min (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "lb-cp",
+   "for": "5m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "Applied config lagging desired in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-b",
+    "__panelId__": "19"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "max by (region) (cp_envoy_config_drift_seconds{service=\"lb\",plane=\"cp\"})",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          600
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-cp-drift-sev3": {
+   "uid": "lb-cp-drift-sev3",
+   "title": "LB CP config drift lag > 2 min (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "lb-cp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "Applied config lagging desired in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-b",
+    "__panelId__": "19"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "max by (region) (cp_envoy_config_drift_seconds{service=\"lb\",plane=\"cp\"})",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          120
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-cp-queue-sev3": {
+   "uid": "lb-cp-queue-sev3",
+   "title": "LB CP workflow queue depth > 100 (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "lb-cp",
+   "for": "15m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "Workflow backlog in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-b",
+    "__panelId__": "13"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "sum by (region) (cp_workflow_queue_depth{service=\"lb\",plane=\"cp\"})",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          100
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "lb-cp-queue-sev2": {
+   "uid": "lb-cp-queue-sev2",
+   "title": "LB CP workflow queue depth > 500 (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "lb-cp",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "service": "lb",
+    "plane": "cp"
+   },
+   "annotations": {
+    "summary": "Large workflow backlog in {{ $labels.region }}",
+    "__dashboardUid__": "egress-control-plane-b",
+    "__panelId__": "13"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "sum by (region) (cp_workflow_queue_depth{service=\"lb\",plane=\"cp\"})",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          500
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "host-conntrack-sev2": {
+   "uid": "host-conntrack-sev2",
+   "title": "Host conntrack table > 90% (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "hosts",
+   "for": "5m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "plane": "host"
+   },
+   "annotations": {
+    "summary": "Conntrack nearly full on {{ $labels.host }}",
+    "__dashboardUid__": "egress-hosts",
+    "__panelId__": "9"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * max by (region, service, host) (node_nf_conntrack_entries / node_nf_conntrack_entries_limit)",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          90
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "host-conntrack-sev3": {
+   "uid": "host-conntrack-sev3",
+   "title": "Host conntrack table > 75% (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "hosts",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "plane": "host"
+   },
+   "annotations": {
+    "summary": "Conntrack high on {{ $labels.host }}",
+    "__dashboardUid__": "egress-hosts",
+    "__panelId__": "9"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * max by (region, service, host) (node_nf_conntrack_entries / node_nf_conntrack_entries_limit)",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          75
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "host-fd-sev2": {
+   "uid": "host-fd-sev2",
+   "title": "Host file descriptors > 90% (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "hosts",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "plane": "host"
+   },
+   "annotations": {
+    "summary": "FD exhaustion risk on {{ $labels.host }}",
+    "__dashboardUid__": "egress-hosts",
+    "__panelId__": "6"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * max by (region, service, host) (node_filefd_allocated / node_filefd_maximum)",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          90
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "host-fd-sev3": {
+   "uid": "host-fd-sev3",
+   "title": "Host file descriptors > 70% (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "hosts",
+   "for": "30m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "plane": "host"
+   },
+   "annotations": {
+    "summary": "FD usage high on {{ $labels.host }}",
+    "__dashboardUid__": "egress-hosts",
+    "__panelId__": "6"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * max by (region, service, host) (node_filefd_allocated / node_filefd_maximum)",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          70
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "host-mem-sev2": {
+   "uid": "host-mem-sev2",
+   "title": "Host memory used > 95% (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "hosts",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "plane": "host"
+   },
+   "annotations": {
+    "summary": "Memory nearly exhausted on {{ $labels.host }}",
+    "__dashboardUid__": "egress-hosts",
+    "__panelId__": "5"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * max by (region, service, host) (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          95
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "host-mem-sev3": {
+   "uid": "host-mem-sev3",
+   "title": "Host memory used > 85% (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "hosts",
+   "for": "30m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "plane": "host"
+   },
+   "annotations": {
+    "summary": "Memory high on {{ $labels.host }}",
+    "__dashboardUid__": "egress-hosts",
+    "__panelId__": "5"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * max by (region, service, host) (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          85
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "host-cpu-sev3": {
+   "uid": "host-cpu-sev3",
+   "title": "Host CPU busy > 75% (Sev3)",
+   "folder_uid": "egress",
+   "rule_group": "hosts",
+   "for": "15m0s",
+   "labels": {
+    "severity": "sev3",
+    "team": "egress-proxy",
+    "plane": "host"
+   },
+   "annotations": {
+    "summary": "CPU high on {{ $labels.host }}",
+    "__dashboardUid__": "egress-hosts",
+    "__panelId__": "2"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * (1 - sum by (region, service, host) (rate(node_cpu_seconds_total{mode=\"idle\"}[5m])) / sum by (region, service, host) (rate(node_cpu_seconds_total[5m])))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          75
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "host-cpu-sev2": {
+   "uid": "host-cpu-sev2",
+   "title": "Host CPU busy > 90% (Sev2)",
+   "folder_uid": "egress",
+   "rule_group": "hosts",
+   "for": "10m0s",
+   "labels": {
+    "severity": "sev2",
+    "team": "egress-proxy",
+    "plane": "host"
+   },
+   "annotations": {
+    "summary": "CPU saturated on {{ $labels.host }}",
+    "__dashboardUid__": "egress-hosts",
+    "__panelId__": "2"
+   },
+   "condition": "C",
+   "data": [
+    {
+     "refId": "A",
+     "relativeTimeRange": {
+      "from": 900,
+      "to": 0
+     },
+     "datasourceUid": "vm",
+     "model": {
+      "refId": "A",
+      "expr": "100 * (1 - sum by (region, service, host) (rate(node_cpu_seconds_total{mode=\"idle\"}[5m])) / sum by (region, service, host) (rate(node_cpu_seconds_total[5m])))",
+      "instant": true,
+      "range": false,
+      "intervalMs": 60000,
+      "maxDataPoints": 43200
+     }
+    },
+    {
+     "refId": "C",
+     "datasourceUid": "__expr__",
+     "relativeTimeRange": {
+      "from": 0,
+      "to": 0
+     },
+     "model": {
+      "refId": "C",
+      "type": "threshold",
+      "expression": "A",
+      "conditions": [
+       {
+        "evaluator": {
+         "type": "gt",
+         "params": [
+          90
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import mimetypes
 import re
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Union
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -186,6 +186,13 @@ class SignalSetImportBody(BaseModel):
     #: Grafana unified alert rules (an export, the provisioning list or the ruler map); a
     #: Grafana source is also asked for them where its token can read them.
     alert_rules: Optional[Any] = None
+
+
+class SourceTestBody(BaseModel):
+    #: The test window: epoch seconds or ISO date-times; default the hour before now; at most
+    #: 24 hours.
+    start: Optional[Union[int, float, str]] = None
+    end: Optional[Union[int, float, str]] = None
 
 
 class SignalSetReimportBody(BaseModel):
@@ -884,16 +891,20 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
 
     @router.post("/sources/{source_id}/test")
     @permit(P.VIGIL_MANAGE, scope=Scope.org())
-    def test_source(request: Request, source_id: str) -> dict[str, Any]:
-        """One read-only range query over the last hour (the first signal imported from this
-        source, else count(up)): how many series and points came back. Writes nothing to the
+    def test_source(request: Request, source_id: str,
+                    body: Optional[SourceTestBody] = None) -> dict[str, Any]:
+        """One read-only range query (the first signal imported from this source, else
+        count(up)) over the hour before ``end`` (default now), or the ``start``-``end`` window
+        (at most 24 h): how many series and points came back. Writes nothing to the
         catalogue."""
         from boss_engine.vigil.sources.base import SourceError
 
         org = _org(request)
         try:
             with begin(engine) as c:
-                return sources_config.test_source(c, settings(), org, source_id)
+                return sources_config.test_source(c, settings(), org, source_id,
+                                                  start=body.start if body else None,
+                                                  end=body.end if body else None)
         except SourceError as error:
             raise HTTPException(status_code=502, detail=_redacted(error.message)) from None
         except Exception as error:  # noqa: BLE001

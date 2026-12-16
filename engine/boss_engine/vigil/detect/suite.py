@@ -979,6 +979,9 @@ def _finding(p: _Pending) -> Finding:
                          voted=len(p.votes), applicable=p.applicable, kind=p.meta.kind,
                          direction=p.direction, plane=p.meta.plane, budget_consumed=p.budget,
                          traffic_share=p.traffic_share, hard=p.hard)
+    if getattr(p.meta, "client_errors", False) and not p.hard:
+        # 4xx: the caller's mistake, weighed below server errors
+        sev = int(round(sev * severity.CLIENT_ERROR_WEIGHT))
     if p.kind in ("pattern_shift", "chronic_burn", "spike") or p.explained or p.minor:
         sev = min(sev, 44)   # a standing condition or a spike: worth knowing, never critical
     if math.isfinite(p.observed) and math.isfinite(p.expected):

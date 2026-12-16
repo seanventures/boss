@@ -73,6 +73,9 @@ class SignalMeta:
     sev3: Optional[float] = None
     threshold_direction: Optional[str] = None
     threshold_persistence_s: Optional[int] = None
+    # 4xx: the caller's mistake. Weighed below server errors in severity and never read as
+    # (un)availability.
+    client_errors: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
