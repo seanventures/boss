@@ -2647,9 +2647,11 @@ def _hold_for_untrusted_content(
         tool_name = str(tool.get("name") or "tool")
         from .connection_credentials import own_account_mark
 
+        own_account = own_account_mark(connection, project_id, server)
         recommendation.update({
             "kind": "mcp", "server_id": server["id"], "tool_name": tool_name,
-            **own_account_mark(connection, project_id, server),
+            "account_owner": own_account.get("account_owner"),
+            "account_grant_id": own_account.get("account_grant_id"),
         })
         pending: dict[str, Any] = {
             "kind": "mcp", "tool": name, "server_id": server["id"],
@@ -3918,8 +3920,9 @@ class AgentStepToolSet:
                         **({"unreviewed_server": True} if unreviewed or quarantined else {}),
                         **({"explicit_stop": "set to ask a person each time in Skills & MCP"}
                            if chosen == "ask" else {}),
-                        # Last, so nothing above can replace whose account it is.
-                        **own_account,
+                        # Whose account it is: named keys, never a spread after "action".
+                        "account_owner": own_account.get("account_owner"),
+                        "account_grant_id": own_account.get("account_grant_id"),
                     },
                     {},
                     "agent_mcp_requires_approval",

@@ -124,7 +124,7 @@ def test_dev_autonomy_does_not_act_on_a_persons_own_account(monkeypatch):
 def test_dev_autonomy_still_acts_on_a_shared_development_server(monkeypatch):
     outcome, world = _drive_a_write(monkeypatch, policy="shared")
     assert [r[1] for r in world.ran] == ["delete_repo"]
-    assert all("account_owner" not in d["recommendation"] for d in world.decisions.values())
+    assert all(not d["recommendation"].get("account_owner") for d in world.decisions.values())
 
 
 class _Rows:
