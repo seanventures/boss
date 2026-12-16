@@ -22,16 +22,18 @@ W0, W1 = 1797156000, 1797161400                   # 12-13 10:00-11:30 UTC
 HOST = "us-west-dp-lb-03"
 
 
-def F(signal, start, end, region="us-west", host=HOST, severity=80, kind="threshold"):
+def F(signal, start, end, region="us-west", host=HOST, severity=60, kind="threshold",
+      sev="sev3", notes=()):
     labels = (("host", host),) if host else ()
     return Finding(id=f"{signal}{start}{region}{host}", key=SeriesKey(signal, region, labels=labels),
                    kind=kind, direction="up", start=start, end=end, peak_ts=start, observed=20.0,
                    expected=5.0, band_lo=0.0, band_hi=6.0, z=6.0, p_value=1e-6,
                    magnitude_rel=1.0, duration_s=end - start, detectors={"threshold": 6.0},
-                   severity=severity, sev="sev2", line=20.0)
+                   severity=severity, sev=sev, line=5.0 if sev == "sev3" else 20.0,
+                   notes=list(notes))
 
 
-def _scope(query="sum by (host) (increase(container_restarts_total[1h]))"):
+def _scope(query='sum by (host) (increase(container_restarts_total{service="lb"}[1h]))'):
     return {"regions": [{"key": "us-west"}, {"key": "us-east"}],
             "signals": [{"id": "restarts", "query": query}, {"id": "rps", "query": "sum(x)"}],
             "signal_sets": [{"id": "vss_a", "dashboard_uid": "egress-lb-dp",
@@ -72,11 +74,14 @@ def test_scope_from_key_value_and_bare_tags():
     known = {"regions": {"us-west", "us-east"}, "hosts": {HOST, "us-west-dp-lb-01"},
              "services": {"lb"}}
     m = next(r for r in PAYLOAD["Payload"] if r["id"] == 12)
-    assert an.scope_of(m, known) == {"regions": ["us-west"], "hosts": [HOST], "services": ["lb"]}
-    kv = {"tags": ["maintenance", "region:eu-1", "host:h9"], "text": ""}
-    assert an.scope_of(kv, {}) == {"regions": ["eu-1"], "hosts": ["h9"], "services": []}
+    assert an.scope_of(m, known) == {"regions": ["us-west"], "hosts": [HOST], "services": ["lb"],
+                                     "elsewhere": 0}
+    kv = {"tags": ["maintenance", "region:us-east", "host:h9"], "text": ""}
+    # a key:value naming something this run does not have is never kept verbatim
+    assert an.scope_of(kv, known) == {"regions": ["us-east"], "hosts": [], "services": [],
+                                      "elsewhere": 1}
     assert an.scope_of({"tags": ["maintenance"], "text": "kernel patch"}, known) == \
-        {"regions": [], "hosts": [], "services": []}
+        {"regions": [], "hosts": [], "services": [], "elsewhere": 0}
 
 
 def test_maintenance_words_are_configurable():
@@ -206,3 +211,67 @@ def test_the_report_lists_windows_and_what_they_folded():
     rows = planned_maintenance({"windows": wins})
     assert rows[0]["folded"] == 1 and rows[0]["folded_signals"] == ["restarts"]
     assert HOST in rows[0]["scope"] and rows[0]["start"].startswith("2026-12-13T10:00")
+
+
+# --- review: a broad annotation never hides an incident; restricted regions stay hidden --------
+
+def _org(tags, text, t0=W0, t1=W1, i=50):
+    return {"id": i, "tags": tags, "text": text, "time": t0 * 1000, "timeEnd": t1 * 1000,
+            "dashboards": None}
+
+
+def test_an_org_wide_unscoped_maintenance_annotation_folds_nothing():
+    f = F("restarts", W0 + 300, W1)
+    wins, _ = an.windows([_org(["maintenance"], "Datacentre maintenance")], VigilSettings(),
+                         an.known_values([f], _scope()))
+    assert len(wins) == 1 and not wins[0]["folds"] and "organisation" in wins[0]["why"]
+    assert an.mark([f], wins, _scope()) == {} and not f.explained
+
+
+def test_a_three_day_window_folds_nothing():
+    f = F("restarts", W0 + 300, W1)
+    wins, _ = an.windows([_org(["maintenance", "us-west"], "Long freeze", W0, W0 + 3 * 86400)],
+                         VigilSettings(), an.known_values([f], _scope()))
+    assert not wins[0]["folds"] and "longer than 8 h" in wins[0]["why"]
+    assert an.mark([f], wins, _scope()) == {} and not f.explained
+
+
+def test_a_sev2_or_hard_finding_inside_a_window_stays_a_problem_with_the_note():
+    from boss_engine.vigil.report import maintenance_headline, planned_maintenance
+
+    sev2 = F("restarts", W0 + 300, W1, severity=85, sev="sev2")
+    hard = F("rps", W0 + 300, W1, severity=80, sev=None, kind="anomaly",
+             notes=["hard rule: burn_rate_page"])
+    sev3 = F("restarts", W0 + 600, W1, host="us-west-dp-lb-01", severity=50)
+    wins, _ = an.windows([_org(["maintenance", "us-west"], "Patch night")], VigilSettings(),
+                         an.known_values([sev2, hard, sev3], _scope()))
+    folded = an.mark([sev2, hard, sev3], wins, _scope())
+    assert folded == {"50": [sev3.id]}
+    assert not sev2.explained and not hard.explained and sev3.explained
+    assert "during planned maintenance (kept, Sev2)" in sev2.notes[-1]
+    assert "(kept, hard rule)" in hard.notes[-1]
+    probs = group([sev2, hard, sev3]).problems
+    assert probs and sev2.id in probs[0].finding_ids and sev3.id not in probs[0].finding_ids
+    rows = planned_maintenance({"windows": wins})
+    assert rows[0]["kept"] == 2 and rows[0]["folded"] == 1
+    head = maintenance_headline(rows, {"new": [{"during_maintenance": ["Patch night"],
+                                                "sev": "sev2"}]})
+    assert head == ("1 finding (0 at Sev2) kept as context under maintenance windows; "
+                    "1 problem (1 Sev2) occurred during planned maintenance")
+
+
+def test_a_window_naming_a_restricted_region_never_appears():
+    f = F("restarts", W0 + 300, W1)
+    known = an.known_values([f], _scope())
+    secret = [_org(["maintenance", "region:gov-1"], "Maintenance gov-1 racks", i=60),
+              _org(["maintenance", "us-west"], "Maintenance us-west and gov-1", i=61),
+              {**_org(["deploy"], "Release to gov-1", i=62)}]
+    wins, deploys = an.windows(secret, VigilSettings(), known, private=["gov-1", "Gov One"])
+    assert wins == [] and deploys == []
+    # an unrestricted run without the private list still never keeps a foreign region tag
+    wins, _ = an.windows([secret[0]], VigilSettings(), known)
+    assert wins == []
+
+
+def test_planned_is_not_a_default_maintenance_word():
+    assert "planned" not in VigilSettings().annotations.maintenance_words

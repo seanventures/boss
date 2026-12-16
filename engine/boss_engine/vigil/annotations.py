@@ -22,6 +22,17 @@ Teams mark maintenance as Grafana annotations, so Vigil reads them:
    back after the window ends (``increase(...[1h])`` stays up for an hour) and a few minutes
    either side; a finding that starts before the window or runs on past that is reported.
    Deploys are change evidence for the validator and root cause, never suppression.
+
+A BROAD ANNOTATION NEVER HIDES AN INCIDENT. Only Sev3 and statistical findings fold. A hard
+finding (a burn-rate page, traffic to zero, a floor) or a Sev2 breach stays a problem, noted
+"during planned maintenance". A window longer than ``MAX_FOLD_S`` folds nothing (listed as
+context only), and so does an organisation annotation (read by a tag query) that names no
+region, host or service of this run.
+
+RESTRICTED REGIONS STAY HIDDEN. Only windows whose scope touches this run's regions, hosts or
+services are used and listed (a ``region:`` tag is never taken verbatim); an unrestricted run
+drops any annotation whose tags or title name a restricted region (:func:`windows`
+``private``); titles pass through ``redact.line``.
 """
 from __future__ import annotations
 
@@ -30,6 +41,8 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 
 #: Slack either side of a maintenance window (5-minute buckets, clocks).
 EDGE_S = 600
+#: A window longer than this folds nothing (a week-long "maintenance" is not a window).
+MAX_FOLD_S = 8 * 3600
 #: The longest query look-back that extends a window's end (a 1-day range is not maintenance).
 MAX_LAG_S = 2 * 3600
 MAX_ANNOTATIONS = 500
@@ -131,13 +144,14 @@ def fetch(source: Any, sections: Sequence[Mapping[str, Any]], start: int, end: i
             if not isinstance(a, Mapping):
                 continue
             key = str(a.get("id") or (a.get("time"), a.get("text")))
+            if key not in by_id and len(by_id) >= MAX_ANNOTATIONS:
+                note = note or f"annotations: only the first {MAX_ANNOTATIONS} were read"
+                break
             got = by_id.setdefault(key, dict(a, _dashboards=set()))
             if uid is None:
                 got["_dashboards"] = None
             elif got["_dashboards"] is not None:
                 got["_dashboards"].add(uid)
-            if len(by_id) >= MAX_ANNOTATIONS:
-                break
     out = []
     for a in by_id.values():
         d = a.pop("_dashboards")
@@ -185,8 +199,11 @@ def classify(a: Mapping[str, Any], maintenance_words: Sequence[str],
 def scope_of(a: Mapping[str, Any], known: Mapping[str, set]) -> dict[str, list[str]]:
     """The regions, hosts and services an annotation names: ``key:value`` tags first, then any
     bare tag or word of its text that is a known region, host or service (``known``: the run's
-    values by ``regions`` / ``hosts`` / ``services``)."""
+    values by ``regions`` / ``hosts`` / ``services``). A ``key:value`` naming something this run
+    does not have is counted in ``elsewhere`` (the window is about another place), never kept
+    verbatim."""
     out: dict[str, set] = {"regions": set(), "hosts": set(), "services": set()}
+    elsewhere = 0
     bare: list[str] = []
     for t in a.get("tags") or []:
         m = _KV.match(str(t))
@@ -195,7 +212,10 @@ def scope_of(a: Mapping[str, Any], known: Mapping[str, set]) -> dict[str, list[s
             dim = ("regions" if k in REGION_KEYS else "hosts" if k in HOST_KEYS else
                    "services" if k in SERVICE_KEYS else None)
             if dim:
-                out[dim].add(v)
+                if v in (known.get(dim) or ()):
+                    out[dim].add(v)
+                else:
+                    elsewhere += 1
                 continue
         bare.append(str(t))
     bare += re.findall(r"[A-Za-z0-9][A-Za-z0-9_.:-]*[A-Za-z0-9]", str(a.get("text") or ""))
@@ -203,14 +223,33 @@ def scope_of(a: Mapping[str, Any], known: Mapping[str, set]) -> dict[str, list[s
         for dim in ("regions", "hosts", "services"):
             if tok in (known.get(dim) or ()):
                 out[dim].add(tok)
-    return {k: sorted(v) for k, v in out.items()}
+    got: dict[str, Any] = {k: sorted(v) for k, v in out.items()}
+    got["elsewhere"] = elsewhere
+    return got
 
 
-def windows(annotations: Sequence[Mapping[str, Any]], settings: Any, known: Mapping[str, set]
-            ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def names_private(a: Mapping[str, Any], private: Sequence[str]) -> bool:
+    """Does the annotation's text or any tag name one of ``private`` (restricted regions'
+    keys and display names), as a whole token or a tag value?"""
+    hay = [str(a.get("text") or "")] + [str(t) for t in a.get("tags") or []]
+    for p in private or ():
+        p = str(p).strip()
+        if not p:
+            continue
+        pat = re.compile(r"(?<![A-Za-z0-9_-])" + re.escape(p) + r"(?![A-Za-z0-9_-])", re.I)
+        if any(pat.search(h) for h in hay):
+            return True
+    return False
+
+
+def windows(annotations: Sequence[Mapping[str, Any]], settings: Any, known: Mapping[str, set],
+            private: Sequence[str] = ()) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """(maintenance windows, deploys) from read annotations. A window is ``{id, title, start,
-    end, regions, hosts, services, dashboards, tags, source}`` (epoch seconds); a deploy is a
-    change-feed event (``vigil.changes``: kind ``deploy``)."""
+    end, regions, hosts, services, dashboards, tags, source, folds, why}`` (epoch seconds);
+    ``folds`` False: listed as context, folds nothing (``why`` says so). A deploy is a
+    change-feed event (``vigil.changes``: kind ``deploy``). An annotation about another place,
+    or naming a restricted region (``private``), is left out entirely."""
+    from .redact import line
     a_set = getattr(settings, "annotations", None)
     mw = list(getattr(a_set, "maintenance_words", None) or [])
     dw = list(getattr(a_set, "deploy_words", None) or [])
@@ -218,18 +257,30 @@ def windows(annotations: Sequence[Mapping[str, Any]], settings: Any, known: Mapp
     for a in annotations:
         kind = classify(a, mw, dw)
         t0, t1 = _ms(a.get("time")), _ms(a.get("timeEnd"))
-        if kind is None or t0 is None:
+        if kind is None or t0 is None or names_private(a, private):
             continue
         start = t0 // 1000
         end = max(start, (t1 or t0) // 1000)
         title = str(a.get("text") or ", ".join(str(t) for t in a.get("tags") or []) or kind)
-        title = re.sub(r"<[^>]+>", "", title).strip()[:TITLE_MAX]
+        title = line(re.sub(r"<[^>]+>", "", title).strip())[:TITLE_MAX]
         sc = scope_of(a, known)
+        elsewhere = sc.pop("elsewhere")
+        named = any(sc.values())
+        if elsewhere and not named:
+            continue                       # about another place: not this run's
         if kind == "maintenance":
+            folds, why = True, ""
+            if end - start > MAX_FOLD_S:
+                folds, why = False, (f"longer than {MAX_FOLD_S // 3600} h: listed as context, "
+                                     "nothing folded")
+            elif a.get("dashboards") is None and not named:
+                folds, why = False, ("an organisation annotation naming no region, host or "
+                                     "service of this run: listed, nothing folded")
             wins.append({"id": str(a.get("id") or f"{start}"), "title": title, "start": start,
                          "end": end, **sc, "dashboards": a.get("dashboards"),
-                         "tags": [str(t) for t in a.get("tags") or []][:20],
-                         "source": "grafana annotation"})
+                         "tags": [str(t) for t in a.get("tags") or []
+                                  if not _KV.match(str(t))][:20],
+                         "source": "grafana annotation", "folds": folds, "why": why})
         else:
             ev = {"kind": "deploy", "at": start, "title": title,
                   "ref": f"annotation:{a.get('id')}", "source": "grafana annotation"}
@@ -269,10 +320,17 @@ def lag_s(query: str) -> int:
     return min(best, MAX_LAG_S)
 
 
+_SVC_MATCH = re.compile(r"""\b(?:service|svc|app|job|component)\s*=~?\s*["']([A-Za-z0-9_.|-]+)["']""")
+
+
 def known_values(findings: Sequence[Any], scope: Mapping[str, Any]) -> dict[str, set]:
+    """This run's regions (scope), hosts (series labels) and services (series, and the
+    service matchers its signals' queries pin, e.g. ``service="lb"``)."""
     regions = {str(r.get("key")) for r in scope.get("regions") or [] if r.get("key")}
     hosts: set = set()
-    services: set = set()
+    services: set = {v for s in scope.get("signals") or []
+                     for m in _SVC_MATCH.findall(str(s.get("query") or ""))
+                     for v in m.split("|") if v and not v.startswith("$")}
     for f in findings:
         if f.key.region:
             regions.add(f.key.region)
@@ -320,20 +378,38 @@ def mark(findings: Sequence[Any], wins: Sequence[dict[str, Any]], scope: Mapping
     out: dict[str, list[str]] = {}
     for w in wins:
         w.setdefault("folded", [])
+        w.setdefault("kept", [])
     for f in findings:
         if f.explained:
             continue
         for w in wins:
+            if not w.get("folds", True):
+                continue
             lag = lags.get(f.key.signal, 0)
             if not (w["start"] - EDGE_S <= f.start and f.end <= w["end"] + EDGE_S + lag):
                 continue
             if not _on_scope(w, f, dashboards_of):
                 continue
+            row = {"finding_id": f.id, "signal": f.key.signal, "region": f.key.region,
+                   "labels": dict(f.key.labels), "kind": f.kind, "severity": int(f.severity),
+                   "sev": f.sev}
+            if never_folded(f):
+                # A Sev2 line or a hard rule is an incident whatever the calendar says: it
+                # stays a problem and says it happened during planned maintenance.
+                what = "Sev2" if f.sev == "sev2" else "hard rule"
+                f.notes = list(f.notes) + [f"during planned maintenance (kept, {what}): "
+                                           f"{w['title'][:120]}"]
+                w["kept"].append(row)
+                break
             f.explained = True
             f.notes = list(f.notes) + [f"during planned maintenance: {w['title'][:120]}"]
             out.setdefault(w["id"], []).append(f.id)
-            w["folded"].append({"finding_id": f.id, "signal": f.key.signal,
-                                "region": f.key.region, "labels": dict(f.key.labels),
-                                "kind": f.kind, "severity": int(f.severity)})
+            w["folded"].append(row)
             break
     return out
+
+
+def never_folded(f: Any) -> bool:
+    """A Sev2 breach or a hard finding (burn-rate page, traffic to zero, a floor) is never
+    folded into a maintenance window."""
+    return f.sev == "sev2" or any(str(n).startswith("hard rule:") for n in f.notes or ())

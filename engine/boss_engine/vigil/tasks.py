@@ -1336,7 +1336,17 @@ def annotations_for_scope(connection: Any, app_settings: Any, scope: Mapping[str
                 "note": f"annotations not read: the source could not be opened ({error})"[:300]}
     rows, note = an.fetch(src, scope.get("signal_sets") or [], start, end,
                           settings.annotations.maintenance_words)
-    wins, deploys = an.windows(rows, settings, an.known_values(findings, scope))
+    private: list[str] = []
+    if not scope.get("restricted") and scope.get("org_id"):
+        # An unrestricted run never names a restricted region, even through an annotation.
+        from .impact import restricted_regions
+
+        try:
+            private = restricted_regions(connection, str(scope["org_id"]))
+        except Exception:  # noqa: BLE001 — without the list, read nothing rather than leak
+            return {"windows": [], "deploys": [], "read": 0,
+                    "note": "annotations not used: the restricted regions could not be checked"}
+    wins, deploys = an.windows(rows, settings, an.known_values(findings, scope), private)
     return {"windows": wins, "deploys": deploys, "read": len(rows), "note": note}
 
 

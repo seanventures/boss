@@ -26,6 +26,8 @@ def render(doc: Mapping[str, Any]) -> str:
         lines += ["> Dry run on a sample of regions: not published.", ""]
     if doc.get("summary"):
         lines += [doc["summary"], ""]
+    if doc.get("maintenance_headline"):
+        lines += [f"Planned maintenance: {_cell(doc['maintenance_headline'])}.", ""]
     lines += ["## Fleet health", "",
               f"- **Grade:** {f['grade']} (score {_n(f['score'])})",
               f"- **Availability:** {_pct(f['availability'])} (last week "
@@ -101,6 +103,9 @@ def render(doc: Mapping[str, Any]) -> str:
                     f"{t.get('key')} {t.get('title')}"
                     + (f" ({'; '.join(t.get('reasons') or [])})" if t.get("reasons") else "")
                     for t in p["tickets"])]
+            if p.get("during_maintenance"):
+                lines += ["", "During planned maintenance: "
+                          + _cell("; ".join(p["during_maintenance"]))]
             rc = p.get("root_cause")
             if isinstance(rc, dict) and rc.get("cause") and rc.get("status") not in (
                     "failed", "incomplete"):
@@ -132,9 +137,13 @@ def render(doc: Mapping[str, Any]) -> str:
     maint = doc.get("planned_maintenance") or []
     if maint:
         lines += ["", f"## Planned maintenance ({len(maint)})", ""]
-        lines += [f"- {m['start']} to {m['end']} · {', '.join(m['scope'])}: {m['title']}"
+        lines += [f"- {m['start']} to {m['end']} · {_cell(', '.join(m['scope']))}: "
+                  f"{_cell(m['title'])}"
                   + (f" — {m['folded']} finding(s) kept as context"
-                     f" ({', '.join(m['folded_signals'][:5])})" if m["folded"] else "")
+                     f" ({_cell(', '.join(m['folded_signals'][:5]))})" if m["folded"] else "")
+                  + (f" — {m['kept']} kept as problems (Sev2 or a hard rule)" if m["kept"]
+                     else "")
+                  + (f" — {_cell(m['why'])}" if m.get("why") else "")
                   for m in maint]
     for key, heading in (("changes", "Changes in the period"), ("alert_hygiene", "Alert hygiene")):
         lines += ["", f"## {heading}", ""]

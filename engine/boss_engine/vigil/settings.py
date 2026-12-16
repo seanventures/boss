@@ -339,7 +339,7 @@ class ImpactSettings:
 
 
 #: Words that make a Grafana annotation a planned-maintenance window, and a deploy or release.
-DEFAULT_MAINTENANCE_WORDS = ["maintenance", "planned", "change window", "deploy window"]
+DEFAULT_MAINTENANCE_WORDS = ["maintenance", "change window", "deploy window"]
 DEFAULT_DEPLOY_WORDS = ["deploy", "release"]
 
 
