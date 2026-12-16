@@ -86,7 +86,15 @@ export type ResolvedSelector = {
   unknown: string[];
 };
 
-export type DiscoverResult = { added: string[]; seen: number; invalid: number; rules: { changed: number; regions: string[] } };
+export type DiscoverResult = { added: string[]; seen: number; invalid: number; rules: { changed: number; regions: string[] };
+  /** Where the new regions go (v1.5.3): a group the person picked, the holding group, or a new "Discovered <date>". */
+  into?: { group: string; create: boolean; rule: string | null; restricted: boolean }; preview?: boolean };
+/** Where discovery puts NEW regions: never a catch-all rule the person did not pick. */
+export type DiscoverInto = { new_group: string } | { holding: true } | { group: string };
+export const HOLDING_GROUP = "Newly discovered";
+export function discoveredGroupName(now: Date = new Date()): string {
+  return `Discovered ${now.toISOString().slice(0, 10)}`;
+}
 
 /** The run index row (vigil_runs): ids, status, counts, expiry. Never contents, never a path. */
 export type VigilRun = {
@@ -687,7 +695,17 @@ export const SOURCE_KINDS: { kind: SourceKind; label: string; tip: string }[] = 
   { kind: "mcp", label: "MCP connection", tip: "Read dashboards and metrics with a delegated Operations connection" },
   { kind: "boss_floor", label: "BOSS metrics", tip: "The metrics BOSS itself stores for a project (OTLP, remote write, the demo fleet)" },
 ];
-export type VigilSource = { id: string; name: string; kind: SourceKind; config: Record<string, unknown>; secret_ref?: string | null };
+export type VigilSource = { id: string; name: string; kind: SourceKind; config: Record<string, unknown>; secret_ref?: string | null;
+  /** Archived (v1.5.3): kept for the tasks that read it, never offered to a new one. */
+  archived?: boolean; archived_at?: string | null; has_secret?: boolean;
+  /** The live tasks that read it. */
+  used_by?: { id: string; name: string }[] };
+
+/** The sources a person may pick for a new task, or a change of source: never an archived one. */
+export function pickableSources(list: VigilSource[] | null | undefined, keep: string | null = null): VigilSource[] {
+  return (list ?? []).filter((x) => !x.archived || x.id === keep);
+}
+export const sourceUrl = (id: string) => `/v1/vigil/sources/${encodeURIComponent(id)}`;
 
 export type SignalDraft = {
   id: string; title: string; query: string; datasource: Record<string, string>; kind: string; direction: string;
@@ -731,6 +749,8 @@ export type TaskScheduleView = { id: string; enabled: boolean; describes: string
                                  last_run_at: string | null; last_error: string | null; authority?: ScheduleAuthority };
 export type VigilTask = {
   id: string; org_id: string; project_id: string; name: string; status: "active" | "paused" | "archived"; version: number;
+  /** The metric source it reads, and whether that source is archived (the task says so). */
+  source?: { id: string; name: string; archived: boolean } | null;
   schedule_id: string | null; created_by: string; created_at: string | null; updated_at: string | null;
   schedule: TaskScheduleView | null; definition?: TaskDefinition | null;
   last_run?: { run_id: string; status: string; version: number; period_end: string | null; counts: Record<string, number> } | null;

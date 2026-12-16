@@ -367,8 +367,8 @@ def resolve_skills(connection: Any, org_id: str, refs: Any) -> list[dict[str, An
             else dict(r) for r in refs or [] if isinstance(r, Mapping)]
 
 
-def validate_definition(connection: Any, org_id: str, definition: Mapping[str, Any]
-                        ) -> dict[str, Any]:
+def validate_definition(connection: Any, org_id: str, definition: Mapping[str, Any],
+                        *, keep_source: Optional[str] = None) -> dict[str, Any]:
     """A task definition, checked field by field and normalised (defaults filled)."""
     from . import regions as rg
     from . import settings_store as ss
@@ -392,6 +392,10 @@ def validate_definition(connection: Any, org_id: str, definition: Mapping[str, A
     source = sc.get(connection, org_id, d["source_id"]) if d["source_id"] else None
     if source is None:
         raise TaskError("source_id names a configured metric source of this organization")
+    if source.get("archived") and d["source_id"] != keep_source:
+        # An archived source is never picked anew; a task that already reads it keeps it.
+        raise TaskError(f"the metric source {source['name']!r} is archived: restore it in "
+                        "Signals › Metric sources, or pick another source", 409)
     sel = d.get("region_selector")
     if not isinstance(sel, Mapping) or not sel:
         raise TaskError("region_selector says which regions: groups, tiers, include, or all")
@@ -532,6 +536,13 @@ def get_task(connection: Any, org_id: str, task_id: str) -> Optional[dict[str, A
     out = _task_row(r)
     out["definition"] = _definition(connection, task_id, out["version"])
     out["schedule"] = _schedule_view(connection, r["project_id"], r["schedule_id"])
+    sid = str((out["definition"] or {}).get("source_id") or "")
+    src = connection.execute(text(
+        "SELECT name, archived_at FROM vigil_sources WHERE org_id = :o AND id = :i"),
+        {"o": org_id, "i": sid}).first() if sid else None
+    # The source it reads, and whether that source is archived (the task says so).
+    out["source"] = ({"id": sid, "name": src[0], "archived": src[1] is not None}
+                     if src else None)
     return out
 
 
@@ -820,7 +831,9 @@ def update_task(connection: Any, org_id: str, task_id: str, definition: Mapping[
         raise TaskError("the task is archived", 409)
     if expected_version is not None and int(expected_version) != task["version"]:
         raise TaskError(f"the task was changed (now version {task['version']}); reload it", 409)
-    d = validate_definition(connection, org_id, definition)
+    d = validate_definition(connection, org_id, definition,
+                            keep_source=str((task.get("definition") or {}).get("source_id") or "")
+                            or None)
     version = task["version"] + 1
     connection.execute(text(
         "INSERT INTO vigil_task_versions (task_id, version, definition, created_by) "
@@ -860,6 +873,27 @@ def set_paused(connection: Any, org_id: str, task_id: str, paused: bool, *,
                                                "i": task_id})
     _event(connection, task["project_id"], "vigil.task.paused" if paused else "vigil.task.resumed",
            actor, task_id, {})
+    return get_task(connection, org_id, task_id)
+
+
+def set_archived(connection: Any, org_id: str, task_id: str, archived: bool, *,
+                 actor: str) -> dict[str, Any]:
+    """Archive a task (its schedule off, it leaves the task list and Getting started; its runs and
+    reports stay) or restore it, as paused: a person resumes it on purpose."""
+    from ..services import workflow_schedules as ws
+
+    task = get_task(connection, org_id, task_id)
+    if task is None:
+        raise TaskError("no such task", 404)
+    if archived == (task["status"] == "archived"):
+        return task
+    if task["schedule_id"]:
+        ws.set_enabled(connection, task["project_id"], task["schedule_id"], False, actor)
+    connection.execute(text("UPDATE vigil_tasks SET status = :s, updated_at = now() "
+                            "WHERE id = :i"), {"s": "archived" if archived else "paused",
+                                               "i": task_id})
+    _event(connection, task["project_id"],
+           "vigil.task.archived" if archived else "vigil.task.restored", actor, task_id, {})
     return get_task(connection, org_id, task_id)
 
 
@@ -1591,7 +1625,8 @@ def reports(connection: Any, org_id: str, task_id: str, *, period_start: Any = N
 
 def discover_regions(connection: Any, app_settings: Any, org_id: str, source_id: str, *,
                      label: str = "region", match: Optional[str] = None,
-                     exclude: tuple[str, ...] = ()) -> dict[str, Any]:
+                     exclude: tuple[str, ...] = (), into: Optional[Mapping[str, Any]] = None,
+                     preview: bool = False) -> dict[str, Any]:
     """Region discovery through a configured source (label_values), into the catalogue."""
     from . import regions as rg
     from . import sources_config as sc
@@ -1599,5 +1634,6 @@ def discover_regions(connection: Any, app_settings: Any, org_id: str, source_id:
 
     src = sc.build(connection, app_settings, org_id, source_id)
     values = found(src, label, match, exclude=exclude)
-    return {**rg.discover(connection, org_id, lambda: values), "label": label,
+    return {**rg.discover(connection, org_id, lambda: values, into=into, preview=preview),
+            "label": label,
             "values": len(values)}

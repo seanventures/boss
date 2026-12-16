@@ -19531,6 +19531,10 @@ CREATE INDEX IF NOT EXISTS idx_vigil_task_runs_task ON vigil_task_runs (task_id,
 -- Who a Run now / rerun / dry run acts for (the person who pressed it, and their grant when their
 -- session carried one): the run's agents (validator, root cause) are admitted on the worker under
 -- it. A scheduled run acts under its schedule's standing grant instead (consent.schedule_acting).
+-- A metric source can be archived (v1.5.3): kept for the tasks that read it, never offered to a
+-- new task.
+ALTER TABLE vigil_sources ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+ALTER TABLE vigil_sources ADD COLUMN IF NOT EXISTS archived_by TEXT;
 ALTER TABLE vigil_task_runs ADD COLUMN IF NOT EXISTS on_behalf_of TEXT;
 ALTER TABLE vigil_task_runs ADD COLUMN IF NOT EXISTS grant_id TEXT;
 -- The region groups a run's scope covered (names only, configuration), so "restricted" is decided

@@ -14,6 +14,7 @@ import {
 } from "../../lib/vigil";
 import { Btn, Card, Chip, Pill, ReadError, useVigilRead } from "./kit";
 import { vgWrite } from "./write";
+import { MetricSources } from "./sources";
 
 const DIRECTION: Record<string, string> = { up_bad: "higher is bad", down_bad: "lower is bad", both: "both" };
 const PLANES: { key: string | null; label: string; tip: string }[] = [
@@ -137,6 +138,7 @@ export function SignalsTab({ onNew }: { projectId: string; onNew: () => void }) 
         <Btn icon={Plus} primary permission="vigil:manage" testId="vg-signals-new" onClick={onNew}
              title="Import a dashboard as part of a new task">Import a dashboard</Btn>
       </div>
+      <MetricSources />
       <ReadError error={sets.error} onRetry={sets.refresh} what="Signal sets" />
       {!all.length ? (
         <Empty testId="vg-signals-empty">

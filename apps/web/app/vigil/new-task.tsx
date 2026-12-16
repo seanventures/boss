@@ -22,7 +22,7 @@ import {
   taskRunsUrl, taskUrl, tasksUrl, timezoneSuspect, withSuspect,
   type RegionSelector, type ResolvedSelector, type SettingsView, type SignalDraft, type SignalSet, type SourceKind, type TaskDefinition,
   type HealthSkillItem, type TaskRun, type VigilGroup, type VigilRegion, type VigilSource, type VigilTask,
-  sourceProfilesUrl, sourceTestUrl, sourceTestWords, type DatasourceChoice, type SourceProfile, type SourceTestResult,
+  sourceProfilesUrl, sourceTestUrl, sourceTestWords, sourceUrl, pickableSources, type DatasourceChoice, type SourceProfile, type SourceTestResult,
 } from "../../lib/vigil";
 import { Btn, Card, Chip, Pill, ReadError, Spark, useHere, useVigilRead } from "./kit";
 import { DraftSheet } from "./skill-editor";
@@ -187,7 +187,7 @@ function SignalsStep({ d, patch }: StepProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const file = React.useRef<HTMLInputElement>(null);
-  const list = sources.data?.sources ?? [];
+  const list = pickableSources(sources.data?.sources, d.sourceId || null);
   const source = list.find((x) => x.id === d.sourceId) ?? null;
   // One source and none picked yet: pre-pick it (the import pattern's pre-picked chips).
   useEffect(() => { if (!d.sourceId && list.length === 1) patch({ sourceId: list[0].id }); }, [list.length]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -310,21 +310,29 @@ export function SourceTest({ sourceId }: { sourceId: string }) {
   );
 }
 
-export function AddSource({ onDone, defaultProject = "" }: { onDone: (sourceId: string | null) => void;
+/** Config keys the form rewrites (so an edit never keeps a stale tool name beside a datasource). */
+const EDIT_REPLACED = new Set(["dashboard_tool", "query_tool", "profile_options", "grafana_url"]);
+
+export function AddSource({ onDone, defaultProject = "", editing = null }: { onDone: (sourceId: string | null) => void;
   /** BOSS metrics' project, prefilled (the Operations project, where the demo fleet lands): never typed by hand. */
-  defaultProject?: string }) {
-  const [kind, setKind] = useState<SourceKind>("prometheus");
-  const [name, setName] = useState("");
-  const [url, setUrl] = useState("");
-  const [project, setProject] = useState(defaultProject);
-  const [server, setServer] = useState("");
-  const [grafanaUrl, setGrafanaUrl] = useState("");
-  const [profile, setProfile] = useState("standard");
-  const [dashboardTool, setDashboardTool] = useState("");
-  const [queryTool, setQueryTool] = useState("");
-  const [secret, setSecret] = useState("");
+  defaultProject?: string;
+  /** Edit this source in place (PATCH): the same form, its kind fixed (v1.5.3). */
+  editing?: VigilSource | null }) {
+  const c = (editing?.config ?? {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  const opts = (c.profile_options ?? {}) as Record<string, unknown>;
+  const [kind, setKind] = useState<SourceKind>(editing?.kind ?? "prometheus");
+  const [name, setName] = useState(editing?.name ?? "");
+  const [url, setUrl] = useState(str(c.base_url));
+  const [project, setProject] = useState(str(c.project_id) || defaultProject);
+  const [server, setServer] = useState(str(c.server_id));
+  const [grafanaUrl, setGrafanaUrl] = useState(str(c.grafana_url));
+  const [profile, setProfile] = useState(str(c.profile) || "standard");
+  const [dashboardTool, setDashboardTool] = useState(str(c.dashboard_tool));
+  const [queryTool, setQueryTool] = useState(str(c.query_tool));
+  const [secret, setSecret] = useState(str(editing?.secret_ref));
   const [busy, setBusy] = useState(false);
-  const [datasource, setDatasource] = useState("");
+  const [datasource, setDatasource] = useState(str(opts.datasource_uid));
   const [found, setFound] = useState<DatasourceChoice[] | null>(null);
   const [detecting, setDetecting] = useState(false);
   const [detectError, setDetectError] = useState<string | null>(null);
@@ -347,15 +355,24 @@ export function AddSource({ onDone, defaultProject = "" }: { onDone: (sourceId: 
           ...(needsDatasource ? { profile_options: { datasource_uid: datasource.trim() } }
             : { dashboard_tool: dashboardTool.trim(), query_tool: queryTool.trim() }) }
       : kind === "boss_floor" ? { project_id: project.trim() } : { base_url: url.trim() };
-    const got = await vgWrite<{ source: VigilSource }>("/v1/vigil/sources",
-      { name: name.trim(), kind, config, ...(kind !== "mcp" && secret.trim() ? { secret_ref: secret.trim() } : {}) }, `Add source ${name.trim()}`, "POST");
+    // Editing keeps what the form does not show (timeouts, rate limits, other profile options).
+    const kept = editing ? Object.fromEntries(Object.entries(c).filter(([k]) => !(k in config) && !EDIT_REPLACED.has(k))) : {};
+    const merged = editing && kind === "mcp" && needsDatasource ? { ...config, profile_options: { ...opts, datasource_uid: datasource.trim() } } : config;
+    const got = editing
+      ? await vgWrite<{ source: VigilSource }>(sourceUrl(editing.id),
+          { name: name.trim(), kind, config: { ...kept, ...merged }, ...(kind !== "mcp" && kind !== "boss_floor" ? { secret_ref: secret.trim() || null } : {}) },
+          `Save source ${name.trim()}`, "PATCH")
+      : await vgWrite<{ source: VigilSource }>("/v1/vigil/sources",
+          { name: name.trim(), kind, config, ...(kind !== "mcp" && secret.trim() ? { secret_ref: secret.trim() } : {}) }, `Add source ${name.trim()}`, "POST");
     setBusy(false);
     if (got.ok) onDone(got.body?.source?.id ?? null);
   };
   return (
     <div className="vg-card vg-pad vg-col" data-testid="vg-add-source">
       <div className="vg-chips">
-        {SOURCE_KINDS.map((k) => <Chip key={k.kind} on={kind === k.kind} title={k.tip} testId={`vg-source-kind-${k.kind}`} onClick={() => setKind(k.kind)}>{k.label}</Chip>)}
+        {SOURCE_KINDS.map((k) => <Chip key={k.kind} on={kind === k.kind} title={editing ? "A source's kind cannot change: add a new source of that kind" : k.tip}
+                                       disabled={Boolean(editing) && kind !== k.kind}
+                                       testId={`vg-source-kind-${k.kind}`} onClick={() => { if (!editing) setKind(k.kind); }}>{k.label}</Chip>)}
       </div>
       <div className="vg-form">
         <label className="field"><span>Name</span><input className="input" value={name} placeholder="Production Prometheus" data-testid="vg-source-name" onChange={(e) => setName(e.target.value)} /></label>
@@ -398,7 +415,7 @@ export function AddSource({ onDone, defaultProject = "" }: { onDone: (sourceId: 
       </div>
       <div className="vg-acts">
         <Btn icon={Check} primary permission="vigil:manage" busy={busy} testId="vg-source-save"
-             disabled={!name.trim() || (kind === "mcp" ? !(server.trim() && profile.trim() && (needsDatasource ? datasource.trim() : dashboardTool.trim() && queryTool.trim())) : kind === "boss_floor" ? !project.trim() : !url.trim())} onClick={save}>Add source</Btn>
+             disabled={!name.trim() || (kind === "mcp" ? !(server.trim() && profile.trim() && (needsDatasource ? datasource.trim() : dashboardTool.trim() && queryTool.trim())) : kind === "boss_floor" ? !project.trim() : !url.trim())} onClick={save}>{editing ? "Save source" : "Add source"}</Btn>
         <Btn icon={X} onClick={() => onDone(null)}>Cancel</Btn>
       </div>
     </div>

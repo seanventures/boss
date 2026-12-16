@@ -456,7 +456,8 @@ describe("Regions", () => {
     await act(async () => { (document.querySelector('[data-testid="vg-add-confirm"]') as HTMLButtonElement).click(); });
     for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
     const sent = calls.find((c) => c.method === "POST" && c.url.includes("/regions/discover"));
-    expect(sent?.body).toEqual({ values: [{ key: "us-east-1" }, { key: "eu-west-1" }] });
+    // v1.5.3: new regions go into a new group for the day unless the person picks another place.
+    expect(sent?.body).toEqual({ values: [{ key: "us-east-1" }, { key: "eu-west-1" }], into: { new_group: expect.stringMatching(/^Discovered \d{4}-\d{2}-\d{2}$/) } });
     expect(document.querySelector('[data-testid="vg-add-result"]')?.textContent).toContain("1 new region added");
   });
 });
