@@ -358,7 +358,14 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
     t0 = time.monotonic()
     event_ids = set()
     event_check = getattr(source, "is_positive_event", None)
+    skipped_signals: list[dict[str, str]] = []
     for sig in scope.get("signals") or []:
+        if sig.get("not_region_scopable"):
+            # Marked at import: the query cannot be pinned to one region, so it is skipped
+            # (and said so in coverage), never sent unscoped and never counted as a failure.
+            skipped_signals.append({"signal": str(sig.get("id")), "reason": "not_region_scopable",
+                                    "detail": str(sig["not_region_scopable"])[:300]})
+            continue
         dims = {sig.get("region_label") or scope.get("region_label") or "region": key}
         sq = signal_query(sig, key, scope)
         if event_check and event_check(sq):
@@ -402,7 +409,8 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
                   "region")
     coverage = {"region": key, "status": status, "reason": reason, "series": len(rep),
                 "observed_events": events, "weekly_trends": trends, "baseline_series": len(base), "signals": len(scope.get("signals") or []),
-                "signals_failed": failed, "gap_buckets": gap_buckets,
+                "signals_failed": failed, "signals_skipped": skipped_signals,
+                "gap_buckets": gap_buckets,
                 "pushed_down": pushed > 0, "pushed_down_signals": pushed,
                 "seconds": round(time.monotonic() - t0, 2), "tier": region.get("tier"),
                 "groups": list(region.get("groups") or [])}

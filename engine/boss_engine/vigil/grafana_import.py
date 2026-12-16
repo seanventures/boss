@@ -79,6 +79,9 @@ class SignalDraft:
     client_errors: bool = False
     #: Context (top-N, inventory counts), not a line to defend.
     informational: bool = False
+    #: Why the query cannot be pinned to one region (a run skips the signal and says so),
+    #: or None when it can.
+    not_region_scopable: Optional[str] = None
 
     def to_meta(self) -> SignalMeta:
         th = self.threshold or {}
@@ -1170,6 +1173,8 @@ def _import(doc: Any, *, region_variables: Sequence[str] = REGION_VARIABLES,
                 target={k: v for k, v in tgt.items() if k not in ("datasource",)},
                 variables=refs))
 
+    if region_var:
+        _mark_unscopable(signals, region_var.label_name or region_var.name, variables)
     alerts = apply_alert_rules(signals, alert_rules, dash.get("uid")) if alert_rules else \
         {"matched": [], "unmatched": []}
     return ImportResult(
@@ -1180,6 +1185,29 @@ def _import(doc: Any, *, region_variables: Sequence[str] = REGION_VARIABLES,
         region_values=list(region_var.values) if region_var else [],
         region_match=region_var.match if region_var else None,
         unresolved_library_panels=unresolved, skipped=skipped)
+
+
+PROMQL_DS = frozenset({"prometheus", "mimir", "victoriametrics", "thanos", "cortex"})
+
+
+def _mark_unscopable(signals: list[SignalDraft], region_label: str,
+                     variables: Sequence[Any]) -> None:
+    """Mark the PromQL signals whose query cannot be pinned to one region, with why: a run
+    skips them and says so instead of failing (an unscoped query would mix every region)."""
+    from .sources.base import SourceBadQuery, expand_variables, region_scopable
+
+    names = {getattr(v, "name", None) for v in variables} - {None}
+    for sig in signals:
+        if not sig.query or str((sig.datasource or {}).get("type") or "") not in PROMQL_DS:
+            continue
+        try:
+            expr = expand_variables(sig.query, {n: "$__all" for n in names})
+        except SourceBadQuery:
+            continue
+        why = region_scopable(expr, region_label)
+        if why:
+            sig.not_region_scopable = why
+            sig.reasons.append(f"not region-scopable: {why}; runs skip it")
 
 
 class _Ids:

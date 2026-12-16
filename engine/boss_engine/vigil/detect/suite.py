@@ -85,7 +85,7 @@ class _Pending:
     traffic_share: float = 0.0
     step_s: int = 300
     notes: list[str] = field(default_factory=list)
-    explained: bool = False      # explained by a weekly pattern shift on the same series
+    explained: bool = False      # explained: by a weekly pattern shift, or a standing breach
     learning: bool = False       # short history: fewer baseline weeks than configured
     sev: Optional[str] = None    # threshold / spike: which Grafana line
     line: Optional[float] = None
@@ -315,6 +315,7 @@ class _SeriesRun:
                                         p=float("nan")))
                 self._explain(out, pr)
         self._mark_below(out)
+        self._trim(out)
         if not learning and rs.on("peers"):
             self.summary = peers_mod.PeerSummary(
                 key=self.key, meta=self.meta, step_s=self.step, t=self.t_rep.copy(),
@@ -344,6 +345,9 @@ class _SeriesRun:
             persistence_pts=None if pers is None else _ceil_pts(pers, self.step))
         out = []
         word = "higher" if lines.direction == "up" else "lower"
+        hist = self.prep.x[:self.prep.n_hist]
+        standing: list[_Pending] = []
+        routine = self._routine_breaches(lines, hist, n, m, pers)
         for c in breaches:
             sev, line = thr.parse_note(c.note)
             mins = (c.e - c.s + 1) * self.step // 60
@@ -354,6 +358,21 @@ class _SeriesRun:
                                              hard=(c.hard,), fdr_on=False, notes=[note],
                                              z=c.score if c.direction == "up" else -c.score),
                                sev=sev, line=line))
+            if self._standing(lines, line, hist, x):
+                standing.append(out.pop())
+            elif routine is not None:
+                per_week, big, long_ = routine
+                peak = float(x[c.peak])
+                no_bigger = peak <= big if lines.direction == "up" else peak >= big
+                if no_bigger and c.e - c.s + 1 <= long_ and sev == "sev3":
+                    q = out[-1]
+                    q.explained = True
+                    q.notes.append(
+                        f"routine breach: the baseline weeks have {per_week:.1f} breaches of "
+                        f"this line a week, as big ({big:g}) and as long; context, not an "
+                        "incident")
+        if standing:
+            out.append(self._standing_finding(standing, lines, hist, x))
         for c in spikes:
             ref = lines.sev2 if lines.sev2 is not None else lines.sev3
             out.append(replace(self._pending(c.direction, c.s, c.e, c.peak,
@@ -365,6 +384,58 @@ class _SeriesRun:
                                              z=c.score if c.direction == "up" else -c.score),
                                sev="sev2" if lines.sev2 is not None else "sev3", line=ref))
         return out
+
+    def _routine_breaches(self, lines: thr.Lines, hist: np.ndarray, n: int, m: int,
+                          pers: Optional[int]) -> Optional[tuple[float, float, int]]:
+        """(breaches a week, biggest peak, longest in points) of this signal's own line in its
+        baseline weeks, when it breaches it at least once a week there; else None. A Sev3
+        breach this week no bigger and no longer than those is routine for the series."""
+        weeks = len(hist) * self.step / (7 * 86400)
+        if weeks < 1:
+            return None
+        h = np.asarray(hist, dtype=float)
+        got, _sp = thr.detect(h, lines, n=n, m=m, merge_gap=self.merge_gap,
+                              persistence_pts=None if pers is None else _ceil_pts(pers, self.step))
+        if not got or len(got) / weeks < ROUTINE_PER_WEEK:
+            return None
+        peaks = [float(h[c.peak]) for c in got]
+        big = max(peaks) if lines.direction == "up" else min(peaks)
+        return len(got) / weeks, big, max(c.e - c.s + 1 for c in got)
+
+    @staticmethod
+    def _share(lines: thr.Lines, line: float, v: np.ndarray) -> Optional[float]:
+        v = np.asarray(v, dtype=float)
+        ok = np.isfinite(v)
+        if ok.sum() < 12:
+            return None
+        return float(lines.past(v[ok], line).mean())
+
+    def _standing(self, lines: thr.Lines, line: float, hist: np.ndarray, x: np.ndarray) -> bool:
+        """Is the series past this line as a matter of course? Past it for at least
+        STANDING_SHARE of its baseline weeks, and not clearly more often this week (at most
+        1.5x the baseline share and 20 points over it)."""
+        base = self._share(lines, line, hist)
+        now = self._share(lines, line, x)
+        if base is None or now is None or base < STANDING_SHARE:
+            return False
+        return now <= max(1.5 * base, base + 0.2)
+
+    def _standing_finding(self, qs: list[_Pending], lines: thr.Lines, hist: np.ndarray,
+                          x: np.ndarray) -> _Pending:
+        """Breaches of a line the series is usually past: one standing finding over their
+        span, explained (out of problems, health and the headline). The line is set where the
+        series normally runs; that is alert hygiene, not an incident."""
+        worst = min(qs, key=lambda q: (q.sev or "sev9", -abs(q.z)))
+        line = worst.line
+        base = self._share(lines, line, hist) or 0.0
+        now = self._share(lines, line, x) or 0.0
+        q = replace(worst, start=min(q.start for q in qs), end=max(q.end for q in qs),
+                    explained=True, notes=[
+                        f"standing breach: past the {(worst.sev or '').upper()} line {line:g} "
+                        f"{now:.0%} of this week and {base:.0%} of its baseline weeks: the line "
+                        f"sits where this series normally runs ({len(qs)} breaches folded)"]
+                    + list(self.notes))
+        return q
 
     def _mark_below(self, out: list[_Pending]) -> None:
         lines = self._lines()
@@ -380,11 +451,41 @@ class _SeriesRun:
                 which = "Sev3" if lines.sev3 is not None else "Sev2"
                 q.notes.append(f"below threshold: never reached the {which} line "
                                f"{lines.first:g}")
-                if primary_line(self.meta.unit):
-                    # A percent or time line is the team's own definition of bad: a
-                    # statistical window under it is context, not an incident on its own.
-                    q.minor = True
-                    q.notes.append("the panel's line is primary for this signal")
+                # The team's line is its own definition of bad: a statistical window that
+                # never reaches it is context, never an incident on its own.
+                q.minor = True
+                q.notes.append("below the team's line: context only")
+
+    def _trim(self, out: list[_Pending]) -> None:
+        """A window covers only the span where the series is past its line (a threshold
+        breach) or anomalous (|z| at or past the hold level, in the window's direction): not
+        the look-back, persistence or merge padding around it."""
+        x, t0, st = self.prep.report, int(self.t_rep[0]), self.step
+        lines = self._lines()
+        for q in out:
+            a, b = (q.start - t0) // st, (q.end - t0) // st
+            if b - a < 2:
+                continue
+            if q.kind == "threshold" and lines is not None:
+                bad = lines.past(x[a:b], lines.first)
+            elif q.kind == "anomaly" and self.bl.mode != "none":
+                # a hard rule's window too (a burn-rate page carries its long window's
+                # look-back): it spans where the series is anomalous
+                z = np.asarray(self.cal_z[a:b], dtype=float)
+                if not np.isfinite(z).any():         # errors score on the baseline z
+                    z = np.asarray(self.bl.z[a:b], dtype=float)
+                sign = 1.0 if q.direction == "up" else -1.0
+                with np.errstate(invalid="ignore"):
+                    bad = (sign * z) >= self.z_hold
+            else:
+                continue
+            idx = np.flatnonzero(np.asarray(bad, dtype=bool))
+            if not idx.size:
+                continue
+            ns, ne = t0 + (a + int(idx[0])) * st, t0 + (a + int(idx[-1]) + 1) * st
+            if (ns, ne) != (q.start, q.end):
+                q.start, q.end = ns, ne
+                q.peak_ts = min(max(q.peak_ts, ns), ne - st)
 
     def _explain(self, out: list[_Pending], pr) -> None:
         """Daily windows that merely trace a reshaped week are explained by the pattern shift:
@@ -805,6 +906,13 @@ def detect(series_list: Sequence[Series], settings: Optional[VigilSettings] = No
     return findings
 
 
+#: A line the series is past for at least this share of its baseline weeks is a standing
+#: condition: its breaches fold into one explained finding (alert hygiene, not incidents).
+STANDING_SHARE = 0.25
+#: A series that breaches its own Sev3 line at least this often a week in its baseline weeks
+#: has routine breaches: one this week no bigger and no longer is context, not an incident.
+ROUTINE_PER_WEEK = 1.0
+
 #: Which finding speaks for an episode: the team's own line first, then hard limits, trends,
 #: statistics, peers, and standing conditions last.
 EPISODE_PRIORITY = {"threshold": 0, "saturation": 1, "leak": 2, "anomaly": 3, "peer_outlier": 4,
@@ -877,16 +985,6 @@ def _merge(fs: list[Finding]) -> Finding:
         explained=all(f.explained for f in fs),
         sev=thr_f.sev if thr_f else rep.sev, line=thr_f.line if thr_f else rep.line,
         below_threshold=all(f.below_threshold for f in fs))
-
-
-#: Units whose Grafana lines are primary over statistical findings: percentages and times.
-PRIMARY_LINE_UNITS = frozenset({"percent", "percentunit", "%", "ratio", "s", "ms", "m", "h",
-                                "us", "µs", "ns", "dtdurations", "dtdurationms", "clocks",
-                                "clockms"})
-
-
-def primary_line(unit: Optional[str]) -> bool:
-    return (unit or "").strip().lower() in PRIMARY_LINE_UNITS
 
 
 def _suspect_text(sug: dict) -> str:
@@ -962,6 +1060,7 @@ def _peer_pending(summ: list, groups, settings: VigilSettings, tiers) -> list[_P
                             length=c.e - c.s + 1,
                             intensity=fdr.window_intensity(r.z_report, c.s, c.e, c.direction,
                                                            nw.k))
+        below = _never_past_line(it.meta, it.observed[c.s:c.e + 1])
         out.append(_Pending(key=it.key, meta=it.meta, kind="peer_outlier", direction=c.direction,
                             start=int(it.t[c.s]), end=int(it.t[c.e]) + st,
                             peak_ts=int(it.t[c.peak]), observed=_f(it.observed[c.peak]),
@@ -970,7 +1069,30 @@ def _peer_pending(summ: list, groups, settings: VigilSettings, tiers) -> list[_P
                             p=max(pval, fdr.P_MIN), votes={"peers": c.score}, applicable=1,
                             step_s=st,
                             notes=[f"against {r.n_peers - 1} other regions in {r.group}"]))
+        if below:
+            out[-1].below_threshold = True
+            out[-1].notes.append(f"below the team's line: never reached {below}")
     return out
+
+
+def _never_past_line(meta: SignalMeta, values: np.ndarray) -> Optional[str]:
+    """``"the Sev3 line 10"`` when a thresholded signal's ``values`` never reach its first line
+    (peer summaries hold error kinds as ratios: a percent line is compared at /100); None when
+    they do, or the signal has no line."""
+    if meta.sev2 is None and meta.sev3 is None:
+        return None
+    d = meta.threshold_direction or ("down" if meta.direction == "down_bad" else "up")
+    lines = thr.Lines(sev2=meta.sev2, sev3=meta.sev3, direction=d)
+    first = lines.first
+    if first is None:
+        return None
+    if meta.kind == "errors" and (meta.unit or "").strip().lower() in ("%", "percent", "pct"):
+        first = first / 100.0
+    v = np.asarray(values, dtype=float)
+    if lines.past(v, first).any():
+        return None
+    which = "Sev3" if meta.sev3 is not None else "Sev2"
+    return f"the {which} line {lines.first:g}"
 
 
 def _finding(p: _Pending) -> Finding:

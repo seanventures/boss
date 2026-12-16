@@ -229,6 +229,8 @@ class Bin:
     bool_: bool = False
     #: Vector matching: ("on", [labels]) or ("ignoring", [labels]); None matches every label.
     matching: Optional[tuple[str, list[str]]] = None
+    #: ("group_left" | "group_right", [labels]): only from a ``lenient`` parse (scoping).
+    group: Optional[tuple[str, list[str]]] = None
 
 
 @dataclass
@@ -244,15 +246,29 @@ _RANGE_FUNCS = {"rate", "increase", "avg_over_time", "min_over_time", "max_over_
 _FUNCS = _RANGE_FUNCS | {"histogram_quantile", "abs", "clamp_min", "clamp_max", "absent",
                          "absent_over_time", "scalar", "vector", "ceil", "floor", "round",
                          "time"}
+#: Aggregations that take a parameter before the vector: topk(5, ...), quantile(0.9, ...).
+_PARAM_AGGS = {"topk", "bottomk", "quantile", "count_values", "limitk", "limit_ratio"}
+#: Every PromQL function. A ``lenient`` parse (used only to rewrite selectors, never to
+#: evaluate) accepts these; the evaluator still refuses what it does not implement.
+_ALL_FUNCS = _FUNCS | {
+    "abs", "absent", "acos", "acosh", "asin", "asinh", "atan", "atanh", "ceil", "changes",
+    "clamp", "cos", "cosh", "day_of_month", "day_of_week", "day_of_year", "days_in_month", "deg",
+    "delta", "deriv", "exp", "floor", "histogram_avg", "histogram_count", "histogram_fraction",
+    "histogram_stddev", "histogram_stdvar", "histogram_sum", "holt_winters", "double_exponential_smoothing",
+    "hour", "idelta", "irate", "label_join", "label_replace", "ln", "log10", "log2", "minute",
+    "month", "pi", "predict_linear", "present_over_time", "quantile_over_time", "rad", "resets",
+    "sgn", "sin", "sinh", "sort", "sort_by_label", "sort_by_label_desc", "sort_desc", "sqrt",
+    "stddev_over_time", "stdvar_over_time", "tan", "tanh", "timestamp", "year", "mad_over_time"}
 _CMP = ("==", "!=", ">", "<", ">=", "<=")
 # Prometheus precedence, lowest first.
 _LEVELS = [("or",), ("and", "unless"), _CMP, ("+", "-"), ("*", "/", "%")]
 
 
 class _Parser:
-    def __init__(self, src: str):
+    def __init__(self, src: str, lenient: bool = False):
         self.toks = _lex(src)
         self.i = 0
+        self.lenient = lenient
 
     def peek(self, k: int = 0) -> _Tok:
         return self.toks[min(self.i + k, len(self.toks) - 1)]
@@ -289,10 +305,14 @@ class _Parser:
             if self.peek().text in ("on", "ignoring"):
                 kw = self.take().text
                 matching = (kw, self.labels_list())
+            group = None
             if self.peek().text in ("group_left", "group_right"):
-                raise PromQLUnsupported(f"'{self.peek().text}' many-to-one matching")
+                if not self.lenient:
+                    raise PromQLUnsupported(f"'{self.peek().text}' many-to-one matching")
+                kw = self.take().text
+                group = (kw, self.labels_list() if self.peek().text == "(" else [])
             rhs = self.level(n + 1)
-            node = Bin(op, node, rhs, bool_, matching)
+            node = Bin(op, node, rhs, bool_, matching, group)
         return node
 
     def power(self):
@@ -408,7 +428,7 @@ class _Parser:
 
     def aggregation(self) -> Agg:
         op = self.take().text.lower()
-        if op not in _SUPPORTED_AGGS:
+        if op not in _SUPPORTED_AGGS and not self.lenient:
             raise PromQLUnsupported(f"the '{op}' aggregation")
         by = without = None
         if self.peek().text in ("by", "without"):
@@ -416,17 +436,21 @@ class _Parser:
             (by, without) = (self.labels_list(), None) if kw == "by" else (None,
                                                                           self.labels_list())
         self.expect("(")
+        param = None
+        if op in _PARAM_AGGS:
+            param = self.level(0)
+            self.expect(",")
         expr = self.level(0)
         self.expect(")")
         if self.peek().text in ("by", "without"):
             kw = self.take().text
             (by, without) = (self.labels_list(), None) if kw == "by" else (None,
                                                                           self.labels_list())
-        return Agg(op, expr, by, without)
+        return Agg(op, expr, by, without, param)
 
     def call(self) -> Call:
         name = self.take().text
-        if name not in _FUNCS:
+        if name not in _FUNCS and not (self.lenient and name in _ALL_FUNCS):
             raise PromQLUnsupported(f"the function {name}()")
         self.expect("(")
         args = []
@@ -440,11 +464,17 @@ class _Parser:
         return Call(name, args)
 
 
-def parse(expr: str):
-    """The expression's syntax tree. Raises PromQLError / PromQLUnsupported in words."""
+def parse(expr: str, *, lenient: bool = False):
+    """The expression's syntax tree. Raises PromQLError / PromQLUnsupported in words.
+
+    ``lenient`` also accepts what this module cannot evaluate but whose selectors can still be
+    rewritten safely: topk / bottomk / quantile / count_values / stddev / stdvar, every PromQL
+    function and group_left / group_right. Use it only to rewrite selectors (scoping a query
+    to a region) for a server that evaluates the query itself; subqueries and ``@`` are still
+    refused."""
     if not (expr or "").strip():
         raise PromQLError("the expression is empty")
-    return _Parser(expr).parse()
+    return _Parser(expr, lenient=lenient).parse()
 
 
 def selected_metrics(expr: str) -> set[str]:
@@ -924,11 +954,16 @@ def format_expr(node) -> str:
             mod = f" by ({', '.join(node.by)})"
         elif node.without is not None:
             mod = f" without ({', '.join(node.without)})"
-        return f"{node.op}{mod} ({format_expr(node.expr)})"
+        inner = format_expr(node.expr)
+        if node.param is not None:
+            inner = f"{format_expr(node.param)}, {inner}"
+        return f"{node.op}{mod} ({inner})"
     if isinstance(node, Bin):
         mid = node.op + (" bool" if node.bool_ else "")
         if node.matching:
             mid += f" {node.matching[0]}({', '.join(node.matching[1])})"
+        if node.group:
+            mid += f" {node.group[0]}({', '.join(node.group[1])})"
         return f"({format_expr(node.lhs)}) {mid} ({format_expr(node.rhs)})"
     if isinstance(node, Neg):
         return f"-({format_expr(node.expr)})"
