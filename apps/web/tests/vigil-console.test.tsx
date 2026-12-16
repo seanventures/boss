@@ -317,7 +317,7 @@ describe("New task", () => {
 
   it("sends S4 the task definition it validates", () => {
     expect(definitionOf(draft())).toEqual({
-      name: "Checkout weekly", description: "", signal_set_id: "vss_1", source_id: "vs_1",
+      name: "Checkout weekly", description: "", signal_set_id: "vss_1", signal_set_ids: ["vss_1"], source_id: "vs_1",
       region_selector: { groups: ["Highest traffic"], exclude: ["ap-east-2"] }, health_model: { standard: true, skills: [] }, period: { days: 7 },
       outputs: { internal: true, confluence: null }, retention_days: null, budget_usd: 6, run_as: "service",
       approval: { publish: "auto" }, schedule: { cadence: "weekly", hour: 7, minute: 30, weekday: 0, timezone: "Europe/London" } });
@@ -326,6 +326,8 @@ describe("New task", () => {
     expect(conf.outputs?.confluence).toEqual({ space: "SRE" });
     expect(conf.approval).toEqual({ publish: "person" });
     expect(definitionOf(draft({ schedule: { kind: "on_demand", time: "07:00", day: 0, tz: "UTC" } })).schedule).toBeNull();
+    // Several dashboards in one task: the primary first, then the others, each once.
+    expect(definitionOf(draft({ extraSets: ["vss_2", "vss_1", "vss_3"] })).signal_set_ids).toEqual(["vss_1", "vss_2", "vss_3"]);
   });
 
   it("says what still stops the task being made", () => {
@@ -456,7 +458,8 @@ describe("Regions", () => {
     await act(async () => { (document.querySelector('[data-testid="vg-add-confirm"]') as HTMLButtonElement).click(); });
     for (let i = 0; i < 5; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
     const sent = calls.find((c) => c.method === "POST" && c.url.includes("/regions/discover"));
-    expect(sent?.body).toEqual({ values: [{ key: "us-east-1" }, { key: "eu-west-1" }] });
+    // v1.5.3: new regions go into a new group for the day unless the person picks another place.
+    expect(sent?.body).toEqual({ values: [{ key: "us-east-1" }, { key: "eu-west-1" }], into: { new_group: expect.stringMatching(/^Discovered \d{4}-\d{2}-\d{2}$/) } });
     expect(document.querySelector('[data-testid="vg-add-result"]')?.textContent).toContain("1 new region added");
   });
 });

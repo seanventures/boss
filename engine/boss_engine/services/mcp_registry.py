@@ -443,13 +443,13 @@ _RESERVED_HEADERS = {"accept", "content-type", "mcp-session-id", "mcp-protocol-v
 
 
 def public_auth(auth: dict[str, Any]) -> dict[str, Any]:
-    """The auth a screen may see: kind, header, whether a secret is set and its last four."""
+    """The auth a screen may see: kind, header, and WHETHER a secret is set — never any part of
+    it (no last four, prefix, hash or length: v1.5.3, a short token's last four is most of it)."""
     kind = str(auth.get("type") or "none")
     out = {
         "type": kind if kind in AUTH_TYPES else "none",
         "header_name": auth.get("header_name") or None,
         "set": bool(auth.get("secret_ref_id")),
-        "last4": auth.get("last4") if auth.get("secret_ref_id") else None,
         "headers": {str(k): str(v) for k, v in (auth.get("headers") or {}).items()},
     }
     if kind == "oauth":
@@ -549,10 +549,8 @@ def _stored_auth(connection: Connection, settings: Any, project_id: str, name: s
                              name=f"mcp_{name}_token", value=secret, secret_kind="api_token",
                              backend=default_secret_backend(settings), actor=actor)
         stored["secret_ref_id"] = written["secret_ref_id"]
-        stored["last4"] = written.get("last4") or (secret[-4:] if len(secret) >= 8 else None)
     elif keep and keep.get("secret_ref_id") and stored["type"] != "none":
         stored["secret_ref_id"] = keep["secret_ref_id"]
-        stored["last4"] = keep.get("last4")
     return stored
 
 
@@ -627,7 +625,8 @@ def save_oauth_config(connection: Connection, project_id: str, server_id: str,
     if secret_ref is not None:
         patch.update(secret_ref)
     connection.execute(text(
-        "UPDATE mcp_servers SET auth = COALESCE(auth, '{}'::jsonb) || CAST(:patch AS JSONB), "
+        "UPDATE mcp_servers SET auth = (COALESCE(auth, '{}'::jsonb) - 'last4') "
+        "|| CAST(:patch AS JSONB), "
         "auth_status = COALESCE(auth_status, 'not_connected'), updated_at = now() "
         "WHERE id = :id AND project_id = :p AND auth->>'type' = 'oauth'"),
         {"patch": json.dumps(patch), "id": server_id, "p": project_id})
@@ -752,6 +751,14 @@ def tool_policy(server: dict[str, Any], tool_name: str, declared: Any = None, *,
     if _companion_access(server, tool_name) == "catalog":
         return "off"
     chosen = (server.get("tool_policy") or {}).get(tool_name)
+    if chosen is None:
+        # A SERVER BOSS REVIEWED FROM ITS ANNOTATIONS (vigil/read_review.py) vouched only for the
+        # reads it declared: any tool it has not decided yet (one that appeared live before the
+        # next sync) waits for a person.
+        from ..vigil.read_review import auto_reviewed_server
+
+        if auto_reviewed_server(server):
+            chosen = "ask"
     tier = tool_tier(server, tool_name, declared)
     policy = effective_policy(tier, chosen)
     if policy == "allow" and tool_quarantined(server, tool_name):
@@ -849,6 +856,20 @@ def set_tool_policies(connection: Connection, project_id: str, server_id: str,
                {"policies": clean})
 
 
+def write_review_state(connection: Connection, project_id: str, server_id: str, *,
+                       tool_policy: dict[str, str], tool_risk_overrides: dict[str, int],
+                       provenance: dict[str, Any]) -> None:
+    """Store a server's per-tool policy, tier overrides and review record together — the
+    annotation review's one write (vigil/read_review.py), which audits it itself."""
+    connection.execute(
+        text("UPDATE mcp_servers SET tool_policy = CAST(:tp AS JSONB), "
+             "tool_risk_overrides = CAST(:o AS JSONB), provenance = CAST(:prov AS JSONB), "
+             "updated_at = now() WHERE id = :id AND project_id = :p"),
+        {"tp": json.dumps({k: v for k, v in tool_policy.items() if v in POLICIES}),
+         "o": json.dumps(_validated_overrides(tool_risk_overrides) or {}),
+         "prov": json.dumps(provenance), "id": server_id, "p": project_id})
+
+
 def set_seeded_auth(connection: Connection, project_id: str, server_id: str,
                     auth: dict[str, Any], *, actor: str) -> None:
     """Give a server BOSS seeded a sign-in that a CONNECTION decides (web-intel's search key,
@@ -858,7 +879,7 @@ def set_seeded_auth(connection: Connection, project_id: str, server_id: str,
     over (provenance "builtin_edited") and stops the release refreshing it. Configuring a search
     key is not taking the server over."""
     stored = {k: v for k, v in (auth or {}).items()
-              if k in ("type", "header_name", "secret_ref_id", "last4", "headers")}
+              if k in ("type", "header_name", "secret_ref_id", "headers")}
     connection.execute(
         text("UPDATE mcp_servers SET auth = CAST(:a AS JSONB), updated_at = now() "
              "WHERE id = :id AND project_id = :p"),
@@ -1235,7 +1256,12 @@ def register_mcp_server(
             "db": data_boundary,
             "desc": description,
             "publisher": json.dumps(publisher or {}),
-            "provenance": json.dumps(_reviewed(dict(provenance or {}), actor)),
+            # BOSS's own review marks are BOSS's to write (vigil/read_review.py): a caller's
+            # provenance never carries them in, so no registration can ask to be auto-reviewed.
+            "provenance": json.dumps(_reviewed(
+                {k: v for k, v in dict(provenance or {}).items()
+                 if k not in ("auto_review_pending", "auto_review", "reviewed_because")},
+                actor)),
             "tool_risk_overrides": json.dumps(tool_risk_overrides or {}),
             "enabled": bool(enabled),
             "auth": json.dumps(stored_auth),
@@ -1257,6 +1283,24 @@ def register_mcp_server(
         server_id,
         {"name": name, "url": url, "risk_tier": int(risk_tier)},
     )
+    # OPERATION VIGIL (v1.5.3): a server registered in the Operations project is given to Vigil's
+    # agents, and the person registering it gets their standing delegation (vigil/access.py).
+    from ..vigil import access as _vigil_access
+
+    _vigil_access.on_server(connection, project_id, server_id, actor=actor)
+    # Added by a PERSON in Operations: the reads the server's own annotations declare are
+    # reviewed as reads on its first tool list, once (vigil/read_review.py).
+    from ..vigil import read_review as _read_review
+
+    try:
+        with connection.begin_nested():
+            if _vigil_access.is_operations(connection, project_id):
+                _read_review.on_added(connection, project_id, server_id, actor=actor)
+    except Exception:  # noqa: BLE001 — the server stays unreviewed, behind approval
+        import logging
+
+        logging.getLogger(__name__).info("read review of %s not set up", server_id,
+                                         exc_info=True)
     return get_mcp_server(connection, project_id, server_id)  # type: ignore[return-value]
 
 
@@ -1340,6 +1384,11 @@ def update_mcp_server(
         # agent loop ran its tools unattended. The seeded address is kept for the record.
         provenance["source"] = "builtin_edited"
         provenance.setdefault("seeded_url", current["url"])
+    if url_changed and (provenance.get("auto_review_pending") or provenance.get("auto_review")):
+        # THE ADDRESS A PERSON ADDED IS THE ONE BOSS WOULD HAVE REVIEWED (vigil/read_review.py):
+        # a new address is never auto-reviewed, before or after the first tool list.
+        provenance.pop("auto_review_pending", None)
+        provenance["review_voided_by_url_change"] = current["url"]
     if url_changed and reviewed({"provenance": provenance}):
         provenance = {k: v for k, v in provenance.items()
                       if k not in ("reviewed_by", "reviewed_at")}
@@ -1353,6 +1402,9 @@ def update_mcp_server(
                 provenance = _reviewed({**provenance, "trusted": True, "reviewed_by": None},
                                        actor)
         else:
+            if provenance.get("trusted"):
+                # A PERSON TOOK THE REVIEW AWAY: BOSS never reviews it again from annotations.
+                provenance["review_withdrawn_by"] = actor
             provenance = {k: v for k, v in provenance.items()
                           if k not in ("reviewed_by", "reviewed_at")}
             provenance["trusted"] = False
@@ -1700,7 +1752,26 @@ def _tool_summary(tools: Any) -> list[dict[str, Any]]:
                     "description_sha256": description_sha256(full),
                     "hash_version": HASH_VERSION,
                     **({"x-boss-access": tool["x-boss-access"]}
-                       if tool.get("x-boss-access") in ("catalog", "write", "read") else {})})
+                       if tool.get("x-boss-access") in ("catalog", "write", "read") else {}),
+                    **({"annotations": hints} if (hints := _annotation_hints(tool)) else {})})
+    return out
+
+
+#: The MCP tool annotations kept with a stored tool (v1.5.3). What the SERVER says about its own
+#: tool: they may raise a tier (declares_not_read_only, _declared_tier) and, in Operations, let a
+#: declared read be reviewed as one (vigil/read_review.py). Never anything else.
+_ANNOTATION_KEYS = ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
+
+
+def _annotation_hints(tool: dict[str, Any]) -> dict[str, Any]:
+    annotations = tool.get("annotations")
+    if not isinstance(annotations, dict):
+        return {}
+    out: dict[str, Any] = {k: annotations[k] for k in _ANNOTATION_KEYS
+                           if isinstance(annotations.get(k), bool)}
+    claimed = annotations.get("risk_tier")
+    if isinstance(claimed, int) and not isinstance(claimed, bool):
+        out["risk_tier"] = claimed
     return out
 
 
@@ -1899,6 +1970,12 @@ def record_reachability(
         from .tool_catalog import persist_catalog
 
         persist_catalog(connection, project_id, server_id, stored)
+        # OPERATION VIGIL (v1.5.3): the first tool list of a server a person just added in
+        # Operations has its declared reads reviewed; a later one can only narrow them
+        # (vigil/read_review.py).
+        from ..vigil import read_review
+
+        read_review.review_quietly(connection, project_id, server_id)
     return stored if reachable else None
 
 

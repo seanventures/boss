@@ -80,6 +80,11 @@ class DiscoverBody(BaseModel):
     #: The label's values: strings, or {key, display_name?, labels?}. The sources slice adds
     #: server-side sources (Prometheus/Grafana label_values) behind the same call.
     values: list[Any] = Field(default_factory=list)
+    #: Where NEW regions go: {"group": name} | {"holding": true} | {"new_group": name}; by
+    #: default a new group "Discovered <date>". Never a catch-all rule the person did not pick.
+    into: Optional[dict[str, Any]] = None
+    #: Say what would happen (new and known keys, the destination) and write nothing.
+    preview: bool = False
 
 
 class SelectorBody(BaseModel):
@@ -107,13 +112,22 @@ class GroupPatch(BaseModel):
 
 class SettingsBody(BaseModel):
     settings: dict[str, Any] = Field(default_factory=dict)
-    #: The version the editor read; a save over a newer one is refused (409).
+    #: The version the editor read; a save over a newer one is refused (409). Required on PUT
+    #: (428 without it); not used on create.
     expected_version: Optional[int] = None
 
 
 class DetectDatasourcesBody(BaseModel):
     server_id: str = Field(min_length=1, max_length=200)
     profile: str = Field(default="grafana_mcp", max_length=128)
+
+
+class SourcePatchBody(BaseModel):
+    """PATCH /sources/{id}: only what is sent changes. ``kind`` may be sent, but only unchanged."""
+    name: Optional[str] = None
+    kind: Optional[str] = None
+    config: Optional[dict[str, Any]] = None
+    secret_ref: Optional[str] = None
 
 
 class SourceBody(BaseModel):
@@ -192,6 +206,8 @@ class SourceDiscoverBody(BaseModel):
     label: str = "region"
     match: Optional[str] = None
     exclude: list[str] = Field(default_factory=list)
+    into: Optional[dict[str, Any]] = None
+    preview: bool = False
 
 
 class TaskBody(BaseModel):
@@ -440,7 +456,9 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             raise HTTPException(status_code=422, detail="give the label's values to discover")
         try:
             with begin(engine) as c:
-                return regions.discover(c, org, lambda: body.values)
+                return regions.discover(c, org, lambda: body.values, into=body.into,
+                                        preview=body.preview,
+                                        see=_restricted_ok(request, c, org))
         except Exception as error:  # noqa: BLE001
             _fail(error)
 
@@ -903,6 +921,42 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         except Exception as error:  # noqa: BLE001
             _fail(error)
 
+    @router.patch("/sources/{source_id}")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def update_source(request: Request, source_id: str, body: SourcePatchBody) -> dict[str, Any]:
+        """Edit a source in place: name, config (checked as on create, profile and
+        profile_options included) and secret reference. The kind cannot change."""
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"source": sources_config.update(
+                    c, org, source_id, body.model_dump(exclude_unset=True), actor=_who(request))}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.post("/sources/{source_id}/archive")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def archive_source(request: Request, source_id: str) -> dict[str, Any]:
+        """Archive a source: the tasks that read it keep it (and say so); no new task can pick it."""
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"source": sources_config.set_archived(c, org, source_id, True,
+                                                              actor=_who(request))}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.post("/sources/{source_id}/restore")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def restore_source(request: Request, source_id: str) -> dict[str, Any]:
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"source": sources_config.set_archived(c, org, source_id, False,
+                                                              actor=_who(request))}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
     @router.delete("/sources/{source_id}")
     @permit(P.VIGIL_MANAGE, scope=Scope.org())
     def delete_source(request: Request, source_id: str) -> dict[str, Any]:
@@ -926,7 +980,9 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
             with begin(engine) as c:
                 return tasks.discover_regions(c, settings(), org, body.source_id,
                                               label=body.label, match=body.match,
-                                              exclude=tuple(body.exclude))
+                                              exclude=tuple(body.exclude), into=body.into,
+                                              preview=body.preview,
+                                              see=_restricted_ok(request, c, org))
         except SourceError as error:
             raise HTTPException(status_code=502, detail=error.message) from None
         except Exception as error:  # noqa: BLE001
@@ -1015,7 +1071,8 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         try:
             with begin(engine) as c:
                 return {"task": tasks.create_task(c, settings(), org, body.definition,
-                                                  actor=_who(request))}
+                                                  actor=_who(request),
+                                                  see=_restricted_ok(request, c, org))}
         except Exception as error:  # noqa: BLE001
             _fail(error)
 
@@ -1036,11 +1093,17 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
     @permit(P.VIGIL_MANAGE, scope=Scope.org())
     def update_task(request: Request, task_id: str, body: TaskBody) -> dict[str, Any]:
         org = _org(request)
+        if body.expected_version is None:
+            # A save always names the version it was read at, so it never overwrites a newer
+            # one unseen (#565 review). GET /tasks/{id} gives it as `version`.
+            raise HTTPException(status_code=428, detail="expected_version is required: send the "
+                                "task's version as you read it (GET /v1/vigil/tasks/{id} → version)")
         try:
             with begin(engine) as c:
                 return {"task": tasks.update_task(c, org, task_id, body.definition,
                                                   actor=_who(request),
-                                                  expected_version=body.expected_version)}
+                                                  expected_version=body.expected_version,
+                                                  see=_restricted_ok(request, c, org))}
         except Exception as error:  # noqa: BLE001
             _fail(error)
 
@@ -1072,6 +1135,29 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         try:
             with begin(engine) as c:
                 return {"task": tasks.set_paused(c, org, task_id, True, actor=_who(request))}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.post("/tasks/{task_id}/archive")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def archive_task(request: Request, task_id: str) -> dict[str, Any]:
+        """Archive a task: its schedule stops, it leaves the task list and Getting started; its
+        runs and reports stay."""
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"task": tasks.set_archived(c, org, task_id, True, actor=_who(request))}
+        except Exception as error:  # noqa: BLE001
+            _fail(error)
+
+    @router.post("/tasks/{task_id}/restore")
+    @permit(P.VIGIL_MANAGE, scope=Scope.org())
+    def restore_task(request: Request, task_id: str) -> dict[str, Any]:
+        """Restore an archived task, paused: a person resumes it on purpose."""
+        org = _org(request)
+        try:
+            with begin(engine) as c:
+                return {"task": tasks.set_archived(c, org, task_id, False, actor=_who(request))}
         except Exception as error:  # noqa: BLE001
             _fail(error)
 

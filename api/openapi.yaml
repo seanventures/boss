@@ -60818,6 +60818,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/mcp/servers/{server_id}/auto-review/revert:
+    post:
+      tags:
+      - kit
+      summary: Revert Auto Review
+      description: 'UNDO AUTO-REVIEW (v1.5.3): take back every read BOSS reviewed from the server''s own
+
+        annotations, and its review of the server; BOSS never reviews it again
+
+        (vigil/read_review.py). A person''s own tool choices stay.'
+      operationId: post_v1_mcp_servers_server_id_auto_review_revert_22b2de75
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KitBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Revert Auto Review V1 Mcp Servers  Server Id  Auto Review Revert Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/mcp/servers/{server_id}/policy:
     post:
       tags:
@@ -63459,6 +63498,100 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - vigil
+      summary: Update Source
+      description: 'Edit a source in place: name, config (checked as on create, profile and
+
+        profile_options included) and secret reference. The kind cannot change.'
+      operationId: patch_v1_vigil_sources_source_id_e417b900
+      parameters:
+      - name: source_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Source Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SourcePatchBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Update Source V1 Vigil Sources  Source Id  Patch
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/sources/{source_id}/archive:
+    post:
+      tags:
+      - vigil
+      summary: Archive Source
+      description: 'Archive a source: the tasks that read it keep it (and say so); no new task can pick
+        it.'
+      operationId: post_v1_vigil_sources_source_id_archive_a4b2ec47
+      parameters:
+      - name: source_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Source Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Archive Source V1 Vigil Sources  Source Id  Archive Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/sources/{source_id}/restore:
+    post:
+      tags:
+      - vigil
+      summary: Restore Source
+      operationId: post_v1_vigil_sources_source_id_restore_5562ab50
+      parameters:
+      - name: source_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Source Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Restore Source V1 Vigil Sources  Source Id  Restore Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/vigil/regions/discover-from-source:
     post:
       tags:
@@ -63834,6 +63967,66 @@ paths:
                 type: object
                 additionalProperties: true
                 title: Response Pause Task V1 Vigil Tasks  Task Id  Pause Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/tasks/{task_id}/archive:
+    post:
+      tags:
+      - vigil
+      summary: Archive Task
+      description: 'Archive a task: its schedule stops, it leaves the task list and Getting started; its
+
+        runs and reports stay.'
+      operationId: post_v1_vigil_tasks_task_id_archive_603833a5
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Archive Task V1 Vigil Tasks  Task Id  Archive Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/vigil/tasks/{task_id}/restore:
+    post:
+      tags:
+      - vigil
+      summary: Restore Task
+      description: 'Restore an archived task, paused: a person resumes it on purpose.'
+      operationId: post_v1_vigil_tasks_task_id_restore_8aff4c8c
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Restore Task V1 Vigil Tasks  Task Id  Restore Post
         '422':
           description: Validation Error
           content:
@@ -101110,6 +101303,16 @@ components:
           items: {}
           type: array
           title: Values
+        into:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Into
+        preview:
+          type: boolean
+          title: Preview
+          default: false
       type: object
       title: DiscoverBody
     DiscoveryExecuteBody:
@@ -129929,6 +130132,16 @@ components:
             type: string
           type: array
           title: Exclude
+        into:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Into
+        preview:
+          type: boolean
+          title: Preview
+          default: false
       type: object
       required:
       - source_id
@@ -129990,6 +130203,32 @@ components:
       - project_id
       - model
       title: SourceModelBody
+    SourcePatchBody:
+      properties:
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+        kind:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Kind
+        config:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Config
+        secret_ref:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Secret Ref
+      type: object
+      title: SourcePatchBody
+      description: 'PATCH /sources/{id}: only what is sent changes. ``kind`` may be sent, but only unchanged.'
     SourcePreviewBody:
       properties:
         project_id:

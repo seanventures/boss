@@ -121,7 +121,7 @@ describe("Add MCP server › Browse all", () => {
 describe("Gateways", () => {
   const GATEWAY = { id: "mcpgw_1", name: "laptop", status: "active", path: "/mcp/gw/mcpgw_1", allowed_actions: [],
                     profile: { servers: [{ server_id: SERVERS[0].id, tools: null, caps: {} }] }, created_at: "",
-                    tokens: [{ id: "tok_1", label: null, last4: "ab12", expires_at: "2027-01-01T00:00:00Z", revoked_at: null,
+                    tokens: [{ id: "tok_1", label: null, set: true, expires_at: "2027-01-01T00:00:00Z", revoked_at: null,
                                last_used_at: null, status: "active", created_at: "" }] };
 
   it("creates a gateway, shows its token once, and revokes a token by id", async () => {
@@ -142,7 +142,7 @@ describe("Gateways", () => {
     const created = calls.find((c) => c.body?.action === "gateway_create")!.body!;
     expect(created).toMatchObject({ name: "laptop", profile: { servers: [{ server_id: SERVERS[0].id, tools: null }] } });
     expect($('[data-testid="kit-gw-token-value"]')!.textContent).toBe("boss_gw_SECRET_once");
-    await click('[data-testid="kit-gw-token-revoke-ab12"]');
+    await click('[data-testid="kit-gw-token-revoke-tok_1"]');
     expect(calls.find((c) => c.body?.action === "gateway_token_revoke")!.body)
       .toMatchObject({ gateway_id: "mcpgw_1", token_id: "tok_1" });
   });

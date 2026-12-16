@@ -13,7 +13,7 @@ upstream audit can be joined to ours", or "send nothing else".
                            Content-Type, Mcp-Session-Id, MCP-Protocol-Version), which always go.
                            Any other — a static header typed earlier, a header added on another
                            road — is stripped. Absent: no stripping (today's behaviour).
-  secret_headers  {name: {secret_ref_id, last4}}
+  secret_headers  {name: {secret_ref_id}}   (never any part of the value)
                            Static headers whose VALUES are secrets: written through to the secret
                            store when set, resolved only at call time, shown as last four.
   forward         [run_id | agent | traceparent]
@@ -127,10 +127,7 @@ def stored(connection: Any, settings: Any, project_id: str, server_name: str, po
                                  name=f"mcp_{server_name}_header_{name.lower()}",
                                  value=str(value["secret"]), secret_kind="api_token",
                                  backend=default_secret_backend(settings), actor=actor)
-            secret = str(value["secret"])
-            secrets[name] = {"secret_ref_id": written["secret_ref_id"],
-                             "last4": written.get("last4") or (secret[-4:] if len(secret) >= 8
-                                                               else None)}
+            secrets[name] = {"secret_ref_id": written["secret_ref_id"]}
         elif value.get("secret_ref_id") or value.get("keep"):
             ref = value.get("secret_ref_id") or (kept.get(name) or {}).get("secret_ref_id")
             if not ref:
@@ -138,7 +135,7 @@ def stored(connection: Any, settings: Any, project_id: str, server_name: str, po
             if ref != (kept.get(name) or {}).get("secret_ref_id"):
                 # A reference is only ever kept, never pointed at another secret by a caller.
                 raise HeadersPolicyError(f"{name}: a stored value can be kept, not swapped.")
-            secrets[name] = {"secret_ref_id": ref, "last4": (kept.get(name) or {}).get("last4")}
+            secrets[name] = {"secret_ref_id": ref}
     if secrets:
         out["secret_headers"] = secrets
     return out
@@ -167,11 +164,12 @@ def set_policy(connection: Any, settings: Any, project_id: str, server: Mapping[
 
 
 def public(policy: Any) -> dict:
-    """The policy a screen may see: names, last four, never a reference or a value."""
+    """The policy a screen may see: header names and that each is set — never a reference, a
+    value or any part of one (no last four: v1.5.3)."""
     p = _loads(policy)
     out: dict[str, Any] = {"allow": p.get("allow"), "forward": list(p.get("forward") or []),
-                           "secret_headers": {n: {"set": True, "last4": (v or {}).get("last4")}
-                                              for n, v in (p.get("secret_headers") or {}).items()}}
+                           "secret_headers": {n: {"set": True}
+                                              for n in (p.get("secret_headers") or {})}}
     return out
 
 

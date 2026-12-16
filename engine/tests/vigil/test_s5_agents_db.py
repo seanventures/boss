@@ -99,8 +99,10 @@ def test_a_vigil_agent_runs_through_the_agent_step_pinned_to_its_engine(pg, ops)
         run = c.execute(text("SELECT status, finalize_ctx FROM agent_runs WHERE id = :r"),
                         {"r": ans.agent_run_id}).mappings().one()
     assert role == "vigil_validator" and "vigil.read" in held
+    # The engine contract's reasoning effort rides the pin on every engine (v1.5.2).
     assert run["finalize_ctx"]["agent_step"]["engine_pin"] == {"engine": "scripted",
-                                                               "model": "scripted-v1"}
+                                                               "model": "scripted-v1",
+                                                               "reasoning_effort": "high"}
     assert "vigil.read" in run["finalize_ctx"]["agent_step"]["skill_ids"]
 
 

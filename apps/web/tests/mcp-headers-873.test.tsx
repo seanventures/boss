@@ -20,7 +20,7 @@ const VIEW = { server_id: SERVERS[0].id, forward_choices: [
   { key: "run_id", header: "X-BOSS-Run-Id" }, { key: "agent", header: "X-BOSS-Agent" },
   { key: "traceparent", header: "traceparent" }],
   headers_policy: { allow: null, forward: ["agent"],
-                    secret_headers: { "X-Tenant-Key": { set: true, last4: "0042" }, "X-Old": { set: true, last4: "9999" } } } };
+                    secret_headers: { "X-Tenant-Key": { set: true }, "X-Old": { set: true } } } };
 
 function type(sel: string, value: string) {
   const box = $(sel) as HTMLInputElement;
@@ -40,7 +40,7 @@ describe("the headers policy input", () => {
 });
 
 describe("the drawer's upstream headers", () => {
-  it("shows last four only and saves the whole policy", async () => {
+  it("shows only that a value is set (no part of it) and saves the whole policy", async () => {
     const calls = installKitApi(clone(KITS.fresh), (url, body) => {
       if (url.includes("view=headers_policy")) return VIEW;
       if (url.includes("view=credentials")) return { server_id: SERVERS[0].id, credential_policy: "shared",
@@ -51,7 +51,7 @@ describe("the drawer's upstream headers", () => {
     });
     await render(<McpDrawer projectId="p1" actor="ceo" server={SERVERS[0] as never} crew={[]} onClose={() => {}}
                             onChanged={() => {}} onRemoved={() => {}} />);
-    expect($('[data-testid="kit-mcp-headers-secret-X-Tenant-Key"]')!.textContent).toContain("••••0042");
+    expect($('[data-testid="kit-mcp-headers-secret-X-Tenant-Key"]')!.textContent).toContain("set");
     expect(($('[data-testid="kit-mcp-headers-forward-agent"]') as HTMLInputElement).checked).toBe(true);
     await click('[data-testid="kit-mcp-headers-forward-run_id"]');
     await click('[data-testid="kit-mcp-headers-remove-X-Old"]');

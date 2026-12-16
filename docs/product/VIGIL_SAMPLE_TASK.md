@@ -51,6 +51,8 @@ The fields:
 - **`outputs.internal`** is the report in BOSS: HTML, JSON and Markdown in the run's folder, shown in Health & Reports. Confluence is off.
 - **The health objectives:** on the demo dashboard, the task is graded against the demo's own objectives. They are added when the task is saved: 99.5% availability, a 99% error objective, and the demo health skill.
 
+**Several dashboards in one task.** `signal_set_ids` takes a list (at most 10). The first dashboard is the primary one: its links, and its source by default. The run reads the signals of all of them, and each query is read once even when two dashboards chart it. The report adds a **By dashboard** section with each dashboard's findings, regions, problems and Sev2/Sev3 breaches. A task saved with the single `signal_set_id` reads as a one-item list. In the console, pick the other dashboards under *Also review in the same report*, or read several in **Start from a dashboard**.
+
 ## The trigger
 
 - **Schedule:** the task's weekly schedule (Mondays 06:00 UTC) starts a run for the 7 days that end then.
@@ -122,12 +124,11 @@ The task's shape stays the same. Only the source, the signal set and the regions
    - run it in streamable-HTTP mode with a Viewer service account, `--disable-write`, `--allowed-hosts` and a caller bearer token;
    - register it per person in the Operations project;
    - choose the **Grafana MCP** profile and **Detect** the datasource;
-   - grant its read tools to the Vigil agents;
-   - press **Test**.
+   - press **Test**. Vigil's agents get the server's tools automatically.
 
    The full steps are in `VIGIL_AGENTS.md` under *Use Grafana's official MCP server*.
 
-   The source uses each person's own connection. For scheduled runs, Vigil's agents need a standing Operations grant covering that connector. See *Reading metrics through a personal MCP connection* in `VIGIL_AGENTS.md`.
+   The source uses each person's own connection. Vigil's agents and your delegation, which scheduled runs use too, are set up for you when you register the server, connect your account, or create or run the task. See *Access with no setup* in `VIGIL_AGENTS.md`.
 2. **Import your dashboard.** Use **Start from a dashboard** with that source, or `POST /v1/vigil/signal-sets/import`. Each panel's Sev2/Sev3 lines become the signal's thresholds. Check *what we understood* for the region variable and the services.
 3. **Add your regions and groups.** Add them in Tasks › Regions. Keep the neutral group names, or use your own; the sample's selector is only `{"groups": [...]}`.
 4. **Make the task.** Use the sample's definition with your `signal_set_id`, `source_id` and `region_selector`. Keep `settings.noise.profile` and the weekly `schedule`, or change them.

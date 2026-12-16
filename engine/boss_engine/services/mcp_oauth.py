@@ -442,7 +442,7 @@ def prepare(begin: Begin, settings: Any, project_id: str, server_id: str, *, red
         oauth.update(client_id=cimd, client_source="cimd", client_redirect_uri=redirect_uri,
                      token_endpoint_auth_method="none")
         if current.get("client_source") == "dynamic":
-            secret_ref = {"secret_ref_id": None, "last4": None}
+            secret_ref = {"secret_ref_id": None}
     elif not manual and not reusable:
         client = register_client(meta, redirect_uri)
         oauth.update(client_id=client["client_id"], client_source="dynamic",
@@ -457,10 +457,10 @@ def prepare(begin: Begin, settings: Any, project_id: str, server_id: str, *, red
                                      name=f"mcp_{server['name']}_oauth_client",
                                      value=client["client_secret"], secret_kind="api_token",
                                      backend=default_secret_backend(settings), actor=actor)
-            secret_ref = {"secret_ref_id": written["secret_ref_id"],
-                          "last4": written.get("last4")}
+            # A REFERENCE ONLY (v1.5.3 security review): no part of the secret is kept here.
+            secret_ref = {"secret_ref_id": written["secret_ref_id"]}
         else:
-            secret_ref = {"secret_ref_id": None, "last4": None}
+            secret_ref = {"secret_ref_id": None}
     elif manual:
         oauth.setdefault("token_endpoint_auth_method",
                          "client_secret_basic" if auth.get("secret_ref_id") else "none")

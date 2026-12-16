@@ -22,7 +22,7 @@ import {
   taskRunsUrl, taskUrl, tasksUrl, timezoneSuspect, withSuspect,
   type RegionSelector, type ResolvedSelector, type SettingsView, type SignalDraft, type SignalSet, type SourceKind, type TaskDefinition,
   type HealthSkillItem, type TaskRun, type VigilGroup, type VigilRegion, type VigilSource, type VigilTask,
-  sourceProfilesUrl, sourceTestBody, sourceTestUrl, sourceTestWords, type DatasourceChoice, type SourceProfile, type SourceTestResult,
+  sourceProfilesUrl, sourceTestBody, sourceTestUrl, sourceTestWords, sourceUrl, pickableSources, type DatasourceChoice, type SourceProfile, type SourceTestResult,
 } from "../../lib/vigil";
 import { Btn, Card, Chip, Pill, ReadError, Spark, useHere, useVigilRead } from "./kit";
 import { DraftSheet } from "./skill-editor";
@@ -55,6 +55,8 @@ export type Draft = {
   dashboard: string;
   sourceId: string;
   signalSet: SignalSet | null;
+  /** More dashboards the same task reviews (v1.5.3: a task holds several signal sets). */
+  extraSets?: string[];
   selector: RegionSelector;
   schedule: Schedule;
   confluence: boolean;
@@ -78,7 +80,9 @@ export function definitionOf(d: Draft): TaskDefinition {
   const conf = d.confluence && d.confluenceSpace.trim()
     ? { space: d.confluenceSpace.trim(), ...(d.confluenceTitle.trim() ? { title: d.confluenceTitle.trim() } : {}) } : null;
   return {
-    name: d.name.trim(), description: d.purpose.trim(), signal_set_id: d.signalSet?.id ?? "", source_id: d.sourceId || undefined,
+    name: d.name.trim(), description: d.purpose.trim(), signal_set_id: d.signalSet?.id ?? "",
+    signal_set_ids: d.signalSet ? [d.signalSet.id, ...(d.extraSets ?? []).filter((x) => x !== d.signalSet?.id)] : [],
+    source_id: d.sourceId || undefined,
     region_selector: d.selector, health_model: { standard: true, skills: (d.skills ?? []).map((k) => ({ skill_key: k })) }, period: { days: d.periodDays, ...(d.stepSeconds ? { step_s: d.stepSeconds } : {}) },
     outputs: { internal: true, confluence: conf }, retention_days: d.retentionDays, budget_usd: d.budget,
     run_as: "service", approval: { publish: conf ? "person" : "auto" }, schedule: scheduleOf(d.schedule),
@@ -101,7 +105,7 @@ export function draftProblems(d: Draft): string[] {
 export function NewTask({ projectId, onClose, onCreated, prefill = null }: {
   projectId: string; actor: string; onClose: () => void; onCreated: (taskId: string) => void;
   /** From Start from a dashboard: the imported signal set, its source, the noise profile; opens at Try it. */
-  prefill?: { setId: string | null; sourceId: string | null; noise: string | null } | null;
+  prefill?: { setId: string | null; sourceId: string | null; noise: string | null; alsoSetIds?: string[] } | null;
 }) {
   const [step, setStep] = useState(prefill?.setId ? 4 : 0);
   const [done, setDone] = useState<Set<number>>(new Set());
@@ -122,7 +126,8 @@ export function NewTask({ projectId, onClose, onCreated, prefill = null }: {
     if (prefilled || !ss) return;
     setPrefilled(true);
     setDone(new Set([0, 1, 2, 3]));
-    patch({ signalSet: ss, sourceId: prefill?.sourceId || ss.source_id || "", selector: { all: true },
+    patch({ signalSet: ss, extraSets: (prefill?.alsoSetIds ?? []).filter((x) => x && x !== ss.id),
+            sourceId: prefill?.sourceId || ss.source_id || "", selector: { all: true },
             noise: prefill?.noise || null, name: `${ss.name}: weekly health` });
   }, [pre.data, prefilled]); // eslint-disable-line react-hooks/exhaustive-deps
   const next = () => { setDone((s) => new Set(s).add(step)); setStep((s) => Math.min(STEP_NAMES.length - 1, s + 1)); };
@@ -187,7 +192,7 @@ function SignalsStep({ d, patch }: StepProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const file = React.useRef<HTMLInputElement>(null);
-  const list = sources.data?.sources ?? [];
+  const list = pickableSources(sources.data?.sources, d.sourceId || null);
   const source = list.find((x) => x.id === d.sourceId) ?? null;
   // One source and none picked yet: pre-pick it (the import pattern's pre-picked chips).
   useEffect(() => { if (!d.sourceId && list.length === 1) patch({ sourceId: list[0].id }); }, [list.length]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -241,6 +246,21 @@ function SignalsStep({ d, patch }: StepProps) {
                       }}>{x.name} · {x.signal_count}</Chip>
               ))}
             </div>
+            {ss && (sets.data?.signal_sets ?? []).some((x) => x.id !== ss.id) ? (
+              <>
+                <span className="vg-sub" title="One task, one report, a section per dashboard; each query is read once">Also review in the same report</span>
+                <div className="vg-chips" data-testid="vg-new-extra-sets">
+                  {(sets.data?.signal_sets ?? []).filter((x) => x.id !== ss.id).map((x) => {
+                    const on = (d.extraSets ?? []).includes(x.id);
+                    return (
+                      <Chip key={x.id} on={on} testId={`vg-new-extra-${x.id}`}
+                            onClick={() => patch({ extraSets: on ? (d.extraSets ?? []).filter((y) => y !== x.id) : [...(d.extraSets ?? []), x.id] })}>
+                        {x.name} · {x.signal_count}</Chip>
+                    );
+                  })}
+                </div>
+              </>
+            ) : null}
           </div>
         ) : null}
         <p className="vg-note">Or import a Grafana dashboard: paste its URL to read through your Grafana or MCP source, or paste its JSON. BOSS reads its panels,
@@ -315,21 +335,29 @@ export function SourceTest({ sourceId }: { sourceId: string }) {
   );
 }
 
-export function AddSource({ onDone, defaultProject = "" }: { onDone: (sourceId: string | null) => void;
+/** Config keys the form rewrites (so an edit never keeps a stale tool name beside a datasource). */
+const EDIT_REPLACED = new Set(["dashboard_tool", "query_tool", "profile_options", "grafana_url"]);
+
+export function AddSource({ onDone, defaultProject = "", editing = null }: { onDone: (sourceId: string | null) => void;
   /** BOSS metrics' project, prefilled (the Operations project, where the demo fleet lands): never typed by hand. */
-  defaultProject?: string }) {
-  const [kind, setKind] = useState<SourceKind>("prometheus");
-  const [name, setName] = useState("");
-  const [url, setUrl] = useState("");
-  const [project, setProject] = useState(defaultProject);
-  const [server, setServer] = useState("");
-  const [grafanaUrl, setGrafanaUrl] = useState("");
-  const [profile, setProfile] = useState("standard");
-  const [dashboardTool, setDashboardTool] = useState("");
-  const [queryTool, setQueryTool] = useState("");
-  const [secret, setSecret] = useState("");
+  defaultProject?: string;
+  /** Edit this source in place (PATCH): the same form, its kind fixed (v1.5.3). */
+  editing?: VigilSource | null }) {
+  const c = (editing?.config ?? {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  const opts = (c.profile_options ?? {}) as Record<string, unknown>;
+  const [kind, setKind] = useState<SourceKind>(editing?.kind ?? "prometheus");
+  const [name, setName] = useState(editing?.name ?? "");
+  const [url, setUrl] = useState(str(c.base_url));
+  const [project, setProject] = useState(str(c.project_id) || defaultProject);
+  const [server, setServer] = useState(str(c.server_id));
+  const [grafanaUrl, setGrafanaUrl] = useState(str(c.grafana_url));
+  const [profile, setProfile] = useState(str(c.profile) || "standard");
+  const [dashboardTool, setDashboardTool] = useState(str(c.dashboard_tool));
+  const [queryTool, setQueryTool] = useState(str(c.query_tool));
+  const [secret, setSecret] = useState(str(editing?.secret_ref));
   const [busy, setBusy] = useState(false);
-  const [datasource, setDatasource] = useState("");
+  const [datasource, setDatasource] = useState(str(opts.datasource_uid));
   const [found, setFound] = useState<DatasourceChoice[] | null>(null);
   const [detecting, setDetecting] = useState(false);
   const [detectError, setDetectError] = useState<string | null>(null);
@@ -352,15 +380,24 @@ export function AddSource({ onDone, defaultProject = "" }: { onDone: (sourceId: 
           ...(needsDatasource ? { profile_options: { datasource_uid: datasource.trim() } }
             : { dashboard_tool: dashboardTool.trim(), query_tool: queryTool.trim() }) }
       : kind === "boss_floor" ? { project_id: project.trim() } : { base_url: url.trim() };
-    const got = await vgWrite<{ source: VigilSource }>("/v1/vigil/sources",
-      { name: name.trim(), kind, config, ...(kind !== "mcp" && secret.trim() ? { secret_ref: secret.trim() } : {}) }, `Add source ${name.trim()}`, "POST");
+    // Editing keeps what the form does not show (timeouts, rate limits, other profile options).
+    const kept = editing ? Object.fromEntries(Object.entries(c).filter(([k]) => !(k in config) && !EDIT_REPLACED.has(k))) : {};
+    const merged = editing && kind === "mcp" && needsDatasource ? { ...config, profile_options: { ...opts, datasource_uid: datasource.trim() } } : config;
+    const got = editing
+      ? await vgWrite<{ source: VigilSource }>(sourceUrl(editing.id),
+          { name: name.trim(), kind, config: { ...kept, ...merged }, ...(kind !== "mcp" && kind !== "boss_floor" ? { secret_ref: secret.trim() || null } : {}) },
+          `Save source ${name.trim()}`, "PATCH")
+      : await vgWrite<{ source: VigilSource }>("/v1/vigil/sources",
+          { name: name.trim(), kind, config, ...(kind !== "mcp" && secret.trim() ? { secret_ref: secret.trim() } : {}) }, `Add source ${name.trim()}`, "POST");
     setBusy(false);
     if (got.ok) onDone(got.body?.source?.id ?? null);
   };
   return (
     <div className="vg-card vg-pad vg-col" data-testid="vg-add-source">
       <div className="vg-chips">
-        {SOURCE_KINDS.map((k) => <Chip key={k.kind} on={kind === k.kind} title={k.tip} testId={`vg-source-kind-${k.kind}`} onClick={() => setKind(k.kind)}>{k.label}</Chip>)}
+        {SOURCE_KINDS.map((k) => <Chip key={k.kind} on={kind === k.kind} title={editing ? "A source's kind cannot change: add a new source of that kind" : k.tip}
+                                       disabled={Boolean(editing) && kind !== k.kind}
+                                       testId={`vg-source-kind-${k.kind}`} onClick={() => { if (!editing) setKind(k.kind); }}>{k.label}</Chip>)}
       </div>
       <div className="vg-form">
         <label className="field"><span>Name</span><input className="input" value={name} placeholder="Production Prometheus" data-testid="vg-source-name" onChange={(e) => setName(e.target.value)} /></label>
@@ -403,7 +440,7 @@ export function AddSource({ onDone, defaultProject = "" }: { onDone: (sourceId: 
       </div>
       <div className="vg-acts">
         <Btn icon={Check} primary permission="vigil:manage" busy={busy} testId="vg-source-save"
-             disabled={!name.trim() || (kind === "mcp" ? !(server.trim() && profile.trim() && (needsDatasource ? datasource.trim() : dashboardTool.trim() && queryTool.trim())) : kind === "boss_floor" ? !project.trim() : !url.trim())} onClick={save}>Add source</Btn>
+             disabled={!name.trim() || (kind === "mcp" ? !(server.trim() && profile.trim() && (needsDatasource ? datasource.trim() : dashboardTool.trim() && queryTool.trim())) : kind === "boss_floor" ? !project.trim() : !url.trim())} onClick={save}>{editing ? "Save source" : "Add source"}</Btn>
         <Btn icon={X} onClick={() => onDone(null)}>Cancel</Btn>
       </div>
     </div>
@@ -828,7 +865,7 @@ function ReviewStep({ d, patch, onCreated }: StepProps & { onCreated: (taskId: s
     <Card title="9 · Review" testId="vg-new-review">
       <dl className="vg-kv">
         <dt>Task</dt><dd><b>{d.name}</b>{d.purpose ? <div className="vg-s">{d.purpose}</div> : null}</dd>
-        <dt>Signals</dt><dd>{d.signalSet ? `${d.signalSet.name} · ${d.signalSet.signal_count} signals` : <span className="vg-s">none yet</span>}</dd>
+        <dt>Signals</dt><dd>{d.signalSet ? `${d.signalSet.name} · ${d.signalSet.signal_count} signals${(d.extraSets ?? []).length ? ` + ${(d.extraSets ?? []).length} more dashboard${(d.extraSets ?? []).length === 1 ? "" : "s"}` : ""}` : <span className="vg-s">none yet</span>}</dd>
         <dt>Regions</dt><dd>{selectorText(d.selector)}</dd>
         <dt>Health model</dt><dd data-testid="vg-review-model">{(d.skills ?? []).length
           ? `Standard + ${d.skills.length === 1 ? `skill ${d.skills[0]}` : `${d.skills.length} skills (${d.skills.join(", ")})`}`

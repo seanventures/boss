@@ -21,6 +21,7 @@ import {
 
 import { Drawer, DrawerSection, Empty, FindBox, Sheet, Skeleton } from "../infra/kit";
 import {
+  pickableSources, discoveredGroupName, HOLDING_GROUP, type DiscoverInto,
   REGION_STATUSES, STATUS_TONE, STATUS_WORD, TIER_WORDS, groupsUrl, parseRegionInput, pct, sourcesUrl, timezoneSuspect, validRegionKey, withSuspect,
   groupSamplesUrl, regionsUrl, ruleMatches, ruleText, tierLabel, trafficShares,
   type DiscoverResult, type GroupRule, type GroupSample, type RegionStatus, type VigilGroup, type VigilRegion, type VigilSource,
@@ -289,6 +290,8 @@ function AddRegionsSheet({ mode, known, onClose, onDone }: {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<DiscoverResult | null>(null);
   const file = useRef<HTMLInputElement>(null);
+  const groupsRead = useVigilRead<{ groups: VigilGroup[] }>(groupsUrl(), 300_000);
+  const groupList = groupsRead.data?.groups ?? [];
   const knownKeys = useMemo(() => new Set(known.map((r) => r.key)), [known]);
   const parsed = read ?? [];
   const invalid = parsed.filter((r) => !validRegionKey(r.key));
@@ -299,12 +302,26 @@ function AddRegionsSheet({ mode, known, onClose, onDone }: {
   const [sourceId, setSourceId] = useState("");
   const [label, setLabel] = useState("region");
   const [match, setMatch] = useState("");
+  // WHERE NEW REGIONS GO (v1.5.3): never a sample group's catch-all without asking. By default a
+  // new group for the day; or the "Newly discovered" holding group; or a group the person picks.
+  const [destMode, setDestMode] = useState<"new" | "holding" | "group">("new");
+  const [newName, setNewName] = useState(discoveredGroupName());
+  const [destGroup, setDestGroup] = useState("");
+  const into: DiscoverInto = destMode === "holding" ? { holding: true } : destMode === "group" ? { group: destGroup } : { new_group: newName.trim() || discoveredGroupName() };
+  const destReady = destMode !== "group" || Boolean(destGroup);
+  const [planned, setPlanned] = useState<DiscoverResult | null>(null);
+  const sourceBody = () => ({ source_id: sourceId, label: label.trim() || "region", ...(match.trim() ? { match: match.trim() } : {}), into });
   const fromSource = async () => {
     setBusy(true);
-    const got = await vgWrite<DiscoverResult>("/v1/vigil/regions/discover-from-source",
-      { source_id: sourceId, label: label.trim() || "region", ...(match.trim() ? { match: match.trim() } : {}) }, title, "POST", { quiet: true });
+    const got = await vgWrite<DiscoverResult>("/v1/vigil/regions/discover-from-source", { ...sourceBody(), preview: true }, title, "POST", { quiet: true });
     setBusy(false);
-    if (got.ok && got.body) { setResult(got.body); onDone(); }
+    if (got.ok && got.body) setPlanned(got.body);
+  };
+  const saveFromSource = async () => {
+    setBusy(true);
+    const got = await vgWrite<DiscoverResult>("/v1/vigil/regions/discover-from-source", sourceBody(), title, "POST", { quiet: true });
+    setBusy(false);
+    if (got.ok && got.body) { setResult(got.body); setPlanned(null); onDone(); }
   };
   const onFile = async (f: File | undefined) => {
     if (!f) return;
@@ -314,7 +331,7 @@ function AddRegionsSheet({ mode, known, onClose, onDone }: {
   };
   const add = async () => {
     setBusy(true);
-    const got = await vgWrite<DiscoverResult>("/v1/vigil/regions/discover", { values: chosen }, title, "POST", { quiet: true });
+    const got = await vgWrite<DiscoverResult>("/v1/vigil/regions/discover", { values: chosen, into }, title, "POST", { quiet: true });
     setBusy(false);
     if (got.ok && got.body) { setResult(got.body); onDone(); }
   };
@@ -323,20 +340,42 @@ function AddRegionsSheet({ mode, known, onClose, onDone }: {
       {result ? (
         <div className="vg-col" data-testid="vg-add-result">
           <p className="vg-note"><b>{result.added.length}</b> new region{result.added.length === 1 ? "" : "s"} added, {result.seen} already known
-            {result.invalid ? `, ${result.invalid} skipped (not a valid key)` : ""}. Group rules then moved {result.rules.changed}.</p>
+            {result.invalid ? `, ${result.invalid} skipped (not a valid key)` : ""}.
+            {result.into && result.added.length ? <> The new ones are in <b>{result.into.group}</b>{result.into.create ? " (a new group)" : ""}, held there until you move them.</> : null}
+            {result.rules.changed ? ` Group rules moved ${result.rules.changed} known region${result.rules.changed === 1 ? "" : "s"}.` : ""}</p>
           {result.added.length ? <div className="vg-tags">{result.added.map((k) => <span key={k} className="vg-tag">{k}</span>)}</div> : null}
           <div className="vg-acts"><Btn icon={ListChecks} primary onClick={onClose} testId="vg-add-done">Done</Btn></div>
         </div>
       ) : (
         <div className="vg-col">
+          <div className="vg-col" data-testid="vg-discover-into" style={{ gap: 6 }}>
+            <span className="vg-sub">New regions go into</span>
+            <div className="vg-chips">
+              <Chip on={destMode === "new"} testId="vg-into-new" onClick={() => setDestMode("new")}>A new group</Chip>
+              <Chip on={destMode === "holding"} testId="vg-into-holding" title="Park them until you decide" onClick={() => setDestMode("holding")}>{HOLDING_GROUP}</Chip>
+              <Chip on={destMode === "group"} testId="vg-into-group" onClick={() => setDestMode("group")}>A group I pick</Chip>
+            </div>
+            {destMode === "new" ? (
+              <label className="field"><span>Group name</span>
+                <input className="input" value={newName} data-testid="vg-into-name" onChange={(e) => setNewName(e.target.value)} /></label>
+            ) : destMode === "group" ? (
+              <div className="vg-chips" data-testid="vg-into-groups">
+                {groupList.map((g) => (
+                  <Chip key={g.name} on={destGroup === g.name} testId={`vg-into-group-${g.name}`}
+                        title={g.rule?.kind === "others" ? "This group's rule takes every region no other rule placed; you are choosing it on purpose" : undefined}
+                        onClick={() => setDestGroup(g.name)}>{g.name}{g.rule?.kind === "others" ? " · catch-all" : ""}</Chip>))}
+              </div>
+            ) : null}
+            <span className="vg-s">They are held in that group by hand: no group rule, and no catch-all such as "All other regions", moves them without you.</span>
+          </div>
           {mode === "discover" ? (
             <div className="vg-col" data-testid="vg-discover-source">
               <span className="vg-sub">Read the region label's values from a metric source</span>
               <div className="vg-chips">
-                {(sources.data?.sources ?? []).map((x) => (
+                {pickableSources(sources.data?.sources).map((x) => (
                   <Chip key={x.id} on={sourceId === x.id} testId={`vg-discover-source-${x.id}`} onClick={() => setSourceId(x.id)}>{x.name}</Chip>
                 ))}
-                {!(sources.data?.sources ?? []).length ? <span className="vg-s">No metric source yet: add one in New task › Signals, or paste the values below.</span> : null}
+                {!pickableSources(sources.data?.sources).length ? <span className="vg-s">No metric source yet: add one in New task › Signals, or paste the values below.</span> : null}
               </div>
               <div className="vg-form">
                 <label className="field" title="The label that names the region in your metrics"><span>Label</span>
@@ -345,8 +384,22 @@ function AddRegionsSheet({ mode, known, onClose, onDone }: {
                   <input className="input vg-mono" value={match} placeholder="^(us|eu|ap)-" onChange={(e) => setMatch(e.target.value)} /></label>
               </div>
               <div className="vg-acts">
-                <Btn icon={Broadcast} primary permission="vigil:manage" busy={busy} disabled={!sourceId} testId="vg-discover-run" onClick={fromSource}>Discover</Btn>
+                <Btn icon={Broadcast} primary={!planned} permission="vigil:manage" busy={busy && !planned} disabled={!sourceId || !destReady} testId="vg-discover-run"
+                     title="Reads the values and shows what would happen; nothing is saved yet" onClick={fromSource}>Discover</Btn>
               </div>
+              {planned ? (
+                <div className="vg-col" data-testid="vg-discover-plan" style={{ gap: 6 }}>
+                  <span className="vg-sub">
+                    <b>{planned.added.length}</b> new region{planned.added.length === 1 ? "" : "s"} {planned.added.length ? <>into <b>{planned.into?.group}</b>{planned.into?.create ? " (a new group)" : ""}</> : null}
+                    {" "}· {planned.seen} already known (their labels are refreshed){planned.invalid ? ` · ${planned.invalid} not a valid key` : ""}. Nothing is saved yet.</span>
+                  {planned.added.length ? <div className="vg-tags">{planned.added.slice(0, 60).map((k) => <span key={k} className="vg-tag">{k}</span>)}
+                    {planned.added.length > 60 ? <span className="vg-tag">+{planned.added.length - 60} more</span> : null}</div> : null}
+                  <div className="vg-acts">
+                    <Btn icon={Plus} primary permission="vigil:manage" busy={busy} testId="vg-discover-save" onClick={saveFromSource}>
+                      {planned.added.length ? `Add ${planned.added.length} region${planned.added.length === 1 ? "" : "s"}` : "Refresh the known regions"}</Btn>
+                  </div>
+                </div>
+              ) : null}
               <span className="vg-sub">Or paste the values yourself:</span>
             </div>
           ) : null}
@@ -368,8 +421,9 @@ function AddRegionsSheet({ mode, known, onClose, onDone }: {
           </div>
           {read ? (
             <div className="vg-col" data-testid="vg-add-preview">
-              <span className="vg-sub">
-                Found <b>{parsed.length}</b> · <b>{fresh.length}</b> new · {parsed.length - fresh.length - invalid.length} already in the catalogue
+              <span className="vg-sub" data-testid="vg-add-plan">
+                Found <b>{parsed.length}</b> · <b>{fresh.length}</b> new{fresh.length ? <>, into <b>{"group" in into ? into.group || "(pick a group)" : "holding" in into ? HOLDING_GROUP : into.new_group}</b></> : null}
+                {" "}· {parsed.length - fresh.length - invalid.length} already in the catalogue
                 {invalid.length ? <> · <span className="vg-err">{invalid.length} not a valid key</span></> : null}. Untick any to leave out.
               </span>
               <div className="vg-chips" style={{ maxHeight: 220, overflow: "auto" }}>
@@ -382,7 +436,7 @@ function AddRegionsSheet({ mode, known, onClose, onDone }: {
                 ))}
               </div>
               <div className="vg-acts">
-                <Btn icon={Plus} primary permission="vigil:manage" busy={busy} disabled={!chosen.length} testId="vg-add-confirm" onClick={add}>
+                <Btn icon={Plus} primary permission="vigil:manage" busy={busy} disabled={!chosen.length || !destReady} testId="vg-add-confirm" onClick={add}>
                   Add {chosen.length} region{chosen.length === 1 ? "" : "s"}
                 </Btn>
               </div>

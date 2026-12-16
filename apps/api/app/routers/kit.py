@@ -366,6 +366,21 @@ def build_kit_router(
             raise HTTPException(status_code=404, detail="MCP server not found.")
         return row
 
+    @router.post("/v1/mcp/servers/{server_id}/auto-review/revert")
+    @permit(P.MCP_SERVER_REVIEW, scope=Scope.project(body="project_id"))
+    def revert_auto_review(server_id: str, body: KitBody) -> dict[str, Any]:
+        """UNDO AUTO-REVIEW (v1.5.3): take back every read BOSS reviewed from the server's own
+        annotations, and its review of the server; BOSS never reviews it again
+        (vigil/read_review.py). A person's own tool choices stay."""
+        from boss_engine.vigil.read_review import revert
+
+        with begin(engine) as connection:
+            actor = require_write_actor(connection, body.project_id, body.actor, "pack_manage")
+            row = revert(connection, body.project_id, server_id, actor=actor)
+        if row is None:
+            raise HTTPException(status_code=404, detail="MCP server not found.")
+        return row
+
     @router.post("/v1/mcp/servers/{server_id}/policy")
     @permit(P.MCP_SERVER_REVIEW, scope=Scope.project(body="project_id"))
     def server_tool_policy(server_id: str, body: ToolPolicyBody) -> dict[str, Any]:

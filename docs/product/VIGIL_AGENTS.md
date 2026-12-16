@@ -18,9 +18,7 @@ Everything below is done in the console; no API call or CLI is needed.
    - BOSS checks the skill against the last 4 weeks of data and proposes it as a diff in the **Operations** project's Approvals.
    - **Another person approves it.** Separation of duties stops whoever proposed it from approving it; a single-person install records the exception. Until it is approved, the skill is not offered to tasks.
 5. **Create a task.** Tasks › **New task**: pick the signal set, the regions (groups or a selector), the health model (Standard plus any approved skills), then **Try it**. The dry run covers 3 regions and shows series, findings, problems and cost. Then choose when it runs (weekly, daily or on demand), where the report goes (HTML always; Confluence needs a connection and a person's approval), and how long its data is kept.
-6. **Give scheduled runs their authority.** Run now and Investigate act as you. A **scheduled** run acts under a standing grant:
-   1. In **My account › Agents for me**, give **Vigil Validator** and **Vigil Root Cause** a standing grant for the **Operations** project.
-   2. Open the task and press **Renew authority**. The task page then shows "Scheduled runs act under" with the grant's purpose, scope and end date.
+6. **Scheduled runs need no setup.** Run now and Investigate act as you. A **scheduled** run acts under the task owner's standing delegation, which BOSS makes for you when you create, edit or run the task (see *Access with no setup* below). The task page shows "Scheduled runs act under" with the grant's purpose, scope and end date. **Renew authority** is only needed if you revoked or narrowed that delegation yourself.
 7. **Pick the root-cause engine and model.** Tasks › Settings › Models: choose the validator's and the root-cause agent's engine and model separately; Codex is a good choice for root cause (see below). Settings › Data & parallelism › **Agent runs at once** sets how many runs each engine takes at once; a CLI engine signed in as one account defaults to 1.
 
 Then press **Run now** on the task. The run view shows each step, its time and cost, the regions as they finish, and a live run log. The report lands in Health & Reports.
@@ -221,9 +219,27 @@ version); each report records the health-model versions it used.
 
 Every answer is audited (`vigil.feedback`) and kept in the run folder (`feedback.jsonl`).
 
+## Access with no setup (v1.5.3)
+
+Vigil's agents get what a run over an MCP source needs without any configuration. Restrict anything you want; BOSS never undoes a restriction you make.
+
+- **Passports.** Vigil Validator and Vigil Root Cause are on the `vigil` Passport preset. It holds the baseline reads, plus invoking skills (a governed MCP read is a skill invocation) and seeing MCP servers. It holds nothing that writes. An install upgraded from 1.5.2 moves the two agents from `baseline` to `vigil` on upgrade. No other agent changes. If a person narrows a Passport, it becomes `custom` and is never widened again.
+- **MCP servers.** Every MCP server registered in the Operations project is granted to both agents automatically: when it is registered, when the agents are made, and on the periodic reconcile. The grant is the whole server, so tools added by a later resync are included. A write tool still waits for a person's approval at every call. Vigil only reads, so that approval never blocks a run. If you take a server off an agent, it stays off.
+- **Tool review.** When a person adds an MCP server to Operations, BOSS reviews, once, on the server's first tool list, every tool that the server's own annotations mark read-only (MCP `readOnlyHint: true`, or `x-boss-access: read`) as a read: tier 0, Allow. A tool is never reviewed this way if anything flags it as a write: `readOnlyHint: false`, `destructiveHint`, a write or catalog `x-boss-access`, a claimed tier above 0, a tier or an Ask/Off policy from the connector catalogue (or set at registration), a workstation inventory write, or an open "tool changed" review. Those tools, and tools with no annotation, stay on Ask behind a person's approval. Each reviewed read is pinned to its schema and description; a later change quarantines it until a person reviews it. A resync never reviews anything, and a tool that appears later waits for a person. The audit records "auto-reviewed from server annotations", the drawer says so, and **Undo auto-review** there takes it all back in one click (your own tool choices stay). Turn any tool Off or to Ask and a sync never changes it back. If you un-review the server, undo the auto-review or change its URL, BOSS never reviews it again; a person does. Only a server a person adds by hand in a signed-in session (the console, or the API with their own session) is reviewed this way: never one a chat, a workstation sync, an extension, an import, an agent acting for someone, or BOSS's seed registered.
+- **Read-only agents are offered reads only.** A Vigil Validator or Vigil Root Cause run is offered only the reviewed tier-0 reads of its servers: a write tool is not in its reach at all, so nothing in a ticket's text can get one held for somebody to release.
+- **Your account, your approval.** A write any agent is held on, on a server that signs in with each person's own account and called for that person through their delegation, is approved by that person only: never another approver, a Full-auto policy or dev autonomy.
+- **Your delegation.** When you register or connect your MCP account in Operations, create or edit a Vigil task, or press Run now or Rerun a period, BOSS gives you one standing delegation for both agents. It covers the Operations project, the agents' permissions (within your own access) and "use my connections" for your MCP servers in Operations. It is audited (`delegation.created`), listed in **My account › Agents for me**, and revocable there. Scheduled runs act under the task owner's delegation.
+- **When something is still missing,** BOSS repairs what it can. For example, it renews a delegation it made that has expired. Otherwise the run says what you must do, with a direct link. For example, it asks you to connect your account in Skills & MCP, or to give back a delegation you revoked. It never shows a bare 403.
+
 ## Reading metrics through a personal MCP connection
 
-Register the MCP server in the organization's Operations project and connect your own account. Grant the reviewed dashboard and metric-query tools to Vigil Validator, with read tier 0 and Allow. Select **Each person** on the connection. For unattended collection, give the Vigil workflow agents a standing Operations grant covering that connector under personal MCP delegation.
+Register the MCP server in the organization's Operations project, select **Each person** on the connection, and connect your own account. When you add it, the tools the server annotates as read-only are reviewed as reads for you; review any other read tool yourself (Review as read-only). Vigil's agents get the server and you get your delegation automatically (*Access with no setup* above).
+
+**A shared read-only connection.** Many teams connect Grafana once, with a shared read-only service account. Vigil reads through a **Shared** connection too, or **Each person, shared as fallback**. Two conditions apply:
+- the server is in the Operations project;
+- every tool Vigil calls is reviewed read-only (tier 0, Allow). A write tool is refused on every policy, and a Vigil agent run is offered reads only, whichever connection carries them.
+
+Each person's own connection is preferred when they have one. A shared read needs no personal delegation and no extra grant. The run still records whose it is: the person who started it, or the task owner for a scheduled run. The audit (`vigil.mcp.shared_read`) and the run log say "via shared connection <name>". A write held on a person's own account (Each person, or the fallback when it carries theirs) is approved by that person only. Scheduled collection runs under the task owner's standing delegation, which BOSS makes for them (*Access with no setup*).
 
 In the Vigil task setup, add an MCP metric source with the registered server ID, dashboard read tool and range-query tool. For Grafana's official MCP server, use the built-in `grafana_mcp` profile (see *Use Grafana's official MCP server*). Use the standard profile for tools that accept a dashboard UID and return timestamp/value series. Provider packages can register adapters in the Python entry-point group `boss.vigil.metric_profiles`. Install a trusted adapter on the API and workers, then enter its profile name on the source. Adapters translate dashboard definitions, requests and metric results. BOSS checks the account, agent's tool access and live grant at read time.
 
@@ -239,12 +255,12 @@ Most teams already run Grafana in front of Prometheus (or Mimir, Thanos or Victo
    - Start it with `--disable-write`, so no write tool is offered.
    - Start it with `--allowed-hosts`, listing the host name BOSS uses for it.
    - Require a caller bearer token. Keep the token in the server's own secret store or environment, never in a dashboard, a source or a report.
-2. **Register it per person.** In the Operations project (Skills & MCP), register the server and set its connection policy to **Each person**. Each person connects their own account. Review its tools and allow these read-only (tier 0) tools:
+2. **Register it per person.** In the Operations project (Skills & MCP), register the server and set its connection policy to **Each person**. Each person connects their own account. The read tools it annotates `readOnlyHint: true` are reviewed as reads (tier 0, Allow) for you; if your server version does not annotate them, review these as read-only yourself:
    - `get_dashboard_by_uid`
    - `query_prometheus`
    - `list_prometheus_label_values`
    - `list_datasources`
-3. **Grant the read tools to the Vigil agents.** Grant those four tools to Vigil Validator. For scheduled runs, give the Vigil workflow agents a standing Operations grant covering this connector (personal MCP delegation). BOSS checks the account, the agent's tool access and the live grant on every read.
+3. **Nothing to grant.** Vigil's agents get the server, and you get your delegation, when you register it or connect your account (*Access with no setup*). BOSS checks the account, the agent's tool access and the live grant on every read.
 4. **Add the metric source.** In Tasks › Signals › **Add a source**, choose **MCP**, the server, and the profile **Grafana MCP**.
    - Press **Detect**. It lists the server's Prometheus datasources, the Grafana default first. Pick one. Its UID is saved as `profile_options.datasource_uid`. It is never read from the environment.
    - The tools are filled in for you: `query_prometheus` reads metrics and `get_dashboard_by_uid` reads dashboards.

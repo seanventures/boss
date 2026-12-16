@@ -47,10 +47,16 @@ def _keys_for(kind: str) -> tuple[str, ...]:
 
 
 def _row(r: Mapping[str, Any]) -> dict[str, Any]:
+    archived = r.get("archived_at")
     return {"id": r["id"], "name": r["name"], "kind": r["kind"], "config": dict(r["config"] or {}),
             "has_secret": bool(r["secret_ref"]),
+            "archived": archived is not None,
+            "archived_at": archived.isoformat() if archived else None,
             "created_at": r["created_at"].isoformat() if r["created_at"] else None,
             "updated_at": r["updated_at"].isoformat() if r["updated_at"] else None}
+
+
+_COLUMNS = "id, name, kind, config, secret_ref, archived_at, created_at, updated_at"
 
 
 def org_of_project(connection: Any, project_id: str) -> Optional[str]:
@@ -149,25 +155,94 @@ def create(connection: Any, org_id: str, body: Mapping[str, Any], *, actor: str,
 
 def get(connection: Any, org_id: str, source_id: str) -> Optional[dict[str, Any]]:
     r = connection.execute(text(
-        "SELECT id, name, kind, config, secret_ref, created_at, updated_at FROM vigil_sources "
-        "WHERE org_id = :o AND id = :i"), {"o": org_id, "i": source_id}).mappings().first()
+        f"SELECT {_COLUMNS} FROM vigil_sources WHERE org_id = :o AND id = :i"),
+        {"o": org_id, "i": source_id}).mappings().first()
     return _row(r) if r else None
 
 
 def list_sources(connection: Any, org_id: str) -> list[dict[str, Any]]:
+    """Every source, archived ones too (``archived``), each with the live tasks that read it
+    (``used_by``: id and name), so a picker can leave archived ones out and a row can say who
+    would be affected."""
     rows = connection.execute(text(
-        "SELECT id, name, kind, config, secret_ref, created_at, updated_at FROM vigil_sources "
-        "WHERE org_id = :o ORDER BY name"), {"o": org_id}).mappings().all()
-    return [_row(r) for r in rows]
+        f"SELECT {_COLUMNS} FROM vigil_sources WHERE org_id = :o ORDER BY name"),
+        {"o": org_id}).mappings().all()
+    users = _users(connection, org_id)
+    return [{**_row(r), "used_by": users.get(r["id"], [])} for r in rows]
+
+
+def _users(connection: Any, org_id: str, source_id: Optional[str] = None
+           ) -> dict[str, list[dict[str, str]]]:
+    """The live (not archived) tasks whose current version reads each source."""
+    rows = connection.execute(text(
+        "SELECT v.definition->>'source_id' AS sid, t.id, t.name FROM vigil_task_versions v "
+        "JOIN vigil_tasks t ON t.id = v.task_id AND t.current_version = v.version "
+        "WHERE t.org_id = :o AND t.status <> 'archived'"
+        + (" AND v.definition->>'source_id' = :i" if source_id else "") + " ORDER BY t.name"),
+        {"o": org_id, "i": source_id}).mappings().all()
+    out: dict[str, list[dict[str, str]]] = {}
+    for r in rows:
+        out.setdefault(str(r["sid"]), []).append({"id": r["id"], "name": r["name"]})
+    return out
+
+
+def update(connection: Any, org_id: str, source_id: str, body: Mapping[str, Any], *,
+           actor: str, resolve: Optional[Callable] = None) -> dict[str, Any]:
+    """Edit a source in place (PATCH): its name, its config (checked by ``check_config`` exactly
+    as on create, the profile and its ``profile_options`` included) and its secret reference.
+    The kind never changes: a different kind is a different source."""
+    cur = connection.execute(text(
+        "SELECT kind, name, config, secret_ref FROM vigil_sources WHERE org_id = :o AND id = :i"),
+        {"o": org_id, "i": source_id}).mappings().first()
+    if cur is None:
+        raise SourceConfigError("no such source", 404)
+    kind = str(cur["kind"])
+    if "kind" in body and body["kind"] not in (None, kind):
+        raise SourceConfigError("a source's kind cannot change: add a new source of that kind")
+    name = str(body["name"]).strip() if body.get("name") is not None else str(cur["name"])
+    if not 1 <= len(name) <= 120:
+        raise SourceConfigError("a source needs a name (at most 120 characters)")
+    secret = (body.get("secret_ref") or None) if "secret_ref" in body else cur["secret_ref"]
+    config = body["config"] if body.get("config") is not None else dict(cur["config"] or {})
+    config = check_config(connection, org_id, kind, config, secret, resolve=resolve)
+    try:
+        with connection.begin_nested():
+            connection.execute(text(
+                "UPDATE vigil_sources SET name = :n, config = CAST(:c AS jsonb), "
+                "secret_ref = :s, updated_at = now() WHERE org_id = :o AND id = :i"),
+                {"o": org_id, "i": source_id, "n": name, "c": json.dumps(config), "s": secret})
+    except Exception as error:  # noqa: BLE001 — the unique name
+        if "unique" in str(error).lower() or "duplicate" in str(error).lower():
+            raise SourceConfigError("a source with that name exists", 409) from None
+        raise
+    return {**get(connection, org_id, source_id), "used_by": _users(connection, org_id,
+                                                                    source_id).get(source_id, [])}
+
+
+def set_archived(connection: Any, org_id: str, source_id: str, archived: bool, *,
+                 actor: str) -> dict[str, Any]:
+    """Archive (or restore) a source. An archived source is kept, and the tasks that read it
+    keep it, but a new task (or a task changed to another source and back) cannot pick it."""
+    done = connection.execute(text(
+        "UPDATE vigil_sources SET archived_at = CASE WHEN :a THEN COALESCE(archived_at, now()) "
+        "ELSE NULL END, archived_by = CASE WHEN :a THEN :who ELSE NULL END, updated_at = now() "
+        "WHERE org_id = :o AND id = :i"),
+        {"o": org_id, "i": source_id, "a": bool(archived), "who": str(actor)[:200]}).rowcount
+    if not done:
+        raise SourceConfigError("no such source", 404)
+    return {**get(connection, org_id, source_id), "used_by": _users(connection, org_id,
+                                                                    source_id).get(source_id, [])}
 
 
 def delete(connection: Any, org_id: str, source_id: str) -> bool:
-    used = connection.execute(text(
-        "SELECT 1 FROM vigil_task_versions v JOIN vigil_tasks t ON t.id = v.task_id "
-        "AND t.current_version = v.version WHERE t.org_id = :o AND t.status <> 'archived' "
-        "AND v.definition->>'source_id' = :i LIMIT 1"), {"o": org_id, "i": source_id}).first()
-    if used:
-        raise SourceConfigError("a task still reads this source", 409)
+    """Delete a source no live task reads; refused (409, naming them) while one does."""
+    users = _users(connection, org_id, source_id).get(source_id, [])
+    if users:
+        names = ", ".join(u["name"] for u in users[:3]) + (f" and {len(users) - 3} more"
+                                                           if len(users) > 3 else "")
+        raise SourceConfigError(
+            f"{len(users)} live task{'s' if len(users) != 1 else ''} read this source ({names}): "
+            "archive it instead, or move those tasks to another source first", 409)
     return connection.execute(text("DELETE FROM vigil_sources WHERE org_id = :o AND id = :i"),
                               {"o": org_id, "i": source_id}).rowcount > 0
 

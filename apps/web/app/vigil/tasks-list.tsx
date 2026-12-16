@@ -12,14 +12,14 @@
  * period (idempotent: one run per period and definition version), Dry run, Pause / Resume.
  */
 import React, { useState } from "react";
-import { ArrowLeft, ArrowCounterClockwise, ArrowRight, Flask, FlowArrow, Pause, Play, Plus, Repeat, ShieldCheck } from "@phosphor-icons/react";
+import { Archive, ArrowLeft, ArrowCounterClockwise, ArrowRight, Flask, FlowArrow, Pause, PencilSimple, Play, Plus, Repeat, ShieldCheck } from "@phosphor-icons/react";
 
 import { Empty, Skeleton } from "../infra/kit";
 import {
   periodText, selectorText, shortDate, taskRunsUrl, taskUrl, taskVersionsUrl, tasksUrl, workflowParams, workflowRunParams,
   type ScheduleAuthority, type StartedRun, type TaskRun, type VigilTask,
 } from "../../lib/vigil";
-import { Btn, Card, GradePill, Pill, ReadError, useHere, useVigilRead } from "./kit";
+import { Btn, Card, Chip, GradePill, Pill, ReadError, useHere, useVigilRead } from "./kit";
 import { countsText, useReport } from "./health-home";
 import { actorWords } from "../../lib/actor-words";
 import { useIdentity } from "../../components/identity/identity-provider";
@@ -27,13 +27,18 @@ import { vgWrite } from "./write";
 import { couldNot } from "../../lib/action-result";
 import { GettingStarted } from "./getting-started";
 import { SampleTaskCard } from "./sample-task";
+import { EditTask } from "./task-edit";
+import { ConfirmSheet } from "./sources";
 
 export function TasksTab({ selected, onRun, onNew, onSelect }: {
   projectId: string; selected: string | null; onRun: (runId: string | null, workflowRunId?: string | null) => void; onNew: () => void;
   onSelect: (taskId: string | null) => void;
 }) {
   const tasks = useVigilRead<{ tasks: VigilTask[] }>(tasksUrl(), 15_000);
+  const [showArchived, setShowArchived] = useState(false);
+  const archived = useVigilRead<{ tasks: VigilTask[] }>(showArchived ? `${tasksUrl()}?include_archived=true` : null, 60_000);
   const all = tasks.data?.tasks ?? [];
+  const gone = (archived.data?.tasks ?? []).filter((t) => t.status === "archived");
   if (tasks.loading) return <Skeleton testId="vg-tasks-loading" />;
   if (selected) return <TaskDetail taskId={selected} onBack={() => onSelect(null)} onRun={onRun} onChanged={tasks.refresh} />;
   return (
@@ -59,6 +64,20 @@ export function TasksTab({ selected, onRun, onNew, onSelect }: {
           </div>
         </section>
       )}
+      <div className="vg-head">
+        <Chip on={showArchived} testId="vg-tasks-show-archived" onClick={() => setShowArchived(!showArchived)}>Show archived</Chip>
+      </div>
+      {showArchived ? (
+        <section className="vg-card vg-pad" data-testid="vg-tasks-archived">
+          {gone.length ? gone.map((t) => (
+            <div key={t.id} className="vg-head" style={{ gap: 8 }} data-testid={`vg-archived-${t.id}`}>
+              <b>{t.name}</b><Pill tone="mut">Archived</Pill><span className="vg-s">v{t.version}</span>
+              <span className="vg-spacer" />
+              <Btn icon={ArrowRight} testId={`vg-archived-open-${t.id}`} onClick={() => onSelect(t.id)}>Open</Btn>
+            </div>
+          )) : <p className="vg-note">No archived task.</p>}
+        </section>
+      ) : null}
       <SampleTaskCard opsProjectId={all[0]?.project_id ?? null} onUsed={(id) => { tasks.refresh(); onSelect(id); }} />
     </div>
   );
@@ -167,6 +186,8 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
   const runs = useVigilRead<{ runs: TaskRun[] }>(taskRunsUrl(taskId), 10_000);
   const versions = useVigilRead<{ versions: { version: number; created_by: string; created_at: string | null }[] }>(taskVersionsUrl(taskId), 120_000);
   const [busy, setBusy] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [archiving, setArchiving] = useState(false);
   const viewer = useIdentity().me?.principal_id ?? null;
   const who = (actor: string | null | undefined) => actorWords(actor, null, viewer);
   const t = task.data?.task;
@@ -201,19 +222,47 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
         <a className="button secondary vg-sm" data-testid="vg-task-workflow" href={here(workflowParams(t.project_id))}
            title="The workflow every run of this task follows: its steps, versions and runs (Operations project)">
           <FlowArrow size={15} aria-hidden />View workflow</a>
-        <Btn icon={Play} primary permission="vigil:manage" busy={busy === "run"} testId="vg-task-run"
+        <Btn icon={Play} primary permission="vigil:manage" busy={busy === "run"} testId="vg-task-run" disabled={t.status === "archived"}
              onClick={() => act("run", `${taskUrl(t.id)}/run`, {}, "Run now", "Started for the latest period")}>Run now</Btn>
-        <Btn icon={Repeat} permission="vigil:manage" busy={busy === "rerun"} testId="vg-task-rerun"
+        <Btn icon={Repeat} permission="vigil:manage" busy={busy === "rerun"} testId="vg-task-rerun" disabled={t.status === "archived"}
              title="Run a past period again: one run per period and definition version, which takes the next report version" onClick={rerun}>Rerun a period</Btn>
-        <Btn icon={Flask} permission="vigil:manage" busy={busy === "dry"} testId="vg-task-dry"
+        <Btn icon={Flask} permission="vigil:manage" busy={busy === "dry"} testId="vg-task-dry" disabled={t.status === "archived"}
              title="A sample of 3 regions, nothing published, kept apart from the real reports"
              onClick={() => act("dry", `${taskUrl(t.id)}/dry-run`, { sample: 3 }, "Dry run", "Dry run started on 3 regions")}>Dry run</Btn>
-        {t.status === "paused"
+        {t.status === "archived" ? null : t.status === "paused"
           ? <Btn icon={Play} permission="vigil:manage" busy={busy === "resume"} testId="vg-task-resume"
                  onClick={() => act("resume", `${taskUrl(t.id)}/resume`, {}, "Resume", "Resumed: it runs on its schedule again")}>Resume</Btn>
           : <Btn icon={Pause} permission="vigil:manage" busy={busy === "pause"} testId="vg-task-pause"
                  onClick={() => act("pause", `${taskUrl(t.id)}/pause`, {}, "Pause", "Paused: no scheduled runs until resumed")}>Pause</Btn>}
+        {t.status === "archived" ? (
+          <Btn icon={ArrowCounterClockwise} permission="vigil:manage" busy={busy === "restore"} testId="vg-task-restore"
+               onClick={() => act("restore", `${taskUrl(t.id)}/restore`, {}, "Restore", "Restored, paused: resume it to run on its schedule")}>Restore</Btn>
+        ) : (
+          <>
+            <Btn icon={PencilSimple} permission="vigil:manage" testId="vg-task-edit-btn" onClick={() => setEditing(true)}
+                 title="Name, regions, signal set, schedule, noise, outputs and root cause: saved as a new version">Edit</Btn>
+            <Btn icon={Archive} permission="vigil:manage" testId="vg-task-archive" onClick={() => setArchiving(true)}
+                 title="Stop it and take it off the task list; its runs and reports stay">Archive</Btn>
+          </>
+        )}
       </div>
+      {t.status === "archived" ? (
+        <p className="vg-note" role="status" data-testid="vg-task-archived">Archived: it does not run, and it is not in the task list or Getting started.
+          Its runs and reports stay. Restore brings it back paused.</p>
+      ) : null}
+      {t.source?.archived ? (
+        <p className="vg-err" role="status" data-testid="vg-task-source-archived">It reads <b>{t.source.name}</b>, an archived metric source. It keeps running on it;
+          restore the source in Signals › Metric sources, or Edit the task to pick another.</p>
+      ) : null}
+      {editing ? <EditTask task={t} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); refresh(); }} /> : null}
+      {archiving ? (
+        <ConfirmSheet title={`Archive ${t.name}?`} testId="vg-task-archive-confirm" confirm="Archive" busy={busy === "archive"}
+                      onConfirm={async () => { await act("archive", `${taskUrl(t.id)}/archive`, {}, "Archive", "Archived: it no longer runs"); setArchiving(false); }}
+                      onClose={() => setArchiving(false)}>
+          Its schedule stops and it leaves the task list and Getting started. Its {(runs.data?.runs ?? []).length} run(s) and their reports stay.
+          You can restore it from Tasks › Show archived; it comes back paused.
+        </ConfirmSheet>
+      ) : null}
       <div className="vg-row">
         <Card title="What it covers" testId="vg-task-def">
           <dl className="vg-kv">

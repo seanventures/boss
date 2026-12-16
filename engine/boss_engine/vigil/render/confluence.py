@@ -66,6 +66,12 @@ def render(doc: Mapping[str, Any]) -> str:
             f"<th>{_e(c)}</th>" for c in br.SPIKE_COLUMNS) + "</tr>" + "".join(
             "<tr>" + "".join(f"<td>{_e(v)}</td>" for v in r) + "</tr>" for r in spikes)
             + "</tbody></table>")
+    sections = br.section_rows(doc)
+    if sections:
+        out.append(f"<h2>{_e(br.SECTIONS_HEADING)}</h2><table><tbody><tr>" + "".join(
+            f"<th>{_e(c)}</th>" for c in br.SECTION_COLUMNS) + "</tr>" + "".join(
+            "<tr>" + "".join(f"<td>{_e(v)}</td>" for v in r) + "</tr>" for r in sections)
+            + "</tbody></table>")
     out.append("<h2>Region groups</h2><table><tbody><tr><th>Group</th><th>Grade</th>"
                "<th>Score</th><th>Worst region</th><th>Data plane</th><th>Control plane</th></tr>")
     for g in doc["groups"]:
