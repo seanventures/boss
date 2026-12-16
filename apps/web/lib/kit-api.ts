@@ -101,6 +101,8 @@ export const mcpApi = {
     write<McpServer>("/api/mcp", { action: "update", project_id: projectId, actor, server_id: serverId, changes }, "Save"),
   review: (projectId: string, actor: string, serverId: string) =>
     write<McpServer>("/api/mcp", { action: "review", project_id: projectId, actor, server_id: serverId }, "Mark reviewed"),
+  revertAutoReview: (projectId: string, actor: string, serverId: string) =>
+    write<McpServer>("/api/mcp", { action: "revert_auto_review", project_id: projectId, actor, server_id: serverId }, "Undo auto-review"),
   remove: (projectId: string, actor: string, serverId: string, releaseGrants: boolean) =>
     write<Record<string, never>>("/api/mcp", { action: "delete", project_id: projectId, actor, server_id: serverId, release_grants: releaseGrants }, "Remove"),
   policy: (projectId: string, actor: string, serverId: string, tool: string, policy: string) =>

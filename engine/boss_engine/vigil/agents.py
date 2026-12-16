@@ -363,7 +363,8 @@ def _drive(connection: Any, app_settings: Any, project_id: str, *, role: str, en
             max_steps=max_steps, produces=list(produces), skills=scope_skills,
             mcp=list(mcp) if mcp is not None else None, mcp_only_named=mcp is not None,
             route_ref={k: str(v) for k, v in (ref or {}).items() if v},
-            engine_pin=engine_pin(role, engine, model))
+            engine_pin=engine_pin(role, engine, model),
+            mcp_reads_only=role in READ_ONLY_ROLES)
     except agent_steps.AgentStepError as error:
         raise AgentError(str(error)) from error
     summary = str(got.get("summary") or "")

@@ -23,6 +23,10 @@ What a run over an MCP metric source needs, and where each piece comes from now:
      grant: audited (delegation.created), listed in My account › Agents for me, revocable there.
      Scheduled runs act under the task owner's (the schedule is linked to it).
 
+  4. THE TOOL REVIEW. When a person adds a server in Operations, the reads its own annotations
+     declare (and nothing flags as a write) are reviewed as reads, once; every other tool waits
+     for a person (vigil/read_review.py).
+
 RESTRICTING IS RESPECTED, NEVER UNDONE. A Passport a person narrows is `custom` and the upgrade
 never widens it. A server a person takes off an agent is recorded (seed_exclusions) and never
 granted back. A delegation BOSS made that the person revoked or narrowed is never re-made: the run
@@ -103,6 +107,8 @@ def grant_servers(connection: Any, project_id: str, *, actor: str = "vigil",
     from ..services import agents, seed_exclusions
     from . import agents as va
 
+    if not is_operations(connection, project_id):
+        return []            # only the Operations project's servers go to Vigil's agents
     keys = role_keys or [va.ROLES[r]["key"] for r in RUN_ROLES]
     present = set(connection.execute(text(
         "SELECT role_key FROM roles WHERE project_id = :p AND role_key = ANY(:k)"),

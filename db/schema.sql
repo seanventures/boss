@@ -19544,6 +19544,24 @@ CREATE TABLE IF NOT EXISTS vigil_run_groups (
 CREATE INDEX IF NOT EXISTS idx_vigil_run_groups_group ON vigil_run_groups (group_name);
 -- END Operation Vigil S4 -----------------------------------------------------------------------
 
+-- v1.5.3 (Vigil MCP access, security review): NO PART OF AN MCP SECRET IS KEPT where an API answer
+-- is read from. A server's auth (a bearer/header token's or an OAuth client secret's last four),
+-- its headers policy's secret headers, and a gateway token's row kept a last four; new writes keep
+-- none (mcp_registry, mcp_oauth.prepare, mcp_headers_policy, mcp_curated_gateways). The old values
+-- are cleared here. Idempotent: each statement touches only rows that still hold one.
+UPDATE mcp_servers SET auth = auth - 'last4' WHERE auth ? 'last4';
+UPDATE mcp_servers SET auth = jsonb_set(auth, '{oauth}', (auth->'oauth') - 'last4')
+  WHERE jsonb_typeof(auth->'oauth') = 'object' AND (auth->'oauth') ? 'last4';
+UPDATE mcp_servers m SET headers_policy = jsonb_set(m.headers_policy, '{secret_headers}', (
+    SELECT COALESCE(jsonb_object_agg(k, CASE WHEN jsonb_typeof(v) = 'object' THEN v - 'last4' ELSE v END),
+                    '{}'::jsonb)
+    FROM jsonb_each(m.headers_policy->'secret_headers') AS e(k, v)))
+  WHERE jsonb_typeof(m.headers_policy->'secret_headers') = 'object'
+    AND EXISTS (SELECT 1 FROM jsonb_each(m.headers_policy->'secret_headers') AS e(k, v)
+                WHERE jsonb_typeof(v) = 'object' AND v ? 'last4');
+UPDATE mcp_gateway_tokens SET last4 = '' WHERE last4 <> '';
+-- END v1.5.3 secret parts ----------------------------------------------------------------------
+
 -- ── THE BACKUP ROLE RUNS NO SECURITY DEFINER FUNCTION (keep this block LAST) ─────────────────────
 -- boss_backup (engine/boss_engine/db_roles.py) dumps the database: it reads every row (BYPASSRLS,
 -- pg_read_all_data) and must write none. A SECURITY DEFINER function runs as its owner, so one it

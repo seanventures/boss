@@ -9,7 +9,7 @@
 import { GatedButton, useGate } from "../../components/gated";
 import React, { useState } from "react";
 import { useIdentityVersion } from "../../lib/use-agent-identities";
-import { DotsThree, Star, SlidersHorizontal, ArrowsClockwise } from "@phosphor-icons/react";
+import { DotsThree, Star, SlidersHorizontal, ArrowsClockwise, ArrowCounterClockwise } from "@phosphor-icons/react";
 import { hasPublishedReads, McpAgentSetup } from "./mcp-agent-setup";
 import { McpConnectionView, sourceName } from "./mcp-connection-view";
 import type { McpInventoryEntry } from "../../lib/kit-api";
@@ -96,6 +96,10 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
     Number(recommended.has(b.role_key)) - Number(recommended.has(a.role_key))
     || agentName(a.role_key).localeCompare(agentName(b.role_key)));
 
+  // v1.5.3: in Operations, BOSS reviews the reads a server's own annotations declare (vigil/read_review.py).
+  const autoReview = (server.provenance?.auto_review ?? null) as { server?: boolean; tools?: Record<string, string> } | null;
+  const autoTools: Record<string, string> = autoReview?.tools ?? {};
+  const autoReviewed = Object.values(autoTools).includes("read") && !(autoReview as { reverted_by?: string } | null)?.reverted_by;
   const tools: KitTool[] = server.tools.map((t) => {
     const tier = Math.max(toolTier(server, t.name), ["catalog", "write"].includes(t["x-boss-access"] ?? "") ? 2 : 0) as 0 | 1 | 2 | 3;
     return { ref: `mcp:${server.name}.${t.name}`, label: t.name, tier,
@@ -276,11 +280,31 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
             <ReviewRow server={{ server_id: server.id, name: server.name, url: server.url }} projectId={projectId} actor={actor}
                        tools={tools} onReviewed={() => onChanged()} />
           ) : null}
+          {autoReviewed ? (
+            <div className="kit-actions" data-testid="kit-mcp-auto-reviewed">
+              <span className="kit-faint"
+                    data-tip="When this server was added, BOSS reviewed the tools its own annotations mark read-only, and nothing flags as a write, as reads (tier 0, Allow). Every other tool waits for approval. Turn any tool Off or to Ask here; a sync never changes it back.">
+                Reads auto-reviewed from server annotations
+              </span>
+              <GatedButton permission="mcp_server:review" type="button" className="kit-btn" disabled={busy}
+                data-testid="kit-mcp-auto-review-undo"
+                title="Take back every read BOSS reviewed here, and its review of the server. Your own tool choices stay."
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    const result = await mcpApi.revertAutoReview(projectId, actor, server.id);
+                    if (!result.ok) { setError({ field: null, message: result.error }); return; }
+                    onChanged();
+                  } finally { setBusy(false); }
+                }}><ArrowCounterClockwise size={16} aria-hidden="true" />Undo auto-review</GatedButton>
+            </div>
+          ) : null}
           {tools.length === 0 ? <div className="kit-faint">No tools yet</div> : null}
           {tools.map((t) => (
             <div key={t.ref} className="kit-tool" data-testid={`kit-tool-${t.ref}`}>
               <span className="kit-tool-label" data-tip={server.tools.find((x) => x.name === t.label)?.description || t.label}>{t.label}</span>
               <RiskDot tier={t.tier} />
+              {autoTools[t.label] === "read" ? <small data-testid={`kit-tool-auto-${t.ref}`} data-tip="Auto-reviewed from server annotations">auto</small> : null}
               {server.tools.find(x => x.name === t.label)?.["x-boss-access"] === "catalog"
                 ? <small>Available in provider · needs workstation grant</small>
                 : <PolicySeg tool={t} permission="mcp_server:review" onPick={(p) => void pick(t, p)} />}

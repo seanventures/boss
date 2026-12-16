@@ -407,6 +407,63 @@ def _server_is_development(server: dict[str, Any]) -> bool:
     return is_local_address(server.get("url") or server.get("endpoint") or "")
 
 
+def _own_account_not_approved(connection: Connection, project_id: str,
+                              decision_id: Optional[str],
+                              pending: Optional[dict[str, Any]] = None) -> Optional[str]:
+    """Checked again ON RESUME, whoever resumes it (the worker included): a held call the loop
+    marked as running on a person's own account (connection_credentials.own_account_mark) runs
+    only if THAT person approved it. The mark is on the pending call and on its decision; either
+    is enough. Why not, or None."""
+    marked = str((pending or {}).get("account_owner") or "")
+    if not decision_id:
+        if marked:
+            from .connection_credentials import OWN_ACCOUNT_REFUSAL
+
+            return OWN_ACCOUNT_REFUSAL.format(who=marked)
+        return None
+    if pending is not None and not marked:
+        return None
+    row = connection.execute(text(
+        "SELECT approved_by, recommendation FROM decisions WHERE id = :d AND project_id = :p"),
+        {"d": str(decision_id), "p": project_id}).mappings().first()
+    if row is None:
+        return None
+    rec = row["recommendation"]
+    if isinstance(rec, str):
+        try:
+            rec = json.loads(rec)
+        except ValueError:
+            rec = {}
+    owner = str((rec or {}).get("account_owner") or "") if isinstance(rec, dict) else ""
+    owner = owner or marked
+    if owner and str(row["approved_by"] or "") != owner:
+        from .connection_credentials import OWN_ACCOUNT_REFUSAL
+
+        return OWN_ACCOUNT_REFUSAL.format(who=owner)
+    return None
+
+
+def _reads_only(step: Any) -> bool:
+    """A bounded run whose agent is read-only (Operation Vigil's validator and root cause): it is
+    offered, and may run, only reviewed tier-0 reads (v1.5.3 security review)."""
+    return isinstance(step, dict) and bool(step.get("mcp_reads_only"))
+
+
+def _is_offered_read(server: dict[str, Any], tool: dict[str, Any]) -> bool:
+    """A reviewed, tier-0, Allow tool that neither BOSS nor the server calls a write — what
+    mcp_read_tools._available offers, judged on the LIVE tool as well as the stored one."""
+    from .mcp_registry import declares_not_read_only, needs_person, tool_quarantined
+
+    name = str(tool.get("name") or "")
+    if not name or needs_person(server) or tool_quarantined(server, name):
+        return False
+    if tool.get("x-boss-access") in ("write", "catalog"):
+        return False
+    if declares_not_read_only(server, name) or declares_not_read_only({"tools": [tool]}, name):
+        return False
+    return _mcp_tool_risk(server, tool) == 0 and _mcp_tool_policy(server, tool) == "allow"
+
+
 def _mcp_tool_risk(server: dict[str, Any], tool: dict[str, Any]) -> int:
     # mcp_registry.tool_tier is the one statement of this rule. This had its own copy, which let
     # a tool's self-declared tier REPLACE the operator's blanket tier for the server — so the
@@ -2423,7 +2480,14 @@ def _execute_approved(connection: Connection, settings: Settings, run: dict, run
                 )
             except Exception:
                 tool = None
-        if server is None or tool is None:
+        owner_refusal = _own_account_not_approved(connection, project_id, decision_id, pending)
+        if owner_refusal:
+            result = {"status": "denied", "reason": owner_refusal}
+        elif (server is not None and tool is not None and _reads_only(scope)
+                and not _is_offered_read(server, tool)):
+            result = {"status": "denied",
+                      "reason": "this agent is read-only: it may only run reviewed reads"}
+        elif server is None or tool is None:
             result = {
                 "status": "denied",
                 "reason": "MCP server or tool is no longer enabled and available",
@@ -2581,12 +2645,17 @@ def _hold_for_untrusted_content(
     if name in mcp_map:
         server, tool = mcp_map[name]
         tool_name = str(tool.get("name") or "tool")
+        from .connection_credentials import own_account_mark
+
         recommendation.update({
             "kind": "mcp", "server_id": server["id"], "tool_name": tool_name,
+            **own_account_mark(connection, project_id, server),
         })
         pending: dict[str, Any] = {
             "kind": "mcp", "tool": name, "server_id": server["id"],
             "tool_name": tool_name, "args": args, "step": step,
+            **{k: v for k, v in recommendation.items()
+               if k in ("account_owner", "account_grant_id")},
         }
     elif name in skill_map:
         skill = skill_map[name]
@@ -3415,6 +3484,12 @@ class AgentStepToolSet:
                 if _mcp_tool_policy(server, t) == "off":
                     # TURNED OFF IN SKILLS & MCP: never offered, so the model cannot even ask.
                     continue
+                if (bounded and _reads_only(finalize_ctx["agent_step"])
+                        and not _is_offered_read(server, t)):
+                    # A READ-ONLY AGENT IS OFFERED READS ONLY (v1.5.3 security review): a write
+                    # on a person's account is never in reach of a Vigil run, so nothing a
+                    # ticket's text says can get one held for somebody to release.
+                    continue
                 ns = _unique_tool_name(
                     "mcp_" + _slug(server["name"]) + "_" + _slug(tool_name),
                     occupied,
@@ -3808,7 +3883,13 @@ class AgentStepToolSet:
             from .mcp_registry import tool_quarantined
 
             quarantined = tool_quarantined(server, tool_name)
+            # ON A PERSON'S OWN ACCOUNT (v1.5.3 security review): only that person approves —
+            # never another approver, a policy, or dev autonomy (connection_credentials).
+            from .connection_credentials import own_account_mark
+
+            own_account = own_account_mark(connection, project_id, server)
             if (asks and getattr(self, "dev_autonomy", False) and risk <= min(threshold, 2)
+                    and not own_account
                     and chosen not in ("ask", "off") and not (screen_hold and risk >= 2)
                     and tool.get("x-boss-access") != "write" and _server_is_development(server)):
                 if not quarantined:
@@ -3837,6 +3918,8 @@ class AgentStepToolSet:
                         **({"unreviewed_server": True} if unreviewed or quarantined else {}),
                         **({"explicit_stop": "set to ask a person each time in Skills & MCP"}
                            if chosen == "ask" else {}),
+                        # Last, so nothing above can replace whose account it is.
+                        **own_account,
                     },
                     {},
                     "agent_mcp_requires_approval",
@@ -3862,6 +3945,7 @@ class AgentStepToolSet:
                     "args": args,
                     "decision_id": decision_id,
                     "step": step,
+                    **own_account,
                 }
                 emit_event(
                     connection,
