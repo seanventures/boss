@@ -225,12 +225,13 @@ def test_a_unitless_share_panel_reads_its_scale_from_the_values():
     assert gi.share_hint("Requests/s", "sum(rate(x[5m]))") is None
 
 
-def test_sev_percent_on_a_unitless_0_1_panel_becomes_a_fraction():
+def test_sev_percent_on_a_0_1_share_panel_becomes_a_fraction():
     from boss_engine.vigil.series import resolve_units
 
     key = SeriesKey("hit", "r1")
     t = 1_000_000 + 300 * np.arange(10)
-    s = make_series(key, SignalMeta(kind="other", sev2=5.0), 300, t, np.full(10, 0.3))
+    s = make_series(key, SignalMeta(kind="other", unit="share", sev2=5.0), 300, t,
+                    np.full(10, 0.3))                 # the title or query said "%" / "ratio"
     (r,), _ = resolve_units([s])
     assert r.meta.sev2 == 0.05
     big = s.copy(v=np.full(10, 30.0))                 # values past 1: the line stays as written

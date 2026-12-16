@@ -91,6 +91,13 @@ class GroupResult:
     resolved: list[dict]               # previous problems with no match: id, signature, end
 
 
+def _canon_member(m: str) -> str:
+    from .series import canonical_signal_id
+
+    sig, sep, rest = str(m).partition("|")
+    return canonical_signal_id(sig) + sep + rest
+
+
 def member_sig(f: Finding) -> str:
     return f"{f.key.signal}|{f.key.service or ''}|{f.key.region or ''}|{f.direction}"
 
@@ -310,7 +317,8 @@ def _lifecycle(problems: list[Problem], previous: Sequence[Mapping], gap: int,
         mine = set(p.members)
         best, best_j = None, 0.0
         for k, q in enumerate(prev):
-            theirs = set(q.get("members") or [])
+            # members stored before duplicate ids became label-safe say "x~2": read as "x__2"
+            theirs = {_canon_member(x) for x in q.get("members") or []}
             if not theirs:
                 continue
             j = len(mine & theirs) / len(mine | theirs)

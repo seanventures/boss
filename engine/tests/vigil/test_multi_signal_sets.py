@@ -25,13 +25,13 @@ HOSTS = {"id": "vss_hosts0001", "name": "Hosts", "version": 1, "region_variable"
 
 def test_the_union_reads_each_query_once_and_keeps_every_set():
     signals, sections = union_signals([GW, HOSTS])
-    assert [s["id"] for s in signals] == ["rps", "errors", "errors~2", "cpu"]
+    assert [s["id"] for s in signals] == ["rps", "errors", "errors__2", "cpu"]
     by = {s["id"]: s for s in signals}
     assert by["rps"]["set_ids"] == ["vss_gateway01", "vss_hosts0001"]
-    assert by["errors~2"]["query"] == "sum(rate(node_errors_total[5m]))"
+    assert by["errors__2"]["query"] == "sum(rate(node_errors_total[5m]))"
     assert by["cpu"]["region_variable"] == "region"
     assert [(s["name"], s["signals"]) for s in sections] == [
-        ("API GW · DP", ["rps", "errors"]), ("Hosts", ["rps", "errors~2", "cpu"])]
+        ("API GW · DP", ["rps", "errors"]), ("Hosts", ["rps", "errors__2", "cpu"])]
 
 
 DC = {**HOSTS, "id": "vss_dc0000001", "name": "Datacenters", "region_variable": "dc",
@@ -42,7 +42,7 @@ def test_a_signal_query_uses_its_own_sets_region_variable():
     signals, _ = union_signals([GW, DC])
     by = {s["id"]: s for s in signals}
     # Another region variable is another signal (it is read with other dims), never merged.
-    assert by["rps~2"]["set_ids"] == ["vss_dc0000001"] and by["rps"]["set_ids"] == ["vss_gateway01"]
+    assert by["rps__2"]["set_ids"] == ["vss_dc0000001"] and by["rps"]["set_ids"] == ["vss_gateway01"]
     cpu = next(s for s in signals if s["id"] == "cpu")
     sq = pl.signal_query(cpu, "eu-west-1", {"region_variable": "region",
                                            "variables": {"dc": "$__all"}})
@@ -97,8 +97,8 @@ def test_the_same_query_with_other_lines_stays_two_signals_each_judged_by_its_ow
          "signals": [{**a["signals"][0], "threshold": {"sev2": 2.0, "sev3": 1.0,
                                                        "direction": "up"}}]}
     signals, sections = union_signals([a, b])
-    assert [(s["id"], s["threshold"]["sev2"]) for s in signals] == [("p99", 0.5), ("p99~2", 2.0)]
-    assert [x["signals"] for x in sections] == [["p99"], ["p99~2"]]
+    assert [(s["id"], s["threshold"]["sev2"]) for s in signals] == [("p99", 0.5), ("p99__2", 2.0)]
+    assert [x["signals"] for x in sections] == [["p99"], ["p99__2"]]
     same, _ = union_signals([a, {**a, "id": "vss_copy00001", "name": "Copy"}])
     assert len(same) == 1 and same[0]["set_ids"] == ["vss_strict001", "vss_copy00001"]
     # Each is detected against its own lines: the threshold detector reads the signal's meta.
@@ -111,6 +111,6 @@ def test_the_same_query_with_other_lines_stays_two_signals_each_judged_by_its_ow
                           "line": 1.0, "duration_s": 600, "start": 100, "end": 700,
                           "severity": 90, "key": {"signal": sig, "region": "eu-west-1"}}
     doc = _doc({"signal_sets": sections, "signals": signals, "regions": []},
-               [f("f1", "p99"), f("f2", "p99~2"), f("f3", "p99~2")])
+               [f("f1", "p99"), f("f2", "p99__2"), f("f3", "p99__2")])
     assert [(x["name"], x["findings"]) for x in doc["signal_set_sections"]] == [
         ("Strict", 1), ("Lenient", 2)]

@@ -844,7 +844,10 @@ def _check_series_override(path: str, ov: Any, p: list[str]) -> None:
 
 
 def _matches(m: Mapping[str, Any], key: SeriesKey) -> bool:
-    if m.get("signal") != key.signal:
+    from .series import canonical_signal_id
+
+    # Overrides and exclusions stored before duplicate ids became label-safe name "x~2".
+    if canonical_signal_id(m.get("signal")) != canonical_signal_id(key.signal):
         return False
     if m.get("region") is not None and m["region"] != key.region:
         return False

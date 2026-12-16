@@ -398,9 +398,10 @@ def resolve_units(series: Sequence[Series], baseline: Optional[Sequence[Series]]
 
     - a ``share`` series is ``percentunit`` when its values (report and baseline) stay in 0-1,
       ``percent`` when they stay in 0-100, and unitless otherwise;
-    - on a series with no unit (or 0-1 share) whose values stay in 0-1, Sev lines of which one
-      is above 1 (and none above 100) were written as percentages ("Sev2 > 5%, Sev3 > 1%"):
-      they become 0.05 and 0.01.
+    - on such a share whose values stay in 0-1 (only then: a title or query said "%" or
+      "ratio"), Sev lines of which one is above 1 (and none above 100) were written as
+      percentages ("Sev2 > 5%, Sev3 > 1%"): they become 0.05 and 0.01. A series with no unit
+      and no such hint keeps its lines as written.
 
     Returns new lists; series that need nothing are passed through."""
     from dataclasses import replace
@@ -411,7 +412,7 @@ def resolve_units(series: Sequence[Series], baseline: Optional[Sequence[Series]]
     for s in series:
         m = s.meta
         unit = (m.unit or "").strip()
-        if unit not in ("", SHARE_UNIT, "percentunit", "ratio"):
+        if unit != SHARE_UNIT:
             out_s.append(s)
             continue
         vals = [s.v[np.isfinite(s.v)]]
@@ -426,7 +427,7 @@ def resolve_units(series: Sequence[Series], baseline: Optional[Sequence[Series]]
             changes["unit"] = ("percentunit" if lo >= 0 and hi <= 1.0 else
                                "percent" if lo >= 0 and hi <= 100.0 else None)
             unit = changes["unit"] or ""
-        if unit in ("", "percentunit", "ratio") and v.size and lo >= 0 and hi <= 1.0:
+        if changes.get("unit") == "percentunit":
             lines = {k: getattr(m, k) for k in ("sev2", "sev3") if getattr(m, k) is not None}
             if lines and 1.0 < max(lines.values()) <= 100.0:
                 # one line past 1 on a 0-1 series: the lines were written as percentages
@@ -439,3 +440,16 @@ def resolve_units(series: Sequence[Series], baseline: Optional[Sequence[Series]]
         return out_s, None
     return out_s, [b.copy(meta=metas[b.key]) if b is not None and b.key in metas else b
                    for b in baseline]
+
+
+#: The suffix that makes a signal id unique when two signal sets use the same id for different
+#: queries: ``errors__2``. Ids become label values (push-down) and file names, so the suffix is
+#: label-safe; the old ``errors~2`` form is read as the new one wherever ids are compared.
+DUP_SUFFIX = "__"
+
+
+def canonical_signal_id(sig_id: str) -> str:
+    """``errors~2`` (ids stored before the suffix became label-safe) -> ``errors__2``."""
+    import re
+
+    return re.sub(r"~(\d+)$", lambda m: f"{DUP_SUFFIX}{m.group(1)}", str(sig_id or ""))

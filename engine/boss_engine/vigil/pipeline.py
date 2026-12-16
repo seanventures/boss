@@ -338,6 +338,9 @@ def attach_volume(series: Sequence[Any], step_s: int) -> list[Any]:
     return out
 
 
+_JOIN = re.compile(r"\bgroup_(?:left|right)\b")
+
+
 def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: Any,
                    *, sleep: Callable[[float], None] = time.sleep,
                    attempts: int = COLLECT_ATTEMPTS) -> dict[str, Any]:
@@ -360,8 +363,13 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
     t0 = time.monotonic()
     event_ids = set()
     event_check = getattr(source, "is_positive_event", None)
+    from .series import canonical_signal_id
+
     skipped_signals: list[dict[str, str]] = []
+    empty_signals: list[dict[str, str]] = []
     for sig in scope.get("signals") or []:
+        # A scope written before duplicate ids became label-safe says "x~2": collect as "x__2"
+        sig = dict(sig, id=canonical_signal_id(sig.get("id")))
         if sig.get("not_region_scopable"):
             # Marked at import: the query cannot be pinned to one region, so it is skipped
             # (and said so in coverage), never sent unscoped and never counted as a failure.
@@ -380,6 +388,12 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
                 res = query_pushdown(source, sq, q_start, p_end, step, dims, weekly=False)
                 mine = [s.copy(meta=sq.meta) for s in res.level if (s.key.region in (None, key))]
                 got += mine
+                if not mine and _JOIN.search(sq.query or ""):
+                    # Pinning the region on both sides of a group_left/right join empties it
+                    # when the joined (info) metric carries no region label: say so.
+                    empty_signals.append({"signal": sq.id, "reason": "join_without_region",
+                                          "detail": "no series: the join's right side has no "
+                                                    "region label"})
                 pushed += int(res.pushed_down)
                 last = None
                 runlog.say(f"query {sq.id} · {len(mine)} series", region=key)
@@ -430,6 +444,7 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
     coverage = {"region": key, "status": status, "reason": reason, "series": len(rep),
                 "observed_events": events, "weekly_trends": trends, "baseline_series": len(base), "signals": len(scope.get("signals") or []),
                 "signals_failed": failed, "signals_skipped": skipped_signals,
+                "signals_empty": empty_signals,
                 "gap_buckets": gap_buckets,
                 "pushed_down": pushed > 0, "pushed_down_signals": pushed,
                 "seconds": round(time.monotonic() - t0, 2), "tier": region.get("tier"),

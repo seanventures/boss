@@ -347,7 +347,8 @@ class _SeriesRun:
         word = "higher" if lines.direction == "up" else "lower"
         hist = self.prep.x[:self.prep.n_hist]
         standing: list[_Pending] = []
-        routine = self._routine_breaches(lines, hist, n, m, pers)
+        stats = self._baseline_breaches(lines, hist, n, m, pers)
+        up = lines.direction == "up"
         for c in breaches:
             sev, line = thr.parse_note(c.note)
             mins = (c.e - c.s + 1) * self.step // 60
@@ -358,19 +359,19 @@ class _SeriesRun:
                                              hard=(c.hard,), fdr_on=False, notes=[note],
                                              z=c.score if c.direction == "up" else -c.score),
                                sev=sev, line=line))
+            # A breach clearly deeper or longer than the baseline's usual (p90) breaches is
+            # reported, however often the series is past its line.
+            if not self._within(c, x, stats, lines.first, up):
+                continue
             if self._standing(lines, line, hist, x):
                 standing.append(out.pop())
-            elif routine is not None:
-                per_week, big, long_ = routine
-                peak = float(x[c.peak])
-                no_bigger = peak <= big if lines.direction == "up" else peak >= big
-                if no_bigger and c.e - c.s + 1 <= long_ and sev == "sev3":
-                    q = out[-1]
-                    q.explained = True
-                    q.notes.append(
-                        f"routine breach: the baseline weeks have {per_week:.1f} breaches of "
-                        f"this line a week, as big ({big:g}) and as long; context, not an "
-                        "incident")
+            elif stats["per_week"] >= ROUTINE_PER_WEEK and sev == "sev3":
+                q = out[-1]
+                q.explained = True
+                q.notes.append(
+                    f"routine breach: the baseline weeks have {stats['per_week']:.1f} breaches "
+                    f"of this line a week, and this one is no deeper or longer than those usually are "
+                    f"(p90 peak {stats['peak']:g}); context, not an incident")
         if standing:
             out.append(self._standing_finding(standing, lines, hist, x))
         for c in spikes:
@@ -385,22 +386,54 @@ class _SeriesRun:
                                sev="sev2" if lines.sev2 is not None else "sev3", line=ref))
         return out
 
-    def _routine_breaches(self, lines: thr.Lines, hist: np.ndarray, n: int, m: int,
-                          pers: Optional[int]) -> Optional[tuple[float, float, int]]:
-        """(breaches a week, biggest peak, longest in points) of this signal's own line in its
-        baseline weeks, when it breaches it at least once a week there; else None. A Sev3
-        breach this week no bigger and no longer than those is routine for the series."""
+    def _baseline_breaches(self, lines: thr.Lines, hist: np.ndarray, n: int, m: int,
+                           pers: Optional[int]) -> Optional[dict]:
+        """How this signal breaches its own line in its baseline weeks: breaches a week and
+        the p90 of their peaks and of their lengths (conservative: the value at or under the
+        90th percentile, so one outlier week never sets the bar). None without a full baseline
+        week or a breach in it."""
         weeks = len(hist) * self.step / (7 * 86400)
         if weeks < 1:
             return None
         h = np.asarray(hist, dtype=float)
         got, _sp = thr.detect(h, lines, n=n, m=m, merge_gap=self.merge_gap,
                               persistence_pts=None if pers is None else _ceil_pts(pers, self.step))
-        if not got or len(got) / weeks < ROUTINE_PER_WEEK:
+        if not got:
             return None
-        peaks = [float(h[c.peak]) for c in got]
-        big = max(peaks) if lines.direction == "up" else min(peaks)
-        return len(got) / weeks, big, max(c.e - c.s + 1 for c in got)
+        peaks = np.array([float(h[c.peak]) for c in got])
+        lens = np.array([c.e - c.s + 1 for c in got])
+        up = lines.direction == "up"
+        line = lines.first
+        depth = np.abs(peaks - line)
+        # Each baseline week's own deepest and longest breach; the median over weeks is what a
+        # normal week reaches at its worst (one outlier week cannot set it).
+        per = int(round(7 * 86400 / self.step))
+        n_weeks = max(1, int(math.ceil(len(h) / per)))
+        wk = np.array([c.s // per for c in got])
+        week_depth = [float(depth[wk == w].max()) if (wk == w).any() else 0.0
+                      for w in range(n_weeks)]
+        week_len = [int(lens[wk == w].max()) if (wk == w).any() else 0 for w in range(n_weeks)]
+        return {"per_week": len(got) / weeks, "n": len(got),
+                "peak": float(np.percentile(peaks, 90 if up else 10,
+                                            method="lower" if up else "higher")),
+                "depth_p90": float(np.percentile(depth, 90, method="lower")),
+                "length": int(np.percentile(lens, 90, method="lower")),
+                "week_depth": float(np.median(week_depth)),
+                "week_length": float(np.median(week_len))}
+
+    def _within(self, c, x: np.ndarray, stats: Optional[dict], line: float, up: bool) -> bool:
+        """Is this breach like the baseline's own breaches? Its depth past the line and its
+        length each within the larger of WITHIN_MARGIN x the baseline's p90 and what a normal
+        baseline week reaches at its worst (the median over weeks of each week's deepest and
+        longest breach; plus one persistence window for length). Anything deeper or longer is
+        reported: a breach ten times deeper, or a day long, on a series usually past its line."""
+        if stats is None:
+            return False
+        depth = abs(float(x[c.peak]) - line)
+        deep_bar = max(WITHIN_MARGIN * stats["depth_p90"], stats["week_depth"])
+        long_bar = max(WITHIN_MARGIN * stats["length"], stats["week_length"]) \
+            + self.rs.persistence[1]
+        return depth <= deep_bar and (c.e - c.s + 1) <= long_bar
 
     @staticmethod
     def _share(lines: thr.Lines, line: float, v: np.ndarray) -> Optional[float]:
@@ -422,9 +455,10 @@ class _SeriesRun:
 
     def _standing_finding(self, qs: list[_Pending], lines: thr.Lines, hist: np.ndarray,
                           x: np.ndarray) -> _Pending:
-        """Breaches of a line the series is usually past: one standing finding over their
-        span, explained (out of problems, health and the headline). The line is set where the
-        series normally runs; that is alert hygiene, not an incident."""
+        """Breaches of a line the series is usually past, each no deeper and no longer than the
+        baseline's usual (p90) breaches: one standing finding over their span, explained (out
+        of problems, health and the headline). The line is set where the series normally runs;
+        that is alert hygiene, not an incident."""
         worst = min(qs, key=lambda q: (q.sev or "sev9", -abs(q.z)))
         line = worst.line
         base = self._share(lines, line, hist) or 0.0
@@ -912,6 +946,8 @@ STANDING_SHARE = 0.25
 #: A series that breaches its own Sev3 line at least this often a week in its baseline weeks
 #: has routine breaches: one this week no bigger and no longer is context, not an incident.
 ROUTINE_PER_WEEK = 1.0
+#: How far past the baseline's usual (p90) breach a breach may go and still be folded.
+WITHIN_MARGIN = 1.5
 
 #: Which finding speaks for an episode: the team's own line first, then hard limits, trends,
 #: statistics, peers, and standing conditions last.
@@ -938,8 +974,10 @@ def episodes(findings: Sequence[Finding], settings: VigilSettings,
             out.append(f)
             continue
         fam = "peer" if f.kind == "peer_outlier" else "series"
-        groups.setdefault((f.key, fam), []).append(f)
-    for (key, _fam), fs in groups.items():
+        # Explained findings (standing, routine, a pattern's trace) never merge with ones that
+        # are not: the episode would take the wrong line or hide a real breach.
+        groups.setdefault((f.key, fam, bool(f.explained)), []).append(f)
+    for (key, _fam, _ex), fs in groups.items():
         fs = sorted(fs, key=lambda f: (f.start, f.end, f.id))
         tier = tiers.get(key.region) if key.region is not None else None
         rs = settings.resolve(key, "other", tier)
@@ -962,13 +1000,16 @@ def episodes(findings: Sequence[Finding], settings: VigilSettings,
 def _merge(fs: list[Finding]) -> Finding:
     if len(fs) == 1:
         return fs[0]
-    rep = min(fs, key=lambda f: (EPISODE_PRIORITY.get(f.kind, 9), -f.severity, f.start, f.id))
+    rep = min(fs, key=lambda f: (EPISODE_PRIORITY.get(f.kind, 9), f.sev or "sev9", -f.severity,
+                                 f.start, f.id))
     start, end = min(f.start for f in fs), max(f.end for f in fs)
     detectors: dict[str, float] = {}
     for f in fs:
         for k, v in f.detectors.items():
             detectors[k] = max(detectors.get(k, float("-inf")), v)
-    thr_f = next((f for f in fs if f.kind == "threshold"), None)
+    # The worst line breached speaks: Sev2 before Sev3.
+    thr_f = min((f for f in fs if f.kind == "threshold" and f.sev),
+                key=lambda f: (f.sev, -f.severity, f.start), default=None)
     kinds = sorted({f.kind for f in fs})
     notes = list(dict.fromkeys(rep.notes + [n for f in fs if f is not rep for n in f.notes]))
     notes = notes[:12] + [f"one episode of {len(fs)} findings ({', '.join(kinds)})"]

@@ -232,3 +232,123 @@ def test_cp_problem_windows_sit_on_the_incident(tmp_path):
     p = next(p for p in probs if p.start < e0 and p.end > s0)
     assert abs(p.start - s0) <= 900 and abs(p.end - e0) <= 900
     assert p.sev == "sev2"
+
+
+# --- duplicate signal ids are label-safe and collected in every region -----------------------
+
+class _PushdownSource:
+    """A push-down source (recording rules not installed): reads fall back to the query."""
+
+    def capabilities(self):
+        from types import SimpleNamespace
+        return SimpleNamespace(promql_pushdown=True, promql=True)
+
+    def query_raw(self, selector, start, end, step):
+        return []
+
+    def query_range(self, sq, start, end, step, dims=None):
+        from boss_engine.vigil.series import Series
+        t = np.arange(start - start % step + step, end + 1, step)
+        return [Series(SeriesKey(sq.id, dims and next(iter(dims.values()))), sq.meta, step, t,
+                       np.ones(len(t)))]
+
+
+def test_a_renamed_duplicate_is_collected_in_every_region():
+    from boss_engine.vigil import pipeline
+    from boss_engine.vigil.tasks import union_signals
+
+    sig = {"id": "tcp-retransmit", "title": "TCP retransmit", "kind": "errors",
+           "datasource": {"type": "prometheus"}}
+    sets = [{"id": "a", "signals": [dict(sig, query="sum(rate(a_total[5m]))")]},
+            {"id": "b", "signals": [dict(sig, query="sum(rate(b_total[5m]))")]}]
+    signals, _ = union_signals(sets)
+    assert [s["id"] for s in signals] == ["tcp-retransmit", "tcp-retransmit__2"]
+    old = dict(signals[1], id="tcp-retransmit~2")          # a scope written before the fix
+    for sigs in (signals, [signals[0], old]):
+        scope = {"period": {"start": 1_000_200, "end": 1_000_200 + 7200}, "step_s": 300,
+                 "baseline_weeks": 0, "region_label": "region", "signals": sigs}
+        for region in ("us-east", "us-west", "us-central"):
+            got = pipeline.collect_region({"key": region}, scope, _PushdownSource(),
+                                          sleep=lambda s: None)
+            assert got["coverage"]["signals_failed"] == [], region
+            assert {s.key.signal for s in got["series"]} == {"tcp-retransmit",
+                                                             "tcp-retransmit__2"}
+
+
+def test_ids_stored_with_the_old_suffix_still_match():
+    from boss_engine.vigil.group import _lifecycle
+    from boss_engine.vigil.settings import VigilSettings
+
+    s = VigilSettings.from_dict({"series_overrides": [{"match": {"signal": "p99~2"},
+                                                        "detectors": {"errors": {"params": {
+                                                            "slo": 0.99}}}}]})
+    rs = s.resolve(SeriesKey("p99__2", "r1"), "errors", None)
+    assert "slo" in rs.explicit.get("errors", ())
+    p = group([F("anomaly", 0, 600, 60, key=SeriesKey("p99__2", "r1"))]).problems
+    _lifecycle(p, [{"id": "old", "members": [m.replace("__2", "~2") for m in p[0].members],
+                    "end": 600}], 3600, 0.5)
+    assert p[0].status == "ongoing" and p[0].previous_id == "old"
+
+
+# --- review: standing / routine folds only breaches within the baseline's own ------------------
+
+def test_a_deep_or_long_breach_on_a_standing_series_is_reported():
+    s, b = _restarts(4.0, 4.0, spike_at=1000, spike=60.0)        # ten times deeper
+    th = [f for f in detect([s], baseline=[b]) if f.kind == "threshold" and not f.explained]
+    assert th and th[0].sev == "sev2" and group(th).problems
+    s, b = _restarts(4.0, 4.0)
+    s.v[1000:1000 + 288] = 7.0                                     # a whole day past the line
+    th = [f for f in detect([s], baseline=[b]) if f.kind == "threshold" and not f.explained]
+    assert any(f.end - f.start >= 86400 - 3600 for f in th)
+
+
+def test_one_baseline_outlier_does_not_make_every_breach_routine():
+    s, b = _restarts(0.0, 0.0, every_week=6.0)
+    b.v[2016 * 2 + 1000:2016 * 2 + 1012] = 18.0                    # one big week-2 breach
+    s.v[1500:1512] = 15.0                                          # this week: big, but < 18
+    th = [f for f in detect([s], baseline=[b]) if f.kind == "threshold" and not f.explained]
+    assert th and group(th).problems
+
+
+def test_an_explained_sev3_next_to_a_real_sev2_gives_a_sev2_problem():
+    from boss_engine.vigil.detect.suite import episodes
+    from boss_engine.vigil.settings import VigilSettings
+
+    ex = F("threshold", 0, 3000, 40, sev="sev3", line=5.0, explained=True)
+    real = F("threshold", 3000, 3600, 80, sev="sev2", line=20.0)
+    eps = episodes([ex, real], VigilSettings())
+    assert len(eps) == 2                                           # never merged
+    p = group(eps).problems[0]
+    assert p.sev == "sev2" and p.finding_ids == [real.id]
+    merged = episodes([F("threshold", 0, 600, 60, sev="sev3", line=5.0),
+                       F("threshold", 300, 900, 80, sev="sev2", line=20.0)], VigilSettings())
+    assert len(merged) == 1 and (merged[0].sev, merged[0].line) == ("sev2", 20.0)
+
+
+def test_lines_are_read_as_percent_only_with_a_share_hint():
+    from boss_engine.vigil.series import resolve_units
+
+    key = SeriesKey("hit", "r1")
+    t = 1_000_000 + 300 * np.arange(10)
+    plain = make_series(key, SignalMeta(kind="other", sev2=5.0), 300, t, np.full(10, 0.3))
+    assert resolve_units([plain])[0][0].meta.sev2 == 5.0
+    share = make_series(key, SignalMeta(kind="other", unit="share", sev2=5.0), 300, t,
+                        np.full(10, 0.3))
+    assert resolve_units([share])[0][0].meta.sev2 == 0.05
+
+
+def test_an_empty_group_left_join_is_said_in_coverage():
+    from boss_engine.vigil import pipeline
+
+    class Empty(_PushdownSource):
+        def query_range(self, sq, start, end, step, dims=None):
+            return []
+
+    scope = {"period": {"start": 1_000_200, "end": 1_000_200 + 7200}, "step_s": 300,
+             "baseline_weeks": 0, "region_label": "region",
+             "signals": [{"id": "j", "title": "J", "kind": "other",
+                          "datasource": {"type": "prometheus"},
+                          "query": "sum by (host) (rate(a[5m])) * on(host) group_left(role) info"}]}
+    cov = pipeline.collect_region({"key": "us-east"}, scope, Empty(), sleep=lambda s: None)[
+        "coverage"]
+    assert cov["signals_empty"][0]["detail"].startswith("no series: the join's right side")
