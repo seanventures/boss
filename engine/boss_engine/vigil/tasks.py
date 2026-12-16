@@ -35,7 +35,8 @@ DRY_SUFFIX = "-dry"
 TRIGGERS = ("schedule", "run_now", "rerun", "dry_run")
 RUN_AS = ("service", "person")
 PUBLISH_POLICIES = ("auto", "person")
-DEFINITION_FIELDS = ("name", "description", "signal_set_id", "source_id", "region_selector",
+DEFINITION_FIELDS = ("name", "description", "signal_set_id", "signal_set_ids", "source_id",
+                     "region_selector",
                      "health_model", "period", "outputs", "retention_days", "budget_usd",
                      "run_as", "settings", "approval", "schedule")
 MAX_PERIOD_DAYS = 31
@@ -367,7 +368,8 @@ def resolve_skills(connection: Any, org_id: str, refs: Any) -> list[dict[str, An
             else dict(r) for r in refs or [] if isinstance(r, Mapping)]
 
 
-def validate_definition(connection: Any, org_id: str, definition: Mapping[str, Any]
+def validate_definition(connection: Any, org_id: str, definition: Mapping[str, Any],
+                        *, keep_source: Optional[str] = None, see: bool = True
                         ) -> dict[str, Any]:
     """A task definition, checked field by field and normalised (defaults filled)."""
     from . import regions as rg
@@ -385,23 +387,49 @@ def validate_definition(connection: Any, org_id: str, definition: Mapping[str, A
         raise TaskError("a task needs a name (at most 120 characters)")
     d["name"] = name
     d["description"] = str(d.get("description") or "")[:2000]
-    sset = get_signal_set(connection, org_id, str(d.get("signal_set_id") or ""))
-    if sset is None:
-        raise TaskError("signal_set_id names an imported signal set of this organization")
+    ids = set_ids_of(d)
+    if not ids:
+        raise TaskError("signal_set_ids names the imported signal sets (dashboards) to review")
+    if len(ids) > MAX_SIGNAL_SETS:
+        raise TaskError(f"a task reviews at most {MAX_SIGNAL_SETS} signal sets")
+    sets = [get_signal_set(connection, org_id, i) for i in ids]
+    if any(s is None for s in sets):
+        raise TaskError("signal_set_ids names imported signal sets of this organization")
+    # The list is the truth; signal_set_id stays the first (the primary dashboard: its links,
+    # its source by default) for readers of the single field.
+    d["signal_set_ids"], d["signal_set_id"] = ids, ids[0]
+    sset = sets[0]
     d["source_id"] = str(d.get("source_id") or sset.get("source_id") or "")
     source = sc.get(connection, org_id, d["source_id"]) if d["source_id"] else None
     if source is None:
         raise TaskError("source_id names a configured metric source of this organization")
+    if source.get("archived") and d["source_id"] != keep_source:
+        # An archived source is never picked anew; a task that already reads it keeps it.
+        raise TaskError(f"the metric source {source['name']!r} is archived: restore it in "
+                        "Signals › Metric sources, or pick another source", 409)
     sel = d.get("region_selector")
     if not isinstance(sel, Mapping) or not sel:
         raise TaskError("region_selector says which regions: groups, tiers, include, or all")
+    if not see:
+        # A caller who may not see restricted groups cannot name one, or a region only a
+        # restricted group holds: the same 404 as a group that does not exist (#565 review).
+        shown = {g["name"] for g in rg.list_groups(connection, org_id, may_see_restricted=False)}
+        named = {str(x) for x in (sel.get("groups") or []) if isinstance(sel.get("groups"), list)}
+        visible = {r["key"] for r in rg.list_regions(connection, org_id, may_see_restricted=False)}
+        everywhere = {r["key"] for r in rg.list_regions(connection, org_id,
+                                                        may_see_restricted=True)}
+        included = {str(x) for x in (sel.get("include") or [])
+                    if isinstance(sel.get("include"), list)}
+        # Any group this caller cannot see, hidden or missing, is the same 404: never a hint.
+        if named - shown or (included & everywhere) - visible:
+            raise TaskError("no such group", 404)
     try:
         resolved = rg.resolve_selector(connection, org_id, sel, may_see_restricted=True)
     except rg.RegionError as error:
         raise TaskError(f"region_selector: {error}") from None
     if not resolved["count"]:
         raise TaskError("region_selector picks no region (add regions to the catalogue first)")
-    demo = sset.get("dashboard_uid") == DEMO_DASHBOARD_UID
+    demo = any(s.get("dashboard_uid") == DEMO_DASHBOARD_UID for s in sets)
     hm = d.get("health_model") or {"standard": True, "skills": []}
     if demo and not (hm.get("skills") if isinstance(hm, Mapping) else None):
         # A task over the seeded demo fleet is graded against the demo's own objectives, never
@@ -516,11 +544,31 @@ def _task_row(r: Mapping[str, Any]) -> dict[str, Any]:
             "created_at": _iso(r["created_at"]), "updated_at": _iso(r["updated_at"])}
 
 
+#: The most signal sets (dashboards) one task reviews together.
+MAX_SIGNAL_SETS = 10
+
+
+def set_ids_of(definition: Mapping[str, Any]) -> list[str]:
+    """A task's signal sets, in order, de-duplicated: ``signal_set_ids``, or the single
+    ``signal_set_id`` of a task saved before a task could hold several."""
+    raw = definition.get("signal_set_ids")
+    if raw is None:
+        raw = [definition.get("signal_set_id")] if definition.get("signal_set_id") else []
+    if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
+        raise TaskError("signal_set_ids is a list of signal set ids")
+    return list(dict.fromkeys(x.strip() for x in raw if x and x.strip()))
+
+
 def _definition(connection: Any, task_id: str, version: int) -> Optional[dict[str, Any]]:
     got = connection.execute(text(
         "SELECT definition FROM vigil_task_versions WHERE task_id = :t AND version = :v"),
         {"t": task_id, "v": int(version)}).scalar()
-    return dict(got) if got is not None else None
+    if got is None:
+        return None
+    d = dict(got)
+    if "signal_set_ids" not in d and d.get("signal_set_id"):
+        d["signal_set_ids"] = [d["signal_set_id"]]      # saved before the list (read-migrated)
+    return d
 
 
 def get_task(connection: Any, org_id: str, task_id: str) -> Optional[dict[str, Any]]:
@@ -532,6 +580,13 @@ def get_task(connection: Any, org_id: str, task_id: str) -> Optional[dict[str, A
     out = _task_row(r)
     out["definition"] = _definition(connection, task_id, out["version"])
     out["schedule"] = _schedule_view(connection, r["project_id"], r["schedule_id"])
+    sid = str((out["definition"] or {}).get("source_id") or "")
+    src = connection.execute(text(
+        "SELECT name, archived_at FROM vigil_sources WHERE org_id = :o AND id = :i"),
+        {"o": org_id, "i": sid}).first() if sid else None
+    # The source it reads, and whether that source is archived (the task says so).
+    out["source"] = ({"id": sid, "name": src[0], "archived": src[1] is not None}
+                     if src else None)
     return out
 
 
@@ -784,10 +839,10 @@ def _link_standing(connection: Any, project_id: str, schedule_id: str, ctx: Any,
 
 
 def create_task(connection: Any, app_settings: Any, org_id: str, definition: Mapping[str, Any],
-                *, actor: str) -> dict[str, Any]:
+                *, actor: str, see: bool = True) -> dict[str, Any]:
     from . import operations
 
-    d = validate_definition(connection, org_id, definition)
+    d = validate_definition(connection, org_id, definition, see=see)
     project = operations.ensure(connection, app_settings, org_id, actor=actor)
     tid = f"vt_{uuid.uuid4().hex[:16]}"
     connection.execute(text(
@@ -814,7 +869,8 @@ def create_task(connection: Any, app_settings: Any, org_id: str, definition: Map
 
 
 def update_task(connection: Any, org_id: str, task_id: str, definition: Mapping[str, Any], *,
-                actor: str, expected_version: Optional[int] = None) -> dict[str, Any]:
+                actor: str, expected_version: Optional[int] = None,
+                see: bool = True) -> dict[str, Any]:
     """A new version of the definition (the old one stays, restorable)."""
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
                        {"k": f"vigil.task:{task_id}"})
@@ -825,7 +881,9 @@ def update_task(connection: Any, org_id: str, task_id: str, definition: Mapping[
         raise TaskError("the task is archived", 409)
     if expected_version is not None and int(expected_version) != task["version"]:
         raise TaskError(f"the task was changed (now version {task['version']}); reload it", 409)
-    d = validate_definition(connection, org_id, definition)
+    d = validate_definition(connection, org_id, definition,
+                            keep_source=str((task.get("definition") or {}).get("source_id") or "")
+                            or None, see=see)
     version = task["version"] + 1
     connection.execute(text(
         "INSERT INTO vigil_task_versions (task_id, version, definition, created_by) "
@@ -868,6 +926,27 @@ def set_paused(connection: Any, org_id: str, task_id: str, paused: bool, *,
                                                "i": task_id})
     _event(connection, task["project_id"], "vigil.task.paused" if paused else "vigil.task.resumed",
            actor, task_id, {})
+    return get_task(connection, org_id, task_id)
+
+
+def set_archived(connection: Any, org_id: str, task_id: str, archived: bool, *,
+                 actor: str) -> dict[str, Any]:
+    """Archive a task (its schedule off, it leaves the task list and Getting started; its runs and
+    reports stay) or restore it, as paused: a person resumes it on purpose."""
+    from ..services import workflow_schedules as ws
+
+    task = get_task(connection, org_id, task_id)
+    if task is None:
+        raise TaskError("no such task", 404)
+    if archived == (task["status"] == "archived"):
+        return task
+    if task["schedule_id"]:
+        ws.set_enabled(connection, task["project_id"], task["schedule_id"], False, actor)
+    connection.execute(text("UPDATE vigil_tasks SET status = :s, updated_at = now() "
+                            "WHERE id = :i"), {"s": "archived" if archived else "paused",
+                                               "i": task_id})
+    _event(connection, task["project_id"],
+           "vigil.task.archived" if archived else "vigil.task.restored", actor, task_id, {})
     return get_task(connection, org_id, task_id)
 
 
@@ -1020,9 +1099,10 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
     regions = pl.scope_regions(resolved, dry_run=dry, sample=sample)
     asked = [str(r) for r in (inputs.get("preview_regions") or run_input.get("preview_regions")
                               or [])]
-    sset = get_signal_set(connection, org_id, str(d.get("signal_set_id") or "")) or {}
-    signals = list(sset.get("signals") or [])
-    variables = {v.get("name"): "$__all" for v in sset.get("variables") or []
+    sets = [s for s in (get_signal_set(connection, org_id, i) for i in set_ids_of(d)) if s]
+    sset = sets[0] if sets else {}
+    signals, signal_sets = union_signals(sets)
+    variables = {v.get("name"): "$__all" for s in sets for v in s.get("variables") or []
                  if v.get("name")}
     skills = resolve_skills(connection, org_id, (d.get("health_model") or {}).get("skills"))
     from . import report_links, sources_config
@@ -1035,6 +1115,7 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
         "period": {"start": ps, "end": pe}, "step_s": step_s, "baseline_weeks": weeks,
         "source_id": d.get("source_id"), "signal_set": {"id": sset.get("id"),
                                                          "version": sset.get("version")},
+        "signal_sets": signal_sets,
         "signals": signals, "variables": variables,
         "dashboard": report_links.dashboard_context(metric_source, sset,
                                                     [r.get("key") for r in regions]),
@@ -1138,6 +1219,65 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
 
 def _truthy(v: Any) -> bool:
     return v is True or str(v).strip().lower() in ("1", "true", "yes")
+
+
+def _judged_by(threshold: Any) -> dict[str, Any]:
+    """The fields of a signal's watched threshold that decide a breach."""
+    th = threshold if isinstance(threshold, Mapping) else {}
+    return {k: th.get(k) for k in ("sev2", "sev3", "direction", "persistence_s", "conflict")
+            if th.get(k) is not None}
+
+
+def union_signals(sets: Sequence[Mapping[str, Any]]) -> tuple[list[dict], list[dict]]:
+    """The signals of several signal sets as one list, each signal once: two dashboards that
+    chart the same query (the same PromQL, the same datasource) are read once, and the signal
+    says every set it belongs to (``set_ids``). Each signal keeps its own set's region variable
+    and label. A signal id two sets use for DIFFERENT queries is made unique (``id~2``).
+    Returns (signals, signal_sets) — the second is the report's sections: id, name, version,
+    dashboard_uid and the signal ids of each set, in the task's order."""
+    import re as _re
+
+    out: list[dict] = []
+    by_key: dict[tuple, dict] = {}
+    ids: set[str] = set()
+    sections = []
+    for s in sets:
+        members = []
+        for raw in s.get("signals") or []:
+            sig = dict(raw)
+            # The SAME signal only when everything that changes how it is judged is the same:
+            # query, datasource, its Sev2/Sev3 lines (and direction, persistence), kind, unit,
+            # and its set's region variable and label. A query two dashboards judge against
+            # different lines stays two signals, each in its own dashboard's section.
+            key = (_re.sub(r"\s+", " ", str(sig.get("query") or "")).strip(),
+                   json.dumps(sig.get("datasource") or {}, sort_keys=True),
+                   json.dumps(sig.get("target") or {}, sort_keys=True) if not sig.get("query") else "",
+                   json.dumps(_judged_by(sig.get("threshold")), sort_keys=True, default=str),
+                   json.dumps(sig.get("thresholds") or [], sort_keys=True, default=str)
+                   if not sig.get("threshold") else "",
+                   str(sig.get("kind") or ""), str(sig.get("unit") or ""),
+                   str(s.get("region_variable") or "region"), str(s.get("region_label") or "region"))
+            seen = by_key.get(key)
+            if seen is not None and key[0]:
+                seen["set_ids"].append(s["id"])
+                members.append(seen["id"])
+                continue
+            base, n = str(sig.get("id") or "signal"), 1
+            sig_id = base
+            while sig_id in ids:
+                n += 1
+                sig_id = f"{base}~{n}"
+            sig.update(id=sig_id, set_ids=[s["id"]],
+                       region_variable=s.get("region_variable") or "region",
+                       region_label=s.get("region_label") or "region")
+            ids.add(sig_id)
+            by_key[key] = sig
+            out.append(sig)
+            members.append(sig_id)
+        sections.append({"id": s["id"], "name": s.get("name") or s["id"],
+                         "version": s.get("version"), "dashboard_uid": s.get("dashboard_uid"),
+                         "signals": members})
+    return out, sections
 
 
 def source_for_scope(connection: Any, app_settings: Any, scope: Mapping[str, Any]) -> Any:
@@ -1610,7 +1750,8 @@ def reports(connection: Any, org_id: str, task_id: str, *, period_start: Any = N
 
 def discover_regions(connection: Any, app_settings: Any, org_id: str, source_id: str, *,
                      label: str = "region", match: Optional[str] = None,
-                     exclude: tuple[str, ...] = ()) -> dict[str, Any]:
+                     exclude: tuple[str, ...] = (), into: Optional[Mapping[str, Any]] = None,
+                     preview: bool = False, see: bool = True) -> dict[str, Any]:
     """Region discovery through a configured source (label_values), into the catalogue."""
     from . import regions as rg
     from . import sources_config as sc
@@ -1618,5 +1759,7 @@ def discover_regions(connection: Any, app_settings: Any, org_id: str, source_id:
 
     src = sc.build(connection, app_settings, org_id, source_id)
     values = found(src, label, match, exclude=exclude)
-    return {**rg.discover(connection, org_id, lambda: values), "label": label,
+    return {**rg.discover(connection, org_id, lambda: values, into=into, preview=preview,
+                          see=see),
+            "label": label,
             "values": len(values)}

@@ -169,6 +169,36 @@ def problem_validation(findings: Sequence[Mapping[str, Any]]) -> list[dict[str, 
     return sorted(out, key=lambda r: (order_.get(r["check"], 99), r["check"]))
 
 
+def signal_set_sections(scope: Mapping[str, Any], findings: Sequence[Mapping[str, Any]],
+                        cards: Mapping[str, Sequence[Mapping[str, Any]]],
+                        breaches: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A task over several dashboards: the report by dashboard (signal set). Each section names
+    its signals, its findings and the regions they are in, the problems that involve its
+    signals (worst first) and its Sev2/Sev3 breaches. One section per set, in the task's order;
+    none for a single-dashboard task (the whole report is that dashboard)."""
+    sets = list(scope.get("signal_sets") or [])
+    if len(sets) < 2:
+        return []
+    out = []
+    for s in sets:
+        mine = set(s.get("signals") or [])
+        fs = [f for f in findings if (f.get("key") or {}).get("signal") in mine]
+        probs = [c for k in ("new", "ongoing", "recurring") for c in cards.get(k) or []
+                 if any(r.get("signal") in mine for r in c.get("findings") or [])]
+        probs.sort(key=lambda c: (-int(c.get("severity") or 0), str(c.get("id"))))
+        br = [b for b in (breaches.get("breaches") or []) if b.get("signal") in mine]
+        regions = sorted({str((f.get("key") or {}).get("region")) for f in fs
+                          if (f.get("key") or {}).get("region")})
+        out.append({"id": s.get("id"), "name": s.get("name"), "signals": sorted(mine),
+                    "findings": len(fs), "regions": regions,
+                    "problems": [{"id": c["id"], "title": c.get("title"),
+                                  "severity": c.get("severity"), "status": c.get("status")}
+                                 for c in probs],
+                    "breaches": {"sev2": sum(1 for b in br if b.get("sev") == 2),
+                                 "sev3": sum(1 for b in br if b.get("sev") == 3)}})
+    return out
+
+
 def threshold_sev(f: Mapping[str, Any]) -> Optional[int]:
     """A threshold finding's severity band (2 or 3): ``sev`` on the finding, or in its
     ``threshold`` details (the S2 threshold detector's shape)."""
@@ -461,6 +491,9 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
     doc["customer_impact"] = correlations(doc)
     from .ticket_validation import reconcile
     doc["ticket_validation"] = reconcile(doc, impact.get("unresolved_scope", []))
+    # Several dashboards: the report by dashboard too (sections), after the whole-fleet view.
+    doc["signal_set_sections"] = signal_set_sections(scope, findings, cards,
+                                                     doc.get("threshold_breaches") or {})
     check(doc)
     return doc
 

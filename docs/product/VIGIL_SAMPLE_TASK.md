@@ -51,6 +51,8 @@ The fields:
 - **`outputs.internal`** is the report in BOSS: HTML, JSON and Markdown in the run's folder, shown in Health & Reports. Confluence is off.
 - **The health objectives:** on the demo dashboard, the task is graded against the demo's own objectives. They are added when the task is saved: 99.5% availability, a 99% error objective, and the demo health skill.
 
+**Several dashboards in one task.** `signal_set_ids` takes a list (at most 10). The first dashboard is the primary one: its links, and its source by default. The run reads the signals of all of them, and each query is read once even when two dashboards chart it. The report adds a **By dashboard** section with each dashboard's findings, regions, problems and Sev2/Sev3 breaches. A task saved with the single `signal_set_id` reads as a one-item list. In the console, pick the other dashboards under *Also review in the same report*, or read several in **Start from a dashboard**.
+
 ## The trigger
 
 - **Schedule:** the task's weekly schedule (Mondays 06:00 UTC) starts a run for the 7 days that end then.

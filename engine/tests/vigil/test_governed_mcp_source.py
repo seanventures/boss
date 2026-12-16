@@ -53,7 +53,7 @@ def test_access_loss_stops_before_transport(connector, monkeypatch, block):
     elif block == "role":
         monkeypatch.setattr(mcp_read_tools, "_available", lambda *a: ([], None))
     elif block == "policy":
-        source.server["credential_policy"] = "shared"
+        source.server["credential_policy"] = "per_agent"   # an agent's own sign-in: never Vigil's
     elif block == "project":
         source.connection.execute.return_value.scalar.return_value = None
     with pytest.raises(SourceAuthError):
@@ -136,3 +136,108 @@ def test_a_governed_read_is_bounded_and_its_failures_are_named(connector, monkey
         [(source.server, {"name": "series"})], "vigil_validator"))
     with pytest.raises(SourceBadQuery, match="points"):
         source.query_range(SignalQuery(id="s", query="up"), 0, 600 * 20, 600)
+
+
+
+def test_a_shared_read_only_connection_reads_and_says_whose_run_it_was(connector, monkeypatch):
+    """Enterprises connect Grafana with a shared read-only service account. A shared connection
+    works for a reviewed read-only tool, needs no personal delegation (may_lend), and the audit
+    names the person the read was for and the connection it went through."""
+    from boss_engine.services import core
+
+    source, invoke = connector
+    source.server.update(credential_policy="shared", name="Grafana (read-only)")
+    monkeypatch.setattr(connection_credentials, "may_lend",
+                        Mock(side_effect=AssertionError("a shared read lends no one's credential")))
+    events = []
+    monkeypatch.setattr(core, "emit_event", lambda *a, **k: events.append(a))
+    assert source.fetch_dashboard("weekly") == {"uid": "weekly"}
+    (ev,) = events
+    assert ev[2] == "vigil.mcp.shared_read" and ev[3] == "person"
+    assert ev[6]["via"] == "shared connection Grafana (read-only)" and ev[6]["for"] == "person"
+    assert invoke.call_args.kwargs["actor"] == "person"
+
+
+@pytest.mark.parametrize("policy", ["shared", "per_user", "per_user_fallback"])
+def test_a_write_tool_is_refused_on_every_policy(connector, monkeypatch, policy):
+    source, invoke = connector
+    monkeypatch.setattr(connection_credentials, "may_lend", Mock(return_value=True))
+    source.server.update(credential_policy=policy, risk_tier=2)
+    with pytest.raises(SourceAuthError, match="reviewed read-only"):
+        source.fetch_dashboard("weekly")
+    invoke.assert_not_called()
+
+
+def test_per_person_is_preferred_and_shared_is_the_fallback(connector, monkeypatch):
+    """per_user_fallback: the person's own connection when they have one (no shared audit),
+    the org's shared one when they do not (audited as shared)."""
+    from types import SimpleNamespace
+
+    from boss_engine.services import core
+
+    source, invoke = connector
+    source.server.update(credential_policy="per_user_fallback", name="Grafana")
+    monkeypatch.setattr(connection_credentials, "may_lend", Mock(return_value=True))
+    events = []
+    monkeypatch.setattr(core, "emit_event", lambda *a, **k: events.append(a))
+    monkeypatch.setattr(connection_credentials, "resolve",
+                        lambda *a, **k: SimpleNamespace(subject_kind="user"))
+    source.fetch_dashboard("weekly")
+    assert events == []
+    monkeypatch.setattr(connection_credentials, "resolve",
+                        lambda *a, **k: SimpleNamespace(subject_kind="org"))
+    source.fetch_dashboard("weekly")
+    assert events and events[0][6]["via"] == "shared connection Grafana"
+
+
+def test_a_fallback_read_that_would_carry_the_persons_own_connection_needs_their_delegation(
+        connector, monkeypatch):
+    """Review blocker: under per_user_fallback the person's OWN connection is used when they
+    have one, so lending it still needs their delegation (may_lend). Only a read that resolves
+    to the org's shared connection lends no one's."""
+    from types import SimpleNamespace
+
+    source, invoke = connector
+    source.server.update(credential_policy="per_user_fallback", name="Grafana")
+    monkeypatch.setattr(connection_credentials, "resolve",
+                        lambda *a, **k: SimpleNamespace(subject_kind="user"))
+    lend = Mock(return_value=False)
+    monkeypatch.setattr(connection_credentials, "may_lend", lend)
+    with pytest.raises(SourceAuthError):
+        source.fetch_dashboard("weekly")
+    invoke.assert_not_called()
+    assert lend.called
+    lend.return_value = True
+    assert source.fetch_dashboard("weekly") == {"uid": "weekly"}
+    # The same policy resolving to the shared connection needs no personal delegation.
+    monkeypatch.setattr(connection_credentials, "resolve",
+                        lambda *a, **k: SimpleNamespace(subject_kind="org"))
+    lend.reset_mock()
+    lend.return_value = False
+    monkeypatch.setattr(core_module(), "emit_event", lambda *a, **k: None)
+    assert source.fetch_dashboard("weekly") == {"uid": "weekly"}
+    assert not lend.called
+
+
+def core_module():
+    from boss_engine.services import core
+
+    return core
+
+
+def test_a_shared_read_that_fails_is_audited_with_its_outcome(connector, monkeypatch):
+    from boss_engine.vigil.sources.base import SourceUnreachable
+
+    source, invoke = connector
+    source.server.update(credential_policy="shared", name="Grafana (read-only)")
+    events = []
+    monkeypatch.setattr(core_module(), "emit_event", lambda *a, **k: events.append(a))
+    invoke.side_effect = TimeoutError("timed out")
+    with pytest.raises(SourceUnreachable):
+        source.fetch_dashboard("weekly")
+    invoke.side_effect = None
+    invoke.return_value = {"status": "failed", "result": {}}
+    with pytest.raises(SourceBadQuery):
+        source.fetch_dashboard("weekly")
+    assert [e[6]["outcome"] for e in events] == ["unreachable", "failed"]
+    assert all(e[2] == "vigil.mcp.shared_read" and e[6]["for"] == "person" for e in events)

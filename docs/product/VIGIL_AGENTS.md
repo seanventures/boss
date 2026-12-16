@@ -235,6 +235,12 @@ Vigil's agents get what a run over an MCP source needs without any configuration
 
 Register the MCP server in the organization's Operations project, select **Each person** on the connection, and connect your own account. When you add it, the tools the server annotates as read-only are reviewed as reads for you; review any other read tool yourself (Review as read-only). Vigil's agents get the server and you get your delegation automatically (*Access with no setup* above).
 
+**A shared read-only connection.** Many teams connect Grafana once, with a shared read-only service account. Vigil reads through a **Shared** connection too, or **Each person, shared as fallback**. Two conditions apply:
+- the server is in the Operations project;
+- every tool Vigil calls is reviewed read-only (tier 0, Allow). A write tool is refused on every policy, and a Vigil agent run is offered reads only, whichever connection carries them.
+
+Each person's own connection is preferred when they have one. A shared read needs no personal delegation and no extra grant. The run still records whose it is: the person who started it, or the task owner for a scheduled run. The audit (`vigil.mcp.shared_read`) and the run log say "via shared connection <name>". A write held on a person's own account (Each person, or the fallback when it carries theirs) is approved by that person only. Scheduled collection runs under the task owner's standing delegation, which BOSS makes for them (*Access with no setup*).
+
 In the Vigil task setup, add an MCP metric source with the registered server ID, dashboard read tool and range-query tool. For Grafana's official MCP server, use the built-in `grafana_mcp` profile (see *Use Grafana's official MCP server*). Use the standard profile for tools that accept a dashboard UID and return timestamp/value series. Provider packages can register adapters in the Python entry-point group `boss.vigil.metric_profiles`. Install a trusted adapter on the API and workers, then enter its profile name on the source. Adapters translate dashboard definitions, requests and metric results. BOSS checks the account, agent's tool access and live grant at read time.
 
 Use **Start from a dashboard**, choose this source, review the imported signals and select the regions. Preview the task and check the per-region collection failures before using the report to judge service health. Expired provider sign-in requires reconnecting the selected account. An expired delegation requires renewed authority for the task.

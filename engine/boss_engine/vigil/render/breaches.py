@@ -104,3 +104,22 @@ def cost_rows(doc: Mapping[str, Any]) -> list[tuple[str, ...]]:
         out.append((step, str(int(r["calls"])), f"{int(r.get('tokens_in') or 0):,}",
                     f"{int(r.get('tokens_out') or 0):,}", f"${float(r.get('usd') or 0):.2f}"))
     return out
+
+
+
+SECTIONS_HEADING = "By dashboard"
+SECTION_COLUMNS = ("Dashboard", "Signals", "Findings", "Regions", "Problems", "Sev2", "Sev3")
+
+
+def section_rows(doc: Mapping[str, Any]) -> list[tuple[str, ...]]:
+    """A task over several dashboards: one row per dashboard (report.signal_set_sections)."""
+    out = []
+    for s in doc.get("signal_set_sections") or []:
+        probs = s.get("problems") or []
+        top = "; ".join(str(p.get("title") or p.get("id")) for p in probs[:3])
+        out.append((str(s.get("name") or s.get("id")), str(len(s.get("signals") or [])),
+                    str(s.get("findings") or 0), ", ".join(s.get("regions") or []) or "—",
+                    f"{len(probs)}" + (f": {top}" if top else ""),
+                    str((s.get("breaches") or {}).get("sev2", 0)),
+                    str((s.get("breaches") or {}).get("sev3", 0))))
+    return out

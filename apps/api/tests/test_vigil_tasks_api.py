@@ -278,3 +278,46 @@ def test_mcp_sources_pick_a_profile_and_a_source_test_writes_nothing(client, org
     assert isinstance(body["series"], int) and isinstance(body["points"], int)
     assert snapshot() == before
     assert client.post("/v1/vigil/sources/vs_nonexistent0/test").status_code == 404
+
+
+def test_a_task_takes_several_signal_sets_and_single_set_tasks_migrate(client, org, store):
+    """v1.5.3: one task over several dashboards. A task saved with the single signal_set_id
+    reads as a one-item list, and the schema migration writes the list into it."""
+    import re
+    from pathlib import Path
+
+    from boss_engine.db import begin
+    from boss_engine.vigil.demo import demo_dashboard
+
+    _ops, src, sset = _setup(client)
+    hosts = dict(demo_dashboard(), uid="vigil-demo-hosts", title="Hosts")
+    second = client.post("/v1/vigil/signal-sets/import", json={"dashboard": hosts, "name": "Hosts"})
+    assert second.status_code == 201, second.text
+    hset = second.json()["signal_set"]
+    definition = {"name": "GW and hosts", "signal_set_ids": [sset["id"], hset["id"], sset["id"]],
+                  "source_id": src["id"], "region_selector": {"groups": ["Highest traffic"]}}
+    made = client.post("/v1/vigil/tasks", json={"definition": definition})
+    assert made.status_code == 201, made.text
+    d = made.json()["task"]["definition"]
+    assert d["signal_set_ids"] == [sset["id"], hset["id"]] and d["signal_set_id"] == sset["id"]
+    bad = client.post("/v1/vigil/tasks", json={"definition": {**definition,
+                                                              "signal_set_ids": ["vss_nope0001"]}})
+    assert bad.status_code == 422
+    # An older task: only signal_set_id in its stored definition.
+    old = client.post("/v1/vigil/tasks", json={"definition": {
+        "name": "Old", "signal_set_id": sset["id"], "source_id": src["id"],
+        "region_selector": {"groups": ["Highest traffic"]}}}).json()["task"]
+    with begin() as c:
+        c.execute(text("UPDATE vigil_task_versions SET definition = definition - 'signal_set_ids' "
+                       "WHERE task_id = :t"), {"t": old["id"]})
+    assert client.get(f"/v1/vigil/tasks/{old['id']}").json()["task"]["definition"][
+        "signal_set_ids"] == [sset["id"]]                                  # read-migrated
+    schema = (Path(__file__).resolve().parents[3] / "db" / "schema.sql").read_text()
+    migration = re.search(r"UPDATE vigil_task_versions\s+SET definition = definition \|\| "
+                          r".*?AND definition->>'signal_set_id' <> '';", schema, re.S).group(0)
+    with begin() as c:
+        c.execute(text(migration))
+        c.execute(text(migration))                                         # idempotent
+        stored = c.execute(text("SELECT definition FROM vigil_task_versions WHERE task_id = :t"),
+                           {"t": old["id"]}).scalar()
+    assert stored["signal_set_ids"] == [sset["id"]]

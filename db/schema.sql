@@ -19462,6 +19462,11 @@ BEGIN
   END IF;
 END $$;
 
+-- A metric source can be archived (v1.5.3): kept for the tasks that read it, never offered to a
+-- new task.
+ALTER TABLE vigil_sources ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+ALTER TABLE vigil_sources ADD COLUMN IF NOT EXISTS archived_by TEXT;
+
 -- Signal sets: an imported Grafana dashboard's signals (vigil/grafana_import.py), as config.
 CREATE TABLE IF NOT EXISTS vigil_signal_sets (
   org_id TEXT NOT NULL REFERENCES orgs(id),
@@ -19507,6 +19512,14 @@ CREATE TABLE IF NOT EXISTS vigil_task_versions (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (task_id, version)
 );
+-- A task reviews several signal sets (v1.5.3): a definition saved with the single
+-- signal_set_id gains signal_set_ids = [that id]. Idempotent (only rows without the list).
+UPDATE vigil_task_versions
+   SET definition = definition || jsonb_build_object('signal_set_ids',
+                                                     jsonb_build_array(definition->'signal_set_id'))
+ WHERE NOT definition ? 'signal_set_ids'
+   AND jsonb_typeof(definition->'signal_set_id') = 'string'
+   AND definition->>'signal_set_id' <> '';
 
 -- Which workflow run serves which task run, and the idempotency of "rerun this period"
 -- (task + period + definition version -> one run, which takes the next report version).
