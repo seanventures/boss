@@ -383,6 +383,27 @@ _5XX = re.compile(r"""(code|status(_code)?|response_code|http_status)\s*=~?\s*["
 _CW_STAT_P = re.compile(r"^p(\d+(?:\.\d+)?)$", re.I)
 _4XX = re.compile(r"""(code|status(_code)?|response_code|http_status|code_class)"""
                   r"""\s*=~?\s*["'](4|\^?4)|\b4xx\b|\b4\.\.|rq_4xx|client.?errors?""", re.I)
+#: The status values a query selects: ``code=~"4..|5.."`` -> "4..|5..".
+_CODE_MATCH = re.compile(r"""(?:code|status(?:_code)?|response_code|http_status|code_class)"""
+                         r"""\s*=~?\s*["']([^"']*)["']""", re.I)
+#: A server-error class written anywhere (5.., 5xx); numeric codes (503) count only inside a
+#: status matcher, so a "Sev2 > 500" title is not a 5xx panel.
+_ANY_5XX = re.compile(r"\b5\.\.|\b5\.\*|\b5xx\b|_5xx|rq_5xx|code_class=~?\"5", re.I)
+
+
+def status_codes(query: str) -> list[str]:
+    """Every alternative the query's status matchers select, e.g. ["4..", "5.."]."""
+    out: list[str] = []
+    for m in _CODE_MATCH.finditer(query or ""):
+        out += [a.strip("^$()") for a in m.group(1).split("|") if a.strip("^$()")]
+    return out
+
+
+def selects_5xx(text: str, query: str) -> bool:
+    """Does the panel count server errors anywhere (a combined ``4..|5..`` included)?"""
+    return bool(_ANY_5XX.search(text) or any(a.startswith("5") for a in status_codes(query)))
+
+
 #: Counters of bad events: higher is always bad, whatever they count. Ones that mean failed
 #: work are errors; ones that mean a full pipe (packets or work dropped for lack of room) are
 #: saturation.
@@ -452,23 +473,40 @@ def classify(title: str, query: str, unit: Optional[str], ds_type: str,
             conf = 0.9 if latency_name else 0.8
         return _Class("latency", "up_bad", conf, quantile=quant, reason="time unit / latency name")
 
-    # Client errors (4xx): errors, higher is bad, weighed below server errors.
-    if _4XX.search(text) and not (_5XX.search(q) or "5xx" in text):
+    # Client errors (4xx): errors, higher is bad, weighed below server errors. Only when no
+    # server-error class appears anywhere: a combined "4..|5.." panel carries 5xx outages.
+    codes = status_codes(q)
+    mixed = selects_5xx(text, q) or bool(re.search(r"\b4xx\b|4\.\.", text))
+    if (codes and all(c == "429" for c in codes)) or \
+            (re.search(r"\b429\b|throttl|rate.?limit", t) and not mixed):
+        # Too many requests: the service is shedding load, a saturation signal.
+        return _Class("saturation", "up_bad", 0.85, counter=counter,
+                      reason="429 throttling (saturation)")
+    if (codes and all(c in ("401", "403") for c in codes)) or \
+            (re.search(r"\b40[13]\b|unauthori[sz]ed|forbidden", t) and not mixed):
+        # Auth failures can be an identity backend outage: errors at full weight.
+        return _Class("errors", "up_bad", 0.85, counter=counter,
+                      reason="401/403 auth failures (full weight: an auth backend can fail)")
+    if _4XX.search(text) and not selects_5xx(text, q):
         return _Class("errors", "up_bad", 0.85, counter=counter, client_errors=True,
                       reason="4xx client errors (weighed below 5xx)")
 
     # Errors: 5xx selector, error ratio, failures.
-    if _5XX.search(q) or re.search(r"5xx|5\.\.|error|fail|exception|fault|rejected|denied|timeout|"
+    if _5XX.search(q) or selects_5xx(text, q) or re.search(r"5xx|5\.\.|error|fail|exception|fault|rejected|denied|timeout|"
                                    r"deadline exceeded|restart|crash|oom", text):
         if re.search(r"success|availability|uptime|\bslo\b", t) and not re.search(r"error|5xx|fail", t):
             return _Class("availability", "down_bad", 0.75, counter=counter, reason="success ratio")
-        conf = 0.9 if (_5XX.search(q) or "5xx" in text) else 0.75
+        conf = 0.9 if (_5XX.search(q) or selects_5xx(text, q)) else 0.75
         if ds_type == "loki":
             conf = 0.7
         return _Class("errors", "up_bad", conf, counter=counter, reason="5xx / errors / failures")
 
     # Counters of bad events (drops, retries, ejections, overflows...): higher is bad.
     ev = bad_event(text)
+    if ev == "errors" and (u in ("percent", "percentunit") or re.search(r"\b100\s*\*", ql)):
+        # A percentage of bad events (retransmits per segment, ...) is not a share of failed
+        # requests: no error budget. Read it as how full the pipe is.
+        ev = "saturation"
     if ev and not re.search(r"success|availability|uptime|\bslo\b", t):
         conf = 0.85 if counter or u in RATE_UNITS or u in ("pps", "ops", "short") else 0.75
         return _Class(ev, "up_bad", conf, counter=counter,

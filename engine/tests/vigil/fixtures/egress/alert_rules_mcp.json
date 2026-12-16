@@ -15,7 +15,7 @@
     },
     "annotations": {
      "summary": "5xx ratio above 5% in {{ $labels.region }}",
-     "__dashboardUid__": "egress-apigw-dp",
+     "__dashboardUid__": "egress-data-plane-a",
      "__panelId__": "4"
     }
    },
@@ -33,7 +33,7 @@
     },
     "annotations": {
      "summary": "5xx ratio above 1% in {{ $labels.region }}",
-     "__dashboardUid__": "egress-apigw-dp",
+     "__dashboardUid__": "egress-data-plane-a",
      "__panelId__": "4"
     }
    },
@@ -51,7 +51,7 @@
     },
     "annotations": {
      "summary": "p99 latency high in {{ $labels.region }}",
-     "__dashboardUid__": "egress-apigw-dp",
+     "__dashboardUid__": "egress-data-plane-a",
      "__panelId__": "7"
     }
    },
@@ -69,7 +69,7 @@
     },
     "annotations": {
      "summary": "p99 latency elevated in {{ $labels.region }}",
-     "__dashboardUid__": "egress-apigw-dp",
+     "__dashboardUid__": "egress-data-plane-a",
      "__panelId__": "7"
     }
    },
@@ -87,7 +87,7 @@
     },
     "annotations": {
      "summary": "Upstream health degraded in {{ $labels.region }}",
-     "__dashboardUid__": "egress-apigw-dp",
+     "__dashboardUid__": "egress-data-plane-a",
      "__panelId__": "16"
     }
    },
@@ -105,7 +105,7 @@
     },
     "annotations": {
      "summary": "Upstream health below 95% in {{ $labels.region }}",
-     "__dashboardUid__": "egress-apigw-dp",
+     "__dashboardUid__": "egress-data-plane-a",
      "__panelId__": "16"
     }
    },
@@ -123,7 +123,7 @@
     },
     "annotations": {
      "summary": "TLS handshake failures in {{ $labels.region }}",
-     "__dashboardUid__": "egress-apigw-dp",
+     "__dashboardUid__": "egress-data-plane-a",
      "__panelId__": "20"
     }
    },
@@ -141,7 +141,7 @@
     },
     "annotations": {
      "summary": "Shaper drops on {{ $labels.host }}",
-     "__dashboardUid__": "egress-apigw-dp",
+     "__dashboardUid__": "egress-data-plane-a",
      "__panelId__": "25"
     }
    },
@@ -159,7 +159,7 @@
     },
     "annotations": {
      "summary": "Heavy shaper drops on {{ $labels.host }}",
-     "__dashboardUid__": "egress-apigw-dp",
+     "__dashboardUid__": "egress-data-plane-a",
      "__panelId__": "25"
     }
    },
@@ -177,7 +177,7 @@
     },
     "annotations": {
      "summary": "NIC rx drops on {{ $labels.host }}",
-     "__dashboardUid__": "egress-apigw-dp",
+     "__dashboardUid__": "egress-data-plane-a",
      "__panelId__": "29"
     }
    },
@@ -195,7 +195,7 @@
     },
     "annotations": {
      "summary": "CP API errors in {{ $labels.region }}",
-     "__dashboardUid__": "egress-apigw-cp",
+     "__dashboardUid__": "egress-control-plane-a",
      "__panelId__": "3"
     }
    },
@@ -213,7 +213,7 @@
     },
     "annotations": {
      "summary": "Workflow failures in {{ $labels.region }}",
-     "__dashboardUid__": "egress-apigw-cp",
+     "__dashboardUid__": "egress-control-plane-a",
      "__panelId__": "10"
     }
    },
@@ -231,7 +231,7 @@
     },
     "annotations": {
      "summary": "Workflow failures in {{ $labels.region }}",
-     "__dashboardUid__": "egress-apigw-cp",
+     "__dashboardUid__": "egress-control-plane-a",
      "__panelId__": "10"
     }
    },
@@ -249,7 +249,7 @@
     },
     "annotations": {
      "summary": "Envoy rejecting config in {{ $labels.region }}",
-     "__dashboardUid__": "egress-apigw-cp",
+     "__dashboardUid__": "egress-control-plane-a",
      "__panelId__": "17"
     }
    },
@@ -267,7 +267,7 @@
     },
     "annotations": {
      "summary": "Config apply slow in {{ $labels.region }}",
-     "__dashboardUid__": "egress-apigw-cp",
+     "__dashboardUid__": "egress-control-plane-a",
      "__panelId__": "18"
     }
    },
@@ -285,7 +285,7 @@
     },
     "annotations": {
      "summary": "Applied config lagging desired in {{ $labels.region }}",
-     "__dashboardUid__": "egress-apigw-cp",
+     "__dashboardUid__": "egress-control-plane-a",
      "__panelId__": "19"
     }
    },
@@ -303,7 +303,7 @@
     },
     "annotations": {
      "summary": "Applied config lagging desired in {{ $labels.region }}",
-     "__dashboardUid__": "egress-apigw-cp",
+     "__dashboardUid__": "egress-control-plane-a",
      "__panelId__": "19"
     }
    },
@@ -321,7 +321,7 @@
     },
     "annotations": {
      "summary": "Workflow backlog in {{ $labels.region }}",
-     "__dashboardUid__": "egress-apigw-cp",
+     "__dashboardUid__": "egress-control-plane-a",
      "__panelId__": "13"
     }
    },
@@ -339,7 +339,7 @@
     },
     "annotations": {
      "summary": "Large workflow backlog in {{ $labels.region }}",
-     "__dashboardUid__": "egress-apigw-cp",
+     "__dashboardUid__": "egress-control-plane-a",
      "__panelId__": "13"
     }
    },
@@ -357,7 +357,7 @@
     },
     "annotations": {
      "summary": "5xx ratio above 5% in {{ $labels.region }}",
-     "__dashboardUid__": "egress-lb-dp",
+     "__dashboardUid__": "egress-data-plane-b",
      "__panelId__": "4"
     }
    },
@@ -375,7 +375,7 @@
     },
     "annotations": {
      "summary": "5xx ratio above 1% in {{ $labels.region }}",
-     "__dashboardUid__": "egress-lb-dp",
+     "__dashboardUid__": "egress-data-plane-b",
      "__panelId__": "4"
     }
    },
@@ -393,7 +393,7 @@
     },
     "annotations": {
      "summary": "p99 latency high in {{ $labels.region }}",
-     "__dashboardUid__": "egress-lb-dp",
+     "__dashboardUid__": "egress-data-plane-b",
      "__panelId__": "7"
     }
    },
@@ -411,7 +411,7 @@
     },
     "annotations": {
      "summary": "p99 latency elevated in {{ $labels.region }}",
-     "__dashboardUid__": "egress-lb-dp",
+     "__dashboardUid__": "egress-data-plane-b",
      "__panelId__": "7"
     }
    },
@@ -429,7 +429,7 @@
     },
     "annotations": {
      "summary": "Upstream health degraded in {{ $labels.region }}",
-     "__dashboardUid__": "egress-lb-dp",
+     "__dashboardUid__": "egress-data-plane-b",
      "__panelId__": "16"
     }
    },
@@ -447,7 +447,7 @@
     },
     "annotations": {
      "summary": "Upstream health below 95% in {{ $labels.region }}",
-     "__dashboardUid__": "egress-lb-dp",
+     "__dashboardUid__": "egress-data-plane-b",
      "__panelId__": "16"
     }
    },
@@ -465,7 +465,7 @@
     },
     "annotations": {
      "summary": "TLS handshake failures in {{ $labels.region }}",
-     "__dashboardUid__": "egress-lb-dp",
+     "__dashboardUid__": "egress-data-plane-b",
      "__panelId__": "20"
     }
    },
@@ -483,7 +483,7 @@
     },
     "annotations": {
      "summary": "Shaper drops on {{ $labels.host }}",
-     "__dashboardUid__": "egress-lb-dp",
+     "__dashboardUid__": "egress-data-plane-b",
      "__panelId__": "25"
     }
    },
@@ -501,7 +501,7 @@
     },
     "annotations": {
      "summary": "Heavy shaper drops on {{ $labels.host }}",
-     "__dashboardUid__": "egress-lb-dp",
+     "__dashboardUid__": "egress-data-plane-b",
      "__panelId__": "25"
     }
    },
@@ -519,7 +519,7 @@
     },
     "annotations": {
      "summary": "NIC rx drops on {{ $labels.host }}",
-     "__dashboardUid__": "egress-lb-dp",
+     "__dashboardUid__": "egress-data-plane-b",
      "__panelId__": "29"
     }
    },
@@ -537,7 +537,7 @@
     },
     "annotations": {
      "summary": "CP API errors in {{ $labels.region }}",
-     "__dashboardUid__": "egress-lb-cp",
+     "__dashboardUid__": "egress-control-plane-b",
      "__panelId__": "3"
     }
    },
@@ -555,7 +555,7 @@
     },
     "annotations": {
      "summary": "Workflow failures in {{ $labels.region }}",
-     "__dashboardUid__": "egress-lb-cp",
+     "__dashboardUid__": "egress-control-plane-b",
      "__panelId__": "10"
     }
    },
@@ -573,7 +573,7 @@
     },
     "annotations": {
      "summary": "Workflow failures in {{ $labels.region }}",
-     "__dashboardUid__": "egress-lb-cp",
+     "__dashboardUid__": "egress-control-plane-b",
      "__panelId__": "10"
     }
    },
@@ -591,7 +591,7 @@
     },
     "annotations": {
      "summary": "Envoy rejecting config in {{ $labels.region }}",
-     "__dashboardUid__": "egress-lb-cp",
+     "__dashboardUid__": "egress-control-plane-b",
      "__panelId__": "17"
     }
    },
@@ -609,7 +609,7 @@
     },
     "annotations": {
      "summary": "Config apply slow in {{ $labels.region }}",
-     "__dashboardUid__": "egress-lb-cp",
+     "__dashboardUid__": "egress-control-plane-b",
      "__panelId__": "18"
     }
    },
@@ -627,7 +627,7 @@
     },
     "annotations": {
      "summary": "Applied config lagging desired in {{ $labels.region }}",
-     "__dashboardUid__": "egress-lb-cp",
+     "__dashboardUid__": "egress-control-plane-b",
      "__panelId__": "19"
     }
    },
@@ -645,7 +645,7 @@
     },
     "annotations": {
      "summary": "Applied config lagging desired in {{ $labels.region }}",
-     "__dashboardUid__": "egress-lb-cp",
+     "__dashboardUid__": "egress-control-plane-b",
      "__panelId__": "19"
     }
    },
@@ -663,7 +663,7 @@
     },
     "annotations": {
      "summary": "Workflow backlog in {{ $labels.region }}",
-     "__dashboardUid__": "egress-lb-cp",
+     "__dashboardUid__": "egress-control-plane-b",
      "__panelId__": "13"
     }
    },
@@ -681,7 +681,7 @@
     },
     "annotations": {
      "summary": "Large workflow backlog in {{ $labels.region }}",
-     "__dashboardUid__": "egress-lb-cp",
+     "__dashboardUid__": "egress-control-plane-b",
      "__panelId__": "13"
     }
    },
@@ -839,7 +839,7 @@
    },
    "annotations": {
     "summary": "5xx ratio above 5% in {{ $labels.region }}",
-    "__dashboardUid__": "egress-apigw-dp",
+    "__dashboardUid__": "egress-data-plane-a",
     "__panelId__": "4"
    },
    "condition": "C",
@@ -899,7 +899,7 @@
    },
    "annotations": {
     "summary": "5xx ratio above 1% in {{ $labels.region }}",
-    "__dashboardUid__": "egress-apigw-dp",
+    "__dashboardUid__": "egress-data-plane-a",
     "__panelId__": "4"
    },
    "condition": "C",
@@ -959,7 +959,7 @@
    },
    "annotations": {
     "summary": "p99 latency high in {{ $labels.region }}",
-    "__dashboardUid__": "egress-apigw-dp",
+    "__dashboardUid__": "egress-data-plane-a",
     "__panelId__": "7"
    },
    "condition": "C",
@@ -1019,7 +1019,7 @@
    },
    "annotations": {
     "summary": "p99 latency elevated in {{ $labels.region }}",
-    "__dashboardUid__": "egress-apigw-dp",
+    "__dashboardUid__": "egress-data-plane-a",
     "__panelId__": "7"
    },
    "condition": "C",
@@ -1079,7 +1079,7 @@
    },
    "annotations": {
     "summary": "Upstream health degraded in {{ $labels.region }}",
-    "__dashboardUid__": "egress-apigw-dp",
+    "__dashboardUid__": "egress-data-plane-a",
     "__panelId__": "16"
    },
    "condition": "C",
@@ -1139,7 +1139,7 @@
    },
    "annotations": {
     "summary": "Upstream health below 95% in {{ $labels.region }}",
-    "__dashboardUid__": "egress-apigw-dp",
+    "__dashboardUid__": "egress-data-plane-a",
     "__panelId__": "16"
    },
    "condition": "C",
@@ -1199,7 +1199,7 @@
    },
    "annotations": {
     "summary": "TLS handshake failures in {{ $labels.region }}",
-    "__dashboardUid__": "egress-apigw-dp",
+    "__dashboardUid__": "egress-data-plane-a",
     "__panelId__": "20"
    },
    "condition": "C",
@@ -1259,7 +1259,7 @@
    },
    "annotations": {
     "summary": "Shaper drops on {{ $labels.host }}",
-    "__dashboardUid__": "egress-apigw-dp",
+    "__dashboardUid__": "egress-data-plane-a",
     "__panelId__": "25"
    },
    "condition": "C",
@@ -1319,7 +1319,7 @@
    },
    "annotations": {
     "summary": "Heavy shaper drops on {{ $labels.host }}",
-    "__dashboardUid__": "egress-apigw-dp",
+    "__dashboardUid__": "egress-data-plane-a",
     "__panelId__": "25"
    },
    "condition": "C",
@@ -1379,7 +1379,7 @@
    },
    "annotations": {
     "summary": "NIC rx drops on {{ $labels.host }}",
-    "__dashboardUid__": "egress-apigw-dp",
+    "__dashboardUid__": "egress-data-plane-a",
     "__panelId__": "29"
    },
    "condition": "C",
@@ -1439,7 +1439,7 @@
    },
    "annotations": {
     "summary": "CP API errors in {{ $labels.region }}",
-    "__dashboardUid__": "egress-apigw-cp",
+    "__dashboardUid__": "egress-control-plane-a",
     "__panelId__": "3"
    },
    "condition": "C",
@@ -1499,7 +1499,7 @@
    },
    "annotations": {
     "summary": "Workflow failures in {{ $labels.region }}",
-    "__dashboardUid__": "egress-apigw-cp",
+    "__dashboardUid__": "egress-control-plane-a",
     "__panelId__": "10"
    },
    "condition": "C",
@@ -1559,7 +1559,7 @@
    },
    "annotations": {
     "summary": "Workflow failures in {{ $labels.region }}",
-    "__dashboardUid__": "egress-apigw-cp",
+    "__dashboardUid__": "egress-control-plane-a",
     "__panelId__": "10"
    },
    "condition": "C",
@@ -1619,7 +1619,7 @@
    },
    "annotations": {
     "summary": "Envoy rejecting config in {{ $labels.region }}",
-    "__dashboardUid__": "egress-apigw-cp",
+    "__dashboardUid__": "egress-control-plane-a",
     "__panelId__": "17"
    },
    "condition": "C",
@@ -1679,7 +1679,7 @@
    },
    "annotations": {
     "summary": "Config apply slow in {{ $labels.region }}",
-    "__dashboardUid__": "egress-apigw-cp",
+    "__dashboardUid__": "egress-control-plane-a",
     "__panelId__": "18"
    },
    "condition": "C",
@@ -1739,7 +1739,7 @@
    },
    "annotations": {
     "summary": "Applied config lagging desired in {{ $labels.region }}",
-    "__dashboardUid__": "egress-apigw-cp",
+    "__dashboardUid__": "egress-control-plane-a",
     "__panelId__": "19"
    },
    "condition": "C",
@@ -1799,7 +1799,7 @@
    },
    "annotations": {
     "summary": "Applied config lagging desired in {{ $labels.region }}",
-    "__dashboardUid__": "egress-apigw-cp",
+    "__dashboardUid__": "egress-control-plane-a",
     "__panelId__": "19"
    },
    "condition": "C",
@@ -1859,7 +1859,7 @@
    },
    "annotations": {
     "summary": "Workflow backlog in {{ $labels.region }}",
-    "__dashboardUid__": "egress-apigw-cp",
+    "__dashboardUid__": "egress-control-plane-a",
     "__panelId__": "13"
    },
    "condition": "C",
@@ -1919,7 +1919,7 @@
    },
    "annotations": {
     "summary": "Large workflow backlog in {{ $labels.region }}",
-    "__dashboardUid__": "egress-apigw-cp",
+    "__dashboardUid__": "egress-control-plane-a",
     "__panelId__": "13"
    },
    "condition": "C",
@@ -1979,7 +1979,7 @@
    },
    "annotations": {
     "summary": "5xx ratio above 5% in {{ $labels.region }}",
-    "__dashboardUid__": "egress-lb-dp",
+    "__dashboardUid__": "egress-data-plane-b",
     "__panelId__": "4"
    },
    "condition": "C",
@@ -2039,7 +2039,7 @@
    },
    "annotations": {
     "summary": "5xx ratio above 1% in {{ $labels.region }}",
-    "__dashboardUid__": "egress-lb-dp",
+    "__dashboardUid__": "egress-data-plane-b",
     "__panelId__": "4"
    },
    "condition": "C",
@@ -2099,7 +2099,7 @@
    },
    "annotations": {
     "summary": "p99 latency high in {{ $labels.region }}",
-    "__dashboardUid__": "egress-lb-dp",
+    "__dashboardUid__": "egress-data-plane-b",
     "__panelId__": "7"
    },
    "condition": "C",
@@ -2159,7 +2159,7 @@
    },
    "annotations": {
     "summary": "p99 latency elevated in {{ $labels.region }}",
-    "__dashboardUid__": "egress-lb-dp",
+    "__dashboardUid__": "egress-data-plane-b",
     "__panelId__": "7"
    },
    "condition": "C",
@@ -2219,7 +2219,7 @@
    },
    "annotations": {
     "summary": "Upstream health degraded in {{ $labels.region }}",
-    "__dashboardUid__": "egress-lb-dp",
+    "__dashboardUid__": "egress-data-plane-b",
     "__panelId__": "16"
    },
    "condition": "C",
@@ -2279,7 +2279,7 @@
    },
    "annotations": {
     "summary": "Upstream health below 95% in {{ $labels.region }}",
-    "__dashboardUid__": "egress-lb-dp",
+    "__dashboardUid__": "egress-data-plane-b",
     "__panelId__": "16"
    },
    "condition": "C",
@@ -2339,7 +2339,7 @@
    },
    "annotations": {
     "summary": "TLS handshake failures in {{ $labels.region }}",
-    "__dashboardUid__": "egress-lb-dp",
+    "__dashboardUid__": "egress-data-plane-b",
     "__panelId__": "20"
    },
    "condition": "C",
@@ -2399,7 +2399,7 @@
    },
    "annotations": {
     "summary": "Shaper drops on {{ $labels.host }}",
-    "__dashboardUid__": "egress-lb-dp",
+    "__dashboardUid__": "egress-data-plane-b",
     "__panelId__": "25"
    },
    "condition": "C",
@@ -2459,7 +2459,7 @@
    },
    "annotations": {
     "summary": "Heavy shaper drops on {{ $labels.host }}",
-    "__dashboardUid__": "egress-lb-dp",
+    "__dashboardUid__": "egress-data-plane-b",
     "__panelId__": "25"
    },
    "condition": "C",
@@ -2519,7 +2519,7 @@
    },
    "annotations": {
     "summary": "NIC rx drops on {{ $labels.host }}",
-    "__dashboardUid__": "egress-lb-dp",
+    "__dashboardUid__": "egress-data-plane-b",
     "__panelId__": "29"
    },
    "condition": "C",
@@ -2579,7 +2579,7 @@
    },
    "annotations": {
     "summary": "CP API errors in {{ $labels.region }}",
-    "__dashboardUid__": "egress-lb-cp",
+    "__dashboardUid__": "egress-control-plane-b",
     "__panelId__": "3"
    },
    "condition": "C",
@@ -2639,7 +2639,7 @@
    },
    "annotations": {
     "summary": "Workflow failures in {{ $labels.region }}",
-    "__dashboardUid__": "egress-lb-cp",
+    "__dashboardUid__": "egress-control-plane-b",
     "__panelId__": "10"
    },
    "condition": "C",
@@ -2699,7 +2699,7 @@
    },
    "annotations": {
     "summary": "Workflow failures in {{ $labels.region }}",
-    "__dashboardUid__": "egress-lb-cp",
+    "__dashboardUid__": "egress-control-plane-b",
     "__panelId__": "10"
    },
    "condition": "C",
@@ -2759,7 +2759,7 @@
    },
    "annotations": {
     "summary": "Envoy rejecting config in {{ $labels.region }}",
-    "__dashboardUid__": "egress-lb-cp",
+    "__dashboardUid__": "egress-control-plane-b",
     "__panelId__": "17"
    },
    "condition": "C",
@@ -2819,7 +2819,7 @@
    },
    "annotations": {
     "summary": "Config apply slow in {{ $labels.region }}",
-    "__dashboardUid__": "egress-lb-cp",
+    "__dashboardUid__": "egress-control-plane-b",
     "__panelId__": "18"
    },
    "condition": "C",
@@ -2879,7 +2879,7 @@
    },
    "annotations": {
     "summary": "Applied config lagging desired in {{ $labels.region }}",
-    "__dashboardUid__": "egress-lb-cp",
+    "__dashboardUid__": "egress-control-plane-b",
     "__panelId__": "19"
    },
    "condition": "C",
@@ -2939,7 +2939,7 @@
    },
    "annotations": {
     "summary": "Applied config lagging desired in {{ $labels.region }}",
-    "__dashboardUid__": "egress-lb-cp",
+    "__dashboardUid__": "egress-control-plane-b",
     "__panelId__": "19"
    },
    "condition": "C",
@@ -2999,7 +2999,7 @@
    },
    "annotations": {
     "summary": "Workflow backlog in {{ $labels.region }}",
-    "__dashboardUid__": "egress-lb-cp",
+    "__dashboardUid__": "egress-control-plane-b",
     "__panelId__": "13"
    },
    "condition": "C",
@@ -3059,7 +3059,7 @@
    },
    "annotations": {
     "summary": "Large workflow backlog in {{ $labels.region }}",
-    "__dashboardUid__": "egress-lb-cp",
+    "__dashboardUid__": "egress-control-plane-b",
     "__panelId__": "13"
    },
    "condition": "C",

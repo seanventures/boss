@@ -1,5 +1,5 @@
 {
- "uid": "egress-lb-cp",
+ "uid": "egress-control-plane-b",
  "title": "LB · CP",
  "tags": [
   "egress-proxy",

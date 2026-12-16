@@ -12,7 +12,7 @@ import pytest
 from boss_engine.vigil import grafana_import as gi
 
 FIX = Path(__file__).parent / "fixtures" / "egress"
-DASHBOARDS = ("egress-apigw-cp", "egress-apigw-dp", "egress-lb-cp", "egress-lb-dp",
+DASHBOARDS = ("egress-control-plane-a", "egress-data-plane-a", "egress-control-plane-b", "egress-data-plane-b",
               "egress-hosts", "egress-fleet")
 
 
@@ -39,7 +39,7 @@ def _find(sigs, prefix):
 
 # panel title prefix -> (kind, direction)
 EXPECT = {
-    "egress-apigw-dp": {
+    "egress-data-plane-a": {
         "Upstream retries/s": ("errors", "up_bad"),
         "Outlier ejections/min": ("errors", "up_bad"),
         "Qdisc TBF drops/s": ("saturation", "up_bad"),
@@ -51,7 +51,7 @@ EXPECT = {
         "Requests/s by region": ("traffic", "down_bad"),
         "Healthy upstream hosts %": ("availability", "down_bad"),
     },
-    "egress-apigw-cp": {
+    "egress-control-plane-a": {
         "API 4xx/s by operation": ("errors", "up_bad"),
         "API 5xx/s by operation": ("errors", "up_bad"),
         "Managed resources": ("other", "both"),
@@ -89,7 +89,7 @@ def test_nothing_is_held_for_review_and_no_threshold_conflicts(dash):
 
 
 def test_drop_retry_and_ejection_lines_are_used_by_detection():
-    sigs = by_title("egress-apigw-dp")
+    sigs = by_title("egress-data-plane-a")
     for p in ("Upstream retries/s", "Outlier ejections/min", "Qdisc TBF drops/s",
               "Qdisc TBF overlimits/s"):
         meta = _find(sigs, p).to_meta()
@@ -97,20 +97,20 @@ def test_drop_retry_and_ejection_lines_are_used_by_detection():
 
 
 def test_4xx_is_client_errors_weighted_below_5xx():
-    cp = by_title("egress-apigw-cp")
+    cp = by_title("egress-control-plane-a")
     assert _find(cp, "API 4xx/s").client_errors and _find(cp, "API 4xx/s").to_meta().client_errors
     assert not _find(cp, "API 5xx/s").client_errors
-    assert _find(by_title("egress-lb-dp"), "4xx ratio").client_errors
+    assert _find(by_title("egress-data-plane-b"), "4xx ratio").client_errors
 
 
 def test_informational_panels():
     hosts = by_title("egress-hosts")
     assert _find(hosts, "Top 10 containers by connections").informational
-    assert _find(by_title("egress-lb-cp"), "Managed resources").informational
+    assert _find(by_title("egress-control-plane-b"), "Managed resources").informational
 
 
 def test_colours_win_over_the_kind_default_for_bad_event_counters():
-    dash = load("egress-apigw-dp")
+    dash = load("egress-data-plane-a")
     panel = next(p for p in _panels(dash) if p.get("title", "").startswith("Upstream retries"))
     panel["title"] = "Upstream things/s per host"        # the name no longer says "retries"
     tgt = panel["targets"][0]
@@ -188,11 +188,11 @@ def _source(fake):
 
 def test_alert_rules_are_read_through_alerting_rules_read_and_set_lines():
     fake = _FakeMcp()
-    got = _source(fake).fetch_alert_rules(dashboard_uid="egress-apigw-dp")
+    got = _source(fake).fetch_alert_rules(dashboard_uid="egress-data-plane-a")
     assert got["listed"] == 46 and got["for_dashboard"] == len(got["rules"]) > 0
     assert fake.calls[0] == ("alerting_rules_read", {"operation": "list", "limit_alerts": 0})
     assert all(c[1]["operation"] == "get" for c in fake.calls[1:])
-    res = gi.import_dashboard(load("egress-apigw-dp"), alert_rules=got)
+    res = gi.import_dashboard(load("egress-data-plane-a"), alert_rules=got)
     assert res.alert_rules["matched"] and not res.alert_rules["unmatched"]
     by = {s.panel_id: s for s in res.signals}
     five = next(s for s in res.signals if s.panel_title.startswith("5xx ratio by region"))
@@ -218,7 +218,7 @@ def test_every_dashboard_matches_its_own_alert_rules():
 def test_an_ungranted_rules_tool_is_reported_and_the_import_carries_on():
     from boss_engine.vigil.tasks import _alert_rules
 
-    rules, note = _alert_rules(_source(_FakeMcp(granted=False)), "egress-apigw-dp")
+    rules, note = _alert_rules(_source(_FakeMcp(granted=False)), "egress-data-plane-a")
     assert rules is None and "grant" in note
 
 
@@ -237,3 +237,30 @@ def test_source_test_window_defaults_to_the_last_hour_and_caps_at_24h():
     with pytest.raises(SourceConfigError, match="before"):
         test_window(100, 50)
     assert np.isfinite(step)
+
+
+# --- status classes: a combined 4xx|5xx panel is never down-weighted -------------------------
+
+def test_a_combined_4xx_5xx_panel_is_full_weight_errors():
+    sigs = by_title("combined-status-classes")
+    for title in ("API errors/s (4xx + 5xx)", "Bad responses/s"):
+        s = _find(sigs, title)
+        assert s.kind == "errors" and not s.client_errors, title
+    assert _find(sigs, "Client errors/s").client_errors
+
+
+def test_429_is_throttling_and_401_403_keep_full_weight():
+    sigs = by_title("combined-status-classes")
+    assert _find(sigs, "Throttled requests/s").kind == "saturation"
+    auth = _find(sigs, "Auth rejections/s")
+    assert auth.kind == "errors" and not auth.client_errors
+
+
+def test_a_percentage_of_bad_events_has_no_error_budget():
+    assert _find(by_title("combined-status-classes"), "TCP retransmits %").kind == "saturation"
+
+
+def test_a_sev_number_in_the_title_is_not_a_5xx_class():
+    c = gi.classify("Queue depth (Sev2 > 500, Sev3 > 100)", "sum(queue_depth)", "short",
+                    "prometheus")
+    assert c.kind != "errors"
