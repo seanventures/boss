@@ -1256,7 +1256,12 @@ def register_mcp_server(
             "db": data_boundary,
             "desc": description,
             "publisher": json.dumps(publisher or {}),
-            "provenance": json.dumps(_reviewed(dict(provenance or {}), actor)),
+            # BOSS's own review marks are BOSS's to write (vigil/read_review.py): a caller's
+            # provenance never carries them in, so no registration can ask to be auto-reviewed.
+            "provenance": json.dumps(_reviewed(
+                {k: v for k, v in dict(provenance or {}).items()
+                 if k not in ("auto_review_pending", "auto_review", "reviewed_because")},
+                actor)),
             "tool_risk_overrides": json.dumps(tool_risk_overrides or {}),
             "enabled": bool(enabled),
             "auth": json.dumps(stored_auth),
@@ -1379,6 +1384,11 @@ def update_mcp_server(
         # agent loop ran its tools unattended. The seeded address is kept for the record.
         provenance["source"] = "builtin_edited"
         provenance.setdefault("seeded_url", current["url"])
+    if url_changed and (provenance.get("auto_review_pending") or provenance.get("auto_review")):
+        # THE ADDRESS A PERSON ADDED IS THE ONE BOSS WOULD HAVE REVIEWED (vigil/read_review.py):
+        # a new address is never auto-reviewed, before or after the first tool list.
+        provenance.pop("auto_review_pending", None)
+        provenance["review_voided_by_url_change"] = current["url"]
     if url_changed and reviewed({"provenance": provenance}):
         provenance = {k: v for k, v in provenance.items()
                       if k not in ("reviewed_by", "reviewed_at")}

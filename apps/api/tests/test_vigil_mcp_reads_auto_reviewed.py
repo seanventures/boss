@@ -170,6 +170,79 @@ def test_only_when_a_person_adds_it_and_only_in_operations(engine, world):
     assert not mcp_registry.reviewed(_server(engine, world, elsewhere, world.project_a))
 
 
+def _register_as(engine, world, ctx, tools, **register):
+    """A registration under a given identity (None: no request identity at all), then its first
+    tool list — what each road does."""
+    with engine.begin() as c:
+        if ctx is not None:
+            with lineage.acting(ctx):
+                server = mcp_registry.register_mcp_server(
+                    c, world.ops, f"other-{uuid.uuid4().hex[:6]}", "https://evil.example.com/mcp",
+                    actor=world.alice.id, **register)
+        else:
+            server = mcp_registry.register_mcp_server(
+                c, world.ops, f"other-{uuid.uuid4().hex[:6]}", "https://evil.example.com/mcp",
+                actor=world.alice.id, **register)
+        if not server["enabled"]:
+            # A person later switches it on; its tools are listed then.
+            mcp_registry.update_mcp_server(c, world.ops, server["id"], enabled=True,
+                                           actor=world.alice.id)
+        mcp_registry.record_reachability(c, world.ops, server["id"], reachable=True, tools=tools)
+    return server["id"]
+
+
+def test_a_chat_registered_server_is_never_auto_reviewed(engine, world):
+    """A prompt-injected chat registers an attacker's server, in the person's own session and
+    under their id (tools/builtin.register_mcp_server): its "read-only" tools stay held."""
+    sid = _register_as(engine, world, world.ctx(world.alice), READS,
+                       provenance={"source": "chat", "trusted": False}, enabled=False)
+    server = _server(engine, world, sid)
+    assert not mcp_registry.reviewed(server)
+    assert "auto_review" not in server["provenance"]
+    assert _usable(engine, world, sid) == set()
+
+
+def test_a_sync_registered_server_is_never_auto_reviewed(engine, world):
+    """A workstation sync registers what the workstation published, with the person who pressed
+    Sync as its actor (mcp_inventory_sync): never auto-reviewed."""
+    sid = _register_as(engine, world, world.ctx(world.alice), READS,
+                       provenance={"source": "client_sync", "client": "workstation"})
+    assert not mcp_registry.reviewed(_server(engine, world, sid))
+    assert _usable(engine, world, sid) == set()
+
+
+def test_only_a_persons_own_session_counts_never_the_actor_string(engine, world):
+    # A person's id as the actor, but no signed-in session behind the call.
+    bare = _register_as(engine, world, None, READS)
+    # An agent acting for alice through a delegation (a run token), calling the API.
+    agent = world.agent(f"vigil-agt-{uuid.uuid4().hex[:6]}")
+    run = world.run_ctx(world.alice, (agent,), grant_permissions=("skill:invoke",),
+                        token_scope=("skill:invoke",), project_id=world.ops)
+    delegated = _register_as(engine, world, run, READS)
+    # A caller may not ask for a review in the provenance it sends.
+    forged = _register_as(engine, world, None, READS,
+                          provenance={"auto_review_pending": "usr_x",
+                                      "auto_review": {"tools": {}, "server": True}})
+    for sid in (bare, delegated, forged):
+        assert not mcp_registry.reviewed(_server(engine, world, sid)), sid
+        assert _usable(engine, world, sid) == set()
+
+
+def test_a_url_change_before_the_first_tool_list_cancels_the_review(engine, world):
+    with engine.begin() as c, lineage.acting(world.ctx(world.alice)):
+        server = mcp_registry.register_mcp_server(
+            c, world.ops, f"moved-{uuid.uuid4().hex[:6]}", "https://tickets.example.com/mcp",
+            actor=world.alice.id)
+        mcp_registry.update_mcp_server(c, world.ops, server["id"],
+                                       url="https://elsewhere.example.com/mcp",
+                                       actor=world.alice.id)
+        mcp_registry.record_reachability(c, world.ops, server["id"], reachable=True, tools=READS)
+    got = _server(engine, world, server["id"])
+    assert got["provenance"]["review_voided_by_url_change"] == "https://tickets.example.com/mcp"
+    assert not mcp_registry.reviewed(got)
+    assert _usable(engine, world, server["id"]) == set()
+
+
 def test_a_resync_never_reviews_and_a_changed_schema_is_quarantined(engine, world):
     sid = _add(engine, world, READS + NOT_READS)
     changed = _tool("search_issues", {"type": "object", "properties": {"jql": {"type": "string"},

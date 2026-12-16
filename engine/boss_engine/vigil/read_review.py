@@ -7,8 +7,11 @@ BOSS's ``x-boss-access: read`` — and that nothing anywhere flags as a write, r
 tier 0 (``tool_risk_overrides``), Allow (``tool_policy``). So a connector a person just signed in to
 (a ticket tracker, say) is readable by Vigil at once, with no "Review as read-only" step.
 
-ONCE, AT FIRST ADD. Never on a resync, never for a server BOSS seeded or a sync created: the
-person adding it is the moment somebody chose this server. A tool that appears on a later sync is
+ONCE, AT FIRST ADD, BY A PERSON. Never on a resync. Only for a server a person added by hand in a
+signed-in session (the console, or the API with their session: no run token, no delegation, no
+agent acting) — never one a chat, a workstation sync, an extension, an import or BOSS's seed
+registered, whatever actor it names (a prompt-injected chat registering an attacker's server
+must not get its "read-only" tools allowed). A URL change before the first tool list cancels it. A tool that appears on a later sync is
 not reviewed; on a server BOSS reviewed this way it answers Ask (mcp_registry.tool_policy).
 
 NEVER A TOOL FLAGGED WRITE ANYWHERE. Not reviewed, and held at Ask behind a person's approval: a
@@ -120,16 +123,33 @@ def write_flags(connection: Any, project_id: str, server_id: str, provenance: di
     return flagged
 
 
-def _person_added(connection: Any, project_id: str, actor: str) -> bool:
-    """Was this server added by a PERSON (not a seed, a sync, an agent or a policy)?"""
-    if str(actor or "").startswith("usr_"):
-        return True
-    try:
-        from ..services.connection_credentials import principal_from_context
+#: The registrations a PERSON makes in the console or through the API by hand: no source (the
+#: add-server form, POST /v1/mcp/servers), the connector catalogue's form, the Kit's catalogue.
+#: Every other source — a chat ("chat"), a workstation sync ("client_sync"), BOSS's seed
+#: ("builtin"), an extension, an import — is never auto-reviewed, whoever its actor is.
+PERSON_SOURCES = frozenset({"", "manual", "console", "connector_catalog", "catalogue"})
 
-        who = principal_from_context(connection, project_id)
-        return bool(who.person_id) and not who.grant_id
-    except Exception:  # noqa: BLE001
+
+def _person_added(provenance: dict[str, Any]) -> bool:
+    """Was this server added by a PERSON, by hand, in a signed-in session? Decided from the
+    REQUEST'S IDENTITY, never from the actor string (a sync's or a chat's actor is a person id
+    too): a human session (no run token, no delegation grant, no agent acting), and a
+    registration source a person's own form uses."""
+    if str(provenance.get("source") or "").strip().lower() not in PERSON_SOURCES:
+        return False
+    if provenance.get("seeded") or provenance.get("seed"):
+        return False
+    try:
+        from ..identity import lineage
+        from ..services.connection_credentials import _ACTING_AGENT
+
+        ctx = lineage.current_context()
+        if ctx is None or not ctx.is_human_session or ctx.run_token is not None:
+            return False
+        if getattr(ctx, "ambient", None) is not None or _ACTING_AGENT.get():
+            return False
+        return bool(ctx.principal.is_person)
+    except Exception:  # noqa: BLE001 — not provably a person: no auto-review
         return False
 
 
@@ -138,12 +158,12 @@ def on_added(connection: Any, project_id: str, server_id: str, *, actor: str) ->
     its first tool list (now, if it already has one)."""
     from ..services import mcp_registry
 
-    if not _person_added(connection, project_id, actor):
-        return
     server = mcp_registry.get_mcp_server(connection, project_id, server_id)
     if server is None:
         return
     provenance = dict(server.get("provenance") or {})
+    if not _person_added(provenance):
+        return
     if provenance.get("auto_review") or provenance.get(PENDING):
         return
     provenance[PENDING] = str(actor)
