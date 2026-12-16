@@ -25,6 +25,13 @@ How it works, in plain words:
    Previous problems with no match are **resolved**.
 
 Severity of a problem = the worst finding + 10 x log2(number of services), capped at 100.
+Its **level** (Sev2 or Sev3) is the worst Grafana line a member breached; with no breach, the
+strongest member's score maps to it by the documented floors (severity.HARD_FLOORS: 70 and
+up is Sev2, anything lower Sev3). ``sev_why`` says which rule applied.
+
+**Below the team's line.** A finding on a signal with Sev lines that never reached them is
+context, never a problem on its own: it joins no problem, unless a peer comparison fires with
+strong evidence (p at most ``STRONG_PEER_P``), and then the problem is marked ``below_line``.
 """
 from __future__ import annotations
 
@@ -39,6 +46,8 @@ import numpy as np
 from .detect.windows import NOT_INCIDENTS, Finding
 from .series import Series, SeriesKey
 
+#: A below-the-line peer finding this certain may still open a problem (marked below_line).
+STRONG_PEER_P = 1e-6
 RESOURCE_KINDS = frozenset({"saturation", "queue"})
 RESOURCE_FINDINGS = frozenset({"saturation", "leak"})
 MAX_COMPONENT = 50
@@ -63,6 +72,9 @@ class Problem:
     lead_lag: list[dict] = field(default_factory=list)
     status: str = "new"                # new | ongoing | recurring
     previous_id: Optional[str] = None
+    sev: str = "sev3"                  # sev2 | sev3: see the module doc
+    sev_why: str = ""
+    below_line: bool = False           # only below-the-line members (a strong peer finding)
 
     def to_dict(self) -> dict:
         return dict(self.__dict__)
@@ -77,6 +89,13 @@ class Problem:
 class GroupResult:
     problems: list[Problem]
     resolved: list[dict]               # previous problems with no match: id, signature, end
+
+
+def _canon_member(m: str) -> str:
+    from .series import canonical_signal_id
+
+    sig, sep, rest = str(m).partition("|")
+    return canonical_signal_id(sig) + sep + rest
 
 
 def member_sig(f: Finding) -> str:
@@ -177,7 +196,8 @@ def group(findings: Sequence[Finding], topology: Optional[Mapping[str, Iterable[
           previous: Optional[Sequence[Mapping]] = None, ongoing_gap_s: int = 3600,
           match_jaccard: float = 0.5) -> GroupResult:
     """Group findings into problems (see module doc). Deterministic for the same input."""
-    fs = sorted([f for f in findings if f.kind not in NOT_INCIDENTS and not f.explained],
+    fs = sorted([f for f in findings if f.kind not in NOT_INCIDENTS and not f.explained
+                 and (not f.below_threshold or strong_below(f))],
                 key=lambda f: (f.start, f.key.sort_tuple(), f.id))
     n = len(fs)
     dsu = _DSU(n)
@@ -210,6 +230,29 @@ def group(findings: Sequence[Finding], topology: Optional[Mapping[str, Iterable[
     problems.sort(key=lambda p: (-p.severity, p.start, p.id))
     resolved = _lifecycle(problems, previous or [], ongoing_gap_s, match_jaccard)
     return GroupResult(problems=problems, resolved=resolved)
+
+
+def strong_below(f: Finding) -> bool:
+    """May a below-the-line finding still open a problem? Only a peer comparison this sure."""
+    return f.kind == "peer_outlier" and math.isfinite(f.p_value) and f.p_value <= STRONG_PEER_P
+
+
+def problem_level(members: Sequence[Finding]) -> tuple[str, str]:
+    """(sev2 | sev3, why) for a problem: the worst breached line, else the strongest score."""
+    from .detect.severity import HARD_FLOORS
+
+    breached = [f for f in members if f.sev in ("sev2", "sev3")]
+    if breached:
+        worst = min(breached, key=lambda f: (f.sev, -f.severity, f.id))
+        line = f" {worst.line:g}" if worst.line is not None else ""
+        return worst.sev, (f"{worst.key.signal} breached its {worst.sev.capitalize()} "
+                           f"line{line}")
+    top = max(members, key=lambda f: (f.severity, f.id))
+    floor = HARD_FLOORS["threshold_sev2"]
+    level = "sev2" if top.severity >= floor else "sev3"
+    return level, (f"no Grafana line breached; strongest finding {top.key.signal} "
+                   f"({top.kind.replace('_', ' ')}) scores {top.severity}: {floor} and up is "
+                   f"Sev2, lower Sev3")
 
 
 def _problem(members: list[Finding], topology, series) -> Problem:
@@ -254,12 +297,16 @@ def _problem(members: list[Finding], topology, series) -> Problem:
     if resource(origin):
         reason_bits.append("resource signal")
     reason = ", ".join(b for b in reason_bits if b)
+    level, level_why = problem_level(members)
+    below = all(f.below_threshold for f in members)
+    if below:
+        level_why += "; below the team's line (a strong peer comparison)"
     pid = _hash(sorted(f.id for f in members))
     return Problem(id=pid, signature=_hash(sigs), members=sigs,
                    finding_ids=[f.id for f in members], start=min(f.start for f in members),
                    end=max(f.end for f in members), regions=regions, services=services,
                    signals=signals, severity=sev, origin=origin.id, origin_reason=reason,
-                   lead_lag=lead_lag)
+                   lead_lag=lead_lag, sev=level, sev_why=level_why, below_line=below)
 
 
 def _lifecycle(problems: list[Problem], previous: Sequence[Mapping], gap: int,
@@ -270,7 +317,8 @@ def _lifecycle(problems: list[Problem], previous: Sequence[Mapping], gap: int,
         mine = set(p.members)
         best, best_j = None, 0.0
         for k, q in enumerate(prev):
-            theirs = set(q.get("members") or [])
+            # members stored before duplicate ids became label-safe say "x~2": read as "x__2"
+            theirs = {_canon_member(x) for x in q.get("members") or []}
             if not theirs:
                 continue
             j = len(mine & theirs) / len(mine | theirs)

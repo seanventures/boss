@@ -450,6 +450,8 @@ class ResolvedSettings:
     timezone: str = "UTC"
     noise_profile: str = DEFAULT_NOISE_PROFILE
     persistence: tuple[int, int] = (3, 4)    # (N, M): N of M consecutive points past the line
+    #: Detector parameters someone set (org, task or this series), by detector.
+    explicit: dict[str, frozenset] = field(default_factory=dict)
 
     @property
     def primary(self) -> Optional[str]:
@@ -700,6 +702,7 @@ class VigilSettings:
                     en = bool(d["enabled"])
                 params.update(d.get("params") or {})
                 dets[name] = (en, params)
+                was_set[name] = set(was_set.get(name, set())) | set(d.get("params") or {})
                 if name == "baseline_how" and "min_dur_s" in (d.get("params") or {}):
                     min_dur = d["params"]["min_dur_s"]
             if "sensitivity" in ov:
@@ -716,7 +719,8 @@ class VigilSettings:
                                 hard_rules=self.hard_rules,
                                 params={n: p for n, (_, p) in dets.items()},
                                 timezone=self.timezone, noise_profile=profile_name,
-                                persistence=(prof.n, prof.m))
+                                persistence=(prof.n, prof.m),
+                                explicit={n: frozenset(v) for n, v in was_set.items()})
 
     def excluded(self, key: SeriesKey, start: int, end: int) -> Optional[dict]:
         """The exclusion window (S5 feedback: "not an anomaly") a finding on ``key`` over
@@ -865,7 +869,10 @@ def _check_series_override(path: str, ov: Any, p: list[str]) -> None:
 
 
 def _matches(m: Mapping[str, Any], key: SeriesKey) -> bool:
-    if m.get("signal") != key.signal:
+    from .series import canonical_signal_id
+
+    # Overrides and exclusions stored before duplicate ids became label-safe name "x~2".
+    if canonical_signal_id(m.get("signal")) != canonical_signal_id(key.signal):
         return False
     if m.get("region") is not None and m["region"] != key.region:
         return False

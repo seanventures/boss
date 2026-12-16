@@ -1,0 +1,2057 @@
+{
+ "baseline_weeks": 4,
+ "groups": {
+  "Egress sample regions": [
+   "us-central",
+   "us-east",
+   "us-west"
+  ]
+ },
+ "period": {
+  "end": 1797257400,
+  "start": 1796652600
+ },
+ "region_label": "region",
+ "region_variable": "region",
+ "regions": [
+  {
+   "display_name": "US Central",
+   "groups": [
+    "Egress sample regions"
+   ],
+   "key": "us-central",
+   "status": "active",
+   "tier": 2,
+   "timezone": "America/Chicago",
+   "traffic_weight": 0.0
+  },
+  {
+   "display_name": "US East",
+   "groups": [
+    "Egress sample regions"
+   ],
+   "key": "us-east",
+   "status": "active",
+   "tier": 2,
+   "timezone": "America/New_York",
+   "traffic_weight": 0.0
+  },
+  {
+   "display_name": "US West",
+   "groups": [
+    "Egress sample regions"
+   ],
+   "key": "us-west",
+   "status": "active",
+   "tier": 2,
+   "timezone": "America/Los_Angeles",
+   "traffic_weight": 0.0
+  }
+ ],
+ "service_label": "service",
+ "settings": {
+  "detectors": {
+   "availability": {
+    "baseline_how": {
+     "enabled": true,
+     "params": {
+      "abs_floor": 0,
+      "merge_gap_s": 600,
+      "min_dur_s": 900,
+      "smooth_s": 900,
+      "spread_floor_rel": 0.05,
+      "weeks": 4,
+      "z_hold": 2,
+      "z_open": 4
+     },
+     "set": []
+    },
+    "counts": {
+     "enabled": false,
+     "params": {
+      "min_expected": 20,
+      "p_max": 0.0001,
+      "ratio": 0.8,
+      "zero_min_dur_s": 900
+     },
+     "set": []
+    },
+    "cusum": {
+     "enabled": true,
+     "params": {
+      "drift_min_dur_s": 7200,
+      "h": 5,
+      "k": 0.5
+     },
+     "set": []
+    },
+    "errors": {
+     "enabled": false,
+     "params": {
+      "min_pp": 0.5,
+      "min_ratio": 2,
+      "p_max": 0.0001,
+      "slo": 0.999
+     },
+     "set": []
+    },
+    "latency": {
+     "enabled": false,
+     "params": {
+      "abs_floor_ms": 25,
+      "min_rel": 0.2,
+      "min_volume_p95": 50,
+      "min_volume_p99": 200
+     },
+     "set": []
+    },
+    "leak": {
+     "enabled": false,
+     "params": {
+      "min_growth_per_day": 0.1,
+      "p_max": 0.0001,
+      "ttl_days": 7
+     },
+     "set": []
+    },
+    "mstl": {
+     "enabled": false,
+     "params": {
+      "min_history_days": 14,
+      "z": 4
+     },
+     "set": []
+    },
+    "pattern": {
+     "enabled": false,
+     "params": {
+      "balance_tol": 0.05,
+      "corr": 0.8,
+      "shift": 0.25
+     },
+     "set": []
+    },
+    "peers": {
+     "enabled": true,
+     "params": {
+      "min_peers": 3,
+      "z": 4
+     },
+     "set": []
+    },
+    "pelt": {
+     "enabled": true,
+     "params": {
+      "max_shift_s": 1800,
+      "pad_s": 3600,
+      "penalty_mult": 3
+     },
+     "set": []
+    },
+    "saturation": {
+     "enabled": false,
+     "params": {
+      "limit": 0.9,
+      "min_dur_s": 900,
+      "throttle": 0.25
+     },
+     "set": []
+    }
+   },
+   "business": {
+    "baseline_how": {
+     "enabled": true,
+     "params": {
+      "abs_floor": 0,
+      "merge_gap_s": 600,
+      "min_dur_s": 900,
+      "smooth_s": 900,
+      "spread_floor_rel": 0.05,
+      "weeks": 4,
+      "z_hold": 2,
+      "z_open": 4
+     },
+     "set": []
+    },
+    "counts": {
+     "enabled": true,
+     "params": {
+      "min_expected": 20,
+      "p_max": 0.0001,
+      "ratio": 0.8,
+      "zero_min_dur_s": 900
+     },
+     "set": []
+    },
+    "cusum": {
+     "enabled": true,
+     "params": {
+      "drift_min_dur_s": 7200,
+      "h": 5,
+      "k": 0.5
+     },
+     "set": []
+    },
+    "errors": {
+     "enabled": false,
+     "params": {
+      "min_pp": 0.5,
+      "min_ratio": 2,
+      "p_max": 0.0001,
+      "slo": 0.999
+     },
+     "set": []
+    },
+    "latency": {
+     "enabled": false,
+     "params": {
+      "abs_floor_ms": 25,
+      "min_rel": 0.2,
+      "min_volume_p95": 50,
+      "min_volume_p99": 200
+     },
+     "set": []
+    },
+    "leak": {
+     "enabled": false,
+     "params": {
+      "min_growth_per_day": 0.1,
+      "p_max": 0.0001,
+      "ttl_days": 7
+     },
+     "set": []
+    },
+    "mstl": {
+     "enabled": true,
+     "params": {
+      "min_history_days": 14,
+      "z": 4
+     },
+     "set": []
+    },
+    "pattern": {
+     "enabled": true,
+     "params": {
+      "balance_tol": 0.05,
+      "corr": 0.8,
+      "shift": 0.25
+     },
+     "set": []
+    },
+    "peers": {
+     "enabled": true,
+     "params": {
+      "min_peers": 3,
+      "z": 4
+     },
+     "set": []
+    },
+    "pelt": {
+     "enabled": true,
+     "params": {
+      "max_shift_s": 1800,
+      "pad_s": 3600,
+      "penalty_mult": 3
+     },
+     "set": []
+    },
+    "saturation": {
+     "enabled": false,
+     "params": {
+      "limit": 0.9,
+      "min_dur_s": 900,
+      "throttle": 0.25
+     },
+     "set": []
+    }
+   },
+   "errors": {
+    "baseline_how": {
+     "enabled": true,
+     "params": {
+      "abs_floor": 0,
+      "merge_gap_s": 600,
+      "min_dur_s": 900,
+      "smooth_s": 900,
+      "spread_floor_rel": 0.05,
+      "weeks": 4,
+      "z_hold": 2,
+      "z_open": 4
+     },
+     "set": []
+    },
+    "counts": {
+     "enabled": false,
+     "params": {
+      "min_expected": 20,
+      "p_max": 0.0001,
+      "ratio": 0.8,
+      "zero_min_dur_s": 900
+     },
+     "set": []
+    },
+    "cusum": {
+     "enabled": true,
+     "params": {
+      "drift_min_dur_s": 7200,
+      "h": 5,
+      "k": 0.5
+     },
+     "set": []
+    },
+    "errors": {
+     "enabled": true,
+     "params": {
+      "min_pp": 0.5,
+      "min_ratio": 2,
+      "p_max": 0.0001,
+      "slo": 0.999
+     },
+     "set": []
+    },
+    "latency": {
+     "enabled": false,
+     "params": {
+      "abs_floor_ms": 25,
+      "min_rel": 0.2,
+      "min_volume_p95": 50,
+      "min_volume_p99": 200
+     },
+     "set": []
+    },
+    "leak": {
+     "enabled": false,
+     "params": {
+      "min_growth_per_day": 0.1,
+      "p_max": 0.0001,
+      "ttl_days": 7
+     },
+     "set": []
+    },
+    "mstl": {
+     "enabled": false,
+     "params": {
+      "min_history_days": 14,
+      "z": 4
+     },
+     "set": []
+    },
+    "pattern": {
+     "enabled": false,
+     "params": {
+      "balance_tol": 0.05,
+      "corr": 0.8,
+      "shift": 0.25
+     },
+     "set": []
+    },
+    "peers": {
+     "enabled": true,
+     "params": {
+      "min_peers": 3,
+      "z": 4
+     },
+     "set": []
+    },
+    "pelt": {
+     "enabled": true,
+     "params": {
+      "max_shift_s": 1800,
+      "pad_s": 3600,
+      "penalty_mult": 3
+     },
+     "set": []
+    },
+    "saturation": {
+     "enabled": false,
+     "params": {
+      "limit": 0.9,
+      "min_dur_s": 900,
+      "throttle": 0.25
+     },
+     "set": []
+    }
+   },
+   "latency": {
+    "baseline_how": {
+     "enabled": false,
+     "params": {
+      "abs_floor": 0,
+      "merge_gap_s": 600,
+      "min_dur_s": 900,
+      "smooth_s": 900,
+      "spread_floor_rel": 0.05,
+      "weeks": 4,
+      "z_hold": 2,
+      "z_open": 4
+     },
+     "set": []
+    },
+    "counts": {
+     "enabled": false,
+     "params": {
+      "min_expected": 20,
+      "p_max": 0.0001,
+      "ratio": 0.8,
+      "zero_min_dur_s": 900
+     },
+     "set": []
+    },
+    "cusum": {
+     "enabled": true,
+     "params": {
+      "drift_min_dur_s": 7200,
+      "h": 5,
+      "k": 0.5
+     },
+     "set": []
+    },
+    "errors": {
+     "enabled": false,
+     "params": {
+      "min_pp": 0.5,
+      "min_ratio": 2,
+      "p_max": 0.0001,
+      "slo": 0.999
+     },
+     "set": []
+    },
+    "latency": {
+     "enabled": true,
+     "params": {
+      "abs_floor_ms": 25,
+      "min_rel": 0.2,
+      "min_volume_p95": 50,
+      "min_volume_p99": 200
+     },
+     "set": []
+    },
+    "leak": {
+     "enabled": false,
+     "params": {
+      "min_growth_per_day": 0.1,
+      "p_max": 0.0001,
+      "ttl_days": 7
+     },
+     "set": []
+    },
+    "mstl": {
+     "enabled": true,
+     "params": {
+      "min_history_days": 14,
+      "z": 4
+     },
+     "set": []
+    },
+    "pattern": {
+     "enabled": true,
+     "params": {
+      "balance_tol": 0.05,
+      "corr": 0.8,
+      "shift": 0.25
+     },
+     "set": []
+    },
+    "peers": {
+     "enabled": true,
+     "params": {
+      "min_peers": 3,
+      "z": 4
+     },
+     "set": []
+    },
+    "pelt": {
+     "enabled": true,
+     "params": {
+      "max_shift_s": 1800,
+      "pad_s": 3600,
+      "penalty_mult": 3
+     },
+     "set": []
+    },
+    "saturation": {
+     "enabled": false,
+     "params": {
+      "limit": 0.9,
+      "min_dur_s": 900,
+      "throttle": 0.25
+     },
+     "set": []
+    }
+   },
+   "other": {
+    "baseline_how": {
+     "enabled": true,
+     "params": {
+      "abs_floor": 0,
+      "merge_gap_s": 600,
+      "min_dur_s": 900,
+      "smooth_s": 900,
+      "spread_floor_rel": 0.05,
+      "weeks": 4,
+      "z_hold": 2,
+      "z_open": 4
+     },
+     "set": []
+    },
+    "counts": {
+     "enabled": false,
+     "params": {
+      "min_expected": 20,
+      "p_max": 0.0001,
+      "ratio": 0.8,
+      "zero_min_dur_s": 900
+     },
+     "set": []
+    },
+    "cusum": {
+     "enabled": true,
+     "params": {
+      "drift_min_dur_s": 7200,
+      "h": 5,
+      "k": 0.5
+     },
+     "set": []
+    },
+    "errors": {
+     "enabled": false,
+     "params": {
+      "min_pp": 0.5,
+      "min_ratio": 2,
+      "p_max": 0.0001,
+      "slo": 0.999
+     },
+     "set": []
+    },
+    "latency": {
+     "enabled": false,
+     "params": {
+      "abs_floor_ms": 25,
+      "min_rel": 0.2,
+      "min_volume_p95": 50,
+      "min_volume_p99": 200
+     },
+     "set": []
+    },
+    "leak": {
+     "enabled": false,
+     "params": {
+      "min_growth_per_day": 0.1,
+      "p_max": 0.0001,
+      "ttl_days": 7
+     },
+     "set": []
+    },
+    "mstl": {
+     "enabled": false,
+     "params": {
+      "min_history_days": 14,
+      "z": 4
+     },
+     "set": []
+    },
+    "pattern": {
+     "enabled": false,
+     "params": {
+      "balance_tol": 0.05,
+      "corr": 0.8,
+      "shift": 0.25
+     },
+     "set": []
+    },
+    "peers": {
+     "enabled": true,
+     "params": {
+      "min_peers": 3,
+      "z": 4
+     },
+     "set": []
+    },
+    "pelt": {
+     "enabled": true,
+     "params": {
+      "max_shift_s": 1800,
+      "pad_s": 3600,
+      "penalty_mult": 3
+     },
+     "set": []
+    },
+    "saturation": {
+     "enabled": false,
+     "params": {
+      "limit": 0.9,
+      "min_dur_s": 900,
+      "throttle": 0.25
+     },
+     "set": []
+    }
+   },
+   "queue": {
+    "baseline_how": {
+     "enabled": true,
+     "params": {
+      "abs_floor": 0,
+      "merge_gap_s": 600,
+      "min_dur_s": 900,
+      "smooth_s": 900,
+      "spread_floor_rel": 0.05,
+      "weeks": 4,
+      "z_hold": 2,
+      "z_open": 4
+     },
+     "set": []
+    },
+    "counts": {
+     "enabled": false,
+     "params": {
+      "min_expected": 20,
+      "p_max": 0.0001,
+      "ratio": 0.8,
+      "zero_min_dur_s": 900
+     },
+     "set": []
+    },
+    "cusum": {
+     "enabled": true,
+     "params": {
+      "drift_min_dur_s": 7200,
+      "h": 5,
+      "k": 0.5
+     },
+     "set": []
+    },
+    "errors": {
+     "enabled": false,
+     "params": {
+      "min_pp": 0.5,
+      "min_ratio": 2,
+      "p_max": 0.0001,
+      "slo": 0.999
+     },
+     "set": []
+    },
+    "latency": {
+     "enabled": false,
+     "params": {
+      "abs_floor_ms": 25,
+      "min_rel": 0.2,
+      "min_volume_p95": 50,
+      "min_volume_p99": 200
+     },
+     "set": []
+    },
+    "leak": {
+     "enabled": true,
+     "params": {
+      "min_growth_per_day": 0.1,
+      "p_max": 0.0001,
+      "ttl_days": 7
+     },
+     "set": []
+    },
+    "mstl": {
+     "enabled": false,
+     "params": {
+      "min_history_days": 14,
+      "z": 4
+     },
+     "set": []
+    },
+    "pattern": {
+     "enabled": false,
+     "params": {
+      "balance_tol": 0.05,
+      "corr": 0.8,
+      "shift": 0.25
+     },
+     "set": []
+    },
+    "peers": {
+     "enabled": true,
+     "params": {
+      "min_peers": 3,
+      "z": 4
+     },
+     "set": []
+    },
+    "pelt": {
+     "enabled": true,
+     "params": {
+      "max_shift_s": 1800,
+      "pad_s": 3600,
+      "penalty_mult": 3
+     },
+     "set": []
+    },
+    "saturation": {
+     "enabled": true,
+     "params": {
+      "limit": 0.9,
+      "min_dur_s": 900,
+      "throttle": 0.25
+     },
+     "set": []
+    }
+   },
+   "saturation": {
+    "baseline_how": {
+     "enabled": true,
+     "params": {
+      "abs_floor": 0,
+      "merge_gap_s": 600,
+      "min_dur_s": 900,
+      "smooth_s": 900,
+      "spread_floor_rel": 0.05,
+      "weeks": 4,
+      "z_hold": 2,
+      "z_open": 4
+     },
+     "set": []
+    },
+    "counts": {
+     "enabled": false,
+     "params": {
+      "min_expected": 20,
+      "p_max": 0.0001,
+      "ratio": 0.8,
+      "zero_min_dur_s": 900
+     },
+     "set": []
+    },
+    "cusum": {
+     "enabled": true,
+     "params": {
+      "drift_min_dur_s": 7200,
+      "h": 5,
+      "k": 0.5
+     },
+     "set": []
+    },
+    "errors": {
+     "enabled": false,
+     "params": {
+      "min_pp": 0.5,
+      "min_ratio": 2,
+      "p_max": 0.0001,
+      "slo": 0.999
+     },
+     "set": []
+    },
+    "latency": {
+     "enabled": false,
+     "params": {
+      "abs_floor_ms": 25,
+      "min_rel": 0.2,
+      "min_volume_p95": 50,
+      "min_volume_p99": 200
+     },
+     "set": []
+    },
+    "leak": {
+     "enabled": true,
+     "params": {
+      "min_growth_per_day": 0.1,
+      "p_max": 0.0001,
+      "ttl_days": 7
+     },
+     "set": []
+    },
+    "mstl": {
+     "enabled": false,
+     "params": {
+      "min_history_days": 14,
+      "z": 4
+     },
+     "set": []
+    },
+    "pattern": {
+     "enabled": false,
+     "params": {
+      "balance_tol": 0.05,
+      "corr": 0.8,
+      "shift": 0.25
+     },
+     "set": []
+    },
+    "peers": {
+     "enabled": true,
+     "params": {
+      "min_peers": 3,
+      "z": 4
+     },
+     "set": []
+    },
+    "pelt": {
+     "enabled": true,
+     "params": {
+      "max_shift_s": 1800,
+      "pad_s": 3600,
+      "penalty_mult": 3
+     },
+     "set": []
+    },
+    "saturation": {
+     "enabled": true,
+     "params": {
+      "limit": 0.9,
+      "min_dur_s": 900,
+      "throttle": 0.25
+     },
+     "set": []
+    }
+   },
+   "traffic": {
+    "baseline_how": {
+     "enabled": true,
+     "params": {
+      "abs_floor": 0,
+      "merge_gap_s": 600,
+      "min_dur_s": 900,
+      "smooth_s": 900,
+      "spread_floor_rel": 0.05,
+      "weeks": 4,
+      "z_hold": 2,
+      "z_open": 4
+     },
+     "set": []
+    },
+    "counts": {
+     "enabled": true,
+     "params": {
+      "min_expected": 20,
+      "p_max": 0.0001,
+      "ratio": 0.8,
+      "zero_min_dur_s": 900
+     },
+     "set": []
+    },
+    "cusum": {
+     "enabled": true,
+     "params": {
+      "drift_min_dur_s": 7200,
+      "h": 5,
+      "k": 0.5
+     },
+     "set": []
+    },
+    "errors": {
+     "enabled": false,
+     "params": {
+      "min_pp": 0.5,
+      "min_ratio": 2,
+      "p_max": 0.0001,
+      "slo": 0.999
+     },
+     "set": []
+    },
+    "latency": {
+     "enabled": false,
+     "params": {
+      "abs_floor_ms": 25,
+      "min_rel": 0.2,
+      "min_volume_p95": 50,
+      "min_volume_p99": 200
+     },
+     "set": []
+    },
+    "leak": {
+     "enabled": false,
+     "params": {
+      "min_growth_per_day": 0.1,
+      "p_max": 0.0001,
+      "ttl_days": 7
+     },
+     "set": []
+    },
+    "mstl": {
+     "enabled": true,
+     "params": {
+      "min_history_days": 14,
+      "z": 4
+     },
+     "set": []
+    },
+    "pattern": {
+     "enabled": true,
+     "params": {
+      "balance_tol": 0.05,
+      "corr": 0.8,
+      "shift": 0.25
+     },
+     "set": []
+    },
+    "peers": {
+     "enabled": true,
+     "params": {
+      "min_peers": 3,
+      "z": 4
+     },
+     "set": []
+    },
+    "pelt": {
+     "enabled": true,
+     "params": {
+      "max_shift_s": 1800,
+      "pad_s": 3600,
+      "penalty_mult": 3
+     },
+     "set": []
+    },
+    "saturation": {
+     "enabled": false,
+     "params": {
+      "limit": 0.9,
+      "min_dur_s": 900,
+      "throttle": 0.25
+     },
+     "set": []
+    }
+   }
+  },
+  "ensemble": "primary+1",
+  "fdr_q": 0.02,
+  "group": {
+   "match_jaccard": 0.5,
+   "ongoing_gap_s": 3600,
+   "tau_s": 600
+  },
+  "hard_rules": true,
+  "health": {
+   "availability_cap": 69.0,
+   "availability_target": 0.999,
+   "error_slo": 0.999,
+   "gap_min_s": 3600,
+   "grades": {
+    "at_risk": 60,
+    "healthy": 90,
+    "watch": 75
+   },
+   "latency_share_target": 0.99,
+   "min_coverage": 0.8,
+   "weights": {
+    "anomaly": 0.05,
+    "availability": 0.5,
+    "errors": 0.15,
+    "latency": 0.2,
+    "saturation": 0.1
+   }
+  },
+  "holidays": [],
+  "impact": {
+   "embedding_similarity": false,
+   "follow_s": 86400,
+   "max_tickets": 500,
+   "min_score": 0.5,
+   "spike_factor": 3.0
+  },
+  "noise": {
+   "profile": "balanced"
+  },
+  "parallelism": {
+   "agent_slots": {},
+   "cap": 12,
+   "cpu_reserve": 1
+  },
+  "retention": {
+   "ceiling_days": 90,
+   "default_days": 21
+  },
+  "root_cause": {
+   "analyze_previews": false,
+   "auto_severity": 80,
+   "budget_usd": 5.0,
+   "engine": "claude_code",
+   "max_per_run": 3,
+   "model": "sonnet",
+   "weekly_analysis": true
+  },
+  "sensitivity": 4.0,
+  "series_overrides": [
+   {
+    "exclude": [
+     {
+      "end": 1797012600,
+      "reason": "expected",
+      "start": 1797010200
+     }
+    ],
+    "match": {
+     "region": "ap-east-1",
+     "service": "checkout-api",
+     "signal": "control-plane-5xx-ratio"
+    },
+    "note": "not an anomaly (expected), run vr_64b5a7c733ae49b5a135"
+   },
+   {
+    "exclude": [
+     {
+      "end": 1796653800,
+      "reason": "expected",
+      "start": 1796652000
+     }
+    ],
+    "match": {
+     "region": "af-south-1",
+     "service": "auth-api",
+     "signal": "control-plane-5xx-ratio"
+    },
+    "note": "not an anomaly (expected), run vr_fabf6ab5c8c246fcb7dd"
+   }
+  ],
+  "sources": {
+   "allowed_hosts": []
+  },
+  "tiers": {
+   "0": {
+    "min_dur_s": 600,
+    "sensitivity": 5.0
+   },
+   "1": {
+    "min_dur_s": 900,
+    "sensitivity": 4.5
+   },
+   "2": {
+    "min_dur_s": 900,
+    "sensitivity": 4.0
+   },
+   "3": {
+    "min_dur_s": 1800,
+    "sensitivity": 3.0
+   }
+  },
+  "timezone": "UTC",
+  "validator": {
+   "adjudicate": true,
+   "engine": "claude_code",
+   "model": ""
+  }
+ },
+ "signals": [
+  {
+   "confidence": 0.85,
+   "counter": true,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "down_bad",
+   "id": "api-requests-s-by-operation",
+   "kind": "traffic",
+   "needs_review": false,
+   "panel_id": 2,
+   "panel_title": "API requests/s by operation",
+   "plane": null,
+   "quantile": null,
+   "query": "sum by (operation) (rate(cp_api_requests_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval]))",
+   "reasons": [
+    "kind=traffic: request rate / throughput"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "sum by (operation) (rate(cp_api_requests_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval]))",
+    "instant": false,
+    "legendFormat": "__auto",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": null,
+   "thresholds": [],
+   "title": "API requests/s by operation",
+   "unit": "reqps",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.9,
+   "counter": true,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "up_bad",
+   "id": "api-5xx-ratio-by-region-sev2-5-sev3-1",
+   "kind": "errors",
+   "needs_review": false,
+   "panel_id": 3,
+   "panel_title": "API 5xx ratio by region (Sev2 > 5%, Sev3 > 1%)",
+   "plane": null,
+   "quantile": null,
+   "query": "100 * sum by (region) (rate(cp_api_requests_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\",code=~\"5..\"}[$__rate_interval])) / sum by (region) (rate(cp_api_requests_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval]))",
+   "reasons": [
+    "kind=errors: 5xx / errors / failures"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "100 * sum by (region) (rate(cp_api_requests_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\",code=~\"5..\"}[$__rate_interval])) / sum by (region) (rate(cp_api_requests_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval]))",
+    "instant": false,
+    "legendFormat": "__auto",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": {
+    "direction": "up",
+    "persistence_s": null,
+    "sev2": 5.0,
+    "sev3": 1.0,
+    "source": "steps",
+    "why": "dashboard colours: higher is bad; Sev line named in the panel text"
+   },
+   "thresholds": [
+    {
+     "color": "orange",
+     "mode": "absolute",
+     "value": 1
+    },
+    {
+     "color": "red",
+     "mode": "absolute",
+     "value": 5
+    }
+   ],
+   "title": "API 5xx ratio by region (Sev2 > 5%, Sev3 > 1%)",
+   "unit": "percent",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.9,
+   "counter": true,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "up_bad",
+   "id": "api-5xx-s-by-operation",
+   "kind": "errors",
+   "needs_review": false,
+   "panel_id": 4,
+   "panel_title": "API 5xx/s by operation",
+   "plane": null,
+   "quantile": null,
+   "query": "sum by (operation) (rate(cp_api_requests_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\",code=~\"5..\"}[$__rate_interval])) > 0",
+   "reasons": [
+    "kind=errors: 5xx / errors / failures"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "sum by (operation) (rate(cp_api_requests_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\",code=~\"5..\"}[$__rate_interval])) > 0",
+    "instant": false,
+    "legendFormat": "__auto",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": null,
+   "thresholds": [],
+   "title": "API 5xx/s by operation",
+   "unit": "reqps",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.85,
+   "counter": true,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "down_bad",
+   "id": "api-4xx-s-by-operation",
+   "kind": "traffic",
+   "needs_review": false,
+   "panel_id": 5,
+   "panel_title": "API 4xx/s by operation",
+   "plane": null,
+   "quantile": null,
+   "query": "sum by (operation) (rate(cp_api_requests_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\",code=~\"4..\"}[$__rate_interval])) > 0",
+   "reasons": [
+    "kind=traffic: request rate / throughput"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "sum by (operation) (rate(cp_api_requests_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\",code=~\"4..\"}[$__rate_interval])) > 0",
+    "instant": false,
+    "legendFormat": "__auto",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": null,
+   "thresholds": [],
+   "title": "API 4xx/s by operation",
+   "unit": "reqps",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.95,
+   "counter": false,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "up_bad",
+   "id": "api-latency-p50-p95-p99-a",
+   "kind": "latency",
+   "needs_review": false,
+   "panel_id": 6,
+   "panel_title": "API latency p50 / p95 / p99",
+   "plane": null,
+   "quantile": 0.5,
+   "query": "histogram_quantile(0.50, sum by (le) (rate(cp_api_request_duration_seconds_bucket{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval])))",
+   "reasons": [
+    "kind=latency: histogram_quantile"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "histogram_quantile(0.50, sum by (le) (rate(cp_api_request_duration_seconds_bucket{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval])))",
+    "instant": false,
+    "legendFormat": "p50",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": null,
+   "thresholds": [],
+   "title": "API latency p50 / p95 / p99 p50",
+   "unit": "s",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.95,
+   "counter": false,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "up_bad",
+   "id": "api-latency-p50-p95-p99-b",
+   "kind": "latency",
+   "needs_review": false,
+   "panel_id": 6,
+   "panel_title": "API latency p50 / p95 / p99",
+   "plane": null,
+   "quantile": 0.95,
+   "query": "histogram_quantile(0.95, sum by (le) (rate(cp_api_request_duration_seconds_bucket{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval])))",
+   "reasons": [
+    "kind=latency: histogram_quantile"
+   ],
+   "ref_id": "B",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "histogram_quantile(0.95, sum by (le) (rate(cp_api_request_duration_seconds_bucket{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval])))",
+    "instant": false,
+    "legendFormat": "p95",
+    "range": true,
+    "refId": "B"
+   },
+   "threshold": null,
+   "thresholds": [],
+   "title": "API latency p50 / p95 / p99 p95",
+   "unit": "s",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.95,
+   "counter": false,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "up_bad",
+   "id": "api-latency-p50-p95-p99-c",
+   "kind": "latency",
+   "needs_review": false,
+   "panel_id": 6,
+   "panel_title": "API latency p50 / p95 / p99",
+   "plane": null,
+   "quantile": 0.99,
+   "query": "histogram_quantile(0.99, sum by (le) (rate(cp_api_request_duration_seconds_bucket{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval])))",
+   "reasons": [
+    "kind=latency: histogram_quantile"
+   ],
+   "ref_id": "C",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "histogram_quantile(0.99, sum by (le) (rate(cp_api_request_duration_seconds_bucket{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval])))",
+    "instant": false,
+    "legendFormat": "p99",
+    "range": true,
+    "refId": "C"
+   },
+   "threshold": null,
+   "thresholds": [],
+   "title": "API latency p50 / p95 / p99 p99",
+   "unit": "s",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.95,
+   "counter": false,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "up_bad",
+   "id": "api-p99-by-operation-sev2-5-s-sev3-2-s",
+   "kind": "latency",
+   "needs_review": false,
+   "panel_id": 7,
+   "panel_title": "API p99 by operation (Sev2 > 5 s, Sev3 > 2 s)",
+   "plane": null,
+   "quantile": 0.99,
+   "query": "histogram_quantile(0.99, sum by (operation, le) (rate(cp_api_request_duration_seconds_bucket{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\",operation!=\"list_resources\"}[$__rate_interval])))",
+   "reasons": [
+    "kind=latency: histogram_quantile"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "histogram_quantile(0.99, sum by (operation, le) (rate(cp_api_request_duration_seconds_bucket{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\",operation!=\"list_resources\"}[$__rate_interval])))",
+    "instant": false,
+    "legendFormat": "__auto",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": {
+    "direction": "up",
+    "persistence_s": null,
+    "sev2": 5.0,
+    "sev3": 2.0,
+    "source": "steps",
+    "why": "dashboard colours: higher is bad; Sev line named in the panel text"
+   },
+   "thresholds": [
+    {
+     "color": "orange",
+     "mode": "absolute",
+     "value": 2
+    },
+    {
+     "color": "red",
+     "mode": "absolute",
+     "value": 5
+    }
+   ],
+   "title": "API p99 by operation (Sev2 > 5 s, Sev3 > 2 s)",
+   "unit": "s",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.85,
+   "counter": true,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "down_bad",
+   "id": "workflow-executions-s",
+   "kind": "traffic",
+   "needs_review": false,
+   "panel_id": 9,
+   "panel_title": "Workflow executions/s",
+   "plane": null,
+   "quantile": null,
+   "query": "sum by (status) (rate(cp_workflow_executions_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval]))",
+   "reasons": [
+    "kind=traffic: request rate / throughput"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "sum by (status) (rate(cp_workflow_executions_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval]))",
+    "instant": false,
+    "legendFormat": "__auto",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": null,
+   "thresholds": [],
+   "title": "Workflow executions/s",
+   "unit": "ops",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.75,
+   "counter": true,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "up_bad",
+   "id": "workflow-failure-by-region-sev2-5-sev3-2",
+   "kind": "errors",
+   "needs_review": false,
+   "panel_id": 10,
+   "panel_title": "Workflow failure % by region (Sev2 > 5%, Sev3 > 2%)",
+   "plane": null,
+   "quantile": null,
+   "query": "100 * sum by (region) (rate(cp_workflow_executions_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\",status=\"failed\"}[$__rate_interval])) / sum by (region) (rate(cp_workflow_executions_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\",status=~\"succeeded|failed\"}[$__rate_interval]))",
+   "reasons": [
+    "kind=errors: 5xx / errors / failures"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "100 * sum by (region) (rate(cp_workflow_executions_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\",status=\"failed\"}[$__rate_interval])) / sum by (region) (rate(cp_workflow_executions_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\",status=~\"succeeded|failed\"}[$__rate_interval]))",
+    "instant": false,
+    "legendFormat": "__auto",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": {
+    "direction": "up",
+    "persistence_s": null,
+    "sev2": 5.0,
+    "sev3": 2.0,
+    "source": "steps",
+    "why": "dashboard colours: higher is bad; Sev line named in the panel text"
+   },
+   "thresholds": [
+    {
+     "color": "orange",
+     "mode": "absolute",
+     "value": 2
+    },
+    {
+     "color": "red",
+     "mode": "absolute",
+     "value": 5
+    }
+   ],
+   "title": "Workflow failure % by region (Sev2 > 5%, Sev3 > 2%)",
+   "unit": "percent",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.75,
+   "counter": true,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "up_bad",
+   "id": "workflow-failures-s-by-workflow",
+   "kind": "errors",
+   "needs_review": false,
+   "panel_id": 11,
+   "panel_title": "Workflow failures/s by workflow",
+   "plane": null,
+   "quantile": null,
+   "query": "sum by (workflow) (rate(cp_workflow_executions_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\",status=\"failed\"}[$__rate_interval]))",
+   "reasons": [
+    "kind=errors: 5xx / errors / failures"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "sum by (workflow) (rate(cp_workflow_executions_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\",status=\"failed\"}[$__rate_interval]))",
+    "instant": false,
+    "legendFormat": "__auto",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": null,
+   "thresholds": [],
+   "title": "Workflow failures/s by workflow",
+   "unit": "ops",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.95,
+   "counter": false,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "up_bad",
+   "id": "workflow-duration-p95-by-workflow-sev2-3-min-sev3-1-min",
+   "kind": "latency",
+   "needs_review": false,
+   "panel_id": 12,
+   "panel_title": "Workflow duration p95 by workflow (Sev2 > 3 min, Sev3 > 1 min)",
+   "plane": null,
+   "quantile": 0.95,
+   "query": "histogram_quantile(0.95, sum by (workflow, le) (rate(cp_workflow_duration_seconds_bucket{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval])))",
+   "reasons": [
+    "kind=latency: histogram_quantile"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "histogram_quantile(0.95, sum by (workflow, le) (rate(cp_workflow_duration_seconds_bucket{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval])))",
+    "instant": false,
+    "legendFormat": "__auto",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": {
+    "direction": "up",
+    "persistence_s": null,
+    "sev2": 3.0,
+    "sev3": 1.0,
+    "source": "steps",
+    "why": "dashboard colours: higher is bad; Sev line named in the panel text"
+   },
+   "thresholds": [
+    {
+     "color": "orange",
+     "mode": "absolute",
+     "value": 60
+    },
+    {
+     "color": "red",
+     "mode": "absolute",
+     "value": 180
+    }
+   ],
+   "title": "Workflow duration p95 by workflow (Sev2 > 3 min, Sev3 > 1 min)",
+   "unit": "s",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.8,
+   "counter": false,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "up_bad",
+   "id": "workflow-queue-depth-by-region-sev2-500-sev3-100",
+   "kind": "queue",
+   "needs_review": false,
+   "panel_id": 13,
+   "panel_title": "Workflow queue depth by region (Sev2 > 500, Sev3 > 100)",
+   "plane": null,
+   "quantile": null,
+   "query": "sum by (region) (cp_workflow_queue_depth{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"})",
+   "reasons": [
+    "kind=queue: queue / lag / backlog"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "sum by (region) (cp_workflow_queue_depth{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"})",
+    "instant": false,
+    "legendFormat": "__auto",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": {
+    "direction": "up",
+    "persistence_s": null,
+    "sev2": 500.0,
+    "sev3": 100.0,
+    "source": "steps",
+    "why": "dashboard colours: higher is bad; Sev line named in the panel text"
+   },
+   "thresholds": [
+    {
+     "color": "orange",
+     "mode": "absolute",
+     "value": 100
+    },
+    {
+     "color": "red",
+     "mode": "absolute",
+     "value": 500
+    }
+   ],
+   "title": "Workflow queue depth by region (Sev2 > 500, Sev3 > 100)",
+   "unit": "short",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.8,
+   "counter": false,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "up_bad",
+   "id": "oldest-queued-workflow-age-sev2-60-min-sev3-10-min",
+   "kind": "queue",
+   "needs_review": false,
+   "panel_id": 14,
+   "panel_title": "Oldest queued workflow age (Sev2 > 60 min, Sev3 > 10 min)",
+   "plane": null,
+   "quantile": null,
+   "query": "max by (region) (cp_workflow_queue_oldest_age_seconds{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"})",
+   "reasons": [
+    "kind=queue: queue / lag / backlog"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "max by (region) (cp_workflow_queue_oldest_age_seconds{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"})",
+    "instant": false,
+    "legendFormat": "__auto",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": {
+    "direction": "up",
+    "persistence_s": null,
+    "sev2": 60.0,
+    "sev3": 10.0,
+    "source": "steps",
+    "why": "dashboard colours: higher is bad; Sev line named in the panel text"
+   },
+   "thresholds": [
+    {
+     "color": "orange",
+     "mode": "absolute",
+     "value": 600
+    },
+    {
+     "color": "red",
+     "mode": "absolute",
+     "value": 3600
+    }
+   ],
+   "title": "Oldest queued workflow age (Sev2 > 60 min, Sev3 > 10 min)",
+   "unit": "s",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.85,
+   "counter": true,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "down_bad",
+   "id": "config-pushes-s",
+   "kind": "traffic",
+   "needs_review": false,
+   "panel_id": 16,
+   "panel_title": "Config pushes/s",
+   "plane": null,
+   "quantile": null,
+   "query": "sum by (result) (rate(cp_envoy_config_push_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval]))",
+   "reasons": [
+    "kind=traffic: request rate / throughput"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "sum by (result) (rate(cp_envoy_config_push_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval]))",
+    "instant": false,
+    "legendFormat": "__auto",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": null,
+   "thresholds": [],
+   "title": "Config pushes/s",
+   "unit": "ops",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.75,
+   "counter": true,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "up_bad",
+   "id": "config-push-rejected-sev2-5-sev3-1",
+   "kind": "errors",
+   "needs_review": false,
+   "panel_id": 17,
+   "panel_title": "Config push rejected % (Sev2 > 5%, Sev3 > 1%)",
+   "plane": null,
+   "quantile": null,
+   "query": "100 * sum by (region) (rate(cp_envoy_config_push_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\",result=\"rejected\"}[$__rate_interval])) / sum by (region) (rate(cp_envoy_config_push_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval]))",
+   "reasons": [
+    "kind=errors: 5xx / errors / failures"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "100 * sum by (region) (rate(cp_envoy_config_push_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\",result=\"rejected\"}[$__rate_interval])) / sum by (region) (rate(cp_envoy_config_push_total{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval]))",
+    "instant": false,
+    "legendFormat": "__auto",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": {
+    "direction": "up",
+    "persistence_s": null,
+    "sev2": 5.0,
+    "sev3": 1.0,
+    "source": "steps",
+    "why": "dashboard colours: higher is bad; Sev line named in the panel text"
+   },
+   "thresholds": [
+    {
+     "color": "orange",
+     "mode": "absolute",
+     "value": 1
+    },
+    {
+     "color": "red",
+     "mode": "absolute",
+     "value": 5
+    }
+   ],
+   "title": "Config push rejected % (Sev2 > 5%, Sev3 > 1%)",
+   "unit": "percent",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.95,
+   "counter": false,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "up_bad",
+   "id": "time-to-apply-p95-sev2-15-s-sev3-5-s",
+   "kind": "latency",
+   "needs_review": false,
+   "panel_id": 18,
+   "panel_title": "Time to apply p95 (Sev2 > 15 s, Sev3 > 5 s)",
+   "plane": null,
+   "quantile": 0.95,
+   "query": "histogram_quantile(0.95, sum by (region, le) (rate(cp_envoy_config_apply_duration_seconds_bucket{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval])))",
+   "reasons": [
+    "kind=latency: histogram_quantile"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "histogram_quantile(0.95, sum by (region, le) (rate(cp_envoy_config_apply_duration_seconds_bucket{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"}[$__rate_interval])))",
+    "instant": false,
+    "legendFormat": "__auto",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": {
+    "direction": "up",
+    "persistence_s": null,
+    "sev2": 15.0,
+    "sev3": 5.0,
+    "source": "steps",
+    "why": "dashboard colours: higher is bad; Sev line named in the panel text"
+   },
+   "thresholds": [
+    {
+     "color": "orange",
+     "mode": "absolute",
+     "value": 5
+    },
+    {
+     "color": "red",
+     "mode": "absolute",
+     "value": 15
+    }
+   ],
+   "title": "Time to apply p95 (Sev2 > 15 s, Sev3 > 5 s)",
+   "unit": "s",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.8,
+   "counter": false,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "up_bad",
+   "id": "config-drift-lag-desired-vs-applied-sev2-10-min-sev3-2-min",
+   "kind": "queue",
+   "needs_review": false,
+   "panel_id": 19,
+   "panel_title": "Config drift lag (desired vs applied) (Sev2 > 10 min, Sev3 > 2 min)",
+   "plane": null,
+   "quantile": null,
+   "query": "max by (region) (cp_envoy_config_drift_seconds{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"})",
+   "reasons": [
+    "kind=queue: queue / lag / backlog"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "max by (region) (cp_envoy_config_drift_seconds{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"})",
+    "instant": false,
+    "legendFormat": "__auto",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": {
+    "direction": "up",
+    "persistence_s": null,
+    "sev2": 10.0,
+    "sev3": 2.0,
+    "source": "steps",
+    "why": "dashboard colours: higher is bad; Sev line named in the panel text"
+   },
+   "thresholds": [
+    {
+     "color": "orange",
+     "mode": "absolute",
+     "value": 120
+    },
+    {
+     "color": "red",
+     "mode": "absolute",
+     "value": 600
+    }
+   ],
+   "title": "Config drift lag (desired vs applied) (Sev2 > 10 min, Sev3 > 2 min)",
+   "unit": "s",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.8,
+   "counter": false,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "up_bad",
+   "id": "config-version-lag-sev2-20-sev3-5",
+   "kind": "queue",
+   "needs_review": false,
+   "panel_id": 20,
+   "panel_title": "Config version lag (Sev2 > 20, Sev3 > 5)",
+   "plane": null,
+   "quantile": null,
+   "query": "max by (region) (cp_envoy_config_version_lag{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"})",
+   "reasons": [
+    "kind=queue: queue / lag / backlog"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "max by (region) (cp_envoy_config_version_lag{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"})",
+    "instant": false,
+    "legendFormat": "__auto",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": {
+    "direction": "up",
+    "persistence_s": null,
+    "sev2": 20.0,
+    "sev3": 5.0,
+    "source": "steps",
+    "why": "dashboard colours: higher is bad; Sev line named in the panel text"
+   },
+   "thresholds": [
+    {
+     "color": "orange",
+     "mode": "absolute",
+     "value": 5
+    },
+    {
+     "color": "red",
+     "mode": "absolute",
+     "value": 20
+    }
+   ],
+   "title": "Config version lag (Sev2 > 20, Sev3 > 5)",
+   "unit": "short",
+   "variables": [
+    "host",
+    "region"
+   ]
+  },
+  {
+   "confidence": 0.3,
+   "counter": false,
+   "datasource": {
+    "type": "prometheus",
+    "uid": "vm"
+   },
+   "direction": "both",
+   "id": "managed-resources",
+   "kind": "other",
+   "needs_review": true,
+   "panel_id": 21,
+   "panel_title": "Managed resources",
+   "plane": null,
+   "quantile": null,
+   "query": "max by (kind) (cp_resources{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"})",
+   "reasons": [
+    "kind=other: no rule matched"
+   ],
+   "ref_id": "A",
+   "region_label": "region",
+   "region_variable": "region",
+   "set_ids": [
+    "vss_21137feae46c4de4"
+   ],
+   "target": {
+    "editorMode": "code",
+    "expr": "max by (kind) (cp_resources{region=~\"$region\",service=\"apigw\",plane=\"cp\",host=~\"$host\"})",
+    "instant": false,
+    "legendFormat": "__auto",
+    "range": true,
+    "refId": "A"
+   },
+   "threshold": null,
+   "thresholds": [],
+   "title": "Managed resources",
+   "unit": "short",
+   "variables": [
+    "host",
+    "region"
+   ]
+  }
+ ],
+ "step_s": 300,
+ "timezone": "UTC",
+ "variables": {
+  "host": "$__all",
+  "region": "$__all"
+ }
+}

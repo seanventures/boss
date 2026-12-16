@@ -32,6 +32,27 @@ BUDGET_WINDOW_S = 30 * 86400
 PAGE_RULES = ((3600, 300, 14.4), (6 * 3600, 1800, 6.0))
 
 
+RATIO_UNITS = frozenset({"ratio", "fraction", "percentunit", "0-1", "%", "percent", "pct"})
+
+
+def is_ratio(unit: Optional[str], values: Optional[np.ndarray] = None,
+             volume: Optional[np.ndarray] = None) -> bool:
+    """Is this error signal a share of requests (errors / total), so an error budget applies?
+
+    Yes for a ratio or percent unit. Any other unit (reqps, ops, /s, short) is a count: no,
+    even when request volume is attached to it. With no unit, request volume or values that
+    never leave 0-1 mean a ratio."""
+    u = (unit or "").strip().lower()
+    if u in RATIO_UNITS:
+        return True
+    if u:                       # reqps, ops, /s, short...: a count, whatever volume rides along
+        return False
+    if volume is not None or values is None:
+        return True
+    v = values[np.isfinite(values)]
+    return bool(v.size) and float(v.min()) >= 0.0 and float(v.max()) <= 1.0
+
+
 def to_ratio(v: np.ndarray, unit: Optional[str]) -> np.ndarray:
     u = (unit or "").strip().lower()
     return v / 100.0 if u in ("%", "percent", "pct") else v
