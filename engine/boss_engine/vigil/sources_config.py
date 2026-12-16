@@ -27,7 +27,7 @@ KINDS = ("prometheus", "mimir", "victoriametrics", "thanos", "grafana", "boss_fl
 HTTP_KINDS = ("prometheus", "mimir", "victoriametrics", "thanos", "grafana")
 _CONFIG_KEYS = {
     "mcp": ("server_id", "query_tool", "dashboard_tool", "profile", "profile_options",
-            "grafana_url"),
+            "grafana_url", "alternate_source_id"),
     "prometheus": ("base_url", "proxy_prefix", "timeout_s", "rate_limit_per_s",
                    "scrape_interval_s", "bearer_env"),
     "grafana": ("base_url", "datasource_uid", "datasource_type", "prometheus_uid", "org_id",
@@ -104,6 +104,10 @@ def check_config(connection: Any, org_id: str, kind: str, config: Mapping[str, A
         from .report_links import valid_base
         if "grafana_url" in out and not valid_base(out["grafana_url"]):
             raise SourceConfigError("grafana_url must be a browser base URL without credentials or query parameters")
+        if out.get("alternate_source_id") in (None, ""):
+            out.pop("alternate_source_id", None)
+        else:
+            check_alternate(connection, org_id, out["alternate_source_id"])
         return out
     if kind == "boss_floor":
         pid = str(out.get("project_id") or "")
@@ -127,6 +131,30 @@ def check_config(connection: Any, org_id: str, kind: str, config: Mapping[str, A
     if secret_ref is not None and not str(secret_ref).startswith("sr_"):
         raise SourceConfigError("secret_ref names a stored secret reference (sr_…)")
     return out
+
+
+#: The kinds an MCP source's ALTERNATE SOURCE may be: a direct Prometheus-compatible API that
+#: answers the same PromQL the dashboard's datasource does (v1.5.3).
+ALTERNATE_KINDS = ("prometheus", "victoriametrics", "mimir", "thanos")
+
+
+def check_alternate(connection: Any, org_id: str, source_id: Any) -> str:
+    """An MCP source's ``alternate_source_id``: a live direct Prometheus-compatible source of
+    this organization. The validator's alternate-source check re-reads a finding's window there
+    (``tasks.coverage_for_scope``)."""
+    sid = str(source_id or "").strip()
+    row = connection.execute(text(
+        "SELECT kind, archived_at FROM vigil_sources WHERE org_id = :o AND id = :i"),
+        {"o": org_id, "i": sid}).mappings().first()
+    if row is None:
+        raise SourceConfigError("alternate_source_id names a metric source of this organization",
+                                404)
+    if row["kind"] not in ALTERNATE_KINDS:
+        raise SourceConfigError("the alternate source must be a direct Prometheus or "
+                                "VictoriaMetrics source (one that answers PromQL itself)")
+    if row["archived_at"] is not None:
+        raise SourceConfigError("the alternate source is archived: restore it or pick another")
+    return sid
 
 
 def create(connection: Any, org_id: str, body: Mapping[str, Any], *, actor: str,

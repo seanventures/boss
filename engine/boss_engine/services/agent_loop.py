@@ -640,6 +640,13 @@ def _invoke_mcp_skill(
         executor_context=context,
         skill_spec=skill_spec,
         actor=actor,
+        # A TRANSIENT READ (Vigil's governed metric reads) RESERVES APART: its caller holds one
+        # transaction across many reads (a region's collection, a validation pass), and the
+        # project's budget-admission lock is transaction-scoped, so a reservation on that
+        # transaction held it for the whole pass. Every read of another region, and every
+        # agent's own re-query, was then refused "Budget admission is busy" (egress evaluation:
+        # 15 of 20 us-central queries; every vigil_requery an agent made).
+        reserve_apart=transient_read,
     )
     if transient_read and outcome.get("status") == "succeeded":
         outcome = {**outcome, "result": {**outcome["result"], **transient_output}}

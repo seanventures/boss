@@ -145,6 +145,35 @@ settings); and exclusions people set through feedback. Missing data and excluded
 reject a finding outright; any other disagreement goes to the validator agent, which answers
 confirmed, rejected or inconclusive with a one-line reason and may move the window.
 
+**Tokens only where judgement is needed (v1.5.3).** Three kinds of finding are settled by the
+checks themselves and never go to the agent:
+
+- **Context, not incidents.** A finding whose kind the detector classes as not an incident (a
+  chronic burn, a weekly pattern shift, a spike) gets the verdict `context`. It is listed in the
+  report's appendix under *Context, not incidents* and never becomes a problem.
+- **An artefact on a sparse rate.** On a per-second rate under one event a minute at its
+  expected level, a finer re-query whose deviation is *reversed* together with a change point
+  somewhere else is a 5-minute bucket artefact: `rejected`, with that reason.
+- **A breach a threshold already confirmed.** A disagreement on a series whose Sev line is
+  confirmed breached in the same window is `confirmed`.
+
+**The validation budget.** Vigil settings › Validation and root cause › *Validation budget per
+run* (`validator.budget_usd`, $1 by default) is the most one run spends on the validator
+agent. The agent takes findings on a Sev2 line or a thresholded signal first, then the most
+severe, two at a time; a new one starts only while what was spent plus an estimate for it fits
+the budget. Findings it does not reach stay inconclusive and are labelled **not agent-checked**
+in the report. The run view's Validate step shows the use: "$0.72 of $1.00 budget · 12 not
+agent-checked". 0 means the agent checks nothing.
+
+**An alternate source.** When an MCP source (for example Grafana MCP) reads a
+Prometheus-compatible datasource that BOSS can also reach directly, add that address as a
+Prometheus (or VictoriaMetrics) source and pick it as the MCP source's **Alternate source for
+validation** (`config.alternate_source_id`). The alternate-source check then re-reads each
+finding's window there with the signal's own PromQL and compares. A health skill's own
+`investigate.alternates` query for a signal still comes first. In the egress sample this is the
+VictoriaMetrics behind Grafana, `http://host.docker.internal:8428` (its host must be on the
+organization's source allowlist).
+
 ## Root cause
 
 The agent gets facts, not dumps: the problem and its findings; the window's logs as templates
@@ -271,9 +300,11 @@ Most teams already run Grafana in front of Prometheus (or Mimir, Thanos or Victo
 
 **How the queries are built:**
 - Each signal's PromQL is built exactly as the direct Prometheus source builds it: template variables are filled and escaped, a variable left without a value is refused, and the region and service are pinned on every selector.
-- A long range is read in chunks under Prometheus' 11,000-point cap.
+- A long range is read in chunks under Prometheus' 11,000-point cap. An answer with many series that still comes back over the 100,000-point answer cap is read again in halves of its window, as often as needed.
 - NaN and infinite samples become gaps.
 - A Grafana error or warning answer is a source error for that region. It is not counted as data.
+- Each read reserves its budget in its own short transaction, so regions collected side by side, and the validator agent's own re-queries, never wait on one another's budget admission.
+- A read refused for now (a busy budget admission, a per-minute cap) is retried with backoff, up to 6 tries. A query that still fails is listed with its receipt (signal, region, the error in words, the invocation id) in the run log and in the report's coverage section under *Queries that failed*.
 
 ## Weekly incident evidence
 

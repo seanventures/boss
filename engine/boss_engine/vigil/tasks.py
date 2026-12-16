@@ -1395,24 +1395,57 @@ def coverage_for_scope(connection: Any, app_settings: Any, scope: Mapping[str, A
                     n += int(round(float(vals[-1])))
         return n
 
+    other = _alternate_source_id(connection, scope)
+
     def alternate(key: Any, start: int, end: int) -> Any:
-        q = alts.get(key.signal)
-        if not q or key.signal not in sigs:
+        if key.signal not in sigs:
             return None
-        if "source" not in cache:
-            cache["source"] = source_for_scope(connection, app_settings, scope)
-        src = cache["source"]
-        sq = pl.signal_query({**sigs[key.signal], "query": q}, key.region, scope)
+        q = alts.get(key.signal)
+        if q:
+            # A health skill's own alternate query, on the task's source.
+            if "source" not in cache:
+                cache["source"] = source_for_scope(connection, app_settings, scope)
+            src = cache["source"]
+            sq = pl.signal_query({**sigs[key.signal], "query": q}, key.region, scope)
+        elif other:
+            # THE SOURCE'S ALTERNATE (v1.5.3): the same signal query, read directly from the
+            # Prometheus-compatible API behind the dashboard's datasource.
+            if "alternate" not in cache:
+                from . import sources_config as sc
+
+                cache["alternate"] = sc.build(connection, app_settings, str(scope["org_id"]),
+                                              other,
+                                              operations_project=str(scope.get("project_id") or ""))
+            src = cache["alternate"]
+            sq = pl.signal_query(sigs[key.signal], key.region, scope)
+        else:
+            return None
         got = src.query_range(sq, int(start), int(end), pl.STEP_S,
                               {rl: key.region, **({"service": key.service} if key.service else {})})
         for g in got:
-            if (g.key.service or None) == (key.service or None):
+            if (g.key.service or None) == (key.service or None) and (
+                    not key.labels or g.key.labels == key.labels):
                 return g
         return got[0] if len(got) == 1 else None
 
     import numpy as np  # noqa: F401 — used by the closures
 
-    return {"up": up, "resets": resets, "alternate": alternate if alts else None}
+    return {"up": up, "resets": resets,
+            "alternate": alternate if (alts or other) else None}
+
+
+def _alternate_source_id(connection: Any, scope: Mapping[str, Any]) -> Optional[str]:
+    """The task's source's ``alternate_source_id`` (an MCP source's direct Prometheus), if any."""
+    try:
+        row = connection.execute(text(
+            "SELECT config FROM vigil_sources WHERE org_id = :o AND id = :i"),
+            {"o": str(scope.get("org_id") or ""), "i": str(scope.get("source_id") or "")}
+        ).scalar()
+    except Exception:  # noqa: BLE001 — no row to read: no alternate
+        return None
+    cfg = row if isinstance(row, dict) else {}
+    sid = str(cfg.get("alternate_source_id") or "").strip()
+    return sid or None
 
 
 def previous_problems(connection: Any, app_settings: Any, scope: Mapping[str, Any]) -> list:

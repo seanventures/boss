@@ -5,17 +5,52 @@ import re
 from importlib.metadata import entry_points
 from uuid import uuid4
 
-from .base import SourceAuthError, SourceBadQuery, SourceUnreachable, as_signal_query
+from .base import SourceAuthError, SourceBadQuery, SourceBusy, SourceUnreachable, as_signal_query
 
 #: The largest answer one governed read may return (bytes of its JSON), and the most points one
 #: query may bring back (the source's max_points_per_query). Larger answers are refused, never
 #: parsed: a tool that returns a fleet's raw history in one call would exhaust the worker.
 MAX_READ_BYTES = 32 * 1024 * 1024
+#: How many times one query may be halved to fit the point cap (2^6 = 64 pieces at most).
+MAX_SPLITS = 63
 #: The connector account policies a Vigil read may use: each person's own (preferred), each
 #: person's own with the org's shared sign-in as fallback, or the org's shared read-only one.
 READ_POLICIES = ("per_user", "per_user_fallback", "shared")
 from .mcp import McpMetricSource, parse_series_payload, unwrap_tool_output
 from .grafana import dashboard_uid_from_url
+
+
+def failed_read(tool_name, outcome, source=""):
+    """The error for a governed read that did not succeed, WITH ITS RECEIPT: the invocation id
+    and the runtime's own reason (a budget refusal, a policy, the tool's error), so the run log
+    and the report's coverage say what happened instead of "inspect the receipt". A refusal
+    that clears by itself (``budget.transient``, an admission held by another transaction) is
+    ``SourceBusy`` (retried); anything else is ``SourceBadQuery``."""
+    outcome = outcome if isinstance(outcome, dict) else {}
+    result = outcome.get("result") if isinstance(outcome.get("result"), dict) else {}
+    why = str(outcome.get("reason") or result.get("error") or result.get("message")
+              or outcome.get("status") or "no reason given").strip()[:240]
+    receipt = str(outcome.get("id") or outcome.get("invocation_id") or "").strip()
+    budget = outcome.get("budget") if isinstance(outcome.get("budget"), dict) else {}
+    transient = bool(budget.get("transient")) or "is busy" in why.lower() \
+        or "retry shortly" in why.lower()
+    words = (f"{tool_name} {'was refused for now' if transient else 'failed'}: {why}"
+             + (f" (invocation {receipt})" if receipt else ""))
+    err = (SourceBusy if transient else SourceBadQuery)(words, source=source)
+    err.receipt = receipt
+    return err
+
+
+def split_window(args, start_key, end_key, parse, render):
+    """Two requests for the two halves of ``args``' window, or None when it cannot be halved."""
+    try:
+        lo, hi = parse(args[start_key]), parse(args[end_key])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if hi - lo < 2:
+        return None
+    mid = lo + (hi - lo) // 2
+    return [{**args, end_key: render(mid)}, {**args, start_key: render(mid)}]
 
 
 class StandardProfile:
@@ -28,6 +63,9 @@ class StandardProfile:
     def requests(self, signal, start, end, step, dims):
         yield {"query": signal.query, "start": start, "end": end, "step_s": step,
                "dims": dict(dims or {})}
+
+    def split_request(self, args):
+        return split_window(args, "start", "end", int, int)
 
     def series(self, response, arguments):
         return response
@@ -250,7 +288,7 @@ class GovernedSource(McpMetricSource):
                                   f"({access_link(server['id'])}). Vigil reads through your own "
                                   "account.")
         if outcome.get("status") != "succeeded":
-            raise SourceBadQuery(f"{tool_name} failed. Inspect the MCP invocation receipt.")
+            raise failed_read(tool_name, outcome, self.name)
         output = unwrap_tool_output(result.get("output"))
         import json as _json
 
@@ -322,13 +360,24 @@ class GovernedSource(McpMetricSource):
         sq = as_signal_query(signal_query)
         parts = []
         cap = int(self.capabilities().max_points_per_query)
-        for args in self.profile.requests(sq, start, end, step_s, dims):
+        # AN ANSWER OVER THE CAP IS SPLIT, NOT REFUSED (v1.5.3): a panel with many series (10
+        # operations x a week at 1 minute = 100,800 points) is read again in halves of its
+        # window, as often as needed, while the profile can halve the request.
+        todo = list(self.profile.requests(sq, start, end, step_s, dims))
+        splits = 0
+        while todo:
+            args = todo.pop(0)
             output = self._read(self.query_tool, args)
             payload = self.profile.series(output, args)
             items = payload.get("series") if isinstance(payload, dict) else payload
             points = sum(len(s.get("points") or s.get("t") or []) for s in items or []
                          if isinstance(s, dict))
             if points > cap:
+                halves = getattr(self.profile, "split_request", lambda a: None)(args)
+                if halves and splits < MAX_SPLITS:
+                    splits += 1
+                    todo[:0] = halves
+                    continue
                 raise SourceBadQuery(f"{sq.id}: {points:,} points in one answer, over the "
                                      f"{cap:,} a query may return; narrow it or raise the step.",
                                      source=self.name)

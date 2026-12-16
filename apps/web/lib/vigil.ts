@@ -1106,6 +1106,16 @@ export function runCost(counts: Record<string, unknown> | null | undefined, tota
   return { tokens, usd };
 }
 
+/** The validate step's budget use (v1.5.3): "$0.72 of $1.00 budget · 12 not agent-checked". */
+export function validationBudgetWords(counts: Record<string, unknown> | null | undefined): string {
+  const n = (k: string) => { const v = Number((counts ?? {})[k]); return Number.isFinite(v) ? v : NaN; };
+  const budget = n("validator_budget_usd");
+  if (!Number.isFinite(budget)) return "";
+  const spent = Number.isFinite(n("validator_usd")) ? n("validator_usd") : 0;
+  const left = Number.isFinite(n("not_agent_checked")) ? n("not_agent_checked") : 0;
+  return `$${spent.toFixed(2)} of $${budget.toFixed(2)} budget${left ? ` · ${left} not agent-checked` : ""}`;
+}
+
 /** A step's own agent spend from the run's counts, when its row says 0 (the agent ran on the worker). */
 function stepCost(stepId: string, counts: Record<string, unknown> | null | undefined): { tokens: number; usd: number; calls?: number } {
   const n = (k: string) => { const v = Number((counts ?? {})[k]); return Number.isFinite(v) ? v : 0; };
@@ -1152,9 +1162,11 @@ export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes"> & { co
     const tokens = s.tokens > 0 ? s.tokens : own.tokens;
     const usd = s.tokens > 0 ? s.cost_usd : own.usd;
     const calls = (s as { agent_calls?: number }).agent_calls ?? own.calls;
-    const tok = calls !== undefined ? stepCostWords(calls, tokens, usd)
+    const budget = s.step_id === "validate" ? validationBudgetWords(view.counts) : "";
+    const tok0 = calls !== undefined ? stepCostWords(calls, tokens, usd)
       : tokens > 0 || usd > 0 ? `${tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k` : tokens} tok · $${usd.toFixed(2)}`
       : w.model ? (s.step_id === "root_cause" ? "capped · 0 tok" : "model on ties · 0 tok") : "0 tok";
+    const tok = budget ? `${tok0} · ${budget}` : tok0;
     // A lane is finished once it is collected, not collected or failed (the API says "collected").
     const finished = (st: string) => !["queued", "running", "pending", "ready", "leased", "waiting"].includes(st.toLowerCase());
     const done = s.step_id === "collect_region" ? (s.regions_done ?? view.lanes.filter((l) => finished(l.status)).length) : null;

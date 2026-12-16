@@ -77,7 +77,11 @@ class SkillRuntimeService:
         executor_context: Optional[SkillExecutorContext] = None,
         skill_spec: Optional[dict[str, Any]] = None,
         actor: Optional[str] = None,
+        reserve_apart: bool = False,
     ) -> dict[str, Any]:
+        """``reserve_apart``: take the budget reservation in its own short transaction
+        (budget.reserve_apart), so the project's admission lock is not held across the
+        caller's transaction (a caller that makes many calls in one transaction)."""
         actor = actor or caller
         created_by_job_id = (
             executor_context.created_by_job_id
@@ -274,9 +278,17 @@ class SkillRuntimeService:
         # 2) Cost gate — reserve budget before running (real mode only; mock has no side effects).
         reservation_id: Optional[str] = None
         if not mock:
-            reservation = self.budget.reserve(
-                connection, project_id, category=category, amount_usd_micros=estimate,
-                reason=f"skill:{skill_id}", expires_in_minutes=10)
+            from sqlalchemy.engine import Engine as _Engine
+
+            if reserve_apart and isinstance(getattr(connection, "engine", None), _Engine):
+                from .budget import reserve_apart as _reserve_apart
+
+                reservation = _reserve_apart(self.budget, connection, project_id, category,
+                                             estimate, f"skill:{skill_id}", 10)
+            else:
+                reservation = self.budget.reserve(
+                    connection, project_id, category=category, amount_usd_micros=estimate,
+                    reason=f"skill:{skill_id}", expires_in_minutes=10)
             if reservation.get("status") != "reserved":
                 # WHICH REFUSAL, NOT JUST THAT ONE HAPPENED. This said "budget denied: denied"
                 # — the status twice — so a per-minute refusal that clears by itself and a cap

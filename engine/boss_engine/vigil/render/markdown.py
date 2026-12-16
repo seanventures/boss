@@ -143,16 +143,27 @@ def render(doc: Mapping[str, Any]) -> str:
               "**Health model:** " + ", ".join(f"{m.get('name')} v{m.get('version')}"
                                                for m in ap["health_models"]), ""]
     for key, heading in (("inconclusive", "Inconclusive anomalies"),
-                         ("rejected", "Rejected anomalies")):
-        lines += [f"**{heading} ({len(ap[key])})**", ""]
+                         ("rejected", "Rejected anomalies"),
+                         ("context", "Context, not incidents (settled without the agent)")):
+        rows = ap.get(key) or []
+        lines += [f"**{heading} ({len(rows)})**", ""]
         lines += [f"- {r['region']} · {r['service']} · {r['signal']} at {r['start']}"
-                  for r in ap[key]] or ["None."]
+                  + (f" · {r['label']}" if r.get("label") else "")
+                  for r in rows] or ["None."]
         lines.append("")
     lines += ["**Coverage**", "", "| Region | Status | Series | Gaps |", "|---|---|---|---|"]
     for c in ap["coverage"]:
         lines.append(f"| {_cell(c.get('region'))} | {_cell(c.get('status'))} "
                      f"{_cell(c.get('reason') or '')} | {_cell(c.get('series'))} | "
                      f"{_cell(c.get('gap_buckets'))} |")
+    failed_queries = [(c.get("region"), q) for c in ap["coverage"]
+                      for q in c.get("signals_failed") or []]
+    if failed_queries:
+        lines += ["", f"**Queries that failed ({len(failed_queries)})**", "",
+                  "| Region | Signal | Error | Receipt |", "|---|---|---|---|"]
+        lines += [f"| {_cell(q.get('region') or r)} | {_cell(q.get('signal'))} | "
+                  f"{_cell(q.get('reason'))} · {_cell(q.get('detail'))} | "
+                  f"{_cell(q.get('receipt') or '—')} |" for r, q in failed_queries]
     cost = ap.get("cost") or {}
     lines += ["", f"**Cost:** {cost.get('tokens', 0)} tokens, ${float(cost.get('usd') or 0):.2f}."]
     costs = br.cost_rows(doc)

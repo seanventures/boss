@@ -514,6 +514,7 @@ function ModelsCard(ctx: Ctx & { engines: EngineOption[]; enginesError: string |
       <h4 className="vg-eyebrow" style={{ margin: "6px 0 0" }}>Validator</h4>
       <EngineModel prefix="validator" ctx={ctx} engines={ctx.engines} />
       <Knob path="validator.adjudicate" ctx={ctx}><Toggle path="validator.adjudicate" ctx={ctx} on="Agent decides" off="Mark inconclusive" /></Knob>
+      <Knob path="validator.budget_usd" ctx={ctx}><NumberIn path="validator.budget_usd" ctx={ctx} /></Knob>
       <h4 className="vg-eyebrow" style={{ margin: "10px 0 0" }}>Root cause</h4>
       <EngineModel prefix="root_cause" ctx={ctx} engines={ctx.engines} />
       <Knob path="root_cause.weekly_analysis" ctx={ctx}><Toggle path="root_cause.weekly_analysis" ctx={ctx} on="Model review" off="Metrics only" /></Knob>
