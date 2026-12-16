@@ -716,8 +716,13 @@ def run(
     mcp_only_named: bool = False,
     engine_pin: Optional[dict[str, str]] = None,
     mcp_only: bool = False,
+    mcp_reads_only: bool = False,
 ) -> dict[str, Any]:
     """Hand one instruction to one agent and let it work.
+
+    `mcp_reads_only` (v1.5.3 security review): a read-only agent (Operation Vigil's validator
+    and root cause) is offered only the reviewed tier-0 reads of its servers, and an approved
+    resume of anything else is refused (agent_loop._reads_only).
 
     `engine_pin` ({engine, model}) runs this agent on exactly that engine and model, whatever
     the project's routing and the agent's Studio policy say — a product that lets its customer
@@ -883,6 +888,7 @@ def run(
             **({"role_key": role} if mcp_only else {}),
             "agent_step": {
                 **({"mcp_only": True, "requester": requester} if mcp_only else {}),
+                **({"mcp_reads_only": True} if mcp_reads_only else {}),
                 "role_key": role,
                 "skill_ids": [str(s["id"]) for s in skills_offered],
                 # The ONLY MCP servers this run may reach: what the agent holds, narrowed by the

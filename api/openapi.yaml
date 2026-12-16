@@ -60818,6 +60818,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/mcp/servers/{server_id}/auto-review/revert:
+    post:
+      tags:
+      - kit
+      summary: Revert Auto Review
+      description: 'UNDO AUTO-REVIEW (v1.5.3): take back every read BOSS reviewed from the server''s own
+
+        annotations, and its review of the server; BOSS never reviews it again
+
+        (vigil/read_review.py). A person''s own tool choices stay.'
+      operationId: post_v1_mcp_servers_server_id_auto_review_revert_22b2de75
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KitBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Revert Auto Review V1 Mcp Servers  Server Id  Auto Review Revert Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/mcp/servers/{server_id}/policy:
     post:
       tags:

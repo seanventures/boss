@@ -95,8 +95,8 @@ def test_a_token_is_shown_once_and_only_its_hash_is_kept(db, server):
         stored = c.execute(text("SELECT token_hash, last4 FROM mcp_gateway_tokens "
                                 "WHERE gateway_id = :g"), {"g": made["gateway"]["id"]}).one()
         listed = json.dumps(gw.list_gateways(c, PROJECT), default=str)
-    assert stored[0] == hashlib.sha256(token.encode()).hexdigest() and stored[1] == token[-4:]
-    assert token not in listed and stored[0] not in listed
+    assert stored[0] == hashlib.sha256(token.encode()).hexdigest() and stored[1] == ""
+    assert token not in listed and stored[0] not in listed and token[-4:] not in listed
     assert made["record"]["status"] == "active"
 
 

@@ -233,6 +233,19 @@ passport_presets:
                   meeting:read, memory:read, observability:read, preview:read, project:read,
                   repository:read, sandbox:read, skill:read, system:read, workflow:read, workflow_run:read, ticket:read]
     external_ceiling: {}
+  # OPERATION VIGIL'S AGENTS (v1.5.3, operator decision: "Vigil agents should by default get all
+  # the permissions to run the MCP server without additional effort in configuration"). The
+  # baseline reads, plus invoking skills (a governed MCP read is a skill invocation) and seeing the
+  # MCP servers they read through. Nothing that writes: every MCP write still waits for a person
+  # at the call. A Passport a person narrows becomes `custom` and is never widened again.
+  - key: vigil
+    name: Operation Vigil (validator, root cause)
+    agents: [vigil_validator, vigil_root_cause]
+    permissions: [knowledge:read, agent:read, code_task:read, decision:read, deployment:read, github:read, host:read,
+                  meeting:read, memory:read, observability:read, preview:read, project:read,
+                  repository:read, sandbox:read, skill:read, system:read, workflow:read, workflow_run:read, ticket:read,
+                  skill:invoke, mcp_server:read]
+    external_ceiling: {}
 
 categories:
 

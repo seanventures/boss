@@ -201,6 +201,7 @@ def admit(connection: Any, app_settings: Any, project_id: str, *, key: str, role
                     route_ref={"step_id": key[:200], "vigil_key": key, "vigil_role": role,
                                **({"vigil_job": dict(job)} if job else {})},
                     engine_pin=agents.engine_pin(role, engine, model),
+                    mcp_reads_only=role in agents.READ_ONLY_ROLES,
                     on_worker=True)
         except agent_steps.AgentStepError as error:
             raise agents.AgentError(str(error)) from error

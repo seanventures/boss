@@ -91,7 +91,7 @@ export async function GET(req: Request) {
   return forward(loadPath(`/v1/mcp/servers?project_id=${q(projectId)}&check=${check}${serverId ? "&server_id=" + q(serverId) : ""}`), { method: "POST" });
 }
 
-const ACTIONS = ["test", "register", "update", "review", "delete", "catalogue_add", "role_tools",
+const ACTIONS = ["test", "register", "update", "review", "revert_auto_review", "delete", "catalogue_add", "role_tools",
                  "policy", "grant", "revoke", "stdio_template_create", "gateway_create",
                  "gateway_token", "gateway_token_revoke", "gateway_revoke",
                  "oauth_start", "oauth_mine", "credential_policy",
@@ -219,6 +219,9 @@ export async function POST(req: Request) {
   }
   if (action === "review") {
     return forward(`${where}/review`, { method: "POST", body: { project_id: projectId, actor } });
+  }
+  if (action === "revert_auto_review") {
+    return forward(`${where}/auto-review/revert`, { method: "POST", body: { project_id: projectId, actor } });
   }
   if (action === "update") {
     return forward(`${where}?project_id=${q(projectId)}`, { method: "PATCH", body: body.changes ?? {} });

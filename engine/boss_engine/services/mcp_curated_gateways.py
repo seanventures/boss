@@ -92,9 +92,10 @@ def _gateway_row(r: Any) -> dict[str, Any]:
 
 
 def _token_public(r: Any) -> dict[str, Any]:
-    """A token as a screen sees it: never the token or its hash."""
+    """A token as a screen sees it: never the token, its hash or any part of it (no last four:
+    v1.5.3). It is told apart by its label and dates."""
     expires = r["expires_at"]
-    return {"id": r["id"], "label": r["label"], "last4": r["last4"],
+    return {"id": r["id"], "label": r["label"], "set": True,
             "expires_at": _iso(expires), "revoked_at": _iso(r["revoked_at"]),
             "last_used_at": _iso(r["last_used_at"]), "created_by": r["created_by"],
             "created_at": _iso(r["created_at"]),
@@ -163,10 +164,10 @@ def mint_token(connection: Connection, project_id: str, gateway_id: str, *, acto
         "INSERT INTO mcp_gateway_tokens (id, gateway_id, project_id, token_hash, last4, label, "
         "expires_at, created_by) VALUES (:id, :g, :p, :h, :l4, :label, :exp, :actor)"),
         {"id": token_id, "g": gateway_id, "p": project_id, "h": hash_token(token),
-         "l4": token[-4:], "label": (label or "").strip()[:80] or None,
+         "l4": "", "label": (label or "").strip()[:80] or None,
          "exp": _expiry(expires_in_days), "actor": actor})
     emit_event(connection, project_id, "mcp.gateway.token_minted", actor, "mcp_gateway",
-               gateway_id, {"token_id": token_id, "last4": token[-4:]})
+               gateway_id, {"token_id": token_id})
     row = connection.execute(text("SELECT * FROM mcp_gateway_tokens WHERE id = :id"),
                              {"id": token_id}).mappings().one()
     return {"token": token, "record": _token_public(row)}

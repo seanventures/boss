@@ -234,9 +234,36 @@ OWN_ACCOUNT_REFUSAL = ("This write runs with {who}'s own account (their personal
                        "only {who} can approve it. Ask them to answer it.")
 
 
-def account_owner(connection: Connection, run_id: Any) -> Optional[str]:
-    """The person whose OWN ACCOUNT a held call of this agent run would use: the requester of
-    an ``mcp_only`` run that selected a personal delegation (``account_grant_id``); else None."""
+def own_account_mark(connection: Connection, project_id: str,
+                     server: dict[str, Any]) -> dict[str, str]:
+    """What a held call on ``server`` records about WHOSE OWN ACCOUNT it would use (v1.5.3
+    security review, blocker): a server that signs in with each person's account, called by an
+    agent acting for a person through a delegation (``mcp.as_user``), uses that person's own
+    account — so only that person may approve it. {} when the call is not on a personal account.
+
+    Recorded on the decision by the loop (never by the model), and read by :func:`account_owner`
+    for EVERY agent run — a Vigil run, a workflow step, a chat — not only ``mcp_only`` chats."""
+    policy = str(server.get("credential_policy") or _policy_of(connection, server) or "shared")
+    if policy not in ("per_user", "per_user_fallback"):
+        return {}
+    try:
+        who = principal_from_context(connection, project_id)
+    except Exception:  # noqa: BLE001 — nobody to name: the call cannot lend an account either
+        return {}
+    if not who.person_id or not who.grant_id:
+        return {}
+    return {"account_owner": str(who.person_id), "account_grant_id": str(who.grant_id)}
+
+
+def account_owner(connection: Connection, run_id: Any,
+                  recommendation: Optional[dict[str, Any]] = None) -> Optional[str]:
+    """The person whose OWN ACCOUNT a held call of this agent run would use: the person the
+    loop recorded on the held call (:func:`own_account_mark`, any run acting through a personal
+    delegation), else the requester of an ``mcp_only`` run that selected a personal delegation
+    (``account_grant_id``); else None."""
+    marked = (recommendation or {}).get("account_owner") if isinstance(recommendation, dict) else None
+    if isinstance(marked, str) and marked.strip():
+        return marked.strip()
     if not run_id:
         return None
     fctx = connection.execute(text("SELECT finalize_ctx FROM agent_runs WHERE id = :r"),
@@ -270,7 +297,7 @@ def own_account_refusal(connection: Connection, decision: Any, actor: Any, *,
             rec = None
     if not isinstance(rec, dict) or rec.get("action") != "resume_agent_run":
         return None
-    owner = account_owner(connection, rec.get("run_id"))
+    owner = account_owner(connection, rec.get("run_id"), rec)
     if not owner:
         return None
     if system_policy or str(actor or "").strip() != owner:
@@ -472,6 +499,12 @@ def store(connection: Connection, project_id: str, *, server_id: Optional[str] =
                {"server_id": server_id, "connection_id": connection_id,
                 "subject_kind": subject_kind, "subject_id": subject_id, "kind": kind,
                 "connected_as": connected_as})
+    if subject_kind == "user" and server_id:
+        # OPERATION VIGIL (v1.5.3): a person connecting their account to an Operations MCP
+        # server gets their standing delegation for Vigil's agents (vigil/access.py).
+        from ..vigil import access as _vigil_access
+
+        _vigil_access.on_server(connection, project_id, str(server_id), actor=actor)
     return _public(row)
 
 

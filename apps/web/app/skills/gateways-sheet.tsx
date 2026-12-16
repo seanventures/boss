@@ -160,13 +160,13 @@ export function GatewaysSheet({ projectId, actor, servers, onClose }: {
             </div>
             <ul className="kit-gw-tokens">
               {g.tokens.map((t) => (
-                <li key={t.id} data-testid={`kit-gw-token-${t.last4}`}>
-                  <code>…{t.last4}</code> <span className="kit-faint">{t.status}
+                <li key={t.id} data-testid={`kit-gw-token-${t.id}`}>
+                  <span>{t.label || `Token from ${t.created_at.slice(0, 10)}`}</span> <span className="kit-faint">{t.status}
                   {t.expires_at ? ` · expires ${t.expires_at.slice(0, 10)}` : ""}
                   {t.last_used_at ? ` · used ${t.last_used_at.slice(0, 10)}` : " · never used"}</span>
                   {t.status === "active" && g.status === "active" ? (
                     <GatedButton permission="mcp_server:review" type="button" className="kit-btn kit-btn-sm"
-                                 data-testid={`kit-gw-token-revoke-${t.last4}`} onClick={() => void revokeToken(g, t.id)}>Revoke</GatedButton>
+                                 data-testid={`kit-gw-token-revoke-${t.id}`} onClick={() => void revokeToken(g, t.id)}>Revoke</GatedButton>
                   ) : null}
                 </li>
               ))}

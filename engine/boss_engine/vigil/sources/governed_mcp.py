@@ -91,6 +91,13 @@ def installed_profiles():
     return names
 
 
+def access_link(server_id):
+    """The console link where a person fixes one MCP server's access for Vigil."""
+    from ..access import SKILLS_MCP
+
+    return f"{SKILLS_MCP}&server={server_id}"
+
+
 class GovernedSource(McpMetricSource):
     def __init__(self, connection, settings, project, server, config, run_id=None):
         super().__init__(connection, settings, project, server, config["query_tool"],
@@ -140,7 +147,25 @@ class GovernedSource(McpMetricSource):
         selected = next(((s, t) for s, t in available if s["id"] == self.server["id"]
                          and t["name"] == tool_name), None)
         if selected is None:
-            raise SourceAuthError(f"Vigil Validator needs a reviewed, allowed read grant for {tool_name}.")
+            from .. import access
+
+            # NEVER A BARE REFUSAL (v1.5.3): the agents hold every Operations server by default
+            # (vigil/access.py), so this is a person's restriction or a tool not reviewed as a
+            # read; say where it is fixed.
+            try:
+                access.grant_servers(self.connection, self.project_id,
+                                     server_ids=[self.server["id"]])
+            except Exception:  # noqa: BLE001 — the refusal below still says what to do
+                pass
+            available, _ = _available(self.connection, self.project_id, role)
+            selected = next(((s, t) for s, t in available if s["id"] == self.server["id"]
+                             and t["name"] == tool_name), None)
+        if selected is None:
+            raise SourceAuthError(
+                f"Vigil Validator cannot use {tool_name} on this MCP server: it is not reviewed "
+                "as a read, is turned off, or the server was taken off the agent. Check it in "
+                f"Skills & MCP › {self.server.get('name') or 'the server'} › Tools and Agents "
+                f"({access_link(self.server['id'])}).")
         server, tool = selected
         if self.workflow_run:
             run = self.connection.execute(text(
@@ -152,7 +177,10 @@ class GovernedSource(McpMetricSource):
             except AgentError as error:
                 raise SourceAuthError(str(error)) from None
             if acting is None:
-                raise SourceAuthError("Renew the workflow's delegated MCP authority.")
+                raise SourceAuthError(
+                    "This run acts for nobody: open the task and press Renew authority (scheduled "
+                    "runs act under the task owner's standing delegation, made when they create, "
+                    "edit or run the task), or press Run now yourself.")
             aid = runs.agent_for_role(self.connection, self.project_id, role)
             grant = grants.load(acting.grant_id, db=self.connection)
             principal = credentials.CredentialPrincipal(acting.principal_id, role, aid, acting.grant_id)
@@ -171,7 +199,17 @@ class GovernedSource(McpMetricSource):
                                             db=self.connection) and (
                     not lends_personal or credentials.may_lend(
                         self.connection, principal, target=server["id"]))):
-                raise SourceAuthError("The workflow grant must cover Vigil Validator, its project and this connector.")
+                from .. import access
+
+                try:
+                    said = access.missing_words(self.connection, self.project_id,
+                                                acting.principal_id,
+                                                server["id"] if lends_personal else "")
+                except Exception:  # noqa: BLE001 — never a crash instead of the refusal
+                    said = ("The delegation this run acts under does not cover Vigil Validator, "
+                            "the Operations project and this MCP server: check My account › "
+                            f"Agents for me ({access.AGENTS_FOR_ME}).")
+                raise SourceAuthError(said)
         else:
             ctx = lineage.current_context()
             if ctx is None or not ctx.is_human_session:
@@ -207,7 +245,10 @@ class GovernedSource(McpMetricSource):
                 self._audit_shared(server, tool_name, principal, via, said)
         result = outcome.get("result") or {}
         if result.get("status") == "authentication_required":
-            raise SourceAuthError("Reconnect your account for the configured MCP server in Skills & MCP.")
+            raise SourceAuthError("Reconnect your account to this MCP server: Skills & MCP › "
+                                  f"{server.get('name') or 'the server'} › Sign in "
+                                  f"({access_link(server['id'])}). Vigil reads through your own "
+                                  "account.")
         if outcome.get("status") != "succeeded":
             raise SourceBadQuery(f"{tool_name} failed. Inspect the MCP invocation receipt.")
         output = unwrap_tool_output(result.get("output"))

@@ -60,7 +60,7 @@ export function HeadersSection({ projectId, actor, serverId }: { projectId: stri
       {Object.entries(policy.secret_headers).map(([n, s]) => (
         <div key={n} className="kit-field" data-testid={`kit-mcp-headers-secret-${n}`}>
           <span className="kit-field-label" data-tip="A header whose value is kept in the secret store">Secret</span>
-          <span className="kit-mono" data-user-text>{n} {s.last4 ? `••••${s.last4}` : "set"}</span>
+          <span className="kit-mono" data-user-text>{n} {s.set ? "set" : "not set"}</span>
           <button type="button" className="kit-link" aria-pressed={remove.includes(n)} data-testid={`kit-mcp-headers-remove-${n}`}
                   onClick={() => setRemove((r) => (r.includes(n) ? r.filter((x) => x !== n) : [...r, n]))}>
             {remove.includes(n) ? "Keep" : "Remove"}

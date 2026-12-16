@@ -856,6 +856,11 @@ def create_task(connection: Any, app_settings: Any, org_id: str, definition: Map
         {"t": tid, "d": json.dumps(d), "a": str(actor)[:200]})
     ensure_workflow(connection, project["project_id"])
     task = get_task(connection, org_id, tid)
+    # NO SETUP (v1.5.3): the agents, their server grants and this person's delegation, made now,
+    # so the schedule links to it and the first run needs nothing else (vigil/access.py).
+    from . import access
+
+    access.ensure(connection, project["project_id"], actor=str(actor))
     sid = _sync_schedule(connection, task, d, actor, enabled=True)
     connection.execute(text("UPDATE vigil_tasks SET schedule_id = :s WHERE id = :i"),
                        {"s": sid, "i": tid})
@@ -884,6 +889,9 @@ def update_task(connection: Any, org_id: str, task_id: str, definition: Mapping[
         "INSERT INTO vigil_task_versions (task_id, version, definition, created_by) "
         "VALUES (:t, :v, CAST(:d AS jsonb), :a)"),
         {"t": task_id, "v": version, "d": json.dumps(d), "a": str(actor)[:200]})
+    from . import access
+
+    access.ensure(connection, task["project_id"], actor=str(actor))
     sid = _sync_schedule(connection, task, d, actor, enabled=task["status"] == "active")
     connection.execute(text(
         "UPDATE vigil_tasks SET current_version = :v, name = :n, schedule_id = :s, "
@@ -1013,11 +1021,22 @@ def start(connection: Any, app_settings: Any, org_id: str, task_id: str, *, acto
     if obo and not grant_id and ctx and ctx.is_human_session and ctx.principal.id == obo.principal_id:
         server_id = _connector_id(connection, org_id, d)
         if server_id:
+            # NO SETUP (v1.5.3): whatever is missing is made now — the agents, their Passports
+            # and server grants, this person's delegation (vigil/access.py). What cannot be made
+            # (a restriction the person chose, an account not connected) is said, with the link.
+            from . import access
+
+            access.ensure(connection, task["project_id"], actor=str(actor), ctx=ctx)
             standing = _standing_grant(connection, task["project_id"], ctx, server_id)
-            if standing is None:
-                raise TaskError("Grant Vigil Validator and Root Cause standing access in Operations "
-                                "and allow personal MCP access to this server before starting.", 403)
+            if standing is None or not access._has_credential(  # noqa: SLF001
+                    connection, task["project_id"], server_id, ctx.principal.id):
+                raise TaskError(access.missing_words(connection, task["project_id"],
+                                                     ctx.principal.id, server_id), 409)
             grant_id = standing.id
+            # The task's schedule acts under its owner's delegation: linked now if it has none.
+            if task.get("schedule_id") and str(task.get("created_by") or "") == ctx.principal.id:
+                _link_schedule(connection, task["project_id"], str(task["schedule_id"]),
+                               server_id)
     connection.execute(text(
         "INSERT INTO vigil_task_runs (workflow_run_id, org_id, task_id, task_version, trigger, "
         "period_start, period_end, rerun_key, dry_run, actor, on_behalf_of, grant_id) VALUES "

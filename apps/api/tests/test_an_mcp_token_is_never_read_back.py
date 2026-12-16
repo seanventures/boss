@@ -2,7 +2,8 @@
 
 `mcp_servers` had nowhere to keep a token, so no hosted MCP server could be used. Now `auth`
 holds a secret-store REFERENCE: the server sees the bearer header on every call, and no read —
-the list, the Kit, an export — carries any part of the secret but its last four.
+the list, the Kit, an export — carries ANY part of the secret: not its last four, prefix, hash or
+length (v1.5.3); a screen says "set" or "not set" only.
 """
 from __future__ import annotations
 
@@ -53,7 +54,7 @@ def test_the_server_sees_the_token_and_no_read_contains_it(client, fake_server):
         "auth": {"type": "bearer", "secret": SECRET}})
     assert made.status_code == 201, made.text
     assert SECRET not in made.text and made.json()["auth"] == {
-        "type": "bearer", "header_name": None, "set": True, "last4": "9876", "headers": {}}
+        "type": "bearer", "header_name": None, "set": True, "headers": {}}
 
     listed = client.get("/v1/mcp/servers", params={"project_id": PROJECT, "check": "now"})
     assert listed.status_code == 200
@@ -150,3 +151,44 @@ def test_a_url_change_voids_the_review_and_a_review_records_who(client, fake_ser
                         json={"url": "https://elsewhere.example/v2/mcp"})
     assert same.status_code == 200 and same.json()["auth"]["set"] is True
     assert SECRET not in same.text and SECRET + "-new" not in same.text
+
+
+
+def _parts(secret: str, n: int = 4) -> set[str]:
+    return {secret[i:i + n] for i in range(len(secret) - n + 1)}
+
+
+def test_no_mcp_response_carries_any_part_of_a_token(client, fake_server):
+    """v1.5.3: every MCP route's answer is scanned for ANY 4-character piece of a known token
+    (its last four included), its length and its sha256 — on registration, the list, one server,
+    its export, its headers policy and the Kit."""
+    import hashlib
+
+    token = "tkn" + uuid.uuid4().hex + "Q7z"
+    name = f"scan_{uuid.uuid4().hex[:6]}"
+    made = client.post("/v1/mcp/servers", json={
+        "project_id": PROJECT, "actor": "ceo", "name": name, "url": "https://mcp.example/mcp",
+        "auth": {"type": "bearer", "secret": token}})
+    assert made.status_code == 201, made.text
+    sid = made.json()["id"]
+    hp = client.post(f"/v1/mcp/servers/{sid}/headers-policy", json={
+        "project_id": PROJECT, "actor": "ceo",
+        "headers_policy": {"allow": ["X-Key"], "secret_headers": {"X-Key": token}}})
+    responses = {
+        "register": made.text,
+        "headers_policy_set": hp.text,
+        "list": client.get("/v1/mcp/servers", params={"project_id": PROJECT}).text,
+        "one": client.get("/v1/mcp/servers", params={"project_id": PROJECT, "server_id": sid}).text,
+        "export": client.get(f"/v1/mcp/servers/{sid}/export",
+                             params={"project_id": PROJECT, "actor": "ceo"}).text,
+        "headers_policy": client.get(f"/v1/mcp/servers/{sid}/headers-policy",
+                                     params={"project_id": PROJECT}).text,
+        "kit": client.get("/v1/kit", params={"project_id": PROJECT, "check": "none"}).text,
+    }
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    for route, body in responses.items():
+        leaked = sorted(p for p in _parts(token) if p in body)
+        assert not leaked, (route, leaked)
+        assert digest not in body and digest[:12] not in body, route
+        assert '"last4"' not in body and "secret_ref_id" not in body, route
+    assert made.json()["auth"]["set"] is True
