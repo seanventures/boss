@@ -11,6 +11,9 @@ from .base import SourceAuthError, SourceBadQuery, SourceUnreachable, as_signal_
 #: query may bring back (the source's max_points_per_query). Larger answers are refused, never
 #: parsed: a tool that returns a fleet's raw history in one call would exhaust the worker.
 MAX_READ_BYTES = 32 * 1024 * 1024
+#: The connector account policies a Vigil read may use: each person's own (preferred), each
+#: person's own with the org's shared sign-in as fallback, or the org's shared read-only one.
+READ_POLICIES = ("per_user", "per_user_fallback", "shared")
 from .mcp import McpMetricSource, parse_series_payload, unwrap_tool_output
 from .grafana import dashboard_uid_from_url
 
@@ -154,25 +157,34 @@ class GovernedSource(McpMetricSource):
             grant = grants.load(acting.grant_id, db=self.connection)
             principal = credentials.CredentialPrincipal(acting.principal_id, role, aid, acting.grant_id)
             # The grant must let the run invoke a skill (the MCP read is one), not merely exist.
+            # Lending a PERSON'S credential also needs their delegation (may_lend); a shared
+            # connection lends nobody's, so it needs no extra grant.
+            policy = str(server.get("credential_policy") or "shared")
             if not (aid and grant and grants.covers(grant, agent_ids=[aid],
                                             permissions=frozenset({"skill:invoke"}),
                                             project_id=self.project_id, repos=(), run_id=acting.run_id,
-                                            db=self.connection) and credentials.may_lend(
-                                                self.connection, principal, target=server["id"])):
+                                            db=self.connection) and (
+                    policy != "per_user" or credentials.may_lend(
+                        self.connection, principal, target=server["id"]))):
                 raise SourceAuthError("The workflow grant must cover Vigil Validator, its project and this connector.")
         else:
             ctx = lineage.current_context()
             if ctx is None or not ctx.is_human_session:
                 raise SourceAuthError("Sign in to import the dashboard with your account.")
             principal = credentials.CredentialPrincipal(person_id=ctx.principal.id)
-        if server.get("credential_policy") != "per_user":
-            raise SourceAuthError("Set the connector account policy to Each person.")
-        from ...services.mcp_registry import _personal_read_timeout
-        # AN EXPLICIT CALL TIMEOUT: a per-person read-only (tier 0) tool is called with the
-        # personal-read timeout (BOSS_MCP_PERSONAL_READ_TIMEOUT_SECONDS, capped). Any other tool
-        # would run on the client's default, so it is refused here.
-        if _personal_read_timeout(self.settings, server, tool_name) is None:
+        policy = str(server.get("credential_policy") or "shared")
+        if policy not in READ_POLICIES:
+            raise SourceAuthError("Set the connector account policy to Each person or Shared.")
+        from ...services.mcp_registry import _declared_tier, _personal_read_timeout, tool_policy, tool_tier
+        # ONLY REVIEWED READ-ONLY TOOLS: tier 0 and set to run without asking, whichever account
+        # carries the call. A per-person read gets the personal-read timeout (explicit, capped);
+        # a write tool is refused on every policy.
+        if tool_tier(server, tool_name, _declared_tier(server, tool_name)) != 0 or tool_policy(
+                server, tool_name, _declared_tier(server, tool_name)) != "allow":
+            raise SourceAuthError(f"{tool_name} must be a reviewed read-only tool for Vigil to call it.")
+        if policy == "per_user" and _personal_read_timeout(self.settings, server, tool_name) is None:
             raise SourceAuthError(f"{tool_name} must be a read-only tool for Vigil to call it.")
+        via = self._via(server, principal, policy)
         try:
             outcome = _invoke_mcp_skill(self.connection, self.settings, self.project_id, server,
                                         tool, arguments,
@@ -181,6 +193,8 @@ class GovernedSource(McpMetricSource):
                                         credential_principal=principal, transient_read=True)
         except (ConnectionError, OSError) as exc:      # incl. timeouts: the source is unreachable
             raise SourceUnreachable(f"{self.name}: {str(exc)[:200]}", source=self.name) from None
+        if via:
+            self._audit_shared(server, tool_name, principal, via)
         result = outcome.get("result") or {}
         if result.get("status") == "authentication_required":
             raise SourceAuthError("Reconnect your account for the configured MCP server in Skills & MCP.")
@@ -195,6 +209,39 @@ class GovernedSource(McpMetricSource):
                                  f"{MAX_READ_BYTES:,} a Vigil read may return; narrow the query.",
                                  source=self.name)
         return output
+
+    def _via(self, server, principal, policy):
+        """"shared connection <name>" when this read carries the org's shared sign-in (policy
+        shared, or per_user_fallback for a person with no connection of their own); "" when it
+        carries the person's own. The person stays who the read is for."""
+        if policy == "shared":
+            return f"shared connection {server.get('name') or server.get('id')}"
+        if policy != "per_user_fallback":
+            return ""
+        from ...services import connection_credentials as credentials
+
+        try:
+            found = credentials.resolve(self.connection, self.project_id, policy=policy,
+                                        principal=principal, server_id=str(server.get("id") or ""))
+        except Exception:  # noqa: BLE001 — the call itself says why it cannot be made
+            return ""
+        return (f"shared connection {server.get('name') or server.get('id')}"
+                if found.subject_kind == "org" else "")
+
+    def _audit_shared(self, server, tool_name, principal, via):
+        """WHO A SHARED READ WAS FOR: the run's acting person (a scheduled run's task owner),
+        recorded with the connection it went through."""
+        try:
+            from ...services.core import emit_event
+            from .. import runlog
+
+            emit_event(self.connection, self.project_id, "vigil.mcp.shared_read",
+                       str(principal.person_id or "boss"), "mcp_server", str(server.get("id") or ""),
+                       {"tool": tool_name, "via": via, "for": principal.person_id,
+                        "workflow_run_id": self.workflow_run})
+            runlog.say(f"read {tool_name} for {principal.person_id or 'the task owner'} via {via}")
+        except Exception:  # noqa: BLE001 — the audit never fails the read
+            pass
 
     def fetch_dashboard(self, url):
         uid = dashboard_uid_from_url(url) if "/" in url else url

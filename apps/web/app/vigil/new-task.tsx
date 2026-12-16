@@ -55,6 +55,8 @@ export type Draft = {
   dashboard: string;
   sourceId: string;
   signalSet: SignalSet | null;
+  /** More dashboards the same task reviews (v1.5.3: a task holds several signal sets). */
+  extraSets?: string[];
   selector: RegionSelector;
   schedule: Schedule;
   confluence: boolean;
@@ -78,7 +80,9 @@ export function definitionOf(d: Draft): TaskDefinition {
   const conf = d.confluence && d.confluenceSpace.trim()
     ? { space: d.confluenceSpace.trim(), ...(d.confluenceTitle.trim() ? { title: d.confluenceTitle.trim() } : {}) } : null;
   return {
-    name: d.name.trim(), description: d.purpose.trim(), signal_set_id: d.signalSet?.id ?? "", source_id: d.sourceId || undefined,
+    name: d.name.trim(), description: d.purpose.trim(), signal_set_id: d.signalSet?.id ?? "",
+    signal_set_ids: d.signalSet ? [d.signalSet.id, ...(d.extraSets ?? []).filter((x) => x !== d.signalSet?.id)] : [],
+    source_id: d.sourceId || undefined,
     region_selector: d.selector, health_model: { standard: true, skills: (d.skills ?? []).map((k) => ({ skill_key: k })) }, period: { days: d.periodDays, ...(d.stepSeconds ? { step_s: d.stepSeconds } : {}) },
     outputs: { internal: true, confluence: conf }, retention_days: d.retentionDays, budget_usd: d.budget,
     run_as: "service", approval: { publish: conf ? "person" : "auto" }, schedule: scheduleOf(d.schedule),
@@ -101,7 +105,7 @@ export function draftProblems(d: Draft): string[] {
 export function NewTask({ projectId, onClose, onCreated, prefill = null }: {
   projectId: string; actor: string; onClose: () => void; onCreated: (taskId: string) => void;
   /** From Start from a dashboard: the imported signal set, its source, the noise profile; opens at Try it. */
-  prefill?: { setId: string | null; sourceId: string | null; noise: string | null } | null;
+  prefill?: { setId: string | null; sourceId: string | null; noise: string | null; alsoSetIds?: string[] } | null;
 }) {
   const [step, setStep] = useState(prefill?.setId ? 4 : 0);
   const [done, setDone] = useState<Set<number>>(new Set());
@@ -122,7 +126,8 @@ export function NewTask({ projectId, onClose, onCreated, prefill = null }: {
     if (prefilled || !ss) return;
     setPrefilled(true);
     setDone(new Set([0, 1, 2, 3]));
-    patch({ signalSet: ss, sourceId: prefill?.sourceId || ss.source_id || "", selector: { all: true },
+    patch({ signalSet: ss, extraSets: (prefill?.alsoSetIds ?? []).filter((x) => x && x !== ss.id),
+            sourceId: prefill?.sourceId || ss.source_id || "", selector: { all: true },
             noise: prefill?.noise || null, name: `${ss.name}: weekly health` });
   }, [pre.data, prefilled]); // eslint-disable-line react-hooks/exhaustive-deps
   const next = () => { setDone((s) => new Set(s).add(step)); setStep((s) => Math.min(STEP_NAMES.length - 1, s + 1)); };
@@ -241,6 +246,21 @@ function SignalsStep({ d, patch }: StepProps) {
                       }}>{x.name} · {x.signal_count}</Chip>
               ))}
             </div>
+            {ss && (sets.data?.signal_sets ?? []).some((x) => x.id !== ss.id) ? (
+              <>
+                <span className="vg-sub" title="One task, one report, a section per dashboard; each query is read once">Also review in the same report</span>
+                <div className="vg-chips" data-testid="vg-new-extra-sets">
+                  {(sets.data?.signal_sets ?? []).filter((x) => x.id !== ss.id).map((x) => {
+                    const on = (d.extraSets ?? []).includes(x.id);
+                    return (
+                      <Chip key={x.id} on={on} testId={`vg-new-extra-${x.id}`}
+                            onClick={() => patch({ extraSets: on ? (d.extraSets ?? []).filter((y) => y !== x.id) : [...(d.extraSets ?? []), x.id] })}>
+                        {x.name} · {x.signal_count}</Chip>
+                    );
+                  })}
+                </div>
+              </>
+            ) : null}
           </div>
         ) : null}
         <p className="vg-note">Or import a Grafana dashboard: paste its URL to read through your Grafana or MCP source, or paste its JSON. BOSS reads its panels,
@@ -823,7 +843,7 @@ function ReviewStep({ d, patch, onCreated }: StepProps & { onCreated: (taskId: s
     <Card title="9 · Review" testId="vg-new-review">
       <dl className="vg-kv">
         <dt>Task</dt><dd><b>{d.name}</b>{d.purpose ? <div className="vg-s">{d.purpose}</div> : null}</dd>
-        <dt>Signals</dt><dd>{d.signalSet ? `${d.signalSet.name} · ${d.signalSet.signal_count} signals` : <span className="vg-s">none yet</span>}</dd>
+        <dt>Signals</dt><dd>{d.signalSet ? `${d.signalSet.name} · ${d.signalSet.signal_count} signals${(d.extraSets ?? []).length ? ` + ${(d.extraSets ?? []).length} more dashboard${(d.extraSets ?? []).length === 1 ? "" : "s"}` : ""}` : <span className="vg-s">none yet</span>}</dd>
         <dt>Regions</dt><dd>{selectorText(d.selector)}</dd>
         <dt>Health model</dt><dd data-testid="vg-review-model">{(d.skills ?? []).length
           ? `Standard + ${d.skills.length === 1 ? `skill ${d.skills[0]}` : `${d.skills.length} skills (${d.skills.join(", ")})`}`

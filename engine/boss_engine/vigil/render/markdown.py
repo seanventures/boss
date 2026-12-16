@@ -56,6 +56,11 @@ def render(doc: Mapping[str, Any]) -> str:
         lines += ["| " + " | ".join(_cell(v) for v in r) + " |" for r in spikes]
     from .convert import to_markdown
 
+    sections = br.section_rows(doc)
+    if sections:
+        lines += ["", f"## {br.SECTIONS_HEADING}", "",
+                  "| " + " | ".join(br.SECTION_COLUMNS) + " |", "|" + "---|" * len(br.SECTION_COLUMNS)]
+        lines += ["| " + " | ".join(_cell(v) for v in r) + " |" for r in sections]
     lines += ["", to_markdown(weekly.findings(doc)), ""]
     lines += ["", to_markdown(weekly.sev2(doc, graphical=False)), "",
               to_markdown(weekly.upstream(doc))]

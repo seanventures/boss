@@ -207,7 +207,7 @@ def _work(eng) -> None:
                 jobs.complete(c, "w_vigil_e2e", job["id"], job["lease_token"], result)
 
 
-@pytest.mark.parametrize("via", ["floor", "grafana_mcp"])
+@pytest.mark.parametrize("via", ["floor", "grafana_mcp", "multi_set"])
 def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store, model_calls, via,
                                                      monkeypatch):
     from boss_engine.vigil import operations, regions, runs, sources_config, tasks
@@ -244,8 +244,19 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store, model_
             mcp_calls = _grafana_mcp_over_the_floor(ops, monkeypatch, sources_config, mcp["id"])
         sset = tasks.import_signal_set(c, settings, org, actor="e2e", dashboard=demo_dashboard(),
                                        name="Demo fleet")
+        sets = {"signal_set_id": sset["id"]}
+        if via == "multi_set":
+            # A SECOND DASHBOARD in the same task ("Hosts"): its panels chart the same queries
+            # (each read once) under its own name, so the report has a section per dashboard
+            # and the scores stay those of the single dashboard.
+            hosts = dict(demo_dashboard(), uid="vigil-demo-hosts", title="Hosts")
+            hosts["panels"] = [dict(pp, id=900 + i, title=f"Hosts · {pp.get('title')}")
+                               for i, pp in enumerate(demo_dashboard().get("panels") or [])][:3]
+            hset = tasks.import_signal_set(c, settings, org, actor="e2e", dashboard=hosts,
+                                           name="Hosts")
+            sets = {"signal_set_ids": [sset["id"], hset["id"]]}
         task = tasks.create_task(c, settings, org, {
-            "name": "Weekly fleet health", "signal_set_id": sset["id"],
+            "name": "Weekly fleet health", **sets,
             "source_id": mcp["id"] if via == "grafana_mcp" else src["id"],
             "region_selector": {"groups": ["Highest traffic", "Newest regions", "All other regions"]},
             "health_model": {"standard": True, "skills": [demo_health_model()]},
@@ -394,6 +405,13 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store, model_
 
     if via == "grafana_mcp":
         assert mcp_calls.count("query_prometheus") >= len(p.regions), len(mcp_calls)
+    if via == "multi_set":
+        sc = pl.read_json(folder, "scope.json")
+        assert [x["name"] for x in sc["signal_sets"]] == ["Demo fleet", "Hosts"]
+        assert len(sc["signals"]) == len(sset["signals"])           # each query read once
+        final_doc = pl.read_json(folder, f"report/v{int(row['version'])}.json")
+        assert [x["name"] for x in final_doc["signal_set_sections"]] == ["Demo fleet", "Hosts"]
+        assert task["definition"]["signal_set_ids"] == [sset["id"], hset["id"]]
     # TOKENS ONLY WHERE JUDGMENT IS NEEDED (operator, hard rule). Statistics steps call no
     # model; validate only for findings its deterministic checks left undecided; render only
     # for the weekly review; root cause may.

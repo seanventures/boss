@@ -176,7 +176,8 @@ def region_breach_score(source: Any, scope: Mapping[str, Any], region: str,
         lines = Lines(sev2=meta.sev2, sev3=meta.sev3, direction=d)
         try:
             got = source.query_range(signal_query(sig, region, scope), int(start), int(end), step,
-                                     {scope.get("region_label") or "region": region})
+                                     {sig.get("region_label") or scope.get("region_label")
+                                      or "region": region})
         except Exception:  # noqa: BLE001
             continue
         for s in got or []:
@@ -288,14 +289,16 @@ def signal_query(sig: Mapping[str, Any], region: str, scope: Mapping[str, Any]):
     variables: dict[str, Any] = {k: "$__all" for k in scope.get("variables") or {}}
     variables.update({k: v for k, v in (scope.get("variables") or {}).items()
                       if isinstance(v, (str, list)) and v not in ("", [])})
-    region_var = scope.get("region_variable") or "region"
+    # A task over several dashboards: each signal keeps its own set's region variable.
+    region_var = sig.get("region_variable") or scope.get("region_variable") or "region"
     variables[region_var] = region
     for name in scope.get("service_variables") or ("service",):
         variables.setdefault(name, "$__all")
     return SignalQuery(id=draft.id, query=draft.query, meta=meta,
                        datasource=dict(draft.datasource or {}) or None,
                        target=getattr(draft, "target", None), variables=variables,
-                       region_label=scope.get("region_label") or "region",
+                       region_label=sig.get("region_label") or scope.get("region_label")
+                       or "region",
                        service_label=scope.get("service_label") or "service",
                        drop_labels=tuple(scope.get("drop_labels") or ("vigil_demo", "project")))
 
@@ -356,6 +359,7 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
     event_ids = set()
     event_check = getattr(source, "is_positive_event", None)
     for sig in scope.get("signals") or []:
+        dims = {sig.get("region_label") or scope.get("region_label") or "region": key}
         sq = signal_query(sig, key, scope)
         if event_check and event_check(sq):
             event_ids.add(sq.id)
