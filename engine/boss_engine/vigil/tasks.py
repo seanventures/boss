@@ -111,16 +111,25 @@ def _signal_set_row(r: Mapping[str, Any], *, full: bool = True) -> dict[str, Any
     return out
 
 
-def _alert_rules(built: Any) -> Any:
-    """The Grafana source's unified alert rules where reachable (rules API), else None: an
-    install whose token cannot read alert rules still imports the dashboard."""
+def _alert_rules(built: Any, dashboard_uid: Optional[str] = None
+                 ) -> tuple[Any, Optional[str]]:
+    """The source's Grafana alert rules where reachable (the rules API, or the MCP source's
+    ``alerting_rules_read`` when it is granted), else None with why: an account that cannot
+    read alert rules still imports the dashboard. Returns (rules, note)."""
+    import inspect
+
     fetch = getattr(built, "fetch_alert_rules", None)
     if fetch is None:
-        return None
+        return None, "this source cannot read alert rules"
     try:
-        return fetch()
-    except Exception:  # noqa: BLE001 — alert rules are optional context
-        return None
+        takes_uid = "dashboard_uid" in inspect.signature(fetch).parameters
+        got = fetch(dashboard_uid=dashboard_uid) if takes_uid else fetch()
+    except Exception as error:  # noqa: BLE001 — alert rules are optional context
+        from .redact import line
+
+        return None, "alert rules not read: " + line(
+            str(getattr(error, "message", "") or error) or type(error).__name__)[:300]
+    return got, None
 
 
 def _dashboard(connection: Any, app_settings: Any, org_id: str, *,
@@ -150,10 +159,12 @@ def _dashboard(connection: Any, app_settings: Any, org_id: str, *,
         raise TaskError("that is not a configured Grafana source", 404)
     built = sc.build(connection, app_settings, org_id, source_id)
     dash = gi.unwrap(built.fetch_dashboard(str(url)))
-    if rules_out is not None and src["kind"] == "grafana":
-        got = _alert_rules(built)
+    if rules_out is not None:
+        got, note = _alert_rules(built, dash.get("uid") if isinstance(dash, Mapping) else None)
         if got:
             rules_out.append(got)
+        if note:
+            rules_out.append({"note": note})
     return dash, src["kind"]
 
 
@@ -193,7 +204,9 @@ def import_signal_set(connection: Any, app_settings: Any, org_id: str, *, actor:
     got = get_signal_set(connection, org_id, sid)
     got["needs_review"] = [s.id for s in res.needs_review]
     got["skipped"] = list(res.skipped)
-    got["alert_rules"] = res.alert_rules
+    got["alert_rules"] = dict(res.alert_rules,
+                              notes=[c["note"] for c in rules if isinstance(c, Mapping)
+                                     and set(c) == {"note"}])
     return got
 
 

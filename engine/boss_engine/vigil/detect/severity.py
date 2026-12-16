@@ -18,6 +18,8 @@ import math
 from typing import Optional
 
 WEIGHTS = {"mag": 0.30, "rel": 0.20, "dur": 0.15, "agree": 0.15, "impact": 0.20}
+#: 4xx (client errors): a statistical finding's severity is scaled by this.
+CLIENT_ERROR_WEIGHT = 0.6
 HARD_FLOORS = {"drop_to_zero": 70, "burn_rate_page": 70, "saturation_limit": 45,
                "throttling": 45, "threshold_sev2": 70, "threshold_sev3": 45}
 USER_FACING_KINDS = frozenset({"traffic", "availability", "errors", "latency"})

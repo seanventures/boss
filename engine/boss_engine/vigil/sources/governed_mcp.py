@@ -132,6 +132,34 @@ class GovernedSource(McpMetricSource):
         tool, args = hook()
         return self.profile.datasources(self._read(tool, args))
 
+    def fetch_alert_rules(self, dashboard_uid=None):
+        """Grafana alert rules through the profile's rules tool (``alerting_rules_read``),
+        on the governed read path: the list, then each rule that names ``dashboard_uid`` in
+        its annotations, in full (threshold, ``for:``). None when the profile has no rules
+        tool; a missing grant raises like any read (the import reports it and carries on)."""
+        hook = getattr(self.profile, "alert_rules_list_request", None)
+        if hook is None:
+            return None
+        from .grafana_mcp import ALERT_RULE_GETS, ALERT_RULE_PAGES
+
+        listed, cursor = [], None
+        for _ in range(ALERT_RULE_PAGES):
+            tool, args = hook(cursor)
+            rows, cursor = self.profile.alert_rules_page(self._read(tool, args))
+            listed += rows
+            if not cursor:
+                break
+        wanted = [r for r in listed if dashboard_uid is None
+                  or (r.get("annotations") or {}).get("__dashboardUid__") == dashboard_uid]
+        full = []
+        for r in wanted[:ALERT_RULE_GETS]:
+            if r.get("data"):
+                full.append(dict(r))
+                continue
+            tool, args = self.profile.alert_rules_get_request(r.get("uid"))
+            full.append(self.profile.alert_rule(self._read(tool, args)))
+        return {"rules": full, "listed": len(listed), "for_dashboard": len(wanted)}
+
     def _read(self, tool_name, arguments):
         from sqlalchemy import text
         from .. import jobs
