@@ -257,6 +257,19 @@ def threshold_breaches(findings: Sequence[Mapping[str, Any]],
                        "sev3": sum(1 for r in rows if r["sev"] == 3), "spikes": len(spikes)}}
 
 
+#: What a failed query shows in a report, which can be published: its class and its receipt,
+#: never the error's own words (those stay in the run log, redacted).
+FAILED_QUERY_FIELDS = ("signal", "region", "reason", "receipt", "attempts")
+
+
+def _published_coverage(c: Mapping[str, Any]) -> dict[str, Any]:
+    out = {k: v for k, v in c.items() if k != "seconds"}
+    if "signals_failed" in out:
+        out["signals_failed"] = [{k: q[k] for k in FAILED_QUERY_FIELDS if k in q}
+                                 for q in out.get("signals_failed") or [] if isinstance(q, Mapping)]
+    return out
+
+
 def _finding_row(f: Mapping[str, Any], verdict: Mapping[str, Any]) -> dict[str, Any]:
     key = f.get("key") or {}
     return {"id": f["id"], "kind": f["kind"], "direction": f["direction"],
@@ -272,7 +285,9 @@ def _finding_row(f: Mapping[str, Any], verdict: Mapping[str, Any]) -> dict[str, 
             "notes": list(f.get("notes") or []),
             # S5: the validator agent's word on a disagreement, and the window it settled on.
             "adjudicated_by": verdict.get("adjudicated_by"), "verdict_note": verdict.get("note")
-            or "", "adjusted": ({"start": iso(verdict["bounds"]["start"]),
+            or "",
+            # "not agent-checked" when the run's validation budget ran out first (v1.5.3).
+            "label": verdict.get("label") or "", "adjusted": ({"start": iso(verdict["bounds"]["start"]),
                                  "end": iso(verdict["bounds"]["end"])}
                                 if verdict.get("bounds") else None),
             # S2: judged against a baseline still being learned (less history than asked).
@@ -410,6 +425,10 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
                 if verdicts.get(f["id"], {}).get("verdict") == "rejected"]
     inconclusive = [_finding_row(f, verdicts[f["id"]]) for f in findings
                     if verdicts.get(f["id"], {}).get("verdict") == "inconclusive"]
+    # CONTEXT, NOT INCIDENTS (v1.5.3): chronic burns and the other kinds the detector classes
+    # as not incidents, settled without the agent and never problems.
+    context = [_finding_row(f, verdicts[f["id"]]) for f in findings
+               if verdicts.get(f["id"], {}).get("verdict") == "context"]
 
     actions = []
     for c in cards["new"] + cards["ongoing"] + cards["recurring"]:
@@ -480,8 +499,9 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
             "method": method, "health_models": models,
             "rejected": rejected, "rejected_problems": rejected_problems,
             "inconclusive": inconclusive,
+            "context": context,
             # Timings stay in coverage/<region>.json: the report is the same for the same data.
-            "coverage": [{k: v for k, v in c.items() if k != "seconds"} for c in coverage],
+            "coverage": [_published_coverage(c) for c in coverage],
             "cost": dict(cost or {"tokens": 0, "usd": 0.0}),
             "retention": f"This report's data is kept until {expires_at[:10]}.",
         },
@@ -527,6 +547,9 @@ def counts(doc: Mapping[str, Any]) -> dict[str, int]:
             "pattern_shifts": len(doc["pattern_shifts"]),
             "rejected": len(doc["appendix"]["rejected"]),
             "inconclusive": len(doc["appendix"]["inconclusive"]),
+            "context_findings": len(doc["appendix"].get("context") or []),
+            "not_agent_checked": sum(1 for r in doc["appendix"]["inconclusive"]
+                                     if r.get("label") == "not agent-checked"),
             "regions_not_collected": len(doc["fleet"]["not_collected"]),
             "threshold_breaches": len((doc.get("threshold_breaches") or {}).get("breaches")
                                       or []),

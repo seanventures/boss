@@ -326,16 +326,19 @@ def render(doc: Mapping[str, Any]) -> str:
     out.append("<p><b>Health model:</b> " + ", ".join(
         f"{_e(x.get('name'))} v{_e(x.get('version'))}" for x in ap["health_models"]) + "</p>")
     for key, heading in (("inconclusive", "Inconclusive anomalies"),
-                         ("rejected", "Rejected anomalies")):
-        rows = ap[key]
+                         ("rejected", "Rejected anomalies"),
+                         ("context", "Context, not incidents (settled without the agent)")):
+        rows = ap.get(key) or []
         out.append(f"<h3>{heading} ({len(rows)})</h3>")
         if rows:
             out.append('<div class="scroll"><table><tr><th>Region</th><th>Service</th>'
                        "<th>Signal</th><th>Start</th><th>Why</th></tr>" + "".join(
                            f"<tr><td>{_e(r['region'])}</td><td>{_e(r['service'])}</td>"
                            f"<td>{_e(r['signal'])}</td><td>{weekly.window(r)}</td><td>"
+                           + (f"<b>{_e(r['label'])}</b> · " if r.get("label") else "")
                            + _e("; ".join(c.get("detail", "") for c in r.get("checks") or []
-                                          if c.get("result") == "disagree"))
+                                          if c.get("result") == "disagree")
+                                or r.get("verdict_note") or "")
                            + "</td></tr>" for r in rows) + "</table></div>")
     out.append('<h3>Coverage</h3><div class="scroll"><table><tr><th>Region</th><th>Status</th>'
                "<th>Series</th><th>Gaps</th><th>Push-down</th></tr>")
@@ -345,6 +348,17 @@ def render(doc: Mapping[str, Any]) -> str:
                    f"<td>{_e(c.get('series'))}</td><td>{_e(c.get('gap_buckets'))}</td>"
                    f"<td>{'yes' if c.get('pushed_down') else 'no'}</td></tr>")
     out.append("</table></div>")
+    failed_queries = [(c.get("region"), q) for c in ap["coverage"]
+                      for q in c.get("signals_failed") or []]
+    if failed_queries:
+        # EVERY FAILED QUERY, WITH ITS RECEIPT (v1.5.3): the signal, the region, the error.
+        out.append(f"<h4>Queries that failed ({len(failed_queries)})</h4>"
+                   '<div class="scroll"><table><tr><th>Region</th><th>Signal</th><th>Error</th>'
+                   "<th>Receipt</th></tr>" + "".join(
+                       f"<tr><td>{_e(q.get('region') or r)}</td><td>{_e(q.get('signal'))}</td>"
+                       f"<td>{_e(q.get('reason'))}</td>"
+                       f"<td>{_e(q.get('receipt') or '—')}</td></tr>"
+                       for r, q in failed_queries) + "</table></div>")
     cost = ap.get("cost") or {}
     out.append(f"<p><b>Cost:</b> {_e(cost.get('tokens', 0))} tokens, "
                f"${float(cost.get('usd') or 0):.2f}.</p>")

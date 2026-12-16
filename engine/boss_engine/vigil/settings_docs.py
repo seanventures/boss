@@ -188,6 +188,14 @@ KNOBS: dict[str, dict[str, Any]] = {
                "marked inconclusive and no model is called. Spends tokens on every run that has "
                "disagreements: one agent call per undecided finding (agreed findings and "
                "previews cost nothing)."},
+    "validator.budget_usd": {
+        "label": "Validation budget per run", "unit": "USD", "lo": 0, "hi": 1000, "step": 0.5,
+        "doc": "The most one run spends on the validator agent. It checks the findings that "
+               "matter most first: those on a Sev2 line or a dashboard threshold, then the most "
+               "severe. When the budget is used, the findings left are marked \"not "
+               "agent-checked\" in the report. Findings the checks settle by themselves (a "
+               "chronic burn, a breach a threshold already confirms, an artefact on a sparse "
+               "rate) never use it. 0 means the agent checks nothing."},
     "root_cause.engine": {
         "label": "Root-cause engine",
         "doc": "The coding agent that investigates problems, with the repos, logs and hosts the "

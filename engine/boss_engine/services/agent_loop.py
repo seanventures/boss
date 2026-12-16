@@ -640,6 +640,13 @@ def _invoke_mcp_skill(
         executor_context=context,
         skill_spec=skill_spec,
         actor=actor,
+        # A TRANSIENT READ (Vigil's governed metric reads) RESERVES APART: its caller holds one
+        # transaction across many reads (a region's collection, a validation pass), and the
+        # project's budget-admission lock is transaction-scoped, so a reservation on that
+        # transaction held it for the whole pass. Every read of another region, and every
+        # agent's own re-query, was then refused "Budget admission is busy" (egress evaluation:
+        # 15 of 20 us-central queries; every vigil_requery an agent made).
+        reserve_apart=transient_read,
     )
     if transient_read and outcome.get("status") == "succeeded":
         outcome = {**outcome, "result": {**outcome["result"], **transient_output}}
@@ -2968,8 +2975,17 @@ def _drive_run_on_kernel(connection: Connection, settings: Settings, run_id: str
     role = str((finalize_ctx.get("agent_step") or {}).get("role_key")
                or finalize_ctx.get("role_key") or "agent_loop")
     thread_id = run.get("thread_id") or finalize_ctx.get("thread_id")
+    policies = presets.agent_loop(done + steps_cap)
+    cap = (finalize_ctx.get("agent_step") or {}).get("max_usd")
+    if cap:
+        # A CAPPED RUN (agent_steps.run max_usd): past the cap the run answers; one more turn at
+        # the last turn's price that would cross it answers now (Caps.cost_lookahead).
+        import dataclasses as _dc
+
+        policies = _dc.replace(policies, stop=_dc.replace(
+            policies.stop, max_usd_micros=int(float(cap) * 1_000_000), cost_lookahead=True))
     spec = kernel.RunSpec(
-        engine=engine, tools=tools, policies=presets.agent_loop(done + steps_cap),
+        engine=engine, tools=tools, policies=policies,
         project_id=project_id, system=system, messages=messages, run_id=run_id,
         middleware=context_middleware(connection, project_id, role=role, thread_id=thread_id,
                                       actor=f"agent:{role}")

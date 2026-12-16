@@ -77,7 +77,11 @@ class SkillRuntimeService:
         executor_context: Optional[SkillExecutorContext] = None,
         skill_spec: Optional[dict[str, Any]] = None,
         actor: Optional[str] = None,
+        reserve_apart: bool = False,
     ) -> dict[str, Any]:
+        """``reserve_apart``: take the budget reservation in its own short transaction
+        (budget.reserve_apart), so the project's admission lock is not held across the
+        caller's transaction (a caller that makes many calls in one transaction)."""
         actor = actor or caller
         created_by_job_id = (
             executor_context.created_by_job_id
@@ -272,11 +276,36 @@ class SkillRuntimeService:
                     created_by_job_id=created_by_job_id, reason=reason, result={}, actor=actor)
 
         # 2) Cost gate — reserve budget before running (real mode only; mock has no side effects).
+        # RESERVED APART IS SETTLED APART: the reservation was committed on its own, so its
+        # settlement (or release) is too — a caller's transaction that rolls back after the read
+        # must not lose the real spend (#569 review).
+        from contextlib import contextmanager
+        from sqlalchemy.engine import Engine as _Engine
+
+        apart = bool(reserve_apart) and isinstance(getattr(connection, "engine", None), _Engine)
+
+        @contextmanager
+        def _settling(nested: bool = True):
+            if apart:
+                with connection.engine.begin() as own:
+                    yield own
+            elif nested:
+                with connection.begin_nested():
+                    yield connection
+            else:
+                yield connection
+
         reservation_id: Optional[str] = None
         if not mock:
-            reservation = self.budget.reserve(
-                connection, project_id, category=category, amount_usd_micros=estimate,
-                reason=f"skill:{skill_id}", expires_in_minutes=10)
+            if apart:
+                from .budget import reserve_apart as _reserve_apart
+
+                reservation = _reserve_apart(self.budget, connection, project_id, category,
+                                             estimate, f"skill:{skill_id}", 10)
+            else:
+                reservation = self.budget.reserve(
+                    connection, project_id, category=category, amount_usd_micros=estimate,
+                    reason=f"skill:{skill_id}", expires_in_minutes=10)
             if reservation.get("status") != "reserved":
                 # WHICH REFUSAL, NOT JUST THAT ONE HAPPENED. This said "budget denied: denied"
                 # — the status twice — so a per-minute refusal that clears by itself and a cap
@@ -376,9 +405,9 @@ class SkillRuntimeService:
                 and reported_actual >= 0
             ):
                 try:
-                    with connection.begin_nested():
+                    with _settling() as settle_on:
                         settlement = self.budget.consume(
-                            connection,
+                            settle_on,
                             project_id,
                             reservation_id,
                             str(receipt_id),
@@ -398,15 +427,17 @@ class SkillRuntimeService:
                     last_error = f"cost reconciliation failed: {exc}"
                     result = {**result, "cost_reconciliation_error": str(exc)}
                     status = "failed"
-                    self.budget.release(
-                        connection,
-                        project_id,
-                        reservation_id,
-                        f"skill:{skill_id} reconciliation failed",
-                    )
+                    with _settling(nested=False) as settle_on:
+                        self.budget.release(
+                            settle_on,
+                            project_id,
+                            reservation_id,
+                            f"skill:{skill_id} reconciliation failed",
+                        )
             else:
-                self.budget.release(
-                    connection, project_id, reservation_id, f"skill:{skill_id} done")
+                with _settling(nested=False) as settle_on:
+                    self.budget.release(
+                        settle_on, project_id, reservation_id, f"skill:{skill_id} done")
 
         record_policy_eval(
             connection, project_id, "skill.invoke",
