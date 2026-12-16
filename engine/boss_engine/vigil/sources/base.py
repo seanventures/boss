@@ -801,7 +801,9 @@ def apply_dims_promql(expr: str, dims: Dims) -> str:
     from ...services import promql_lite as pq
 
     try:
-        node = pq.parse(expr)
+        # lenient: topk(N, ...), quantile(...), label_replace(...), group_left... are rewritten
+        # too; the source evaluates the query, this only pins its selectors.
+        node = pq.parse(expr, lenient=True)
     except pq.PromQLError as exc:
         raise SourceBadQuery(f"cannot scope the query to {dict(dims or {})}: {exc}") from None
     names = {m[0] for m in ms}
@@ -814,6 +816,8 @@ def apply_dims_promql(expr: str, dims: Dims) -> str:
                 walk(a)
         elif isinstance(n, pq.Agg):
             walk(n.expr)
+            if n.param is not None:
+                walk(n.param)
         elif isinstance(n, pq.Bin):
             walk(n.lhs)
             walk(n.rhs)
@@ -822,6 +826,16 @@ def apply_dims_promql(expr: str, dims: Dims) -> str:
 
     walk(node)
     return pq.format_expr(node)
+
+
+def region_scopable(expr: str, region_label: str = "region") -> Optional[str]:
+    """None when every selector of ``expr`` can be pinned to a region; otherwise why not, in
+    words (an import marks such a signal instead of failing at run time)."""
+    try:
+        apply_dims_promql(expr, {region_label: "probe"})
+    except SourceBadQuery as exc:
+        return str(exc).split("}: ", 1)[-1]
+    return None
 
 
 def matches_dims(labels: Mapping[str, str], dims: Dims) -> bool:
@@ -926,7 +940,7 @@ def chunk_ranges(start: int, end: int, step_s: int, max_points: int) -> list[tup
 __all__ = [
     "AuthProvider", "Capabilities", "Dims", "MetricSource", "RateLimiter", "SignalQuery",
     "SourceAuthError", "SourceBadQuery", "SourceError", "SourceTimeout", "SourceUnreachable",
-    "apply_dims_promql", "as_signal_query", "check_label_name", "check_source_url",
+    "apply_dims_promql", "region_scopable", "as_signal_query", "check_label_name", "check_source_url",
     "chunk_ranges", "dim_matchers", "expand_variables", "fmt_duration", "grid", "http_json",
     "matches_dims", "merge_chunks", "operator_origin_allows", "operator_source_hosts",
     "SourcePolicy", "is_public",

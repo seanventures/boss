@@ -79,6 +79,9 @@ class SignalDraft:
     client_errors: bool = False
     #: Context (top-N, inventory counts), not a line to defend.
     informational: bool = False
+    #: Why the query cannot be pinned to one region (a run skips the signal and says so),
+    #: or None when it can.
+    not_region_scopable: Optional[str] = None
 
     def to_meta(self) -> SignalMeta:
         th = self.threshold or {}
@@ -591,6 +594,16 @@ def _unit_of(panel: dict[str, Any]) -> Optional[str]:
     return str(u) if u else None
 
 
+_SHARE_WORDS = re.compile(r"%|\bpercent|\bratio\b|\bshare\b|\b100\s*\*", re.I)
+
+
+def share_hint(title: str, query: str) -> Optional[str]:
+    """A panel with no unit whose title or query says it is a share ("%", "ratio",
+    "100 * ...") gets the ``share`` unit: 0-1 or 0-100 is then read from the values
+    (series.resolve_units)."""
+    return "share" if _SHARE_WORDS.search(f"{title} {query}") else None
+
+
 def _thresholds(panel: dict[str, Any]) -> list[dict[str, Any]]:
     th = ((panel.get("fieldConfig") or {}).get("defaults") or {}).get("thresholds") or {}
     out = []
@@ -659,18 +672,95 @@ def colour_class(colour: Any) -> str:
 
 
 _SEV_VALUE = re.compile(r"\bsev\s*([23])\b\s*(?:>=|<=|>|<|=|:|at|above|below|over|under)?\s*"
-                        r"(-?\d+(?:\.\d+)?)", re.I)
+                        r"(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*"
+                        r"(ms\b|µs|us\b|ns\b|sec\b|secs\b|seconds?\b|s\b|min\b|mins\b|minutes?\b|"
+                        r"h\b|hrs?\b|hours?\b|d\b|days?\b|%|[kmgt]?bps\b|[kmgt]?bits?\b|"
+                        r"[kmgt]i?b\b|bytes?\b|b\b|pps\b|ops\b|rps\b|/s|/min|[km]\b)?"
+                        r"(\s*(?:req|requests?|ops|events?|msgs?|messages?|calls?|conn|"
+                        r"connections?|packets?|pkts?|rows?|items?|jobs?|users?)\b)?", re.I)
+#: Seconds per unit written in panel text.
+_TEXT_TIME = {"ns": 1e-9, "µs": 1e-6, "us": 1e-6, "ms": 1e-3, "s": 1.0, "sec": 1.0,
+              "secs": 1.0, "second": 1.0, "seconds": 1.0, "m": 60.0, "min": 60.0, "mins": 60.0,
+              "minute": 60.0, "minutes": 60.0, "h": 3600.0, "hr": 3600.0, "hrs": 3600.0,
+              "hour": 3600.0, "hours": 3600.0, "d": 86400.0, "day": 86400.0, "days": 86400.0}
+#: Bits per unit of each Grafana data and data-rate unit.
+_PANEL_BITS = {"bits": 1, "decbits": 1, "bps": 1, "Kbits": 1e3, "Mbits": 1e6, "Gbits": 1e9,
+               "Tbits": 1e12, "bytes": 8, "decbytes": 8, "Bps": 8, "binBps": 8,
+               "kbytes": 8 * 1024, "mbytes": 8 * 1024 ** 2, "gbytes": 8 * 1024 ** 3,
+               "deckbytes": 8e3, "decmbytes": 8e6, "decgbytes": 8e9,
+               "KBs": 8e3, "MBs": 8e6, "GBs": 8e9, "KiBs": 8 * 1024, "MiBs": 8 * 1024 ** 2,
+               "GiBs": 8 * 1024 ** 3}
+_DEC = {"": 1.0, "k": 1e3, "m": 1e6, "g": 1e9, "t": 1e12}
+_BIN = {"k": 1024.0, "m": 1024.0 ** 2, "g": 1024.0 ** 3, "t": 1024.0 ** 4}
+
+
+def _text_bits(token: str) -> Optional[float]:
+    """Bits in one ``token`` of data written in panel text, by its case: "Mb", "Mbps" and
+    "bits" are bits, "MB", "MiB" and "bytes" are bytes (a lowercase "mb" reads as bytes, as
+    people write it)."""
+    t = token.strip()
+    tl = t.lower()
+    if tl in ("bit", "bits"):
+        return 1.0
+    if tl in ("byte", "bytes"):
+        return 8.0
+    m = re.fullmatch(r"([kmgt]?)bps", tl)
+    if m:
+        return _DEC[m.group(1)]
+    m = re.fullmatch(r"([kmgt]?)bits?", tl)
+    if m:
+        return _DEC[m.group(1)]
+    m = re.fullmatch(r"([kmgtKMGT])(i?)([bB])", t)
+    if m:
+        p = m.group(1).lower()
+        scale = _BIN[p] if m.group(2) else _DEC[p]
+        # "Mb" (capital prefix, small b) is megabits; "MB", "mb" and "MiB" are bytes.
+        bits = m.group(3) == "b" and m.group(1).isupper() and not m.group(2)
+        return scale * (1.0 if bits else 8.0)
+    if t in ("b",):
+        return 1.0
+    if t in ("B",):
+        return 8.0
+    return None
+
+
+def to_panel_unit(value: float, text_unit: Optional[str], panel_unit: Optional[str],
+                  counted: bool = False) -> float:
+    """A threshold written in the panel's text ("3 min", "5%", "4 MB", "2 Gbps", "1.5m") in the
+    panel's own unit (the unit its series come in): "Sev2 > 3 min" on a panel in seconds is
+    180; "1.5m" is 1.5 million on a panel in a unit that is not a time, or with a count word
+    after it ("1.5m req") on a panel with no unit. A bare "m" on a panel with no unit is
+    left as written."""
+    tok = (text_unit or "").strip()
+    tu = tok.lower()
+    pu = (panel_unit or "").strip()
+    if not tu:
+        return value
+    if tu in _TEXT_TIME and pu in TIME_UNITS:
+        return value * _TEXT_TIME[tu] / TIME_UNITS[pu]
+    if tu == "%":
+        return value / 100.0 if pu == "percentunit" else value
+    if tu in ("k", "m") and pu not in TIME_UNITS and (pu or counted or tu == "k"):
+        return value * (1e3 if tu == "k" else 1e6)       # "1.5m req", "20k"
+    bits = _text_bits(tok)
+    if bits is not None and pu in _PANEL_BITS:
+        return value * bits / _PANEL_BITS[pu]
+    return value
 _SEV_COLOUR = re.compile(r"\b(red|orange|yellow)\b\s*(?:=|is|->|means|:)\s*sev\s*([23])\b", re.I)
 
 
-def text_overrides(*texts: str) -> tuple[dict[str, float], dict[str, str]]:
+def text_overrides(*texts: str, unit: Optional[str] = None
+                   ) -> tuple[dict[str, float], dict[str, str]]:
     """Severity named in a panel's title or description: ``"Sev2 > 500"`` gives the line's
-    value, ``"orange = Sev2"`` remaps a colour for this panel. These win over colours."""
+    value (a unit written beside it, "3 min", "5%", "4 MB", is converted into the panel's
+    ``unit``), ``"orange = Sev2"`` remaps a colour for this panel."""
     values: dict[str, float] = {}
     colours: dict[str, str] = {}
     for t in texts:
         for m in _SEV_VALUE.finditer(t or ""):
-            values.setdefault(f"sev{m.group(1)}", float(m.group(2)))
+            values.setdefault(f"sev{m.group(1)}",
+                              to_panel_unit(float(m.group(2)), m.group(3), unit,
+                                            counted=bool(m.group(4))))
         for m in _SEV_COLOUR.finditer(t or ""):
             colours[m.group(1).lower()] = f"sev{m.group(2)}"
     return values, colours
@@ -755,10 +845,14 @@ def threshold_from_legacy(items: Sequence[dict[str, Any]],
 
 def threshold_of_panel(panel: dict[str, Any],
                        colour_sev: Optional[dict[str, str]] = None) -> Optional[dict[str, Any]]:
-    """The panel's Sev2/Sev3 lines: from its threshold steps or legacy thresholds, with a
-    severity named in its title or description winning over colours."""
+    """The panel's Sev2/Sev3 lines: from its threshold steps or legacy thresholds (the values
+    the series are drawn against, so in the series' own unit), with a line only named in the
+    title or description ("Sev2 > 3 min", converted into the panel's unit) filling a line the
+    colours do not draw. When both give a line and they disagree, the colours win and the
+    reason says so."""
     values, colours = text_overrides(str(panel.get("title") or ""),
-                                     str(panel.get("description") or ""))
+                                     str(panel.get("description") or ""),
+                                     unit=_unit_of(panel))
     cmap = dict(DEFAULT_COLOUR_SEV if colour_sev is None else colour_sev)
     cmap.update(colours)
     th = ((panel.get("fieldConfig") or {}).get("defaults") or {}).get("thresholds") or {}
@@ -777,8 +871,15 @@ def threshold_of_panel(panel: dict[str, Any],
                                    and values["sev2"] < values["sev3"]) else "up"
             out = {"sev2": None, "sev3": None, "persistence_s": None, "direction": direction,
                    "source": "title", "why": "severity named in the panel text"}
-        out.update(values)
-        out["why"] = (out.get("why") or "") + "; Sev line named in the panel text"
+        said = []
+        for k, v in sorted(values.items()):
+            if out.get(k) is None:
+                out[k] = v
+                said.append(f"{k} {v:g} from the panel text")
+            elif abs(out[k] - v) > 1e-9 * max(1.0, abs(v)):
+                said.append(f"panel text says {k} {v:g}, the colours {out[k]:g}: colours used")
+        if said:
+            out["why"] = (out.get("why") or "") + "; " + "; ".join(said)
     return out
 
 
@@ -1062,7 +1163,8 @@ def _import(doc: Any, *, region_variables: Sequence[str] = REGION_VARIABLES,
                     "until a person confirms it")
             signals.append(SignalDraft(
                 id=sid, title=name.strip() or sid, query=query, datasource=ds, kind=cls.kind,
-                direction=cls.direction, unit=unit, plane=plane_of(title, row, query),
+                direction=cls.direction, unit=unit or share_hint(title, query),
+                plane=plane_of(title, row, query),
                 quantile=cls.quantile, confidence=round(conf, 2), counter=cls.counter,
                 needs_review=review, reasons=reasons, panel_id=panel.get("id"),
                 panel_title=title, ref_id=ref, thresholds=thresholds,
@@ -1071,6 +1173,8 @@ def _import(doc: Any, *, region_variables: Sequence[str] = REGION_VARIABLES,
                 target={k: v for k, v in tgt.items() if k not in ("datasource",)},
                 variables=refs))
 
+    if region_var:
+        _mark_unscopable(signals, region_var.label_name or region_var.name, variables)
     alerts = apply_alert_rules(signals, alert_rules, dash.get("uid")) if alert_rules else \
         {"matched": [], "unmatched": []}
     return ImportResult(
@@ -1081,6 +1185,29 @@ def _import(doc: Any, *, region_variables: Sequence[str] = REGION_VARIABLES,
         region_values=list(region_var.values) if region_var else [],
         region_match=region_var.match if region_var else None,
         unresolved_library_panels=unresolved, skipped=skipped)
+
+
+PROMQL_DS = frozenset({"prometheus", "mimir", "victoriametrics", "thanos", "cortex"})
+
+
+def _mark_unscopable(signals: list[SignalDraft], region_label: str,
+                     variables: Sequence[Any]) -> None:
+    """Mark the PromQL signals whose query cannot be pinned to one region, with why: a run
+    skips them and says so instead of failing (an unscoped query would mix every region)."""
+    from .sources.base import SourceBadQuery, expand_variables, region_scopable
+
+    names = {getattr(v, "name", None) for v in variables} - {None}
+    for sig in signals:
+        if not sig.query or str((sig.datasource or {}).get("type") or "") not in PROMQL_DS:
+            continue
+        try:
+            expr = expand_variables(sig.query, {n: "$__all" for n in names})
+        except SourceBadQuery:
+            continue
+        why = region_scopable(expr, region_label)
+        if why:
+            sig.not_region_scopable = why
+            sig.reasons.append(f"not region-scopable: {why}; runs skip it")
 
 
 class _Ids:

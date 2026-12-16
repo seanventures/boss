@@ -394,6 +394,8 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
         tickets = tickets_by_problem.get(p["id"], [])
         card = {
             "id": p["id"], "title": problem_title(p, by_id), "severity": int(p["severity"]),
+            "sev": p.get("sev"), "sev_why": p.get("sev_why", ""),
+            "below_line": bool(p.get("below_line")),
             "status": p.get("status", "new"), "previous_id": p.get("previous_id"),
             "regions": list(p.get("regions") or []), "services": list(p.get("services") or []),
             "signals": list(p.get("signals") or []), "start": iso(p["start"]),
