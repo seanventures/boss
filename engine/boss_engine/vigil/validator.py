@@ -92,8 +92,9 @@ def priority(f: Any, backed: set[str]) -> tuple:
 
 def confirmed_by_threshold(open_: Sequence[Verdict], findings: Sequence[Any],
                            verdicts: Sequence[Verdict]) -> list[Verdict]:
-    """Disagreements whose series a CONFIRMED threshold breach covers in the same window: the
-    Sev line already says it is real, so they are confirmed without the agent."""
+    """Disagreements whose series a CONFIRMED threshold breach covers in the same window and in
+    the same direction: the Sev line already says it is real, so they are confirmed without the
+    agent."""
     from .verify import Verdict
 
     by_id = {f.id: f for f in findings}
@@ -105,8 +106,9 @@ def confirmed_by_threshold(open_: Sequence[Verdict], findings: Sequence[Any],
         f = by_id.get(v.finding_id)
         if f is None or f.kind == "threshold":
             continue
-        hit = next((t for t in lines if t.key == f.key and t.start <= f.end and f.start <= t.end),
-                   None)
+        # The SAME WAY as the breach: a dip during an upward breach is another matter.
+        hit = next((t for t in lines if t.key == f.key and t.direction == f.direction
+                    and t.start <= f.end and f.start <= t.end), None)
         if hit is not None:
             out.append(Verdict(v.finding_id, "confirmed", list(v.checks),
                                note=f"confirmed without the agent: the {hit.sev or 'threshold'} "
@@ -181,7 +183,9 @@ def adjudicate(connection: Any, app_settings: Any, project_id: str, folder: Any,
                 role="validator", engine=engine, model=model, ask=ask, skills=skills,
                 facts={"finding": finding_facts(f), "checks": [c.as_dict() for c in v.checks],
                        "run": {"vigil_run_id": run_id}},
-                produces=["verdict", "reason", "start", "end"], max_steps=8)
+                produces=["verdict", "reason", "start", "end"], max_steps=8,
+                # CAPPED AT THE ESTIMATE the budget admits it on, so one run cannot overshoot.
+                max_usd=ESTIMATE_USD)
         except Exception as error:  # noqa: BLE001 — the finding stays inconclusive, and says why
             runlog.say(f"validate {f.id} · the agent could not run · {runlog.error_words(error)}",
                        level="error", finding=f.id)

@@ -34,8 +34,8 @@ KEY = SeriesKey("workflow-failures", "us-east", None, (("workflow", "provision_b
 
 
 def _f(fid, *, kind="anomaly", key=KEY, start=T0, severity=44, sev=None, expected=0.004,
-       observed=0.02):
-    return Finding(id=fid, key=key, kind=kind, direction="up", start=start, end=start + 3000,
+       observed=0.02, direction="up"):
+    return Finding(id=fid, key=key, kind=kind, direction=direction, start=start, end=start + 3000,
                    peak_ts=start, observed=observed, expected=expected, band_lo=0.0,
                    band_hi=0.01, z=6, p_value=1e-6, magnitude_rel=4.0, duration_s=3000,
                    detectors={"baseline_how": 6}, severity=severity, sev=sev)
@@ -146,7 +146,8 @@ class _Jobs:
     def spent_on(self, _c, _p, prefix):
         return {"usd": sum(r["usd"] for k, r in self.rows.items() if k.startswith(prefix))}
 
-    def step(self, _c, _s, _p, *, key, **_kw):
+    def step(self, _c, _s, _p, *, key, **kw):
+        self.caps = getattr(self, "caps", []) + [kw.get("max_usd")]
         row = self.rows.get(key)
         if row is None:
             self.rows[key] = {"ended": False, "usd": 0.0}
@@ -193,6 +194,7 @@ def test_the_budget_stops_at_one_dollar_and_labels_the_rest(monkeypatch):
     assert len(checked) == 2 and len(labelled) == 6
     assert jobs.spent_on(None, None, "vr_b:val:")["usd"] <= 1.0
     assert all("validation budget ($1.00)" in v.note for v in labelled)
+    assert set(jobs.caps) == {val.ESTIMATE_USD}       # each run capped at the estimate
 
 
 def test_a_zero_budget_checks_nothing(monkeypatch):
@@ -224,9 +226,10 @@ def test_a_series_a_threshold_already_confirmed_never_goes_to_the_agent():
     line = _f("line", kind="threshold", sev="sev2")
     same = _f("same", start=T0 + 600)
     elsewhere = _f("elsewhere", start=T0 + 5 * 86400)
+    dip = _f("dip", start=T0 + 600, direction="down")       # a dip during an upward breach
     verdicts = [vf.Verdict("line", "confirmed"), vf.Verdict("same", "inconclusive"),
-                vf.Verdict("elsewhere", "inconclusive")]
-    got = val.confirmed_by_threshold(verdicts[1:], [line, same, elsewhere], verdicts)
+                vf.Verdict("elsewhere", "inconclusive"), vf.Verdict("dip", "inconclusive")]
+    got = val.confirmed_by_threshold(verdicts[1:], [line, same, elsewhere, dip], verdicts)
     assert [(v.finding_id, v.verdict) for v in got] == [("same", "confirmed")]
     assert "line on this series is breached" in got[0].note
 
@@ -349,8 +352,11 @@ def test_the_report_lists_every_failed_query_with_its_receipt_and_the_context():
     assert doc["appendix"]["inconclusive"][0]["label"] == "not agent-checked"
     counts = rp.counts(doc)
     assert counts["context_findings"] == 1 and counts["not_agent_checked"] == 1
+    assert doc["appendix"]["coverage"][0]["signals_failed"] == [
+        {"signal": "api-5xx", "region": "us-central", "reason": "busy", "receipt": "inv_1"}]
     for out in (html.render(doc), markdown.render(doc)):
         assert "Queries that failed (1)" in out and "inv_1" in out and "api-5xx" in out
+        assert "refused for now" not in out          # the error's words stay in the run log
         assert "not agent-checked" in out and "Context, not incidents" in out
 
 
@@ -417,12 +423,13 @@ def test_the_agent_requery_goes_through_the_governed_source_and_its_profile(monk
 # ── 6. the alternate source ────────────────────────────────────────────────────────────────────
 
 class _Rows:
-    def __init__(self, row):
-        self.row = row
+    def __init__(self, row, *more):
+        self.rows = [row, *more]
 
     def execute(self, *_a, **_k):
-        return SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: self.row),
-                               scalar=lambda: self.row)
+        row = self.rows.pop(0) if len(self.rows) > 1 else self.rows[0]
+        return SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: row),
+                               scalar=lambda: row)
 
 
 def test_an_mcp_source_names_a_direct_prometheus_as_its_alternate():
@@ -458,9 +465,73 @@ def test_validation_reads_the_alternate_source_when_one_is_set(monkeypatch):
              "signals": [{"id": "workflow-failures", "title": "Workflow failures/s",
                           "query": "sum by (workflow) (rate(f[5m]))", "kind": "errors",
                           "datasource": {}}]}
-    cov = tasks.coverage_for_scope(_Rows({"alternate_source_id": "vs_vm"}), None, scope)
+    live = {"kind": "victoriametrics", "archived_at": None}
+    cov = tasks.coverage_for_scope(_Rows({"alternate_source_id": "vs_vm"}, live), None, scope)
     assert cov["alternate"] is not None
     got = cov["alternate"](KEY, T0, T0 + 1800)
     assert got is not None and asked and "rate(f[5m])" in asked[0][0]
     none = tasks.coverage_for_scope(_Rows({}), None, scope)
     assert none["alternate"] is None
+    # Archived since it was picked: refused at use.
+    gone = {"kind": "victoriametrics", "archived_at": "2026-12-15T00:00:00Z"}
+    archived = tasks.coverage_for_scope(_Rows({"alternate_source_id": "vs_vm"}, gone), None, scope)
+    assert archived["alternate"] is None
+
+
+def test_a_capped_run_carries_its_cap_to_the_kernel(monkeypatch):
+    import inspect
+
+    from boss_engine.services import agent_loop, agent_steps
+
+    seen = {}
+    monkeypatch.setattr(agent_steps, "held_skills", lambda *_a, **_k: [])
+    monkeypatch.setattr(agent_steps, "choose_playbooks", lambda *_a, **_k: ([], []))
+    monkeypatch.setattr(agent_steps, "linked_playbook", lambda *_a, **_k: None)
+    monkeypatch.setattr(agent_steps, "offered_servers", lambda *_a, **_k: [{"id": "s", "name": "t"}])
+    monkeypatch.setattr(agent_steps, "agent_brief", lambda *_a, **_k: "")
+    monkeypatch.setattr(agent_steps, "products_of", lambda *_a, **_k: {})
+    monkeypatch.setattr(agent_steps, "_used_skills", lambda *_a, **_k: [])
+    monkeypatch.setattr(agent_loop, "run_agent_loop",
+                        lambda *_a, **kw: seen.update(kw["finalize_ctx"]["agent_step"])
+                        or {"run_id": "arun", "status": "completed", "output_text": "{}"})
+    agent_steps.run(None, SimpleNamespace(), "p", instructions="read", role_key="vigil_validator",
+                    max_usd=val.ESTIMATE_USD)
+    assert seen.get("max_usd") == val.ESTIMATE_USD
+    src = inspect.getsource(agent_loop._drive_run_on_kernel)
+    assert "max_usd_micros" in src and "cost_lookahead=True" in src
+
+
+def test_a_capped_stop_answers_before_the_cap_is_crossed():
+    from boss_engine.kernel.policies import Caps
+
+    caps = Caps(max_steps=8, answer="extra", max_usd_micros=400_000, cost_lookahead=True)
+    over = SimpleNamespace(usage=SimpleNamespace(cost_usd_micros=410_000), step=2, reasks=0,
+                           extra={}, out_of_time=False, last_cost=150_000)
+    near = SimpleNamespace(usage=SimpleNamespace(cost_usd_micros=300_000), step=2, reasks=0,
+                           extra={}, out_of_time=False, last_cost=150_000)
+    assert caps.decide(over).kind == "answer"
+    assert caps.decide(near).kind == "answer"           # one more turn would cross it
+
+
+def test_a_spike_over_a_sev_line_still_surfaces_through_its_threshold_finding():
+    """Spikes are context (never a problem, never agent-checked); the Sev line it crossed is a
+    threshold finding of its own, which is not context and is listed as a breach."""
+    from boss_engine.vigil import report as rp
+
+    spike = {"id": "spike", "kind": "spike", "direction": "up", "start": 0, "end": 300,
+             "key": {"signal": "api-5xx-ratio", "region": "us-east"}, "severity": 60}
+    line = {"id": "line", "kind": "threshold", "direction": "up", "sev": 2, "line": 5.0,
+            "start": 0, "end": 300, "duration_s": 300, "peak": 8.0,
+            "key": {"signal": "api-5xx-ratio", "region": "us-east"}, "severity": 90,
+            "detectors": {"threshold": 1.0}}
+    assert vf.settle(_f("s", kind="spike"), [])[0] == "context"
+    assert vf.settle(_f("t", kind="threshold"), [vf.Check("coverage", "agree", "ok")])[0] == \
+        "confirmed"
+    doc = rp.build(task={"id": "t", "name": "Weekly"}, period=(0, 7 * 86400), version=1,
+                   generated_at=0, expires_at="2027-01-01T00:00:00Z", scope={"regions": []},
+                   coverage=[], health={"fleet": {"grade": "Watch", "score": 80}}, heatmap={},
+                   availability_history={}, problems=[], resolved=[], findings=[spike, line],
+                   verdicts={"spike": {"verdict": "context"}, "line": {"verdict": "confirmed"}},
+                   sparklines={})
+    assert [b["id"] for b in doc["threshold_breaches"]["breaches"]] == ["line"]
+    assert [r["id"] for r in doc["appendix"]["context"]] == ["spike"]

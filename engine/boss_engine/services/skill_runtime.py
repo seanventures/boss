@@ -276,11 +276,28 @@ class SkillRuntimeService:
                     created_by_job_id=created_by_job_id, reason=reason, result={}, actor=actor)
 
         # 2) Cost gate — reserve budget before running (real mode only; mock has no side effects).
+        # RESERVED APART IS SETTLED APART: the reservation was committed on its own, so its
+        # settlement (or release) is too — a caller's transaction that rolls back after the read
+        # must not lose the real spend (#569 review).
+        from contextlib import contextmanager
+        from sqlalchemy.engine import Engine as _Engine
+
+        apart = bool(reserve_apart) and isinstance(getattr(connection, "engine", None), _Engine)
+
+        @contextmanager
+        def _settling(nested: bool = True):
+            if apart:
+                with connection.engine.begin() as own:
+                    yield own
+            elif nested:
+                with connection.begin_nested():
+                    yield connection
+            else:
+                yield connection
+
         reservation_id: Optional[str] = None
         if not mock:
-            from sqlalchemy.engine import Engine as _Engine
-
-            if reserve_apart and isinstance(getattr(connection, "engine", None), _Engine):
+            if apart:
                 from .budget import reserve_apart as _reserve_apart
 
                 reservation = _reserve_apart(self.budget, connection, project_id, category,
@@ -388,9 +405,9 @@ class SkillRuntimeService:
                 and reported_actual >= 0
             ):
                 try:
-                    with connection.begin_nested():
+                    with _settling() as settle_on:
                         settlement = self.budget.consume(
-                            connection,
+                            settle_on,
                             project_id,
                             reservation_id,
                             str(receipt_id),
@@ -410,15 +427,17 @@ class SkillRuntimeService:
                     last_error = f"cost reconciliation failed: {exc}"
                     result = {**result, "cost_reconciliation_error": str(exc)}
                     status = "failed"
-                    self.budget.release(
-                        connection,
-                        project_id,
-                        reservation_id,
-                        f"skill:{skill_id} reconciliation failed",
-                    )
+                    with _settling(nested=False) as settle_on:
+                        self.budget.release(
+                            settle_on,
+                            project_id,
+                            reservation_id,
+                            f"skill:{skill_id} reconciliation failed",
+                        )
             else:
-                self.budget.release(
-                    connection, project_id, reservation_id, f"skill:{skill_id} done")
+                with _settling(nested=False) as settle_on:
+                    self.budget.release(
+                        settle_on, project_id, reservation_id, f"skill:{skill_id} done")
 
         record_policy_eval(
             connection, project_id, "skill.invoke",

@@ -257,6 +257,19 @@ def threshold_breaches(findings: Sequence[Mapping[str, Any]],
                        "sev3": sum(1 for r in rows if r["sev"] == 3), "spikes": len(spikes)}}
 
 
+#: What a failed query shows in a report, which can be published: its class and its receipt,
+#: never the error's own words (those stay in the run log, redacted).
+FAILED_QUERY_FIELDS = ("signal", "region", "reason", "receipt", "attempts")
+
+
+def _published_coverage(c: Mapping[str, Any]) -> dict[str, Any]:
+    out = {k: v for k, v in c.items() if k != "seconds"}
+    if "signals_failed" in out:
+        out["signals_failed"] = [{k: q[k] for k in FAILED_QUERY_FIELDS if k in q}
+                                 for q in out.get("signals_failed") or [] if isinstance(q, Mapping)]
+    return out
+
+
 def _finding_row(f: Mapping[str, Any], verdict: Mapping[str, Any]) -> dict[str, Any]:
     key = f.get("key") or {}
     return {"id": f["id"], "kind": f["kind"], "direction": f["direction"],
@@ -486,7 +499,7 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
             "inconclusive": inconclusive,
             "context": context,
             # Timings stay in coverage/<region>.json: the report is the same for the same data.
-            "coverage": [{k: v for k, v in c.items() if k != "seconds"} for c in coverage],
+            "coverage": [_published_coverage(c) for c in coverage],
             "cost": dict(cost or {"tokens": 0, "usd": 0.0}),
             "retention": f"This report's data is kept until {expires_at[:10]}.",
         },

@@ -174,6 +174,12 @@ finding's window there with the signal's own PromQL and compares. A health skill
 VictoriaMetrics behind Grafana, `http://host.docker.internal:8428` (its host must be on the
 organization's source allowlist).
 
+The alternate check reads through **the organization's direct source and its credentials** (the
+secret reference stored on that Prometheus source, or none), not through the person's MCP
+account: anyone whose task uses the MCP source gets its validation from that direct source.
+Pick an alternate whose credential sees only what the MCP source's datasource sees. A source
+archived after it was picked is not used: the check is skipped, and the run log says why.
+
 ## Root cause
 
 The agent gets facts, not dumps: the problem and its findings; the window's logs as templates
@@ -304,7 +310,8 @@ Most teams already run Grafana in front of Prometheus (or Mimir, Thanos or Victo
 - NaN and infinite samples become gaps.
 - A Grafana error or warning answer is a source error for that region. It is not counted as data.
 - Each read reserves its budget in its own short transaction, so regions collected side by side, and the validator agent's own re-queries, never wait on one another's budget admission.
-- A read refused for now (a busy budget admission, a per-minute cap) is retried with backoff, up to 6 tries. A query that still fails is listed with its receipt (signal, region, the error in words, the invocation id) in the run log and in the report's coverage section under *Queries that failed*.
+- A read refused for now (a busy budget admission, a per-minute cap) is retried with backoff, up to 6 tries. A query that still fails is logged with the signal, the region, the error in words (redacted) and its invocation receipt. The report, which can be published, lists it under *Queries that failed* with its error class and receipt id only.
+- Each validator agent run is capped at the per-run estimate ($0.40): past it the agent answers with what it has.
 
 ## Weekly incident evidence
 

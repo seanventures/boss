@@ -162,7 +162,7 @@ def render(doc: Mapping[str, Any]) -> str:
         lines += ["", f"**Queries that failed ({len(failed_queries)})**", "",
                   "| Region | Signal | Error | Receipt |", "|---|---|---|---|"]
         lines += [f"| {_cell(q.get('region') or r)} | {_cell(q.get('signal'))} | "
-                  f"{_cell(q.get('reason'))} · {_cell(q.get('detail'))} | "
+                  f"{_cell(q.get('reason'))} | "
                   f"{_cell(q.get('receipt') or '—')} |" for r, q in failed_queries]
     cost = ap.get("cost") or {}
     lines += ["", f"**Cost:** {cost.get('tokens', 0)} tokens, ${float(cost.get('usd') or 0):.2f}."]

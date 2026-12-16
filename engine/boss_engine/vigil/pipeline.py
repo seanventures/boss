@@ -395,12 +395,17 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
             receipt = str(getattr(last, "receipt", "") or "")
             # EVERY FAILED QUERY HAS A RECEIPT in the run log and the report's coverage: the
             # signal, the region, the error in words and the invocation it was.
+            from .redact import line as _redact
+
+            # The run log keeps the error in words, redacted; the report (which can be
+            # published) shows only its class and the receipt id (#569 review).
+            detail = _redact(str(getattr(last, "message", last)))
             runlog.say(f"query {sq.id} failed in {key} after {attempt} "
                        f"tr{'y' if attempt == 1 else 'ies'} · {reason} · "
-                       f"{runlog.clip(getattr(last, 'message', last), 240)}", level="warn",
-                       region=key)
+                       f"{runlog.clip(detail, 240)}"
+                       + (f" · receipt {receipt}" if receipt else ""), level="warn", region=key)
             failed.append({"signal": sq.id, "region": key, "reason": reason,
-                           "detail": str(getattr(last, "message", last))[:300],
+                           "detail": detail[:300],
                            "attempts": attempt, **({"receipt": receipt} if receipt else {})})
     # Pin the region on every series (a source that does not label it still answered for it).
     got = [s if s.key.region == key else replace_key(s, region=key) for s in got]

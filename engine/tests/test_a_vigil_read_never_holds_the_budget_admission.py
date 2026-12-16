@@ -50,3 +50,28 @@ def test_a_read_reserved_apart_leaves_admission_free_for_the_next_region(eng, pr
     with eng.begin() as region:
         assert _read(region, project, apart=True)["status"] == "succeeded"
         assert _admits(eng, project), "the next region's read can reserve"
+
+
+def test_a_read_reserved_apart_is_settled_apart_when_the_caller_rolls_back(eng, project, monkeypatch):  # noqa: F811
+    """#569 review: the reservation is committed on its own, so its settlement is too. A caller
+    whose transaction rolls back after the read (a region that fails later) leaves no reservation
+    holding budget, and the spend it records stays recorded."""
+    monkeypatch.setattr(budget, "ADMISSION_RETRY_PAUSES", ())
+
+    class Rollback(Exception):
+        pass
+
+    got = {}
+    try:
+        with eng.begin() as region:
+            got = _read(region, project, apart=True)
+            assert got["status"] == "succeeded", got.get("reason")
+            raise Rollback()
+    except Rollback:
+        pass
+    reservation = got.get("reservation_id")
+    assert reservation
+    with eng.connect() as c:
+        status = c.execute(text("SELECT status FROM budget_reservations WHERE id = :r"),
+                           {"r": reservation}).scalar()
+    assert status is not None and status != "active", status

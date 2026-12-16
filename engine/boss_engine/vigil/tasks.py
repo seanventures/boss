@@ -1445,7 +1445,22 @@ def _alternate_source_id(connection: Any, scope: Mapping[str, Any]) -> Optional[
         return None
     cfg = row if isinstance(row, dict) else {}
     sid = str(cfg.get("alternate_source_id") or "").strip()
-    return sid or None
+    if not sid:
+        return None
+    # CHECKED AGAIN AT USE (#569 review): a source archived (or changed) since it was picked as
+    # the alternate is refused, and the check is skipped with the reason in the run log.
+    from . import sources_config as sc
+
+    try:
+        sc.check_alternate(connection, str(scope.get("org_id") or ""), sid)
+    except sc.SourceConfigError as refused:
+        from . import runlog
+
+        runlog.say(f"alternate source {sid} not used · {refused}", level="warn")
+        return None
+    except Exception:  # noqa: BLE001 — cannot be read: not used
+        return None
+    return sid
 
 
 def previous_problems(connection: Any, app_settings: Any, scope: Mapping[str, Any]) -> list:

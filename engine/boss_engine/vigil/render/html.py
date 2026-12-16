@@ -356,7 +356,7 @@ def render(doc: Mapping[str, Any]) -> str:
                    '<div class="scroll"><table><tr><th>Region</th><th>Signal</th><th>Error</th>'
                    "<th>Receipt</th></tr>" + "".join(
                        f"<tr><td>{_e(q.get('region') or r)}</td><td>{_e(q.get('signal'))}</td>"
-                       f"<td>{_e(q.get('reason'))} · {_e(q.get('detail'))}</td>"
+                       f"<td>{_e(q.get('reason'))}</td>"
                        f"<td>{_e(q.get('receipt') or '—')}</td></tr>"
                        for r, q in failed_queries) + "</table></div>")
     cost = ap.get("cost") or {}
