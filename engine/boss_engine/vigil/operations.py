@@ -144,7 +144,8 @@ def getting_started(connection: Any, org_id: str) -> dict[str, Any]:
             "load_run": demo.get("load_run") or {},
             "progress": demo.get("progress") or {"written": 0, "of": 0}}
     counts = {
-        "sources": _count(connection, "SELECT count(*) FROM vigil_sources WHERE org_id = :o",
+        "sources": _count(connection, "SELECT count(*) FROM vigil_sources WHERE org_id = :o "
+                          "AND archived_at IS NULL",
                           org_id),
         "regions": _count(connection, "SELECT count(*) FROM vigil_regions WHERE org_id = :o "
                                       "AND status <> 'retired'", org_id),

@@ -16,6 +16,7 @@ import { ArrowLeft, ArrowRight, FileArrowUp, Gauge, Lightning, SquaresFour } fro
 
 import { Sheet } from "../infra/kit";
 import {
+  pickableSources,
   NOISE_PROFILES, settingsUrl, signalSetsUrl, sourcesUrl, understood, getIn,
   type SettingsView, type SignalSet, type VigilSource,
 } from "../../lib/vigil";
@@ -62,7 +63,7 @@ export function StartFromDashboard({ onClose }: { onClose: () => void }) {
   const [chosen, setChosen] = useState<string | null>(null);
   const [noise, setNoise] = useState<string | null>(null);
   const file = useRef<HTMLInputElement>(null);
-  const list = sources.data?.sources ?? [];
+  const list = pickableSources(sources.data?.sources);
   const grafana = list.filter((s) => s.kind === "grafana" || s.kind === "mcp");
   const src = sourceId || (grafana.length === 1 ? grafana[0].id : list.length === 1 ? list[0].id : "");
   const lines = urls.split(/\s+/).map((u) => u.trim()).filter(Boolean);

@@ -585,7 +585,11 @@ def plan_rules(regions: list[Mapping[str, Any]], groups: list[Mapping[str, Any]]
             kept = [n for n in r["groups"] if n not in ruled_names]
             got = [g["name"] for g in ruled if g["rule"]["kind"] != "others"
                    and _matches(g["rule"], r, top_sets.get(g["name"], set()), now)]
-            if not got:
+            # The ``others`` catch-all takes a region no rule placed, EXCEPT a discovered region
+            # held in a group a person chose for it (a group without a rule, such as the
+            # discovery's "Discovered <date>" or "Newly discovered"): never without asking.
+            held = r.get("source") == "discovered" and bool(kept)
+            if not got and not held:
                 got = [g["name"] for g in ruled if g["rule"]["kind"] == "others"]
             change["groups"] = sorted(set(kept) | set(got))
         if "tier" not in manual:
@@ -628,12 +632,65 @@ def apply_rules(connection: Any, org_id: str) -> dict[str, Any]:
 
 # ── discovery ───────────────────────────────────────────────────────────────────────────────
 
-def discover(connection: Any, org_id: str, label_values: Callable[[], Iterable[Any]]) -> dict:
+#: Where a person can park regions discovery finds until they decide (the Discover sheet).
+HOLDING_GROUP = "Newly discovered"
+
+
+def discovered_group_name(now: Optional[float] = None) -> str:
+    """The default destination: a new group named for the day, "Discovered 2026-12-16"."""
+    import time as _time
+    from datetime import datetime, timezone
+
+    day = datetime.fromtimestamp(_time.time() if now is None else float(now), tz=timezone.utc)
+    return f"Discovered {day:%Y-%m-%d}"
+
+
+def _destination(connection: Any, org_id: str, into: Optional[Mapping[str, Any]], *,
+                 see: bool = True) -> dict[str, Any]:
+    """Where new regions go: ``{"group": name}`` (an existing group the person picked),
+    ``{"holding": true}`` (the "Newly discovered" group), ``{"new_group": name}``, or by default
+    a new group "Discovered <date>". Never a group's catch-all rule the person did not pick."""
+    into = dict(into or {})
+    every = {g["name"]: g for g in list_groups(connection, org_id, may_see_restricted=True)}
+    # A caller who may not see restricted groups (``see``) meets one as if it did not exist: the
+    # same 404 as a missing group, never its rule or its existence (#565 review).
+    known = {n: g for n, g in every.items() if see or not g.get("restricted")}
+
+    def shown(d: dict[str, Any]) -> dict[str, Any]:
+        return d if see else {k: v for k, v in d.items() if k != "restricted"}
+
+    if into.get("group"):
+        name = _group_name(into["group"])
+        if name not in known:
+            raise RegionError("no such group", 404)
+        g = known[name]
+        return shown({"group": name, "create": False, "rule": (g.get("rule") or {}).get("kind"),
+                      "restricted": bool(g.get("restricted"))})
+    name = HOLDING_GROUP if into.get("holding") else _group_name(
+        into.get("new_group") or discovered_group_name())
+    if name in every and name not in known:
+        # The name belongs to a group this caller cannot see: refused without saying why.
+        raise RegionError("that group name cannot be used: pick another", 409)
+    g = known.get(name)
+    return shown({"group": name, "create": g is None,
+                  "rule": ((g or {}).get("rule") or {}).get("kind"),
+                  "restricted": bool((g or {}).get("restricted"))})
+
+
+def discover(connection: Any, org_id: str, label_values: Callable[[], Iterable[Any]], *,
+             into: Optional[Mapping[str, Any]] = None, preview: bool = False,
+             see: bool = True) -> dict:
     """Upsert the regions a source reports. `label_values` is any callable returning the label's
     values: strings (`"us-east-1"`) or objects `{key, display_name?, labels?}` (the sources slice
-    passes Prometheus/Grafana label_values; a test passes a list). New keys are added as active,
-    source `discovered`; known keys get `last_seen_at` and their labels refreshed. Nothing a
-    person set is changed, and nothing is removed. Rules are applied afterwards."""
+    passes Prometheus/Grafana label_values; a test passes a list). Known keys get `last_seen_at`
+    and their labels refreshed; nothing a person set is changed, and nothing is removed.
+
+    NEW regions go where the person says (``into``, see ``_destination``; by default a new group
+    "Discovered <date>"). Every specific group rule still applies to them (top traffic, a regex,
+    a restricted label), but a sample group's ``others`` catch-all never takes one held in a
+    group the person chose (``plan_rules``) without being asked.
+    ``preview`` says what would happen (new and known keys, the destination, whether it is made)
+    and writes nothing."""
     try:
         found = list(label_values())
     except Exception as error:  # noqa: BLE001 — a source's failure, in words
@@ -641,7 +698,7 @@ def discover(connection: Any, org_id: str, label_values: Callable[[], Iterable[A
                           502) from None
     if len(found) > MAX_REGIONS:
         raise RegionError(f"the source reported more than {MAX_REGIONS} regions")
-    added, seen, invalid = [], [], 0
+    items, invalid = [], 0
     for item in found:
         body = item if isinstance(item, Mapping) else {"key": item}
         try:
@@ -650,21 +707,35 @@ def discover(connection: Any, org_id: str, label_values: Callable[[], Iterable[A
         except RegionError:
             invalid += 1
             continue
-        display = str(body.get("display_name") or key).strip()[:200] or key
+        items.append((key, str(body.get("display_name") or key).strip()[:200] or key, labels))
+    existing = {r["key"] for r in _all_regions(connection, org_id)}
+    fresh = sorted({k for k, _d, _l in items if k not in existing})
+    dest = _destination(connection, org_id, into, see=see)
+    if len(existing) + len(fresh) > MAX_REGIONS:
+        raise RegionError(f"an org has at most {MAX_REGIONS} regions")
+    if preview:
+        return {"preview": True, "added": fresh, "seen": len({k for k, _d, _l in items}) - len(fresh),
+                "invalid": invalid, "into": dest, "rules": {"changed": 0, "regions": []}}
+    if fresh and dest["create"]:
+        create_group(connection, org_id, {"name": dest["group"], "sort": 100})
+    added, seen = [], []
+    for key, display, labels in items:
         made = connection.execute(text(
-            "INSERT INTO vigil_regions (org_id, key, display_name, labels, source, last_seen_at) "
-            "VALUES (:o, :k, :d, CAST(:l AS jsonb), 'discovered', now()) "
+            "INSERT INTO vigil_regions (org_id, key, display_name, labels, source, last_seen_at, "
+            "groups) "
+            "VALUES (:o, :k, :d, CAST(:l AS jsonb), 'discovered', now(), :g) "
             "ON CONFLICT (org_id, key) DO UPDATE SET last_seen_at = now(), "
             "labels = vigil_regions.labels || EXCLUDED.labels, "
             "display_name = CASE WHEN 'display_name' = ANY(vigil_regions.manual_fields) "
             "  OR vigil_regions.display_name <> vigil_regions.key "
             "  THEN vigil_regions.display_name ELSE EXCLUDED.display_name END "
             "RETURNING (xmax = 0) AS inserted"),
-            {"o": org_id, "k": key, "d": display, "l": json.dumps(labels)}).first()
+            {"o": org_id, "k": key, "d": display, "l": json.dumps(labels),
+             "g": [dest["group"]]}).first()
         (added if made and made[0] else seen).append(key)
     applied = apply_rules(connection, org_id)
     return {"added": sorted(added), "seen": len(seen), "invalid": invalid,
-            "rules": applied}
+            "into": {**dest, "create": bool(dest["create"] and added)}, "rules": applied}
 
 
 # ── selector ────────────────────────────────────────────────────────────────────────────────

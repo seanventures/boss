@@ -86,6 +86,12 @@ def test_groups_rules_discovery_and_the_selector_order(client, org):
     body = found.json()
     assert body["added"] == ["ap-south-1", "eu-central-1", "eu-north-9", "eu-west-1",
                              "us-east-1"] and body["invalid"] == 1
+    # v1.5.3: new regions land in a new group for the day; the rules below still place them.
+    day = body["into"]["group"]
+    assert day.startswith("Discovered ") and body["into"]["create"] is True
+
+    def ruled(groups):
+        return [g for g in groups if g != day]
     # Discovery again: nothing new, last_seen refreshed, nothing a person set is touched.
     again = client.post("/v1/vigil/regions/discover", json={"values": ["us-east-1"]}).json()
     assert again["added"] == [] and again["seen"] == 1
@@ -100,9 +106,9 @@ def test_groups_rules_discovery_and_the_selector_order(client, org):
     applied = client.post("/v1/vigil/groups/apply-rules")
     assert applied.status_code == 200, applied.text
     by_key = {r["key"]: r for r in client.get("/v1/vigil/regions").json()["regions"]}
-    assert by_key["us-east-1"]["groups"] == ["Top 2"] and by_key["us-east-1"]["tier"] == 0
-    assert by_key["eu-west-1"]["groups"] == ["EU", "Top 2"] and by_key["eu-west-1"]["tier"] == 0
-    assert by_key["eu-north-9"]["groups"] == ["Build-out", "EU"]
+    assert ruled(by_key["us-east-1"]["groups"]) == ["Top 2"] and by_key["us-east-1"]["tier"] == 0
+    assert ruled(by_key["eu-west-1"]["groups"]) == ["EU", "Top 2"] and by_key["eu-west-1"]["tier"] == 0
+    assert ruled(by_key["eu-north-9"]["groups"]) == ["Build-out", "EU"]
     # A person's groups win over the rules (ap-south-1 is third by traffic, in no rule group).
     assert by_key["ap-south-1"]["groups"] == ["Newest regions"] and by_key["ap-south-1"]["tier"] == 1
 
@@ -142,7 +148,9 @@ def test_a_restricted_group_and_its_regions_are_hidden_without_the_permission(cl
         shown = regions.list_regions(c, org, may_see_restricted=True)
         assert [r["key"] for r in hidden] == ["us-east-1"]
         assert sorted(r["key"] for r in shown) == ["gov-1", "us-east-1"]
-        assert regions.list_groups(c, org, may_see_restricted=False) == []
+        # Only the discovery's own group for the day is visible; never the restricted one.
+        assert [g["name"] for g in regions.list_groups(c, org, may_see_restricted=False)] == [
+            regions.discovered_group_name()]
         sel = regions.resolve_selector(c, org, {"all": True, "include": ["gov-1"]},
                                        may_see_restricted=False)
         assert [r["key"] for r in sel["regions"]] == ["us-east-1"] and sel["unknown"] == ["gov-1"]

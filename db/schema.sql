@@ -19462,6 +19462,11 @@ BEGIN
   END IF;
 END $$;
 
+-- A metric source can be archived (v1.5.3): kept for the tasks that read it, never offered to a
+-- new task.
+ALTER TABLE vigil_sources ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+ALTER TABLE vigil_sources ADD COLUMN IF NOT EXISTS archived_by TEXT;
+
 -- Signal sets: an imported Grafana dashboard's signals (vigil/grafana_import.py), as config.
 CREATE TABLE IF NOT EXISTS vigil_signal_sets (
   org_id TEXT NOT NULL REFERENCES orgs(id),

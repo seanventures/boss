@@ -367,7 +367,8 @@ def resolve_skills(connection: Any, org_id: str, refs: Any) -> list[dict[str, An
             else dict(r) for r in refs or [] if isinstance(r, Mapping)]
 
 
-def validate_definition(connection: Any, org_id: str, definition: Mapping[str, Any]
+def validate_definition(connection: Any, org_id: str, definition: Mapping[str, Any],
+                        *, keep_source: Optional[str] = None, see: bool = True
                         ) -> dict[str, Any]:
     """A task definition, checked field by field and normalised (defaults filled)."""
     from . import regions as rg
@@ -392,9 +393,26 @@ def validate_definition(connection: Any, org_id: str, definition: Mapping[str, A
     source = sc.get(connection, org_id, d["source_id"]) if d["source_id"] else None
     if source is None:
         raise TaskError("source_id names a configured metric source of this organization")
+    if source.get("archived") and d["source_id"] != keep_source:
+        # An archived source is never picked anew; a task that already reads it keeps it.
+        raise TaskError(f"the metric source {source['name']!r} is archived: restore it in "
+                        "Signals › Metric sources, or pick another source", 409)
     sel = d.get("region_selector")
     if not isinstance(sel, Mapping) or not sel:
         raise TaskError("region_selector says which regions: groups, tiers, include, or all")
+    if not see:
+        # A caller who may not see restricted groups cannot name one, or a region only a
+        # restricted group holds: the same 404 as a group that does not exist (#565 review).
+        shown = {g["name"] for g in rg.list_groups(connection, org_id, may_see_restricted=False)}
+        named = {str(x) for x in (sel.get("groups") or []) if isinstance(sel.get("groups"), list)}
+        visible = {r["key"] for r in rg.list_regions(connection, org_id, may_see_restricted=False)}
+        everywhere = {r["key"] for r in rg.list_regions(connection, org_id,
+                                                        may_see_restricted=True)}
+        included = {str(x) for x in (sel.get("include") or [])
+                    if isinstance(sel.get("include"), list)}
+        # Any group this caller cannot see, hidden or missing, is the same 404: never a hint.
+        if named - shown or (included & everywhere) - visible:
+            raise TaskError("no such group", 404)
     try:
         resolved = rg.resolve_selector(connection, org_id, sel, may_see_restricted=True)
     except rg.RegionError as error:
@@ -532,6 +550,13 @@ def get_task(connection: Any, org_id: str, task_id: str) -> Optional[dict[str, A
     out = _task_row(r)
     out["definition"] = _definition(connection, task_id, out["version"])
     out["schedule"] = _schedule_view(connection, r["project_id"], r["schedule_id"])
+    sid = str((out["definition"] or {}).get("source_id") or "")
+    src = connection.execute(text(
+        "SELECT name, archived_at FROM vigil_sources WHERE org_id = :o AND id = :i"),
+        {"o": org_id, "i": sid}).first() if sid else None
+    # The source it reads, and whether that source is archived (the task says so).
+    out["source"] = ({"id": sid, "name": src[0], "archived": src[1] is not None}
+                     if src else None)
     return out
 
 
@@ -784,10 +809,10 @@ def _link_standing(connection: Any, project_id: str, schedule_id: str, ctx: Any,
 
 
 def create_task(connection: Any, app_settings: Any, org_id: str, definition: Mapping[str, Any],
-                *, actor: str) -> dict[str, Any]:
+                *, actor: str, see: bool = True) -> dict[str, Any]:
     from . import operations
 
-    d = validate_definition(connection, org_id, definition)
+    d = validate_definition(connection, org_id, definition, see=see)
     project = operations.ensure(connection, app_settings, org_id, actor=actor)
     tid = f"vt_{uuid.uuid4().hex[:16]}"
     connection.execute(text(
@@ -809,7 +834,8 @@ def create_task(connection: Any, app_settings: Any, org_id: str, definition: Map
 
 
 def update_task(connection: Any, org_id: str, task_id: str, definition: Mapping[str, Any], *,
-                actor: str, expected_version: Optional[int] = None) -> dict[str, Any]:
+                actor: str, expected_version: Optional[int] = None,
+                see: bool = True) -> dict[str, Any]:
     """A new version of the definition (the old one stays, restorable)."""
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
                        {"k": f"vigil.task:{task_id}"})
@@ -820,7 +846,9 @@ def update_task(connection: Any, org_id: str, task_id: str, definition: Mapping[
         raise TaskError("the task is archived", 409)
     if expected_version is not None and int(expected_version) != task["version"]:
         raise TaskError(f"the task was changed (now version {task['version']}); reload it", 409)
-    d = validate_definition(connection, org_id, definition)
+    d = validate_definition(connection, org_id, definition,
+                            keep_source=str((task.get("definition") or {}).get("source_id") or "")
+                            or None, see=see)
     version = task["version"] + 1
     connection.execute(text(
         "INSERT INTO vigil_task_versions (task_id, version, definition, created_by) "
@@ -860,6 +888,27 @@ def set_paused(connection: Any, org_id: str, task_id: str, paused: bool, *,
                                                "i": task_id})
     _event(connection, task["project_id"], "vigil.task.paused" if paused else "vigil.task.resumed",
            actor, task_id, {})
+    return get_task(connection, org_id, task_id)
+
+
+def set_archived(connection: Any, org_id: str, task_id: str, archived: bool, *,
+                 actor: str) -> dict[str, Any]:
+    """Archive a task (its schedule off, it leaves the task list and Getting started; its runs and
+    reports stay) or restore it, as paused: a person resumes it on purpose."""
+    from ..services import workflow_schedules as ws
+
+    task = get_task(connection, org_id, task_id)
+    if task is None:
+        raise TaskError("no such task", 404)
+    if archived == (task["status"] == "archived"):
+        return task
+    if task["schedule_id"]:
+        ws.set_enabled(connection, task["project_id"], task["schedule_id"], False, actor)
+    connection.execute(text("UPDATE vigil_tasks SET status = :s, updated_at = now() "
+                            "WHERE id = :i"), {"s": "archived" if archived else "paused",
+                                               "i": task_id})
+    _event(connection, task["project_id"],
+           "vigil.task.archived" if archived else "vigil.task.restored", actor, task_id, {})
     return get_task(connection, org_id, task_id)
 
 
@@ -1591,7 +1640,8 @@ def reports(connection: Any, org_id: str, task_id: str, *, period_start: Any = N
 
 def discover_regions(connection: Any, app_settings: Any, org_id: str, source_id: str, *,
                      label: str = "region", match: Optional[str] = None,
-                     exclude: tuple[str, ...] = ()) -> dict[str, Any]:
+                     exclude: tuple[str, ...] = (), into: Optional[Mapping[str, Any]] = None,
+                     preview: bool = False, see: bool = True) -> dict[str, Any]:
     """Region discovery through a configured source (label_values), into the catalogue."""
     from . import regions as rg
     from . import sources_config as sc
@@ -1599,5 +1649,7 @@ def discover_regions(connection: Any, app_settings: Any, org_id: str, source_id:
 
     src = sc.build(connection, app_settings, org_id, source_id)
     values = found(src, label, match, exclude=exclude)
-    return {**rg.discover(connection, org_id, lambda: values), "label": label,
+    return {**rg.discover(connection, org_id, lambda: values, into=into, preview=preview,
+                          see=see),
+            "label": label,
             "values": len(values)}

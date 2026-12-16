@@ -16,6 +16,7 @@ import { ArrowSquareOut, Check, ChatCircleDots, FileArrowUp, GitBranch, ListChec
 
 import { Sheet } from "../infra/kit";
 import {
+  pickableSources,
   healthSkillDemoUrl, healthSkillJobUrl, healthSkillUrl, signalSetsUrl, sourcesUrl,
   type HealthSkillModel, type SignalSet, type SkillJob, type SkillProposal, type VigilSource,
 } from "../../lib/vigil";
@@ -41,7 +42,7 @@ function LiveData({ source, setSource, signalSet, setSignalSet }: {
 }) {
   const sources = useVigilRead<{ sources: VigilSource[] }>(sourcesUrl(), 300_000);
   const sets = useVigilRead<{ signal_sets: SignalSet[] }>(signalSetsUrl(), 300_000);
-  const metric = (sources.data?.sources ?? []).filter((s) => s.kind !== "grafana");
+  const metric = pickableSources(sources.data?.sources).filter((s) => s.kind !== "grafana");
   return (
     <div className="vg-col" style={{ gap: 6 }}>
       <span className="vg-sub">Check against live data (the last 4 weeks)</span>
