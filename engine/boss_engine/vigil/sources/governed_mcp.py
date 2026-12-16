@@ -160,11 +160,16 @@ class GovernedSource(McpMetricSource):
             # Lending a PERSON'S credential also needs their delegation (may_lend); a shared
             # connection lends nobody's, so it needs no extra grant.
             policy = str(server.get("credential_policy") or "shared")
+            # A PERSON'S OWN credential is lent only with their delegation (may_lend): always
+            # under per_user, and under per_user_fallback whenever the call would carry theirs.
+            # Only a read that resolves to the org's shared connection lends no one's.
+            lends_personal = policy == "per_user" or (
+                policy == "per_user_fallback" and not self._via(server, principal, policy))
             if not (aid and grant and grants.covers(grant, agent_ids=[aid],
                                             permissions=frozenset({"skill:invoke"}),
                                             project_id=self.project_id, repos=(), run_id=acting.run_id,
                                             db=self.connection) and (
-                    policy != "per_user" or credentials.may_lend(
+                    not lends_personal or credentials.may_lend(
                         self.connection, principal, target=server["id"]))):
                 raise SourceAuthError("The workflow grant must cover Vigil Validator, its project and this connector.")
         else:
@@ -185,16 +190,21 @@ class GovernedSource(McpMetricSource):
         if policy == "per_user" and _personal_read_timeout(self.settings, server, tool_name) is None:
             raise SourceAuthError(f"{tool_name} must be a read-only tool for Vigil to call it.")
         via = self._via(server, principal, policy)
+        said = "failed"
         try:
             outcome = _invoke_mcp_skill(self.connection, self.settings, self.project_id, server,
                                         tool, arguments,
                                         run_id=self.workflow_run or f"import_{uuid4().hex}",
                                         step=0, actor=principal.person_id, caller=role, agent=role,
                                         credential_principal=principal, transient_read=True)
+            said = str(outcome.get("status") or "unknown")
         except (ConnectionError, OSError) as exc:      # incl. timeouts: the source is unreachable
+            said = "unreachable"
             raise SourceUnreachable(f"{self.name}: {str(exc)[:200]}", source=self.name) from None
-        if via:
-            self._audit_shared(server, tool_name, principal, via)
+        finally:
+            # EVERY SHARED READ IS AUDITED, the failed and timed-out ones too, with its outcome.
+            if via:
+                self._audit_shared(server, tool_name, principal, via, said)
         result = outcome.get("result") or {}
         if result.get("status") == "authentication_required":
             raise SourceAuthError("Reconnect your account for the configured MCP server in Skills & MCP.")
@@ -228,18 +238,30 @@ class GovernedSource(McpMetricSource):
         return (f"shared connection {server.get('name') or server.get('id')}"
                 if found.subject_kind == "org" else "")
 
-    def _audit_shared(self, server, tool_name, principal, via):
+    def _audit_shared(self, server, tool_name, principal, via, outcome="succeeded"):
         """WHO A SHARED READ WAS FOR: the run's acting person (a scheduled run's task owner),
-        recorded with the connection it went through."""
+        recorded with the connection it went through and how the read ended. Written in its own
+        transaction, so a read that fails the step (and rolls the step back) stays audited."""
         try:
             from ...services.core import emit_event
             from .. import runlog
 
-            emit_event(self.connection, self.project_id, "vigil.mcp.shared_read",
-                       str(principal.person_id or "boss"), "mcp_server", str(server.get("id") or ""),
-                       {"tool": tool_name, "via": via, "for": principal.person_id,
-                        "workflow_run_id": self.workflow_run})
-            runlog.say(f"read {tool_name} for {principal.person_id or 'the task owner'} via {via}")
+            data = {"tool": tool_name, "via": via, "for": principal.person_id,
+                    "outcome": outcome, "workflow_run_id": self.workflow_run}
+            from sqlalchemy.engine import Engine
+
+            engine = getattr(self.connection, "engine", None)
+            if isinstance(engine, Engine):
+                with engine.begin() as own:
+                    emit_event(own, self.project_id, "vigil.mcp.shared_read",
+                               str(principal.person_id or "boss"), "mcp_server",
+                               str(server.get("id") or ""), data)
+            else:
+                emit_event(self.connection, self.project_id, "vigil.mcp.shared_read",
+                           str(principal.person_id or "boss"), "mcp_server",
+                           str(server.get("id") or ""), data)
+            runlog.say(f"read {tool_name} for {principal.person_id or 'the task owner'} via "
+                       f"{via} · {outcome}", level="info" if outcome == "succeeded" else "warn")
         except Exception:  # noqa: BLE001 — the audit never fails the read
             pass
 

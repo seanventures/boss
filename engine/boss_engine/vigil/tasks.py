@@ -1153,6 +1153,13 @@ def _truthy(v: Any) -> bool:
     return v is True or str(v).strip().lower() in ("1", "true", "yes")
 
 
+def _judged_by(threshold: Any) -> dict[str, Any]:
+    """The fields of a signal's watched threshold that decide a breach."""
+    th = threshold if isinstance(threshold, Mapping) else {}
+    return {k: th.get(k) for k in ("sev2", "sev3", "direction", "persistence_s", "conflict")
+            if th.get(k) is not None}
+
+
 def union_signals(sets: Sequence[Mapping[str, Any]]) -> tuple[list[dict], list[dict]]:
     """The signals of several signal sets as one list, each signal once: two dashboards that
     chart the same query (the same PromQL, the same datasource) are read once, and the signal
@@ -1170,9 +1177,18 @@ def union_signals(sets: Sequence[Mapping[str, Any]]) -> tuple[list[dict], list[d
         members = []
         for raw in s.get("signals") or []:
             sig = dict(raw)
+            # The SAME signal only when everything that changes how it is judged is the same:
+            # query, datasource, its Sev2/Sev3 lines (and direction, persistence), kind, unit,
+            # and its set's region variable and label. A query two dashboards judge against
+            # different lines stays two signals, each in its own dashboard's section.
             key = (_re.sub(r"\s+", " ", str(sig.get("query") or "")).strip(),
                    json.dumps(sig.get("datasource") or {}, sort_keys=True),
-                   json.dumps(sig.get("target") or {}, sort_keys=True) if not sig.get("query") else "")
+                   json.dumps(sig.get("target") or {}, sort_keys=True) if not sig.get("query") else "",
+                   json.dumps(_judged_by(sig.get("threshold")), sort_keys=True, default=str),
+                   json.dumps(sig.get("thresholds") or [], sort_keys=True, default=str)
+                   if not sig.get("threshold") else "",
+                   str(sig.get("kind") or ""), str(sig.get("unit") or ""),
+                   str(s.get("region_variable") or "region"), str(s.get("region_label") or "region"))
             seen = by_key.get(key)
             if seen is not None and key[0]:
                 seen["set_ids"].append(s["id"])
