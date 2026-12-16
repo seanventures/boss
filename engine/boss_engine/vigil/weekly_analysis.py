@@ -98,31 +98,99 @@ def source(ref, record):
     return {"ref": ref, "label": label, "url": record.get("url", "")}
 
 
+STORY_FIELDS = ("title", "observed", "impact", "cause", "recovery", "next_check", "confidence")
+CONFIDENCE = ("ticket-reported", "corroborated", "unresolved")
+
+
+def _text(value):
+    """A story field as text: a model sometimes answers a field as an object (``{"region": ...,
+    "window_utc": ...}``) or a list; its parts are joined, never the story thrown away."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        return "; ".join(f"{k.replace('_', ' ')}: {_text(v)}" for k, v in value.items()
+                         if _text(v))
+    if isinstance(value, (list, tuple)):
+        return "; ".join(t for t in (_text(v) for v in value) if t)
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _base_ref(ref, records):
+    """An evidence id the packet holds: as given, or its record when the model cited a part of
+    it (``trend/8/peak`` -> ``trend/8``)."""
+    if not isinstance(ref, str):
+        return None
+    if ref in records:
+        return ref
+    parts = ref.split("/")
+    for n in range(len(parts) - 1, 1, -1):
+        if "/".join(parts[:n]) in records:
+            return "/".join(parts[:n])
+    return None
+
+
+def check_story(story, records):
+    """(the story cleaned, or None, and why it was dropped)."""
+    from .redact import line
+
+    if not isinstance(story, dict):
+        return None, "not an object"
+    missing = [k for k in STORY_FIELDS if not _text(story.get(k))]
+    if missing:
+        return None, "missing " + ", ".join(missing)
+    confidence = _text(story.get("confidence")).lower()
+    if confidence not in CONFIDENCE:
+        return None, f"confidence {confidence[:40]!r} is not one of {', '.join(CONFIDENCE)}"
+    raw = story.get("refs")
+    refs = [r for r in (_base_ref(x, records) for x in raw or [] if isinstance(raw, list)) if r]
+    if not refs:
+        return None, "no evidence reference the packet holds"
+    clean = {k: line(_text(story[k])) for k in STORY_FIELDS if k != "confidence"}
+    return {**clean, "confidence": confidence,
+            "sources": [source(k, records[k]) for k in dict.fromkeys(refs)]}, ""
+
+
 def validated(answer, records):
+    """The weekly review the report shows. A story the model got wrong is DROPPED WITH ITS
+    REASON, never the whole review (egress LB DP: one story answered fields as objects and cited
+    ``trend/8/peak``, and every story was lost): ``completed`` when every story holds,
+    ``partial`` when some do (the report lists what was dropped and why), ``incomplete`` only
+    when none does — with the reasons."""
     from .redact import line
     result = {"engine": answer.engine, "model": answer.model, "agent_run_id": answer.agent_run_id,
               "tokens": answer.prompt_tokens + answer.completion_tokens, "usd": answer.cost_usd}
     if answer.engine == "scripted":
         return {**result, "status": "simulated", "reason": "The scripted test engine ran. A live model review is still needed."}
     stories = answer.fields.get("stories")
-    summary = answer.fields.get("executive_summary")
-    if answer.status != "completed" or not isinstance(stories, list) or not stories or not isinstance(summary, str) or not summary.strip():
-        return {**result, "status": "incomplete", "reason": line(answer.reason or "The model did not return a complete evidence review.")[:300]}
-    clean = []
-    for story in stories:
-        keys = ("title", "observed", "impact", "cause", "recovery", "next_check", "confidence")
-        if not isinstance(story, dict) or not all(isinstance(story.get(k), str) and story[k].strip() for k in keys):
-            break
-        refs = story.get("refs")
-        if not isinstance(refs, list) or not refs or not all(isinstance(k, str) and k in records for k in refs):
-            break
-        if story["confidence"] not in ("ticket-reported", "corroborated", "unresolved"):
-            break
-        clean.append({**{k: line(story[k]) for k in keys},
-                      "sources": [source(k, records[k]) for k in dict.fromkeys(refs)]})
-    if len(clean) != len(stories):
-        return {**result, "status": "incomplete", "reason": "The model returned an incomplete finding or an unknown evidence reference."}
-    return {**result, "status": "completed", "summary": line(summary), "stories": clean}
+    summary = _text(answer.fields.get("executive_summary"))
+    if answer.status != "completed" or not isinstance(stories, list) or not stories or not summary:
+        why = answer.reason or ("the agent run ended " + str(answer.status) if answer.status != "completed"
+                                else "the model returned no summary or no stories")
+        return {**result, "status": "incomplete",
+                "reason": line(f"The weekly review is incomplete: {why}.")[:300]}
+    clean, dropped = [], []
+    for i, story in enumerate(stories):
+        got, why = check_story(story, records)
+        if got is None:
+            title = _text(story.get("title")) if isinstance(story, dict) else ""
+            dropped.append({"story": i + 1, "title": line(title)[:160], "why": why})
+        else:
+            clean.append(got)
+    if not clean:
+        return {**result, "status": "incomplete", "dropped": dropped,
+                "reason": line("The weekly review is incomplete: no story could be used ("
+                               + "; ".join(f"story {d['story']}: {d['why']}" for d in dropped)
+                               + ").")[:300]}
+    out = {**result, "status": "completed" if not dropped else "partial",
+           "summary": line(summary), "stories": clean}
+    if dropped:
+        out["dropped"] = dropped
+        out["reason"] = (f"{len(dropped)} of {len(stories)} stories were left out: "
+                         + "; ".join(f"story {d['story']} ({d['title'] or 'untitled'}): {d['why']}"
+                                     for d in dropped))[:500]
+    return out
 
 
 def generate(connection, app_settings, project, run_id, doc, rc):

@@ -125,6 +125,7 @@ def root_cause_html(rc: Any) -> str:
     return (f'<div class="rc"><p><b>Root cause</b> · {_e(rc.get("status"))}'
             + (f" · confidence {float(conf):.0%}" if isinstance(conf, (int, float)) else "")
             + f'</p><div class="rc-chain">{chain}</div>'
+            + (f'<p class="muted">{_e(rc.get("caveat"))}</p>' if rc.get("caveat") else "")
             + (f"<p><b>Suggested fix:</b> {_e(rc.get('suggested_fix'))}</p>"
                if rc.get("suggested_fix") else "")
             + (f"<p><b>Evidence</b></p><ul>{ev}</ul>" if ev else "")
@@ -170,6 +171,8 @@ def render(doc: Mapping[str, Any]) -> str:
            f'<p class="muted">{_e(doc["period"]["start"])} → {_e(doc["period"]["end"])} · '
            f'generated {_e(doc.get("generated_at"))} · available until '
            f'{_e(doc.get("available_until"))}</p>']
+    if doc["period"].get("note"):
+        out.append(f'<p class="muted">{_e(doc["period"]["note"])}</p>')
     if doc.get("dry_run"):
         out.append('<div class="banner">Dry run on a sample of regions: not published.</div>')
     if doc.get("summary"):

@@ -22,6 +22,8 @@ def render(doc: Mapping[str, Any]) -> str:
     lines = [f"# {name} · v{doc['version']}", "",
              f"{doc['period']['start']} → {doc['period']['end']} · available until "
              f"{doc.get('available_until')}", ""]
+    if doc["period"].get("note"):
+        lines += [f"> {doc['period']['note']}", ""]
     if doc.get("dry_run"):
         lines += ["> Dry run on a sample of regions: not published.", ""]
     if doc.get("summary"):
@@ -111,6 +113,8 @@ def render(doc: Mapping[str, Any]) -> str:
                           f"- Cause: {rc.get('cause')}",
                           f"- First failure: {rc.get('first_failure')}",
                           f"- Impact: {rc.get('impact')}"]
+                if rc.get("caveat"):
+                    lines.append(f"- Note: {rc.get('caveat')}")
                 if rc.get("suggested_fix"):
                     lines.append(f"- Suggested fix: {rc.get('suggested_fix')}")
                 for e in rc.get("evidence") or []:

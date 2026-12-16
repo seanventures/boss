@@ -201,6 +201,25 @@ class _Same:
         return False
 
 
+def configured(connection: Any, scope: Mapping[str, Any]) -> bool:
+    """Does this task HAVE a change feed? Its health skills name repositories (releases, merged
+    PRs), maintenance windows or services (BOSS's deploys are matched to them by name), it reads
+    the demo floor (its own feed), or an extra feed is installed. Without one, a root cause can
+    only explain the symptom: the card says so (rootcause.NO_FEED_CAVEAT)."""
+    skills = list((scope.get("health_model") or {}).get("skills") or [])
+    for sk in skills:
+        inv = sk.get("investigate") or {}
+        if inv.get("repos") or sk.get("maintenance") or inv.get("maintenance") or _services([sk]):
+            return True
+    if FEEDS:
+        return True
+    try:
+        start, end = int(scope["period"]["start"]), int(scope["period"]["end"])
+        return bool(demo_changes(connection, scope, start, end))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def collect(connection: Any, app_settings: Any, scope: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Every known change around the scope's period, oldest first, at most MAX_EVENTS."""
     start, end = int(scope["period"]["start"]), int(scope["period"]["end"])

@@ -993,12 +993,21 @@ def start(connection: Any, app_settings: Any, org_id: str, task_id: str, *, acto
     if trigger == "rerun":
         if pe is None:
             raise TaskError("a rerun names the period (period.end, and period.start)")
+    period_out: Optional[dict[str, Any]] = None
     if pe is not None:
         ps = ps if ps is not None else pe - int(d.get("period", {}).get("days", 7)) * 86400
         if pe <= ps:
             raise TaskError("the period ends before it starts")
         if pe - ps > MAX_PERIOD_DAYS * 86400:
             raise TaskError(f"a period is at most {MAX_PERIOD_DAYS} days")
+        # SNAPPED, AND SAID SO: a run reads on the task's step grid, so the period asked for is
+        # moved onto it here (not silently in the scope step), and the answer and the run say
+        # what was asked and what runs.
+        period_out = snap_period(ps, pe, int((d.get("period") or {}).get("step_s",
+                                                                          pl_step_s())))
+        ps, pe = period_out["start"], period_out["end"]
+        if pe <= ps:
+            raise TaskError("the period is shorter than one step of the task")
     key = None
     if trigger == "rerun":
         key = f"{task_id}:{ps}-{pe}:v{task['version']}"
@@ -1008,11 +1017,14 @@ def start(connection: Any, app_settings: Any, org_id: str, task_id: str, *, acto
         if found is not None:
             return {"workflow_run_id": found["workflow_run_id"],
                     "vigil_run_id": found["vigil_run_id"], "duplicate": True,
-                    "task_version": task["version"], "rerun_key": key}
+                    "task_version": task["version"], "rerun_key": key,
+                    **({"period": period_out} if period_out else {})}
     active = ensure_workflow(connection, task["project_id"])
     run_input: dict[str, Any] = {"task_id": task_id}
     if pe is not None:
         run_input.update({"period_start": int(ps), "period_end": int(pe)})
+        if period_out and period_out.get("snapped"):
+            run_input["period_requested"] = dict(period_out["requested"])
     if trigger == "dry_run":
         run_input.update({"dry_run": True, "sample": int(sample or 3)})
         picked = [str(r) for r in regions or [] if str(r).strip()][:MAX_PREVIEW_REGIONS]
@@ -1062,7 +1074,29 @@ def start(connection: Any, app_settings: Any, org_id: str, task_id: str, *, acto
     _event(connection, task["project_id"], "vigil.task.run_started", actor, task_id,
            {"trigger": trigger, "workflow_run_id": run["id"], "task_version": task["version"]})
     return {"workflow_run_id": run["id"], "vigil_run_id": None, "duplicate": False,
-            "task_version": task["version"], "rerun_key": key, "trigger": trigger}
+            "task_version": task["version"], "rerun_key": key, "trigger": trigger,
+            **({"period": period_out} if period_out else {})}
+
+
+def pl_step_s() -> int:
+    from . import pipeline as pl
+
+    return int(pl.STEP_S)
+
+
+def snap_period(start: int, end: int, step_s: int) -> dict[str, Any]:
+    """The period a run reads: ``start`` and ``end`` floored to the task's step grid. Says what
+    was asked, what runs, and whether it moved (with the words for it)."""
+    step = max(1, int(step_s))
+    s0, e0 = int(start) - int(start) % step, int(end) - int(end) % step
+    moved = (s0, e0) != (int(start), int(end))
+    iso = lambda t: datetime.fromtimestamp(int(t), tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")  # noqa: E731
+    out: dict[str, Any] = {"start": s0, "end": e0, "step_s": step, "snapped": moved,
+                           "requested": {"start": int(start), "end": int(end)}}
+    if moved:
+        out["note"] = (f"The period was moved onto the task's {step // 60}-minute grid: asked "
+                       f"{iso(start)} to {iso(end)}, runs {iso(s0)} to {iso(e0)}.")
+    return out
 
 
 # ── the scope step (vigil.scope) ──────────────────────────────────────────────────────────────
@@ -1100,7 +1134,11 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
         ps, pe = pl.period_ending(fired, days * 86400, step_s)
     elif ps is None:
         ps = pe - days * 86400
-    ps, pe = int(ps) - int(ps) % step_s, int(pe) - int(pe) % step_s
+    requested = inputs.get("period_requested") or run_input.get("period_requested")
+    snapped = snap_period(int(ps), int(pe), step_s)
+    if snapped["snapped"] and not requested:
+        requested = snapped["requested"]
+    ps, pe = snapped["start"], snapped["end"]
     task_tz = str((d.get("schedule") or {}).get("timezone") or "")
     overrides = dict(d.get("settings") or {})
     if task_tz and "timezone" not in overrides:
@@ -1125,7 +1163,11 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
         "schema": "vigil_scope.v1", "org_id": org_id, "project_id": project_id,
         "task": {"id": task_id, "name": d.get("name") or r["name"], "version": version},
         "workflow_run_id": workflow_run_id, "trigger": link["trigger"] if link else "schedule",
-        "period": {"start": ps, "end": pe}, "step_s": step_s, "baseline_weeks": weeks,
+        "period": {"start": ps, "end": pe, **({
+            "requested": {"start": int(requested["start"]), "end": int(requested["end"])},
+            "note": snap_period(int(requested["start"]), int(requested["end"]),
+                                step_s).get("note")} if requested else {})},
+        "step_s": step_s, "baseline_weeks": weeks,
         "source_id": d.get("source_id"), "signal_set": {"id": sset.get("id"),
                                                          "version": sset.get("version")},
         "signal_sets": signal_sets,
@@ -1205,6 +1247,10 @@ def open_scope(connection: Any, app_settings: Any, *, project_id: str, task_id: 
     scope["report_version"] = rv
     scope["expires_at"] = folder.manifest.expires_at
     folder.put("scope.json", pl.dumps(scope))
+    if scope["period"].get("note"):
+        from . import runlog
+
+        runlog.say(f"scope · {scope['period']['note']}", level="warn")
     runs.add_counts(connection, folder.manifest.run_id, {
         "regions": len(regions), "signals": len(signals), "dry_run": int(dry),
         "task_version": version, "concurrency": scope["concurrency"]["n"]})

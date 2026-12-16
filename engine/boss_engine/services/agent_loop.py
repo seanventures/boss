@@ -2000,6 +2000,12 @@ def _with_memory(connection: Connection, project_id: str, system_prompt: Optiona
     per kg/learning.py), the project's memory, and the knowledge graph's quoted pack for the
     task. Appended after the agent's brief, so the stable prefix before it is untouched. Never
     fatal: a run without its memory is still a run."""
+    step = (finalize_ctx or {}).get("agent_step")
+    if isinstance(step, dict) and step.get("memory") is False:
+        # A RUN SCOPED TO ITS FACTS (agent_steps.run memory=False: Operation Vigil's agents).
+        # The project's memory and knowledge-graph pack hold every task's history (another
+        # task's, the demo fleet's): its context is only what its caller hands it.
+        return system_prompt or None
     try:
         from . import memory_api
 

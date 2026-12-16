@@ -172,9 +172,8 @@ def admit(connection: Any, app_settings: Any, project_id: str, *, key: str, role
         role_key = agents.ensure_role(own, project_id, role, actor=actor, skills=skills)
         scope_skills: Optional[list[str]] = None
         if role in agents.READ_ONLY_ROLES:
-            scope_skills = [str(s["id"]) for s in agent_steps.held_skills(
-                own, app_settings, project_id, role_key) if str(s["id"]) not in
-                agents.WRITE_SKILLS]
+            scope_skills = agents.task_scoped_skills(agent_steps.held_skills(
+                own, app_settings, project_id, role_key), skills)
         trusted = {k: v for k, v in (facts or {}).items() if k not in agents.UNTRUSTED_FACTS}
         untrusted = {k: v for k, v in (facts or {}).items() if k in agents.UNTRUSTED_FACTS}
         # WHO THE RUN ACTS FOR (#549 re-test P-1). A request (Investigate, Draft with BOSS)
@@ -204,6 +203,8 @@ def admit(connection: Any, app_settings: Any, project_id: str, *, key: str, role
                     engine_pin=agents.engine_pin(role, engine, model),
                     mcp_reads_only=role in agents.READ_ONLY_ROLES,
                     max_usd=max_usd,
+                    # The task's facts only: no project memory or knowledge-graph pack.
+                    memory=False,
                     on_worker=True)
         except agent_steps.AgentStepError as error:
             raise agents.AgentError(str(error)) from error

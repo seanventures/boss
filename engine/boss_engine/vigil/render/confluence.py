@@ -125,6 +125,8 @@ def render(doc: Mapping[str, Any]) -> str:
                 out.append(f"<p><strong>Root cause ({_e(rc.get('status'))}):</strong> "
                            f"{_e(rc.get('cause'))} → {_e(rc.get('first_failure'))} → "
                            f"{_e(rc.get('impact'))}</p>"
+                           + (f"<p><em>{_e(rc.get('caveat'))}</em></p>" if rc.get("caveat")
+                              else "")
                            + (f"<p><strong>Suggested fix:</strong> {_e(rc.get('suggested_fix'))}"
                               "</p>" if rc.get("suggested_fix") else ""))
     out.append("</ac:rich-text-body></ac:structured-macro>")

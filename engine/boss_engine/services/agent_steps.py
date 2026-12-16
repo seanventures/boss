@@ -718,12 +718,17 @@ def run(
     mcp_only: bool = False,
     mcp_reads_only: bool = False,
     max_usd: Optional[float] = None,
+    memory: bool = True,
 ) -> dict[str, Any]:
     """Hand one instruction to one agent and let it work.
 
     `max_usd` caps what the run spends: past it the kernel asks for the answer (and answers
     early when one more turn at the last turn's price would cross it). Operation Vigil's
     validator runs are capped at its per-run estimate, so the run's budget cannot overshoot.
+
+    `memory` False runs the agent on its facts alone: none of the project's memory, the
+    agent's lessons or the knowledge graph's quoted pack is added to its prompt (they hold
+    every task's history). Operation Vigil's agents run so: their context is the task's scope.
 
     `mcp_reads_only` (v1.5.3 security review): a read-only agent (Operation Vigil's validator
     and root cause) is offered only the reviewed tier-0 reads of its servers, and an approved
@@ -895,6 +900,7 @@ def run(
                 **({"mcp_only": True, "requester": requester} if mcp_only else {}),
                 **({"mcp_reads_only": True} if mcp_reads_only else {}),
                 **({"max_usd": float(max_usd)} if max_usd else {}),
+                **({"memory": False} if not memory else {}),
                 "role_key": role,
                 "skill_ids": [str(s["id"]) for s in skills_offered],
                 # The ONLY MCP servers this run may reach: what the agent holds, narrowed by the
