@@ -225,6 +225,15 @@ def render(doc: Mapping[str, Any]) -> str:
             "<tr>" + "".join(f"<td>{_e(v)}</td>" for v in r) + "</tr>" for r in spikes)
             + "</table></div>")
 
+    # 1c. A task over several dashboards: the report by dashboard
+    sections = br.section_rows(doc)
+    if sections:
+        out.append(f'<h2 id="by-dashboard">{_e(br.SECTIONS_HEADING)}</h2>'
+                   '<div class="scroll"><table><tr>' + "".join(
+                       f"<th>{_e(c)}</th>" for c in br.SECTION_COLUMNS) + "</tr>" + "".join(
+                       "<tr>" + "".join(f"<td>{_e(v)}</td>" for v in r) + "</tr>"
+                       for r in sections) + "</table></div>")
+
     # 2. Region groups
     out.append("<h2>Region groups</h2><div class=\"scroll\"><table><tr><th>Group</th>"
                "<th>Grade</th><th>Score</th><th>Worst region</th><th>Availability (data)</th>"

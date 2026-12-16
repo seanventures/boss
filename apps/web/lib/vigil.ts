@@ -735,7 +735,10 @@ export type SignalDiff = { added: SignalDraft[]; removed: SignalDraft[]; changed
 export type TaskSchedule = { cadence?: "hourly" | "daily" | "weekly"; minute?: number; hour?: number; weekday?: number | null;
                              timezone?: string; cron?: string };
 export type TaskDefinition = {
-  name: string; description?: string; signal_set_id: string; source_id?: string; region_selector: RegionSelector;
+  name: string; description?: string; signal_set_id: string;
+  /** The task's signal sets (dashboards), the first the primary; an older task has only signal_set_id. */
+  signal_set_ids?: string[];
+  source_id?: string; region_selector: RegionSelector;
   health_model?: { standard: boolean; skills: ({ skill_key: string; version?: number } | Record<string, unknown>)[] }; period?: { days: number; step_s?: number };
   outputs?: { internal: true; confluence?: { space: string; title?: string } | null };
   retention_days?: number | null; budget_usd?: number | null; run_as?: "service" | "person";

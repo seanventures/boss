@@ -223,7 +223,13 @@ Every answer is audited (`vigil.feedback`) and kept in the run folder (`feedback
 
 ## Reading metrics through a personal MCP connection
 
-Register the MCP server in the organization's Operations project and connect your own account. Grant the reviewed dashboard and metric-query tools to Vigil Validator, with read tier 0 and Allow. Select **Each person** on the connection. For unattended collection, give the Vigil workflow agents a standing Operations grant covering that connector under personal MCP delegation.
+Register the MCP server in the organization's Operations project and connect your own account. Grant the reviewed dashboard and metric-query tools to Vigil Validator, with read tier 0 and Allow. Select **Each person** on the connection.
+
+**A shared read-only connection.** Many teams connect Grafana once, with a shared read-only service account. Vigil reads through a **Shared** connection too, or **Each person, shared as fallback**. Two conditions apply:
+- the server is in the Operations project;
+- every tool Vigil calls is reviewed read-only (tier 0, Allow). A write tool is refused on every policy.
+
+Each person's own connection is preferred when they have one. A shared read needs no personal delegation and no extra grant. The run still records whose it is: the person who started it, or the task owner for a scheduled run. The audit (`vigil.mcp.shared_read`) and the run log say "via shared connection <name>". For unattended collection, give the Vigil workflow agents a standing Operations grant covering that connector under personal MCP delegation.
 
 In the Vigil task setup, add an MCP metric source with the registered server ID, dashboard read tool and range-query tool. For Grafana's official MCP server, use the built-in `grafana_mcp` profile (see *Use Grafana's official MCP server*). Use the standard profile for tools that accept a dashboard UID and return timestamp/value series. Provider packages can register adapters in the Python entry-point group `boss.vigil.metric_profiles`. Install a trusted adapter on the API and workers, then enter its profile name on the source. Adapters translate dashboard definitions, requests and metric results. BOSS checks the account, agent's tool access and live grant at read time.
 

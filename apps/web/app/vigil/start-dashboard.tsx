@@ -96,8 +96,11 @@ export function StartFromDashboard({ onClose }: { onClose: () => void }) {
   const proceed = () => {
     if (!forTask) return;
     onClose();
+    // Several dashboards read: ONE task over all of them (a section per dashboard in its report).
+    const also = sets.filter((x) => x.id !== forTask.id).map((x) => x.id);
     window.location.assign(here({ area: "tasks", view: null, task: null, run: null, new: "1", from: "dashboard",
-                                  set: forTask.id, source: src || forTask.source_id || null, noise: pickedNoise }));
+                                  set: forTask.id, also: also.length ? also.join(",") : null,
+                                  source: src || forTask.source_id || null, noise: pickedNoise }));
   };
 
   return (
