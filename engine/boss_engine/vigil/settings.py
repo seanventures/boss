@@ -338,6 +338,22 @@ class ImpactSettings:
     max_tickets: int = 500
 
 
+#: Words that make a Grafana annotation a planned-maintenance window, and a deploy or release.
+DEFAULT_MAINTENANCE_WORDS = ["maintenance", "planned", "change window", "deploy window"]
+DEFAULT_DEPLOY_WORDS = ["deploy", "release"]
+
+
+@dataclass
+class AnnotationSettings:
+    """Grafana annotations (``vigil/annotations.py``). An annotation whose tags or text hold one
+    of ``maintenance_words`` is a planned-maintenance window: findings inside it on its scope
+    are context, never a problem. One holding a ``deploy_words`` word is change evidence for
+    root cause; it never suppresses anything. Matching ignores case."""
+    enabled: bool = True
+    maintenance_words: list = field(default_factory=lambda: list(DEFAULT_MAINTENANCE_WORDS))
+    deploy_words: list = field(default_factory=lambda: list(DEFAULT_DEPLOY_WORDS))
+
+
 @dataclass
 class RetentionSettings:
     default_days: int = 21
@@ -470,6 +486,7 @@ class VigilSettings:
     noise: NoiseSettings = field(default_factory=NoiseSettings)
     sources: SourceSettings = field(default_factory=SourceSettings)
     impact: ImpactSettings = field(default_factory=ImpactSettings)
+    annotations: AnnotationSettings = field(default_factory=AnnotationSettings)
     #: Public holidays as ISO dates (``2026-12-25``): the validator's known-changes check reads a
     #: traffic drop on one of these days as expected, not as an incident.
     holidays: list[str] = field(default_factory=list)
@@ -500,6 +517,9 @@ class VigilSettings:
             "noise": {"profile": self.noise.profile},
             "sources": {"allowed_hosts": list(self.sources.allowed_hosts)},
             "impact": vars(self.impact).copy(),
+            "annotations": {"enabled": self.annotations.enabled,
+                            "maintenance_words": list(self.annotations.maintenance_words),
+                            "deploy_words": list(self.annotations.deploy_words)},
             "holidays": list(self.holidays),
             "series_overrides": copy.deepcopy(self.series_overrides),
         }
@@ -631,6 +651,11 @@ class VigilSettings:
             p.append("impact.spike_factor: must be 1-100")
         if not 1 <= im.max_tickets <= 5000:
             p.append("impact.max_tickets: must be 1-5000")
+        for name in ("maintenance_words", "deploy_words"):
+            words = getattr(self.annotations, name)
+            if not isinstance(words, list) or len(words) > 50 or any(
+                    not isinstance(w, str) or not 1 <= len(w.strip()) <= 60 for w in words):
+                p.append(f"annotations.{name}: up to 50 words or phrases, 1-60 characters each")
         for i, d in enumerate(self.holidays):
             if not isinstance(d, str) or not _DATE_RE.fullmatch(d):
                 p.append(f"holidays[{i}]: an ISO date (YYYY-MM-DD), got {d!r}")
@@ -852,6 +877,18 @@ def _matches(m: Mapping[str, Any], key: SeriesKey) -> bool:
     return True
 
 
+def _annotation_settings(a: Mapping[str, Any]) -> AnnotationSettings:
+    out = AnnotationSettings()
+    if "enabled" in a:
+        out.enabled = bool(a["enabled"])
+    for name in ("maintenance_words", "deploy_words"):
+        if name in a:
+            v = a[name]
+            setattr(out, name, [str(w).strip() for w in v] if isinstance(v, (list, tuple))
+                    else v)
+    return out
+
+
 def _shape_template() -> dict:
     return VigilSettings().to_dict()
 
@@ -952,6 +989,7 @@ def _from_full_dict(d: dict) -> VigilSettings:
             noise=NoiseSettings(profile=str((d.get("noise") or {}).get("profile")
                                             or DEFAULT_NOISE_PROFILE)),
             impact=ImpactSettings(**(d.get("impact") or {})),
+            annotations=_annotation_settings(d.get("annotations") or {}),
             holidays=[str(x) for x in d.get("holidays") or []],
             sources=SourceSettings(allowed_hosts=[str(h).strip().lower() for h in
                                                   (d.get("sources") or {}).get("allowed_hosts")

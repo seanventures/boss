@@ -167,6 +167,22 @@ KNOBS: dict[str, dict[str, Any]] = {
     "impact.max_tickets": {
         "label": "Tickets read per run", "lo": 1, "hi": 5000, "step": 50,
         "doc": "The report caps its ticket inventory here and prioritizes known high-severity tickets when merging sources."},
+    "annotations.enabled": {
+        "label": "Read Grafana annotations",
+        "doc": "On: each run reads the annotations the dashboards show (through the Grafana "
+               "source or its MCP server, read-only) for planned maintenance and deploys. Off: "
+               "annotations are not read."},
+    "annotations.maintenance_words": {
+        "label": "Maintenance words",
+        "doc": "An annotation whose tags or text contain one of these words or phrases is a "
+               "planned-maintenance window. Anything found inside it, on the region, host or "
+               "service it names (or everywhere the dashboard covers when it names none), is "
+               "shown as context under the window and never opened as a problem."},
+    "annotations.deploy_words": {
+        "label": "Deploy words",
+        "doc": "An annotation whose tags or text contain one of these words is a deploy or a "
+               "release. Root cause sees it as a change that could explain a problem. It never "
+               "hides anything."},
     "holidays": {
         "label": "Public holidays",
         "doc": "Dates (YYYY-MM-DD) when lower traffic is expected. A drop on one of these days "

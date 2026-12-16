@@ -131,6 +131,9 @@ class ImportResult:
     unresolved_library_panels: list[str] = field(default_factory=list)
     skipped: list[dict[str, Any]] = field(default_factory=list)
     alert_rules: dict[str, list] = field(default_factory=dict)
+    #: The dashboard's annotation queries (vigil/annotations.queries_of): what a run reads for
+    #: planned maintenance and deploys.
+    annotations: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def needs_review(self) -> list[SignalDraft]:
@@ -1080,7 +1083,14 @@ def _import(doc: Any, *, region_variables: Sequence[str] = REGION_VARIABLES,
         region_label=(region_var.label_name or region_var.name) if region_var else None,
         region_values=list(region_var.values) if region_var else [],
         region_match=region_var.match if region_var else None,
-        unresolved_library_panels=unresolved, skipped=skipped)
+        unresolved_library_panels=unresolved, skipped=skipped,
+        annotations=_annotation_queries(dash))
+
+
+def _annotation_queries(dash: dict[str, Any]) -> list[dict[str, Any]]:
+    from .annotations import queries_of
+
+    return queries_of(dash)
 
 
 class _Ids:

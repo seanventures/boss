@@ -129,6 +129,23 @@ class GrafanaMetricSource:
                          timeout_s=self._caps.timeout_s, source=self.name,
                          max_bytes=ALERT_RULES_MAX_BYTES, **self._allow())
 
+    def fetch_annotations(self, *, dashboard_uid: Optional[str] = None,
+                          tags: Optional[list] = None, match_any: bool = False,
+                          start: int, end: int, limit: int = 500) -> list[dict[str, Any]]:
+        """Grafana annotations in [start, end] (``/api/annotations``, read-only): those made on
+        ``dashboard_uid``, or the organisation's with ``tags``. Alert-state annotations are left
+        out (``type=annotation``)."""
+        params: list = [("from", int(start) * 1000), ("to", int(end) * 1000),
+                        ("type", "annotation"), ("limit", int(limit))]
+        if dashboard_uid:
+            params.append(("dashboardUID", str(dashboard_uid)))
+        for t in tags or []:
+            params.append(("tags", str(t)))
+        if tags:
+            params.append(("matchAny", "true" if match_any else "false"))
+        got = self._call("/api/annotations", params=params)
+        return [a for a in (got or []) if isinstance(a, dict)]
+
     def search_dashboards(self, query: str = "", limit: int = 50) -> list[dict[str, Any]]:
         got = self._call("/api/search", params=[("type", "dash-db"), ("query", query),
                                                 ("limit", int(limit))])

@@ -310,6 +310,16 @@ def render(doc: Mapping[str, Any]) -> str:
 
     # Keep method, coverage and actions with the scores they explain.
     out.append('<details id="coverage"><summary>Review notes and collection coverage</summary>')
+    maint = doc.get("planned_maintenance") or []
+    if maint:
+        out.append(f"<h3>Planned maintenance ({len(maint)})</h3><ul>" + "".join(
+            f"<li>{_e(m['start'])} to {_e(m['end'])} · {_e(', '.join(m['scope']))}: "
+            f"{_e(m['title'])}"
+            + (f' <span class="muted">· {m["folded"]} finding(s) kept as context '
+               f'({_e(", ".join(m["folded_signals"][:5]))})</span>' if m["folded"] else "")
+            + "</li>" for m in maint) + "</ul>")
+    if (doc.get("appendix") or {}).get("annotations"):
+        out.append(f'<p class="muted">{_e(doc["appendix"]["annotations"])}</p>')
     for key, heading in (("changes", "Changes in the period"), ("alert_hygiene", "Alert hygiene")):
         if doc.get(key):
             out.append(f"<h3>{heading}</h3><ul>" + "".join(

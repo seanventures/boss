@@ -129,6 +129,13 @@ def render(doc: Mapping[str, Any]) -> str:
     lines += ["", f"## Weekly pattern shifts ({len(doc['pattern_shifts'])})", ""]
     lines += [f"- {s['region']} · {s['service']} · {s['signal']}: the weekly shape moved from "
               f"{s['start']}" for s in doc["pattern_shifts"]] or ["None."]
+    maint = doc.get("planned_maintenance") or []
+    if maint:
+        lines += ["", f"## Planned maintenance ({len(maint)})", ""]
+        lines += [f"- {m['start']} to {m['end']} · {', '.join(m['scope'])}: {m['title']}"
+                  + (f" — {m['folded']} finding(s) kept as context"
+                     f" ({', '.join(m['folded_signals'][:5])})" if m["folded"] else "")
+                  for m in maint]
     for key, heading in (("changes", "Changes in the period"), ("alert_hygiene", "Alert hygiene")):
         lines += ["", f"## {heading}", ""]
         lines += [f"- {(i.get('key') + ' ') if isinstance(i, dict) and i.get('key') else ''}"
@@ -139,7 +146,10 @@ def render(doc: Mapping[str, Any]) -> str:
     lines += ["", "## Actions", ""]
     lines += [f"- {a['action']}: {a['why']}" for a in doc["actions"]] or ["No actions."]
     ap = doc["appendix"]
-    lines += ["", "## Appendix", "", f"**Method.** {ap['method'].get('detectors')}.", "",
+    lines += ["", "## Appendix", "", f"**Method.** {ap['method'].get('detectors')}.", ""]
+    if ap.get("annotations"):
+        lines += [f"**Annotations.** {ap['annotations']}", ""]
+    lines += [
               "**Health model:** " + ", ".join(f"{m.get('name')} v{m.get('version')}"
                                                for m in ap["health_models"]), ""]
     for key, heading in (("inconclusive", "Inconclusive anomalies"),

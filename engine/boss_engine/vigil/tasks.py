@@ -108,6 +108,10 @@ def _signal_set_row(r: Mapping[str, Any], *, full: bool = True) -> dict[str, Any
     if full:
         out["signals"] = list(r["signals"] or [])
         out["variables"] = list(r["variables"] or [])
+        # None: imported before annotation queries were recorded (a run reads the dashboard's
+        # own annotations and the maintenance-tagged ones for it)
+        ann = r.get("annotations") if hasattr(r, "get") else None
+        out["annotations"] = list(ann) if ann else None
     return out
 
 
@@ -195,9 +199,12 @@ def import_signal_set(connection: Any, app_settings: Any, org_id: str, *, actor:
     label = (name or res.title or "Imported dashboard").strip()[:200]
     connection.execute(text(
         "INSERT INTO vigil_signal_sets (org_id, id, name, source_id, dashboard_uid, "
-        "imported_from, signals, variables, region_variable, region_label, created_by) VALUES "
-        "(:o, :i, :n, :s, :u, :f, CAST(:sig AS jsonb), CAST(:var AS jsonb), :rv, :rl, :a)"),
+        "imported_from, signals, variables, region_variable, region_label, created_by, "
+        "annotations) VALUES "
+        "(:o, :i, :n, :s, :u, :f, CAST(:sig AS jsonb), CAST(:var AS jsonb), :rv, :rl, :a, "
+        "CAST(:ann AS jsonb))"),
         {"o": org_id, "i": sid, "n": label, "s": source_id, "u": res.uid, "f": origin,
+         "ann": json.dumps(res.annotations),
          "sig": json.dumps([s.as_dict() for s in res.signals]),
          "var": json.dumps([_var(v) for v in res.variables]), "rv": res.region_variable,
          "rl": res.region_label, "a": str(actor)[:200]})
@@ -265,8 +272,10 @@ def reimport_signal_set(connection: Any, app_settings: Any, org_id: str, set_id:
         connection.execute(text(
             "UPDATE vigil_signal_sets SET signals = CAST(:s AS jsonb), variables = "
             "CAST(:v AS jsonb), region_variable = :rv, region_label = :rl, version = version + 1, "
-            "updated_at = now() WHERE org_id = :o AND id = :i"),
+            "annotations = CAST(:ann AS jsonb), updated_at = now() "
+            "WHERE org_id = :o AND id = :i"),
             {"s": json.dumps([s.as_dict() for s in res.signals]),
+             "ann": json.dumps(res.annotations),
              "v": json.dumps([_var(v) for v in res.variables]), "rv": res.region_variable,
              "rl": res.region_label, "o": org_id, "i": set_id})
         out["applied"] = True
@@ -1289,7 +1298,7 @@ def union_signals(sets: Sequence[Mapping[str, Any]]) -> tuple[list[dict], list[d
             members.append(sig_id)
         sections.append({"id": s["id"], "name": s.get("name") or s["id"],
                          "version": s.get("version"), "dashboard_uid": s.get("dashboard_uid"),
-                         "signals": members})
+                         "signals": members, "annotations": s.get("annotations")})
     return out, sections
 
 
@@ -1306,6 +1315,38 @@ MAX_PREVIEW_REGIONS = 10
 
 REQUERY_STEP_S = 60
 REQUERY_MAX_S = 6 * 3600
+
+
+def annotations_for_scope(connection: Any, app_settings: Any, scope: Mapping[str, Any],
+                          findings: Sequence[Any] = ()) -> dict[str, Any]:
+    """The run's Grafana annotations (vigil/annotations): maintenance windows and deploys in
+    the period, read once through the task's source. ``{windows, deploys, note, read}``; the
+    note says why nothing was read (annotations off, a source without them, a tool not granted),
+    and the run carries on."""
+    from . import annotations as an
+
+    settings = _settings_from_scope(scope)
+    if not settings.annotations.enabled:
+        return {"windows": [], "deploys": [], "read": 0, "note": "annotations are off in settings"}
+    start, end = int(scope["period"]["start"]), int(scope["period"]["end"])
+    try:
+        src = source_for_scope(connection, app_settings, scope)
+    except Exception as error:  # noqa: BLE001 — annotations are context
+        return {"windows": [], "deploys": [], "read": 0,
+                "note": f"annotations not read: the source could not be opened ({error})"[:300]}
+    rows, note = an.fetch(src, scope.get("signal_sets") or [], start, end,
+                          settings.annotations.maintenance_words)
+    wins, deploys = an.windows(rows, settings, an.known_values(findings, scope))
+    return {"windows": wins, "deploys": deploys, "read": len(rows), "note": note}
+
+
+def _settings_from_scope(scope: Mapping[str, Any]) -> Any:
+    from .settings import VigilSettings
+
+    try:
+        return VigilSettings.from_dict(scope.get("settings") or {})
+    except Exception:  # noqa: BLE001 — the defaults read annotations
+        return VigilSettings()
 
 
 def requery_for_scope(connection: Any, app_settings: Any, scope: Mapping[str, Any]

@@ -303,7 +303,8 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
           sparklines: Mapping[str, Mapping[str, Any]],
           impact: Optional[Mapping[str, Any]] = None, root_causes: Optional[Mapping] = None,
           dry_run: bool = False, run: Optional[Mapping[str, Any]] = None,
-          cost: Optional[Mapping[str, Any]] = None, summary: str = "") -> dict[str, Any]:
+          cost: Optional[Mapping[str, Any]] = None, summary: str = "",
+          maintenance: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """The report document (see module doc). Pure: same inputs, same output."""
     tiers = {r["key"]: int(r.get("tier", 2)) for r in scope.get("regions") or []}
     group_tiers = dict(scope.get("group_tiers") or {})
@@ -491,6 +492,8 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
         # S5: hours with an unusual number of tickets that no problem explains.
         "customer_impact_spikes": list(impact.get("unmatched_spikes") or []),
         "changes": list(scope.get("changes") or []),
+        # Grafana maintenance annotations and what each folded as context (never a problem).
+        "planned_maintenance": planned_maintenance(maintenance or {}),
         "alert_hygiene": list(scope.get("alert_hygiene") or []),
         "actions": actions,
         "appendix": {
@@ -500,6 +503,8 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
             "context": context,
             # Timings stay in coverage/<region>.json: the report is the same for the same data.
             "coverage": [_published_coverage(c) for c in coverage],
+            # Said once: why annotations (maintenance, deploys) could not be read, if so.
+            "annotations": str((maintenance or {}).get("note") or ""),
             "cost": dict(cost or {"tokens": 0, "usd": 0.0}),
             "retention": f"This report's data is kept until {expires_at[:10]}.",
         },
@@ -516,6 +521,22 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
                                                      doc.get("threshold_breaches") or {})
     check(doc)
     return doc
+
+
+def planned_maintenance(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The maintenance windows found, each with its scope and what was folded under it."""
+    out = []
+    for w in doc.get("windows") or []:
+        scope = [*(w.get("regions") or []), *(w.get("hosts") or []), *(w.get("services") or [])]
+        folded = list(w.get("folded") or [])
+        out.append({"title": str(w.get("title") or "planned maintenance"),
+                    "start": iso(int(w["start"])), "end": iso(int(w["end"])),
+                    "scope": scope or ["everything on its dashboards"],
+                    "source": str(w.get("source") or "grafana annotation"),
+                    "folded": len(folded),
+                    "folded_signals": sorted({str(x.get("signal")) for x in folded})[:20],
+                    "findings": [str(x.get("finding_id")) for x in folded][:200]})
+    return out
 
 
 _REQUIRED = ("schema", "version", "task", "period", "fleet", "groups", "heatmap", "problems",
