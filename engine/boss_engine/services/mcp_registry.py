@@ -443,13 +443,13 @@ _RESERVED_HEADERS = {"accept", "content-type", "mcp-session-id", "mcp-protocol-v
 
 
 def public_auth(auth: dict[str, Any]) -> dict[str, Any]:
-    """The auth a screen may see: kind, header, whether a secret is set and its last four."""
+    """The auth a screen may see: kind, header, and WHETHER a secret is set — never any part of
+    it (no last four, prefix, hash or length: v1.5.3, a short token's last four is most of it)."""
     kind = str(auth.get("type") or "none")
     out = {
         "type": kind if kind in AUTH_TYPES else "none",
         "header_name": auth.get("header_name") or None,
         "set": bool(auth.get("secret_ref_id")),
-        "last4": auth.get("last4") if auth.get("secret_ref_id") else None,
         "headers": {str(k): str(v) for k, v in (auth.get("headers") or {}).items()},
     }
     if kind == "oauth":
@@ -549,10 +549,8 @@ def _stored_auth(connection: Connection, settings: Any, project_id: str, name: s
                              name=f"mcp_{name}_token", value=secret, secret_kind="api_token",
                              backend=default_secret_backend(settings), actor=actor)
         stored["secret_ref_id"] = written["secret_ref_id"]
-        stored["last4"] = written.get("last4") or (secret[-4:] if len(secret) >= 8 else None)
     elif keep and keep.get("secret_ref_id") and stored["type"] != "none":
         stored["secret_ref_id"] = keep["secret_ref_id"]
-        stored["last4"] = keep.get("last4")
     return stored
 
 
@@ -858,7 +856,7 @@ def set_seeded_auth(connection: Connection, project_id: str, server_id: str,
     over (provenance "builtin_edited") and stops the release refreshing it. Configuring a search
     key is not taking the server over."""
     stored = {k: v for k, v in (auth or {}).items()
-              if k in ("type", "header_name", "secret_ref_id", "last4", "headers")}
+              if k in ("type", "header_name", "secret_ref_id", "headers")}
     connection.execute(
         text("UPDATE mcp_servers SET auth = CAST(:a AS JSONB), updated_at = now() "
              "WHERE id = :id AND project_id = :p"),
@@ -1257,6 +1255,11 @@ def register_mcp_server(
         server_id,
         {"name": name, "url": url, "risk_tier": int(risk_tier)},
     )
+    # OPERATION VIGIL (v1.5.3): a server registered in the Operations project is given to Vigil's
+    # agents, and the person registering it gets their standing delegation (vigil/access.py).
+    from ..vigil import access as _vigil_access
+
+    _vigil_access.on_server(connection, project_id, server_id, actor=actor)
     return get_mcp_server(connection, project_id, server_id)  # type: ignore[return-value]
 
 

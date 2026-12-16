@@ -174,8 +174,8 @@ def test_secret_headers_allowlist_and_forwarded_metadata(world):
     w = world
     shown = _set(w, {"allow": ["X-Tenant-Key"], "forward": ["run_id", "agent"],
                      "secret_headers": {"X-Tenant-Key": "tenant-secret-0042"}})
-    assert shown["secret_headers"] == {"X-Tenant-Key": {"set": True, "last4": "0042"}}
-    assert "tenant-secret-0042" not in json.dumps(shown)
+    assert shown["secret_headers"] == {"X-Tenant-Key": {"set": True}}   # no part of the value
+    assert "0042" not in json.dumps(shown)
     with w.eng.begin() as c:
         stored = c.execute(text("SELECT headers_policy FROM mcp_servers WHERE id = :i"),
                            {"i": w.sid}).scalar()
@@ -192,7 +192,7 @@ def test_a_kept_secret_keeps_its_value_and_cannot_be_swapped(world):
     w = world
     _set(w, {"secret_headers": {"X-Tenant-Key": "first-value-1111"}})
     shown = _set(w, {"secret_headers": {"X-Tenant-Key": {"keep": True}}, "forward": ["run_id"]})
-    assert shown["secret_headers"]["X-Tenant-Key"]["last4"] == "1111"
+    assert shown["secret_headers"]["X-Tenant-Key"] == {"set": True} and "1111" not in json.dumps(shown)
     _call(w)
     assert w.echo.calls()[-1]["x-tenant-key"] == "first-value-1111"
     with pytest.raises(hp.HeadersPolicyError, match="kept, not swapped"):

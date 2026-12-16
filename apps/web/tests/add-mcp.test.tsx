@@ -186,11 +186,13 @@ describe("adding an MCP server", () => {
     expect($('[data-testid="kit-custom-url"]')).not.toBeNull();
   });
 
-  it("a stored token is shown only as its last four", async () => {
+  it("a stored token is shown only as set, never any part of it (v1.5.3)", async () => {
     installKitApi();
     await render(<McpDrawer projectId="p1" actor="ceo" server={SERVERS[1] as never} crew={[]} onClose={() => {}}
                             onChanged={() => {}} onRemoved={() => {}} />);
-    expect($('[data-testid="kit-mcp-secret-set"]')!.textContent).toContain("Set, …a1f3");
+    const shown = $('[data-testid="kit-mcp-secret-set"]')!.textContent ?? "";
+    expect(shown).toContain("Set");
+    expect(shown).not.toContain("a1f3");
     expect($('[data-testid="kit-mcp-secret"]')).toBeNull();
   });
 });

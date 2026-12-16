@@ -124,6 +124,9 @@ def _external_widening(before: Mapping[str, Any], after: Mapping[str, Any]) -> l
 
 #: The preset of an agent whose role names no other (catalogue.yaml `baseline`).
 BASELINE_PRESET = "baseline"
+#: Presets an agent BOSS made on the baseline moves to on upgrade, once its role names one
+#: (catalogue.yaml `vigil`: Operation Vigil's validator and root cause, v1.5.3).
+RAISED_FROM_BASELINE = frozenset({"vigil"})
 
 
 def preset_for_role(role_key: str) -> Optional[str]:
@@ -700,6 +703,12 @@ def upgrade_from_roles(*, org_id: str, db: Any, default_sponsor: Optional[str] =
                   and _is_preset(existing.ceiling_preset) and preset != BASELINE_PRESET
                   and existing.ceiling_preset != BASELINE_PRESET and _move_to_preset(db, existing, preset)):
                 out[r["agent_id"]] = f"moved to its preset: {existing.ceiling_preset} -> {preset}"
+            elif (existing.ceiling_preset == BASELINE_PRESET and preset in RAISED_FROM_BASELINE
+                  and _move_to_preset(db, existing, preset)):
+                # A SHIPPED AGENT THAT WAS MADE ON THE BASELINE BEFORE ITS OWN PRESET EXISTED
+                # (Vigil's agents before v1.5.3) moves to it on upgrade. Only from `baseline`, the
+                # preset BOSS gave it: a ceiling a person set is `custom` and is never touched.
+                out[r["agent_id"]] = f"moved to its preset: baseline -> {preset}"
             else:
                 out[r["agent_id"]] = "exists"
             continue

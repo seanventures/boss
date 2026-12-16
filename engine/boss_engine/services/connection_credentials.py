@@ -472,6 +472,12 @@ def store(connection: Connection, project_id: str, *, server_id: Optional[str] =
                {"server_id": server_id, "connection_id": connection_id,
                 "subject_kind": subject_kind, "subject_id": subject_id, "kind": kind,
                 "connected_as": connected_as})
+    if subject_kind == "user" and server_id:
+        # OPERATION VIGIL (v1.5.3): a person connecting their account to an Operations MCP
+        # server gets their standing delegation for Vigil's agents (vigil/access.py).
+        from ..vigil import access as _vigil_access
+
+        _vigil_access.on_server(connection, project_id, str(server_id), actor=actor)
     return _public(row)
 
 

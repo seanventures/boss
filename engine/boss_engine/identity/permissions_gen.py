@@ -7,7 +7,7 @@ from enum import StrEnum
 from .catalogue import AccessRoleMeta, PassportPreset, PermissionMeta, SystemPrincipalMeta
 
 CATALOGUE_VERSION = 1
-CATALOGUE_FINGERPRINT = "e66595ff9c2712e2"
+CATALOGUE_FINGERPRINT = "8d3cca7e62bdcb4d"
 
 
 class Permission(StrEnum):
@@ -1158,6 +1158,7 @@ PASSPORT_PRESETS: dict[str, PassportPreset] = {
     "guardian": PassportPreset(key="guardian", name="Guardian", agents=('warden', 'vault', 'halo'), permissions=('knowledge:read', 'agent:read', 'agent_passport:read', 'activity:read', 'policy:read', 'secret:read_metadata', 'workflow_run:read', 'code_task:read', 'decision:read', 'deployment:read', 'github:read', 'host:read', 'meeting:read', 'memory:read', 'observability:read', 'preview:read', 'project:read', 'repository:read', 'sandbox:read', 'skill:read', 'system:read', 'workflow:read', 'ticket:read'), external_ceiling={}),
     "archivist": PassportPreset(key="archivist", name="Archivist", agents=('lore',), permissions=('knowledge:read', 'code_task:read', 'decision:read', 'observability:read', 'reliability:read', 'repository:read', 'memory:read', 'spend:reserve', 'workflow_run:read', 'agent:read', 'deployment:read', 'github:read', 'host:read', 'meeting:read', 'preview:read', 'project:read', 'sandbox:read', 'skill:read', 'system:read', 'workflow:read', 'ticket:read'), external_ceiling={"github": {"contents": "read"}}),
     "baseline": PassportPreset(key="baseline", name="Baseline (every agent)", agents=('nova', 'axiom', 'tempo', 'sage'), permissions=('knowledge:read', 'agent:read', 'code_task:read', 'decision:read', 'deployment:read', 'github:read', 'host:read', 'meeting:read', 'memory:read', 'observability:read', 'preview:read', 'project:read', 'repository:read', 'sandbox:read', 'skill:read', 'system:read', 'workflow:read', 'workflow_run:read', 'ticket:read'), external_ceiling={}),
+    "vigil": PassportPreset(key="vigil", name="Operation Vigil (validator, root cause)", agents=('vigil_validator', 'vigil_root_cause'), permissions=('knowledge:read', 'agent:read', 'code_task:read', 'decision:read', 'deployment:read', 'github:read', 'host:read', 'meeting:read', 'memory:read', 'observability:read', 'preview:read', 'project:read', 'repository:read', 'sandbox:read', 'skill:read', 'system:read', 'workflow:read', 'workflow_run:read', 'ticket:read', 'skill:invoke', 'mcp_server:read'), external_ceiling={}),
 }
 
 SYSTEM_PRINCIPALS: dict[str, SystemPrincipalMeta] = {

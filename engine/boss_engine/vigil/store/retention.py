@@ -207,6 +207,17 @@ def tick(engine: Any, settings: Any, *, lease_s: float,
             out["skill_jobs_failed"] = failed
     except Exception:  # noqa: BLE001 — the next pass tries again
         _log.warning("vigil: sweeping stale skill jobs failed", exc_info=True)
+    # ...and keep Vigil's agents able to run with no setup (v1.5.3, vigil/access.py): their
+    # Passports on their preset (an upgrade moves `baseline` to `vigil`) and every Operations MCP
+    # server granted, never re-adding one a person took off.
+    try:
+        from ..access import sync_all
+
+        granted = sync_all(engine)
+        if isinstance(out, dict):
+            out["vigil_access_grants"] = granted
+    except Exception:  # noqa: BLE001 — the next pass tries again
+        _log.warning("vigil: keeping the agents' access up to date failed", exc_info=True)
     return out
 
 

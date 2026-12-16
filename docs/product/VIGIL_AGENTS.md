@@ -18,9 +18,7 @@ Everything below is done in the console; no API call or CLI is needed.
    - BOSS checks the skill against the last 4 weeks of data and proposes it as a diff in the **Operations** project's Approvals.
    - **Another person approves it.** Separation of duties stops whoever proposed it from approving it; a single-person install records the exception. Until it is approved, the skill is not offered to tasks.
 5. **Create a task.** Tasks › **New task**: pick the signal set, the regions (groups or a selector), the health model (Standard plus any approved skills), then **Try it**. The dry run covers 3 regions and shows series, findings, problems and cost. Then choose when it runs (weekly, daily or on demand), where the report goes (HTML always; Confluence needs a connection and a person's approval), and how long its data is kept.
-6. **Give scheduled runs their authority.** Run now and Investigate act as you. A **scheduled** run acts under a standing grant:
-   1. In **My account › Agents for me**, give **Vigil Validator** and **Vigil Root Cause** a standing grant for the **Operations** project.
-   2. Open the task and press **Renew authority**. The task page then shows "Scheduled runs act under" with the grant's purpose, scope and end date.
+6. **Scheduled runs need no setup.** Run now and Investigate act as you. A **scheduled** run acts under the task owner's standing delegation, which BOSS makes for you when you create, edit or run the task (see *Access with no setup* below). The task page shows "Scheduled runs act under" with the grant's purpose, scope and end date. **Renew authority** is only needed if you revoked or narrowed that delegation yourself.
 7. **Pick the root-cause engine and model.** Tasks › Settings › Models: choose the validator's and the root-cause agent's engine and model separately; Codex is a good choice for root cause (see below). Settings › Data & parallelism › **Agent runs at once** sets how many runs each engine takes at once; a CLI engine signed in as one account defaults to 1.
 
 Then press **Run now** on the task. The run view shows each step, its time and cost, the regions as they finish, and a live run log. The report lands in Health & Reports.
@@ -221,9 +219,18 @@ version); each report records the health-model versions it used.
 
 Every answer is audited (`vigil.feedback`) and kept in the run folder (`feedback.jsonl`).
 
+## Access with no setup (v1.5.3)
+
+Vigil's agents get what a run over an MCP source needs without any configuration. Restrict anything you want; BOSS never undoes a restriction you make.
+
+- **Passports.** Vigil Validator and Vigil Root Cause are on the `vigil` Passport preset. It holds the baseline reads, plus invoking skills (a governed MCP read is a skill invocation) and seeing MCP servers. It holds nothing that writes. An install upgraded from 1.5.2 moves the two agents from `baseline` to `vigil` on upgrade. No other agent changes. If a person narrows a Passport, it becomes `custom` and is never widened again.
+- **MCP servers.** Every MCP server registered in the Operations project is granted to both agents automatically: when it is registered, when the agents are made, and on the periodic reconcile. The grant is the whole server, so tools added by a later resync are included. A read tool is usable at once on a reviewed server. A write tool still waits for a person's approval at every call. Vigil only reads, so that approval never blocks a run. If you take a server off an agent, it stays off.
+- **Your delegation.** When you register or connect your MCP account in Operations, create or edit a Vigil task, or press Run now or Rerun a period, BOSS gives you one standing delegation for both agents. It covers the Operations project, the agents' permissions (within your own access) and "use my connections" for your MCP servers in Operations. It is audited (`delegation.created`), listed in **My account › Agents for me**, and revocable there. Scheduled runs act under the task owner's delegation.
+- **When something is still missing,** BOSS repairs what it can. For example, it renews a delegation it made that has expired. Otherwise the run says what you must do, with a direct link. For example, it asks you to connect your account in Skills & MCP, or to give back a delegation you revoked. It never shows a bare 403.
+
 ## Reading metrics through a personal MCP connection
 
-Register the MCP server in the organization's Operations project and connect your own account. Grant the reviewed dashboard and metric-query tools to Vigil Validator, with read tier 0 and Allow. Select **Each person** on the connection. For unattended collection, give the Vigil workflow agents a standing Operations grant covering that connector under personal MCP delegation.
+Register the MCP server in the organization's Operations project, select **Each person** on the connection, and connect your own account. Review the server and its dashboard and metric-query tools as read-only (tier 0, Allow). Vigil's agents get the server and you get your delegation automatically (*Access with no setup* above).
 
 In the Vigil task setup, add an MCP metric source with the registered server ID, dashboard read tool and range-query tool. For Grafana's official MCP server, use the built-in `grafana_mcp` profile (see *Use Grafana's official MCP server*). Use the standard profile for tools that accept a dashboard UID and return timestamp/value series. Provider packages can register adapters in the Python entry-point group `boss.vigil.metric_profiles`. Install a trusted adapter on the API and workers, then enter its profile name on the source. Adapters translate dashboard definitions, requests and metric results. BOSS checks the account, agent's tool access and live grant at read time.
 
@@ -244,7 +251,7 @@ Most teams already run Grafana in front of Prometheus (or Mimir, Thanos or Victo
    - `query_prometheus`
    - `list_prometheus_label_values`
    - `list_datasources`
-3. **Grant the read tools to the Vigil agents.** Grant those four tools to Vigil Validator. For scheduled runs, give the Vigil workflow agents a standing Operations grant covering this connector (personal MCP delegation). BOSS checks the account, the agent's tool access and the live grant on every read.
+3. **Nothing to grant.** Vigil's agents get the server, and you get your delegation, when you register it or connect your account (*Access with no setup*). BOSS checks the account, the agent's tool access and the live grant on every read.
 4. **Add the metric source.** In Tasks › Signals › **Add a source**, choose **MCP**, the server, and the profile **Grafana MCP**.
    - Press **Detect**. It lists the server's Prometheus datasources, the Grafana default first. Pick one. Its UID is saved as `profile_options.datasource_uid`. It is never read from the environment.
    - The tools are filled in for you: `query_prometheus` reads metrics and `get_dashboard_by_uid` reads dashboards.

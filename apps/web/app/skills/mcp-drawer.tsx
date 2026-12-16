@@ -249,7 +249,7 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
             server.auth?.set && !replacing ? (
               <div className="kit-field" data-testid="kit-mcp-secret-set">
                 <span className="kit-field-label">Token</span>
-                <span className="kit-secret-set">Set, …{server.auth.last4 ?? ""}</span>
+                <span className="kit-secret-set">Set</span>
                 <button type="button" className="kit-link" onClick={() => setReplacing(true)}>Replace</button>
               </div>
             ) : (

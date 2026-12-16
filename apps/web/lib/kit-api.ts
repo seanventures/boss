@@ -179,7 +179,7 @@ export type ConnectorCatalog = {
 };
 
 export type GatewayProfile = { servers: { server_id: string; tools: string[] | null; caps: Record<string, "allow" | "off"> }[] };
-export type GatewayToken = { id: string; label: string | null; last4: string; expires_at: string | null;
+export type GatewayToken = { id: string; label: string | null; set: boolean; expires_at: string | null;
                              revoked_at: string | null; last_used_at: string | null; status: string; created_at: string };
 export type McpGateway = { id: string; name: string; status: string; path: string; profile: GatewayProfile;
                            allowed_actions: string[]; tokens: GatewayToken[]; created_at: string };
@@ -205,7 +205,7 @@ export type McpAuthInput = { type: "none" | "bearer" | "header" | "oauth"; heade
 /** What a call may carry upstream besides its sign-in (BOSSAPP-873). */
 export type ForwardKey = "run_id" | "agent" | "traceparent";
 export type HeadersPolicy = { allow: string[] | null; forward: ForwardKey[];
-                              secret_headers: Record<string, { set: boolean; last4: string | null }> };
+                              secret_headers: Record<string, { set: boolean }> };
 export type HeadersPolicyView = { server_id: string; headers_policy: HeadersPolicy;
                                   forward_choices: { key: ForwardKey; header: string }[] };
 export type HeadersPolicyInput = { allow?: string[] | null; forward?: ForwardKey[];
@@ -252,7 +252,7 @@ export type McpServer = {
   last_checked_at?: string | null; tools: { name: string; description?: string; "x-boss-access"?: "catalog" | "write" | "read" }[];
   tool_policy: Record<string, string>; tool_risk_overrides: Record<string, number>;
   provenance: Record<string, unknown>; publisher: Record<string, unknown>;
-  auth: { type: string; header_name: string | null; set: boolean; last4: string | null;
+  auth: { type: string; header_name: string | null; set: boolean;
           oauth?: { authorization_server?: string; client_id?: string; client_source?: string; scope?: string } };
   credential_policy?: CredentialPolicy; auth_status?: McpAuthStatus | null;
   references?: { custom_steps: { step_key: string; label?: string }[]; skills: { skill_key: string; label?: string }[];

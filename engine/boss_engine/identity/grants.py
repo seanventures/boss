@@ -437,6 +437,34 @@ def clear_guard_cache() -> None:
         _GUARD_CACHE.clear()
 
 
+#: Where a person reads and changes one agent's Passport (its ceiling) in the console.
+PASSPORT_PATH = "/identity/agents/{agent_id}"
+
+
+def ceiling_detail(db: Any, agent_ids: Iterable[str], unusable: Iterable[str]) -> dict[str, Any]:
+    """`exceeds_ceiling`'s detail (v1.5.3): WHICH agents' Passports lack WHAT, each named, with
+    the link to its Passport — never a bare "no agent may ever hold it"."""
+    from sqlalchemy import text
+
+    from . import passports
+
+    perms = sorted(set(unusable))
+    agents: list[dict[str, Any]] = []
+    for agent_id in agent_ids:
+        p = passports.get(agent_id, db=db)
+        missing = sorted(set(perms) - set(p.ceiling if p is not None else ()))
+        if not missing:
+            continue
+        name = db.execute(text("SELECT display_name FROM identity_principals WHERE id = :i"),
+                          {"i": agent_id}).scalar() or agent_id
+        agents.append({"id": agent_id, "name": str(name), "missing": missing,
+                       "passport": PASSPORT_PATH.format(agent_id=agent_id)})
+    first = agents[0] if agents else {}
+    return {"permissions": perms, "agents": agents,
+            "agent": ", ".join(a["name"] for a in agents) or ",".join(agent_ids),
+            "agent_id": first.get("id"), "passport": first.get("passport")}
+
+
 def create_grant(ctx: AuthContext, request: GrantRequest, *, db: Any) -> DelegationGrant:
     from sqlalchemy import text
 
@@ -491,12 +519,11 @@ def create_grant(ctx: AuthContext, request: GrantRequest, *, db: Any) -> Delegat
         if agent_id in request.agent_ids:
             ceilings.append(p.ceiling)
             if len(request.agent_ids) == 1 and not perms <= p.ceiling:
-                raise GrantRefused("exceeds_ceiling", 403, {"agent": agent_id,
-                                                           "permissions": sorted(perms - p.ceiling)})
+                raise GrantRefused("exceeds_ceiling", 403, ceiling_detail(
+                    db, [agent_id], perms - p.ceiling))
     unusable = perms - frozenset().union(*ceilings) if ceilings else perms
     if unusable:
-        raise GrantRefused("exceeds_ceiling", 403, {"agent": ",".join(request.agent_ids),
-                                                   "permissions": sorted(unusable)})
+        raise GrantRefused("exceeds_ceiling", 403, ceiling_detail(db, request.agent_ids, unusable))
     # ...and under the person's own live access at every project.
     for project_id in request.project_ids:
         missing = perms - person_live(db, live_person, project_id)
@@ -741,7 +768,7 @@ def extend_grant(ctx: AuthContext, grant_id: str, days: int, *, db: Any) -> Dele
         ceilings.append(p.ceiling)
     unusable = g.permissions - frozenset().union(*ceilings)
     if unusable:
-        raise GrantRefused("exceeds_ceiling", 403, {"permissions": sorted(unusable)})
+        raise GrantRefused("exceeds_ceiling", 403, ceiling_detail(db, g.agent_ids, unusable))
     new_exp = _now() + timedelta(days=days)
     db.execute(text("UPDATE identity_delegation_grants SET expires_at = :e, reminded_at = NULL WHERE id = :g"),
                {"e": new_exp, "g": g.id})

@@ -118,8 +118,21 @@ export const REFUSAL_WORDS: Readonly<Record<string, (body: Body) => string>> = {
   bad_child_name: () => "Check the child agent's name",
   unknown_agent: (b) => (strOf(b.agent) ? `${strOf(b.agent)} isn't an agent here` : "That agent isn't here"),
   agent_inactive: (b) => (strOf(b.agent) ? `${strOf(b.agent)} is paused or revoked` : "That agent is paused or revoked"),
+  // NAMES THE AGENT AND ITS PASSPORT, WITH THE LINK (v1.5.3): which agent's ceiling lacks what,
+  // and where that Passport is changed — never a bare "no agent may ever hold it".
   exceeds_ceiling: (b) => {
+    const agents = Array.isArray(b.agents)
+      ? (b.agents as unknown[]).filter((a): a is Record<string, unknown> => !!a && typeof a === "object")
+      : [];
+    if (agents.length) {
+      return agents.map((a) => {
+        const missing = listOf(a.missing);
+        return `${strOf(a.name) || strOf(a.id) || "This agent"}'s Passport does not allow ${namesOf(missing)}: change its ceiling at ${strOf(a.passport) || "Identity › Agents"}`;
+      }).join(". ");
+    }
     const perms = listOf(b.permissions);
+    const who = strOf(b.agent);
+    if (perms.length && who) return `${who}'s Passport does not allow ${namesOf(perms)}: change its ceiling in Identity › Agents${strOf(b.passport) ? ` (${strOf(b.passport)})` : ""}`;
     return perms.length ? `No agent picked may ever hold ${namesOf(perms)}` : "Beyond what the agent may ever hold";
   },
   exceeds_your_access: (b) => {
