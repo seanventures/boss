@@ -42,6 +42,8 @@ STEP_S = 300
 WEEK_S = 7 * 86400
 DAY_S = 86400
 COLLECT_ATTEMPTS = 3          # the first try and two retries (DESIGN §3.3)
+#: A query refused for now (``busy``) is tried this many times, backing off 1, 2, 4, 8, 8 s.
+BUSY_ATTEMPTS = 6
 SPARK_PAD_S = 6 * 3600
 SPARK_POINTS = 240
 DRY_RUN_SAMPLE = 3
@@ -364,7 +366,9 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
         if event_check and event_check(sq):
             event_ids.add(sq.id)
         last: Optional[BaseException] = None
-        for attempt in range(max(1, attempts)):
+        tries = max(1, attempts)
+        attempt = 0
+        while attempt < tries:
             try:
                 res = query_pushdown(source, sq, q_start, p_end, step, dims, weekly=False)
                 mine = [s.copy(meta=sq.meta) for s in res.level if (s.key.region in (None, key))]
@@ -377,16 +381,32 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
                 last = error
                 if error.reason in ("auth", "bad_query"):
                     break               # retrying cannot fix a refused credential or a bad query
+                if error.reason == "busy":
+                    # REFUSED FOR NOW (a budget admission another transaction holds, a
+                    # per-minute cap): it clears by itself, so it gets more tries, backing off.
+                    tries = max(tries, BUSY_ATTEMPTS)
             except Exception as error:  # noqa: BLE001 — one signal never stops the region
                 last = error
-            if attempt + 1 < attempts:
-                sleep(min(2.0 ** attempt, 8.0))
+            attempt += 1
+            if attempt < tries:
+                sleep(min(2.0 ** (attempt - 1), 8.0))
         if last is not None:
             reason = getattr(last, "reason", "error")
-            runlog.say(f"query {sq.id} failed · {reason} · "
-                       f"{runlog.clip(getattr(last, 'message', last), 160)}", level="warn", region=key)
-            failed.append({"signal": sq.id, "reason": reason,
-                           "detail": str(getattr(last, "message", last))[:300]})
+            receipt = str(getattr(last, "receipt", "") or "")
+            # EVERY FAILED QUERY HAS A RECEIPT in the run log and the report's coverage: the
+            # signal, the region, the error in words and the invocation it was.
+            from .redact import line as _redact
+
+            # The run log keeps the error in words, redacted; the report (which can be
+            # published) shows only its class and the receipt id (#569 review).
+            detail = _redact(str(getattr(last, "message", last)))
+            runlog.say(f"query {sq.id} failed in {key} after {attempt} "
+                       f"tr{'y' if attempt == 1 else 'ies'} · {reason} · "
+                       f"{runlog.clip(detail, 240)}"
+                       + (f" · receipt {receipt}" if receipt else ""), level="warn", region=key)
+            failed.append({"signal": sq.id, "region": key, "reason": reason,
+                           "detail": detail[:300],
+                           "attempts": attempt, **({"receipt": receipt} if receipt else {})})
     # Pin the region on every series (a source that does not label it still answered for it).
     got = [s if s.key.region == key else replace_key(s, region=key) for s in got]
     got = attach_volume(got, step)
@@ -915,6 +935,13 @@ def validate(folder: Any, scope: Mapping[str, Any], settings: Any, *,
         verdicts = vf.verify(findings, ctx)
         folder.put("validation.checks.jsonl", jsonl(v.as_dict() for v in verdicts))
     open_ = vf.disagreements(verdicts)
+    # A SEV LINE ALREADY SAYS IT IS REAL: a disagreement whose series a confirmed threshold
+    # breach covers in the same window is confirmed here, never put to the agent.
+    from .validator import confirmed_by_threshold
+
+    for v in confirmed_by_threshold(open_, findings, verdicts):
+        verdicts = [v if cur.finding_id == v.finding_id else cur for cur in verdicts]
+    open_ = vf.disagreements(verdicts)
     adjudicated = 0
     tokens, usd = 0, 0.0
     preview = bool(scope.get("dry_run"))
@@ -936,9 +963,17 @@ def validate(folder: Any, scope: Mapping[str, Any], settings: Any, *,
                          else "not connected"))
     folder.put("validation.jsonl", jsonl(v.as_dict() for v in verdicts))
     tally = {k: sum(1 for v in verdicts if v.verdict == k)
-             for k in ("confirmed", "inconclusive", "rejected")}
+             for k in ("confirmed", "inconclusive", "rejected", "context")}
+    from .validator import NOT_AGENT_CHECKED
+
     return {"validated": len(verdicts), "adjudicated": adjudicated, **tally,
             "validator_tokens": tokens, "validator_usd": round(usd, 6),
+            # THE RUN'S VALIDATION BUDGET, shown on the step (v1.5.3).
+            "validator_budget_usd": round(float(settings.validator.budget_usd), 2),
+            "not_agent_checked": sum(1 for v in verdicts if v.label == NOT_AGENT_CHECKED),
+            "settled_without_agent": sum(1 for v in verdicts if not v.adjudicated_by and (
+                v.verdict == "context" or v.note.startswith(("rejected without the agent",
+                                                             "confirmed without the agent")))),
             "changes": len(feed)}
 
 

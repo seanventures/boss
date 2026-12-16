@@ -336,7 +336,9 @@ export function SourceTest({ sourceId }: { sourceId: string }) {
 }
 
 /** Config keys the form rewrites (so an edit never keeps a stale tool name beside a datasource). */
-const EDIT_REPLACED = new Set(["dashboard_tool", "query_tool", "profile_options", "grafana_url"]);
+const EDIT_REPLACED = new Set(["dashboard_tool", "query_tool", "profile_options", "grafana_url", "alternate_source_id"]);
+/** Kinds a direct alternate source may be (a Prometheus-compatible API that answers PromQL itself). */
+const ALTERNATE_KINDS = new Set(["prometheus", "victoriametrics", "mimir", "thanos"]);
 
 export function AddSource({ onDone, defaultProject = "", editing = null }: { onDone: (sourceId: string | null) => void;
   /** BOSS metrics' project, prefilled (the Operations project, where the demo fleet lands): never typed by hand. */
@@ -352,6 +354,9 @@ export function AddSource({ onDone, defaultProject = "", editing = null }: { onD
   const [project, setProject] = useState(str(c.project_id) || defaultProject);
   const [server, setServer] = useState(str(c.server_id));
   const [grafanaUrl, setGrafanaUrl] = useState(str(c.grafana_url));
+  const [alternate, setAlternate] = useState(str(c.alternate_source_id));
+  const others = useVigilRead<{ sources: VigilSource[] }>(kind === "mcp" ? sourcesUrl() : null, 300_000);
+  const alternates = (others.data?.sources ?? []).filter((x) => ALTERNATE_KINDS.has(x.kind) && !x.archived && x.id !== editing?.id);
   const [profile, setProfile] = useState(str(c.profile) || "standard");
   const [dashboardTool, setDashboardTool] = useState(str(c.dashboard_tool));
   const [queryTool, setQueryTool] = useState(str(c.query_tool));
@@ -377,6 +382,7 @@ export function AddSource({ onDone, defaultProject = "", editing = null }: { onD
     setBusy(true);
     const config: Record<string, unknown> = kind === "mcp"
       ? { server_id: server.trim(), profile: profile.trim(), ...(grafanaUrl.trim() ? { grafana_url: grafanaUrl.trim() } : {}),
+          ...(alternate ? { alternate_source_id: alternate } : {}),
           ...(needsDatasource ? { profile_options: { datasource_uid: datasource.trim() } }
             : { dashboard_tool: dashboardTool.trim(), query_tool: queryTool.trim() }) }
       : kind === "boss_floor" ? { project_id: project.trim() } : { base_url: url.trim() };
@@ -427,6 +433,15 @@ export function AddSource({ onDone, defaultProject = "", editing = null }: { onD
             <label className="field">Metric query tool<input className="input" value={queryTool} onChange={e => setQueryTool(e.target.value)} /></label>
           </>}
           <label className="field">Grafana browser URL (optional)<input className="input" type="url" placeholder="https://grafana.example.com" value={grafanaUrl} onChange={e => setGrafanaUrl(e.target.value)} /></label>
+          <div className="field" title="Validation re-reads a finding's window from this direct Prometheus or VictoriaMetrics API (the same PromQL) and compares. Add it as a Prometheus source first."
+               data-testid="vg-source-alternate"><span>Alternate source for validation (optional)</span>
+            {alternates.length ? (
+              <div className="vg-chips">
+                <Chip on={!alternate} testId="vg-source-alternate-none" onClick={() => setAlternate("")}>None</Chip>
+                {alternates.map((x) => <Chip key={x.id} on={alternate === x.id} testId={`vg-source-alternate-${x.id}`} onClick={() => setAlternate(x.id)}>{x.name}</Chip>)}
+              </div>
+            ) : <span className="vg-sub">Add the datasource's own Prometheus or VictoriaMetrics address as a source to use it here.</span>}
+          </div>
         </> : kind === "boss_floor" ? (
           <label className="field" title="The project whose metrics BOSS stores (OTLP, remote write, the demo fleet)"><span>Project</span>
             <input className="input vg-mono" value={project} placeholder="project id" data-testid="vg-source-project" onChange={(e) => setProject(e.target.value)} /></label>

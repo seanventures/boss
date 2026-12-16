@@ -304,6 +304,9 @@ class ValidatorSettings:
     engine: str = DEFAULT_AGENT_ENGINE
     model: str = ""
     adjudicate: bool = True
+    #: What one run may spend on validator agents (v1.5.3). Findings the budget does not reach
+    #: are labelled "not agent-checked" in the report.
+    budget_usd: float = 1.0
 
 
 @dataclass
@@ -592,6 +595,8 @@ class VigilSettings:
                 p.append(f"health.{f}: must be in [0.5, 1)")
         if not 0 <= self.root_cause.auto_severity <= 100:
             p.append("root_cause.auto_severity: must be 0-100")
+        if not 0 <= float(self.validator.budget_usd) <= 1000:
+            p.append("validator.budget_usd: must be 0-1000 (dollars)")
         if not 0 <= self.root_cause.max_per_run <= 50:
             p.append("root_cause.max_per_run: must be 0-50")
         if self.root_cause.budget_usd < 0:

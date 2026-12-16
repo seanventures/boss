@@ -66,6 +66,12 @@ class SourceBadQuery(SourceError):
     reason = "bad_query"
 
 
+class SourceBusy(SourceError):
+    """Refused for now, and it clears by itself (a budget admission held by another
+    transaction, a per-minute cap): retried with backoff, never reported as a bad query."""
+    reason = "busy"
+
+
 # --------------------------------------------------------------------------- #
 # What a source can do, and what it is asked
 # --------------------------------------------------------------------------- #

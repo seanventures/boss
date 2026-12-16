@@ -32,6 +32,17 @@ Verdict: ``rejected`` when coverage or an exclusion disagrees; ``confirmed`` whe
 that ran agrees; ``inconclusive`` when checks disagree. Disagreements are what the validator
 agent adjudicates (``vigil.validator``): it is called for those findings only, and whenever the
 org turns adjudication off they stay inconclusive.
+
+TOKENS ONLY WHERE JUDGEMENT IS NEEDED (v1.5.3, egress evaluation: 163 of 233 findings were
+chronic burns, and 81% of the validator spend went on them). Two cases are settled here, never
+by the agent:
+
+- a finding whose kind the detector itself classes as NOT AN INCIDENT (``NOT_INCIDENTS``: a
+  chronic burn, a weekly pattern shift, a spike) is ``context``: it stays in the report as
+  context, never becomes a problem, and is never queued for the agent;
+- on a SPARSE RATE (a per-second rate under one event a minute at its expected level), a finer
+  re-query whose deviation is REVERSED and a change point somewhere else together mean a
+  5-minute bucket artefact: ``rejected``, deterministically.
 """
 from __future__ import annotations
 
@@ -77,6 +88,9 @@ class Verdict:
     cost: Optional[dict] = None
     #: The validator agent may move the finding's window: {start, end} epoch seconds.
     bounds: Optional[dict] = None
+    #: A label for the report: "not agent-checked" when the run's validation budget ran out
+    #: before the agent reached this finding.
+    label: str = ""
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> "Verdict":
@@ -84,7 +98,7 @@ class Verdict:
                    [Check(str(c.get("check")), str(c.get("result")), str(c.get("detail") or ""))
                     for c in d.get("checks") or []],
                    adjudicated_by=d.get("adjudicated_by"), note=str(d.get("note") or ""),
-                   cost=d.get("cost"), bounds=d.get("bounds"))
+                   cost=d.get("cost"), bounds=d.get("bounds"), label=str(d.get("label") or ""))
 
     def as_dict(self) -> dict:
         out = {"finding_id": self.finding_id, "verdict": self.verdict,
@@ -94,6 +108,8 @@ class Verdict:
             out["cost"] = dict(self.cost)
         if self.bounds is not None:
             out["bounds"] = dict(self.bounds)
+        if self.label:
+            out["label"] = self.label
         return out
 
 
@@ -240,7 +256,7 @@ def check_requery(f: Finding, ctx: Context) -> Check:
         return Check("requery", "agree", f"at {fine.step_s}s the window still deviates "
                                           f"({kept:.0%} of the reported deviation)")
     return Check("requery", "disagree", f"at {fine.step_s}s the deviation is "
-                                        f"{'reversed' if not same_way else f'{kept:.0%}'} of "
+                                        f"{REVERSED if not same_way else f'{kept:.0%}'} of "
                                         "what was reported")
 
 
@@ -602,6 +618,51 @@ def check_exclusions(f: Finding, ctx: Context) -> Check:
                  + (f" ({w.get('reason')})" if w.get("reason") else ""))
 
 
+#: The word the requery check uses for a deviation the other way round (the reject rule reads it).
+REVERSED = "reversed"
+#: Units of a per-second rate (Grafana's names and the usual spellings).
+RATE_UNITS = frozenset({"reqps", "rps", "ops", "opsps", "cps", "iops", "wps", "rate", "persec",
+                        "/s", "short/s", "eps", "mps", "pps"})
+#: A rate under this many events a minute at its expected level is sparse: at a 1-minute step
+#: most buckets hold zero or one event, and a 5-minute bucket's "deviation" is noise.
+SPARSE_EVENTS_PER_MIN = 1.0
+CONTEXT_NOTE = ("a {kind} is context, not an incident (the detector classes it so): settled "
+                "without the agent, kept in the report, never a problem")
+REJECT_NOTE = ("rejected without the agent: on a sparse rate, the finer re-query reverses the "
+               "deviation and the change point is elsewhere (a 5-minute bucket artefact)")
+
+
+def is_sparse_rate(f: Finding, ctx: Context) -> bool:
+    """A per-second rate (a counter's rate, or a rate unit) whose expected level is under
+    ``SPARSE_EVENTS_PER_MIN`` events a minute."""
+    s = ctx.series.get(f.key)
+    meta = s.meta if s is not None else None
+    unit = str(getattr(meta, "unit", "") or "").strip().lower()
+    rate = bool(getattr(meta, "counter", False)) or unit in RATE_UNITS or unit.endswith("/s")
+    if not rate or not math.isfinite(f.expected):
+        return False
+    return abs(float(f.expected)) * 60.0 < SPARSE_EVENTS_PER_MIN
+
+
+def artefact_on_sparse_rate(f: Finding, checks: Sequence[Check], ctx: Context) -> bool:
+    """The deterministic reject: the requery came back reversed AND the change point disagrees,
+    on a sparse rate signal. Reads the checks' own results; queries nothing."""
+    by = {c.check: c for c in checks}
+    rq, cp = by.get("requery"), by.get("changepoint")
+    return (rq is not None and rq.result == "disagree" and f" {REVERSED} " in f" {rq.detail} "
+            and cp is not None and cp.result == "disagree" and is_sparse_rate(f, ctx))
+
+
+def settle(f: Finding, checks: Sequence[Check]) -> tuple[str, str]:
+    """The verdict and note for a finding whose checks are in (no agent): ``context`` for a kind
+    that is not an incident, else :func:`decide`."""
+    from .detect.windows import NOT_INCIDENTS
+
+    if f.kind in NOT_INCIDENTS:
+        return "context", CONTEXT_NOTE.format(kind=f.kind.replace("_", " "))
+    return decide(checks), ""
+
+
 def verify(findings: Sequence[Finding], ctx: Context) -> list[Verdict]:
     """Run every check on every finding; deterministic for the same input."""
     out = []
@@ -609,7 +670,10 @@ def verify(findings: Sequence[Finding], ctx: Context) -> list[Verdict]:
         checks = [check_requery(f, ctx), check_changepoint(f, ctx), check_coverage(f, ctx),
                   check_alternate(f, ctx), check_baseline(f, ctx), check_peers(f, ctx),
                   check_changes(f, ctx), check_exclusions(f, ctx)]
-        out.append(Verdict(f.id, decide(checks), checks))
+        verdict, note = settle(f, checks)
+        if verdict == "inconclusive" and artefact_on_sparse_rate(f, checks, ctx):
+            verdict, note = "rejected", REJECT_NOTE
+        out.append(Verdict(f.id, verdict, checks, note=note))
     return out
 
 

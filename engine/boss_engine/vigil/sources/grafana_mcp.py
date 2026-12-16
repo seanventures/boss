@@ -130,6 +130,25 @@ class GrafanaMcpProfile:
                    "startTime": rfc3339(lo), "endTime": rfc3339(hi), "stepSeconds": step,
                    "queryType": "range"}
 
+    def split_request(self, args: Mapping[str, Any]) -> Optional[list[dict[str, Any]]]:
+        """The two halves of a range request's window (an answer over the point cap), each on
+        the step grid; None when the window is a single step."""
+        from .governed_mcp import split_window
+
+        step = max(1, int(args.get("stepSeconds") or 60))
+
+        def parse(v: str) -> int:
+            return int(datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ")
+                       .replace(tzinfo=timezone.utc).timestamp())
+
+        def render(ts: int) -> str:
+            return rfc3339(ts - ts % step)
+
+        halves = split_window(dict(args), "startTime", "endTime", parse, render)
+        if halves and halves[0]["endTime"] in (args["startTime"], args["endTime"]):
+            return None
+        return halves
+
     def series(self, response: Any, arguments: Mapping[str, Any]) -> dict[str, Any]:
         """``{data: [{metric, values: [[ts, "v"], ...]}]}`` -> ``{series: [{labels, points}]}``.
         NaN and ±Inf samples are left out (a gap, never a value)."""
