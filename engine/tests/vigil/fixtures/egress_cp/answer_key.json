@@ -1,0 +1,49 @@
+[
+ {
+  "id": "A01",
+  "start": "2026-12-08T16:30:00Z",
+  "end": "2026-12-08T17:20:00Z",
+  "ongoing_at_end": false,
+  "region": "us-east",
+  "service": "apigw",
+  "plane": "cp",
+  "hosts": [],
+  "metrics": [
+   "cp_workflow_executions_total{status=\"failed\",workflow=\"provision_listener\"}",
+   "cp_api_requests_total{operation=\"create_listener\",code=~\"5..\"}",
+   "cp_envoy_config_push_total{result=\"rejected\"}",
+   "container_restarts_total"
+  ],
+  "dashboards": [
+   "API GW \u00b7 CP"
+  ],
+  "kind": "cp_bad_deploy",
+  "severity": "sev2",
+  "expected": "report",
+  "maintenance": false,
+  "description": "Bad CP deploy: provision_listener workflows fail ~45%, create_listener returns 5xx, xDS rejects rise; rolled back after 50 min."
+ },
+ {
+  "id": "A03",
+  "start": "2026-12-10T15:12:00Z",
+  "end": "2026-12-10T22:42:00Z",
+  "ongoing_at_end": false,
+  "region": "us-central",
+  "service": "apigw",
+  "plane": "cp",
+  "hosts": [],
+  "metrics": [
+   "cp_workflow_queue_depth",
+   "cp_workflow_queue_oldest_age_seconds",
+   "cp_workflow_executions_total{status=\"succeeded\"}"
+  ],
+  "dashboards": [
+   "API GW \u00b7 CP"
+  ],
+  "kind": "cp_queue_backlog",
+  "severity": "sev3",
+  "expected": "report",
+  "maintenance": false,
+  "description": "Workflow workers stall: queue backlog builds for 6 h to ~380 and oldest item ~1 h, then drains over 90 min."
+ }
+]

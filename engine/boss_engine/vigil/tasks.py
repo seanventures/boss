@@ -1291,10 +1291,13 @@ def union_signals(sets: Sequence[Mapping[str, Any]]) -> tuple[list[dict], list[d
     """The signals of several signal sets as one list, each signal once: two dashboards that
     chart the same query (the same PromQL, the same datasource) are read once, and the signal
     says every set it belongs to (``set_ids``). Each signal keeps its own set's region variable
-    and label. A signal id two sets use for DIFFERENT queries is made unique (``id~2``).
+    and label. A signal id two sets use for DIFFERENT queries is made unique (``id__2``: label-safe, as
+    ids become label values and file names).
     Returns (signals, signal_sets) — the second is the report's sections: id, name, version,
     dashboard_uid and the signal ids of each set, in the task's order."""
     import re as _re
+
+    from .series import DUP_SUFFIX
 
     out: list[dict] = []
     by_key: dict[tuple, dict] = {}
@@ -1325,7 +1328,7 @@ def union_signals(sets: Sequence[Mapping[str, Any]]) -> tuple[list[dict], list[d
             sig_id = base
             while sig_id in ids:
                 n += 1
-                sig_id = f"{base}~{n}"
+                sig_id = f"{base}{DUP_SUFFIX}{n}"
             sig.update(id=sig_id, set_ids=[s["id"]],
                        region_variable=s.get("region_variable") or "region",
                        region_label=s.get("region_label") or "region")

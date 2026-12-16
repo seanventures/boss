@@ -46,10 +46,13 @@ def test_legacy_graph_thresholds_use_op_and_colour_mode():
     assert (t["sev3"], t["sev2"], t["direction"], t["source"]) == (0.5, 1.0, "up", "legacy")
 
 
-def test_a_sev_named_in_the_panel_text_wins_over_colours():
+def test_panel_text_fills_a_line_the_colours_do_not_draw_and_colours_win_on_conflict():
     s = signals()
     q = s["queue-depth-sev2-5000-sev3-2000"].threshold
-    assert (q["sev2"], q["sev3"]) == (5000.0, 2000.0)
+    # the colours draw red at 3000 (Sev2); the text's Sev2 5000 disagrees: colours win, and
+    # the text's Sev3 2000 fills the line the colours do not draw
+    assert (q["sev2"], q["sev3"]) == (3000.0, 2000.0)
+    assert "colours used" in q["why"]
     th = s["throttled-ratio"].threshold       # "orange = Sev2" in the description
     assert th["sev2"] == 0.2 and th["sev3"] is None
 

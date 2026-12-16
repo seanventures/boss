@@ -45,7 +45,7 @@ from typing import Mapping, Optional, Sequence, Union
 import numpy as np
 
 from ..profile import Prepared, prepare
-from ..series import Series, SeriesKey, SignalMeta, resample
+from ..series import Series, SeriesKey, SignalMeta, resample, resolve_units
 from ..settings import ResolvedSettings, VigilSettings
 from ..tz import UTC_NAMES, suggest_timezone, utc_offsets
 from . import baseline_how as bh
@@ -85,11 +85,12 @@ class _Pending:
     traffic_share: float = 0.0
     step_s: int = 300
     notes: list[str] = field(default_factory=list)
-    explained: bool = False      # explained by a weekly pattern shift on the same series
+    explained: bool = False      # explained: by a weekly pattern shift, or a standing breach
     learning: bool = False       # short history: fewer baseline weeks than configured
     sev: Optional[str] = None    # threshold / spike: which Grafana line
     line: Optional[float] = None
     below_threshold: bool = False
+    minor: bool = False          # kept out of the headline (severity at most 44)
 
 
 def _ceil_pts(seconds: float, step: int) -> int:
@@ -163,6 +164,15 @@ class _SeriesRun:
         self.key, self.meta, self.step = s.key, s.meta, s.step_s
         self.t_rep = s.t
         self.kind = s.meta.kind
+        self.primaries = rs.primaries
+        self.error_rate = False
+        if self.kind == "errors" and not errors.is_ratio(s.meta.unit, prep.x, prep.volume) \
+                and "slo" not in rs.explicit.get("errors", ()):
+            # Errors per second (5xx/s, failures/s) are not a share of anything: no error
+            # budget, no binomial test. They get the normal detectors and the panel's lines.
+            self.kind = "other"
+            self.error_rate = True
+            self.primaries = ("baseline_how",)
         self.plan = set(prep.profile.plan)
         st = self.step
         self.merge_gap = _ceil_pts(rs.p("baseline_how", "merge_gap_s"), st)
@@ -171,8 +181,12 @@ class _SeriesRun:
         self.z_open = rs.p("baseline_how", "z_open") * self.scale
         self.z_hold = rs.p("baseline_how", "z_hold") * self.scale
         # bad direction: latency and errors only count upward
-        self.direction = "up_bad" if self.kind in ("latency", "errors") else s.meta.direction
+        self.direction = "up_bad" if (self.kind in ("latency", "errors") or self.error_rate) \
+            else s.meta.direction
         self.notes: list[str] = list(prep.profile.notes)
+        if self.error_rate:
+            self.notes.append("an error rate, not a ratio: scored like any series, without an "
+                              "error budget")
         self.offsets = utc_offsets(tz_name, prep.t)
         self.tz_name = tz_name
         self.traffic_share = traffic_share
@@ -301,6 +315,7 @@ class _SeriesRun:
                                         p=float("nan")))
                 self._explain(out, pr)
         self._mark_below(out)
+        self._trim(out)
         if not learning and rs.on("peers"):
             self.summary = peers_mod.PeerSummary(
                 key=self.key, meta=self.meta, step_s=self.step, t=self.t_rep.copy(),
@@ -330,6 +345,10 @@ class _SeriesRun:
             persistence_pts=None if pers is None else _ceil_pts(pers, self.step))
         out = []
         word = "higher" if lines.direction == "up" else "lower"
+        hist = self.prep.x[:self.prep.n_hist]
+        standing: list[_Pending] = []
+        stats = self._baseline_breaches(lines, hist, n, m, pers)
+        up = lines.direction == "up"
         for c in breaches:
             sev, line = thr.parse_note(c.note)
             mins = (c.e - c.s + 1) * self.step // 60
@@ -340,6 +359,21 @@ class _SeriesRun:
                                              hard=(c.hard,), fdr_on=False, notes=[note],
                                              z=c.score if c.direction == "up" else -c.score),
                                sev=sev, line=line))
+            # A breach clearly deeper or longer than the baseline's usual (p90) breaches is
+            # reported, however often the series is past its line.
+            if not self._within(c, x, stats, lines.first, up):
+                continue
+            if self._standing(lines, line, hist, x):
+                standing.append(out.pop())
+            elif stats["per_week"] >= ROUTINE_PER_WEEK and sev == "sev3":
+                q = out[-1]
+                q.explained = True
+                q.notes.append(
+                    f"routine breach: the baseline weeks have {stats['per_week']:.1f} breaches "
+                    f"of this line a week, and this one is no deeper or longer than those usually are "
+                    f"(p90 peak {stats['peak']:g}); context, not an incident")
+        if standing:
+            out.append(self._standing_finding(standing, lines, hist, x))
         for c in spikes:
             ref = lines.sev2 if lines.sev2 is not None else lines.sev3
             out.append(replace(self._pending(c.direction, c.s, c.e, c.peak,
@@ -351,6 +385,91 @@ class _SeriesRun:
                                              z=c.score if c.direction == "up" else -c.score),
                                sev="sev2" if lines.sev2 is not None else "sev3", line=ref))
         return out
+
+    def _baseline_breaches(self, lines: thr.Lines, hist: np.ndarray, n: int, m: int,
+                           pers: Optional[int]) -> Optional[dict]:
+        """How this signal breaches its own line in its baseline weeks: breaches a week and
+        the p90 of their peaks and of their lengths (conservative: the value at or under the
+        90th percentile, so one outlier week never sets the bar). None without a full baseline
+        week or a breach in it."""
+        weeks = len(hist) * self.step / (7 * 86400)
+        if weeks < 1:
+            return None
+        h = np.asarray(hist, dtype=float)
+        got, _sp = thr.detect(h, lines, n=n, m=m, merge_gap=self.merge_gap,
+                              persistence_pts=None if pers is None else _ceil_pts(pers, self.step))
+        if not got:
+            return None
+        peaks = np.array([float(h[c.peak]) for c in got])
+        lens = np.array([c.e - c.s + 1 for c in got])
+        up = lines.direction == "up"
+        line = lines.first
+        depth = np.abs(peaks - line)
+        # Each baseline week's own deepest and longest breach; the median over weeks is what a
+        # normal week reaches at its worst (one outlier week cannot set it).
+        per = int(round(7 * 86400 / self.step))
+        n_weeks = max(1, int(math.ceil(len(h) / per)))
+        wk = np.array([c.s // per for c in got])
+        week_depth = [float(depth[wk == w].max()) if (wk == w).any() else 0.0
+                      for w in range(n_weeks)]
+        week_len = [int(lens[wk == w].max()) if (wk == w).any() else 0 for w in range(n_weeks)]
+        return {"per_week": len(got) / weeks, "n": len(got),
+                "peak": float(np.percentile(peaks, 90 if up else 10,
+                                            method="lower" if up else "higher")),
+                "depth_p90": float(np.percentile(depth, 90, method="lower")),
+                "length": int(np.percentile(lens, 90, method="lower")),
+                "week_depth": float(np.median(week_depth)),
+                "week_length": float(np.median(week_len))}
+
+    def _within(self, c, x: np.ndarray, stats: Optional[dict], line: float, up: bool) -> bool:
+        """Is this breach like the baseline's own breaches? Its depth past the line and its
+        length each within the larger of WITHIN_MARGIN x the baseline's p90 and what a normal
+        baseline week reaches at its worst (the median over weeks of each week's deepest and
+        longest breach; plus one persistence window for length). Anything deeper or longer is
+        reported: a breach ten times deeper, or a day long, on a series usually past its line."""
+        if stats is None:
+            return False
+        depth = abs(float(x[c.peak]) - line)
+        deep_bar = max(WITHIN_MARGIN * stats["depth_p90"], stats["week_depth"])
+        long_bar = max(WITHIN_MARGIN * stats["length"], stats["week_length"]) \
+            + self.rs.persistence[1]
+        return depth <= deep_bar and (c.e - c.s + 1) <= long_bar
+
+    @staticmethod
+    def _share(lines: thr.Lines, line: float, v: np.ndarray) -> Optional[float]:
+        v = np.asarray(v, dtype=float)
+        ok = np.isfinite(v)
+        if ok.sum() < 12:
+            return None
+        return float(lines.past(v[ok], line).mean())
+
+    def _standing(self, lines: thr.Lines, line: float, hist: np.ndarray, x: np.ndarray) -> bool:
+        """Is the series past this line as a matter of course? Past it for at least
+        STANDING_SHARE of its baseline weeks, and not clearly more often this week (at most
+        1.5x the baseline share and 20 points over it)."""
+        base = self._share(lines, line, hist)
+        now = self._share(lines, line, x)
+        if base is None or now is None or base < STANDING_SHARE:
+            return False
+        return now <= max(1.5 * base, base + 0.2)
+
+    def _standing_finding(self, qs: list[_Pending], lines: thr.Lines, hist: np.ndarray,
+                          x: np.ndarray) -> _Pending:
+        """Breaches of a line the series is usually past, each no deeper and no longer than the
+        baseline's usual (p90) breaches: one standing finding over their span, explained (out
+        of problems, health and the headline). The line is set where the series normally runs;
+        that is alert hygiene, not an incident."""
+        worst = min(qs, key=lambda q: (q.sev or "sev9", -abs(q.z)))
+        line = worst.line
+        base = self._share(lines, line, hist) or 0.0
+        now = self._share(lines, line, x) or 0.0
+        q = replace(worst, start=min(q.start for q in qs), end=max(q.end for q in qs),
+                    explained=True, notes=[
+                        f"standing breach: past the {(worst.sev or '').upper()} line {line:g} "
+                        f"{now:.0%} of this week and {base:.0%} of its baseline weeks: the line "
+                        f"sits where this series normally runs ({len(qs)} breaches folded)"]
+                    + list(self.notes))
+        return q
 
     def _mark_below(self, out: list[_Pending]) -> None:
         lines = self._lines()
@@ -366,6 +485,41 @@ class _SeriesRun:
                 which = "Sev3" if lines.sev3 is not None else "Sev2"
                 q.notes.append(f"below threshold: never reached the {which} line "
                                f"{lines.first:g}")
+                # The team's line is its own definition of bad: a statistical window that
+                # never reaches it is context, never an incident on its own.
+                q.minor = True
+                q.notes.append("below the team's line: context only")
+
+    def _trim(self, out: list[_Pending]) -> None:
+        """A window covers only the span where the series is past its line (a threshold
+        breach) or anomalous (|z| at or past the hold level, in the window's direction): not
+        the look-back, persistence or merge padding around it."""
+        x, t0, st = self.prep.report, int(self.t_rep[0]), self.step
+        lines = self._lines()
+        for q in out:
+            a, b = (q.start - t0) // st, (q.end - t0) // st
+            if b - a < 2:
+                continue
+            if q.kind == "threshold" and lines is not None:
+                bad = lines.past(x[a:b], lines.first)
+            elif q.kind == "anomaly" and self.bl.mode != "none":
+                # a hard rule's window too (a burn-rate page carries its long window's
+                # look-back): it spans where the series is anomalous
+                z = np.asarray(self.cal_z[a:b], dtype=float)
+                if not np.isfinite(z).any():         # errors score on the baseline z
+                    z = np.asarray(self.bl.z[a:b], dtype=float)
+                sign = 1.0 if q.direction == "up" else -1.0
+                with np.errstate(invalid="ignore"):
+                    bad = (sign * z) >= self.z_hold
+            else:
+                continue
+            idx = np.flatnonzero(np.asarray(bad, dtype=bool))
+            if not idx.size:
+                continue
+            ns, ne = t0 + (a + int(idx[0])) * st, t0 + (a + int(idx[-1]) + 1) * st
+            if (ns, ne) != (q.start, q.end):
+                q.start, q.end = ns, ne
+                q.peak_ts = min(max(q.peak_ts, ns), ne - st)
 
     def _explain(self, out: list[_Pending], pr) -> None:
         """Daily windows that merely trace a reshaped week are explained by the pattern shift:
@@ -551,7 +705,7 @@ class _SeriesRun:
         strong = 1.5 * self.z_open * self.bl.strict
         n_rep = len(self.t_rep)
         for cl in ensemble.cluster(cands, self.merge_gap):
-            ensemble.decide(cl, rule=rs.ensemble, primary=rs.primaries,
+            ensemble.decide(cl, rule=rs.ensemble, primary=self.primaries,
                             applicable=max(1, applicable), hard_rules=rs.hard_rules,
                             strong_z=strong, strong_len=2 * self.min_len_eff)
             if not cl.accepted:
@@ -723,6 +877,8 @@ def detect(series_list: Sequence[Series], settings: Optional[VigilSettings] = No
     """
     settings = settings or VigilSettings()
     bmap = _baseline_map(baseline)
+    series_list, based = resolve_units(series_list, list(bmap.values()))
+    bmap = {b.key: b for b in based or ()}
     tiers = tiers or {}
     timezones = timezones or {}
     shares = _traffic_shares(series_list)
@@ -773,13 +929,103 @@ def detect(series_list: Sequence[Series], settings: Optional[VigilSettings] = No
         sug = suspects.get(p.key.region)
         if sug:
             p.notes.append(_suspect_text(sug))
-    findings = _finish(pending, rejected, settings.fdr_q)
+    steps = {s.key: s.step_s for s in series_list}
+    findings = episodes(_finish(pending, rejected, settings.fdr_q), settings, tiers, steps)
     if peers:
         # Peer windows are their own false-discovery family, exactly as in peers_fan_in, so
         # one process and shards + fan-in report the same peer findings.
-        findings = sort_findings(findings + _finish(_peer_pending(summ, peers, settings, tiers),
-                                                    0, settings.fdr_q))
+        findings = sort_findings(findings + episodes(
+            _finish(_peer_pending(summ, peers, settings, tiers), 0, settings.fdr_q),
+            settings, tiers, steps))
     return findings
+
+
+#: A line the series is past for at least this share of its baseline weeks is a standing
+#: condition: its breaches fold into one explained finding (alert hygiene, not incidents).
+STANDING_SHARE = 0.25
+#: A series that breaches its own Sev3 line at least this often a week in its baseline weeks
+#: has routine breaches: one this week no bigger and no longer is context, not an incident.
+ROUTINE_PER_WEEK = 1.0
+#: How far past the baseline's usual (p90) breach a breach may go and still be folded.
+WITHIN_MARGIN = 1.5
+
+#: Which finding speaks for an episode: the team's own line first, then hard limits, trends,
+#: statistics, peers, and standing conditions last.
+EPISODE_PRIORITY = {"threshold": 0, "saturation": 1, "leak": 2, "anomaly": 3, "peer_outlier": 4,
+                    "chronic_burn": 5, "spike": 6}
+
+
+def episodes(findings: Sequence[Finding], settings: VigilSettings,
+             tiers: Optional[Mapping[str, int]] = None,
+             steps: Optional[Mapping[SeriesKey, int]] = None) -> list[Finding]:
+    """One finding per episode: findings on the same series (signal x labels x region) that
+    overlap, or sit within one persistence gap (M points of the noise profile) of each other,
+    become one finding. It spans the whole window and speaks with its strongest evidence: the
+    representative is a threshold breach before a hard limit, a trend, a statistical window and
+    a peer comparison (then the most severe); severity is the highest, the p-value the lowest,
+    and every detector that voted is kept. Weekly pattern shifts are never merged; peer
+    outliers merge only with peer outliers (their own false-discovery family)."""
+    tiers = tiers or {}
+    steps = steps or {}
+    groups: dict[tuple, list[Finding]] = {}
+    out: list[Finding] = []
+    for f in findings:
+        if f.kind == "pattern_shift":
+            out.append(f)
+            continue
+        fam = "peer" if f.kind == "peer_outlier" else "series"
+        # Explained findings (standing, routine, a pattern's trace) never merge with ones that
+        # are not: the episode would take the wrong line or hide a real breach.
+        groups.setdefault((f.key, fam, bool(f.explained)), []).append(f)
+    for (key, _fam, _ex), fs in groups.items():
+        fs = sorted(fs, key=lambda f: (f.start, f.end, f.id))
+        tier = tiers.get(key.region) if key.region is not None else None
+        rs = settings.resolve(key, "other", tier)
+        gap = int(rs.persistence[1]) * int(steps.get(key, 300))
+        cur: list[Finding] = []
+        end = None
+        for f in fs:
+            if cur and f.start <= end + gap:
+                cur.append(f)
+                end = max(end, f.end)
+                continue
+            if cur:
+                out.append(_merge(cur))
+            cur, end = [f], f.end
+        if cur:
+            out.append(_merge(cur))
+    return sort_findings(out)
+
+
+def _merge(fs: list[Finding]) -> Finding:
+    if len(fs) == 1:
+        return fs[0]
+    rep = min(fs, key=lambda f: (EPISODE_PRIORITY.get(f.kind, 9), f.sev or "sev9", -f.severity,
+                                 f.start, f.id))
+    start, end = min(f.start for f in fs), max(f.end for f in fs)
+    detectors: dict[str, float] = {}
+    for f in fs:
+        for k, v in f.detectors.items():
+            detectors[k] = max(detectors.get(k, float("-inf")), v)
+    # The worst line breached speaks: Sev2 before Sev3.
+    thr_f = min((f for f in fs if f.kind == "threshold" and f.sev),
+                key=lambda f: (f.sev, -f.severity, f.start), default=None)
+    kinds = sorted({f.kind for f in fs})
+    notes = list(dict.fromkeys(rep.notes + [n for f in fs if f is not rep for n in f.notes]))
+    notes = notes[:12] + [f"one episode of {len(fs)} findings ({', '.join(kinds)})"]
+    return Finding(
+        id=finding_id(rep.key, start, detectors.keys(), rep.kind), key=rep.key, kind=rep.kind,
+        direction=rep.direction, start=start, end=end, peak_ts=rep.peak_ts,
+        observed=rep.observed, expected=rep.expected, band_lo=rep.band_lo, band_hi=rep.band_hi,
+        z=rep.z, p_value=min(f.p_value for f in fs if math.isfinite(f.p_value))
+        if any(math.isfinite(f.p_value) for f in fs) else rep.p_value,
+        magnitude_rel=rep.magnitude_rel, duration_s=end - start,
+        detectors={k: float(v) for k, v in sorted(detectors.items())},
+        severity=max(f.severity for f in fs), notes=notes,
+        learning_baseline=any(f.learning_baseline for f in fs),
+        explained=all(f.explained for f in fs),
+        sev=thr_f.sev if thr_f else rep.sev, line=thr_f.line if thr_f else rep.line,
+        below_threshold=all(f.below_threshold for f in fs))
 
 
 def _suspect_text(sug: dict) -> str:
@@ -799,8 +1045,9 @@ def peers_fan_in(summaries: Sequence[peers_mod.PeerSummary],
     same, so both paths give identical peer findings.
     """
     settings = settings or VigilSettings()
-    return _finish(_peer_pending(list(summaries), groups, settings, tiers or {}), 0,
-                   settings.fdr_q)
+    steps = {s.key: s.step_s for s in summaries}
+    return episodes(_finish(_peer_pending(list(summaries), groups, settings, tiers or {}), 0,
+                            settings.fdr_q), settings, tiers, steps)
 
 
 def _finish(pending: list[_Pending], rejected: int, q: float) -> list[Finding]:
@@ -854,6 +1101,7 @@ def _peer_pending(summ: list, groups, settings: VigilSettings, tiers) -> list[_P
                             length=c.e - c.s + 1,
                             intensity=fdr.window_intensity(r.z_report, c.s, c.e, c.direction,
                                                            nw.k))
+        below = _never_past_line(it.meta, it.observed[c.s:c.e + 1])
         out.append(_Pending(key=it.key, meta=it.meta, kind="peer_outlier", direction=c.direction,
                             start=int(it.t[c.s]), end=int(it.t[c.e]) + st,
                             peak_ts=int(it.t[c.peak]), observed=_f(it.observed[c.peak]),
@@ -862,7 +1110,30 @@ def _peer_pending(summ: list, groups, settings: VigilSettings, tiers) -> list[_P
                             p=max(pval, fdr.P_MIN), votes={"peers": c.score}, applicable=1,
                             step_s=st,
                             notes=[f"against {r.n_peers - 1} other regions in {r.group}"]))
+        if below:
+            out[-1].below_threshold = True
+            out[-1].notes.append(f"below the team's line: never reached {below}")
     return out
+
+
+def _never_past_line(meta: SignalMeta, values: np.ndarray) -> Optional[str]:
+    """``"the Sev3 line 10"`` when a thresholded signal's ``values`` never reach its first line
+    (peer summaries hold error kinds as ratios: a percent line is compared at /100); None when
+    they do, or the signal has no line."""
+    if meta.sev2 is None and meta.sev3 is None:
+        return None
+    d = meta.threshold_direction or ("down" if meta.direction == "down_bad" else "up")
+    lines = thr.Lines(sev2=meta.sev2, sev3=meta.sev3, direction=d)
+    first = lines.first
+    if first is None:
+        return None
+    if meta.kind == "errors" and (meta.unit or "").strip().lower() in ("%", "percent", "pct"):
+        first = first / 100.0
+    v = np.asarray(values, dtype=float)
+    if lines.past(v, first).any():
+        return None
+    which = "Sev3" if meta.sev3 is not None else "Sev2"
+    return f"the {which} line {lines.first:g}"
 
 
 def _finding(p: _Pending) -> Finding:
@@ -874,7 +1145,7 @@ def _finding(p: _Pending) -> Finding:
     if getattr(p.meta, "client_errors", False) and not p.hard:
         # 4xx: the caller's mistake, weighed below server errors
         sev = int(round(sev * severity.CLIENT_ERROR_WEIGHT))
-    if p.kind in ("pattern_shift", "chronic_burn", "spike") or p.explained:
+    if p.kind in ("pattern_shift", "chronic_burn", "spike") or p.explained or p.minor:
         sev = min(sev, 44)   # a standing condition or a spike: worth knowing, never critical
     if math.isfinite(p.observed) and math.isfinite(p.expected):
         mag = (p.observed - p.expected) / max(abs(p.expected), 1e-12)
