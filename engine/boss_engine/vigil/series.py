@@ -382,3 +382,57 @@ def join_history(baseline: Optional[Series], current: Series) -> tuple[Series, i
         vol = np.concatenate([hv, cv])
     return Series(key=current.key, meta=current.meta, step_s=current.step_s, t=t, v=v,
                   volume=vol), n_hist
+
+
+#: The unit an import gives a panel with no unit whose title or query says it is a share
+#: ("%", "ratio"): whether it runs 0-1 or 0-100 is decided from the values (resolve_units).
+SHARE_UNIT = "share"
+
+
+def resolve_units(series: Sequence[Series], baseline: Optional[Sequence[Series]] = None
+                  ) -> tuple[list[Series], Optional[list[Series]]]:
+    """Settle units that only the values can decide, the same way for every consumer:
+
+    - a ``share`` series is ``percentunit`` when its values (report and baseline) stay in 0-1,
+      ``percent`` when they stay in 0-100, and unitless otherwise;
+    - on a series with no unit (or 0-1 share) whose values stay in 0-1, Sev lines of which one
+      is above 1 (and none above 100) were written as percentages ("Sev2 > 5%, Sev3 > 1%"):
+      they become 0.05 and 0.01.
+
+    Returns new lists; series that need nothing are passed through."""
+    from dataclasses import replace
+
+    base = {s.key: s for s in baseline or () if s is not None}
+    out_s: list[Series] = []
+    metas: dict[SeriesKey, SignalMeta] = {}
+    for s in series:
+        m = s.meta
+        unit = (m.unit or "").strip()
+        if unit not in ("", SHARE_UNIT, "percentunit", "ratio"):
+            out_s.append(s)
+            continue
+        vals = [s.v[np.isfinite(s.v)]]
+        b = base.get(s.key)
+        if b is not None:
+            vals.append(b.v[np.isfinite(b.v)])
+        v = np.concatenate(vals) if vals else np.array([])
+        lo = float(v.min()) if v.size else 0.0
+        hi = float(v.max()) if v.size else 0.0
+        changes: dict = {}
+        if unit == SHARE_UNIT:
+            changes["unit"] = ("percentunit" if lo >= 0 and hi <= 1.0 else
+                               "percent" if lo >= 0 and hi <= 100.0 else None)
+            unit = changes["unit"] or ""
+        if unit in ("", "percentunit", "ratio") and v.size and lo >= 0 and hi <= 1.0:
+            lines = {k: getattr(m, k) for k in ("sev2", "sev3") if getattr(m, k) is not None}
+            if lines and 1.0 < max(lines.values()) <= 100.0:
+                # one line past 1 on a 0-1 series: the lines were written as percentages
+                changes.update({k: v / 100.0 for k, v in lines.items()})
+        if changes:
+            metas[s.key] = replace(m, **changes)
+            s = s.copy(meta=metas[s.key])
+        out_s.append(s)
+    if baseline is None:
+        return out_s, None
+    return out_s, [b.copy(meta=metas[b.key]) if b is not None and b.key in metas else b
+                   for b in baseline]

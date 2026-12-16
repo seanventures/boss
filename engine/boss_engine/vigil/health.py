@@ -87,7 +87,7 @@ from typing import Any, Mapping, Optional, Sequence
 import numpy as np
 
 from .detect.windows import NOT_INCIDENTS, Finding
-from .series import Series
+from .series import Series, resolve_units
 from .settings import HealthSettings, VigilSettings
 
 MODEL_NAME = "standard"
@@ -555,6 +555,7 @@ def compute_units(series_list: Sequence[Series], findings: Sequence[Finding],
     call this on its own series alone; :func:`rollup` joins the shards' units (S4 fan-in, which
     then never needs the raw series)."""
     settings = settings or VigilSettings()
+    series_list = resolve_units(series_list)[0]
     for sk in skills:
         problems = validate_skill(sk)
         if problems:

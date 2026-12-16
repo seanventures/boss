@@ -45,7 +45,7 @@ from typing import Mapping, Optional, Sequence, Union
 import numpy as np
 
 from ..profile import Prepared, prepare
-from ..series import Series, SeriesKey, SignalMeta, resample
+from ..series import Series, SeriesKey, SignalMeta, resample, resolve_units
 from ..settings import ResolvedSettings, VigilSettings
 from ..tz import UTC_NAMES, suggest_timezone, utc_offsets
 from . import baseline_how as bh
@@ -742,6 +742,8 @@ def detect(series_list: Sequence[Series], settings: Optional[VigilSettings] = No
     """
     settings = settings or VigilSettings()
     bmap = _baseline_map(baseline)
+    series_list, based = resolve_units(series_list, list(bmap.values()))
+    bmap = {b.key: b for b in based or ()}
     tiers = tiers or {}
     timezones = timezones or {}
     shares = _traffic_shares(series_list)

@@ -206,3 +206,49 @@ def test_a_single_bucket_blip_is_not_the_changepoint():
     assert vf.check_changepoint(f, ctx).result == "agree"
     raw = vf.change_point(fine.t, fine.v)        # unsmoothed, the blip would win
     assert abs(raw[0] - int(t[40])) <= 300
+
+
+# --- units the values decide, bits, and "m" as million ---------------------------------------
+
+def test_a_unitless_share_panel_reads_its_scale_from_the_values():
+    from boss_engine.vigil.series import resolve_units
+
+    key = SeriesKey("errs", "r1")
+    t = 1_000_000 + 300 * np.arange(10)
+    pct = make_series(key, SignalMeta(kind="errors", unit=gi.share_hint("5xx ratio", ""),
+                                      sev2=5.0, sev3=1.0), 300, t, np.full(10, 2.0))
+    frac = pct.copy(v=np.full(10, 0.02))
+    (p,), _ = resolve_units([pct])
+    (f,), _ = resolve_units([frac])
+    assert p.meta.unit == "percent" and (p.meta.sev2, p.meta.sev3) == (5.0, 1.0)
+    assert f.meta.unit == "percentunit" and (f.meta.sev2, f.meta.sev3) == (0.05, 0.01)
+    assert gi.share_hint("Requests/s", "sum(rate(x[5m]))") is None
+
+
+def test_sev_percent_on_a_unitless_0_1_panel_becomes_a_fraction():
+    from boss_engine.vigil.series import resolve_units
+
+    key = SeriesKey("hit", "r1")
+    t = 1_000_000 + 300 * np.arange(10)
+    s = make_series(key, SignalMeta(kind="other", sev2=5.0), 300, t, np.full(10, 0.3))
+    (r,), _ = resolve_units([s])
+    assert r.meta.sev2 == 0.05
+    big = s.copy(v=np.full(10, 30.0))                 # values past 1: the line stays as written
+    assert resolve_units([big])[0][0].meta.sev2 == 5.0
+
+
+def test_bits_and_bytes_by_case():
+    assert gi.to_panel_unit(2, "Gbps", "bps") == 2e9
+    assert gi.to_panel_unit(2, "Gbps", "Bps") == 2.5e8
+    assert gi.to_panel_unit(4, "Mb", "bytes") == 5e5          # megabits, not megabytes
+    assert gi.to_panel_unit(4, "MB", "bytes") == 4e6
+    assert gi.to_panel_unit(1, "GiB", "bytes") == 1024 ** 3
+    th, _ = gi.text_overrides("Egress (Sev2 < 2 Gbps, Sev3 < 5 Gbps)", unit="bps")
+    assert th == {"sev2": 2e9, "sev3": 5e9}
+
+
+def test_m_is_million_on_count_panels_and_minutes_on_time_panels():
+    assert gi.text_overrides("Requests (Sev2 > 1.5m req, Sev3 > 900k)", unit=None)[0] == \
+        {"sev2": 1.5e6, "sev3": 9e5}
+    assert gi.text_overrides("Requests (Sev2 > 1.5m)", unit="reqps")[0] == {"sev2": 1.5e6}
+    assert gi.text_overrides("Lag (Sev2 > 10 m)", unit="s")[0] == {"sev2": 600}
