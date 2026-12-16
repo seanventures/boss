@@ -46,7 +46,8 @@ def test_an_archived_source_stays_with_its_tasks_and_no_new_task_picks_it(client
     t = client.get(f"/v1/vigil/tasks/{task['id']}").json()["task"]
     assert t["source"] == {"id": src["id"], "name": "Floor", "archived": True}
     d = {**t["definition"], "name": "Weekly health v2"}
-    assert client.put(f"/v1/vigil/tasks/{task['id']}", json={"definition": d}).status_code == 200
+    assert client.put(f"/v1/vigil/tasks/{task['id']}", json={"definition": d,
+                                                            "expected_version": t["version"]}).status_code == 200
     # A new task cannot pick it.
     refused = client.post("/v1/vigil/tasks", json={"definition": {
         "name": "New", "signal_set_id": sset["id"], "source_id": src["id"], "region_selector": {"all": True}}})
@@ -73,7 +74,8 @@ def test_a_task_is_archived_out_of_the_list_and_getting_started_and_restored_pau
     assert client.get("/v1/vigil/getting-started").json()["counts"]["tasks"] == before - 1
     # An archived task neither runs nor changes.
     assert client.post(f"/v1/vigil/tasks/{task['id']}/run", json={}).status_code == 409
-    assert client.put(f"/v1/vigil/tasks/{task['id']}", json={"definition": t["definition"]}).status_code == 409
+    assert client.put(f"/v1/vigil/tasks/{task['id']}", json={"definition": t["definition"],
+                                                            "expected_version": t["version"]}).status_code == 409
     back = client.post(f"/v1/vigil/tasks/{task['id']}/restore").json()["task"]
     assert back["status"] == "paused" and back["schedule"]["enabled"] is False
     assert client.get("/v1/vigil/getting-started").json()["counts"]["tasks"] == before
@@ -106,4 +108,4 @@ def test_discovery_never_drops_new_regions_into_a_catch_all(client, org, store):
     assert regs["xx-new-2"]["groups"] == ["Newly discovered"]
     assert regs["xx-new-3"]["groups"] == ["All other regions"]
     assert client.post("/v1/vigil/regions/discover", json={"values": ["xx-new-4"],
-                                                           "into": {"group": "Nope"}}).status_code == 422
+                                                           "into": {"group": "Nope"}}).status_code == 404

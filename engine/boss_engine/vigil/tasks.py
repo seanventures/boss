@@ -368,7 +368,8 @@ def resolve_skills(connection: Any, org_id: str, refs: Any) -> list[dict[str, An
 
 
 def validate_definition(connection: Any, org_id: str, definition: Mapping[str, Any],
-                        *, keep_source: Optional[str] = None) -> dict[str, Any]:
+                        *, keep_source: Optional[str] = None, see: bool = True
+                        ) -> dict[str, Any]:
     """A task definition, checked field by field and normalised (defaults filled)."""
     from . import regions as rg
     from . import settings_store as ss
@@ -399,6 +400,19 @@ def validate_definition(connection: Any, org_id: str, definition: Mapping[str, A
     sel = d.get("region_selector")
     if not isinstance(sel, Mapping) or not sel:
         raise TaskError("region_selector says which regions: groups, tiers, include, or all")
+    if not see:
+        # A caller who may not see restricted groups cannot name one, or a region only a
+        # restricted group holds: the same 404 as a group that does not exist (#565 review).
+        shown = {g["name"] for g in rg.list_groups(connection, org_id, may_see_restricted=False)}
+        named = {str(x) for x in (sel.get("groups") or []) if isinstance(sel.get("groups"), list)}
+        visible = {r["key"] for r in rg.list_regions(connection, org_id, may_see_restricted=False)}
+        everywhere = {r["key"] for r in rg.list_regions(connection, org_id,
+                                                        may_see_restricted=True)}
+        included = {str(x) for x in (sel.get("include") or [])
+                    if isinstance(sel.get("include"), list)}
+        # Any group this caller cannot see, hidden or missing, is the same 404: never a hint.
+        if named - shown or (included & everywhere) - visible:
+            raise TaskError("no such group", 404)
     try:
         resolved = rg.resolve_selector(connection, org_id, sel, may_see_restricted=True)
     except rg.RegionError as error:
@@ -795,10 +809,10 @@ def _link_standing(connection: Any, project_id: str, schedule_id: str, ctx: Any,
 
 
 def create_task(connection: Any, app_settings: Any, org_id: str, definition: Mapping[str, Any],
-                *, actor: str) -> dict[str, Any]:
+                *, actor: str, see: bool = True) -> dict[str, Any]:
     from . import operations
 
-    d = validate_definition(connection, org_id, definition)
+    d = validate_definition(connection, org_id, definition, see=see)
     project = operations.ensure(connection, app_settings, org_id, actor=actor)
     tid = f"vt_{uuid.uuid4().hex[:16]}"
     connection.execute(text(
@@ -820,7 +834,8 @@ def create_task(connection: Any, app_settings: Any, org_id: str, definition: Map
 
 
 def update_task(connection: Any, org_id: str, task_id: str, definition: Mapping[str, Any], *,
-                actor: str, expected_version: Optional[int] = None) -> dict[str, Any]:
+                actor: str, expected_version: Optional[int] = None,
+                see: bool = True) -> dict[str, Any]:
     """A new version of the definition (the old one stays, restorable)."""
     connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
                        {"k": f"vigil.task:{task_id}"})
@@ -833,7 +848,7 @@ def update_task(connection: Any, org_id: str, task_id: str, definition: Mapping[
         raise TaskError(f"the task was changed (now version {task['version']}); reload it", 409)
     d = validate_definition(connection, org_id, definition,
                             keep_source=str((task.get("definition") or {}).get("source_id") or "")
-                            or None)
+                            or None, see=see)
     version = task["version"] + 1
     connection.execute(text(
         "INSERT INTO vigil_task_versions (task_id, version, definition, created_by) "
@@ -1626,7 +1641,7 @@ def reports(connection: Any, org_id: str, task_id: str, *, period_start: Any = N
 def discover_regions(connection: Any, app_settings: Any, org_id: str, source_id: str, *,
                      label: str = "region", match: Optional[str] = None,
                      exclude: tuple[str, ...] = (), into: Optional[Mapping[str, Any]] = None,
-                     preview: bool = False) -> dict[str, Any]:
+                     preview: bool = False, see: bool = True) -> dict[str, Any]:
     """Region discovery through a configured source (label_values), into the catalogue."""
     from . import regions as rg
     from . import sources_config as sc
@@ -1634,6 +1649,7 @@ def discover_regions(connection: Any, app_settings: Any, org_id: str, source_id:
 
     src = sc.build(connection, app_settings, org_id, source_id)
     values = found(src, label, match, exclude=exclude)
-    return {**rg.discover(connection, org_id, lambda: values, into=into, preview=preview),
+    return {**rg.discover(connection, org_id, lambda: values, into=into, preview=preview,
+                          see=see),
             "label": label,
             "values": len(values)}

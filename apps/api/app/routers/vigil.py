@@ -112,7 +112,8 @@ class GroupPatch(BaseModel):
 
 class SettingsBody(BaseModel):
     settings: dict[str, Any] = Field(default_factory=dict)
-    #: The version the editor read; a save over a newer one is refused (409).
+    #: The version the editor read; a save over a newer one is refused (409). Required on PUT
+    #: (428 without it); not used on create.
     expected_version: Optional[int] = None
 
 
@@ -449,7 +450,8 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         try:
             with begin(engine) as c:
                 return regions.discover(c, org, lambda: body.values, into=body.into,
-                                        preview=body.preview)
+                                        preview=body.preview,
+                                        see=_restricted_ok(request, c, org))
         except Exception as error:  # noqa: BLE001
             _fail(error)
 
@@ -968,7 +970,8 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
                 return tasks.discover_regions(c, settings(), org, body.source_id,
                                               label=body.label, match=body.match,
                                               exclude=tuple(body.exclude), into=body.into,
-                                              preview=body.preview)
+                                              preview=body.preview,
+                                              see=_restricted_ok(request, c, org))
         except SourceError as error:
             raise HTTPException(status_code=502, detail=error.message) from None
         except Exception as error:  # noqa: BLE001
@@ -1057,7 +1060,8 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         try:
             with begin(engine) as c:
                 return {"task": tasks.create_task(c, settings(), org, body.definition,
-                                                  actor=_who(request))}
+                                                  actor=_who(request),
+                                                  see=_restricted_ok(request, c, org))}
         except Exception as error:  # noqa: BLE001
             _fail(error)
 
@@ -1078,11 +1082,17 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
     @permit(P.VIGIL_MANAGE, scope=Scope.org())
     def update_task(request: Request, task_id: str, body: TaskBody) -> dict[str, Any]:
         org = _org(request)
+        if body.expected_version is None:
+            # A save always names the version it was read at, so it never overwrites a newer
+            # one unseen (#565 review). GET /tasks/{id} gives it as `version`.
+            raise HTTPException(status_code=428, detail="expected_version is required: send the "
+                                "task's version as you read it (GET /v1/vigil/tasks/{id} → version)")
         try:
             with begin(engine) as c:
                 return {"task": tasks.update_task(c, org, task_id, body.definition,
                                                   actor=_who(request),
-                                                  expected_version=body.expected_version)}
+                                                  expected_version=body.expected_version,
+                                                  see=_restricted_ok(request, c, org))}
         except Exception as error:  # noqa: BLE001
             _fail(error)
 

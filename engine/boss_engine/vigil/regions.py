@@ -645,29 +645,41 @@ def discovered_group_name(now: Optional[float] = None) -> str:
     return f"Discovered {day:%Y-%m-%d}"
 
 
-def _destination(connection: Any, org_id: str, into: Optional[Mapping[str, Any]]
-                 ) -> dict[str, Any]:
+def _destination(connection: Any, org_id: str, into: Optional[Mapping[str, Any]], *,
+                 see: bool = True) -> dict[str, Any]:
     """Where new regions go: ``{"group": name}`` (an existing group the person picked),
     ``{"holding": true}`` (the "Newly discovered" group), ``{"new_group": name}``, or by default
     a new group "Discovered <date>". Never a group's catch-all rule the person did not pick."""
     into = dict(into or {})
-    known = {g["name"]: g for g in list_groups(connection, org_id, may_see_restricted=True)}
+    every = {g["name"]: g for g in list_groups(connection, org_id, may_see_restricted=True)}
+    # A caller who may not see restricted groups (``see``) meets one as if it did not exist: the
+    # same 404 as a missing group, never its rule or its existence (#565 review).
+    known = {n: g for n, g in every.items() if see or not g.get("restricted")}
+
+    def shown(d: dict[str, Any]) -> dict[str, Any]:
+        return d if see else {k: v for k, v in d.items() if k != "restricted"}
+
     if into.get("group"):
         name = _group_name(into["group"])
         if name not in known:
-            raise RegionError(f"no region group {name}: pick an existing group, or create one")
+            raise RegionError("no such group", 404)
         g = known[name]
-        return {"group": name, "create": False, "rule": (g.get("rule") or {}).get("kind"),
-                "restricted": bool(g.get("restricted"))}
+        return shown({"group": name, "create": False, "rule": (g.get("rule") or {}).get("kind"),
+                      "restricted": bool(g.get("restricted"))})
     name = HOLDING_GROUP if into.get("holding") else _group_name(
         into.get("new_group") or discovered_group_name())
+    if name in every and name not in known:
+        # The name belongs to a group this caller cannot see: refused without saying why.
+        raise RegionError("that group name cannot be used: pick another", 409)
     g = known.get(name)
-    return {"group": name, "create": g is None, "rule": ((g or {}).get("rule") or {}).get("kind"),
-            "restricted": bool((g or {}).get("restricted"))}
+    return shown({"group": name, "create": g is None,
+                  "rule": ((g or {}).get("rule") or {}).get("kind"),
+                  "restricted": bool((g or {}).get("restricted"))})
 
 
 def discover(connection: Any, org_id: str, label_values: Callable[[], Iterable[Any]], *,
-             into: Optional[Mapping[str, Any]] = None, preview: bool = False) -> dict:
+             into: Optional[Mapping[str, Any]] = None, preview: bool = False,
+             see: bool = True) -> dict:
     """Upsert the regions a source reports. `label_values` is any callable returning the label's
     values: strings (`"us-east-1"`) or objects `{key, display_name?, labels?}` (the sources slice
     passes Prometheus/Grafana label_values; a test passes a list). Known keys get `last_seen_at`
@@ -698,7 +710,7 @@ def discover(connection: Any, org_id: str, label_values: Callable[[], Iterable[A
         items.append((key, str(body.get("display_name") or key).strip()[:200] or key, labels))
     existing = {r["key"] for r in _all_regions(connection, org_id)}
     fresh = sorted({k for k, _d, _l in items if k not in existing})
-    dest = _destination(connection, org_id, into)
+    dest = _destination(connection, org_id, into, see=see)
     if len(existing) + len(fresh) > MAX_REGIONS:
         raise RegionError(f"an org has at most {MAX_REGIONS} regions")
     if preview:
