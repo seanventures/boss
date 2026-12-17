@@ -10,7 +10,7 @@ import pytest
 
 from boss_engine.vigil import annotations as an
 from boss_engine.vigil import grafana_import as gi
-from boss_engine.vigil.detect.windows import Finding
+from boss_engine.vigil.detect.windows import Finding, hard_from_notes
 from boss_engine.vigil.group import group
 from boss_engine.vigil.series import SeriesKey
 from boss_engine.vigil.settings import VigilSettings
@@ -23,14 +23,15 @@ HOST = "us-west-dp-lb-03"
 
 
 def F(signal, start, end, region="us-west", host=HOST, severity=60, kind="threshold",
-      sev="sev3", notes=()):
+      sev="sev3", notes=(), hard=None):
     labels = (("host", host),) if host else ()
     return Finding(id=f"{signal}{start}{region}{host}", key=SeriesKey(signal, region, labels=labels),
                    kind=kind, direction="up", start=start, end=end, peak_ts=start, observed=20.0,
                    expected=5.0, band_lo=0.0, band_hi=6.0, z=6.0, p_value=1e-6,
                    magnitude_rel=1.0, duration_s=end - start, detectors={"threshold": 6.0},
                    severity=severity, sev=sev, line=5.0 if sev == "sev3" else 20.0,
-                   notes=list(notes))
+                   notes=list(notes),
+                   hard=hard_from_notes(notes) if hard is None else hard)
 
 
 def _scope(query='sum by (host) (increase(container_restarts_total{service="lb"}[1h]))'):
@@ -275,3 +276,35 @@ def test_a_window_naming_a_restricted_region_never_appears():
 
 def test_planned_is_not_a_default_maintenance_word():
     assert "planned" not in VigilSettings().annotations.maintenance_words
+
+
+def test_a_merged_episode_with_a_hard_finding_stays_a_problem_whatever_its_notes():
+    from boss_engine.vigil.detect.suite import episodes
+
+    many = [f"note {i}" for i in range(15)]
+    first = F("rps", W0 + 300, W0 + 1800, sev=None, kind="anomaly", notes=many)
+    hard = F("rps", W0 + 1500, W1, sev=None, kind="anomaly",
+             notes=many + ["hard rule: drop_to_zero"])
+    (ep,) = episodes([first, hard], VigilSettings())
+    assert ep.hard and not any(n.startswith("hard rule:") for n in ep.notes)   # note trimmed
+    wins, _ = an.windows([_org(["maintenance", "us-west"], "Patch night")], VigilSettings(),
+                         an.known_values([ep], _scope()))
+    assert an.mark([ep], wins, _scope()) == {} and not ep.explained
+    assert "(kept, hard rule)" in ep.notes[-1] and group([ep]).problems
+
+
+def test_the_hard_flag_round_trips_and_a_sev3_line_is_not_hard():
+    from boss_engine.vigil.detect.windows import hard_from_notes, is_hard
+
+    f = F("rps", W0, W1, sev=None, kind="anomaly", notes=["hard rule: burn_rate_page"])
+    d = f.to_dict()
+    assert Finding.from_dict(d).hard
+    d.pop("hard")                                    # stored before the field existed
+    assert Finding.from_dict(d).hard
+    assert not is_hard(("threshold_sev3",)) and is_hard(("threshold_sev3", "drop_to_zero"))
+    assert not hard_from_notes(["hard rule: threshold_sev3"])
+    sev3 = F("restarts", W0 + 300, W1, notes=["hard rule: threshold_sev3"])
+    assert not sev3.hard
+    wins, _ = an.windows([_org(["maintenance", "us-west"], "Patch night")], VigilSettings(),
+                         an.known_values([sev3], _scope()))
+    assert an.mark([sev3], wins, _scope()) and sev3.explained       # a Sev3 line folds

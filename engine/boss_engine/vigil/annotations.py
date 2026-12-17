@@ -410,6 +410,7 @@ def mark(findings: Sequence[Any], wins: Sequence[dict[str, Any]], scope: Mapping
 
 
 def never_folded(f: Any) -> bool:
-    """A Sev2 breach or a hard finding (burn-rate page, traffic to zero, a floor) is never
-    folded into a maintenance window."""
-    return f.sev == "sev2" or any(str(n).startswith("hard rule:") for n in f.notes or ())
+    """A Sev2 breach or a hard finding (burn-rate page, traffic to zero, a floor: the
+    structured ``Finding.hard``, which survives an episode merge) is never folded into a
+    maintenance window."""
+    return f.sev == "sev2" or bool(getattr(f, "hard", False))

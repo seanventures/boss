@@ -14,7 +14,7 @@ import hashlib
 import json
 import math
 from dataclasses import dataclass, field
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 import numpy as np
 
@@ -55,6 +55,10 @@ class Finding:
     sev: Optional[str] = None
     line: Optional[float] = None
     below_threshold: bool = False
+    # A hard rule fired that is not a Grafana line: a burn-rate page, traffic to zero, a
+    # saturation limit or throttling (detect/severity.HARD_FLOORS). Structured, so it survives
+    # an episode merge (notes are trimmed there); a planned-maintenance window never folds it.
+    hard: bool = False
 
     def sort_key(self) -> tuple:
         """Most severe first, then earliest, then by series and kind; ids break any tie."""
@@ -71,7 +75,7 @@ class Finding:
                 "severity": self.severity, "notes": list(self.notes),
                 "learning_baseline": self.learning_baseline, "explained": self.explained,
                 "sev": self.sev, "line": _f(self.line) if self.line is not None else None,
-                "below_threshold": self.below_threshold}
+                "below_threshold": self.below_threshold, "hard": self.hard}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Finding":
@@ -88,7 +92,22 @@ class Finding:
                    learning_baseline=bool(d.get("learning_baseline", False)),
                    explained=bool(d.get("explained", False)), sev=d.get("sev"),
                    line=None if d.get("line") is None else float(d["line"]),
-                   below_threshold=bool(d.get("below_threshold", False)))
+                   below_threshold=bool(d.get("below_threshold", False)),
+                   hard=bool(d["hard"]) if "hard" in d else hard_from_notes(d.get("notes")))
+
+
+def is_hard(rules: Any) -> bool:
+    """Do these hard rules include one that is not a Grafana line (``threshold_sev2/3``)?"""
+    return any(not str(r).strip().startswith("threshold_") for r in rules or () if str(r).strip())
+
+
+def hard_from_notes(notes: Any) -> bool:
+    """For findings stored before ``hard`` was a field: read their "hard rule: ..." note."""
+    for n in notes or ():
+        n = str(n)
+        if n.startswith("hard rule:") and is_hard(n.split(":", 1)[1].split(",")):
+            return True
+    return False
 
 
 def _f(x: float) -> Optional[float]:
