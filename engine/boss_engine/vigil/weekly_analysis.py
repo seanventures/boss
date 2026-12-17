@@ -37,10 +37,45 @@ def kg_terms(doc):
     return sorted(t for t in terms if t)
 
 
-def packet(doc):
+#: How much of each evidence family the review is given. ``full`` is the first try; ``small``
+#: is the one retry after a review that failed (the egress DP tasks: 46 problems, 420 records,
+#: 184 KB, and the CLI engine timed out after 240 s on its one turn). What is left out is
+#: COUNTED in the packet's summary (``omitted``), never silently dropped.
+LIMITS = {
+    "full": {"problems": 15, "findings": 60, "events": 40, "trends": 60, "tickets": 40,
+             "upstream": 20, "changes": 20, "bytes": 80_000},
+    "small": {"problems": 6, "findings": 25, "events": 15, "trends": 20, "tickets": 15,
+              "upstream": 8, "changes": 10, "bytes": 40_000},
+}
+
+
+def _problems_by_severity(doc):
+    probs = doc["problems"]
+    allp = [p for kind in ("new", "ongoing", "recurring") for p in probs.get(kind) or []]
+    return sorted(allp, key=lambda p: (-int(p.get("severity") or 0), str(p.get("id"))))
+
+
+def omitted(doc, size="full"):
+    """What a packet of ``size`` leaves out, counted (the model is told; the report says so)."""
+    lim = LIMITS[size]
+    probs = _problems_by_severity(doc)
+    trends = doc.get("weekly_trends") or []
+    out = {"problems": max(0, len(probs) - lim["problems"]),
+           "trends": max(0, len(trends) - lim["trends"]),
+           "events": max(0, len(doc.get("observed_events") or []) - lim["events"]),
+           "tickets": max(0, len(doc.get("incidents") or []) - lim["tickets"])}
+    return {k: v for k, v in out.items() if v}
+
+
+def packet(doc, size="full"):
     """Bound each evidence family separately; references resolve only to artifacts of this run.
     It holds only this run's report, so in an unrestricted run no restricted region or ticket
-    reaches the model (impact.drop_restricted removed them before the report was built)."""
+    reaches the model (impact.drop_restricted removed them before the report was built).
+
+    BOUNDED BY ``size`` (``LIMITS``): the most severe problems and their findings first, the
+    largest weekly changes first, then each family capped, and the whole cut back to its byte
+    budget, least important family first."""
+    lim = LIMITS[size]
     rows = {}
     def add(key, row, names, url=None):
         item = {k: row[k] for k in names if row.get(k) not in (None, "", [], {})}
@@ -48,30 +83,36 @@ def packet(doc):
             item["url"] = url
         rows[key] = item
 
-    probs = doc["problems"]
-    for group in ("new", "ongoing", "recurring"):
-        for problem in probs[group]:
-            card = problem.get("root_cause")
-            if isinstance(card, dict) and card.get("cause"):
-                add("rca/" + str(problem["id"]), card, ("cause", "first_failure", "impact",
-                    "confidence", "suggested_fix", "status"))
-    findings = [f for kind in ("new", "ongoing", "recurring") for p in probs[kind] for f in p["findings"]]
-    findings.extend(doc.get("pattern_shifts", []))
+    top = _problems_by_severity(doc)[:lim["problems"]]
+    for problem in top:
+        card = problem.get("root_cause")
+        if isinstance(card, dict) and card.get("cause"):
+            add("rca/" + str(problem["id"]), card, ("cause", "first_failure", "impact",
+                "confidence", "suggested_fix", "status"))
     thresholds = doc.get("threshold_breaches") or {}
-    findings.extend(thresholds.get("breaches", []))
+    # Sev lines crossed first, then the top problems' findings (most severe problem first).
+    findings = list(thresholds.get("breaches", []))
+    findings.extend(f for p in top for f in p["findings"])
     findings.extend(thresholds.get("spikes", []))
+    findings.extend(doc.get("pattern_shifts", []))
     by_id = {}
     for f in findings:
         if f.get("id"):
             by_id.setdefault(f["id"], {}).update(f)
-    for f in list(by_id.values())[:120]:
+    for f in list(by_id.values())[:lim["findings"]]:
         add("finding/" + str(f["id"]), f, ("signal", "signal_title", "region", "start", "end", "kind",
             "verdict", "observed", "expected", "peak", "peak_at", "line", "unit", "duration_s"),
             f.get("grafana_url"))
-    for i, row in enumerate(doc.get("observed_events", [])[:100]):
+    for i, row in enumerate(doc.get("observed_events", [])[:lim["events"]]):
         add(f"event/{i+1}", row, ("region", "signal_title", "positive_buckets", "first_ts",
                                   "last_ts", "peak", "peak_ts"), row.get("grafana_url"))
-    for i, t in enumerate(doc.get("weekly_trends", [])[:100]):
+    trends = list(enumerate(doc.get("weekly_trends", []), start=1))
+    # The largest changes first (days out of range, then the size of the change); each keeps
+    # its own number, so a reference reads the same whatever was left out.
+    trends.sort(key=lambda it: (-int(it[1].get("excursion_days") or 0),
+                                -abs(float(it[1].get("change_pct") or 0)), it[0]))
+    for n, t in trends[:lim["trends"]]:
+        i = n - 1
         add(f"trend/{i+1}", t, ("signal", "signal_title", "region", "current", "previous", "unit", "coverage",
                                 "change_pct", "excursion_days", "excursion_slots", "excursion_first", "excursion_last"),
             t.get("excursion_url") or t.get("grafana_url"))
@@ -84,20 +125,39 @@ def packet(doc):
                     t.get(bound + "_url"))
     incidents = sorted(doc.get("incidents", []), key=lambda t: (
         not t.get("reported_impact"), not t.get("reported_cause"), t.get("severity") or 9, t["key"]))
-    for t in incidents[:100]:
+    for t in incidents[:lim["tickets"]]:
         add("ticket/" + t["key"], t, ("title", "regions", "created_at", "started_at", "ended_at",
             "reported_impact", "reported_cause", "mitigation", "metric_matches", "channel"), t.get("url"))
         for name in ("alarm_checks", "entity_matches", "window_evidence"):
             if t.get(name):
                 rows["ticket/" + t["key"]][name] = [{k: v for k, v in item.items() if k != "grafana_url"}
                                                   for item in t[name][:3]]
-    for t in (doc.get("upstream_review") or {}).get("rows", [])[:40]:
+    for t in (doc.get("upstream_review") or {}).get("rows", [])[:lim["upstream"]]:
         add("upstream/" + t["key"], t, ("title", "regions", "roles", "support", "created_at"), t.get("url"))
-    for i, change in enumerate(doc.get("changes", [])[:40]):
+    for i, change in enumerate(doc.get("changes", [])[:lim["changes"]]):
         add(f"change/{i+1}", change, ("at", "title", "service", "region", "kind"), change.get("url"))
     for c in doc.get("appendix", {}).get("coverage", []):
         rows["coverage/" + c["region"]] = {"signals": c.get("signals"), "failed": len(c.get("signals_failed") or []),
                                            "collected_series": c.get("series"), "skipped_series": len(c.get("skipped") or [])}
+    return _within(rows, lim["bytes"])
+
+
+#: What is cut first when a packet is still over its byte budget (least important first).
+_CUT_ORDER = ("upstream/", "event/", "trend/", "ticket/", "change/", "finding/")
+
+
+def _within(rows, budget):
+    import json as _json
+
+    def size():
+        return len(_json.dumps(rows, default=str))
+
+    for prefix in _CUT_ORDER:
+        if size() <= budget:
+            break
+        keys = [k for k in rows if k.startswith(prefix)]
+        while keys and size() > budget:
+            rows.pop(keys.pop())
     return rows
 
 
@@ -220,36 +280,84 @@ def validated(answer, records):
     return out
 
 
+def _facts(doc, records, size):
+    return {"period": doc["period"], "findings": {
+        "records": {k: {n: v for n, v in row.items() if n != "url"} for k, row in records.items()},
+        "omitted": omitted(doc, size),
+        "reverse_ticket_counts": doc.get("ticket_validation", {}).get("counts", {}),
+        "coverage_notes": [*(doc.get("ticket_coverage") or {}).get("notes", []),
+                           *(doc.get("upstream_review") or {}).get("notes", [])],
+        "scope": ("Selected findings and incident excerpts: the most severe problems and the "
+                  "largest changes. 'omitted' counts what was left out; an omitted record does "
+                  "not establish absence.")}}
+
+
+def _failed(review):
+    """A review that did not produce stories because the RUN failed or answered nothing usable
+    (a timeout, an engine error, no stories) — worth one smaller retry."""
+    return review.get("status") == "incomplete" and not review.get("dropped")
+
+
+def _why_failed(connection, project, key, review):
+    row = jobs.find(connection, project, key) or {}
+    err = str(row.get("error") or "").strip()
+    return (err or str(review.get("reason") or "")).replace("\n", " ")[:240]
+
+
 def generate(connection, app_settings, project, run_id, doc, rc):
+    """The weekly review: one agent run on the full (bounded) packet; if that run FAILS (a
+    timeout, an engine error, no usable stories), ONE retry on the small packet; then the
+    review, or why there is none — never silent (egress DP: 46 problems, the CLI timed out at
+    240 s, and the report said only "the agent run ended 'failed'")."""
     from ..services.workflow_capability_runner import CapabilityWaitError
     from .rootcause import ESTIMATE_USD
-    records = packet(doc)
-    if not any(not k.startswith("coverage/") for k in records):
+    import json as _json
+
+    full, small = packet(doc, "full"), packet(doc, "small")
+    if not any(not k.startswith("coverage/") for k in full):
         return {"status": "unavailable", "reason": "No metric or ticket evidence was collected for the weekly review."}
     # Its own key family (":weekly:"), so its spend is its own step's in the run's cost
     # breakdown; it shares the root-cause budget (spent_on both).
-    key = run_id + ":weekly:review"
-    state = jobs.state(connection, project, key, FIELDS)
-    if state["status"] == "ended":
-        return validated(state["answer"], records)
-    if state["status"] == "none":
-        spent = (jobs.spent_on(connection, project, run_id + ":rc:")["usd"]
-                 + jobs.spent_on(connection, project, run_id + ":weekly:")["usd"])
-        if spent + ESTIMATE_USD > rc.budget_usd:
-            return {"status": "unavailable", "reason": "The configured RCA budget cannot admit the weekly review."}
-        try:
-            jobs.admit(connection, app_settings, project, key=key, role="root_cause", engine=rc.engine,
-                       model=rc.model, ask=ASK, facts={"period": doc["period"], "findings": {
-                           "records": {k: {n: v for n, v in row.items() if n != "url"}
-                                       for k, row in records.items()},
-                           "reverse_ticket_counts": doc.get("ticket_validation", {}).get("counts", {}),
-                           "coverage_notes": [*(doc.get("ticket_coverage") or {}).get("notes", []),
-                                              *(doc.get("upstream_review") or {}).get("notes", [])],
-                           "scope": "Selected findings and incident excerpts. An omitted record does not establish absence."}},
-                       produces=FIELDS, max_steps=2,
-                       kg_scope=kg_terms(doc))
-        except jobs.EngineBusy:
-            pass
-        except AgentError as error:
-            return {"status": "unavailable", "reason": str(error)[:300]}
-    raise CapabilityWaitError("Waiting for Vigil's weekly evidence review", wait_seconds=jobs.WAIT_SECONDS, kind="agent_run")
+    attempts = ((run_id + ":weekly:review", full, "full"),
+                (run_id + ":weekly:review:small", small, "small"))
+    said = []
+    for key, records, size in attempts:
+        state = jobs.state(connection, project, key, FIELDS)
+        if state["status"] == "ended":
+            review = validated(state["answer"], records)
+            review["packet"] = {"size": size, "records": len(records),
+                                "bytes": len(_json.dumps(records, default=str)),
+                                "omitted": omitted(doc, size)}
+            if not _failed(review):
+                if said:
+                    review["retried"] = "; ".join(said)
+                return review
+            said.append(f"the {size} review ({len(records)} records, "
+                        f"{review['packet']['bytes'] // 1000} KB) failed: "
+                        f"{_why_failed(connection, project, key, review)}")
+            continue
+        if state["status"] == "none":
+            spent = (jobs.spent_on(connection, project, run_id + ":rc:")["usd"]
+                     + jobs.spent_on(connection, project, run_id + ":weekly:")["usd"])
+            if spent + ESTIMATE_USD > rc.budget_usd:
+                why = "The configured RCA budget cannot admit the weekly review."
+                if said:
+                    why = (f"The weekly review is incomplete: {'; '.join(said)}; no retry: "
+                           "the RCA budget cannot admit one.")
+                return {"status": "unavailable" if not said else "incomplete", "reason": why[:500]}
+            try:
+                jobs.admit(connection, app_settings, project, key=key, role="root_cause",
+                           engine=rc.engine, model=rc.model, ask=ASK,
+                           facts=_facts(doc, records, size), produces=FIELDS, max_steps=2,
+                           kg_scope=kg_terms(doc))
+            except jobs.EngineBusy:
+                pass
+            except AgentError as error:
+                return {"status": "unavailable", "reason": str(error)[:300]}
+        raise CapabilityWaitError("Waiting for Vigil's weekly evidence review"
+                                  + (" (a smaller retry)" if said else ""),
+                                  wait_seconds=jobs.WAIT_SECONDS, kind="agent_run")
+    from .redact import line
+
+    return {"status": "incomplete",
+            "reason": line("The weekly review is incomplete: " + "; ".join(said) + ".")[:500]}
