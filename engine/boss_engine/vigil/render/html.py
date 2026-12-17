@@ -141,6 +141,9 @@ def _problem(p: Mapping[str, Any]) -> str:
            if t.get("reasons") else "") + "</li>"
         for t in p.get("tickets") or [])
     rc_html = root_cause_html(p.get("root_cause"))
+    if p.get("during_maintenance"):
+        rc_html = (f'<p class="muted">During planned maintenance: '
+                   f'{_e("; ".join(p["during_maintenance"]))}</p>') + rc_html
     rows = "".join(
         f"<tr><td>{_e(f['region'])}</td><td>{_e(f['service'])}</td><td>{_e(f['signal'])}</td>"
         f"<td>{_e(f['kind'])} {_e(f['direction'])}</td><td>{weekly.window(f)}</td>"
@@ -174,6 +177,8 @@ def render(doc: Mapping[str, Any]) -> str:
         out.append('<div class="banner">Dry run on a sample of regions: not published.</div>')
     if doc.get("summary"):
         out.append(f"<p>{_e(doc['summary'])}</p>")
+    if doc.get("maintenance_headline"):
+        out.append(f"<p><b>Planned maintenance:</b> {_e(doc['maintenance_headline'])}.</p>")
 
     # 1. Fleet health
     out.append("<h2>Fleet health</h2><div class=\"row\">")
@@ -310,6 +315,19 @@ def render(doc: Mapping[str, Any]) -> str:
 
     # Keep method, coverage and actions with the scores they explain.
     out.append('<details id="coverage"><summary>Review notes and collection coverage</summary>')
+    maint = doc.get("planned_maintenance") or []
+    if maint:
+        out.append(f"<h3>Planned maintenance ({len(maint)})</h3><ul>" + "".join(
+            f"<li>{_e(m['start'])} to {_e(m['end'])} · {_e(', '.join(m['scope']))}: "
+            f"{_e(m['title'])}"
+            + (f' <span class="muted">· {m["folded"]} finding(s) kept as context '
+               f'({_e(", ".join(m["folded_signals"][:5]))})</span>' if m["folded"] else "")
+            + (f' <span class="muted">· {m["kept"]} kept as problems (Sev2 or a hard rule)'
+               "</span>" if m["kept"] else "")
+            + (f' <span class="muted">· {_e(m["why"])}</span>' if m.get("why") else "")
+            + "</li>" for m in maint) + "</ul>")
+    if (doc.get("appendix") or {}).get("annotations"):
+        out.append(f'<p class="muted">{_e(doc["appendix"]["annotations"])}</p>')
     for key, heading in (("changes", "Changes in the period"), ("alert_hygiene", "Alert hygiene")):
         if doc.get(key):
             out.append(f"<h3>{heading}</h3><ul>" + "".join(

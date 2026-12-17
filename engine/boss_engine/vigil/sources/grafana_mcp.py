@@ -43,6 +43,9 @@ QUERY_TOOL = "query_prometheus"
 DASHBOARD_TOOL = "get_dashboard_by_uid"
 LABEL_TOOL = "list_prometheus_label_values"
 DATASOURCES_TOOL = "list_datasources"
+#: Grafana annotations (mcp-grafana ``get_annotations``: dashboardUid, tags, matchAny, from, to
+#: in epoch ms, type "annotation" | "alert", limit).
+ANNOTATIONS_TOOL = "get_annotations"
 #: Grafana-managed alert rules (mcp-grafana ``alerting_rules_read``: operation list | get).
 ALERT_RULES_TOOL = "alerting_rules_read"
 #: At most this many rule pages, and full rules fetched, per dashboard import.
@@ -234,6 +237,34 @@ class GrafanaMcpProfile:
         if not isinstance(response, Mapping):
             raise SourceBadQuery(f"{ALERT_RULES_TOOL}: the answer is not a rule")
         return {k: v for k, v in response.items() if k != "alerts"}
+
+    # ── annotations (planned maintenance, deploys) ────────────────────────────────────────
+    @staticmethod
+    def annotations_request(dashboard_uid: Optional[str], tags: Optional[list],
+                            match_any: bool, start: int, end: int, limit: int = 500
+                            ) -> tuple[str, dict[str, Any]]:
+        args: dict[str, Any] = {"from": int(start) * 1000, "to": int(end) * 1000,
+                                "type": "annotation", "limit": int(limit)}
+        if dashboard_uid:
+            args["dashboardUid"] = str(dashboard_uid)
+        if tags:
+            args["tags"] = [str(t) for t in tags]
+            args["matchAny"] = bool(match_any)
+        return ANNOTATIONS_TOOL, args
+
+    @staticmethod
+    def annotations(response: Any) -> list[dict[str, Any]]:
+        err = _error_of(response)
+        if err:
+            raise SourceBadQuery(f"{ANNOTATIONS_TOOL}: {err}")
+        rows = response
+        if isinstance(response, Mapping):
+            rows = response.get("Payload", response.get("annotations", response.get("data")))
+        if rows is None:
+            return []
+        if not isinstance(rows, list):
+            raise SourceBadQuery(f"{ANNOTATIONS_TOOL}: the answer has no list of annotations")
+        return [dict(r) for r in rows if isinstance(r, Mapping)]
 
     # ── datasources (the source form's Detect) ────────────────────────────────────────────
     @staticmethod

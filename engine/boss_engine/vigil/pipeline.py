@@ -778,6 +778,22 @@ def _rounded(xs: Sequence[Optional[float]]) -> list[Optional[float]]:
     return [None if x is None or not math.isfinite(x) else float(f"{x:.6g}") for x in xs]
 
 
+def apply_annotations(folder: Any, scope: Mapping[str, Any], findings: Sequence[Any]
+                      ) -> int:
+    """Planned-maintenance windows (``annotations.json``, read by the fan-in step) mark the
+    findings inside them on their scope as context (vigil/annotations.mark), before grouping:
+    they never form a problem. Records what each window folded. Returns how many."""
+    from . import annotations as an
+
+    doc = read_json(folder, "annotations.json")
+    if not doc or not doc.get("windows"):
+        return 0
+    wins = [dict(w, folded=[]) for w in doc["windows"]]
+    got = an.mark(findings, wins, scope)
+    folder.put("annotations.json", dumps({**doc, "windows": wins}))
+    return sum(len(v) for v in got.values())
+
+
 def fan_in(folder: Any, scope: Mapping[str, Any], settings: Any, *,
            previous: Optional[Sequence[Mapping]] = None) -> dict[str, Any]:
     """Peers across each group, every finding into problems, health with its heatmap and
@@ -799,6 +815,7 @@ def fan_in(folder: Any, scope: Mapping[str, Any], settings: Any, *,
     groups = {g: ks for g, ks in groups.items() if len(ks) >= 2}
     peers = peers_from_summaries(folder, collected, settings, groups, tiers)
     findings = sort_findings(findings + peers)
+    maint = apply_annotations(folder, scope, findings)
     folder.put("findings.jsonl", jsonl(f.to_dict() for f in findings))
 
     # Only the series findings sit on are read (for who-moved-first), never the whole fleet.
@@ -832,7 +849,8 @@ def fan_in(folder: Any, scope: Mapping[str, Any], settings: Any, *,
 
     health = health_from_summaries(folder, scope, collected, regions, settings)
     folder.put("health.json", dumps(health))
-    return {"findings": len(findings), "peer_findings": len(peers), "problems": len(problems),
+    return {"findings": len(findings), "peer_findings": len(peers), "maintenance_folded": maint,
+            "problems": len(problems),
             "resolved": len(resolved), "regions_collected": len(collected),
             "traffic": region_traffic(folder, scope, collected),
             "fleet_grade": (health.get("fleet") or {}).get("grade"),
@@ -1154,7 +1172,8 @@ def render(folder: Any, scope: Mapping[str, Any], *, version: int, expires_at: s
                    resolved=grouped.get("resolved") or [],
                    findings=[f.to_dict() for f in findings], verdicts=verdicts,
                    sparklines=sparks, impact=read_json(folder, "impact.json") or {},
-                   root_causes=rcas, dry_run=bool(scope.get("dry_run")), run=run)
+                   root_causes=rcas, dry_run=bool(scope.get("dry_run")), run=run,
+                   maintenance=read_json(folder, "annotations.json") or {})
     analysis = read_json(folder, "weekly-analysis.json")
     if analysis is None and review_week:
         analysis = review_week(doc)

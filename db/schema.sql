@@ -19485,6 +19485,9 @@ CREATE TABLE IF NOT EXISTS vigil_signal_sets (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (org_id, id)
 );
+-- The dashboard's annotation queries (built-in and tag ones): what a run reads for planned
+-- maintenance and deploys. Empty: imported before they were recorded.
+ALTER TABLE vigil_signal_sets ADD COLUMN IF NOT EXISTS annotations JSONB NOT NULL DEFAULT '[]'::jsonb;
 
 -- A Vigil task: what it covers and when it runs. Its definition is versioned
 -- (vigil_task_versions); its schedule is a workflow_schedules row in the org's Operations project.
