@@ -89,6 +89,14 @@ def analysis_html(review):
     if review.get("status") not in ("completed", "partial"):
         return "<p><b>Weekly model review unavailable.</b> " + e(review.get("reason")) + "</p>"
     out = ["<h2>What happened this week</h2><p>" + e(review["summary"]) + "</p>"]
+    if review.get("retried"):
+        # The first try failed and a smaller one was made: said.
+        out.append('<p class="muted"><b>Reviewed on a smaller packet.</b> ' + e(review["retried"]) + "</p>")
+    left = (review.get("packet") or {}).get("omitted") or {}
+    if left:
+        out.append('<p class="muted">The review read the most severe problems and the largest '
+                   "changes; not given to it: " + e(", ".join(f"{n} {k}" for k, n in left.items()))
+                   + ". They are all in the sections below.</p>")
     if review.get("status") == "partial":
         # SAID, NEVER SILENT: which stories the review left out and why.
         out.append('<p class="muted"><b>Partial review.</b> ' + e(review.get("reason")) + "</p>")
