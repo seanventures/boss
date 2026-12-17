@@ -76,6 +76,9 @@ class SignalMeta:
     # 4xx: the caller's mistake. Weighed below server errors in severity and never read as
     # (un)availability.
     client_errors: bool = False
+    # A context panel (top-N, inventory counts: grafana_import ``informational``): its
+    # statistical windows are context, never a problem; a line drawn on it still counts.
+    informational: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
