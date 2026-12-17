@@ -86,9 +86,12 @@ def story_html(item):
 def analysis_html(review):
     if not review:
         return ""
-    if review.get("status") != "completed":
+    if review.get("status") not in ("completed", "partial"):
         return "<p><b>Weekly model review unavailable.</b> " + e(review.get("reason")) + "</p>"
     out = ["<h2>What happened this week</h2><p>" + e(review["summary"]) + "</p>"]
+    if review.get("status") == "partial":
+        # SAID, NEVER SILENT: which stories the review left out and why.
+        out.append('<p class="muted"><b>Partial review.</b> ' + e(review.get("reason")) + "</p>")
     out.extend(story_html(item) for item in review["stories"])
     out.append('<p class="muted">Vigil RCA model · ' + e(review.get("model") or review.get("engine"))
                + ' · Agent run ' + e(review.get("agent_run_id")) + '</p>')
@@ -222,7 +225,7 @@ def findings(doc, snapshot=None, *, storage=False):
                 if t.get("mitigation"):
                     g["observations"].append("<b>Recorded mitigation</b> · " + e(t["mitigation"]))
     review = doc.get("weekly_analysis")
-    if review and review.get("status") == "completed":
+    if review and review.get("status") in ("completed", "partial"):
         unassigned = []
         for story in review["stories"]:
             refs = (ref["ref"].split("/") for ref in story["sources"])

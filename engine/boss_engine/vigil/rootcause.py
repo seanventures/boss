@@ -40,6 +40,16 @@ import time
 from typing import Any, Mapping, Optional, Sequence
 
 SCHEMA = "vigil_root_cause.v1"
+
+
+def kg_scope_of(scope: Mapping[str, Any]) -> list[str]:
+    from .agents import kg_scope_of as _of
+
+    return _of(scope)
+#: What a card says when the task has no change feed (no deploys, releases, PRs or maintenance
+#: to read): the cause it names can only explain the symptom.
+NO_FEED_CAVEAT = ("No change feed is configured for this task, so this cause is a symptom-level "
+                  "explanation: the deploy or change behind it could not be checked.")
 #: A change this long before a problem starts is offered as context.
 CHANGE_LEAD_S = 24 * 3600
 #: What one investigation is assumed to cost before it runs (for the budget check) when the
@@ -63,13 +73,66 @@ def cards_of(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
             for c in (doc.get("problems") or {}).get(k) or []]
 
 
-def select(doc: Mapping[str, Any], settings: Any) -> list[str]:
-    """The problems a run investigates automatically (most severe first)."""
+def _threshold_backed(card: Mapping[str, Any]) -> bool:
+    """A problem a Sev line backs: one of its findings is a threshold breach (or carries a Sev)."""
+    return any(f.get("kind") == "threshold" or f.get("sev") for f in card.get("findings") or []
+               if isinstance(f, Mapping))
+
+
+def _candidates(doc: Mapping[str, Any], settings: Any) -> list[dict[str, Any]]:
+    """The problems eligible for an automatic root cause, BEST FIRST: threshold-backed before
+    the rest, then the most severe; then DISTINCT ones first — a problem on the same signals in
+    the same regions as one already picked goes after every problem that is not (so the cap is
+    not spent three times on one incident's echoes)."""
+    def marker(c: Mapping[str, Any]) -> bool:
+        rc = c.get("root_cause")
+        return isinstance(rc, Mapping) and rc.get("status") == NOT_INVESTIGATED
+
     cards = [c for c in cards_of(doc) if c.get("verdict") in ("confirmed", "inconclusive")
-             and not c.get("root_cause")]
-    cards.sort(key=lambda c: (-int(c["severity"]), c.get("region_tier", 3), c["id"]))
-    auto = [c["id"] for c in cards if c["severity"] >= settings.root_cause.auto_severity]
-    return auto[:int(settings.root_cause.max_per_run)]
+             and (not c.get("root_cause") or marker(c))
+             and c["severity"] >= settings.root_cause.auto_severity]
+    cards.sort(key=lambda c: (0 if _threshold_backed(c) else 1, -int(c["severity"]),
+                              c.get("region_tier", 3), c["id"]))
+    seen: list[tuple[frozenset, frozenset]] = []
+    first, echoes = [], []
+    for c in cards:
+        sig = (frozenset(c.get("signals") or ()), frozenset(c.get("regions") or ()))
+        echo = any(sig[0] and sig[0] <= s and sig[1] & r for s, r in seen)
+        (echoes if echo else first).append(c)
+        seen.append(sig)
+    return first + echoes
+
+
+def select(doc: Mapping[str, Any], settings: Any) -> list[str]:
+    """The problems a run investigates automatically (``_candidates``), at most
+    ``root_cause.max_per_run``."""
+    return [c["id"] for c in _candidates(doc, settings)][:int(settings.root_cause.max_per_run)]
+
+
+def left_out(doc: Mapping[str, Any], settings: Any) -> list[str]:
+    """The eligible problems the cap leaves out (listed as "not investigated (cap N)")."""
+    return [c["id"] for c in _candidates(doc, settings)][int(settings.root_cause.max_per_run):]
+
+
+#: A problem eligible for an automatic root cause that the run did not investigate (the cap, or
+#: the budget): its card says so, and Investigate runs it on demand.
+NOT_INVESTIGATED = "not_investigated"
+
+
+def mark_not_investigated(folder: Any, pid: str, why: str) -> bool:
+    """Write the "not investigated" card for ``pid`` unless it has a card already. True when
+    written (the report is rendered again so it shows)."""
+    from . import pipeline as pl
+
+    path = f"rca/{pl.fs_name(pid)}.json"
+    if isinstance(pl.read_json(folder, path), dict):
+        return False
+    folder.put(path, pl.dumps({"schema": SCHEMA, "problem_id": pid, "status": NOT_INVESTIGATED,
+                               "summary": f"Not investigated ({why}).", "agent_reason": why,
+                               "cause": "", "first_failure": "", "impact": "", "evidence": [],
+                               "confidence": None, "suggested_fix": "", "cost": None,
+                               "generated_at": int(time.time())}))
+    return True
 
 
 # ── context ───────────────────────────────────────────────────────────────────────────────────
@@ -143,7 +206,10 @@ def context_for(connection: Any, folder: Any, scope: Mapping[str, Any],
     skills = list((scope.get("health_model") or {}).get("skills") or [])
     services = list(problem.get("services") or [])
     start, end = int(problem["start"]), int(problem["end"])
-    feed = (pl.read_json(folder, "changes.json") or {}).get("changes") or []
+    feed_doc = pl.read_json(folder, "changes.json") or {}
+    feed = feed_doc.get("changes") or []
+    # Older runs did not record it: a feed with events was one.
+    has_feed = bool(feed_doc.get("configured", bool(feed)))
     # The changes around the window, those naming the problem's services or regions FIRST
     # (acceptance D-11: a leak's release must reach the agent).
     regions = set(problem.get("regions") or [])
@@ -160,6 +226,8 @@ def context_for(connection: Any, folder: Any, scope: Mapping[str, Any],
         match = bool((svc & set(services)) or (reg & regions))
         if (svc and not svc & set(services) and "*" not in svc) and not match:
             continue                                   # another service's change
+        if not svc and not match and str(c.get("source") or "") == "boss:deployment_runs":
+            continue                   # a deploy of an app that is not this task's: not its scope
         changes.append({**dict(c), "matches_problem": match})
     changes.sort(key=lambda c: (not c["matches_problem"], int(c.get("at") or 0)))
     logs = pl.read_json(folder, f"logs/{pl.fs_name(problem['id'])}.json")
@@ -198,6 +266,8 @@ def context_for(connection: Any, folder: Any, scope: Mapping[str, Any],
         "logs": ({k: logs.get(k) for k in ("templates", "samples", "events", "sources")}
                  if logs else {"note": "no log source is named in the health skill"}),
         "changes": changes[:30],
+        "change_feed": ({"configured": True, "events_in_window": len(changes)} if has_feed else
+                        {"configured": False, "note": NO_FEED_CAVEAT}),
         "hypotheses": hyps,
         "investigate": _skill_context(skills, services),
         "tickets": tickets,
@@ -266,6 +336,9 @@ def card_from(answer: Any, problem: Mapping[str, Any], facts: Mapping[str, Any],
         "agent_reason": "" if complete else str(getattr(answer, "reason", "") or ""),
         "agent_run_status": str(getattr(answer, "status", "") or ""),
         "cause": cause, "first_failure": first, "impact": impact,
+        # HONEST ABOUT WHAT IT COULD SEE: with no change feed, the cause is the symptom's.
+        **({"caveat": NO_FEED_CAVEAT}
+           if not (facts.get("change_feed") or {"configured": True}).get("configured") else {}),
         "summary": " → ".join(x for x in (cause, first, impact) if x)
                    or f"no root cause: {getattr(answer, 'reason', '') or 'the agent gave none'}",
         "evidence": _clean_evidence(f.get("evidence")),
@@ -299,7 +372,12 @@ ASK = ("ROOT CAUSE. Find the root cause of this validated Operation Vigil proble
        "(vigil_hypotheses), the health skill's investigation context (vigil_investigate: repos, "
        "runbooks, owners, hosts by reference), and the matched tickets (vigil_tickets). Use the "
        "knowledge graph (kg_blast_radius, kg_callers, kg_precedent) and the read-only metric "
-       "tools (vigil_series, vigil_requery) when they help. Reach a host only through the MCP "
+       "tools (vigil_series, vigil_requery) when they help. Name the CHANGE behind it (a deploy, "
+       "release, merged PR or config change from vigil_changes) when the evidence shows one, not "
+       "only the failing component; when vigil_change_feed says no change feed is configured, say "
+       "the cause is symptom-level. Work only from this task's scope: its services, signals, "
+       "regions and health skills. The knowledge graph also holds other tasks' history: use a "
+       "node only if it is one of this task's services or signals. Reach a host only through the MCP "
        "server or host-registry entry it names. Answer: cause, first_failure, impact (one "
        "sentence each, cause -> first failure -> impact), evidence (a list of {kind, ref, "
        "title}: report anchors, change links, log templates, tickets), confidence (0-1) and "
@@ -379,12 +457,14 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
     weekly = jobs.spent_on(connection, project_id, f"{scope.get('vigil_run_id')}:weekly:")
     spent = {**spent, "usd": float(spent["usd"]) + float(weekly["usd"])}  # one root-cause budget
     pending, done, skipped, reused, out_cards = [], [], [], [], {}
+    marked: list[str] = []
     for pid in problem_ids:
         if pid not in problems or pid not in cards:
             skipped.append({"problem_id": pid, "why": "no such problem in this report"})
             continue
         existing = pl.read_json(folder, f"rca/{pl.fs_name(pid)}.json")
-        if isinstance(existing, dict) and existing.get("problem_id") == pid:
+        if isinstance(existing, dict) and existing.get("problem_id") == pid \
+                and existing.get("status") != NOT_INVESTIGATED:
             out_cards[pid] = existing
             reused.append(pid)
             continue
@@ -403,6 +483,9 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
                                 "why": f"the root-cause budget (${rc.budget_usd:.2f}) would be "
                                        f"exceeded (${spent['usd']:.2f} spent); investigate it "
                                        "on demand"})
+                if mark_not_investigated(folder, pid,
+                                         f"root-cause budget ${rc.budget_usd:.2f} used"):
+                    marked.append(pid)
                 continue
         facts = context_for(connection, folder, scope, problems[pid], cards[pid], hashes)
         runlog.say(f"root cause {pid} · investigating on {rc.engine}{' (' + rc.model + ')' if rc.model else ''}"
@@ -411,7 +494,7 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
             st = jobs.step(connection, app_settings, project_id, key=key, role="root_cause",
                            engine=rc.engine, model=rc.model, ask=ASK, facts=facts,
                            produces=list(FIELDS), skills=health_skill_keys(scope),
-                           max_steps=MAX_STEPS, actor=actor)
+                           max_steps=MAX_STEPS, actor=actor, kg_scope=kg_scope_of(scope))
         except Exception as error:  # noqa: BLE001 — the card says why; the run goes on
             runlog.say(f"root cause {pid} · could not run · {runlog.error_words(error)}",
                        level="error", problem=pid)
@@ -435,7 +518,7 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
         done.append(pid)
     spent = jobs.spent_on(connection, project_id, f"{scope.get('vigil_run_id')}:rc:")
     return {"pending": pending, "investigated": done, "reused": reused, "cards": out_cards,
-            "skipped": skipped, "spent_usd": spent["usd"], "tokens": spent["tokens"],
+            "skipped": skipped, "marked": marked, "spent_usd": spent["usd"], "tokens": spent["tokens"],
             "engine": rc.engine, "model": rc.model}
 
 
@@ -490,7 +573,8 @@ def rerender(connection: Any, folder: Any, scope: Mapping[str, Any], run: Mappin
 
 
 def run_step(connection: Any, app_settings: Any, folder: Any, scope: Mapping[str, Any],
-             auto: Sequence[str], *, run: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+             auto: Sequence[str], *, run: Optional[Mapping[str, Any]] = None,
+             render_anyway: bool = False) -> dict[str, Any]:
     """ROOT_CAUSE (``vigil.root_cause``): one pass (``investigate``). While any agent run is
     still going the step WAITS (``CapabilityWaitError``: it holds no lease and runs no agent);
     when all have ended the report is re-rendered once, as the next version, if any root cause
@@ -511,8 +595,9 @@ def run_step(connection: Any, app_settings: Any, folder: Any, scope: Mapping[str
                            "root_cause_tokens": got["tokens"], "status": "succeeded"}
     # ONLY A NEW ROOT CAUSE MAKES A NEW REPORT VERSION (acceptance D-10); a retried step that
     # found its cards already written does not render again.
-    if any((got["cards"].get(pid) or {}).get("status") == "proposed"
-           for pid in got["investigated"]):
+    if render_anyway or got.get("marked") or any(
+            (got["cards"].get(pid) or {}).get("status") == "proposed"
+            for pid in got["investigated"]):
         out.update(rerender(connection, folder, scope,
                             run or {"vigil_run_id": folder.manifest.run_id,
                                     "workflow_run_id": scope.get("workflow_run_id") or ""}))
@@ -574,7 +659,7 @@ def on_demand(connection: Any, app_settings: Any, org_id: str, run_id: str, prob
         return None
     job = {"kind": "investigate", "org_id": org_id, "run_id": run_id, "problem_id": problem_id,
            "engine": rc.engine, "model": rc.model, "actor": actor,
-           "skills": health_skill_keys(scope)}
+           "skills": health_skill_keys(scope), "kg_scope": kg_scope_of(scope)}
     try:
         rid = jobs.admit(connection, app_settings, str(row["project_id"]), key=key,
                          role="root_cause", engine=rc.engine, model=rc.model, ask=ASK,
@@ -613,7 +698,8 @@ def finish_investigation(engine_db: Any, app_settings: Any, job: Mapping[str, An
                        engine=str(job.get("engine") or ""), model=str(job.get("model") or ""),
                        ask=ASK, facts={}, produces=list(FIELDS),
                        skills=list(job.get("skills") or []), max_steps=MAX_STEPS,
-                       actor=str(job.get("actor") or "vigil"), job=job)
+                       actor=str(job.get("actor") or "vigil"), job=job,
+                       kg_scope=list(job.get("kg_scope") or []))
         if st["status"] != "ended":
             return
         folder = runs.amend_open(c, app_settings, str(job["run_id"]))

@@ -947,7 +947,8 @@ def validate(folder: Any, scope: Mapping[str, Any], settings: Any, *,
              requery: Optional[Callable] = None, alternate: Optional[Callable] = None,
              adjudicate: Optional[Callable] = None, up: Optional[Callable] = None,
              resets: Optional[Callable] = None,
-             changes: Optional[Sequence[Mapping[str, Any]]] = None) -> dict[str, Any]:
+             changes: Optional[Sequence[Mapping[str, Any]]] = None,
+             changes_configured: Optional[bool] = None) -> dict[str, Any]:
     """The deterministic checks on every finding (``verify``); disagreements go to the validator
     agent (``adjudicate``) when the org has it on, else stay inconclusive. ``changes`` is the
     change feed (``vigil.changes``), written to ``changes.json`` for the report and root cause."""
@@ -959,7 +960,8 @@ def validate(folder: Any, scope: Mapping[str, Any], settings: Any, *,
     smap, bmap = load_keys(folder, _peer_keys(findings, scope.get("groups") or {}),
                            siblings=True)
     feed = list(changes or [])
-    folder.put("changes.json", dumps({"changes": feed}))
+    folder.put("changes.json", dumps({"changes": feed, **(
+        {"configured": bool(changes_configured)} if changes_configured is not None else {})}))
     ctx = vf.Context(series=smap, baseline=bmap,
                      settings=settings,
                      tiers={r["key"]: int(r.get("tier", 2)) for r in scope.get("regions") or []},

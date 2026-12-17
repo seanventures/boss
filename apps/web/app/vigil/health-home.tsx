@@ -600,6 +600,8 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
               <div className="vg-rca">
                 {steps.map(([k, val], i) => <React.Fragment key={k}>{i ? <i aria-hidden>→</i> : null}<span><b>{k}</b> · {val}</span></React.Fragment>)}
               </div>
+              {typeof p.root_cause?.caveat === "string" && p.root_cause.caveat
+                ? <p className="vg-note" data-testid="vg-rca-caveat">{p.root_cause.caveat as string}</p> : null}
               {typeof p.root_cause?.suggested_fix === "string" && p.root_cause.suggested_fix
                 ? <p className="vg-note" data-testid="vg-rca-fix"><b>Suggested fix:</b> {p.root_cause.suggested_fix as string}</p> : null}
               {run.tombstone ? null : (
@@ -611,14 +613,16 @@ function ProblemDetail({ run, p, onBack, suspects = {}, models = [], onChanged =
             </>
           ) : (
             <>
-              {p.root_cause ? (
+              {p.root_cause?.status === "not_investigated" ? (
+                <p className="vg-note" data-testid="vg-rca-none">{String(p.root_cause.summary ?? "Not investigated.")} Press Investigate to run it now.</p>
+              ) : p.root_cause ? (
                 <p className="vg-err" role="status" data-testid="vg-rca-none">
                   <b>{p.root_cause.status === "failed" ? "The investigation could not run" : "The investigation found no root cause"}</b>
                   {rcaReason(p.root_cause) ? <>: {rcaReason(p.root_cause)}</> : "."}
                 </p>
               ) : <p className="vg-note" data-testid="vg-rca-none">No root cause yet. Critical problems get one on their own (at most 3 a run); the rest wait for a click.</p>}
               <div className="vg-acts">
-                {run.tombstone ? null : <InvestigateButton runId={run.run_id} problemId={p.id} again={Boolean(p.root_cause)} onDone={onChanged} />}
+                {run.tombstone ? null : <InvestigateButton runId={run.run_id} problemId={p.id} again={Boolean(p.root_cause) && p.root_cause?.status !== "not_investigated"} onDone={onChanged} />}
                 <Btn icon={ChatCircleDots} testId="vg-problem-ask-rca"
                      title="Talk it through with a BOSS agent instead: it can look at the repos, logs and hosts the health skill names"
                      onClick={() => ask(`Find the root cause of Vigil problem "${p.title}" (run ${run.run_id}, problem ${p.id}), using the health skill's repos, logs and hosts.`)}>

@@ -236,9 +236,19 @@ def give(connection: Any, app_settings: Any, org_id: str, run_id: str, *, actor:
             folder.put(rca_path, pl.dumps(card))
             if text:
                 learned = learning_text(str(text), **vocab)
-                applied["learning"] = {"text": learned, "edges": _record_learning(
-                    connection, str(row["project_id"]), services, learned,
-                    float(card.get("confidence") or 0.8) if verdict == "confirm" else 0.9, ref)}
+                if row.get("restricted"):
+                    # A RESTRICTED RUN TEACHES THE GRAPH NOTHING (#571 review): the project's
+                    # knowledge graph is read by every run's agent (kg_precedent, kg_blast_radius,
+                    # kg_callers), and a cause from a restricted region's run would reach runs and
+                    # people without vigil:restricted_read. The card keeps the judgement.
+                    applied["learning"] = {"text": learned, "edges": [],
+                                           "skipped": "a restricted run's cause is kept out of "
+                                                      "the knowledge graph"}
+                else:
+                    applied["learning"] = {"text": learned, "edges": _record_learning(
+                        connection, str(row["project_id"]), services, learned,
+                        float(card.get("confidence") or 0.8) if verdict == "confirm" else 0.9,
+                        ref)}
     entry = {"at": int(time.time()), "actor": actor, "target": target, "id": target_id,
              "verdict": verdict, "reason": reason, "every": every, "note": note[:500],
              "correction": learning_text(correction, **vocab) if correction else "",

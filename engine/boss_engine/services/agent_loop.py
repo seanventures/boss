@@ -8,7 +8,7 @@ import time
 from hashlib import sha256
 from pathlib import Path
 from collections.abc import Mapping
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -1951,6 +1951,43 @@ def _skill_resolution_for_run(
     )
 
 
+#: The keys that make a dict in a knowledge-graph answer a NODE (or an edge to one).
+_KG_NODE_KEYS = ("node_id", "id", "kind", "name")
+
+
+def kg_scoped_result(result: Any, terms: Sequence[str]) -> Any:
+    """A knowledge-graph tool's answer with every node that names none of ``terms`` taken out
+    (lists of nodes, hits, matches, callers and the like, at any depth), and how many were. A
+    scope with no terms keeps no node: the run's context is its task alone."""
+    words = [str(t).strip().lower() for t in terms if str(t).strip()]
+    dropped = [0]
+
+    def keep(item: Any) -> bool:
+        if not isinstance(item, dict) or not any(k in item for k in _KG_NODE_KEYS):
+            return True
+        text = json.dumps(item, default=str).lower()
+        return any(w in text for w in words)
+
+    def walk(value: Any) -> Any:
+        if isinstance(value, list):
+            out = []
+            for item in value:
+                if keep(item):
+                    out.append(walk(item))
+                else:
+                    dropped[0] += 1
+            return out
+        if isinstance(value, dict):
+            return {k: walk(v) for k, v in value.items()}
+        return value
+
+    scoped = walk(result)
+    if isinstance(scoped, dict) and dropped[0]:
+        scoped["outside_task_scope"] = (f"{dropped[0]} knowledge-graph item(s) outside this "
+                                        "task's services, signals and regions were left out")
+    return scoped
+
+
 def _invoke_agent_skill(
     connection: Connection,
     settings: Settings,
@@ -2000,6 +2037,12 @@ def _with_memory(connection: Connection, project_id: str, system_prompt: Optiona
     per kg/learning.py), the project's memory, and the knowledge graph's quoted pack for the
     task. Appended after the agent's brief, so the stable prefix before it is untouched. Never
     fatal: a run without its memory is still a run."""
+    step = (finalize_ctx or {}).get("agent_step")
+    if isinstance(step, dict) and step.get("memory") is False:
+        # A RUN SCOPED TO ITS FACTS (agent_steps.run memory=False: Operation Vigil's agents).
+        # The project's memory and knowledge-graph pack hold every task's history (another
+        # task's, the demo fleet's): its context is only what its caller hands it.
+        return system_prompt or None
     try:
         from . import memory_api
 
@@ -4028,6 +4071,13 @@ class AgentStepToolSet:
                 result, exhausted = waiter.invoke(lambda: _invoke_agent_skill(
                     connection, settings, project_id, bundle_id, caller,
                     picked, actor="agent_loop", skill_spec=spec))
+                scope_terms = ((run.get("finalize_ctx") or {}).get("agent_step") or {}).get(
+                    "kg_scope")
+                if str(tool).startswith("kg_") and isinstance(scope_terms, list):
+                    # A RUN SCOPED TO ITS TASK (Operation Vigil): what a knowledge-graph tool
+                    # returns is cut to the nodes that name the task's own services, signals or
+                    # regions — enforced here, not asked of the model.
+                    result = kg_scoped_result(result, scope_terms)
                 if exhausted is not None and bounded:
                     budget_wait = exhausted
                 emit_event(connection, project_id, "agent.skill_invoked", "agent_loop",

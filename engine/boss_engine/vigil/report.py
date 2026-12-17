@@ -440,7 +440,9 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
     for c in cards["new"] + cards["ongoing"] + cards["recurring"]:
         if c["verdict"] in ("confirmed", "inconclusive") and c["severity"] >= 60:
             actions.append({"problem_id": c["id"],
-                            "action": ("Investigate the root cause" if c["root_cause"] is None
+                            "action": ("Investigate the root cause"
+                                       if c["root_cause"] is None or (c["root_cause"] or {}).get(
+                                           "status") == "not_investigated"
                                        else "Review the proposed root cause"),
                             "why": c["title"], "severity": c["severity"]})
 
@@ -475,7 +477,11 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
         "schema": SCHEMA, "version": int(version), "dry_run": bool(dry_run),
         "task": {"id": task.get("id"), "name": task.get("name"), "version": task.get("version")},
         "period": {"start": iso(period[0]), "end": iso(period[1]), "start_ts": int(period[0]),
-                   "end_ts": int(period[1])},
+                   "end_ts": int(period[1]),
+                   # A rerun moved onto the step grid says so (what was asked, what ran).
+                   **({"note": str(((scope.get("period") or {}).get("note")))}
+                      if isinstance(scope.get("period"), Mapping)
+                      and (scope.get("period") or {}).get("note") else {})},
         "generated_at": iso(generated_at), "available_until": expires_at,
         "run": dict(run or {}), "summary": summary,
         "fleet": fleet_out,

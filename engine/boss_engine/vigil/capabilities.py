@@ -443,7 +443,8 @@ def _validate_step(connection, app_settings, project_id, context, inputs) -> dic
             return ADJUDICATOR(connection, app_settings, project_id, folder, open_, findings, sc)
     got = pl.validate(folder, scope, settings, requery=requery,
                       alternate=cov["alternate"], up=cov["up"], resets=cov["resets"],
-                      changes=feed, adjudicate=adjudicate)
+                      changes=feed, adjudicate=adjudicate,
+                      changes_configured=changes.configured(connection, scope))
     runs.add_counts(connection, run_id, got)
     runs.refresh_spend(connection, project_id, run_id)
     return got
@@ -523,18 +524,26 @@ def _root_cause_step(connection, app_settings, project_id, context, inputs) -> d
     settings = _settings_of(scope)
     version = int(scope.get("report_version") or 1)
     doc = pl.read_json(folder, f"report/v{version}.json") or {}
-    from .rootcause import select
+    from .rootcause import left_out, mark_not_investigated, select
 
     auto = select(doc, settings)
     if scope.get("dry_run"):
         auto = []
+    marked = False
+    if auto:
+        # THE CAP LEAVES SOME OUT: each says so on its card ("not investigated (cap N)"), with
+        # Investigate to run it now, instead of silently having no card.
+        cap = int(settings.root_cause.max_per_run)
+        for pid in left_out(doc, settings):
+            marked = mark_not_investigated(folder, pid, f"cap {cap}") or marked
     if ROOT_CAUSE is not None and auto:
         from . import engines, runs
 
         engines.agent_engine("root_cause", settings)       # refuses a real model in tests
         got = ROOT_CAUSE(connection, app_settings, folder, scope, auto,
                          run={"vigil_run_id": run_id,
-                              "workflow_run_id": str(context.get("run_id") or "")})
+                              "workflow_run_id": str(context.get("run_id") or "")},
+                         render_anyway=marked)
         from . import jobs
 
         # EVERY AGENT DOLLAR OF THE RUN, cumulative across attempts and retries (validator
@@ -629,10 +638,12 @@ def ADJUDICATOR(connection, app_settings, project_id, folder, open_, findings, s
     return adjudicate(connection, app_settings, project_id, folder, open_, findings, scope)
 
 
-def ROOT_CAUSE(connection, app_settings, folder, scope, auto, *, run=None):  # noqa: N802
+def ROOT_CAUSE(connection, app_settings, folder, scope, auto, *, run=None,  # noqa: N802
+               render_anyway=False):
     from .rootcause import run_step
 
-    return run_step(connection, app_settings, folder, scope, auto, run=run)
+    return run_step(connection, app_settings, folder, scope, auto, run=run,
+                    render_anyway=render_anyway)
 
 
 

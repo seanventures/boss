@@ -338,6 +338,36 @@ def engine_pin(role, engine, model):
     return pin
 
 
+def kg_scope_of(scope: Mapping[str, Any]) -> list[str]:
+    """What a Vigil agent of this task may read in the knowledge graph: the task's own
+    services (its health skills'), signals (ids) and regions (keys)."""
+    terms: set[str] = set()
+    for sk in (scope.get("health_model") or {}).get("skills") or []:
+        svc = sk.get("services") if isinstance(sk, Mapping) else None
+        if isinstance(svc, (list, tuple)):
+            terms |= {str(x) for x in svc if str(x).strip() and str(x) != "*"}
+    terms |= {str(x.get("id")) for x in scope.get("signals") or []
+              if isinstance(x, Mapping) and x.get("id")}
+    terms |= {str(r.get("key")) for r in scope.get("regions") or []
+              if isinstance(r, Mapping) and r.get("key")}
+    return sorted(terms)
+
+
+def task_scoped_skills(held: Sequence[Mapping[str, Any]], task_skills: Sequence[str]
+                       ) -> list[str]:
+    """What a read-only Vigil agent is offered for ONE task: what its role holds, without the
+    write skills, and without any health skill that is not this task's own. The role is shared
+    by every task of the Operations project, so it holds every task's health skills (the demo
+    fleet's too); a run reads only its own (egress evaluation: root cause read the demo fleet's
+    nginx-edge context while investigating an Envoy fleet)."""
+    from .skills import KEY_PREFIX
+
+    mine = {str(k) for k in task_skills or ()}
+    return [str(s["id"]) for s in held
+            if str(s["id"]) not in WRITE_SKILLS
+            and (not str(s["id"]).startswith(KEY_PREFIX) or str(s["id"]) in mine)]
+
+
 def _drive(connection: Any, app_settings: Any, project_id: str, *, role: str, engine: str,
            model: str, ask: str, facts: Optional[Mapping[str, Any]], produces: Sequence[str],
            skills: Sequence[str], mcp: Optional[Sequence[str]], ref: Optional[Mapping[str, str]],
@@ -348,8 +378,8 @@ def _drive(connection: Any, app_settings: Any, project_id: str, *, role: str, en
     scope_skills: Optional[list[str]] = None
     if role in READ_ONLY_ROLES:
         # Belt and braces: even a write skill granted later by hand is not offered to the run.
-        scope_skills = [str(s["id"]) for s in agent_steps.held_skills(
-            connection, app_settings, project_id, role_key) if str(s["id"]) not in WRITE_SKILLS]
+        scope_skills = task_scoped_skills(agent_steps.held_skills(
+            connection, app_settings, project_id, role_key), skills)
     trusted = {k: v for k, v in (facts or {}).items() if k not in UNTRUSTED_FACTS}
     untrusted = {k: v for k, v in (facts or {}).items() if k in UNTRUSTED_FACTS}
     try:
@@ -364,7 +394,7 @@ def _drive(connection: Any, app_settings: Any, project_id: str, *, role: str, en
             mcp=list(mcp) if mcp is not None else None, mcp_only_named=mcp is not None,
             route_ref={k: str(v) for k, v in (ref or {}).items() if v},
             engine_pin=engine_pin(role, engine, model),
-            mcp_reads_only=role in READ_ONLY_ROLES)
+            mcp_reads_only=role in READ_ONLY_ROLES, memory=False)
     except agent_steps.AgentStepError as error:
         raise AgentError(str(error)) from error
     summary = str(got.get("summary") or "")
