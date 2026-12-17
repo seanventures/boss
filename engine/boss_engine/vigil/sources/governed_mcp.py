@@ -170,6 +170,18 @@ class GovernedSource(McpMetricSource):
         tool, args = hook()
         return self.profile.datasources(self._read(tool, args))
 
+    def fetch_annotations(self, *, dashboard_uid=None, tags=None, match_any=False, start, end,
+                          limit=500):
+        """Grafana annotations through the profile's annotation tool (``get_annotations``), on
+        the governed read path. A profile without one raises SourceBadQuery; a missing grant
+        raises like any read (the run says so once and carries on)."""
+        hook = getattr(self.profile, "annotations_request", None)
+        if hook is None:
+            raise SourceBadQuery(f"{self.name}: the {getattr(self.profile, 'name', 'metric')} "
+                                 "profile cannot read annotations", source=self.name)
+        tool, args = hook(dashboard_uid, tags, match_any, start, end, limit)
+        return self.profile.annotations(self._read(tool, args))
+
     def fetch_alert_rules(self, dashboard_uid=None):
         """Grafana alert rules through the profile's rules tool (``alerting_rules_read``),
         on the governed read path: the list, then each rule that names ``dashboard_uid`` in

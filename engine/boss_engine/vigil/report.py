@@ -303,7 +303,8 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
           sparklines: Mapping[str, Mapping[str, Any]],
           impact: Optional[Mapping[str, Any]] = None, root_causes: Optional[Mapping] = None,
           dry_run: bool = False, run: Optional[Mapping[str, Any]] = None,
-          cost: Optional[Mapping[str, Any]] = None, summary: str = "") -> dict[str, Any]:
+          cost: Optional[Mapping[str, Any]] = None, summary: str = "",
+          maintenance: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """The report document (see module doc). Pure: same inputs, same output."""
     tiers = {r["key"]: int(r.get("tier", 2)) for r in scope.get("regions") or []}
     group_tiers = dict(scope.get("group_tiers") or {})
@@ -410,6 +411,11 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
             "root_cause": root_causes.get(p["id"]),
         }
         card["validation"] = problem_validation(card["findings"])
+        # Kept as a problem though it happened inside a maintenance window (a Sev2 line or a
+        # hard rule is never folded): the card says so.
+        card["during_maintenance"] = sorted({
+            str(n).split(": ", 1)[-1] for f in card["findings"] for n in f.get("notes") or []
+            if str(n).startswith("during planned maintenance (kept")})
         if verdict == "rejected":
             rejected_problems.append(card)
             continue
@@ -499,6 +505,9 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
         # S5: hours with an unusual number of tickets that no problem explains.
         "customer_impact_spikes": list(impact.get("unmatched_spikes") or []),
         "changes": list(scope.get("changes") or []),
+        # Grafana maintenance annotations and what each folded as context (never a problem).
+        "planned_maintenance": planned_maintenance(maintenance or {}),
+        "maintenance_headline": "",
         "alert_hygiene": list(scope.get("alert_hygiene") or []),
         "actions": actions,
         "appendix": {
@@ -508,10 +517,14 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
             "context": context,
             # Timings stay in coverage/<region>.json: the report is the same for the same data.
             "coverage": [_published_coverage(c) for c in coverage],
+            # Said once: why annotations (maintenance, deploys) could not be read, if so.
+            "annotations": str((maintenance or {}).get("note") or ""),
             "cost": dict(cost or {"tokens": 0, "usd": 0.0}),
             "retention": f"This report's data is kept until {expires_at[:10]}.",
         },
     }
+    doc["maintenance_headline"] = maintenance_headline(doc["planned_maintenance"],
+                                                       doc["problems"])
     from . import report_links
     doc["upstream_review"] = impact.get("upstream_review", {})
     report_links.attach(doc, scope)
@@ -524,6 +537,47 @@ def build(*, task: Mapping[str, Any], period: tuple[int, int], version: int,
                                                      doc.get("threshold_breaches") or {})
     check(doc)
     return doc
+
+
+def planned_maintenance(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The maintenance windows found, each with its scope, what was folded under it as
+    context, and what was kept as a problem though it happened inside (Sev2, hard rules)."""
+    out = []
+    for w in doc.get("windows") or []:
+        scope = [*(w.get("regions") or []), *(w.get("hosts") or []), *(w.get("services") or [])]
+        folded = list(w.get("folded") or [])
+        kept = list(w.get("kept") or [])
+        out.append({"title": str(w.get("title") or "planned maintenance"),
+                    "start": iso(int(w["start"])), "end": iso(int(w["end"])),
+                    "scope": scope or ["everything on its dashboards"],
+                    "source": str(w.get("source") or "grafana annotation"),
+                    "folds": bool(w.get("folds", True)), "why": str(w.get("why") or ""),
+                    "folded": len(folded),
+                    "folded_sev2": sum(1 for x in folded if x.get("sev") == "sev2"),
+                    "folded_signals": sorted({str(x.get("signal")) for x in folded})[:20],
+                    "findings": [str(x.get("finding_id")) for x in folded][:200],
+                    "kept": len(kept), "kept_findings": [str(x.get("finding_id"))
+                                                         for x in kept][:200]})
+    return out
+
+
+def maintenance_headline(rows: Sequence[Mapping[str, Any]],
+                         cards: Mapping[str, Sequence[Mapping[str, Any]]]) -> str:
+    """One line for the summary: what maintenance windows folded, and which problems happened
+    during one anyway (never hidden)."""
+    folded = sum(int(r.get("folded") or 0) for r in rows)
+    folded_sev2 = sum(int(r.get("folded_sev2") or 0) for r in rows)
+    during = [c for k in ("new", "ongoing", "recurring") for c in cards.get(k) or []
+              if c.get("during_maintenance")]
+    bits = []
+    if folded:
+        bits.append(f"{folded} finding{'s' if folded != 1 else ''} "
+                    f"({folded_sev2} at Sev2) kept as context under maintenance windows")
+    if during:
+        sev2 = sum(1 for c in during if c.get("sev") == "sev2")
+        bits.append(f"{len(during)} problem{'s' if len(during) != 1 else ''} "
+                    f"({sev2} Sev2) occurred during planned maintenance")
+    return "; ".join(bits)
 
 
 _REQUIRED = ("schema", "version", "task", "period", "fleet", "groups", "heatmap", "problems",

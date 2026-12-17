@@ -379,6 +379,16 @@ def _fan_in_step(connection, app_settings, project_id, context, inputs) -> dict[
     folder = _folder(connection, app_settings, run_id)
     scope = _scope(folder)
     previous = tasks.previous_problems(connection, app_settings, scope)
+    if pl.read_json(folder, "annotations.json") is None:
+        # Read once per run (a step re-entered on a tick reuses it): planned maintenance marks
+        # findings as context before grouping; deploys feed the change evidence.
+        from .detect.windows import Finding
+
+        regions = [r["key"] for r in scope.get("regions") or []]
+        seen = [Finding.from_dict(d) for r in regions
+                for d in pl.read_jsonl(folder, f"findings/{pl.fs_name(r)}.jsonl")]
+        folder.put("annotations.json", pl.dumps(
+            tasks.annotations_for_scope(connection, app_settings, scope, seen)))
     got = pl.fan_in(folder, scope, _settings_of(scope), previous=previous)
     # Counts only: the grade and the score stay in the run's folder (health.json, the report).
     counts = {k: got[k] for k in ("findings", "peer_findings", "problems", "resolved",
@@ -408,6 +418,18 @@ def _validate_step(connection, app_settings, project_id, context, inputs) -> dic
     requery = tasks.requery_for_scope(connection, app_settings, scope)
     cov = tasks.coverage_for_scope(connection, app_settings, scope)
     feed = changes.collect(connection, app_settings, scope)
+    try:
+        ann = pl.read_json(folder, "annotations.json") or {}
+    except Exception:  # noqa: BLE001 — annotations are context; a folder without them is fine
+        ann = {}
+    if ann.get("windows") or ann.get("deploys"):
+        from . import annotations as an
+
+        # Maintenance windows from Grafana and its deploy/release annotations join the change
+        # feed: the known-changes check and root cause read them like any other change.
+        feed = sorted(list(feed) + an.as_changes(ann.get("windows") or [])
+                      + list(ann.get("deploys") or []),
+                      key=lambda e: (int(e.get("at") or 0), str(e.get("kind")), str(e.get("ref"))))
     settings = _settings_of(scope)
     adjudicate = None
     # A dry run is a preview: deterministic checks only, never an agent (no model spend, and it

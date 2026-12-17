@@ -50,6 +50,9 @@ def dashboard_uid_from_url(url: str) -> Optional[str]:
     return m.group(1) if m else None
 
 
+#: The most a /api/annotations answer may hold (500 annotations with long texts and tags).
+ANNOTATIONS_MAX_BYTES = 4 * 1024 * 1024
+
 class GrafanaMetricSource:
     """One Grafana datasource (by uid and type) behind one Grafana."""
 
@@ -128,6 +131,26 @@ class GrafanaMetricSource:
         return http_json(f"{self.base}/api/v1/provisioning/alert-rules", headers=self._headers(),
                          timeout_s=self._caps.timeout_s, source=self.name,
                          max_bytes=ALERT_RULES_MAX_BYTES, **self._allow())
+
+    def fetch_annotations(self, *, dashboard_uid: Optional[str] = None,
+                          tags: Optional[list] = None, match_any: bool = False,
+                          start: int, end: int, limit: int = 500) -> list[dict[str, Any]]:
+        """Grafana annotations in [start, end] (``/api/annotations``, read-only): those made on
+        ``dashboard_uid``, or the organisation's with ``tags``. Alert-state annotations are left
+        out (``type=annotation``)."""
+        params: list = [("from", int(start) * 1000), ("to", int(end) * 1000),
+                        ("type", "annotation"), ("limit", int(limit))]
+        if dashboard_uid:
+            params.append(("dashboardUID", str(dashboard_uid)))
+        for t in tags or []:
+            params.append(("tags", str(t)))
+        if tags:
+            params.append(("matchAny", "true" if match_any else "false"))
+        self._limiter.acquire(self.name)
+        got = http_json(f"{self.base}/api/annotations?" + urllib.parse.urlencode(params),
+                        headers=self._headers(), timeout_s=self._caps.timeout_s,
+                        source=self.name, max_bytes=ANNOTATIONS_MAX_BYTES, **self._allow())
+        return [a for a in (got or []) if isinstance(a, dict)]
 
     def search_dashboards(self, query: str = "", limit: int = 50) -> list[dict[str, Any]]:
         got = self._call("/api/search", params=[("type", "dash-db"), ("query", query),

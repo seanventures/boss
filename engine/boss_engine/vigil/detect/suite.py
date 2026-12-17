@@ -53,7 +53,7 @@ from . import changepoint, counts, cusum, ensemble, errors, fdr, latency, leak, 
 from . import peers as peers_mod
 from . import saturation, severity
 from . import threshold as thr
-from .windows import Candidate, Finding, finding_id, sort_findings
+from .windows import Candidate, Finding, finding_id, is_hard, sort_findings
 
 log = logging.getLogger(__name__)
 
@@ -1025,7 +1025,8 @@ def _merge(fs: list[Finding]) -> Finding:
         learning_baseline=any(f.learning_baseline for f in fs),
         explained=all(f.explained for f in fs),
         sev=thr_f.sev if thr_f else rep.sev, line=thr_f.line if thr_f else rep.line,
-        below_threshold=all(f.below_threshold for f in fs))
+        below_threshold=all(f.below_threshold for f in fs),
+        hard=any(f.hard for f in fs))
 
 
 def _suspect_text(sug: dict) -> str:
@@ -1161,4 +1162,5 @@ def _finding(p: _Pending) -> Finding:
                    magnitude_rel=float(mag), duration_s=int(dur),
                    detectors={k: float(v) for k, v in sorted(p.votes.items())}, severity=sev,
                    notes=notes, learning_baseline=p.learning, explained=p.explained,
+                   hard=is_hard(p.hard),
                    sev=p.sev, line=p.line, below_threshold=p.below_threshold)
