@@ -141,7 +141,7 @@ def admit(connection: Any, app_settings: Any, project_id: str, *, key: str, role
           produces: Sequence[str] = (), skills: Sequence[str] = (), max_steps: int = 12,
           job: Optional[Mapping[str, Any]] = None, actor: str = "vigil",
           lock_name: str = "", reuse: Optional[Callable[[Any], Optional[str]]] = None,
-          max_usd: Optional[float] = None) -> str:
+          max_usd: Optional[float] = None, kg_scope: Optional[Sequence[str]] = None) -> str:
     """Start (or find) the agent run for ``key`` on the worker; returns its id. Runs in its own
     transaction, committed before returning: the caller's transaction never holds agent work,
     and a caller that then rolls back (a waiting step) does not lose the admission.
@@ -203,8 +203,10 @@ def admit(connection: Any, app_settings: Any, project_id: str, *, key: str, role
                     engine_pin=agents.engine_pin(role, engine, model),
                     mcp_reads_only=role in agents.READ_ONLY_ROLES,
                     max_usd=max_usd,
-                    # The task's facts only: no project memory or knowledge-graph pack.
+                    # The task's facts only: no project memory or knowledge-graph pack, and
+                    # knowledge-graph answers cut to the task's own services/signals/regions.
                     memory=False,
+                    kg_scope=list(kg_scope) if kg_scope is not None else None,
                     on_worker=True)
         except agent_steps.AgentStepError as error:
             raise agents.AgentError(str(error)) from error
@@ -539,7 +541,8 @@ def step(connection: Any, app_settings: Any, project_id: str, *, key: str, role:
          engine: str, model: str, ask: str, facts: Mapping[str, Any],
          produces: Sequence[str], skills: Sequence[str] = (), max_steps: int = 12,
          actor: str = "vigil", job: Optional[Mapping[str, Any]] = None,
-         max_usd: Optional[float] = None) -> dict[str, Any]:
+         max_usd: Optional[float] = None,
+         kg_scope: Optional[Sequence[str]] = None) -> dict[str, Any]:
     """One agent's progress for a workflow step, idempotent: admit if not yet admitted; a run
     that ended on a transient provider refusal is run again (``:r1``, ``:r2``); when the run
     ended without an answer, admit its final-answer run, told what the run found; report
@@ -555,7 +558,8 @@ def step(connection: Any, app_settings: Any, project_id: str, *, key: str, role:
         try:
             rid = admit(connection, app_settings, project_id, key=k, role=role, engine=engine,
                         model=model, ask=a, facts=f, produces=produces, skills=skills,
-                        max_steps=steps, actor=actor, job=job, max_usd=max_usd)
+                        max_steps=steps, actor=actor, job=job, max_usd=max_usd,
+                        kg_scope=kg_scope)
         except EngineBusy as busy:
             # Every slot of the engine is taken: nothing started; a later pass starts it.
             return {**waiting, "queued": str(busy)}

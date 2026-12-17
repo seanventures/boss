@@ -185,7 +185,7 @@ def adjudicate(connection: Any, app_settings: Any, project_id: str, folder: Any,
                        "run": {"vigil_run_id": run_id}},
                 produces=["verdict", "reason", "start", "end"], max_steps=8,
                 # CAPPED AT THE ESTIMATE the budget admits it on, so one run cannot overshoot.
-                max_usd=ESTIMATE_USD)
+                max_usd=ESTIMATE_USD, kg_scope=agents.kg_scope_of(scope))
         except Exception as error:  # noqa: BLE001 — the finding stays inconclusive, and says why
             runlog.say(f"validate {f.id} · the agent could not run · {runlog.error_words(error)}",
                        level="error", finding=f.id)

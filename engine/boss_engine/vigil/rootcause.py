@@ -40,6 +40,12 @@ import time
 from typing import Any, Mapping, Optional, Sequence
 
 SCHEMA = "vigil_root_cause.v1"
+
+
+def kg_scope_of(scope: Mapping[str, Any]) -> list[str]:
+    from .agents import kg_scope_of as _of
+
+    return _of(scope)
 #: What a card says when the task has no change feed (no deploys, releases, PRs or maintenance
 #: to read): the cause it names can only explain the symptom.
 NO_FEED_CAVEAT = ("No change feed is configured for this task, so this cause is a symptom-level "
@@ -488,7 +494,7 @@ def investigate(connection: Any, app_settings: Any, folder: Any, scope: Mapping[
             st = jobs.step(connection, app_settings, project_id, key=key, role="root_cause",
                            engine=rc.engine, model=rc.model, ask=ASK, facts=facts,
                            produces=list(FIELDS), skills=health_skill_keys(scope),
-                           max_steps=MAX_STEPS, actor=actor)
+                           max_steps=MAX_STEPS, actor=actor, kg_scope=kg_scope_of(scope))
         except Exception as error:  # noqa: BLE001 — the card says why; the run goes on
             runlog.say(f"root cause {pid} · could not run · {runlog.error_words(error)}",
                        level="error", problem=pid)
@@ -653,7 +659,7 @@ def on_demand(connection: Any, app_settings: Any, org_id: str, run_id: str, prob
         return None
     job = {"kind": "investigate", "org_id": org_id, "run_id": run_id, "problem_id": problem_id,
            "engine": rc.engine, "model": rc.model, "actor": actor,
-           "skills": health_skill_keys(scope)}
+           "skills": health_skill_keys(scope), "kg_scope": kg_scope_of(scope)}
     try:
         rid = jobs.admit(connection, app_settings, str(row["project_id"]), key=key,
                          role="root_cause", engine=rc.engine, model=rc.model, ask=ASK,
@@ -692,7 +698,8 @@ def finish_investigation(engine_db: Any, app_settings: Any, job: Mapping[str, An
                        engine=str(job.get("engine") or ""), model=str(job.get("model") or ""),
                        ask=ASK, facts={}, produces=list(FIELDS),
                        skills=list(job.get("skills") or []), max_steps=MAX_STEPS,
-                       actor=str(job.get("actor") or "vigil"), job=job)
+                       actor=str(job.get("actor") or "vigil"), job=job,
+                       kg_scope=list(job.get("kg_scope") or []))
         if st["status"] != "ended":
             return
         folder = runs.amend_open(c, app_settings, str(job["run_id"]))

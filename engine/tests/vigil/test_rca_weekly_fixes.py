@@ -128,7 +128,7 @@ def test_a_bad_story_is_dropped_with_its_reason_not_the_whole_review():
     got = wa.validated(_answer([GOOD, bad, worse]), RECORDS)
     assert got["status"] == "partial" and len(got["stories"]) == 1
     assert [d["story"] for d in got["dropped"]] == [2, 3]
-    assert "no evidence reference" in got["reason"] and "missing" in got["reason"]
+    assert "does not hold: finding/zzz" in got["reason"] and "missing" in got["reason"]
     from boss_engine.vigil.render import weekly
 
     html = weekly.analysis_html(got)
@@ -224,3 +224,80 @@ def test_a_snapped_period_says_what_was_asked_and_what_runs():
     assert "5-minute grid" in got["note"]
     same = snap_period(1_765_000_200, 1_765_605_000, 300)
     assert not same["snapped"] and "note" not in same
+
+
+
+# ── #571 review ────────────────────────────────────────────────────────────────────────────────
+
+def test_one_real_reference_beside_invented_ones_drops_the_story():
+    mixed = {**GOOD, "title": "half made up", "refs": ["finding/a", "finding/invented"]}
+    got = wa.validated(_answer([GOOD, mixed]), RECORDS)
+    assert got["status"] == "partial" and len(got["stories"]) == 1
+    assert got["dropped"][0]["story"] == 2
+    assert "finding/invented" in got["dropped"][0]["why"]
+
+
+def test_a_story_field_is_read_only_so_deep_and_so_long():
+    deep = {"a": {"b": {"c": {"d": {"e": "too deep"}}}}}
+    assert "too deep" not in wa._text(deep)
+    assert len(wa._text("x" * 10_000)) == wa.TEXT_CHARS
+    assert len(wa._text([str(i) for i in range(100)]).split("; ")) == 20
+
+
+def test_knowledge_graph_answers_are_cut_to_the_tasks_scope():
+    from boss_engine.services.agent_loop import kg_scoped_result
+
+    answer = {"status": "succeeded", "result": {"output": {"hits": [
+        {"node_id": "n1", "kind": "root_cause", "name": "nginx-edge worker memory leak"},
+        {"node_id": "n2", "kind": "service", "name": "qdisc-backlog-bytes in us-central"}],
+        "query": "leak"}}}
+    got = kg_scoped_result(answer, ["qdisc-backlog-bytes", "us-central"])
+    hits = got["result"]["output"]["hits"]
+    assert [h["node_id"] for h in hits] == ["n2"]
+    assert "1 knowledge-graph item" in got["outside_task_scope"]
+    assert kg_scoped_result(answer, [])["result"]["output"]["hits"] == []
+
+
+def test_every_vigil_agent_carries_its_tasks_graph_scope():
+    from boss_engine.services import agent_loop
+    from boss_engine.vigil import agents, jobs, validator
+
+    scope = {"health_model": {"skills": [{"services": ["egress-lb"]}]},
+             "signals": [{"id": "qdisc-backlog"}], "regions": [{"key": "us-central"}]}
+    assert agents.kg_scope_of(scope) == ["egress-lb", "qdisc-backlog", "us-central"]
+    assert "kg_scope=kg_scope_of(scope)" in inspect.getsource(rc.investigate)
+    assert "kg_scope=agents.kg_scope_of(scope)" in inspect.getsource(validator.adjudicate)
+    assert "kg_scope=kg_terms(doc)" in inspect.getsource(wa.generate)
+    assert "kg_scope=" in inspect.getsource(jobs.admit)
+    src = inspect.getsource(agent_loop.AgentStepToolSet.dispatch)
+    assert "kg_scoped_result(result, scope_terms)" in src
+
+
+def test_a_restricted_runs_cause_never_reaches_the_knowledge_graph(tmp_path, monkeypatch):
+    from boss_engine.services import core
+    from boss_engine.vigil import feedback, runs
+
+    folder = _folder(tmp_path, "vr_restricted")
+    folder.put("findings.jsonl", pl.jsonl([{"id": "f1", "key": {"signal": "s", "region": "r"}}]))
+    folder.put("problems.json", pl.dumps({"problems": [
+        {"id": "P1", "finding_ids": ["f1"], "services": ["egress-lb"]}]}))
+    folder.put("rca/P1.json", pl.dumps({"problem_id": "P1", "status": "proposed",
+                                        "cause": "conntrack table exhaustion", "confidence": 0.8}))
+    written = []
+    monkeypatch.setattr(feedback, "_record_learning", lambda *a, **k: written.append(a) or [])
+    monkeypatch.setattr(feedback, "run_vocabulary", lambda *a, **k: {})
+    monkeypatch.setattr(runs, "amend_open", lambda *a, **k: folder)
+    monkeypatch.setattr(runs, "amend_close", lambda *a, **k: None)
+    monkeypatch.setattr(core, "emit_event", lambda *a, **k: None)
+    for restricted, expect in ((True, 0), (False, 1)):
+        monkeypatch.setattr(runs, "row", lambda *a, **k: {"project_id": "operations",
+                                                          "version": 1,
+                                                          "restricted": restricted})
+        folder.put("rca/P1.json", pl.dumps({"problem_id": "P1", "status": "proposed",
+                                            "cause": "conntrack table exhaustion",
+                                            "confidence": 0.8}))
+        got = feedback.give(None, None, "org", "vr_restricted", actor="usr_a", target="problem",
+                            target_id="P1", verdict="confirm")
+        assert len(written) == expect, restricted
+        if restricted:
+            assert got["learning"]["edges"] == [] and "restricted" in got["learning"]["skipped"]

@@ -338,6 +338,21 @@ def engine_pin(role, engine, model):
     return pin
 
 
+def kg_scope_of(scope: Mapping[str, Any]) -> list[str]:
+    """What a Vigil agent of this task may read in the knowledge graph: the task's own
+    services (its health skills'), signals (ids) and regions (keys)."""
+    terms: set[str] = set()
+    for sk in (scope.get("health_model") or {}).get("skills") or []:
+        svc = sk.get("services") if isinstance(sk, Mapping) else None
+        if isinstance(svc, (list, tuple)):
+            terms |= {str(x) for x in svc if str(x).strip() and str(x) != "*"}
+    terms |= {str(x.get("id")) for x in scope.get("signals") or []
+              if isinstance(x, Mapping) and x.get("id")}
+    terms |= {str(r.get("key")) for r in scope.get("regions") or []
+              if isinstance(r, Mapping) and r.get("key")}
+    return sorted(terms)
+
+
 def task_scoped_skills(held: Sequence[Mapping[str, Any]], task_skills: Sequence[str]
                        ) -> list[str]:
     """What a read-only Vigil agent is offered for ONE task: what its role holds, without the

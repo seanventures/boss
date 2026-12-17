@@ -26,6 +26,17 @@ the time of a filing from symptom onset and subsequent samples from preceding sa
 customers/hosts, and boilerplate advice. Summarize material limitations. Return only JSON."""
 
 
+def kg_terms(doc):
+    """The report's own signals and regions: what the weekly review may read in the graph."""
+    terms = {str(r.get("region") or r.get("key") or "") for r in doc.get("regions") or []
+             if isinstance(r, dict)}
+    for kind in ("new", "ongoing", "recurring"):
+        for p in (doc.get("problems") or {}).get(kind) or []:
+            terms |= {str(x) for x in (p.get("signals") or []) + (p.get("regions") or [])
+                      + (p.get("services") or [])}
+    return sorted(t for t in terms if t)
+
+
 def packet(doc):
     """Bound each evidence family separately; references resolve only to artifacts of this run.
     It holds only this run's report, so in an unrestricted run no restricted region or ticket
@@ -102,19 +113,29 @@ STORY_FIELDS = ("title", "observed", "impact", "cause", "recovery", "next_check"
 CONFIDENCE = ("ticket-reported", "corroborated", "unresolved")
 
 
-def _text(value):
+#: How deep and how long a story field the model answered as an object may be read.
+TEXT_DEPTH = 3
+TEXT_CHARS = 1500
+
+
+def _text(value, depth=0):
     """A story field as text: a model sometimes answers a field as an object (``{"region": ...,
-    "window_utc": ...}``) or a list; its parts are joined, never the story thrown away."""
-    if isinstance(value, str):
-        return value.strip()
-    if isinstance(value, dict):
-        return "; ".join(f"{k.replace('_', ' ')}: {_text(v)}" for k, v in value.items()
-                         if _text(v))
-    if isinstance(value, (list, tuple)):
-        return "; ".join(t for t in (_text(v) for v in value) if t)
-    if value is None:
+    "window_utc": ...}``) or a list; its parts are joined, never the story thrown away. At most
+    ``TEXT_DEPTH`` levels deep and ``TEXT_CHARS`` long."""
+    if depth > TEXT_DEPTH:
         return ""
-    return str(value).strip()
+    if isinstance(value, str):
+        out = value.strip()
+    elif isinstance(value, dict):
+        out = "; ".join(f"{str(k).replace('_', ' ')}: {t}" for k, v in list(value.items())[:20]
+                        if (t := _text(v, depth + 1)))
+    elif isinstance(value, (list, tuple)):
+        out = "; ".join(t for t in (_text(v, depth + 1) for v in list(value)[:20]) if t)
+    elif value is None:
+        out = ""
+    else:
+        out = str(value).strip()
+    return out[:TEXT_CHARS]
 
 
 def _base_ref(ref, records):
@@ -143,8 +164,14 @@ def check_story(story, records):
     confidence = _text(story.get("confidence")).lower()
     if confidence not in CONFIDENCE:
         return None, f"confidence {confidence[:40]!r} is not one of {', '.join(CONFIDENCE)}"
-    raw = story.get("refs")
-    refs = [r for r in (_base_ref(x, records) for x in raw or [] if isinstance(raw, list)) if r]
+    raw = story.get("refs") if isinstance(story.get("refs"), list) else []
+    resolved = [(x, _base_ref(x, records)) for x in raw]
+    unknown = [str(x)[:60] for x, r in resolved if r is None]
+    if unknown:
+        # AN INVENTED REFERENCE DROPS THE STORY (#571 review): a claim must rest only on
+        # evidence the packet holds; one real reference beside made-up ones is not enough.
+        return None, "cites evidence the packet does not hold: " + ", ".join(unknown[:5])
+    refs = [r for _x, r in resolved]
     if not refs:
         return None, "no evidence reference the packet holds"
     clean = {k: line(_text(story[k])) for k in STORY_FIELDS if k != "confidence"}
@@ -219,7 +246,8 @@ def generate(connection, app_settings, project, run_id, doc, rc):
                            "coverage_notes": [*(doc.get("ticket_coverage") or {}).get("notes", []),
                                               *(doc.get("upstream_review") or {}).get("notes", [])],
                            "scope": "Selected findings and incident excerpts. An omitted record does not establish absence."}},
-                       produces=FIELDS, max_steps=2)
+                       produces=FIELDS, max_steps=2,
+                       kg_scope=kg_terms(doc))
         except jobs.EngineBusy:
             pass
         except AgentError as error:
