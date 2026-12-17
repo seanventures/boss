@@ -276,16 +276,22 @@ class SkillRuntimeService:
                     created_by_job_id=created_by_job_id, reason=reason, result={}, actor=actor)
 
         # 2) Cost gate — reserve budget before running (real mode only; mock has no side effects).
-        # RESERVED APART IS SETTLED APART: the reservation was committed on its own, so its
-        # settlement (or release) is too — a caller's transaction that rolls back after the read
-        # must not lose the real spend (#569 review).
+        # RESERVED APART (v1.5.3): the reservation is taken in its own short transaction so the
+        # project's admission lock is not held across the caller's many reads. ITS SETTLEMENT
+        # follows the effect's receipt (v1.5.3 regression fix): consume reads the receipt row,
+        # so it runs apart only when the executor committed that receipt apart too
+        # (``receipt_committed``: a transient governed read); otherwise on the caller's
+        # connection, where the receipt is. Settling apart against a receipt the caller had not
+        # committed failed every governed read: "Receipt not found for project". A release (no
+        # receipt to read) runs apart whenever the reservation did.
         from contextlib import contextmanager
         from sqlalchemy.engine import Engine as _Engine
 
         apart = bool(reserve_apart) and isinstance(getattr(connection, "engine", None), _Engine)
 
         @contextmanager
-        def _settling(nested: bool = True):
+        def _settling(nested: bool = False):
+            """Where a RELEASE runs: apart when the reservation was (no receipt to read)."""
             if apart:
                 with connection.engine.begin() as own:
                     yield own
@@ -294,6 +300,17 @@ class SkillRuntimeService:
                     yield connection
             else:
                 yield connection
+
+        @contextmanager
+        def _consuming(receipt_apart: bool):
+            """Where a SETTLEMENT runs: apart only when both the reservation and the receipt
+            were committed apart; else on the caller's connection (a savepoint)."""
+            if apart and receipt_apart:
+                with connection.engine.begin() as own:
+                    yield own
+            else:
+                with connection.begin_nested():
+                    yield connection
 
         reservation_id: Optional[str] = None
         if not mock:
@@ -405,7 +422,7 @@ class SkillRuntimeService:
                 and reported_actual >= 0
             ):
                 try:
-                    with _settling() as settle_on:
+                    with _consuming(bool(result.get("receipt_committed"))) as settle_on:
                         settlement = self.budget.consume(
                             settle_on,
                             project_id,

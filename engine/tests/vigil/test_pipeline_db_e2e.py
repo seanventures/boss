@@ -110,49 +110,73 @@ def model_calls(monkeypatch):
     return calls
 
 
-def _grafana_mcp_over_the_floor(floor_project: str, monkeypatch, sources_config, mcp_id: str):
+def _grafana_mcp_over_the_floor(floor_project: str, monkeypatch, sources_config, mcp_id: str,
+                                server: dict):
     """A FAKE GRAFANA MCP SERVER: the mcp source ``mcp_id`` reads through the real governed
     source and the real ``grafana_mcp`` profile (request building, chunking, dims, response
     mapping), and its ``query_prometheus`` tool answers from the demo floor's PromQL engine in
-    Grafana's own answer shape ({data: [{metric, values: [[ts, "v"]]}]})."""
+    Grafana's own answer shape ({data: [{metric, values: [[ts, "v"]]}]}).
+
+    EVERY READ GOES THROUGH THE REAL MONEY PATH (v1.5.3 regression): ``_invoke_mcp_skill`` with
+    ``transient_read`` on the collect step's OWN open transaction — the budget reservation, the
+    receipt, the call and the settlement — and only the MCP server's HTTP answer is faked. The
+    e2e used to replace the whole read, so "cost reconciliation failed: Receipt not found" on
+    every governed read passed the gate."""
+    import json as _json
     from datetime import datetime
 
+    from boss_engine.services import agent_loop, mcp_client
     from boss_engine.services import promql_lite as pq
     from boss_engine.vigil.sources.base import RateLimiter
     from boss_engine.vigil.sources.floor import BossFloorSource, evaluate_range
     from boss_engine.vigil.sources.governed_mcp import GovernedSource
     from boss_engine.vigil.sources.grafana_mcp import GrafanaMcpProfile
-    from boss_engine.vigil.sources.mcp import McpMetricSource
+    from boss_engine.vigil.sources.mcp import McpMetricSource, unwrap_tool_output
 
     calls = []
+    floor = {}
+
+    def answer(args):
+        assert args["datasourceUid"] == "vm"
+        assert args["queryType"] == "range" and isinstance(args["stepSeconds"], int)
+        ts = lambda v: int(datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp())  # noqa: E731
+        node = pq.parse(args["expr"])
+        lo, hi = ts(args["startTime"]), ts(args["endTime"])
+        got = evaluate_range(node, floor["src"]._store(node, lo, hi), lo, hi, args["stepSeconds"])
+        return {"data": [{"metric": labels, "values": [[t, repr(float(v))] for t, v in pts]}
+                         for labels, pts in got.values()]}
+
+    def call_tool(self, url, tool, args, headers=None, **kw):     # the server's HTTP answer
+        assert tool == "query_prometheus"
+        return {"content": [{"type": "text", "text": _json.dumps(answer(args))}]}
+
+    monkeypatch.setattr(mcp_client.MCPClient, "call_tool", call_tool)
 
     class FakeGrafanaMcp(GovernedSource):
-        def __init__(self, connect):
-            McpMetricSource.__init__(self, None, None, floor_project, {"id": "grafana"},
+        def __init__(self, connect, connection):
+            McpMetricSource.__init__(self, connection, get_settings(), floor_project, server,
                                      "query_prometheus", tenant_scope=("", floor_project))
             self.profile = GrafanaMcpProfile({"datasource_uid": "vm"},
                                              scrape_interval_s=fleet.STEP_S)
             self.dashboard_tool, self.workflow_run = "get_dashboard_by_uid", None
             self._limiter = RateLimiter(1e6)
-            self.floor = BossFloorSource(connect, floor_project, scrape_interval_s=fleet.STEP_S)
+            floor["src"] = BossFloorSource(connect, floor_project, scrape_interval_s=fleet.STEP_S)
 
         def _read(self, tool, args):
             calls.append(tool)
-            assert tool == "query_prometheus" and args["datasourceUid"] == "vm"
-            assert args["queryType"] == "range" and isinstance(args["stepSeconds"], int)
-            ts = lambda v: int(datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp())  # noqa: E731
-            node = pq.parse(args["expr"])
-            lo, hi = ts(args["startTime"]), ts(args["endTime"])
-            got = evaluate_range(node, self.floor._store(node, lo, hi), lo, hi,
-                                 args["stepSeconds"])
-            return {"data": [{"metric": labels, "values": [[t, repr(float(v))] for t, v in pts]}
-                             for labels, pts in got.values()]}
+            outcome = agent_loop._invoke_mcp_skill(
+                self.connection, get_settings(), floor_project, server, {"name": tool}, args,
+                run_id="wfr_e2e", step=0, actor="e2e", transient_read=True)
+            assert outcome.get("status") == "succeeded", (outcome.get("reason"),
+                                                          outcome.get("result"))
+            return unwrap_tool_output((outcome.get("result") or {}).get("output"))
 
     real = sources_config.build
 
     def build(connection, app_settings, org_id, source_id, **kw):
         if source_id == mcp_id:
-            return FakeGrafanaMcp(kw.get("connect") or (lambda: connection.engine.begin()))
+            return FakeGrafanaMcp(kw.get("connect") or (lambda: connection.engine.begin()),
+                                  connection)
         return real(connection, app_settings, org_id, source_id, **kw)
 
     monkeypatch.setattr(sources_config, "build", build)
@@ -241,7 +265,14 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store, model_
                 "server_id": "grafana", "profile": "grafana_mcp",
                 "profile_options": {"datasource_uid": "vm"}}}, actor="e2e")
             assert mcp["config"]["query_tool"] == "query_prometheus"
-            mcp_calls = _grafana_mcp_over_the_floor(ops, monkeypatch, sources_config, mcp["id"])
+            from boss_engine.services import mcp_registry
+
+            registered = mcp_registry.register_mcp_server(
+                c, ops, "grafana-e2e", "https://grafana.example.com/mcp", actor="e2e",
+                risk_tier=0, provenance={"trusted": True},
+                tool_risk_overrides={"query_prometheus": 0})
+            mcp_calls = _grafana_mcp_over_the_floor(ops, monkeypatch, sources_config, mcp["id"],
+                                                    registered)
         sset = tasks.import_signal_set(c, settings, org, actor="e2e", dashboard=demo_dashboard(),
                                        name="Demo fleet")
         sets = {"signal_set_id": sset["id"]}
@@ -459,8 +490,19 @@ def test_the_grafana_mcp_e2e_reads_through_the_profile(pg, org, vigil_store, mon
     from boss_engine.vigil import sources_config
     from boss_engine.vigil.sources.base import SignalQuery
 
-    calls = _grafana_mcp_over_the_floor("p_none", monkeypatch, sources_config, "vs_fake")
+    from boss_engine.services import mcp_registry
+    from boss_engine.vigil import operations
+
+    with pg.begin() as c:
+        ops = operations.ensure(c, get_settings(), org, actor="e2e")["project_id"]
+        server = mcp_registry.register_mcp_server(
+            c, ops, "grafana-profile", "https://grafana.example.com/mcp", actor="e2e",
+            risk_tier=0, provenance={"trusted": True}, tool_risk_overrides={"query_prometheus": 0})
+    calls = _grafana_mcp_over_the_floor(ops, monkeypatch, sources_config, "vs_fake", server)
+    # Read inside one OPEN transaction, as a collect step does: the money path must settle.
     with pg.begin() as c:
         src = sources_config.build(c, None, org, "vs_fake")
         got = src.query_range(SignalQuery(id="s", query="count(up)"), END - 3600, END, 300)
-    assert calls == ["query_prometheus"] and isinstance(got, list)
+        again = src.query_range(SignalQuery(id="s", query="count(up)"), END - 7200, END, 300)
+    assert calls == ["query_prometheus", "query_prometheus"]
+    assert isinstance(got, list) and isinstance(again, list)

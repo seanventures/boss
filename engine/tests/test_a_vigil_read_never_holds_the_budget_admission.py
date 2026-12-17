@@ -9,6 +9,7 @@ A transient read reserves apart: the lock is released as soon as the reservation
 """
 from __future__ import annotations
 
+import pytest
 from sqlalchemy import text
 
 from boss_engine.config import get_settings
@@ -75,3 +76,117 @@ def test_a_read_reserved_apart_is_settled_apart_when_the_caller_rolls_back(eng, 
         status = c.execute(text("SELECT status FROM budget_reservations WHERE id = :r"),
                            {"r": reservation}).scalar()
     assert status is not None and status != "active", status
+
+
+# ── v1.5.3 regression: a governed read inside an OPEN caller transaction, the real path ───────────
+
+@pytest.fixture()
+def vproject(eng):  # noqa: F811
+    """A project for a governed read: its receipts, cost receipts, tool-call audit and MCP
+    server are removed before the project is."""
+    from ._ambient_support import make_project
+
+    pid = make_project(eng)
+    yield pid
+    with eng.begin() as c:
+        c.execute(text("SET LOCAL boss.ledger_purge = 'on'"))
+        for table in ("cost_receipts", "budget_reservations", "skill_invocations",
+                      "tool_call_audit", "receipts", "mcp_tool_catalog", "mcp_servers",
+                      "policy_evaluations", "events"):
+            try:
+                with c.begin_nested():
+                    c.execute(text(f"DELETE FROM {table} WHERE project_id = :p"), {"p": pid})
+            except Exception:  # noqa: BLE001 — a table this install lacks, or an append-only one
+                pass
+    try:
+        purge(eng, pid)
+    except Exception:  # noqa: BLE001 — a row an append-only table keeps: the test DB keeps it too
+        pass
+
+def _server(eng, project):
+    """A reviewed, tier-0, shared MCP metrics server, committed (as a registered server is)."""
+    from boss_engine.services import mcp_registry
+
+    with eng.begin() as c:
+        server = mcp_registry.register_mcp_server(
+            c, project, f"metrics-{project[-6:]}", "https://metrics.example.com/mcp",
+            actor="usr_test", risk_tier=0, provenance={"trusted": True},
+            tool_risk_overrides={"query_prometheus": 0})
+        c.execute(text("UPDATE mcp_servers SET tools = CAST(:t AS jsonb) WHERE id = :i"),
+                  {"i": server["id"], "t": '[{"name": "query_prometheus", "description": '
+                                           '"Range query.", "inputSchema": {"type": "object"}}]'})
+        return mcp_registry.get_mcp_server(c, project, server["id"])
+
+
+@pytest.fixture()
+def fake_mcp(monkeypatch):
+    """The MCP server's answer (no network): the real _invoke_mcp_skill, receipt and settlement
+    paths run; only the HTTP call is replaced."""
+    from boss_engine.services import mcp_client
+
+    calls = []
+
+    def call_tool(self, url, tool, args, headers=None, **kw):
+        calls.append((url, tool))
+        return {"content": [{"type": "text", "text": '{"data": []}'}]}
+
+    monkeypatch.setattr(mcp_client.MCPClient, "call_tool", call_tool)
+    return calls
+
+
+def _governed_read(connection, project, server):
+    from boss_engine.services import agent_loop
+
+    return agent_loop._invoke_mcp_skill(
+        connection, get_settings(), project, server, {"name": "query_prometheus"},
+        {"query": "up"}, run_id="wfr_test", step=0, actor="usr_test", transient_read=True)
+
+
+def _settled(eng, project):
+    """Every reservation of the project, and the cost receipts written against it."""
+    with eng.connect() as c:
+        rows = c.execute(text(
+            "SELECT r.id, r.status, (SELECT count(*) FROM cost_receipts cr WHERE "
+            "cr.reservation_id = r.id) AS costs FROM budget_reservations r "
+            "WHERE r.project_id = :p"), {"p": project}).mappings().all()
+    return [dict(r) for r in rows]
+
+
+def test_a_governed_read_inside_an_open_transaction_succeeds_and_is_settled(eng, vproject, fake_mcp, monkeypatch):  # noqa: F811
+    project = vproject
+    """The regression: every governed read failed "cost reconciliation failed: Receipt not
+    found for project" (the settlement ran apart, the receipt was on the open caller)."""
+    monkeypatch.setattr(budget, "ADMISSION_RETRY_PAUSES", ())
+    server = _server(eng, project)
+    with eng.begin() as region:                  # a region's collection: never committed between reads
+        first = _governed_read(region, project, server)
+        second = _governed_read(region, project, server)
+        assert first["status"] == "succeeded", first.get("reason") or first.get("result")
+        assert second["status"] == "succeeded", second.get("reason") or second.get("result")
+        assert _admits(eng, project), "a read holds no admission across the transaction"
+    assert len(fake_mcp) == 2
+    rows = _settled(eng, project)
+    assert len(rows) >= 2 and all(r["status"] != "active" for r in rows), rows
+
+
+def test_the_spend_of_a_governed_read_survives_a_caller_rollback(eng, vproject, fake_mcp, monkeypatch):  # noqa: F811
+    project = vproject
+    monkeypatch.setattr(budget, "ADMISSION_RETRY_PAUSES", ())
+    server = _server(eng, project)
+
+    class StepFailed(Exception):
+        pass
+
+    try:
+        with eng.begin() as region:
+            got = _governed_read(region, project, server)
+            assert got["status"] == "succeeded", got.get("reason") or got.get("result")
+            raise StepFailed()                   # the step fails after the read
+    except StepFailed:
+        pass
+    rows = _settled(eng, project)
+    assert rows and all(r["status"] != "active" for r in rows), rows
+    with eng.connect() as c:
+        receipts = c.execute(text(
+            "SELECT count(*) FROM receipts WHERE project_id = :p"), {"p": project}).scalar()
+    assert receipts >= 1, "the read's receipt is kept"

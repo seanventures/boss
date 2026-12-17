@@ -605,24 +605,41 @@ def _invoke_mcp_skill(
             # new receipt because a metadata-only receipt cannot replay the samples.
             from uuid import uuid4
             occasion += f":read:{uuid4().hex}"
-        delivered = call_tool_with_receipt(
-            connection,
-            settings,
-            project_id,
-            server,
-            tool_name,
-            inputs,
-            dedupe_key=f"mcp:{occasion}:{server['id']}:{tool_name}:{args_digest}",
-            step_attempt=step_attempt,
-            tenant_scope=context.tenant_scope(),
-            approved_by=approved_by,
-            approval_about=approval_about,
-            # The audit row names the run's agent, not the loop (BOSSAPP-819).
-            agent=agent or actor,
-            credential_principal=credential_principal,
-            **({"transient_read": True, "principal": actor} if transient_read else {}),
-            policy_context={"role_key": agent or actor, "run_id": run_id},
-        )
+        tenant = context.tenant_scope()
+
+        def _call(on: Any) -> dict[str, Any]:
+            return call_tool_with_receipt(
+                on,
+                settings,
+                project_id,
+                server,
+                tool_name,
+                inputs,
+                dedupe_key=f"mcp:{occasion}:{server['id']}:{tool_name}:{args_digest}",
+                step_attempt=step_attempt,
+                tenant_scope=tenant,
+                approved_by=approved_by,
+                approval_about=approval_about,
+                # The audit row names the run's agent, not the loop (BOSSAPP-819).
+                agent=agent or actor,
+                credential_principal=credential_principal,
+                **({"transient_read": True, "principal": actor} if transient_read else {}),
+                policy_context={"role_key": agent or actor, "run_id": run_id},
+            )
+
+        from sqlalchemy.engine import Engine as _Engine
+
+        if transient_read and isinstance(getattr(connection, "engine", None), _Engine):
+            # A TRANSIENT READ'S RECEIPT IS COMMITTED IN ITS OWN SHORT TRANSACTION, like its
+            # reservation (v1.5.3 regression fix): the reservation, the receipt and the
+            # settlement are then visible to one another, and survive a caller that rolls back
+            # (a region's collection, a validation pass). The runtime settles apart only when
+            # told so (``receipt_committed``).
+            with connection.engine.begin() as own:
+                delivered = _call(own)
+            delivered = {**delivered, "receipt_committed": True}
+        else:
+            delivered = _call(connection)
 
         if transient_read:
             transient_output["output"] = delivered["output"]
