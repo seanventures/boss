@@ -2320,6 +2320,11 @@ def _call_tool_with_receipt(
     # None. Sent as the call's MCP `_meta` and as X-BOSS-Step-Id / X-BOSS-Attempt /
     # Idempotency-Key headers, so the tool can deduplicate a retried step on its own side.
     step_attempt: Any = None,
+    # v1.5.3: write the receipt and the audit rows in their OWN short transactions (a pending
+    # receipt before the call, its outcome after), never holding a second database connection
+    # across the upstream call. For a transient read whose caller keeps one transaction open
+    # across many reads; the skill runtime then settles against a receipt it can see.
+    record_apart: bool = False,
 ) -> dict[str, Any]:
     """The one EFFECT of calling an MCP tool: a receipt, the call, and the receipt settled.
 
@@ -2364,6 +2369,21 @@ def _call_tool_with_receipt(
     who = policy_context if isinstance(policy_context, dict) else {}
     decided: dict[str, Any] = {}
 
+    from contextlib import contextmanager
+    from sqlalchemy.engine import Engine as _Engine
+
+    apart = bool(record_apart) and isinstance(getattr(connection, "engine", None), _Engine)
+
+    @contextmanager
+    def _recording():
+        """Where a receipt or audit row is written: its own short transaction (committed at
+        once, the connection back in the pool before any network I/O) when ``apart``."""
+        if apart:
+            with connection.engine.begin() as own:
+                yield own
+        else:
+            yield connection
+
     audit_agent = (str(agent or "").strip()
                    or str((policy_context or {}).get("role_key") or "").strip()
                    or "mcp_registry")
@@ -2385,22 +2405,23 @@ def _call_tool_with_receipt(
         from .self_telemetry import metrics_count_tool_call
 
         metrics_count_tool_call(outcome)  # BOSSAPP-867: a no-op unless /metrics is on
-        record_tool_call(
-            connection,
-            project_id=project_id,
-            run_id=str(about.get("run_id") or who.get("run_id") or "") or None,
-            agent=audit_agent,
-            principal=audit_principal,
-            server_id=server.get("id") if isinstance(server.get("id"), str) else None,
-            tool=tool_name,
-            arguments=inputs if isinstance(inputs, dict) else {},
-            decision=decision,
-            matched_policy_ids=ids,
-            decision_id=approved_by,
-            outcome=outcome,
-            latency_ms=latency_ms,
-            screen=screen,
-        )
+        with _recording() as on:
+            record_tool_call(
+                on,
+                project_id=project_id,
+                run_id=str(about.get("run_id") or who.get("run_id") or "") or None,
+                agent=audit_agent,
+                principal=audit_principal,
+                server_id=server.get("id") if isinstance(server.get("id"), str) else None,
+                tool=tool_name,
+                arguments=inputs if isinstance(inputs, dict) else {},
+                decision=decision,
+                matched_policy_ids=ids,
+                decision_id=approved_by,
+                outcome=outcome,
+                latency_ms=latency_ms,
+                screen=screen,
+            )
 
     def _screened(delivered: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         # THE INJECTION SCREEN (BOSSAPP-822, tool_result_screen): every result this door hands
@@ -2472,23 +2493,24 @@ def _call_tool_with_receipt(
                else auth_headers(connection, settings, project_id, server, principal=credential_principal))
     org_id, workspace_id = tenant_scope
     receipts = ReceiptService()
-    receipt, created = receipts.create_or_reuse(
-        connection,
-        org_id,
-        workspace_id,
-        project_id,
-        dedupe_key,
-        "mcp.tool.call",
-        {
-            "server_id": server["id"],
-            "server": server["name"],
-            "tool": tool_name,
-            "data_boundary": server.get("data_boundary") or "internal",
-        },
-        inputs,
-        created_by_job_id=created_by_job_id,
-        data_boundary=server.get("data_boundary") or "internal",
-    )
+    with _recording() as on:
+        receipt, created = receipts.create_or_reuse(
+            on,
+            org_id,
+            workspace_id,
+            project_id,
+            dedupe_key,
+            "mcp.tool.call",
+            {
+                "server_id": server["id"],
+                "server": server["name"],
+                "tool": tool_name,
+                "data_boundary": server.get("data_boundary") or "internal",
+            },
+            inputs,
+            created_by_job_id=created_by_job_id,
+            data_boundary=server.get("data_boundary") or "internal",
+        )
     if not created:
         if receipt.get("status") == "succeeded":
             delivered, verdict = _screened({
@@ -2569,15 +2591,16 @@ def _call_tool_with_receipt(
         from .mcp_client import failed_call as _failed_call
 
         _said_failure = _failed_call(exc, str(server.get("url") or ""))
-        receipts.mark_failed(
-            connection,
-            receipt["id"],
-            # `code: unknown_outcome` is the structured mark durable_operations reads first: a
-            # call that may have run is never classified from words.
-            {"type": type(exc).__name__, "message": str(exc),
-             **({"code": "unknown_outcome"}
-                if getattr(_said_failure, "outcome", None) == "unknown_outcome" else {})},
-        )
+        with _recording() as on:
+            receipts.mark_failed(
+                on,
+                receipt["id"],
+                # `code: unknown_outcome` is the structured mark durable_operations reads first: a
+                # call that may have run is never classified from words.
+                {"type": type(exc).__name__, "message": str(exc),
+                 **({"code": "unknown_outcome"}
+                    if getattr(_said_failure, "outcome", None) == "unknown_outcome" else {})},
+            )
         import httpx
 
         timed_out = isinstance(exc, httpx.ReadTimeout)
@@ -2604,12 +2627,13 @@ def _call_tool_with_receipt(
             raise
         raise plain from exc
     elapsed_ms = max(0, int((time.monotonic() - started) * 1000))
-    receipts.mark_succeeded(
-        connection,
-        receipt["id"],
-        f"{server['id']}:{tool_name}",
-        _transient_receipt(output) if transient_read else (output if isinstance(output, dict) else {"value": output}),
-    )
+    with _recording() as on:
+        receipts.mark_succeeded(
+            on,
+            receipt["id"],
+            f"{server['id']}:{tool_name}",
+            _transient_receipt(output) if transient_read else (output if isinstance(output, dict) else {"value": output}),
+        )
     delivered, verdict = _screened({
         "output": output,
         "receipt_id": receipt["id"],

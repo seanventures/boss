@@ -190,3 +190,43 @@ def test_the_spend_of_a_governed_read_survives_a_caller_rollback(eng, vproject, 
         receipts = c.execute(text(
             "SELECT count(*) FROM receipts WHERE project_id = :p"), {"p": project}).scalar()
     assert receipts >= 1, "the read's receipt is kept"
+
+
+def test_no_second_connection_is_held_while_the_mcp_server_answers(eng, vproject, monkeypatch):  # noqa: F811
+    """#572 review: the receipt is written in short transactions of its own, never one held
+    across the upstream call. While a (slow) server is answering, the only connection checked
+    out is the caller's own: 3 regions x 4 reads at once plus validators must not drain the
+    pool."""
+    import threading
+
+    from boss_engine.services import mcp_client
+
+    monkeypatch.setattr(budget, "ADMISSION_RETRY_PAUSES", ())
+    project = vproject
+    server = _server(eng, project)
+    entered, release = threading.Event(), threading.Event()
+
+    def call_tool(self, url, tool, args, headers=None, **kw):
+        entered.set()
+        assert release.wait(30), "the test never released the server"
+        return {"content": [{"type": "text", "text": '{"data": []}'}]}
+
+    monkeypatch.setattr(mcp_client.MCPClient, "call_tool", call_tool)
+    out = {}
+
+    def region():
+        with eng.begin() as step:
+            out["got"] = _governed_read(step, project, server)
+
+    before = eng.pool.checkedout()
+    worker = threading.Thread(target=region)
+    worker.start()
+    try:
+        assert entered.wait(30), "the read never reached the server"
+        during = eng.pool.checkedout()
+    finally:
+        release.set()
+        worker.join(60)
+    assert during == before + 1, f"{during - before} connections held during the call (want 1)"
+    assert out["got"]["status"] == "succeeded", out["got"].get("reason")
+    assert all(r["status"] != "active" for r in _settled(eng, project))

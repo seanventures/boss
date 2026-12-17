@@ -607,7 +607,7 @@ def _invoke_mcp_skill(
             occasion += f":read:{uuid4().hex}"
         tenant = context.tenant_scope()
 
-        def _call(on: Any) -> dict[str, Any]:
+        def _call(on: Any, **apart: Any) -> dict[str, Any]:
             return call_tool_with_receipt(
                 on,
                 settings,
@@ -625,19 +625,20 @@ def _invoke_mcp_skill(
                 credential_principal=credential_principal,
                 **({"transient_read": True, "principal": actor} if transient_read else {}),
                 policy_context={"role_key": agent or actor, "run_id": run_id},
+                **apart,
             )
 
         from sqlalchemy.engine import Engine as _Engine
 
         if transient_read and isinstance(getattr(connection, "engine", None), _Engine):
-            # A TRANSIENT READ'S RECEIPT IS COMMITTED IN ITS OWN SHORT TRANSACTION, like its
-            # reservation (v1.5.3 regression fix): the reservation, the receipt and the
-            # settlement are then visible to one another, and survive a caller that rolls back
-            # (a region's collection, a validation pass). The runtime settles apart only when
-            # told so (``receipt_committed``).
-            with connection.engine.begin() as own:
-                delivered = _call(own)
-            delivered = {**delivered, "receipt_committed": True}
+            # A TRANSIENT READ'S RECEIPT IS COMMITTED IN ITS OWN SHORT TRANSACTIONS, like its
+            # reservation (v1.5.3 regression fix): a pending receipt before the call and its
+            # outcome after, each committed at once (``record_apart``), and NO second database
+            # connection is held across the upstream call (#572 review: 3 regions x 4 reads at
+            # once plus validators would exhaust the pool). The reservation, the receipt and the
+            # settlement then see one another and survive a caller that rolls back; the runtime
+            # settles apart only when told so (``receipt_committed``).
+            delivered = {**_call(connection, record_apart=True), "receipt_committed": True}
         else:
             delivered = _call(connection)
 
