@@ -39,7 +39,7 @@ def _fleet(n=6, signal="rx", meta=None, region="r1", seed=1, base=1000.0, noise=
 
 def _traffic(region="r1", seed=9):
     rng = np.random.default_rng(seed)
-    meta = SignalMeta(kind="traffic", direction="down_bad", unit="reqps")
+    meta = SignalMeta(kind="traffic", direction="both", unit="reqps")
     key = SeriesKey("rps", region)
     h = make_series(key, meta, STEP, T_HIST,
                     _daily(T_HIST, 5000.0) * (1 + 0.02 * rng.standard_normal(len(T_HIST))))
@@ -68,7 +68,7 @@ def test_one_host_standing_out_stays_a_finding():
     rep[2].v[W] *= 2.0                                   # only h2 doubles
     live = _live(detect(rep, baseline=hist), "rx")
     assert live and {dict(f.key.labels)["host"] for f in live} == {"h2"}
-    assert any("stands out from its 5 siblings" in n for f in live for n in f.notes)
+    assert any("stands out from its siblings' median" in n for f in live for n in f.notes)
 
 
 def test_a_fleet_moving_together_is_one_finding():
@@ -159,3 +159,59 @@ def test_what_the_fleet_breaches_weekly_is_routine_for_a_quiet_host():
     rep[0].v[912:960] = 4.0
     h0 = [f for f in _live(detect(rep, baseline=hist), "oom") if dict(f.key.labels)["host"] == "h0"]
     assert h0
+
+
+# --- review: a fleet-wide degradation is never explained away ------------------------------
+
+def _hosts(fs):
+    return {dict(f.key.labels).get("host") for f in fs}
+
+
+def test_a_rollout_in_three_waves_surfaces():
+    rep, hist = _fleet(9)
+    for wave in range(3):                       # 3 hosts a wave, 3 h apart, and they stay bad
+        for i in range(3 * wave, 3 * wave + 3):
+            rep[i].v[1000 + 36 * wave:1200] *= 1.6
+    fs = detect(rep, baseline=hist)
+    live = _live(fs, "rx")
+    assert live and group(live).problems
+    assert not any("the fleet as a whole did not move" in n for f in fs for n in f.notes)
+
+
+def test_four_of_ten_detected_and_the_rest_just_below_still_surfaces():
+    # The whole fleet moves by the same 20%; four quiet hosts cross detection, six noisy ones
+    # stay just under it. Each detected host moved exactly as its siblings' median: it does
+    # not stand out, and 4 of 10 is under half a fleet. The fleet itself moved: it surfaces.
+    rep, hist = [], []
+    q_rep, q_hist = _fleet(4, noise=0.01, seed=2)
+    n_rep, n_hist = _fleet(6, noise=0.20, seed=3)
+    for i, (r, h) in enumerate(list(zip(q_rep, q_hist)) + list(zip(n_rep, n_hist))):
+        key = SeriesKey("rx", "r1", labels=(("host", f"h{i}"),))
+        rep.append(r.copy(key=key))
+        hist.append(h.copy(key=key))
+    for r in rep:
+        r.v[W] *= 1.2
+    fs = detect(rep, baseline=hist)
+    live = _live(fs, "rx")
+    assert live and group(live).problems
+    assert not any("the fleet as a whole did not move" in n for f in fs for n in f.notes)
+    assert {dict(f.key.labels)["host"] for f in fs if f.kind == "anomaly"} == {"h0", "h1", "h2",
+                                                                                "h3"}
+    assert any("fleet-wide: the fleet moved" in n for f in live for n in f.notes)
+
+
+def test_two_of_three_broken_hosts_are_both_reported():
+    rep, hist = _fleet(3)
+    rep[0].v[W] *= 2.0
+    rep[1].v[W] *= 2.0                          # h2 healthy: a median would be half broken
+    live = _live(detect(rep, baseline=hist), "rx")
+    assert _hosts(live) == {"h0", "h1"}
+    assert any("steadiest sibling (h2)" in n for f in live for n in f.notes)
+
+
+def test_a_replica_is_not_explained_by_traffic_that_did_not_move():
+    rep, hist = _fleet(6)
+    tr, th = _traffic()                          # traffic as usual
+    rep[1].v[W] *= 1.8
+    live = _live(detect(rep + [tr], baseline=hist + [th]), "rx")
+    assert _hosts(live) == {"h1"}
