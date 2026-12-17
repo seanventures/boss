@@ -90,6 +90,7 @@ class SignalDraft:
         return SignalMeta(kind=self.kind, direction=self.direction, unit=self.unit,  # type: ignore[arg-type]
                           counter=self.counter, plane=self.plane, quantile=self.quantile,  # type: ignore[arg-type]
                           client_errors=self.client_errors,
+                          informational=self.informational,
                           sev2=_num(th.get("sev2")), sev3=_num(th.get("sev3")),
                           threshold_direction=th.get("direction") if th.get("direction")
                           in ("up", "down") else None,

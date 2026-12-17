@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import logging
 import math
+import warnings
 from dataclasses import dataclass, field, replace
 from typing import Mapping, Optional, Sequence, Union
 
@@ -91,6 +92,7 @@ class _Pending:
     line: Optional[float] = None
     below_threshold: bool = False
     minor: bool = False          # kept out of the headline (severity at most 44)
+    fleet_share: float = 0.0     # a fleet-wide finding: the share of replicas that moved
 
 
 def _ceil_pts(seconds: float, step: int) -> int:
@@ -158,8 +160,11 @@ class _SeriesRun:
     """Detection for one prepared series."""
 
     def __init__(self, prep: Prepared, rs: ResolvedSettings, tz_name: Optional[str],
-                 traffic_share: float = 0.0):
+                 traffic_share: float = 0.0, peer_hist: Sequence[np.ndarray] = ()):
         self.prep, self.rs = prep, rs
+        #: The baseline weeks of this series' replica siblings (the same signal on the other
+        #: hosts of its region and service): their breaches set what is routine for it too.
+        self.peer_hist = [np.asarray(h, dtype=float) for h in peer_hist or ()]
         s = prep.series
         self.key, self.meta, self.step = s.key, s.meta, s.step_s
         self.t_rep = s.t
@@ -368,10 +373,12 @@ class _SeriesRun:
             elif stats["per_week"] >= ROUTINE_PER_WEEK and sev == "sev3":
                 q = out[-1]
                 q.explained = True
+                fleet = (f" (the median of {stats['pooled']} replicas)"
+                         if stats.get("pooled", 1) > 1 else "")
                 q.notes.append(
                     f"routine breach: the baseline weeks have {stats['per_week']:.1f} breaches "
-                    f"of this line a week, and this one is no deeper or longer than those usually are "
-                    f"(p90 peak {stats['peak']:g}); context, not an incident")
+                    f"of this line a week{fleet}, and this one is no deeper or longer than "
+                    "those usually are; context, not an incident")
         if standing:
             out.append(self._standing_finding(standing, lines, hist, x))
         for c in spikes:
@@ -388,50 +395,76 @@ class _SeriesRun:
 
     def _baseline_breaches(self, lines: thr.Lines, hist: np.ndarray, n: int, m: int,
                            pers: Optional[int]) -> Optional[dict]:
-        """How this signal breaches its own line in its baseline weeks: breaches a week and
-        the p90 of their peaks and of their lengths (conservative: the value at or under the
-        90th percentile, so one outlier week never sets the bar). None without a full baseline
-        week or a breach in it."""
+        """How this signal breaches its own line in the baseline weeks: breaches a week, the
+        p90 of their peaks' depth and of their lengths (conservative: the value at or under
+        the 90th percentile, so one outlier never sets the bar), and the p90 over weeks of each
+        week's deepest and longest breach.
+
+        A replica with at least POOL_MIN_SIBLINGS siblings takes, for each of these, the
+        MEDIAN across the fleet's replicas of each replica's own value (its own included): what
+        the fleet does every week is routine for each of its hosts, and one chronically bad
+        host cannot set the bar. None without a full baseline week or any breach."""
         weeks = len(hist) * self.step / (7 * 86400)
         if weeks < 1:
             return None
-        h = np.asarray(hist, dtype=float)
+        histories = [np.asarray(hist, dtype=float)]
+        if len(self.peer_hist) >= POOL_MIN_SIBLINGS:
+            histories += [h for h in self.peer_hist if len(h) >= len(hist) // 2]
+        per_host = [st for st in (self._breach_stats(lines, h, n, m, pers) for h in histories)
+                    if st is not None]
+        if not per_host or not any(st["n"] for st in per_host):
+            return None
+        with_breaches = [st for st in per_host if st["n"]]
+        med = lambda k, rows: float(np.median([st[k] for st in rows]))  # noqa: E731
+        return {"per_week": med("per_week", per_host), "n": sum(st["n"] for st in per_host),
+                "pooled": len(per_host),
+                "depth_p90": med("depth_p90", with_breaches),
+                "length": int(med("length", with_breaches)),
+                "week_depth": med("week_depth", with_breaches),
+                "week_length": med("week_length", with_breaches)}
+
+    def _breach_stats(self, lines: thr.Lines, h: np.ndarray, n: int, m: int,
+                      pers: Optional[int]) -> Optional[dict]:
+        """One history's breaches of the line: per week, p90 depth and length, and the p90 over
+        its weeks of each week's deepest and longest breach."""
+        weeks = len(h) * self.step / (7 * 86400)
+        if weeks <= 0:
+            return None
         got, _sp = thr.detect(h, lines, n=n, m=m, merge_gap=self.merge_gap,
                               persistence_pts=None if pers is None else _ceil_pts(pers, self.step))
         if not got:
-            return None
-        peaks = np.array([float(h[c.peak]) for c in got])
-        lens = np.array([c.e - c.s + 1 for c in got])
-        up = lines.direction == "up"
+            return {"per_week": 0.0, "n": 0}
         line = lines.first
-        depth = np.abs(peaks - line)
-        # Each baseline week's own deepest and longest breach; the median over weeks is what a
-        # normal week reaches at its worst (one outlier week cannot set it).
         per = int(round(7 * 86400 / self.step))
         n_weeks = max(1, int(math.ceil(len(h) / per)))
+        depth = np.array([abs(float(h[c.peak]) - line) for c in got])
+        lens = np.array([c.e - c.s + 1 for c in got])
         wk = np.array([c.s // per for c in got])
         week_depth = [float(depth[wk == w].max()) if (wk == w).any() else 0.0
                       for w in range(n_weeks)]
         week_len = [int(lens[wk == w].max()) if (wk == w).any() else 0 for w in range(n_weeks)]
         return {"per_week": len(got) / weeks, "n": len(got),
-                "peak": float(np.percentile(peaks, 90 if up else 10,
-                                            method="lower" if up else "higher")),
                 "depth_p90": float(np.percentile(depth, 90, method="lower")),
                 "length": int(np.percentile(lens, 90, method="lower")),
-                "week_depth": float(np.median(week_depth)),
-                "week_length": float(np.median(week_len))}
+                "week_depth": float(np.percentile(week_depth, 90, method="lower")),
+                "week_length": float(np.percentile(week_len, 90, method="lower"))}
 
     def _within(self, c, x: np.ndarray, stats: Optional[dict], line: float, up: bool) -> bool:
         """Is this breach like the baseline's own breaches? Its depth past the line and its
-        length each within the larger of WITHIN_MARGIN x the baseline's p90 and what a normal
-        baseline week reaches at its worst (the median over weeks of each week's deepest and
+        length each within WITHIN_MARGIN x the larger of the baseline's p90 and what a normal
+        baseline week reaches at its worst (the p90 over weeks, and siblings, of each week's deepest and
         longest breach; plus one persistence window for length). Anything deeper or longer is
         reported: a breach ten times deeper, or a day long, on a series usually past its line."""
         if stats is None:
             return False
         depth = abs(float(x[c.peak]) - line)
-        deep_bar = max(WITHIN_MARGIN * stats["depth_p90"], stats["week_depth"])
-        long_bar = max(WITHIN_MARGIN * stats["length"], stats["week_length"]) \
+        # A breach no further past the line than half the way to the next one is not deeper
+        # than usual (a line breached only ever at the line has a usual depth of zero).
+        lines = self._lines()
+        half_gap = (abs(lines.sev2 - lines.sev3) / 2.0 if lines is not None and
+                    lines.sev2 is not None and lines.sev3 is not None else 0.0)
+        deep_bar = max(WITHIN_MARGIN * max(stats["depth_p90"], stats["week_depth"]), half_gap)
+        long_bar = WITHIN_MARGIN * max(stats["length"], stats["week_length"]) \
             + self.rs.persistence[1]
         return depth <= deep_bar and (c.e - c.s + 1) <= long_bar
 
@@ -886,14 +919,18 @@ def detect(series_list: Sequence[Series], settings: Optional[VigilSettings] = No
     summ: list[peers_mod.PeerSummary] = []
     rejected = 0
     tz_samples: dict[Optional[str], list] = {}
+    replicas = replica_groups(series_list)
     for s in sorted(series_list, key=lambda s: s.key.sort_tuple()):
         try:
             b = _check_inputs(s, bmap.get(s.key))
             tier = tiers.get(s.key.region) if s.key.region is not None else None
             rs = settings.resolve(s.key, s.meta.kind, tier)
             prep = prepare(s, b, rs)
+            sibs = replicas.get(s.key) or []
+            peer_hist = [bmap[k].v for k in sibs if k in bmap] if (
+                s.meta.sev2 is not None or s.meta.sev3 is not None) else []
             run = _SeriesRun(prep, rs, _tz_for(s.key.region, timezones, settings),
-                             shares.get(s.key, 0.0))
+                             shares.get(s.key, 0.0), peer_hist=peer_hist)
             pending += run.run()
             rejected += run.rejected
             tzn = _tz_for(s.key.region, timezones, settings)
@@ -929,8 +966,19 @@ def detect(series_list: Sequence[Series], settings: Optional[VigilSettings] = No
         sug = suspects.get(p.key.region)
         if sug:
             p.notes.append(_suspect_text(sug))
+    by_key = {s.key: s for s in series_list}
+    for q in pending:
+        if (q.meta.informational and q.kind == "anomaly" and not q.hard and not q.explained
+                and q.meta.sev2 is None and q.meta.sev3 is None):
+            # A context panel (top-N, inventory): what moved there is context for the
+            # problems the defended signals open, never a problem of its own.
+            q.explained = True
+            q.notes.append("an informational panel (top-N or inventory): context")
+    pending = traffic_context(pending, by_key, bmap, replicas)
+    pending = peer_gate(pending, by_key, bmap, replicas)
     steps = {s.key: s.step_s for s in series_list}
-    findings = episodes(_finish(pending, rejected, settings.fdr_q), settings, tiers, steps)
+    findings = recurring(episodes(_finish(pending, rejected, settings.fdr_q), settings, tiers,
+                                  steps))
     if peers:
         # Peer windows are their own false-discovery family, exactly as in peers_fan_in, so
         # one process and shards + fan-in report the same peer findings.
@@ -948,6 +996,359 @@ STANDING_SHARE = 0.25
 ROUTINE_PER_WEEK = 1.0
 #: How far past the baseline's usual (p90) breach a breach may go and still be folded.
 WITHIN_MARGIN = 1.5
+
+#: Labels that name one replica of a fleet: the same signal on each is a sibling.
+REPLICA_LABELS = ("host", "instance", "pod", "node", "hostname", "nodename")
+#: A replica's statistical window must stand out from its siblings by this many robust
+#: deviations (against how it usually compares with them) to be its own finding.
+STANDOUT_Z = 3.0
+#: Windows of one fleet this close in time are one event (a rollout in waves).
+WAVE_GAP_S = 6 * 3600
+#: A replica that moved this many robust deviations against its own baseline "moved".
+FLEET_MOVED_Z = 2.0
+#: Groups smaller than this compare a replica with its steadiest sibling, not their median.
+SMALL_GROUP = 5
+#: Siblings needed before their baseline breaches pool into a replica's routine bars.
+POOL_MIN_SIBLINGS = 5
+#: A replica must track the region's traffic at least this well to be judged against it.
+TRAFFIC_CORR = 0.6
+#: This many minor windows on one series in a period are one recurring finding.
+RECURRING_MIN = 3
+
+
+def _replica_label(key: SeriesKey) -> Optional[str]:
+    names = {k for k, _ in key.labels}
+    return next((r for r in REPLICA_LABELS if r in names), None)
+
+
+def replica_groups(series_list: Sequence[Series]) -> dict[SeriesKey, list[SeriesKey]]:
+    """Each replica series (one host's, instance's or pod's) -> its siblings: the same signal,
+    region and service, and the same other labels, on the other replicas. Only groups of at
+    least three."""
+    groups: dict[tuple, list[SeriesKey]] = {}
+    for s in series_list:
+        lab = _replica_label(s.key)
+        if lab is None:
+            continue
+        rest = tuple((k, v) for k, v in s.key.labels if k != lab)
+        groups.setdefault((s.key.signal, s.key.region, s.key.service, lab, rest),
+                          []).append(s.key)
+    out: dict[SeriesKey, list[SeriesKey]] = {}
+    for keys in groups.values():
+        if len(keys) < 3:
+            continue
+        for k in keys:
+            out[k] = [o for o in keys if o != k]
+    return out
+
+
+def _rel(x: np.ndarray, ref: np.ndarray) -> np.ndarray:
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return (x - ref) / np.maximum(np.abs(ref), 1e-9)
+
+
+def _sib_median(keys: Sequence[SeriesKey], by: Mapping[SeriesKey, Series], t: np.ndarray
+                ) -> Optional[np.ndarray]:
+    rows = []
+    for k in keys:
+        s = by.get(k)
+        if s is None or len(s.t) != len(t) or not np.array_equal(s.t, t):
+            continue
+        rows.append(np.asarray(s.v, dtype=float))
+    if len(rows) < 2:
+        return None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmedian(np.vstack(rows), axis=0)
+
+
+def _phase_resid(t: np.ndarray, v: np.ndarray, t_hist: np.ndarray, v_hist: np.ndarray,
+                 step: int) -> tuple[np.ndarray, np.ndarray]:
+    """``v`` relative to the baseline's median at the same point of the week, and the
+    baseline's own such residuals (its usual spread). Both relative (x / expected - 1)."""
+    per = max(1, int(round(7 * 86400 / step)))
+    ph_h = ((t_hist // step) % per).astype(np.int64)
+    prof = np.full(per, np.nan)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for k in np.unique(ph_h):
+            prof[k] = np.nanmedian(v_hist[ph_h == k])
+    exp_now = prof[((t // step) % per).astype(np.int64)]
+    exp_hist = prof[ph_h]
+    return _rel(v, exp_now), _rel(v_hist, exp_hist)
+
+
+def _moved(t: np.ndarray, v: np.ndarray, b: Series, m: np.ndarray, step: int,
+           direction: str) -> Optional[float]:
+    """How far ``v`` moved in the window ``m`` against its own baseline at the same points of
+    the week, in robust deviations, signed for ``direction``. None when it cannot say."""
+    now, usual = _phase_resid(t, np.asarray(v, float), b.t, np.asarray(b.v, float), step)
+    now, usual = now[m], usual[np.isfinite(usual)]
+    now = now[np.isfinite(now)]
+    if not now.size or usual.size < 12:
+        return None
+    centre = float(np.median(usual))
+    spread = max(1.4826 * float(np.median(np.abs(usual - centre))), 0.02)
+    z = (float(np.median(now)) - centre) / spread
+    return z if direction == "up" else -z
+
+
+def _reference(q: "_Pending", sibs: Sequence[SeriesKey], series: Mapping[SeriesKey, Series],
+               baseline: Mapping[SeriesKey, Series]) -> tuple[Optional[np.ndarray],
+                                                               Optional[np.ndarray], str]:
+    """What a replica is compared with: its siblings' median, or, in a group under
+    SMALL_GROUP, its best-behaved sibling (the one that moved least against its own baseline
+    in the window): with three hosts and two broken, a median is half broken."""
+    s = series[q.key]
+    if len(sibs) + 1 >= SMALL_GROUP:
+        return _sib_median(sibs, series, s.t), _sib_median(sibs, baseline, baseline[q.key].t), \
+            "its siblings' median"
+    m = (s.t >= q.start) & (s.t < q.end)
+    best, best_z = None, None
+    for k in sibs:
+        o, ob = series.get(k), baseline.get(k)
+        if o is None or ob is None or not np.array_equal(o.t, s.t) or \
+                not np.array_equal(ob.t, baseline[q.key].t):
+            continue
+        z = _moved(o.t, o.v, ob, m, o.step_s, q.direction)
+        if z is None:
+            continue
+        if best_z is None or abs(z) < abs(best_z):
+            best, best_z = k, z
+    if best is None:
+        return None, None, ""
+    return np.asarray(series[best].v, float), np.asarray(baseline[best].v, float), \
+        f"its steadiest sibling ({dict(best.labels).get(_replica_label(best) or '', '')})"
+
+
+def standout(q: "_Pending", sibs: Sequence[SeriesKey], series: Mapping[SeriesKey, Series],
+             baseline: Mapping[SeriesKey, Series]) -> Optional[tuple[float, str]]:
+    """How far this replica's window stands out from its reference (see :func:`_reference`),
+    in robust deviations of how it usually compares with it (its value relative to the
+    reference, window vs baseline weeks), signed so positive is the finding's direction; and
+    what it was compared with. None when it cannot say."""
+    s, b = series.get(q.key), baseline.get(q.key)
+    if s is None or b is None or s.meta.counter:
+        return None
+    ref, ref_b, what = _reference(q, sibs, series, baseline)
+    if ref is None or ref_b is None:
+        return None
+    m = (s.t >= q.start) & (s.t < q.end)
+    if not m.any():
+        return None
+    now = _rel(np.asarray(s.v, dtype=float)[m], ref[m])
+    usual = _rel(np.asarray(b.v, dtype=float), ref_b)
+    now, usual = now[np.isfinite(now)], usual[np.isfinite(usual)]
+    if not now.size or usual.size < 12:
+        return None
+    centre = float(np.median(usual))
+    spread = max(1.4826 * float(np.median(np.abs(usual - centre))), 0.02)
+    z = (float(np.median(now)) - centre) / spread
+    return (z if q.direction == "up" else -z), what
+
+
+def fleet_moved(q: "_Pending", group: Sequence[SeriesKey], series: Mapping[SeriesKey, Series],
+                baseline: Mapping[SeriesKey, Series], start: int, end: int
+                ) -> tuple[Optional[float], int]:
+    """Did the fleet itself move in [start, end)? (the siblings' median against its own
+    baseline at the same points of the week, in robust deviations, signed for the window's
+    direction), and how many replicas moved on their own (z of at least FLEET_MOVED_Z)."""
+    s = series[q.key]
+    med = _sib_median(group, series, s.t)
+    med_b = _sib_median(group, baseline, baseline[q.key].t)
+    m = (s.t >= start) & (s.t < end)
+    if med is None or med_b is None or not m.any():
+        return None, 0
+    fake_b = Series(key=q.key, meta=s.meta, step_s=s.step_s, t=baseline[q.key].t, v=med_b)
+    z = _moved(s.t, med, fake_b, m, s.step_s, q.direction)
+    moved = 0
+    for k in group:
+        o, ob = series.get(k), baseline.get(k)
+        if o is None or ob is None or not np.array_equal(o.t, s.t):
+            continue
+        zk = _moved(o.t, o.v, ob, m, o.step_s, q.direction)
+        if zk is not None and zk >= FLEET_MOVED_Z:
+            moved += 1
+    return z, moved
+
+
+def _statistical_replica(q: "_Pending", replicas: Mapping[SeriesKey, list]) -> bool:
+    return (q.kind == "anomaly" and not q.hard and not q.explained and q.key in replicas
+            and q.meta.sev2 is None and q.meta.sev3 is None)
+
+
+def _log_ratio(x: np.ndarray, ref: np.ndarray) -> np.ndarray:
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out = np.log(np.where(x > 0, x, np.nan)) - np.log(np.where(ref > 0, ref, np.nan))
+    return out
+
+
+def traffic_context(pending: list["_Pending"], series: Mapping[SeriesKey, Series],
+                    baseline: Mapping[SeriesKey, Series],
+                    replicas: Mapping[SeriesKey, list[SeriesKey]]) -> list["_Pending"]:
+    """A replica's statistical window that only follows its region's traffic is context.
+
+    The traffic reference is the region's traffic signal (kind traffic, not one replica's)
+    that the replica tracks best over its baseline weeks (correlation at least
+    TRAFFIC_CORR). When the replica's share of that traffic (its log ratio, window vs
+    baseline, in robust deviations) moved less than STANDOUT_Z, the window just mirrors the
+    load: explained, with the traffic signal named. A share that moved stays a finding."""
+    traffic = [s for s in series.values() if s.meta.kind == "traffic"
+               and _replica_label(s.key) is None]
+    if not traffic:
+        return pending
+    traffic_keys = {t.key for t in traffic}
+    moving = [q for q in pending if q.key in traffic_keys and not q.explained
+              and q.kind in ("anomaly", "pattern_shift", "peer_outlier")]
+    best: dict[SeriesKey, Optional[SeriesKey]] = {}
+    for q in pending:
+        # any one replica's series (a host's, a container on a host): with or without siblings
+        if not (q.kind == "anomaly" and not q.hard and not q.explained
+                and _replica_label(q.key) is not None
+                and q.meta.sev2 is None and q.meta.sev3 is None):
+            continue
+        if q.key not in best:
+            best[q.key] = _best_traffic(q.key, traffic, baseline)
+        ref = best[q.key]
+        if ref is None:
+            continue
+        # Only when the region's traffic itself moved then: a replica flagged while traffic
+        # was as usual is not explained by traffic.
+        if not any(t.key.region == q.key.region and t.start < q.end + 3600
+                   and t.end > q.start - 3600 for t in moving):
+            continue
+        s, b, ts, tb = series[q.key], baseline.get(q.key), series[ref], baseline.get(ref)
+        if b is None or tb is None or not (np.array_equal(s.t, ts.t) and
+                                           np.array_equal(b.t, tb.t)):
+            continue
+        m = (s.t >= q.start) & (s.t < q.end)
+        now = _log_ratio(np.asarray(s.v, float)[m], np.asarray(ts.v, float)[m])
+        usual = _log_ratio(np.asarray(b.v, float), np.asarray(tb.v, float))
+        now, usual = now[np.isfinite(now)], usual[np.isfinite(usual)]
+        if not now.size or usual.size < 12:
+            continue
+        centre = float(np.median(usual))
+        spread = max(1.4826 * float(np.median(np.abs(usual - centre))), 0.02)
+        z = (float(np.median(now)) - centre) / spread
+        z = z if q.direction == "up" else -z
+        if z < STANDOUT_Z:
+            q.explained = True
+            q.notes.append(f"follows the region's traffic ({ref.signal}): its share of it is "
+                           f"as usual (z {z:.1f}); context")
+    return pending
+
+
+def _best_traffic(key: SeriesKey, traffic: Sequence[Series],
+                  baseline: Mapping[SeriesKey, Series]) -> Optional[SeriesKey]:
+    b = baseline.get(key)
+    if b is None:
+        return None
+    best, best_r = None, TRAFFIC_CORR
+    for t in traffic:
+        if t.key.region != key.region:
+            continue
+        tb = baseline.get(t.key)
+        if tb is None or not np.array_equal(tb.t, b.t):
+            continue
+        x, y = np.asarray(b.v, float), np.asarray(tb.v, float)
+        ok = np.isfinite(x) & np.isfinite(y)
+        if ok.sum() < 48 or np.std(x[ok]) == 0 or np.std(y[ok]) == 0:
+            continue
+        r = float(np.corrcoef(x[ok], y[ok])[0, 1])
+        if r > best_r:
+            best, best_r = t.key, r
+    return best
+
+
+def recurring(findings: list[Finding]) -> list[Finding]:
+    """At least RECURRING_MIN minor statistical windows (severity under 45, no line, no hard
+    rule) on one series in the period, all the same way: one finding over their span, noted
+    as recurring (a replica running hot or cold this week is one thing to look at, not k
+    incidents). Its severity stays the highest of them."""
+    by: dict[tuple, list[Finding]] = {}
+    for f in findings:
+        if (f.kind == "anomaly" and not f.explained and f.sev is None and not f.hard
+                and f.severity < 45 and not f.below_threshold):
+            by.setdefault((f.key, f.direction), []).append(f)
+    merged_away: set[str] = set()
+    out_new: list[Finding] = []
+    for (_k, _d), fs in by.items():
+        if len(fs) < RECURRING_MIN:
+            continue
+        fs.sort(key=lambda f: f.start)
+        one = _merge(fs)
+        one.notes = [n for n in one.notes if not n.startswith("one episode of")] + [
+            f"recurring: {len(fs)} windows this period, the same way; one finding"]
+        merged_away |= {f.id for f in fs}
+        out_new.append(one)
+    if not out_new:
+        return findings
+    return sort_findings([f for f in findings if f.id not in merged_away] + out_new)
+
+
+def peer_gate(pending: list["_Pending"], series: Mapping[SeriesKey, Series],
+              baseline: Mapping[SeriesKey, Series],
+              replicas: Mapping[SeriesKey, list[SeriesKey]]) -> list["_Pending"]:
+    """A replica's statistical window (no line, not a hard rule) is about THAT replica only
+    when it stands out from its reference (siblings' median; the steadiest sibling in a group
+    under SMALL_GROUP) by STANDOUT_Z. One that does not stand out moved with its fleet, and:
+
+    - windows of one fleet within WAVE_GAP_S of each other (a rollout in waves) form one
+      cluster; when the FLEET moved in it (the siblings' median against its own baseline,
+      STANDOUT_Z) the cluster is ONE fleet-wide finding — however few replicas crossed
+      detection — with its severity scaled by the share of replicas that moved (and at least
+      the Sev3 floor when half or more did); the other windows are explained by it;
+    - when the fleet did not move, the window is context (the replica moved as usual with
+      its siblings)."""
+    cand = [q for q in pending if _statistical_replica(q, replicas)]
+    if not cand:
+        return pending
+    shared: list["_Pending"] = []
+    for q in cand:
+        got = standout(q, replicas[q.key], series, baseline)
+        if got is None:
+            continue
+        z, what = got
+        if z >= STANDOUT_Z:
+            q.notes.append(f"stands out from {what} (z {z:.1f})")
+            continue
+        shared.append(q)
+    by_group: dict[tuple, list["_Pending"]] = {}
+    for q in shared:
+        g = tuple(sorted([q.key] + list(replicas[q.key]), key=lambda k: k.sort_tuple()))
+        by_group.setdefault((g, q.direction), []).append(q)
+    for (g, _d), qs in by_group.items():
+        qs.sort(key=lambda q: (q.start, q.end))
+        clusters: list[list["_Pending"]] = []
+        for q in qs:
+            if clusters and q.start <= max(x.end for x in clusters[-1]) + WAVE_GAP_S:
+                clusters[-1].append(q)
+            else:
+                clusters.append([q])
+        for cl in clusters:
+            start, end = min(q.start for q in cl), max(q.end for q in cl)
+            lead = max(cl, key=lambda q: (abs(q.z), -q.start))
+            zf, moved = fleet_moved(lead, g, series, baseline, start, end)
+            if zf is not None and zf >= STANDOUT_Z:
+                hosts = {q.key for q in cl}
+                share = max(moved, len(hosts)) / len(g)
+                lead.start, lead.end = start, end
+                lead.fleet_share = share
+                lead.notes.append(
+                    f"fleet-wide: the fleet moved (z {zf:.1f}); {max(moved, len(hosts))} of "
+                    f"{len(g)} replicas moved, {len(hosts)} crossed detection; one finding "
+                    "speaks for them")
+                for q in cl:
+                    if q is not lead:
+                        q.explained = True
+                        q.notes.append("moved with the fleet: see the fleet-wide finding")
+            else:
+                for q in cl:
+                    q.explained = True
+                    q.notes.append("moved as its siblings did, and the fleet as a whole did "
+                                   "not move: context")
+    return pending
+
 
 #: Which finding speaks for an episode: the team's own line first, then hard limits, trends,
 #: statistics, peers, and standing conditions last.
@@ -1146,6 +1547,12 @@ def _finding(p: _Pending) -> Finding:
     if getattr(p.meta, "client_errors", False) and not p.hard:
         # 4xx: the caller's mistake, weighed below server errors
         sev = int(round(sev * severity.CLIENT_ERROR_WEIGHT))
+    if p.fleet_share:
+        # A fleet-wide move: as severe as the share of the fleet that moved, and at least the
+        # Sev3 floor when half or more of it did.
+        sev = max(sev, int(round(30 + 40 * min(1.0, p.fleet_share))))
+        if p.fleet_share >= 0.5:
+            sev = max(sev, severity.HARD_FLOORS["threshold_sev3"])
     if p.kind in ("pattern_shift", "chronic_burn", "spike") or p.explained or p.minor:
         sev = min(sev, 44)   # a standing condition or a spike: worth knowing, never critical
     if math.isfinite(p.observed) and math.isfinite(p.expected):
