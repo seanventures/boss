@@ -113,6 +113,9 @@ _EXCLUDED_EXACT = {
     # The worker hands its leased project.onboarding job to the API, which holds the GitHub
     # credential, the graph and the dossier (project_experience/onboarding.py): a worker protocol.
     "/v1/projects/onboarding/execute": "onboarding_worker_lease_protocol",
+    # The worker hands its leased workflow.staffing.judge job to the API, which holds the model
+    # route (step_staffing.execute_job): a worker protocol.
+    "/v1/workflows/staffing/execute": "staffing_worker_lease_protocol",
     # The worker hands its leased engine.check job (Setup's write check, engine_policy) to the
     # API, which runs it under a build's sandbox identity: a worker protocol.
     "/v1/setup/engine-check/execute": "engine_check_worker_lease_protocol",

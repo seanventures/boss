@@ -274,6 +274,15 @@ class ControlPlaneClient:
         response.raise_for_status()
         return response.json()
 
+    def run_staffing_judgment(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Ask the API container to run one leased step-staffing judgment (re-staff a run that
+        started plain, or judge a saved schedule's prompt; step_staffing.execute_job)."""
+        response = self._client.post(
+            "/v1/workflows/staffing/execute",
+            json={key: payload[key] for key in ("job_id", "worker_id", "lease_token")})
+        response.raise_for_status()
+        return response.json()
+
     def run_push_pending(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Ask the API container to push a branch that waited for GitHub (github_outage)."""
         response = self._client.post(
