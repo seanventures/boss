@@ -11,6 +11,6 @@
   },
   "dependencies": {
     "express": "5.2.1",
-    "nodemailer": "10.0.16"
+    "nodemailer": "10.1.4"
   }
 }
