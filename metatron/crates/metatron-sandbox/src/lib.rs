@@ -285,7 +285,9 @@ fn escape_sbpl(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
     use std::process::Command;
+    #[cfg(target_os = "macos")]
     use tempfile::TempDir;
 
     #[test]

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Vendored from openai/codex@05ae1b0fdd5ab412d24248acc76c5d9f6f275440 (codex-rs/utils/pty/src/macos_descriptor_tests.rs)
 // changed by BOSS: replaced codex_utils_cargo_bin::write_executable with crate::test_support::write_executable
+// changed by BOSS: high_stdio_descriptors_use_compatible_fallback skips when the host caps descriptors below OPEN_MAX (hosted CI runners)
 
 //! Native descriptor isolation, socket stdio, and launch errors.
 
@@ -170,7 +171,19 @@ async fn high_stdio_descriptors_use_compatible_fallback() -> anyhow::Result<()> 
     let sentinel = unsafe { OwnedFd::from_raw_fd(raw) };
     let mut occupied = Vec::new();
     loop {
-        let descriptor = file.try_clone()?;
+        let descriptor = match file.try_clone() {
+            Ok(descriptor) => descriptor,
+            // changed by BOSS: a host whose per-process cap (kern.maxfilesperproc) is at or below
+            // OPEN_MAX can never hold a descriptor >= OPEN_MAX, so the fallback is unreachable there.
+            Err(error) if error.raw_os_error() == Some(libc::EMFILE) => {
+                eprintln!(
+                    "skipping: this host caps descriptors at {} (< OPEN_MAX 10240)",
+                    occupied.len()
+                );
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        };
         let raw = descriptor.as_raw_fd();
         occupied.push(descriptor);
         // Darwin's spawn file actions reject valid descriptors >= OPEN_MAX
