@@ -1,5 +1,6 @@
 [package]
 edition.workspace = true
+publish.workspace = true
 license.workspace = true
 name = "codex-utils-pty"
 version.workspace = true

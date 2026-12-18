@@ -1,0 +1,234 @@
+# Metatron, the BOSS terminal client in Rust (metatron/, BOSSAPP-1380 MT-0).
+#
+#   lint      cargo fmt --check, clippy -D warnings, and the vendored-crate provenance check
+#             (every file under metatron/third_party/codex/ keeps its licence header)
+#   test      cargo build + cargo test --workspace on Linux x64 and macOS arm64
+#   deny      cargo deny check (licences, advisories, bans, sources) per metatron/deny.toml
+#   build     release binary for the four shipped targets, a --version smoke wherever the
+#             runner can execute it, packaged with notices + SHA256SUMS (package-release.sh)
+#   bundle    merges the four packages into one SHA256SUMS, verifies every archive with
+#             verify-release.sh, and installs from it with install-metatron.sh (no Python)
+#
+# The toolchain comes from metatron/rust-toolchain.toml (one place to bump it). No secrets: the
+# packages are unsigned here; signing and publishing happen in the release pipeline.
+name: Metatron
+
+on:
+  pull_request:
+    paths:
+      - "metatron/**"
+      - ".github/workflows/metatron.yml"
+      - "THIRD-PARTY-NOTICES.md"
+      - "third_party/notices/codex-*"
+  push:
+    branches: [main]
+    paths:
+      - "metatron/**"
+      - ".github/workflows/metatron.yml"
+      - "THIRD-PARTY-NOTICES.md"
+      - "third_party/notices/codex-*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: metatron-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: short
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: metatron
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: ./scripts/ci-toolchain.sh
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: metatron
+          key: lint
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Vendored crates keep their provenance headers
+        run: ./scripts/vendor-codex.sh --verify
+
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    defaults:
+      run:
+        working-directory: metatron
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: ./scripts/ci-toolchain.sh
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: metatron
+          key: test
+      - name: Build the workspace
+        run: cargo build --workspace --all-targets --locked
+      - name: Test the workspace
+        run: cargo test --workspace --locked
+
+  deny:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: metatron
+    env:
+      CARGO_DENY_VERSION: 0.22.3
+      CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: ./scripts/ci-toolchain.sh
+      # The release binary, checksum-pinned, so it runs under the same toolchain as the build
+      # (the container action cannot see the toolchain rust-toolchain.toml pins).
+      - name: Install cargo-deny (checksum verified)
+        run: |
+          f="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -fsSL -o "$RUNNER_TEMP/$f.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/$f.tar.gz"
+          echo "${CARGO_DENY_SHA256}  $RUNNER_TEMP/$f.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f.tar.gz" -C "$RUNNER_TEMP"
+          install -m 0755 "$RUNNER_TEMP/$f/cargo-deny" "$HOME/.cargo/bin/cargo-deny"
+          cargo deny --version
+      - name: cargo deny check
+        run: cargo deny --locked check
+
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-15
+            pkg_os: darwin
+            pkg_arch: arm64
+          # Cross-compiled on the arm64 runner; the smoke runs under Rosetta when it is present.
+          - target: x86_64-apple-darwin
+            os: macos-15
+            pkg_os: darwin
+            pkg_arch: x86_64
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            pkg_os: linux
+            pkg_arch: x86_64
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            pkg_os: linux
+            pkg_arch: arm64
+    defaults:
+      run:
+        working-directory: metatron
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain and the target
+        run: ./scripts/ci-toolchain.sh ${{ matrix.target }}
+      - name: Install the musl C toolchain
+        if: matrix.pkg_os == 'linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: metatron
+          key: build-${{ matrix.target }}
+      - name: Build the release binary
+        env:
+          # musl-gcc is the only musl C compiler musl-tools ships, for either architecture.
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: cargo build --release --locked --target ${{ matrix.target }} -p metatron-cli
+      - name: Check the binary's architecture
+        run: file "target/${{ matrix.target }}/release/metatron"
+      - name: Smoke --version
+        run: |
+          bin="target/${{ matrix.target }}/release/metatron"
+          if [ "${{ matrix.target }}" = x86_64-apple-darwin ]; then
+            lipo -archs "$bin" | grep -qx x86_64
+            if arch -x86_64 /usr/bin/true 2>/dev/null; then
+              arch -x86_64 "$bin" --version
+            else
+              echo "Rosetta is not installed on this runner; architecture checked with lipo instead"
+            fi
+          else
+            "$bin" --version
+          fi
+      - name: Package with notices and SHA256SUMS
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 --locked \
+            | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="metatron-cli"))')"
+          ./scripts/package-release.sh --bin "target/${{ matrix.target }}/release/metatron" \
+            --version "$version" --os ${{ matrix.pkg_os }} --arch ${{ matrix.pkg_arch }} \
+            --out-dir "$RUNNER_TEMP/dist"
+          mv "$RUNNER_TEMP/dist/SHA256SUMS" "$RUNNER_TEMP/dist/SHA256SUMS.${{ matrix.target }}"
+          cp "target/${{ matrix.target }}/release/metatron" "$RUNNER_TEMP/dist/metatron-${{ matrix.target }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: metatron-${{ matrix.target }}
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  bundle:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: metatron-*
+          path: ${{ runner.temp }}/artifacts
+      - name: One SHA256SUMS for the four packages
+        run: |
+          dist="$RUNNER_TEMP/dist"; mkdir -p "$dist"
+          find "$RUNNER_TEMP/artifacts" -name 'metatron-*.tar.gz' -exec cp {} "$dist/" \;
+          find "$RUNNER_TEMP/artifacts" -name 'SHA256SUMS.*' -exec cat {} + | sort -k2 > "$dist/SHA256SUMS"
+          cat "$dist/SHA256SUMS"
+          test "$(wc -l < "$dist/SHA256SUMS")" -eq 4
+      - name: Every archive verifies against SHA256SUMS
+        run: |
+          for a in "$RUNNER_TEMP"/dist/metatron-*.tar.gz; do
+            metatron/scripts/verify-release.sh --archive "$a" --checksums "$RUNNER_TEMP/dist/SHA256SUMS"
+          done
+      - name: The installer installs a working binary from the bundle
+        run: |
+          metatron/scripts/install-metatron.sh --from-dir "$RUNNER_TEMP/dist" --bin-dir "$RUNNER_TEMP/bin"
+          "$RUNNER_TEMP/bin/metatron" --version
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: metatron-release-bundle
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+          retention-days: 14

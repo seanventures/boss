@@ -1,6 +1,7 @@
 // Copyright 2025 OpenAI
 // SPDX-License-Identifier: Apache-2.0
 // Vendored from openai/codex@05ae1b0fdd5ab412d24248acc76c5d9f6f275440 (codex-rs/utils/pty/src/spawn_helper_tests.rs)
+// changed by BOSS: AsyncFd::new (deprecated in tokio 1.54 as I/O-unsafe) replaced with AsyncFd::register
 
 //! Exercise the exec-helper boundary with real children, including descriptors,
 //! startup errors, cancellation cleanup, and concurrent exit notification.
@@ -166,7 +167,9 @@ async fn helper_target_dies_when_parent_is_killed() -> anyhow::Result<()> {
         .expect("child reports its PID after verifying PDEATHSIG")
         .parse::<libc::pid_t>()?;
     // The fixture child waits on the cleanup pipe while its parent is alive.
-    let child = tokio::io::unix::AsyncFd::new(open_pidfd(pid)?)?;
+    // SAFETY: the AsyncFd takes ownership of the pidfd, so the descriptor stays open and refers to
+    // the same process for as long as it is registered.
+    let child = unsafe { tokio::io::unix::AsyncFd::register(open_pidfd(pid)?) }?;
     parent.kill().await?;
     let stopped = tokio::time::timeout(Duration::from_secs(5), child.readable()).await;
     drop(cleanup);
