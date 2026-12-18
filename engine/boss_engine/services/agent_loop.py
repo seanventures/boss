@@ -22,7 +22,7 @@ from .argument_binding import CHANGED, bind_held_call, binding_holds
 from .core import create_artifact, create_blocking_decision, emit_event, make_id
 from .github_adapter import GitHubAdapter
 from .low_trust import Ledger, blocked, outside_origin, remember, sink_for_skill
-from .mcp_client import MCPClient
+from .mcp_client import MCPClient, allowing
 from .mcp_registry import auth_headers
 from .mcp_registry import list_mcp_servers
 from .mcp_registry import mcp_allow_patterns
@@ -2540,7 +2540,7 @@ def _execute_approved(connection: Connection, settings: Settings, run: dict, run
                 tool = next(
                     (
                         item
-                        for item in MCPClient(settings, allow_patterns=mcp_allow_patterns(
+                        for item in allowing(MCPClient(settings), mcp_allow_patterns(
                                 connection, project_id)).list_tools(
                             server["url"], headers=auth_headers(
                                 connection, settings, project_id, server))
@@ -3495,7 +3495,7 @@ class AgentStepToolSet:
         project_id = self.project_id = run["project_id"]
         self.task_id = run.get("task_id")
         finalize_ctx = run.get("finalize_ctx") or {}
-        mcp = MCPClient(settings, allow_patterns=mcp_allow_patterns(connection, project_id))
+        mcp = allowing(MCPClient(settings), mcp_allow_patterns(connection, project_id))
 
         # A BOUNDED RUN GETS NO NATIVE TOOLS AT ALL.
         #

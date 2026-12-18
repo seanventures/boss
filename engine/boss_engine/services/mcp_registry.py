@@ -1796,12 +1796,12 @@ def probe(settings: Any, url: str, *, timeout: float = PROBE_TIMEOUT_SECONDS,
     """
     import time as _time
 
-    from .mcp_client import MCPClient
+    from .mcp_client import MCPClient, allowing
 
     started = _time.monotonic()
     try:
-        tools = MCPClient(settings, timeout=timeout, allow_patterns=allow_patterns
-                          ).list_tools(url, headers=headers) or []
+        tools = allowing(MCPClient(settings, timeout=timeout), allow_patterns
+                         ).list_tools(url, headers=headers) or []
         return {"reachable": True, "tools": _tool_summary(tools), "error": None,
                 "latency_ms": int((_time.monotonic() - started) * 1000)}
     except Exception as error:  # noqa: BLE001 — the reason IS the result
@@ -2567,9 +2567,11 @@ def _call_tool_with_receipt(
                 forwarded = {**forwarded, **step_attempt.headers(forward_ids=ids)}
                 step_meta = {"meta": step_attempt.meta(forward_ids=ids)}
             allowed = mcp_allow_patterns(connection, project_id)
-            client = (MCPClient(settings, timeout=personal_read_timeout, call_timeout=personal_read_timeout,
-                                allow_patterns=allowed)
-                      if personal_read_timeout else MCPClient(settings, allow_patterns=allowed))
+            from .mcp_client import allowing
+
+            client = allowing(MCPClient(settings, timeout=personal_read_timeout,
+                                        call_timeout=personal_read_timeout)
+                              if personal_read_timeout else MCPClient(settings), allowed)
             try:
                 output = client.call_tool(
                     server["url"], tool_name, inputs, headers=headers,
@@ -2591,8 +2593,8 @@ def _call_tool_with_receipt(
                     if left < 1:
                         raise PersonalReadDeferred("Timed out waiting for your connector. Finish any "
                                                    "open provider sign-in, then try again.")
-                    client = MCPClient(settings, timeout=left, call_timeout=left,
-                                       allow_patterns=allowed)
+                    client = allowing(MCPClient(settings, timeout=left, call_timeout=left),
+                                      allowed)
                 try:
                     output = client.call_tool(
                         server["url"], tool_name, inputs, headers=headers,
@@ -2742,8 +2744,10 @@ def call_tool_unattended(
         # Nobody is present on this road to ask, so Ask is refused like Off.
         raise McpToolOff(f"Did not call {tool_name}: it is not set to run without asking.")
     allowed = mcp_allow_patterns(connection, project_id or server.get("project_id"), org_id=org_id)
-    client = MCPClient(settings, allow_patterns=allowed) if timeout is None else MCPClient(
-        settings, timeout=timeout, call_timeout=timeout, allow_patterns=allowed)
+    from .mcp_client import allowing
+
+    client = allowing(MCPClient(settings) if timeout is None else MCPClient(
+        settings, timeout=timeout, call_timeout=timeout), allowed)
     # BOSS's own sign-in for a row it seeded (R5-2: bound to the row, never the URL). The
     # meeting crawl, the AML / DQ samples, service-desk incidents and the web-search key test
     # all call built-ins on this road.

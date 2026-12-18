@@ -385,6 +385,16 @@ def _message_for(resp: httpx.Response, rid: Any) -> Any:
     return resp.json()
 
 
+def allowing(client: Any, patterns: Any) -> Any:
+    """Give ``client`` the caller's MCP URL allowlist (the org's patterns) for its SSRF guard, and
+    return it. An attribute, not a constructor argument, so a stand-in client still works."""
+    try:
+        client.allow_patterns = [str(p) for p in (patterns or []) if isinstance(p, str)]
+    except (AttributeError, TypeError):
+        pass
+    return client
+
+
 class MCPClient:
     """A synchronous MCP client over HTTP: Streamable HTTP, and plain JSON-RPC for older servers.
 

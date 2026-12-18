@@ -31,7 +31,7 @@ from .github_adapter import (
     PullRequestMergeResult,
     PullRequestResult,
 )
-from .mcp_client import MCPClient
+from .mcp_client import MCPClient, allowing
 
 # operation -> default tool name; servers with prefixed names (bitbucket_create_pull_request)
 # match by suffix during discovery.
@@ -59,7 +59,7 @@ class McpRepoHost:
                 "MCP repo host requires BOSS_REPO_MCP_URL (the SCM gateway endpoint).")
         self.provider = (getattr(settings, "repo_mcp_provider", "") or "bitbucket").lower()
         # The operator's own BOSS_REPO_MCP_URL is an explicit allow for the SSRF guard.
-        self.client = client or MCPClient(settings, allow_patterns=[self.url])
+        self.client = client or allowing(MCPClient(settings), [self.url])
         overrides = {}
         raw = getattr(settings, "repo_mcp_toolmap", None)
         if raw:
