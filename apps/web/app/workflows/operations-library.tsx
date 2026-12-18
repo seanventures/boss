@@ -11,7 +11,7 @@
  * that project allows (workflow manage), so it is read-only for everyone else.
  */
 import React, { useEffect, useState } from "react";
-import { Buildings, FlowArrow } from "@phosphor-icons/react";
+import { Buildings, FlowArrow, Plugs } from "@phosphor-icons/react";
 
 import { consoleHref } from "../console-href";
 import { fetchLibrary } from "../../lib/workflow-api";
@@ -54,6 +54,10 @@ export function OperationsLibrary({ projectId }: { projectId: string }) {
         <b>Operations</b>
         <span className="muted" style={{ fontSize: 12.5 }}>Vigil's workflows, in the org's Operations project: each Vigil task runs one of these.</span>
         <span style={{ flex: 1 }} />
+        <a className="button secondary" data-testid="dw-ops-connections" href={consoleHref({ area: "skills", project_id: ops.id, section: "mcp",
+             mcp: undefined, tab: undefined, view: undefined, wf: undefined, wfr: undefined, step: undefined })}
+           title="The Operations project's MCP servers: sign in to Atlassian, Grafana and the rest">
+          <Plugs size={14} aria-hidden /> Connections (MCP)</a>
         <a className="button secondary" data-testid="dw-ops-runs" href={operationsWorkflowHref(ops.id, null)}>
           <FlowArrow size={14} aria-hidden /> Runs</a>
       </div>

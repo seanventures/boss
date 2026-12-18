@@ -604,7 +604,11 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   // Workflows may open it too (BOSSAPP-1689): Operation Vigil's workflows live there, and the
   // Library's Operations section and every Vigil task and run link to them. Only a viewer who can
   // read that project gets it back from the project feed; anyone else stays where they were.
-  const opensDecisions = ["approvals", "decisions", "delivery_workflows"].includes(String(requestedArea ?? ""))
+  // Skills & MCP too: Vigil's MCP servers (Atlassian, Grafana) are registered there, and a person
+  // signs in to a per-person one from its drawer ("Use my own account"); Vigil's Connections (MCP)
+  // and the Library's Operations section link to it. The same rule: a viewer who cannot read the
+  // project never gets it back from the feed and stays where they were.
+  const opensDecisions = ["approvals", "decisions", "delivery_workflows", "skills"].includes(String(requestedArea ?? ""))
     || Boolean(getParam(resolvedSearchParams?.decision)) || Boolean(resolvedOwnerId);
   const otherProjectFeed = askedProjectId && askedProjectId !== selectedOrg.project_id
     ? await fetchProjectFeed(askedProjectId, opensDecisions ? askedProjectId : null) : null;

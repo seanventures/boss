@@ -15,6 +15,7 @@ import { SOURCE_KINDS, sourceUrl, sourcesUrl, type VigilSource } from "../../lib
 import { AddSource } from "./new-task";
 import { Btn, Card, Pill, ReadError, useVigilRead } from "./kit";
 import { vgWrite } from "./write";
+import { ConnectionsButton } from "./ops-connections";
 
 /** A confirm step for a consequential press (archive a task or a source): what happens, in words. */
 export function ConfirmSheet({ title, children, confirm, onConfirm, onClose, testId, busy = false }: {
@@ -64,7 +65,10 @@ export function MetricSources() {
   };
   return (
     <Card title={<><Plug size={15} aria-hidden /> Metric sources</>} sub="where tasks read metrics; edit one in place, archive one no new task should use"
-          testId="vg-sources" actions={<Btn icon={Plus} permission="vigil:manage" testId="vg-sources-add" onClick={() => setAdding(true)}>Add a source</Btn>}>
+          testId="vg-sources" actions={<>
+            <ConnectionsButton testId="vg-sources-connections" />
+            <Btn icon={Plus} permission="vigil:manage" testId="vg-sources-add" onClick={() => setAdding(true)}>Add a source</Btn>
+          </>}>
       <ReadError error={got.error} onRetry={got.refresh} what="Metric sources" />
       {!list.length && !got.loading ? <p className="vg-note">No metric source yet.</p> : null}
       <div className="vg-col" style={{ gap: 6 }}>
