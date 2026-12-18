@@ -12,7 +12,7 @@ Status: Release packaging, checksum/signature verification, Homebrew formula gen
 
 ## 2. Supported Release Targets & Packaging
 
-Targets (matching `metatron/ci/metatron.yml` and `metatron/deny.toml`):
+Targets (matching `.github/workflows/metatron.yml` and `metatron/deny.toml`):
 - `darwin-arm64` (`aarch64-apple-darwin`)
 - `darwin-x86_64` (`x86_64-apple-darwin`)
 - `linux-x86_64` (`x86_64-unknown-linux-musl`)

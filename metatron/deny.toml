@@ -1,5 +1,5 @@
 # cargo-deny configuration for the metatron Rust workspace.
-# Enforced in CI via EmbarkStudios/cargo-deny-action@v2 (see metatron/ci/metatron.yml).
+# Enforced in CI via the `deny` job of .github/workflows/metatron.yml.
 
 [graph]
 targets = [
