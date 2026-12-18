@@ -234,8 +234,11 @@ def test_toolchain_mirror_args_and_registry_buildkit_secrets_in_dockerfile():
     assert not re.search(r"^(ARG|ENV) .*(NPMRC|PIP_CONF|boss_build_npmrc|boss_build_pip_conf)", text, re.M)
     for stage_name in ("pydeps", "pydeps-agent", "python-browser", "toolchains-security"):
         assert "--mount=type=secret,id=boss_build_pip_conf" in stage(stage_name), stage_name
-    for stage_name in ("python-runtime", "web-builder", "web"):
+    for stage_name in ("python-runtime", "web-builder"):
         assert "--mount=type=secret,id=boss_build_npmrc" in stage(stage_name), stage_name
+    # The console image installs nothing from a registry (security audit D-07): it copies Next's
+    # standalone server from web-builder, so it needs no registry credentials either.
+    assert not re.search(r"\b(npm|pnpm) (ci|install)\b", stage("web")), "web"
 
 
 # ---- the Dockerfile, as a class -------------------------------------------------------------------
