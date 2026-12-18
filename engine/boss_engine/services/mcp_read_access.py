@@ -106,24 +106,40 @@ def authorize(db, ctx, project: str, server_id: str, roles: list[str], tools: li
                                       {"permission": P.AGENT_ABILITY_ASSIGN})
         agents.grant_mcp(db, project, actor=person, role_key=role, mcp_server_id=server_id,
                          tools=sorted(set(names) | (set(held.tools) if held else set())))
-    for grant in personal_grants(db, person, project, server_id):
+    earlier = list(personal_grants(db, person, project, server_id))
+    for grant in earlier:
         if (sorted(grant.agent_ids) == agent_ids and grant.resources["mcp"]["read_tools"] == names
                 and grant.permissions == frozenset({"skill:invoke"})):
             return grant
-    return grants.create_grant(ctx, GrantRequest(
+    made = grants.create_grant(ctx, GrantRequest(
         agent_ids=tuple(agent_ids), project_ids=(project,), permissions=frozenset({"skill:invoke"}),
         resources={"mcp": {"as_user": True, "servers": [server_id], "read_tools": names}},
         purpose=f"Background reads from {server['name']}"), db=db)
+    # A NEW AUTHORIZATION REPLACES THE PERSON'S EARLIER ONE for this server: the superseded
+    # background grant is revoked (audited, cascaded to the runs under it), never left live
+    # beside the new one with its older agents or reads.
+    from ..identity.cascade import CascadeTrigger, revoke_cascade
+
+    for old in earlier:
+        revoke_cascade(CascadeTrigger.GRANT_REVOKED, old.id, actor=ctx,
+                       reason=f"replaced by background grant {made.id}", db=db)
+    return made
 
 
 def check_call(db, grant: Any, who, project: str, server: dict, tool: str | None) -> None:
+    """A background grant (``read_tools``) lends the person's account only to its agents, in its
+    project, on its server — and, for a CALL, only for one of its reviewed reads the agent holds.
+    ``tool`` None is LISTING the server's tools (tools/list): allowed under the same grant, agent,
+    project and server, since a listing reads no data and runs nothing."""
     scope = (grant.resources if grant else {}).get("mcp") or {}
     if "read_tools" not in scope:  # Older grants retain their usual policy.
         return
-    if not (grants.is_live(grant) and who.person_id == grant.user_principal_id
+    same = (grants.is_live(grant) and who.person_id == grant.user_principal_id
             and who.agent_id in grant.agent_ids and project in grant.project_ids
-            and server.get("id") in scope.get("servers", [])
-            and isinstance(scope["read_tools"], list) and tool in scope["read_tools"]
+            and server.get("id") in scope.get("servers", []))
+    if same and tool is None:
+        return
+    if not (same and isinstance(scope["read_tools"], list) and tool in scope["read_tools"]
             and tool in allowed_reads(server)
             and agents.holds_mcp_tool(db, project, who.agent_role, server["id"], tool)):
         raise credentials.NoDelegation("This background grant covers only the selected reviewed reads.")

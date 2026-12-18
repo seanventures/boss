@@ -249,9 +249,27 @@ def test_connector_background_reads_are_scoped_and_reused(engine, world, client,
         from boss_engine.identity.runs import agent_for_role
         who = creds.CredentialPrincipal(world.owner.id, roles[0], agent_for_role(db, project, roles[0]), g.id)
         mcp_read_access.check_call(db, g, who, project, server, "dashboard")
-        for bad in (None, "update", "unknown"):
+        # LISTING the server's tools (tools/list, no tool named) is allowed under the grant.
+        mcp_read_access.check_call(db, g, who, project, server, None)
+        for bad in ("update", "unknown"):
             with pytest.raises(creds.NoDelegation):
                 mcp_read_access.check_call(db, g, who, project, server, bad)
+        # ...but not for another server, nor an agent the grant does not name.
+        with pytest.raises(creds.NoDelegation):
+            mcp_read_access.check_call(db, g, who, project, {**server, "id": "mcp_other"}, None)
+        stranger = creds.CredentialPrincipal(world.owner.id, "dev", "agt_stranger", g.id)
+        with pytest.raises(creds.NoDelegation):
+            mcp_read_access.check_call(db, g, stranger, project, server, None)
         server["tool_policy"] = {"dashboard": "off"}
         with pytest.raises(creds.NoDelegation):
             mcp_read_access.check_call(db, g, who, project, server, "dashboard")
+    # A NEW AUTHORIZATION REPLACES THE EARLIER ONE: one agent now, so a different grant; the
+    # superseded grant is revoked, never left live beside it.
+    replaced = submit({**body, "roles": roles[:1]})
+    assert replaced.status_code == 200, replaced.text
+    assert replaced.json()["id"] != made.json()["id"]
+    with engine.begin() as db:
+        assert not grants.is_live(grants.load(made.json()["id"], db=db))
+        assert grants.is_live(grants.load(replaced.json()["id"], db=db))
+    status = _call(world, world.owner, client, "GET", path, params={"project_id": project}).json()
+    assert len(status["grants"]) == 1 and status["grants"][0]["roles"] == roles[:1]

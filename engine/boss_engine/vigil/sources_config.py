@@ -160,6 +160,25 @@ def check_alternate(connection: Any, org_id: str, source_id: Any) -> str:
     return sid
 
 
+def prepare_validator(connection: Any, org_id: str, config: Mapping[str, Any], *,
+                      actor: str = "vigil") -> list[tuple[str, str]]:
+    """Before an MCP source's dashboard is imported: its server is given to Vigil's read agents
+    (Validator, Root Cause) in the Operations project, so a source registered before the agents
+    existed (or before the server was granted) reads at once. Database only: nothing is asked of
+    the server, no person's account is lent and no tool is reviewed here (a review stays a
+    person's, or the first-add annotation review's). A server a person took off an agent stays
+    off (vigil.access.grant_servers). Returns the (role, server) pairs granted now."""
+    from . import access, operations
+
+    project = operations.find(connection, org_id)
+    server_id = str((config or {}).get("server_id") or "").strip()
+    if not project or not server_id:
+        return []
+    pid = project["project_id"]
+    access.ensure_agents(connection, pid, actor=actor)
+    return access.grant_servers(connection, pid, actor=actor, server_ids=[server_id])
+
+
 def create(connection: Any, org_id: str, body: Mapping[str, Any], *, actor: str,
            resolve: Optional[Callable] = None) -> dict[str, Any]:
     name = str(body.get("name") or "").strip()

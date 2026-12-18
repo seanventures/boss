@@ -514,7 +514,12 @@ def test_background_companion_refresh_preserves_personal_read(eng, project, monk
             return client.post(url, json=kwargs["json"], headers=kwargs["headers"])
 
         monkeypatch.setattr(httpx, "post", post)
-        settings = get_settings().model_copy(update={"mcp_personal_read_timeout_seconds": 147})
+        # THE CHAT READS THIS TEST'S DATABASE: when apps/api tests run first in the same process,
+        # their conftest confines DATABASE_URL to a private schema (confine_to_private_schema),
+        # and the chat (get_engine(settings)) then read a schema without this test's server:
+        # discovery found no tools and no blockers, and the trace stopped at discover.
+        settings = get_settings().model_copy(update={"mcp_personal_read_timeout_seconds": 147,
+                                                     "database_url": TEST_DB})
         discovered = MCPClient(settings).list_tools(ORIGIN + "/mcp", headers=headers)
         with eng.begin() as db:
             db.execute(text("UPDATE mcp_servers SET tools=CAST(:tools AS jsonb) WHERE id=:sid"),
