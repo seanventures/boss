@@ -17,7 +17,7 @@ Start with one reviewed skill, one explicitly identified service, and any number
 | Skill section | What the service owner supplies | What the operator sees when absent |
 | --- | --- | --- |
 | Metrics and health | Signal sets, region and availability-domain labels, good and eligible events, exclusions, SLO target, sampling cadence | Collection can run. A missing availability definition leaves health unscored. Low sample coverage is displayed separately. |
-| Incidents and customer impact | Project, severity and channel fields, region aliases, causing and impacted service values, incident interval and support-case references | Severity and NOC totals are unavailable until a complete, correctly scoped search succeeds. A customer-impact claim needs an attributed case and matching metric evidence. |
+| Incidents and customer impact | Project, severity and channel fields, region aliases, causing and impacted service values, incident interval and support-case references | Severity and upstream-operations incident totals are unavailable until a complete, correctly scoped search succeeds. A customer-impact claim needs an attributed case and matching metric evidence. |
 | Root-cause evidence | Log namespace and example request-ID query, deployment feed, repository paths or runbooks, and which agents can read each | Findings retain measured timestamps and regions. Missing corroboration is named and the cause remains unverified. |
 | Report output | Dashboard panel links, optional permitted image renderer, internal report destination and optional external publication destination | Stored-sample charts and Grafana captures carry distinct labels. Internal review can succeed even when external publication is unavailable. |
 
