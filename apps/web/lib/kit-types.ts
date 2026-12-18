@@ -136,4 +136,11 @@ export type McpTestResult = {
   tools: { name: string; description: string }[];
   latency_ms: number;
   error?: string | null;
+  /** A loopback/LAN address nobody allowed yet (audit C-03): the sheet offers "Allow this private address". */
+  private_address?: boolean;
+  /** A cloud metadata address: never allowed. */
+  metadata_address?: boolean;
 };
+
+/** What the upgrade allowed in this project so existing private servers kept working (audit C-03). */
+export type McpUpgradeNotice = { count: number; at: string | null; servers: { server_id: string; name: string; destination: string }[] };

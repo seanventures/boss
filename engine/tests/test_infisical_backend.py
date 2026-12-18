@@ -84,7 +84,9 @@ def _http_error(url: str, code: int, body: str):
 @pytest.fixture
 def server(monkeypatch):
     fake = FakeInfisical(secrets={"CODEX_AUTH_JSON": "{}"})
-    monkeypatch.setattr("urllib.request.urlopen", fake)
+    # Secret stores send through the SSRF guard's opener (outbound_guard._open_url, audit C-03).
+    monkeypatch.setattr("boss_engine.services.outbound_guard._open_url",
+                        lambda request, timeout, handlers: fake(request, timeout=timeout))
     return fake
 
 
@@ -195,14 +197,14 @@ def test_an_error_never_carries_the_body_it_came_from(server) -> None:
                           '{"clientSecret": "csecret", "secretValue": "leaked-value"}')
 
     server_calls = explode
-    import urllib.request
-    original = urllib.request.urlopen
-    urllib.request.urlopen = server_calls
+    from boss_engine.services import outbound_guard
+    original = outbound_guard._open_url
+    outbound_guard._open_url = lambda request, timeout, handlers: server_calls(request, timeout=timeout)
     try:
         with pytest.raises(SecretUnavailable) as exc:
             _backend().get("K")
     finally:
-        urllib.request.urlopen = original
+        outbound_guard._open_url = original
 
     assert "403" in str(exc.value)
     assert "csecret" not in str(exc.value)

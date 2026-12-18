@@ -73,6 +73,20 @@ def _http_failure(store: str, method: str, path: str, code: int) -> SecretUnavai
     return SecretUnavailable(message)
 
 
+def _store_urlopen(req: urllib.request.Request, timeout: float, store: str) -> Any:
+    """Send a secret store request through the central SSRF guard (outbound_guard, audit C-03):
+    the first URL AND every redirect are checked. The store's address is the operator's own
+    install setting (BOSS_VAULT_ADDR, BOSS_INFISICAL_URL, …), so a private or loopback store is
+    allowed; cloud metadata and non-http(s) URLs never are, nor is a redirect to them."""
+    from . import outbound_guard
+
+    try:
+        return outbound_guard.guarded_urlopen(req, timeout=timeout, allow=lambda _u: True,
+                                              purpose=f"the {store}")
+    except outbound_guard.OutboundRefused as refused:
+        raise SecretStoreUnreachable(str(refused)) from None
+
+
 class SecretBackend(Protocol):
     kind: str
 
@@ -204,11 +218,13 @@ class PlatformSecretStoreBackend:
             headers={"X-Ops-Token": self._token,
                      **({"Content-Type": "application/json"} if payload is not None else {})})
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+            with _store_urlopen(req, self._timeout, "platform secret store") as resp:
                 body = resp.read().decode() or "{}"
         except urllib.error.HTTPError as exc:
             # The status is safe to surface; the body may echo the request, so it is not.
             raise _http_failure("platform secret store", method, path, exc.code) from None
+        except SecretStoreUnreachable:
+            raise                    # the guard's refusal, in its own words
         except Exception as exc:  # noqa: BLE001
             raise SecretStoreUnreachable(
                 f"platform secret store unreachable: {type(exc).__name__}") from None
@@ -305,13 +321,15 @@ class InfisicalBackend:
             data=json.dumps(payload).encode() if payload is not None else None,
             headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+            with _store_urlopen(req, self._timeout, "infisical") as resp:
                 body = resp.read().decode() or "{}"
         except urllib.error.HTTPError as exc:
             # The status is safe to surface; the body can echo the request, and the request
             # carried either the client secret or the secret value itself.
             raise _http_failure("infisical", method, urllib.parse.urlsplit(url).path,
                                 exc.code) from None
+        except SecretStoreUnreachable:
+            raise                    # the guard's refusal, in its own words
         except Exception as exc:  # noqa: BLE001
             raise SecretStoreUnreachable(
                 f"infisical unreachable: {type(exc).__name__}") from None
@@ -629,10 +647,12 @@ class VaultKvBackend:
             headers=self._headers(),
         )
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+            with _store_urlopen(req, self._timeout, "vault") as resp:
                 body = resp.read().decode() or "{}"
         except urllib.error.HTTPError as exc:
             raise _http_failure("vault", method, path, exc.code) from None
+        except SecretStoreUnreachable:
+            raise                    # the guard's refusal, in its own words
         except Exception as exc:  # noqa: BLE001
             raise SecretStoreUnreachable(
                 f"vault unreachable: {type(exc).__name__}"

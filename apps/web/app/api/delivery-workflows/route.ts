@@ -5,6 +5,7 @@ import { apiWrite } from "../../../lib/api-write";
 import { refusalFrom } from "../../../lib/start-refusal";
 import { rawRequestUrl } from "../../../lib/raw-request-url";
 import { runFilterQuery } from "../../../lib/run-tags";
+import { ownEntry } from "../../../lib/own-key";
 
 /**
  * Everything the delivery-workflow screen reads and does, in one place.
@@ -377,7 +378,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "body must be JSON" }, { status: 400 });
   }
   const action = String(body.action ?? "");
-  const scheduleAction = SCHEDULE_ACTIONS[action];
+  const scheduleAction = ownEntry(SCHEDULE_ACTIONS, action);
   if (scheduleAction) {
     const id = String((body as { schedule_id?: string }).schedule_id ?? "");
     if (!id) {
@@ -386,7 +387,7 @@ export async function POST(req: Request) {
     const { action: _a, schedule_id: _s, ...rest } = body;
     return proxyPost(scheduleAction(id), rest);
   }
-  const webhookAction = WEBHOOK_ACTIONS[action];
+  const webhookAction = ownEntry(WEBHOOK_ACTIONS, action);
   if (webhookAction) {
     const id = String((body as { webhook_id?: string }).webhook_id ?? "");
     if (!id) {
@@ -395,7 +396,7 @@ export async function POST(req: Request) {
     const { action: _a, webhook_id: _w, ...rest } = body;
     return proxyPost(webhookAction(id), rest);
   }
-  const designAction = DESIGN_ACTIONS[action];
+  const designAction = ownEntry(DESIGN_ACTIONS, action);
   if (designAction) {
     const key = String((body as { key?: string }).key ?? "").trim();
     const stage = String((body as { stage_id?: string }).stage_id ?? "").trim();
@@ -405,9 +406,9 @@ export async function POST(req: Request) {
     const { action: _a, key: _k, stage_id: _s, ...rest } = body;
     return proxyPost(designAction(key, stage), rest);
   }
-  const runAction = RUN_ACTIONS[action];
+  const runAction = ownEntry(RUN_ACTIONS, action);
   const runId = String((body as { run_id?: string }).run_id ?? "");
-  const path = runAction ? (runId ? runAction(runId) : "") : ACTIONS[action];
+  const path = runAction ? (runId ? runAction(runId) : "") : ownEntry(ACTIONS, action);
   if (runAction !== undefined && !runId) {
     return NextResponse.json({ error: `'${action}' needs a run_id` }, { status: 400 });
   }

@@ -385,6 +385,16 @@ def _message_for(resp: httpx.Response, rid: Any) -> Any:
     return resp.json()
 
 
+def allowing(client: Any, patterns: Any) -> Any:
+    """Give ``client`` the caller's MCP URL allowlist (the org's patterns) for its SSRF guard, and
+    return it. An attribute, not a constructor argument, so a stand-in client still works."""
+    try:
+        client.allow_patterns = [str(p) for p in (patterns or []) if isinstance(p, str)]
+    except (AttributeError, TypeError):
+        pass
+    return client
+
+
 class MCPClient:
     """A synchronous MCP client over HTTP: Streamable HTTP, and plain JSON-RPC for older servers.
 
@@ -414,8 +424,13 @@ class MCPClient:
     """
 
     def __init__(self, settings: Settings, timeout: float = 20.0,
-                 task_timeout: Optional[float] = None, call_timeout: Optional[float] = None):
+                 task_timeout: Optional[float] = None, call_timeout: Optional[float] = None,
+                 allow_patterns: Optional[list[str]] = None):
         self.settings = settings
+        #: The caller's MCP URL allowlist (the org's patterns, mcp_registry.mcp_allow_patterns):
+        #: what may reach a loopback/private server besides BOSS_OUTBOUND_ALLOW_PRIVATE and
+        #: BOSS_MCP_URL_ALLOWLIST (outbound_guard, audit C-03).
+        self.allow_patterns = list(allow_patterns or [])
         self.timeout = timeout
         #: How long call_tool waits for a task to finish before raising MCPTaskPending.
         self.task_timeout = float(task_timeout if task_timeout is not None else timeout)
@@ -429,6 +444,23 @@ class MCPClient:
         self._calling = threading.local()
 
     # ------------------------------------------------------------------ transport
+    def _guard(self, url: str) -> None:
+        """THE SSRF GUARD (outbound_guard, audit C-03), before every request to a server. A
+        loopback/private/link-local server is reached only when allowed: BOSS's own built-in
+        servers, BOSS_OUTBOUND_ALLOW_PRIVATE, or the MCP URL allowlist; cloud metadata never.
+        httpx follows no redirect here, so the URL checked is the URL called."""
+        from . import outbound_guard
+        from .mcp_auth import mcp_destination_allowed
+
+        if url.startswith("stdio://"):
+            return     # BOSS's own supervisor bridges it to its loopback listener
+        try:
+            outbound_guard.check_url(
+                url, allow=lambda u: mcp_destination_allowed(u, self.allow_patterns),
+                purpose="MCP server")
+        except outbound_guard.OutboundRefused as blocked:
+            raise MCPCallFailed(str(blocked), retryable=False) from blocked
+
     def _post(self, url: str, payload: dict, headers: Optional[dict],
               session: Optional[_Session], extra: Optional[dict] = None,
               protocol: Optional[dict] = None) -> httpx.Response:
@@ -439,6 +471,7 @@ class MCPClient:
         # BOSS's service token is never added here by URL (R5-2): it travels only in the headers
         # mcp_registry.auth_headers built for a seeded server row (mcp_auth.seeded_row_headers).
         upstream = refuse_passthrough(headers or {})
+        self._guard(url)
         if url.startswith("stdio://"):
             # A STDIO SERVER (BOSSAPP-850): the supervisor runs it in a sandboxed container and
             # bridges it to a loopback streamable-HTTP listener. Its own auth becomes the env
@@ -677,6 +710,7 @@ class MCPClient:
         """Whether a GET on `url` opens an SSE stream whose first event is `endpoint`."""
         if url.startswith("stdio://"):
             return False
+        self._guard(url)
         sent = {**self._upstream(url, headers), "Accept": "text/event-stream"}
         try:
             with httpx.stream("GET", url, headers=sent,
@@ -705,6 +739,7 @@ class MCPClient:
         read = float(timeout or (self._call_slot("timeout") if method == "tools/call" else None)
                      or self.timeout)
         upstream = self._upstream(url, headers)
+        self._guard(url)
         options = outbound_proxy.httpx_options(url)
         with httpx.stream("GET", url, headers={**upstream, "Accept": "text/event-stream"},
                           timeout=httpx.Timeout(read, connect=min(read, 10.0)),
@@ -723,6 +758,7 @@ class MCPClient:
                 # The server's sign-in must not follow a message endpoint to another origin.
                 raise MCPError("the server's SSE stream named a message endpoint on another "
                                "host; BOSS sends its sign-in only to the server it registered")
+            self._guard(endpoint)
 
             def post(message: dict, more: Optional[dict] = None) -> None:
                 resp = httpx.post(endpoint, json=message,

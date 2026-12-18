@@ -1382,6 +1382,10 @@ class McpServerRegisterRequest(BaseModel):
     #: write-only — written through to the secret store, never stored here or read back.
     auth: Optional[dict[str, Any]] = None
     actor: str = "system"
+    #: "Allow this private address" (Skills & MCP, audit C-03): the server is on loopback or a
+    #: LAN address and the person adding it allows the SSRF guard to reach it. Audited; cloud
+    #: metadata is refused whatever this says.
+    allow_private_address: bool = False
 
 
 class McpServerUpdateRequest(BaseModel):
@@ -1398,6 +1402,9 @@ class McpServerUpdateRequest(BaseModel):
     enabled: Optional[bool] = None
     #: A person's review. Recorded with who marked it (provenance.reviewed_by).
     trusted: Optional[bool] = None
+    #: "Allow this private address" for an existing server (audit C-03): e.g. one that was off at
+    #: upgrade time. Allows the server's current loopback/LAN address, audited; never metadata.
+    allow_private_address: Optional[bool] = None
     #: A new sign-in; a form that leaves `secret` out keeps the token already stored.
     auth: Optional[dict[str, Any]] = None
 

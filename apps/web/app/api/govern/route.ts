@@ -5,6 +5,7 @@ import { apiWrite } from "../../../lib/api-write";
 import { apiErrorText } from "../../../lib/api-error";
 import { GOVERN_OPS as OPS } from "../../../lib/govern-ops";
 import { rawRequestUrl } from "../../../lib/raw-request-url";
+import { ownEntry } from "../../../lib/own-key";
 
 /**
  * Govern's reads and writes, off the Server Action path (a Server Action waits on a full
@@ -35,7 +36,7 @@ const READS: Record<string, (q: URLSearchParams) => string> = {
 export async function GET(req: Request) {
   const q = rawRequestUrl(req).searchParams;
   const viewKey = q.get("view") || "limits";
-  const view = READS[viewKey];
+  const view = ownEntry(READS, viewKey);
   if (!q.get("project_id")?.trim() || !view) {
     return NextResponse.json({ error: "project_id and a view are required" }, { status: 400 });
   }
@@ -67,7 +68,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   let body: Record<string, unknown>;
   try { body = await req.json(); } catch { return NextResponse.json({ error: "invalid JSON body" }, { status: 400 }); }
-  const op = OPS[str(body.op)];
+  const op = ownEntry(OPS, str(body.op));
   if (!op) return NextResponse.json({ error: `op must be one of: ${Object.keys(OPS).join(", ")}` }, { status: 400 });
   const headers: Record<string, string> = authHeaders({ "Content-Type": "application/json" });
   const ifMatch = req.headers.get("if-match");

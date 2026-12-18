@@ -149,3 +149,12 @@ fi
 ok "GET /v1/edition → 200 ($KEY_NAME)"
 grep -q '"community"' "$BODY" || fail "Edition response did not report Community."
 ok "Edition reports community"
+
+# 4. What the upgrade changed for you (security audit C-03): existing MCP servers on a private
+# address were allowlisted once so they keep working. Only BOSS's own "[upgrade]" lines are
+# shown; nothing else from the log is printed.
+if [[ ${#COMPOSE[@]} -gt 0 ]]; then
+  _upgraded="$(cd "$DIR" && "${COMPOSE[@]}" -f scripts/install/community-compose.yml --env-file "$ENV_FILE" \
+    logs --no-log-prefix api 2>/dev/null | grep -E '^\[upgrade\] [0-9]+ existing MCP server' | tail -n 1 || true)"
+  [[ -z "$_upgraded" ]] || ok "${_upgraded#\[upgrade\] }"
+fi

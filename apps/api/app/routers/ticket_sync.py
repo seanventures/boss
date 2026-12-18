@@ -17,7 +17,6 @@ from main.py with the auth helpers injected, so this module does not import main
 """
 from __future__ import annotations
 
-import html
 import os
 from typing import Any, Callable, Optional
 
@@ -98,16 +97,9 @@ def _public_base(request: Request, why: str) -> str:
 
 
 def _page(title: str, body: str, ok: bool) -> Response:
-    colour = "#34d399" if ok else "#f2647a"
-    return Response(
-        content=("<!doctype html><meta charset='utf-8'><title>BOSS — ticket sign-in</title>"
-                 "<style>body{background:#090d17;color:#e6edf3;font:16px/1.6 system-ui,"
-                 "sans-serif;display:grid;place-items:center;height:100vh;margin:0}"
-                 f"div{{max-width:32rem;padding:2rem}}h1{{color:{colour};font-size:1.25rem;"
-                 "margin:0 0 .75rem}p{margin:.5rem 0;opacity:.85}</style>"
-                 f"<div><h1>{html.escape(title)}</h1><p>{html.escape(body)}</p>"
-                 "<p>You can close this tab and return to BOSS.</p></div>"),
-        media_type="text/html", status_code=200 if ok else 400)
+    from ..html_pages import callback_page
+
+    return callback_page(title, body, ok, tab_title="ticket sign-in")
 
 
 def build_ticket_sync_router(

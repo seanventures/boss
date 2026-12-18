@@ -24,6 +24,10 @@ os.environ.setdefault("BOSS_AUTHZ_MODE", "shadow")
 # raises a card and reads it back must not race that thread; the tests of autonomy itself call
 # autonomy_gate.decide / sweep directly, and turn this on where they test the thread.
 os.environ.setdefault("BOSS_AUTONOMY_IMMEDIATE", "0")
+# TRANSPORT AUTH IS ON BY DEFAULT (security audit C-02). The unit suites drive the API in process
+# with claimed actors and the identity guard, as they always have, so they opt out EXPLICITLY; the
+# tests of transport auth turn it on per test, and the e2e stacks run with it on.
+os.environ.setdefault("BOSS_REQUIRE_API_AUTH", "false")
 # The suite runs as a development install (a laptop). Unset, BOSS would read its public URL from
 # the database (production.resolve_install); the resolver tests unset this where they test that.
 os.environ.setdefault("BOSS_INSTALL_TIER", "dev")
@@ -661,3 +665,13 @@ def _fresh_command_center_read_cache():
 
     command_center.forget_read_cache()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _loopback_test_servers_allowed(monkeypatch):
+    """THE SSRF GUARD (services/outbound_guard.py, audit C-03) refuses loopback MCP servers unless
+    an operator allowed them. The suites run their fake servers on 127.0.0.1, so loopback (only)
+    is allowed here, EXPLICITLY; the guard's own tests turn it back off."""
+    from boss_engine.services import outbound_guard
+
+    monkeypatch.setattr(outbound_guard, "TEST_LOOPBACK_ALLOWED", True)
