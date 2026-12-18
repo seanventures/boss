@@ -23,9 +23,9 @@ dependencies = [
     "pydantic>=2.7,<3",
     # Reading a PDF brief. Pure Python, no system libraries — a customer's title and
     # description arrive as a PDF as often as a Google Doc.
-    "pypdf>=5.1,<7",
+    "pypdf>=6.21.4,<7",
     "pydantic-settings>=2.10,<3",
-    "PyJWT[crypto]>=2.10,<3",
+    "PyJWT[crypto]>=2.15,<3",
     "PyYAML>=6,<7",
     "reportlab>=4.5,<5",
     "redis>=5.2,<6",
@@ -40,7 +40,7 @@ dependencies = [
     # identity: passkeys and SAML signatures (docs/product/IDENTITY.md §4.5, §4.8)
     "webauthn>=3.0,<4",
     "signxml>=5.1,<6",
-    "lxml>=5.2,<7",
+    "lxml>=6.1,<7",
     "segno>=1.6,<2",
     # Operation Vigil detection (boss_engine/vigil/): statistics and Parquet aggregates.
     "numpy>=2.3,<3",
