@@ -1402,6 +1402,9 @@ class McpServerUpdateRequest(BaseModel):
     enabled: Optional[bool] = None
     #: A person's review. Recorded with who marked it (provenance.reviewed_by).
     trusted: Optional[bool] = None
+    #: "Allow this private address" for an existing server (audit C-03): e.g. one that was off at
+    #: upgrade time. Allows the server's current loopback/LAN address, audited; never metadata.
+    allow_private_address: Optional[bool] = None
     #: A new sign-in; a form that leaves `secret` out keeps the token already stored.
     auth: Optional[dict[str, Any]] = None
 

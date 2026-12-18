@@ -251,6 +251,8 @@ export type AccessGrant = {
 export type McpServer = {
   id: string; name: string; url: string; enabled: boolean; risk_tier: number; data_boundary: string;
   description?: string | null; trusted: boolean; reachable: boolean | null; last_error?: string | null;
+  /** The loopback/LAN address allowed for THIS server (audit C-03), or null. */
+  private_destination?: string | null;
   last_checked_at?: string | null; tools: { name: string; description?: string; "x-boss-access"?: "catalog" | "write" | "read" }[];
   tool_policy: Record<string, string>; tool_risk_overrides: Record<string, number>;
   provenance: Record<string, unknown>; publisher: Record<string, unknown>;

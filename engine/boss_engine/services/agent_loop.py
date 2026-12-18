@@ -2541,7 +2541,7 @@ def _execute_approved(connection: Connection, settings: Settings, run: dict, run
                     (
                         item
                         for item in allowing(MCPClient(settings), mcp_allow_patterns(
-                                connection, project_id)).list_tools(
+                                connection, project_id, server_id=server.get("id"))).list_tools(
                             server["url"], headers=auth_headers(
                                 connection, settings, project_id, server))
                         if item.get("name") == pending.get("tool_name")
@@ -3537,6 +3537,8 @@ class AgentStepToolSet:
                 # failure for a minute; the screens show it with what to do about it.
                 continue
             try:
+                # THIS server's allowance only (audit C-03): never another server's address.
+                allowing(mcp, mcp_allow_patterns(connection, project_id, server_id=server.get("id")))
                 server_tools = mcp.list_tools(
                     server["url"], headers=auth_headers(connection, settings, project_id, server))
             except Exception as exc:

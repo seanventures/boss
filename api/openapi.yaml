@@ -113599,6 +113599,11 @@ components:
           - type: boolean
           - type: 'null'
           title: Trusted
+        allow_private_address:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Allow Private Address
         auth:
           anyOf:
           - additionalProperties: true

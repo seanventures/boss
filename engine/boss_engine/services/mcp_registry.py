@@ -195,7 +195,8 @@ def set_mcp_url_allowlist(
 
 
 def mcp_allow_patterns(connection: Optional[Connection], project_id: Optional[str], *,
-                       org_id: Optional[str] = None) -> list[str]:
+                       org_id: Optional[str] = None,
+                       server_id: Optional[str] = None) -> list[str]:
     """The org's MCP URL allowlist patterns (BOSSAPP-1532), for the MCP client's SSRF guard
     (MCPClient(allow_patterns=…), outbound_guard): a loopback or private server the org listed
     is reachable; one it did not list is not. ``BOSS_MCP_URL_ALLOWLIST`` is read by the guard."""
@@ -203,24 +204,11 @@ def mcp_allow_patterns(connection: Optional[Connection], project_id: Optional[st
     row = _read_org_allowlist_row(connection, resolved_org) if resolved_org else None
     raw = _loads(row.get("patterns"), []) if row is not None else []
     patterns = [str(p) for p in raw if isinstance(p, str)] if isinstance(raw, list) else []
-    return list(dict.fromkeys([*patterns, *allowed_private_destinations(connection, project_id)]))
-
-
-def allowed_private_destinations(connection: Optional[Connection],
-                                 project_id: Optional[str]) -> list[str]:
-    """The private addresses a person (or the upgrade) allowed for this project's enabled
-    servers: ``scheme://host:port`` each (mcp_servers.allowed_private_destination, audit C-03)."""
-    if connection is None or not project_id:
-        return []
-    try:
-        with connection.begin_nested():
-            rows = connection.execute(text(
-                "SELECT DISTINCT allowed_private_destination FROM mcp_servers "
-                "WHERE project_id = :p AND enabled AND allowed_private_destination IS NOT NULL"),
-                {"p": project_id}).scalars().all()
-    except Exception:  # noqa: BLE001 — a minimal stub without the column allows nothing extra
-        return []
-    return [str(r) for r in rows if r]
+    # A PRIVATE ADDRESS IS ALLOWED FOR ONE SERVER, NOT FOR ITS PROJECT: only the server being
+    # called (by id) brings its own allowance; another server at the same address stays refused.
+    own = private_destination_of(connection, project_id, server_id) if (
+        connection is not None and project_id and server_id) else None
+    return list(dict.fromkeys([*patterns, *([own] if own else [])]))
 
 
 class McpPrivateAddressRefused(McpServerError):
@@ -250,13 +238,41 @@ def allow_private_destination(connection: Connection, project_id: str, server_id
 
 def private_destination_of(connection: Connection, project_id: str,
                            server_id: str) -> Optional[str]:
+    """The private address allowed for this enabled server, or None."""
     try:
         with connection.begin_nested():
             return connection.execute(text(
                 "SELECT allowed_private_destination FROM mcp_servers "
-                "WHERE id = :id AND project_id = :p"), {"id": server_id, "p": project_id}).scalar()
+                "WHERE id = :id AND project_id = :p AND enabled"),
+                {"id": server_id, "p": project_id}).scalar()
     except Exception:  # noqa: BLE001
         return None
+
+
+def clear_private_destination(connection: Connection, project_id: str, server_id: str, *,
+                              actor: str, new_url: str, reason: str) -> Optional[str]:
+    """The server's address changed: its allowance stays with the OLD address (audit C-03).
+    Cleared, with ``mcp.private_destination_cleared`` naming the old address. Returns it."""
+    from . import outbound_guard
+
+    try:
+        with connection.begin_nested():
+            old = connection.execute(text(
+                "SELECT allowed_private_destination FROM mcp_servers "
+                "WHERE id = :id AND project_id = :p"),
+                {"id": server_id, "p": project_id}).scalar()
+    except Exception:  # noqa: BLE001 — a stub without the column holds no allowance
+        return None
+    if not old or outbound_guard.origin_of(new_url) == old:
+        return None
+    connection.execute(text(
+        "UPDATE mcp_servers SET allowed_private_destination = NULL "
+        "WHERE id = :id AND project_id = :p"), {"id": server_id, "p": project_id})
+    emit_event(connection, project_id, "mcp.private_destination_cleared", actor, "mcp_server",
+               server_id, {"old_destination": old,
+                           "new_destination": outbound_guard.origin_of(new_url),
+                           "reason": reason})
+    return str(old)
 
 
 #: system_state key: the one-time upgrade that kept existing private MCP servers working.
@@ -1035,6 +1051,9 @@ def migrate_seeded_server(connection: Connection, project_id: str, server_id: st
     address and tier (bootstrap.migrate_builtin_mcp_servers). The recorded reachability
     described the old address, so it is forgotten."""
     _validated_server_identity("seeded", url, "http")
+    # Moved to another address: an allowance for the old one does not follow (audit C-03).
+    clear_private_destination(connection, project_id, server_id, actor="bootstrap", new_url=url,
+                              reason="the release moved its seeded server")
     connection.execute(
         text("UPDATE mcp_servers SET url = :url, risk_tier = :risk, description = :d, "
              "provenance = CAST(:prov AS JSONB), reachable = NULL, last_checked_at = NULL, "
@@ -1580,18 +1599,10 @@ def update_mcp_server(
             raise McpServerError("Paste the token again: a saved token is only sent to the "
                                  "server it was saved for.")
     if url_changed:
-        from . import outbound_guard
-
-        if outbound_guard.origin_of(url) != outbound_guard.origin_of(str(current["url"] or "")):
-            # AN ALLOWED PRIVATE ADDRESS STAYS WITH THE ADDRESS (audit C-03): re-pointed
-            # elsewhere, the server is judged afresh.
-            try:
-                with connection.begin_nested():
-                    connection.execute(text(
-                        "UPDATE mcp_servers SET allowed_private_destination = NULL "
-                        "WHERE id = :id AND project_id = :p"), {"id": server_id, "p": project_id})
-            except Exception:  # noqa: BLE001 — a stub without the column
-                pass
+        # AN ALLOWED PRIVATE ADDRESS STAYS WITH THE ADDRESS (audit C-03): re-pointed elsewhere,
+        # the server is judged afresh.
+        clear_private_destination(connection, project_id, server_id, actor=actor, new_url=url,
+                                  reason="the server was re-pointed")
     if url_changed and transport != "stdio":
         from .env_refs import same_destination
 
@@ -1853,6 +1864,11 @@ def ensure_mcp_server(
         current_provenance = _loads(existing["provenance"], {}) or {}
         if respect_operator and current_provenance.get("edited_by"):
             return get_mcp_server(connection, project_id, str(existing["id"]))
+        # An import or re-seed that moves the server: the old address's allowance is cleared
+        # (audit C-03); the new one is judged afresh.
+        clear_private_destination(connection, project_id, str(existing["id"]),
+                                  actor="bootstrap" if _seed else "import", new_url=url,
+                                  reason="the server's address was overwritten by a seed or import")
         row = connection.execute(
             text(
                 "UPDATE mcp_servers SET url = :url, transport = :transport, risk_tier = :risk, data_boundary = :db, description = :desc, "
@@ -2389,7 +2405,8 @@ def servers_with_tools(
 
     personal_errors: dict[str, str] = {}
     found: dict[str, dict[str, Any]] = {}
-    allowed = mcp_allow_patterns(connection, project_id) if stale else []
+    allowed = {s["id"]: mcp_allow_patterns(connection, project_id, server_id=s["id"])
+               for s in stale}
     for server in stale:
         headers = signed.get(server["id"])
         if isinstance(headers, CredentialUnavailable) and server.get("credential_policy") != "shared":
@@ -2402,10 +2419,10 @@ def servers_with_tools(
         if server_id and server.get("credential_policy") == "per_user":
             found[server["id"]] = probe(settings, server["url"], headers=headers,
                                         timeout=settings.mcp_personal_read_timeout_seconds,
-                                        allow_patterns=allowed)
+                                        allow_patterns=allowed.get(server["id"]))
         else:
             found[server["id"]] = probe(settings, server["url"], headers=headers,
-                                        allow_patterns=allowed)
+                                        allow_patterns=allowed.get(server["id"]))
     if found:
         with begin() as connection:
             for sid, result in found.items():
@@ -2737,7 +2754,7 @@ def _call_tool_with_receipt(
                 ids = "run_id" in (server_policy.get("forward") or [])
                 forwarded = {**forwarded, **step_attempt.headers(forward_ids=ids)}
                 step_meta = {"meta": step_attempt.meta(forward_ids=ids)}
-            allowed = mcp_allow_patterns(connection, project_id)
+            allowed = mcp_allow_patterns(connection, project_id, server_id=server.get("id"))
             from .mcp_client import allowing
 
             client = allowing(MCPClient(settings, timeout=personal_read_timeout,
@@ -2914,7 +2931,8 @@ def call_tool_unattended(
     if tool_policy(server, tool_name, _declared_tier(server, tool_name)) != "allow":
         # Nobody is present on this road to ask, so Ask is refused like Off.
         raise McpToolOff(f"Did not call {tool_name}: it is not set to run without asking.")
-    allowed = mcp_allow_patterns(connection, project_id or server.get("project_id"), org_id=org_id)
+    allowed = mcp_allow_patterns(connection, project_id or server.get("project_id"), org_id=org_id,
+                                 server_id=server.get("id"))
     from .mcp_client import allowing
 
     client = allowing(MCPClient(settings) if timeout is None else MCPClient(

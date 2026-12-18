@@ -47,10 +47,18 @@ def _existing(engine, url: str) -> str:
     return sid
 
 
-def _guard(engine, url: str) -> None:
+def _guard(engine, url: str, server_id: str | None = None) -> None:
+    """The guard as a call to ``server_id`` sees it: the org's patterns + THAT server's allowance."""
     with engine.begin() as c:
-        patterns = mcp_registry.mcp_allow_patterns(c, PROJECT)
+        patterns = mcp_registry.mcp_allow_patterns(c, PROJECT, server_id=server_id)
     allowing(MCPClient(object()), patterns)._guard(url)  # type: ignore[arg-type]
+
+
+def _events(engine, kind: str, server_id: str) -> list[dict]:
+    with engine.begin() as c:
+        return [dict(r) for r in c.execute(text(
+            "SELECT actor, data FROM events WHERE event_type = :k AND entity_id = :id"),
+            {"k": kind, "id": server_id}).mappings()]
 
 
 def test_an_existing_private_server_still_works_after_the_upgrade(engine, client):
@@ -65,11 +73,11 @@ def test_an_existing_private_server_still_works_after_the_upgrade(engine, client
     assert public not in allowed and metadata not in allowed
     assert metadata in {r["server_id"] for r in done["refused_metadata"]}
 
-    _guard(engine, "http://host.docker.internal:8001/mcp")          # still reachable
+    _guard(engine, "http://host.docker.internal:8001/mcp", grafana)      # still reachable
     with pytest.raises(MCPCallFailed):
-        _guard(engine, "http://host.docker.internal:5432/")          # not another port
+        _guard(engine, "http://host.docker.internal:5432/", grafana)     # not another port
     with pytest.raises(MCPCallFailed, match="metadata"):
-        _guard(engine, "http://169.254.169.254/latest/meta-data/")
+        _guard(engine, "http://169.254.169.254/latest/meta-data/", metadata)
 
     with engine.begin() as c:
         audited = c.execute(text(
@@ -95,7 +103,7 @@ def test_it_runs_once_so_a_server_added_later_is_not_allowed_by_it(engine):
     with engine.begin() as c:
         assert mcp_registry.private_destination_of(c, PROJECT, later) is None
     with pytest.raises(MCPCallFailed):
-        _guard(engine, "http://new-lan.example.com:9000/mcp")
+        _guard(engine, "http://new-lan.example.com:9000/mcp", later)
 
 
 def test_a_new_private_server_is_refused_until_a_person_allows_it(engine, client):
@@ -112,13 +120,16 @@ def test_a_new_private_server_is_refused_until_a_person_allows_it(engine, client
                                                  "name": name, "url": url})
     assert plain.status_code == 201, plain.text
     with pytest.raises(MCPCallFailed):
-        _guard(engine, url)
+        _guard(engine, url, plain.json()["id"])
 
     allowed = client.post("/v1/mcp/servers", json={"project_id": PROJECT, "actor": "ceo",
                                                    "name": name + "-ok", "url": url,
                                                    "allow_private_address": True})
     assert allowed.status_code == 201, allowed.text
-    _guard(engine, url)
+    _guard(engine, url, allowed.json()["id"])
+    # The allowance is that server's: the first one, at the same address, is still refused.
+    with pytest.raises(MCPCallFailed):
+        _guard(engine, url, plain.json()["id"])
     with engine.begin() as c:
         assert c.execute(text(
             "SELECT count(*) FROM events WHERE event_type = 'mcp.private_destination_allowed' "
@@ -131,3 +142,83 @@ def test_no_one_can_allow_a_metadata_address(client):
         "url": "http://169.254.169.254/latest/", "allow_private_address": True})
     assert r.status_code == 422, r.text
     assert "metadata" in r.text
+
+
+def test_an_allowance_belongs_to_one_server_not_its_project(engine):
+    """A second server in the same project at the allowed address stays refused."""
+    first = _existing(engine, "http://host.docker.internal:8001/mcp")
+    mcp_registry.allow_existing_private_servers(engine)
+    second = _existing(engine, "http://host.docker.internal:8001/mcp")
+    _guard(engine, "http://host.docker.internal:8001/mcp", first)
+    with pytest.raises(MCPCallFailed):
+        _guard(engine, "http://host.docker.internal:8001/mcp", second)
+    with pytest.raises(MCPCallFailed):
+        _guard(engine, "http://host.docker.internal:8001/mcp")        # no server named
+
+
+def _allowed_one(engine) -> str:
+    sid = _existing(engine, "http://host.docker.internal:8001/mcp")
+    with engine.begin() as c:
+        mcp_registry.allow_private_destination(c, PROJECT, sid, "http://host.docker.internal:8001/mcp",
+                                               actor="ceo", reason="test")
+    return sid
+
+
+def _cleared(engine, sid: str, old: str = "http://host.docker.internal:8001") -> None:
+    with engine.begin() as c:
+        assert mcp_registry.private_destination_of(c, PROJECT, sid) is None
+    events = _events(engine, "mcp.private_destination_cleared", sid)
+    assert len(events) == 1 and events[0]["data"]["old_destination"] == old
+
+
+def test_re_pointing_a_server_clears_its_allowance_and_says_so(engine):
+    sid = _allowed_one(engine)
+    with engine.begin() as c:
+        mcp_registry.update_mcp_server(c, PROJECT, sid, actor="ceo",
+                                       url="http://new-lan.example.com:9000/mcp")
+    _cleared(engine, sid)
+    with pytest.raises(MCPCallFailed):
+        _guard(engine, "http://new-lan.example.com:9000/mcp", sid)
+
+
+def test_the_same_address_keeps_its_allowance(engine):
+    sid = _allowed_one(engine)
+    with engine.begin() as c:
+        mcp_registry.update_mcp_server(c, PROJECT, sid, actor="ceo",
+                                       url="http://host.docker.internal:8001/other-path")
+        assert mcp_registry.private_destination_of(c, PROJECT, sid) == "http://host.docker.internal:8001"
+    assert _events(engine, "mcp.private_destination_cleared", sid) == []
+
+
+def test_a_seed_migration_that_moves_a_server_clears_its_allowance(engine):
+    sid = _allowed_one(engine)
+    with engine.begin() as c:
+        mcp_registry.migrate_seeded_server(c, PROJECT, sid, url="http://new-lan.example.com:9001/mcp",
+                                           risk_tier=1, description=None, provenance={})
+    _cleared(engine, sid)
+
+
+def test_an_import_or_reseed_that_moves_a_server_clears_its_allowance(engine):
+    sid = _allowed_one(engine)
+    with engine.begin() as c:
+        name = c.execute(text("SELECT name FROM mcp_servers WHERE id = :id"), {"id": sid}).scalar()
+        mcp_registry.ensure_mcp_server(c, PROJECT, name, "http://new-lan.example.com:9002/mcp")
+    _cleared(engine, sid)
+
+
+def test_a_server_disabled_at_upgrade_is_allowed_by_a_person_not_by_the_upgrade(engine, client):
+    sid = _existing(engine, "http://host.docker.internal:8001/mcp")
+    with engine.begin() as c:
+        c.execute(text("UPDATE mcp_servers SET enabled = false WHERE id = :id"), {"id": sid})
+    done = mcp_registry.allow_existing_private_servers(engine)
+    assert sid not in {a["server_id"] for a in done["allowed"]}
+    with engine.begin() as c:
+        c.execute(text("UPDATE mcp_servers SET enabled = true WHERE id = :id"), {"id": sid})
+    with pytest.raises(MCPCallFailed):
+        _guard(engine, "http://host.docker.internal:8001/mcp", sid)
+    r = client.patch(f"/v1/mcp/servers/{sid}", params={"project_id": PROJECT},
+                     json={"allow_private_address": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["private_destination"] == "http://host.docker.internal:8001"
+    _guard(engine, "http://host.docker.internal:8001/mcp", sid)
+    assert len(_events(engine, "mcp.private_destination_allowed", sid)) == 1

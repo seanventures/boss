@@ -659,7 +659,8 @@ class McpGateway:
                 )
             except McpUrlNotAllowed:
                 return []
-            allowed = mcp_allow_patterns(c, grant.project_id, org_id=grant.org_id)
+            allowed = mcp_allow_patterns(c, grant.project_id, org_id=grant.org_id,
+                                         server_id=server.get("id"))
             try:
                 headers = auth_headers(c, self.settings(), grant.project_id, server)
             except Exception:  # noqa: BLE001 — listed from the registry instead

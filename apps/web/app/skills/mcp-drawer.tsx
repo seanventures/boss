@@ -182,6 +182,18 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
     onChanged();
   };
 
+  // A SERVER THE SSRF GUARD REFUSED FOR ITS PRIVATE ADDRESS (audit C-03) — one that was off at
+  // upgrade time, say — is allowed here by a person, recorded in the audit log.
+  const refusedAsPrivate = !server.private_destination
+    && /loopback, private or link-local address/.test(server.last_error ?? "");
+  const allowPrivate = async () => {
+    setMenu(false);
+    const r = await mcpApi.update(projectId, actor, server.id, { allow_private_address: true });
+    if (!r.ok) { showToast("error", shortError(r.error)); return; }
+    showToast("success", `Allowed ${server.name}'s private address`);
+    onChanged();
+  };
+
   const remove = async () => {
     setConfirm(false);
     const r = await mcpApi.remove(projectId, actor, server.id, holders.length > 0);
@@ -209,6 +221,11 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
           {menu ? (
             <span className="kit-pop kit-menu" role="menu">
               <GatedButton permission="mcp_server:review" type="button" role="menuitem" onClick={() => void toggleOn()}>{server.enabled ? "Turn off" : "Turn on"}</GatedButton>
+              {refusedAsPrivate ? (
+                <GatedButton permission="mcp_server:review" type="button" role="menuitem" data-testid="kit-mcp-allow-private"
+                             data-tip="This server is on a loopback or private network address. Allowing it is recorded in the audit log."
+                             onClick={() => void allowPrivate()}>Allow this private address</GatedButton>
+              ) : null}
               <GatedButton permission="mcp_server:review" type="button" role="menuitem" data-testid="kit-mcp-remove" onClick={() => { setMenu(false); setConfirm(true); }}>Remove</GatedButton>
             </span>
           ) : null}

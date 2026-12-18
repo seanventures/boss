@@ -70,3 +70,27 @@ describe("Skills & MCP after the upgrade", () => {
     expect(notice!.getAttribute("data-tip")).toContain("grafana: http://host.docker.internal:8001");
   });
 });
+
+const { McpDrawer } = await import("../app/skills/mcp-drawer");
+
+describe("an existing server refused for its private address", () => {
+  it("offers Allow this private address in its drawer and sends it", async () => {
+    const calls = installKitApi(clone(KITS.fresh), (_url, body) =>
+      body?.action === "update" ? { ...SERVERS[1], private_destination: "http://host.docker.internal:8001" } : undefined);
+    const refused = { ...SERVERS[1], private_destination: null,
+      last_error: "MCP server: host.docker.internal (192.168.65.254) is a loopback, private or link-local address." };
+    await render(<McpDrawer projectId="p1" actor="ceo" server={refused as never} crew={[]} onClose={() => {}}
+                            onChanged={() => {}} onRemoved={() => {}} />);
+    await click('[aria-label="More"]');
+    await click('[data-testid="kit-mcp-allow-private"]');
+    expect(calls.find((c) => c.body?.action === "update")!.body!.changes).toEqual({ allow_private_address: true });
+  });
+
+  it("does not offer it when the server is already allowed or not refused", async () => {
+    installKitApi(clone(KITS.fresh));
+    await render(<McpDrawer projectId="p1" actor="ceo" server={{ ...SERVERS[1], private_destination: "http://x:1", last_error: "is a loopback, private or link-local address" } as never}
+                            crew={[]} onClose={() => {}} onChanged={() => {}} onRemoved={() => {}} />);
+    await click('[aria-label="More"]');
+    expect($('[data-testid="kit-mcp-allow-private"]')).toBeNull();
+  });
+});

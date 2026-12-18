@@ -7776,7 +7776,8 @@ def toggle_mcp(
     changes = payload.model_dump(exclude_unset=True) if payload is not None else {}
     if enabled is not None:
         changes["enabled"] = enabled
-    if not changes:
+    allow_private = bool(changes.pop("allow_private_address", False))
+    if not changes and not allow_private:
         raise HTTPException(
             status_code=422,
             detail="Nothing to change: send ?enabled= or a JSON body with the fields to edit.")
@@ -7784,12 +7785,22 @@ def toggle_mcp(
         actor = current_api_principal.get() or "executive_console"
         require_project_actor(connection, project_id, actor, "pack_manage")
         try:
-            if set(changes) == {"enabled"}:
+            if not changes:
+                row = get_mcp_server(connection, project_id, server_id)
+            elif set(changes) == {"enabled"}:
                 row = set_mcp_enabled(connection, project_id, server_id, changes["enabled"],
                                       actor=actor)
             else:
                 row = update_mcp_server(connection, project_id, server_id, actor=actor,
                                         settings=get_settings(), **changes)
+            if allow_private and row is not None and row.get("transport") != "stdio":
+                from boss_engine.services.mcp_registry import (allow_private_destination,
+                                                               private_destination_of)
+
+                allow_private_destination(connection, project_id, server_id, row["url"],
+                                          actor=actor, reason="allowed by a person in Skills & MCP")
+                row["private_destination"] = private_destination_of(connection, project_id,
+                                                                    server_id)
         except McpServerConflict as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
         except ValueError as error:
