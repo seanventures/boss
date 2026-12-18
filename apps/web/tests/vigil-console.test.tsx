@@ -253,7 +253,7 @@ describe("what the engine doubts", () => {
     ] } as never;
     const nodes = pipelineNodes(pv);
     expect(nodes.map((n) => [n.name, n.state, n.meta])).toEqual([["Scope", "done", "3 s"], ["Collect + Detect", "running", "4 m 10 s"], ["Validate", "done", "12 s"], ["Learn", "todo", "<1 s"]]);
-    expect(nodes[1].count).toBe("1 / 3 regions");
+    expect(nodes[1].count).toBe("1 / 3 finished · 1 active");
     expect(nodes[2].tok).toBe("2.4k tok · $0.03");
     // Per step from the run's counts (every attempt): calls, tokens and dollars; none says so.
     const costed = pipelineNodes({ ...(pv as object), counts: {
@@ -265,7 +265,7 @@ describe("what the engine doubts", () => {
     // The API names a finished lane "collected" or "not_collected"; both count as done.
     const finishedRun = { steps: [{ step_id: "collect_region", kind: "x", status: "completed", started_at: null, completed_at: null, duration_s: 210, tokens: 0, cost_usd: 0, attempts: 12, items: 12, last_error: null }],
       lanes: ["collected", "collected", "not_collected"].map((status, index) => ({ region: `r${index}`, tier: 0, index, status, series: 1, findings: 0, reason: null, seconds: 60 })) } as never;
-    expect(pipelineNodes(finishedRun)[0].count).toBe("3 / 3 regions");
+    expect(pipelineNodes(finishedRun)[0].count).toBe("3 / 3 finished");
     expect(pipelineNodes(finishedRun)[0].meta).toBe("3 m 30 s");
     const lanes = lanesFromPipeline((pv as { lanes: never }).lanes, [], {});
     expect(lanes.map((l) => [l.name, l.regions.map((r) => r.state)])).toEqual([["Priority 0", ["done"]], ["Priority 2", ["running", "queued"]]]);
@@ -863,7 +863,7 @@ describe("acceptance round (BOSSAPP-1679)", () => {
       completed_at: "2026-12-11T10:03:30Z", duration_s: 697, tokens: 0, cost_usd: 0, attempts: 1, items: 12, last_error: null }],
       lanes: [{ region: "a", tier: 0, index: 0, status: "collected", series: 1, findings: 0, reason: null, seconds: 1 }] } as never);
     expect(nodes[0].meta).toBe("3 m 30 s");
-    expect(nodes[0].count).toBe("1 / 1 regions");
+    expect(nodes[0].count).toBe("1 / 1 finished");
   });
 });
 

@@ -32,7 +32,9 @@ async function forward(path: string, init: { method: "GET" | WriteMethod; body?:
       const field = detail && typeof detail === "object" ? (detail as { field?: string }).field ?? null : null;
       const message = detail && typeof detail === "object" && "message" in (detail as object)
         ? String((detail as { message?: string }).message) : describeApiError(data, r.status);
-      return NextResponse.json({ error: message, field, ...stepUpCode(data) }, { status: r.status });
+      const oauthCode = detail && typeof detail === "object" && "error" in detail
+        && (detail.error === "no_owner" || detail.error === "not_the_owner") ? detail.error : undefined;
+      return NextResponse.json({ error: message, field, code: oauthCode, ...stepUpCode(data) }, { status: r.status });
     }
     return NextResponse.json(data);
   } catch (e) {
@@ -61,6 +63,11 @@ export async function GET(req: Request) {
   if (url.searchParams.get("view") === "gateways") {
     return forward(`/v1/mcp/gateways?project_id=${q(projectId)}`, { method: "GET" });
   }
+  if (url.searchParams.get("view") === "background_reads") {
+    const id = url.searchParams.get("server_id") ?? "";
+    if (!ID.test(id)) return NextResponse.json({ error: "Invalid server ID" }, { status: 400 });
+    return forward(`/v1/mcp/servers/${q(id)}/background-reads?project_id=${q(projectId)}`, { method: "GET" });
+  }
   if (url.searchParams.get("view") === "credentials") {
     // Who has signed in to one server (never a token) and what a call by the viewer would carry.
     const serverId = String(url.searchParams.get("server_id") ?? "");
@@ -83,7 +90,7 @@ export async function GET(req: Request) {
     const role = (url.searchParams.get("role") ?? "").trim();
     return forward(`/v1/role-mcp-servers?project_id=${q(projectId)}&role_key=${q(role)}`, { method: "GET" });
   }
-  const check = ["none", "stale", "now"].includes(url.searchParams.get("check") ?? "")
+  const check = ["none", "stale", "now", "endpoint"].includes(url.searchParams.get("check") ?? "")
     ? String(url.searchParams.get("check")) : "none";
   // A writing GET (it re-checks stale servers): its POST twin, through the write path.
   const serverId = url.searchParams.get("server_id");
@@ -91,7 +98,7 @@ export async function GET(req: Request) {
   return forward(loadPath(`/v1/mcp/servers?project_id=${q(projectId)}&check=${check}${serverId ? "&server_id=" + q(serverId) : ""}`), { method: "POST" });
 }
 
-const ACTIONS = ["test", "register", "update", "review", "revert_auto_review", "delete", "catalogue_add", "role_tools",
+const ACTIONS = ["project_read_defaults", "background_reads", "test", "register", "update", "review", "revert_auto_review", "delete", "catalogue_add", "role_tools",
                  "policy", "grant", "revoke", "stdio_template_create", "gateway_create",
                  "gateway_token", "gateway_token_revoke", "gateway_revoke",
                  "oauth_start", "oauth_mine", "credential_policy",
@@ -113,10 +120,21 @@ export async function POST(req: Request) {
   if (!projectId || !actor) {
     return NextResponse.json({ error: "project_id and actor are required" }, { status: 400 });
   }
+  if (action === "project_read_defaults") {
+    const id = String(body.server_id ?? "");
+    if (!ID.test(id)) return NextResponse.json({ error: "Invalid server ID" }, { status: 400 });
+    return forward(`/v1/mcp/servers/${q(id)}/project-read-defaults`, { method: "POST", body: {project_id: projectId, actor} });
+  }
+  if (action === "background_reads") {
+    const id = String(body.server_id ?? "");
+    if (!ID.test(id)) return NextResponse.json({ error: "Invalid server ID" }, { status: 400 });
+    return forward(`/v1/mcp/servers/${q(id)}/background-reads`, { method: "POST", body: {
+      project_id: projectId, tools: body.tools, roles: body.roles, enable_invocation: body.enable_invocation === true } });
+  }
   if (action === "enable_import_reads") return forward("/v1/mcp/sync/enable-reads", { method: "POST", body: {
     project_id: projectId, actor, source: body.source, name: body.name, url: body.url, tools: body.tools, writes: body.writes, role: body.role, all_agents: body.all_agents } });
   if (action === "configure_import") return forward("/v1/mcp/sync/configure", { method: "POST", body: { project_id: projectId, actor, source: body.source, name: body.name, target: body.target, url: body.url } });
-  if (action === "sync_workstation") return forward("/v1/mcp/sync/workstation", { method: "POST", body: { project_id: projectId, actor, agent_reads: body.agent_reads } });
+  if (action === "sync_workstation") return forward("/v1/mcp/sync/workstation", { method: "POST", body: { project_id: projectId, actor, agent_reads: body.agent_reads, apply_read_defaults: body.apply_read_defaults === true } });
   if (action === "test") {
     return forward("/v1/mcp/servers/test", { method: "POST", body: {
       project_id: projectId, actor, url: String(body.url ?? ""), auth: body.auth ?? null } });
@@ -218,7 +236,7 @@ export async function POST(req: Request) {
       + `&mcp_server_id=${q(serverId)}&actor=${q(actor)}`, { method: "DELETE" });
   }
   if (action === "review") {
-    return forward(`${where}/review`, { method: "POST", body: { project_id: projectId, actor } });
+    return forward(`${where}/review`, { method: "POST", body: { project_id: projectId, actor, apply_read_defaults: body.apply_read_defaults === true } });
   }
   if (action === "revert_auto_review") {
     return forward(`${where}/auto-review/revert`, { method: "POST", body: { project_id: projectId, actor } });

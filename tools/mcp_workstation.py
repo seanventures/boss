@@ -255,7 +255,10 @@ def applications(config, directory):
                                  provider_label=entry.get("provider_label", config.get("provider_label", "Your provider")),
                                  provider_sign_in_url=entry.get("provider_sign_in_url", config.get("provider_sign_in_url")))
         auth.persist_in(directory / (name + ".grant.json"), profile)
-        app = create_app(token=token, tls=True, authorization=auth, **profile)
+        # A capacity limit grants no tools and does not invalidate existing personal grants.
+        parallelism = config.get("connector_read_parallelism", {}).get(name, 1)
+        app = create_app(token=token, tls=True, authorization=auth,
+                         **{**profile, "read_parallelism": parallelism})
         # Old registrations may have cached the browser-facing authorization URL.
         # Only its GET authorize entry can redirect to the new shared origin.
         legacy_host = f"localhost:{address.port}"

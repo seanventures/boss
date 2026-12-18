@@ -12,6 +12,7 @@ def compare(current, baseline, start, end):
     prior = {s.key: s for s in baseline}
     groups = defaultdict(list)
     excursions = defaultdict(set)
+    daily = defaultdict(lambda: [[] for _ in range(7)])
     for s in current:
         b = prior.get(s.key)
         if b is None or s.meta.counter or s.step_s <= 0 or b.step_s != s.step_s:
@@ -28,6 +29,9 @@ def compare(current, baseline, start, end):
         peak = int(indices[np.argmax(values)])
         trough = int(indices[np.argmin(values)])
         group = s.key.signal, s.key.region, s.key.service, s.meta.unit
+        days = (s.t[indices] - start) // 86400
+        for day in np.unique(days):
+            daily[group][int(day)].append(float(values[days == day].mean()))
         # Compare each series with its own prior range. Overlapping series count once per UTC slot.
         outside = (values > prior_values.max()) | (values < prior_values.min())
         excursions[group].update(map(int, s.t[indices[outside]]))
@@ -51,7 +55,8 @@ def compare(current, baseline, start, end):
                 shape = {"excursion_first": first, "excursion_last": last,
                          "excursion_slots": len(times),
                          "excursion_days": len({(ts - start) // 86400 for ts in times})}
-            rows.append({**shape, "signal": signal, "region": region, "service": service, "unit": unit,
+            rows.append({"daily_means": [float(np.mean(v)) if v else None for v in daily[group]],
+                         **shape, "signal": signal, "region": region, "service": service, "unit": unit,
                          "current": now, "previous": previous, "series": len(pairs),
                          "highest_series_sample": peak, "peak_ts": peak_at,
                          "lowest_series_sample": trough, "trough_ts": trough_at,

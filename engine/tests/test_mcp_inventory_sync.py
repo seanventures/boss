@@ -285,6 +285,15 @@ def test_console_sync_applies_crew_defaults_and_keeps_disabled_agents_off(tmp_pa
         with engine.begin() as c:
             grant, = agents.list_role_mcp(c, project)
             assert (grant["role_key"], grant["tools"]) == ("dev", ["search"])
+            c.execute(text("INSERT INTO roles (id,project_id,role_key,display_name) VALUES (:id,:p,'new_role','New')"),
+                      {"id": project + "new_role", "p": project})
+            c.execute(text("""UPDATE mcp_servers SET tools='[{"name":"search"},{"name":"mutate","x-boss-access":"write"}]'
+                              WHERE id=:s"""), {"s": sid})
+        response = client.post("/v1/mcp/sync/workstation", json={"project_id": project, "apply_read_defaults": True})
+        assert response.status_code == 200, response.text
+        with engine.begin() as c:
+            assert {g["role_key"]: g["tools"] for g in agents.list_role_mcp(c, project)} == {
+                "dev": ["search"], "new_role": ["search"]}
     finally:
         engine.dispose()
 

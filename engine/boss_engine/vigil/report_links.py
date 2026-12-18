@@ -1,4 +1,5 @@
 """Browser links to the imported Grafana panel and exact collected interval."""
+from collections import Counter
 import re
 from datetime import datetime
 from urllib.parse import quote, urlencode, urlsplit
@@ -49,6 +50,20 @@ def dashboard_context(source, signal_set, region_keys=None):
 def attach(doc, scope):
     dashboard = scope.get("dashboard") or {}
     signals = {s["id"]: s for s in scope.get("signals", []) if s.get("id")}
+    names = Counter(s.get("panel_title") for s in signals.values())
+    titles = {}
+    for ident, s in signals.items():
+        title = s.get("panel_title") or ident
+        if names[title] > 1:
+            query = str(s.get("query") or "").strip()
+            target = query if query and len(query) <= 100 else s.get("ref_id") or ident
+            title = f"{title} · {target}"
+        titles[ident] = title
+    collisions = Counter(titles.values())
+    for ident, title in list(titles.items()):
+        if collisions[title] > 1:
+            s = signals[ident]
+            titles[ident] = f"{title} (panel {s.get('panel_id')}, target {s.get('ref_id') or ident})"
     problems = doc["problems"]
     cards = [p for group in ("new", "ongoing", "recurring") for p in problems[group]]
     cards.extend(doc["appendix"].get("rejected_problems", []))
@@ -89,7 +104,7 @@ def attach(doc, scope):
         rows.append(t)
     for f in rows:
         signal = signals.get(f["signal"], {})
-        f["signal_title"] = signal.get("panel_title") or f["signal"]
+        f["signal_title"] = titles.get(f["signal"], f["signal"])
         panel, start = signal.get("panel_id"), f.get("start_ts")
         if not dashboard.get("url") or not isinstance(panel, int) or start is None:
             continue

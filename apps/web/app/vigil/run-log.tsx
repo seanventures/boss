@@ -55,12 +55,14 @@ export function useRunLog(runId: string | null, live: boolean): RunLogState {
       let more = live;
       try {
         const r = await fetch(runLogUrl(runId, cursor.current), { cache: "no-store", credentials: "same-origin" });
+        if (stop) return;
         if (r.status === 403 || r.status === 404) {
           setState((s) => ({ ...s, denied: true, loaded: true, error: null }));
           return;
         }
         if (!r.ok) throw new Error(`the API answered ${r.status}`);
         const page = (await r.json()) as LogPage;
+        if (stop) return;
         cursor.current = page.cursor || cursor.current;
         more = page.running;
         // Capped: the newest LOG_KEEP lines stay in memory, however long the session (re-test
@@ -71,6 +73,7 @@ export function useRunLog(runId: string | null, live: boolean): RunLogState {
                    truncated: (s.loaded ? s.truncated : page.truncated) || s.lines.length + (page.lines?.length ?? 0) > lines.length, loaded: true };
         });
       } catch (error) {
+        if (stop) return;
         setState((s) => ({ ...s, loaded: true, error: error instanceof Error ? error.message : String(error) }));
       }
       if (!stop && more) timer = setTimeout(tick, POLL_MS);
@@ -130,6 +133,9 @@ const STEP_LABEL: Record<string, string> = {
 };
 
 export function RunLogPanel({ state, testId = "vg-run-log" }: { state: RunLogState; testId?: string }) {
+  const now = useNow(state.running);
+  const latest = state.lines.at(-1);
+  const liveLabel = latest ? `Live · last entry ${durationText(Math.max(0, (now - latest.t) / 1000))} ago` : "Live · waiting for first entry";
   const [step, setStep] = useState<string | null>(null);
   const [region, setRegion] = useState<string | null>(null);
   const [errorsOnly, setErrorsOnly] = useState(false);
@@ -185,7 +191,7 @@ export function RunLogPanel({ state, testId = "vg-run-log" }: { state: RunLogSta
     );
   }
   return (
-    <Card title="Run log" sub={state.running ? "live · new lines every 2 s" : state.loaded ? "the run has ended" : "loading"} testId={testId}
+    <Card title="Run log" sub={state.running ? liveLabel : state.loaded ? "the run has ended" : "loading"} testId={testId}
           actions={(
             <span className="vg-acts">
               <Chip on={follow} onClick={() => { setFollow(true); const el = box.current; if (el) el.scrollTop = el.scrollHeight; }}
@@ -224,7 +230,7 @@ export function RunLogPanel({ state, testId = "vg-run-log" }: { state: RunLogSta
           <div key={l.id} className="vg-log-l" data-level={l.level} data-testid="vg-log-line">
             <span className="vg-log-t">{clockText(l.t)}</span>
             <span className="vg-log-s">{STEP_LABEL[l.step] ?? l.step}</span>
-            <span className="vg-log-m">{l.msg}
+            <span className="vg-log-m">{l.region && !l.msg.includes(l.region) ? <span className="vg-sub">{l.region} · </span> : null}{l.msg}
               {typeof l.agent_run === "string" && l.agent_run ? (
                 <> · <button type="button" className="linklike vg-log-a" data-testid="vg-log-agent-run"
                              title="Its turns: each tool, its arguments, what came back, tokens" onClick={() => setSheet(l.agent_run as string)}>

@@ -40,6 +40,7 @@ def test_nonseverity_priority_is_not_graded_as_a_major_incident():
 def test_duplicate_page_keeps_verified_rows_and_reports_partial_coverage():
     context = {"scope": {}}
     def repeated(tool, args):
+        assert "ORDER BY" not in args["jql"]
         assert "project in (DPL)" in args["jql"]
         return {"issues": [ticket()], "total": 4}
     rows = incident_evidence.pages(repeated, "search", CFG, T, T + 1000, context)
@@ -59,6 +60,10 @@ def test_ticket_window_checks_the_named_signal_without_promoting_it_to_cause():
     hit, = row["window_evidence"]
     assert (hit["samples"], hit["peak"], hit["anchor"]) == (1, 2, "ticket creation")
     assert "reported_cause" not in row
+    scope["signals"][0].update(query="Gateway.WorkerLost (p99)", target={"metric": "Gateway.WorkerLost"})
+    row.pop("window_evidence")
+    incident_evidence.compare_windows(folder, scope, [row])
+    assert row["window_evidence"] == [hit]
 
 
 def test_weekly_means_pair_only_identical_slots_and_series():
@@ -70,6 +75,7 @@ def test_weekly_means_pair_only_identical_slots_and_series():
     base, now = values(T - week, 0), values(T, 2)
     row, = weekly_trends.compare([now], [base], T, T + week)
     assert (row["previous"], row["current"], row["change_pct"], row["coverage"]) == (0, 2, None, 1)
+    assert row["daily_means"] == [2.] * 7
     now.v[13] = 17
     row, = weekly_trends.compare([now], [base], T, T + week)
     assert (row["highest_series_sample"], row["peak_ts"], row["previous_series_max"]) == (17, T + 13 * 3600, 0)
@@ -132,7 +138,7 @@ def test_model_pin_reaches_codex_cli_arguments(monkeypatch, tmp_path):
     monkeypatch.setattr(codex_cli_adapter, "spawn_kwargs", lambda *args: {})
     def invoke(cmd, **kwargs):
         assert cmd[cmd.index("--model") + 1] == "test-model"
-        assert cmd[cmd.index("-c") + 1] == 'model_reasoning_effort="high"'
+        assert ("-c", 'model_reasoning_effort="high"') in list(zip(cmd, cmd[1:]))
         Path(cmd[cmd.index("--output-last-message") + 1]).write_text("ready")
         return SimpleNamespace(returncode=0, stdout="")
     monkeypatch.setattr(codex_cli_adapter.owned_process, "run", invoke)
@@ -194,3 +200,12 @@ def test_ticket_location_from_configured_resource_type_only():
     assert not incident_evidence.from_jira(row, cfg).region
     row["fields"]["description"] += " service.loadbalancer.prod.west.1234567890123456"
     assert incident_evidence.from_jira(row, cfg).region == "west"
+
+def test_wrapped_multiselect_values_support_incident_regions_and_noc_attribution():
+    cfg = {**CFG, "fields": {"affected_regions": "locations", "impacted_services": "affected"},
+           "service_names": ["Payments"]}
+    data = ticket()
+    data["fields"].update(locations={"value": ["West", "East"]}, affected={"value": ["Payments"]})
+    issue = incident_evidence.from_jira(data, cfg)
+    assert issue.region == "West East"
+    assert "Service impacted" in issue.service_roles

@@ -1020,14 +1020,26 @@ def start(connection: Any, app_settings: Any, org_id: str, task_id: str, *, acto
     key = None
     if trigger == "rerun":
         key = f"{task_id}:{ps}-{pe}:v{task['version']}"
+        connection.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": key})
         found = connection.execute(text(
-            "SELECT workflow_run_id, vigil_run_id FROM vigil_task_runs WHERE org_id = :o "
-            "AND rerun_key = :k"), {"o": org_id, "k": key}).mappings().first()
+            "SELECT tr.workflow_run_id, tr.vigil_run_id, tr.rerun_key, wr.status, vr.counts "
+            "FROM vigil_task_runs tr JOIN workflow_runs wr ON wr.id = tr.workflow_run_id "
+            "LEFT JOIN vigil_runs vr ON vr.run_id = tr.vigil_run_id "
+            "WHERE tr.org_id = :o AND tr.task_id = :t AND tr.task_version = :v "
+            "AND tr.trigger = 'rerun' AND tr.period_start = :ps AND tr.period_end = :pe "
+            "ORDER BY tr.created_at DESC LIMIT 1"),
+            {"o": org_id, "t": task_id, "v": task["version"], "ps": _dt(ps), "pe": _dt(pe)}
+        ).mappings().first()
         if found is not None:
-            return {"workflow_run_id": found["workflow_run_id"],
-                    "vigil_run_id": found["vigil_run_id"], "duplicate": True,
-                    "task_version": task["version"], "rerun_key": key,
-                    **({"period": period_out} if period_out else {})}
+            from .runs import ENDED_WORKFLOW
+
+            counts = found["counts"] or {}
+            empty_report = (found["status"] == "completed" and counts.get("regions_collected") == 0
+                            and counts.get("regions_not_collected", 0) > 0)
+            if found["status"] not in ENDED_WORKFLOW and not empty_report:
+                return {"workflow_run_id": found["workflow_run_id"], "vigil_run_id": found["vigil_run_id"],
+                        "duplicate": True, "task_version": task["version"], "rerun_key": found["rerun_key"], **({"period": period_out} if period_out else {})}
+            key = f"{key}:after:{found['workflow_run_id']}"
     active = ensure_workflow(connection, task["project_id"])
     run_input: dict[str, Any] = {"task_id": task_id}
     if pe is not None:

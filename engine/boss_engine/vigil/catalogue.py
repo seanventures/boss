@@ -2,7 +2,7 @@
 org's Operations project (``requires: project_type operations``).
 
     scope ─► regions (for_each over the scoped regions, by tier, N at once: collect_region)
-          ─► fan_in ─► validate ─► impact ─► render ─► publish ─► root_cause ─► learn
+          ─► fan_in ─► validate ─► impact ─► root_cause ─► render ─► publish ─► learn
 
 ``regions`` runs one ``vigil.collect_region`` per region, in the order scope returned them (tier,
 then traffic), as many at once as scope worked out from the host's free cores, the task's cap
@@ -56,10 +56,11 @@ def entry(step: Callable[..., dict], from_input: Callable[[str], dict]) -> dict[
             collect,
             s("fan_in", "vigil.fan_in", ["validate"]),
             s("validate", "vigil.validate", ["impact"]),
-            s("impact", "vigil.impact", ["render"]),
+            s("impact", "vigil.impact", ["root_cause"]),
+            s("root_cause", "vigil.root_cause", ["render"], prepare_report=True),
             s("render", "vigil.render", ["publish"]),
-            s("publish", "vigil.publish", ["root_cause"]),
-            s("root_cause", "vigil.root_cause", ["learn"]),
+            s("publish", "vigil.publish", ["learn"],
+              report_version={"from_step": "render", "field": "report_version"}),
             s("learn", "vigil.learn", []),
         ],
     }

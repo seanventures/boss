@@ -348,7 +348,7 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
     step, through push-down when the source supports it. Each signal is tried ``attempts``
     times; a signal that still fails is listed, and a region where every signal failed is
     ``not_collected``. Returns {series, baseline, coverage}."""
-    from .sources.base import SourceError
+    from .sources.base import SourceError, SourceReconnectRequired
     from .sources.pushdown import query_pushdown
 
     key = region["key"]
@@ -367,7 +367,8 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
 
     skipped_signals: list[dict[str, str]] = []
     empty_signals: list[dict[str, str]] = []
-    for sig in scope.get("signals") or []:
+    signals = scope.get("signals") or []
+    for index, sig in enumerate(signals, 1):
         # A scope written before duplicate ids became label-safe says "x~2": collect as "x__2"
         sig = dict(sig, id=canonical_signal_id(sig.get("id")))
         if sig.get("not_region_scopable"):
@@ -378,6 +379,10 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
             continue
         dims = {sig.get("region_label") or scope.get("region_label") or "region": key}
         sq = signal_query(sig, key, scope)
+        log = runlog.current()
+        if log is not None:
+            log.line(f"Reading signal {index}/{len(signals)} · {sq.id}", region=key)
+            log.flush()  # A single paged read can take several minutes.
         if event_check and event_check(sq):
             event_ids.add(sq.id)
         last: Optional[BaseException] = None
@@ -428,6 +433,8 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
             failed.append({"signal": sq.id, "region": key, "reason": reason,
                            "detail": detail[:300],
                            "attempts": attempt, **({"receipt": receipt} if receipt else {})})
+            if isinstance(last, SourceReconnectRequired):
+                break  # Subsequent signals use the same connector account.
     # Pin the region on every series (a source that does not label it still answered for it).
     got = [s if s.key.region == key else replace_key(s, region=key) for s in got]
     got = attach_volume(got, step)
@@ -436,9 +443,13 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
     trends = compare(got, got, p_start, p_end)
     events = observed_events(got, event_ids, p_start, p_end)
     gap_buckets = int(sum(int(np.isnan(s.v).sum()) for s in rep))
-    status = "collected" if rep else "not_collected"
+    observed = sum(int(np.isfinite(s.v).sum()) for s in rep)
+    measured = {s.key.signal for s in rep if np.isfinite(s.v).any()}
+    status = "collected" if observed else "not_collected"
     reason = None
-    if not rep:
+    if rep and not observed:
+        reason = "no finite metric samples in the report period"
+    elif not rep:
         reason = (failed[0]["detail"] if failed else "the source returned no series for this "
                   "region")
     coverage = {"region": key, "status": status, "reason": reason, "series": len(rep),
@@ -446,6 +457,9 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
                 "signals_failed": failed, "signals_skipped": skipped_signals,
                 "signals_empty": empty_signals,
                 "gap_buckets": gap_buckets,
+                "observed_samples": observed, "observed_signals": len(measured),
+                "signals_without_samples": [sig["id"] for sig in scope.get("signals", [])
+                                            if canonical_signal_id(sig["id"]) not in measured],
                 "pushed_down": pushed > 0, "pushed_down_signals": pushed,
                 "seconds": round(time.monotonic() - t0, 2), "tier": region.get("tier"),
                 "groups": list(region.get("groups") or [])}
@@ -802,9 +816,14 @@ def fan_in(folder: Any, scope: Mapping[str, Any], settings: Any, *,
     from .group import group
 
     regions = list(scope.get("regions") or [])
-    collected = [r for r in regions
-                 if (read_json(folder, f"coverage/{fs_name(r['key'])}.json") or {})
-                 .get("status") == "collected"]
+    coverage = {r["key"]: read_json(folder, f"coverage/{fs_name(r['key'])}.json") or {}
+                for r in regions}
+    collected = [r for r in regions if coverage[r["key"]].get("status") == "collected"]
+    # A preview returns its coverage diagnostics even when its sampled window is empty.
+    if regions and not collected and not scope.get("dry_run"):
+        reasons = dict.fromkeys(c.get("reason") or "Missing regional coverage" for c in coverage.values())
+        detail = " / ".join(reasons)[:450]
+        raise PipelineError(f"No metric samples collected in any of {len(regions)} regions. {detail}")
     findings = []
     for r in collected:
         findings += [Finding.from_dict(d)
@@ -852,6 +871,7 @@ def fan_in(folder: Any, scope: Mapping[str, Any], settings: Any, *,
     return {"findings": len(findings), "peer_findings": len(peers), "maintenance_folded": maint,
             "problems": len(problems),
             "resolved": len(resolved), "regions_collected": len(collected),
+            "regions_not_collected": len(regions) - len(collected),
             "traffic": region_traffic(folder, scope, collected),
             "fleet_grade": (health.get("fleet") or {}).get("grade"),
             "fleet_score": (health.get("fleet") or {}).get("score")}
@@ -1050,6 +1070,7 @@ def impact(folder: Any, scope: Mapping[str, Any],
     lo = min([int(scope["period"]["start"])] + [int(p["start"]) for p in problems])
     hi = max([int(scope["period"]["end"])] + [int(p["end"]) for p in problems]) + follow
     srcs = list(ctx.get("sources") or im.sources_for({**ctx, "scope": scope}))
+    ctx["completed_severity_searches"] = []
     tickets, notes = im.fetch({**ctx, "scope": scope}, srcs, lo, hi,
                             VigilSettings.from_dict(scope.get("settings") or {}).impact.max_tickets)
     # An unrestricted run never shows a ticket about a restricted region (enterprise review).
@@ -1075,6 +1096,10 @@ def impact(folder: Any, scope: Mapping[str, Any],
     ctx.update(scope=scope, templates=templates)
     got = im.match(problems, (int(scope["period"]["start"]), int(scope["period"]["end"])), ctx)
     from .weekly_incidents import attributed_upstream
+    # A successful empty severity-scoped inventory can report zero. The built-in
+    # connector adapters can also return an empty list when no source is configured.
+    got["severity_search_complete"] = bool(ctx["completed_severity_searches"]
+                                           and not (got.get("notes") or notes))
     got["upstream_review"] = attributed_upstream(ctx, scope, tickets, hashes)
     from .incident_evidence import compare_windows
     compare_windows(folder, scope, got.get("incidents", []))

@@ -606,8 +606,10 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   // read that project gets it back from the project feed; anyone else stays where they were.
   const opensDecisions = ["approvals", "decisions", "delivery_workflows"].includes(String(requestedArea ?? ""))
     || Boolean(getParam(resolvedSearchParams?.decision)) || Boolean(resolvedOwnerId);
+  // Vigil's MCP setup link targets its Operations project, which is hidden from the picker.
+  const opensProjectMcp = requestedArea === "skills" && explicitProjectId === askedProjectId;
   const otherProjectFeed = askedProjectId && askedProjectId !== selectedOrg.project_id
-    ? await fetchProjectFeed(askedProjectId, opensDecisions ? askedProjectId : null) : null;
+    ? await fetchProjectFeed(askedProjectId, opensDecisions || opensProjectMcp ? askedProjectId : null) : null;
   const otherProject = otherProjectFeed?.items.find(
     (p) => p.id === askedProjectId && p.orgId === selectedOrg.org_id) ?? null;
   const activeProjectId = otherProject ? otherProject.id : selectedOrg.project_id;

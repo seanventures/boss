@@ -311,11 +311,18 @@ def missing_words(connection: Any, project_id: str, person_id: str, server_id: s
 
 
 def _has_credential(connection: Any, project_id: str, server_id: str, person_id: str) -> bool:
+    from ..services import connection_credentials as credentials, mcp_registry
+
+    server = mcp_registry.get_mcp_server(connection, project_id, server_id)
+    if not server or not server["enabled"]:
+        return False
+    policy = server.get("credential_policy") or "shared"
+    if policy not in {"shared", "per_user", "per_user_fallback"}:
+        return False
     try:
-        with connection.begin_nested():
-            return connection.execute(text(
-                "SELECT 1 FROM connection_credentials WHERE project_id = :p AND server_id = :s "
-                "AND subject_kind = 'user' AND subject_id = :u AND status = 'active' LIMIT 1"),
-                {"p": project_id, "s": server_id, "u": person_id}).first() is not None
-    except Exception:  # noqa: BLE001 — a store without the table: say nothing about it
-        return True
+        found = credentials.resolve(connection, project_id, policy=policy, server_id=server_id,
+                                    principal=credentials.CredentialPrincipal(person_id=person_id),
+                                    static_shared=(server.get("auth") or {}).get("type") != "oauth")
+    except credentials.CredentialUnavailable:
+        return False
+    return found.credential is None or found.credential["status"] == "active"

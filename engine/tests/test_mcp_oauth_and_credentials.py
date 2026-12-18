@@ -1059,3 +1059,23 @@ def test_a_personal_read_never_waits_past_the_idle_transaction_limit():
     assert reg._personal_read_timeout(SimpleNamespace(mcp_personal_read_timeout_seconds=600), server,
                                       "search") == reg.PERSONAL_READ_CEILING_SECONDS < 300
     assert reg._personal_read_timeout(SimpleNamespace(mcp_personal_read_timeout_seconds=60), server, "search") == 60
+
+
+@pytest.mark.parametrize(("status", "body", "ok"), [
+    (401, b"", True), (403, b"", True), (404, b"", False), (502, b"", False),
+    (200, b"<html>Login</html>", False),
+    (200, b'{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-03-26"}}', True),
+    (200, b'{"jsonrpc":"2.0","id":42,"result":{}}', False),
+])
+def test_endpoint_check_is_independent_of_account(monkeypatch, status, body, ok):
+    from boss_engine.identity.http import SafeResponse
+    from boss_engine.services import mcp_oauth
+
+    def fetch(method, url, *, what, data, headers):
+        assert method == "POST" and json.loads(data)["method"] == "initialize"
+        assert "authorization" not in {k.lower() for k in headers}
+        return SafeResponse(status=status, headers={"content-type": "application/json"}, body=body)
+
+    monkeypatch.setattr(mcp_oauth, "_fetch", fetch)
+    result = mcp_oauth.endpoint_check("https://metrics.example/mcp")
+    assert result["ok"] is ok

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowSquareOut, ArrowsClockwise, CheckCircle, Copy, Desktop, LinkSimple, ListBullets, Plug, Power, SlidersHorizontal } from "@phosphor-icons/react";
-import { GatedButton } from "../../components/gated";
+import { GatedButton, useGate } from "../../components/gated";
 import { mcpApi, type McpInventoryEntry, type CrewMember, type McpServer } from "../../lib/kit-api";
 import { McpConnectionRow, McpConnectionView, sourceName, transport } from "./mcp-connection-view";
 import { hasPublishedReads, McpAgentSetup } from "./mcp-agent-setup";
@@ -85,6 +85,8 @@ export function McpSync({ projectId, actor, onSynced, onOpen, onInspect, onInven
   const [items, setItems] = useState<McpInventoryEntry[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [applyDefaults, setApplyDefaults] = useState(true);
+  const canAssign = useGate("agent_ability:assign", projectId).allowed;
   const [view, setView] = useState<"All" | "Registered" | "Needs setup">("All");
   const [copyMessage, setCopyMessage] = useState("");
   const [companion, setCompanion] = useState<string | null>(null);
@@ -102,12 +104,12 @@ export function McpSync({ projectId, actor, onSynced, onOpen, onInspect, onInven
     const id = ++sequence.current;
     setBusy(true); setMessage("");
     try {
-      const r = await mcpApi.syncWorkstation(projectId, actor);
+      const r = await mcpApi.syncWorkstation(projectId, actor, canAssign && applyDefaults);
       if (sequence.current !== id) return;
       if (r.ok) {
         setItems(r.data.items);
         onInventory?.(r.data.items);
-        setMessage("Inventory updated. Open a connector to grant its reads to an agent.");
+        setMessage(canAssign && applyDefaults ? "Inventory updated. Reviewed reads assigned to eligible project agents." : "Inventory updated.");
         onSynced();
       }
       else setMessage(r.error);
@@ -121,6 +123,7 @@ export function McpSync({ projectId, actor, onSynced, onOpen, onInspect, onInven
         title="Import the linked workstation inventory; no enterprise tool is called">
         <ArrowsClockwise size={15} aria-hidden/> {busy ? "Syncing…" : "Sync MCP"}
       </GatedButton></header>
+    {canAssign && <label><input type="checkbox" checked={applyDefaults} onChange={e => setApplyDefaults(e.target.checked)} /> Give reviewed reads to all project agents on sync</label>}
     <details className="mcp-inventory-setup"><summary><LinkSimple size={16} aria-hidden/> Pair a workstation</summary>
       <small>Run in your workstation terminal</small>
       <div className="mcp-pair-actions"><code>boss mcp pair --copy</code>

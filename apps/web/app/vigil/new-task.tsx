@@ -369,6 +369,9 @@ export function AddSource({ onDone, defaultProject = "", editing = null }: { onD
   const profiles = useVigilRead<{ profiles: SourceProfile[] }>(kind === "mcp" ? sourceProfilesUrl() : null, 3_600_000);
   const picked = (profiles.data?.profiles ?? []).find((p) => p.name === profile);
   // A profile that knows its tools (Grafana MCP) needs a datasource, not tool names.
+  const customProfile = picked ? !picked.built_in : false;
+  const toolsReady = Boolean(dashboardTool.trim() && queryTool.trim()) ||
+    (customProfile && !dashboardTool.trim() && !queryTool.trim());
   const needsDatasource = picked?.needs_datasource ?? profile === "grafana_mcp";
   const detect = async () => {
     setDetecting(true); setDetectError(null);
@@ -455,7 +458,7 @@ export function AddSource({ onDone, defaultProject = "", editing = null }: { onD
       </div>
       <div className="vg-acts">
         <Btn icon={Check} primary permission="vigil:manage" busy={busy} testId="vg-source-save"
-             disabled={!name.trim() || (kind === "mcp" ? !(server.trim() && profile.trim() && (needsDatasource ? datasource.trim() : dashboardTool.trim() && queryTool.trim())) : kind === "boss_floor" ? !project.trim() : !url.trim())} onClick={save}>{editing ? "Save source" : "Add source"}</Btn>
+             disabled={!name.trim() || (kind === "mcp" ? !(server.trim() && profile.trim() && (needsDatasource ? datasource.trim() : toolsReady)) : kind === "boss_floor" ? !project.trim() : !url.trim())} onClick={save}>{editing ? "Save source" : "Add source"}</Btn>
         <Btn icon={X} onClick={() => onDone(null)}>Cancel</Btn>
       </div>
     </div>

@@ -21,7 +21,7 @@ it("syncs the project with one click and distinguishes registrations from host-o
   try {
     await act(async () => root.render(<McpSync projectId="p" actor="user" onSynced={reload} onOpen={open} onInspect={inspect} />));
     await act(async () => host.querySelector("button")!.click());
-    expect(api.syncWorkstation).toHaveBeenCalledWith("p", "user");
+    expect(api.syncWorkstation).toHaveBeenCalledWith("p", "user", true);
     expect(host.querySelector('a[href="https://localhost:8796/"]')?.textContent).toContain("Open companion");
     expect(host.textContent).toContain("boss mcp pair --copy");
     expect(reload).toHaveBeenCalledOnce();
@@ -69,9 +69,9 @@ it("grants the published reads only to the agent the admin names", async () => {
       projectId="p" actor="operator" onClose={vi.fn()} onConnected={connected} />));
     const panel = document.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(panel.querySelector<HTMLInputElement>('input[type=url]')?.value).toBe(row.properties.url);
-    // Review of #409: nobody by default — the grant waits for a named agent.
+    // The only available agent is selected for this read-only profile.
     const grant = panel.querySelector<HTMLButtonElement>("fieldset button")!;
-    expect(grant.disabled).toBe(true);
+    expect(grant.disabled).toBe(false);
     const pick = panel.querySelector<HTMLSelectElement>('select[aria-label="Agent to grant"]')!;
     expect([...pick.options].map(o => o.value)).toEqual(["", "engineering_captain"]);
     await act(async () => { pick.value = "engineering_captain"; pick.dispatchEvent(new Event("change", { bubbles: true })); });
@@ -82,7 +82,7 @@ it("grants the published reads only to the agent the admin names", async () => {
   } finally {act(() => root.unmount()); host.remove();}
 });
 
-it("sync registers the published servers and grants no agent", async () => {
+it("sync requests reviewed reads for the project crew by default", async () => {
   const row = { name:"tickets", source:"codex", state:"available", server_id:null,
     properties:{ kind:"stdio", url:"https://tickets.example/mcp", auth:"oauth", runtime_tools:["search"] } };
   const disabled = { ...row, name:"disabled", state:"disabled" };
@@ -92,7 +92,7 @@ it("sync registers the published servers and grants no agent", async () => {
   try {
     await act(async () => root.render(<McpSync projectId="p" actor="user" onSynced={vi.fn()} onOpen={vi.fn()} onInspect={vi.fn()}/>));
     await act(async () => host.querySelector("header button")!.dispatchEvent(new MouseEvent("click",{bubbles:true})));
-    expect(api.syncWorkstation).toHaveBeenCalledWith("p","user");
+    expect(api.syncWorkstation).toHaveBeenCalledWith("p","user",true);
     expect(host.textContent).not.toContain("Agent access on sync");
     // No companion published, so no hard-coded companion link.
     expect(host.querySelector('a[href*="localhost"]')).toBeNull();

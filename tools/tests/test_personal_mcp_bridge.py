@@ -251,3 +251,40 @@ def test_configured_upstream_base_url_reaches_only_the_selected_adapter(monkeypa
 def test_invalid_adapter_base_url_fails_at_setup(variable, url):
     with pytest.raises(ValueError):
         create_app(COMMAND, ["read_ticket"], TOKEN, upstream_base_url={"variable": variable, "url": url})
+
+
+@pytest.mark.parametrize("width", [1, 2])
+def test_overlapping_region_reads_have_isolated_transports(width, monkeypatch):
+    import asyncio
+    import json
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from tools.mcp_personal_bridge import Adapter
+
+    entered = threading.Event()
+    release = threading.Event()
+    original = Adapter.request
+
+    async def observe(self, method, params):
+        if method == "tools/call" and params["arguments"].get("region") == "frankfurt":
+            entered.set()
+            assert await asyncio.to_thread(release.wait, 10)
+        return await original(self, method, params)
+
+    monkeypatch.setattr(Adapter, "request", observe)
+    with TestClient(create_app(COMMAND, ["read_ticket"], TOKEN, read_parallelism=width),
+                    base_url="http://127.0.0.1") as local, ThreadPoolExecutor(2) as pool:
+        def read(region):
+            return request(local, "tools/call", {"name": "read_ticket", "arguments": {"region": region}}).json()
+
+        first = pool.submit(read, "frankfurt")
+        try:
+            assert entered.wait(10)
+            second = read("london")
+        finally:
+            release.set()
+        first_home = json.loads(first.result()["result"]["content"][0]["text"])["home"]
+        if width == 1:
+            assert second["error"]["code"] == -32002
+        else:
+            assert json.loads(second["result"]["content"][0]["text"])["home"] != first_home

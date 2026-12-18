@@ -23,7 +23,7 @@ import {
 } from "../../lib/kit-api";
 import { useIdentityVersion } from "../../lib/use-agent-identities";
 import { showToast } from "../client-forms";
-import { agentName, plural, shortError } from "./kit-copy";
+import { accountSignInError, agentName, plural, shortError } from "./kit-copy";
 
 export const POLICY_LABELS: Record<CredentialPolicy, { label: string; tip: string }> = {
   shared: { label: "Shared", tip: "Calls use one shared account" },
@@ -109,7 +109,7 @@ export function SignInSection({ projectId, actor, server, crew, onChanged }: {
     try {
       const r = subject === "me" ? await mcpApi.signInMine(projectId, actor, server.id)
         : await mcpApi.signIn(projectId, actor, server.id, subject, role);
-      if (!r.ok) { consent?.close(); setSignInError(shortError(r.error)); return; }
+      if (!r.ok) { consent?.close(); setSignInError(accountSignInError(r)); return; }
       setSignInUrl(r.data.redirect);
       if (consent && !consent.closed) consent.location.replace(r.data.redirect);
     } catch {

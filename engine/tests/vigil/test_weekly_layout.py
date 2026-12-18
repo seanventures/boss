@@ -230,3 +230,11 @@ def test_org_patterns_are_bounded_and_a_bad_one_never_runs():
     far = "x" * (channels.MAX_INPUT + 10) + "ALARM"
     assert channels.classify(far, "", config={"alarm_markers": ["ALARM"]}) == "Unclassified"
     assert channels.classify("ALARM fired", "", config={"alarm_markers": ["ALARM"]}) == "Alarm-filed"
+
+
+def test_absent_ticket_inventory_is_not_a_zero_count():
+    doc = {"period": {"start": "a", "end": "z"}, "incidents": []}
+    assert "Sev2 count unavailable" in weekly.sev2(doc)
+    assert "<meter" not in weekly.sev2(doc)
+    doc["ticket_coverage"] = {"severity_search_complete": True}
+    assert "0 scoped Sev2 filings" in weekly.sev2(doc)

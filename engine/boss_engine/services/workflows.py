@@ -7871,6 +7871,7 @@ def complete_step(
     worker_id: str,
     output: dict[str, Any],
     evidence: list[dict[str, Any]],
+    locked_lease_at: Optional[datetime] = None,
 ) -> dict[str, Any]:
     row = connection.execute(
         text(
@@ -7887,7 +7888,7 @@ def complete_step(
         return _serialize_step(row)
     if row["status"] not in {"leased", "running"} or row["lease_owner"] != worker_id:
         raise WorkflowLeaseError("Workflow step is not leased by this worker.")
-    if row["lease_expires_at"] and row["lease_expires_at"] < now_utc():
+    if row["lease_expires_at"] and row["lease_expires_at"] < (locked_lease_at or now_utc()):
         raise WorkflowLeaseError("Workflow step lease has expired.")
     if row.get("attempt_timeout_at") and row["attempt_timeout_at"] < now_utc():
         # FINISHED TOO LATE. The attempt ran past its step's `timeout_seconds`, so its result

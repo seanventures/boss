@@ -73,6 +73,7 @@ def test_the_pipeline_finds_the_leak_as_one_problem_and_not_the_scrape_gap(tmp_p
     folder = _folder(tmp_path)
     covs, fan, val, out = _run(folder, scope, MemorySource(store), settings)
     assert all(c["status"] == "collected" for c in covs)
+    assert fan["regions_not_collected"] == 0
     assert all(c["series"] == 7 for c in covs)          # 7 signals, one service
     findings = pl.read_jsonl(folder, "findings.jsonl")
     verdicts = {v["finding_id"]: v for v in pl.read_jsonl(folder, "validation.jsonl")}
@@ -132,6 +133,7 @@ def test_a_region_whose_source_fails_is_not_collected_and_the_run_goes_on(tmp_pa
     row = next(r for r in doc["regions"] if r["region"] == "eu-west-1")
     assert row["grade"] == "Unknown"                 # never "healthy" when not collected
     assert fan["regions_collected"] == 2
+    assert fan["regions_not_collected"] == 1
     # each signal was tried three times for the failing region (the first try + two retries)
     assert src.calls >= 3 * len(scope["signals"])
 
@@ -176,3 +178,49 @@ def test_fan_in_health_from_shard_summaries_matches_scoring_all_series(tmp_path,
     assert got["fleet"]["score"] == pytest.approx(want["fleet"]["score"], abs=1e-3)
     assert {r["name"]: r["grade"] for r in got["regions"]} == \
         {r["name"]: r["grade"] for r in want["regions"]}
+
+
+@pytest.mark.parametrize("value, expected", [(float("nan"), "not_collected"), (0.0, "collected")])
+def test_report_coverage_requires_measured_values(monkeypatch, value, expected):
+    from types import SimpleNamespace
+    import numpy as np
+    from boss_engine.vigil.series import Series, SeriesKey, SignalMeta
+    from boss_engine.vigil.sources import pushdown
+    from boss_engine.vigil.sources.base import SignalQuery
+
+    sq = SignalQuery(id="requests", query="count")
+    series = Series(SeriesKey("requests", "west", "identity"), SignalMeta(), 60,
+                    np.array([0,60,120]), np.array([1.,value,value]))
+    monkeypatch.setattr(pl, "signal_query", lambda *args: sq)
+    monkeypatch.setattr(pushdown, "query_pushdown", lambda *a, **k: SimpleNamespace(level=[series], pushed_down=False))
+    cov = pl.collect_region({"key":"west"}, {"signals":[{"id":"requests"}],
+                            "period":{"start":0,"end":120},"step_s":60}, object())["coverage"]
+    assert cov["status"] == expected
+    assert cov["observed_samples"] == (2 if expected == "collected" else 0)
+
+
+def test_reconnect_stops_redundant_reads_and_blocks_an_empty_report(tmp_path, monkeypatch):
+    from boss_engine.vigil.sources import pushdown
+    from boss_engine.vigil.sources.base import SourceReconnectRequired
+
+    calls = []
+    def expired(source, signal, *args, **kwargs):
+        calls.append(signal.id)
+        raise SourceReconnectRequired("Reconnect DOPE in Skills & MCP.")
+
+    monkeypatch.setattr(pushdown, "query_pushdown", expired)
+    region = {"key": "west"}
+    scope = {"period": {"start": 0, "end": 600}, "regions": [region],
+             "signals": [{"id": name, "title": name, "query": name, "datasource": {}}
+                         for name in ("first", "next")]}
+    coverage = pl.collect_region(region, scope, object())["coverage"]
+    assert calls == ["first"]
+    assert coverage["signals_without_samples"] == ["first", "next"]
+    folder = _folder(tmp_path)
+    folder.put("coverage/west.json", pl.dumps(coverage))
+    with pytest.raises(pl.PipelineError, match="No metric samples.*Reconnect DOPE"):
+        pl.fan_in(folder, scope, VigilSettings())
+    assert pl.read_json(folder, "problems.json") is None
+    preview = pl.fan_in(folder, {**scope, "dry_run": True}, VigilSettings())
+    assert preview["regions_collected"] == 0
+    assert preview["regions_not_collected"] == 1

@@ -70,6 +70,7 @@ class AgentReads(PublishedReads):
 
 
 class WorkstationSync(_Body):
+    apply_read_defaults: bool = False
     agent_reads: list[AgentReads] = Field(default_factory=list, max_length=256)
 
 
@@ -189,7 +190,7 @@ def build_mcp_connect_router(
     @router.post("/v1/mcp/sync/workstation")
     @permit(P.MCP_SERVER_REVIEW, scope=Scope.project(body="project_id"))
     def sync_workstation(body: WorkstationSync, request: Request):
-        if body.agent_reads:
+        if body.agent_reads or body.apply_read_defaults:
             from .identity_access import require_permission
             require_permission(request, P.AGENT_ABILITY_ASSIGN, body.project_id, label="mcp import agent assignment")
         with begin(engine) as connection:
@@ -204,6 +205,11 @@ def build_mcp_connect_router(
             # The owner of a workstation endpoint is the person its workstation published
             # (Inventory.owner), never whoever presses Sync here.
             items = inventory.sync(connection, config, body.project_id, actor, batches)
+            if body.apply_read_defaults:
+                from boss_engine.services.mcp_read_access import apply_project_defaults
+                require_write_actor(connection, body.project_id, body.actor, "workflow_manage")
+                for sid in sorted({r["server_id"] for r in items if r["server_id"] and r["state"] in {"linked", "created"}}):
+                    apply_project_defaults(connection, body.project_id, sid, actor)
             if not body.agent_reads:
                 return {"items": items}
             require_write_actor(connection, body.project_id, body.actor, "workflow_manage")

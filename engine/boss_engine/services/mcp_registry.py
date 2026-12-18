@@ -633,7 +633,7 @@ def save_oauth_config(connection: Connection, project_id: str, server_id: str,
 
 
 def auth_headers(connection: Connection, settings: Any, project_id: str,
-                 server: dict[str, Any], *, principal: Any = None,
+                 server: dict[str, Any], tool_name: Optional[str] = None, *, principal: Any = None,
                  rejected: Optional[dict[str, str]] = None) -> dict[str, str]:
     """The headers a call to `server` carries. Empty for a server that needs no sign-in.
 
@@ -654,7 +654,7 @@ def auth_headers(connection: Connection, settings: Any, project_id: str,
         sent = next((v for k, v in rejected.items() if k.lower() == "authorization"), "")
         stale = sent[7:].strip() if sent.lower().startswith("bearer ") else None
     headers = headers_for(connection, settings, project_id, server, raw, principal=principal,
-                          rejected=stale)
+                          rejected=stale, tool_name=tool_name)
     # BOSS's OWN SIGN-IN to its built-in tool servers, for a row BOSS seeded and only that row
     # (R5-2): never because a URL looks like mcp-tools. mcp_auth.seeded_row_headers decides.
     from .mcp_auth import seeded_row_headers
@@ -2180,6 +2180,7 @@ def servers_with_tools(
     enabled_only: bool = False,
     max_age_seconds: int = REACHABILITY_FRESH_SECONDS,
     server_id: Optional[str] = None,
+    test_endpoint: bool = False,
 ) -> list[dict[str, Any]]:
     """Every server with its tools and whether it answered, probing only what is stale.
 
@@ -2195,7 +2196,19 @@ def servers_with_tools(
             servers = [s for s in servers if s["id"] == server_id]
         stale = [s for s in servers if s["enabled"] and _stale(s, max_age_seconds)]
         signed: dict[str, Any] = {}
+        endpoints = {}
+        endpoint_results = {}
         for server in stale:
+            if (test_endpoint and server["transport"] != "stdio"
+                    and (server["url"].startswith("https://") or server.get("auth", {}).get("type") == "oauth"
+                         or server.get("credential_policy") in ("per_user", "per_agent"))):
+                try:
+                    enforce_mcp_url_allowlist(connection, project_id, server["url"], settings=settings)
+                except McpUrlNotAllowed:
+                    endpoint_results[server["id"]] = {"ok": False, "message": "Blocked by the MCP URL allowlist"}
+                else:
+                    endpoints[server["id"]] = server["url"]
+                continue
             try:
                 signed[server["id"]] = auth_headers(connection, settings, project_id, server)
             except Exception as error:  # noqa: BLE001 — a token that cannot be read is the result
@@ -2204,7 +2217,16 @@ def servers_with_tools(
 
     personal_errors: dict[str, str] = {}
     found: dict[str, dict[str, Any]] = {}
+    from .mcp_oauth import McpOAuthError, endpoint_check
+
+    for sid, url in endpoints.items():
+        try:
+            endpoint_results[sid] = endpoint_check(url)
+        except (McpOAuthError, OSError, ValueError) as error:
+            endpoint_results[sid] = {"ok": False, "message": _said(error, url)[:500]}
     for server in stale:
+        if server["id"] in endpoint_results:
+            continue
         headers = signed.get(server["id"])
         if isinstance(headers, CredentialUnavailable) and server.get("credential_policy") != "shared":
             personal_errors[server["id"]] = _said(headers)
@@ -2227,6 +2249,8 @@ def servers_with_tools(
                                                    enabled_only=enabled_only)
                        if not server_id or s["id"] == server_id]
     for server in servers:
+        if server["id"] in endpoint_results:
+            server["endpoint_check"] = endpoint_results[server["id"]]
         if server["id"] in personal_errors:
             server.update(reachable=False, last_error=personal_errors[server["id"]])
             server["status_note"] = personal_errors[server["id"]]
@@ -2489,8 +2513,8 @@ def _call_tool_with_receipt(
             f"Did not call {tool_name}: arguments do not match the approved call."
         )
     # Whose credential: the caller's principal when it names one, else the run's (BOSSAPP-847).
-    headers = (auth_headers(connection, settings, project_id, server) if credential_principal is None
-               else auth_headers(connection, settings, project_id, server, principal=credential_principal))
+    headers = auth_headers(connection, settings, project_id, server, tool_name,
+                           **({"principal": credential_principal} if credential_principal is not None else {}))
     org_id, workspace_id = tenant_scope
     receipts = ReceiptService()
     with _recording() as on:
@@ -2562,9 +2586,7 @@ def _call_tool_with_receipt(
                 if not _oauth_refused(refused, connection, project_id, server):
                     raise
                 headers = auth_headers(connection, settings, project_id, server,
-                                       rejected=headers,
-                                       **({} if credential_principal is None
-                                          else {"principal": credential_principal}))
+                                       rejected=headers, tool_name=tool_name, principal=credential_principal)
                 if personal_read_timeout is not None:
                     # A LATE 401 GETS WHAT IS LEFT of the one wait, never a fresh one: two full
                     # waits outlived the database's idle-in-transaction limit.

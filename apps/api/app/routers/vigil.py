@@ -916,6 +916,8 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         org = _org(request)
         try:
             with begin(engine) as c:
+                if body.kind == "mcp":
+                    operations.ensure(c, settings(), org, actor=_who(request))
                 return {"source": sources_config.create(c, org, body.model_dump(),
                                                         actor=_who(request))}
         except Exception as error:  # noqa: BLE001
@@ -1013,6 +1015,13 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
 
         org = _org(request)
         try:
+            if body.source_id:
+                # Existing sources may have been registered before tool discovery or review.
+                # Commit provisioning before contacting the external dashboard.
+                with begin(engine) as c:
+                    source = sources_config.get(c, org, body.source_id)
+                    if source and source["kind"] == "mcp":
+                        sources_config.prepare_validator(c, org, source["config"])
             with begin(engine) as c:
                 return {"signal_set": tasks.import_signal_set(
                     c, settings(), org, actor=_who(request), name=body.name,

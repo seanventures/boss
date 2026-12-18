@@ -210,6 +210,10 @@ def render(doc: Mapping[str, Any]) -> str:
     if f["not_collected"]:
         out.append("<p><b>Not collected:</b> " + ", ".join(
             f"{_e(n['region'])} ({_e(n['reason'])})" for n in f["not_collected"]) + "</p>")
+    if f["score"] is None and f.get("availability") is None and f.get("regions_collected"):
+        out.append("<p><b>Health index unavailable.</b> The collected metrics did not supply a usable "
+                   "availability measure for the fleet. Check the service’s availability indicator, "
+                   "its denominator and regional coverage before interpreting a score.</p>")
     if f.get("why"):
         out.append('<p class="muted">' + _e("; ".join(f["why"])) + "</p>")
 
@@ -399,7 +403,7 @@ def render(doc: Mapping[str, Any]) -> str:
     out += ["</section>", weekly.section("sev2"), weekly.sev2(doc), weekly.ticket_validation(doc), "</section>",
             weekly.section("upstream"), weekly.upstream(doc), "</section>"]
     # 6. Pattern shifts
-    out += [weekly.section("trends"), weekly.trends(doc)]
+    out += [weekly.section("trends"), weekly.trends(doc, graphical=True)]
     out.append(f"<h2>Weekly pattern shifts ({len(doc['pattern_shifts'])})</h2>")
     if doc["pattern_shifts"]:
         out.append("<ul>" + "".join(

@@ -96,6 +96,9 @@ def check_config(connection: Any, org_id: str, kind: str, config: Mapping[str, A
         for k, v in (getattr(profile, "default_tools", None) or {}).items():
             if not (isinstance(out.get(k), str) and out[k].strip()):
                 out[k] = v
+        legacy_tools = getattr(profile, "validator_tools", ())
+        if len(legacy_tools) == 2 and not out.get("dashboard_tool") and not out.get("query_tool"):
+            out["dashboard_tool"], out["query_tool"] = legacy_tools
         if getattr(profile, "options", None) is not None:
             out["profile_options"] = dict(profile.options)
         if secret_ref or not all(isinstance(out.get(k), str) and out[k].strip()
