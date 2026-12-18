@@ -150,7 +150,7 @@ export function GettingStarted({ onNewTask, testId = "vg-start", fallback = null
             </>
           ) : st.data ? (
             <span className="vg-s"><Database size={13} aria-hidden />{" "}
-              {g.demo?.loaded ? `The demo fleet: ${(g.demo?.series ?? 0).toLocaleString()} series` : ""}
+              {g.demo?.loaded ? `The demo fleet: ${(g.demo?.series ?? 0).toLocaleString("en-US")} series` : ""}
               {g.demo?.loaded && g.counts?.sources ? " · " : ""}
               {g.counts?.sources ? `${g.counts.sources} metric source${g.counts.sources === 1 ? "" : "s"}` : ""}</span>
           ) : loading && run ? (

@@ -26,6 +26,7 @@ const INTRINSIC: Record<string, string> = {
   ".ag-ln-stage": "a drawing (the lineage stage) sized to its artwork",
   ".ag-swarm-stage": "a drawing (the swarm stage) sized to its artwork",
   ".v2-hive-svg": "a drawing (the hive SVG) sized to its artwork",
+  ".wf-boss-dialog": "the Ask BOSS workflow confirm: a modal dialog keeps its own measure, one column under 900px",
 };
 
 /** Stylesheets outside the console's scale: the marketing page has its own fluid type, and the

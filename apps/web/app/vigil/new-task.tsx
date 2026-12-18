@@ -12,6 +12,7 @@
  * the health model offers the project's health skills.
  */
 import React, { useEffect, useMemo, useState } from "react";
+import { PickSelect } from "../../components/pick-select";
 import {
   ArrowLeft, ArrowRight, Broadcast, CalendarBlank, Check, Database, Flask, Heartbeat, MagnifyingGlass, Play, Plus, Pulse, UploadSimple, X,
 } from "@phosphor-icons/react";
@@ -765,7 +766,7 @@ export function dryRunNumbers(counts: Record<string, unknown>): { label: string;
     { label: "series", value: String(n("series")) },
     { label: "findings", value: String(n("findings") || n("region_findings")) },
     { label: "problems", value: String(n("problems")) },
-    { label: "cost", value: `$${cost.usd.toFixed(2)}${cost.tokens ? ` · ${cost.tokens.toLocaleString()} tok` : ""}` },
+    { label: "cost", value: `$${cost.usd.toFixed(2)}${cost.tokens ? ` · ${cost.tokens.toLocaleString("en-US")} tok` : ""}` },
   ];
 }
 
@@ -795,9 +796,8 @@ function WhenStep({ d, patch }: StepProps) {
         <div className="vg-form">
           {s.kind === "weekly" ? (
             <label className="field"><span>Day</span>
-              <select className="input" value={s.day} onChange={(e) => set({ day: Number(e.target.value) })} data-testid="vg-when-day">
-                {DAYS.map((w, i) => <option key={w} value={i}>{w}</option>)}
-              </select></label>
+              <PickSelect label="Day" testId="vg-when-day" value={String(s.day)} onChange={(v) => set({ day: Number(v) })}
+                          choices={DAYS.map((w, i) => ({ value: String(i), label: w }))} /></label>
           ) : null}
           <label className="field"><span>Time</span>
             <input className="input" type="time" value={s.time} onChange={(e) => set({ time: e.target.value })} data-testid="vg-when-time" /></label>
@@ -889,15 +889,12 @@ function ReviewStep({ d, patch, onCreated }: StepProps & { onCreated: (taskId: s
           ? `Standard + ${d.skills.length === 1 ? `skill ${d.skills[0]}` : `${d.skills.length} skills (${d.skills.join(", ")})`}`
           : "Standard (availability first)"}</dd>
         <dt>Covers</dt><dd>
-          <select className="input" value={d.periodDays} style={{ maxWidth: 160, minHeight: 30, padding: "4px 8px" }} data-testid="vg-new-period"
-                  onChange={(e) => patch({ periodDays: Number(e.target.value) })}>
-            <option value={7}>the previous week</option><option value={1}>the previous day</option><option value={14}>two weeks</option>
-          </select></dd>
+          <PickSelect label="Covers" testId="vg-new-period" value={String(d.periodDays)} onChange={(v) => patch({ periodDays: Number(v) })}
+                      choices={[{ value: "7", label: "the previous week" }, { value: "1", label: "the previous day" }, { value: "14", label: "two weeks" }]} /></dd>
         <dt><label htmlFor="vg-sampling-step">Metric sampling interval</label></dt><dd>
-          <select id="vg-sampling-step" className="input" value={d.stepSeconds ?? 300}
-                  onChange={e => patch({ stepSeconds: Number(e.target.value) })}>
-            {[60, 120, 300, 600, 900].map(n => <option key={n} value={n}>{n / 60} min</option>)}
-          </select>
+          <PickSelect id="vg-sampling-step" label="Metric sampling interval" testId="vg-sampling-step" value={String(d.stepSeconds ?? 300)}
+                      onChange={(v) => patch({ stepSeconds: Number(v) })}
+                      choices={[60, 120, 300, 600, 900].map((n) => ({ value: String(n), label: `${n / 60} min` }))} />
         </dd>
         <dt>When</dt><dd>{scheduleText(d.schedule)}</dd>
         <dt>Where</dt><dd>HTML and Markdown{d.confluence ? `, Confluence space ${d.confluenceSpace || "?"} (approved by a person)` : ""}</dd>

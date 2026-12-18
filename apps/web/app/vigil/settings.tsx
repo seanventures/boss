@@ -19,6 +19,7 @@
  * else's newer one is refused (409) and says to reload.
  */
 import React, { useEffect, useMemo, useState } from "react";
+import { PickSelect } from "../../components/pick-select";
 import {
   ArrowCounterClockwise, ClockCounterClockwise, Database, FloppyDisk, Gauge, Heartbeat, Robot, SlidersHorizontal, Stack, Ticket, X,
 } from "@phosphor-icons/react";
@@ -484,12 +485,13 @@ function EngineModel({ prefix, ctx, engines }: { prefix: "validator" | "root_cau
   return (
     <>
       <Knob path={`${prefix}.engine`} ctx={ctx}>
-        <select className="input" value={engine} disabled={!ctx.canEdit} data-testid={`vg-in-${prefix}-engine`}
-                aria-label={knobDoc(ctx.reg, `${prefix}.engine`)?.label} title={listed?.description}
-                onChange={(e) => { ctx.set(`${prefix}.engine`, e.target.value); ctx.set(`${prefix}.model`, ""); }}>
-          {engines.map((e) => <option key={e.engine} value={e.engine}>{e.label}{e.working ? "" : " (not set up here)"}</option>)}
-          {engine && !listed ? <option value={engine}>{engine} (not on this install)</option> : null}
-        </select>
+        <PickSelect value={engine} disabled={!ctx.canEdit} testId={`vg-in-${prefix}-engine`}
+                    label={knobDoc(ctx.reg, `${prefix}.engine`)?.label ?? "Engine"} tip={listed?.description}
+                    onChange={(v) => { ctx.set(`${prefix}.engine`, v); ctx.set(`${prefix}.model`, ""); }}
+                    choices={[
+                      ...engines.map((e) => ({ value: e.engine, label: `${e.label}${e.working ? "" : " (not set up here)"}`, tip: e.description })),
+                      ...(engine && !listed ? [{ value: engine, label: `${engine} (not on this install)` }] : []),
+                    ]} />
       </Knob>
       <Knob path={`${prefix}.model`} ctx={ctx}>
         <input className="input vg-mono" list={listId} value={model} disabled={!ctx.canEdit}

@@ -277,7 +277,8 @@ describe("a skipped step says why, instead of reading as a fault", () => {
                       output: { status: "not_applicable", note: "No research phase" } } as unknown as RunStep;
     expect(laneStateOf(skipped).tip).toBe("No research phase");
     expect(SOURCE).toContain('data-testid="dw-step-note"');
-    expect(SOURCE).toContain("{String(step.output.note)}");
+    // Shown with run/step ids tidied, the raw note kept in the title (daa2cc7fb, re-walk gaps).
+    expect(SOURCE).toContain("{tidyIds(String(step.output.note))}");
   });
 });
 

@@ -737,7 +737,7 @@ button.wf-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .wf-boss-lbl { display: inline-flex; align-items: center; gap: 6px; color: var(--faint); font: 700 var(--fs-label)/1.2 var(--mono); text-transform: uppercase; letter-spacing: .04em; }
 .wf-boss-adds { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--r); overflow: hidden; }
 .wf-boss-row {
-  display: grid; grid-template-columns: 20px 76px minmax(0, 1fr) auto; align-items: start; gap: 8px;
+  display: grid; grid-template-columns: 1.05rem 4rem minmax(0, 1fr) auto; align-items: start; gap: 8px;
   padding: 8px 10px; border-bottom: 1px solid var(--border); font: var(--fs-body)/1.4 var(--sans); min-width: 0;
 }
 .wf-boss-row:last-child { border-bottom: 0; }
@@ -746,7 +746,7 @@ button.wf-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 
 .wf-boss-row-k { color: var(--muted); font-weight: 600; }
 .wf-boss-row-v { display: flex; flex-direction: column; gap: 4px; min-width: 0; overflow-wrap: anywhere; color: var(--ink); }
 @media (max-width: 600px) {
-  .wf-boss-row { grid-template-columns: 20px minmax(0, 1fr) auto; }
+  .wf-boss-row { grid-template-columns: 1.05rem minmax(0, 1fr) auto; }
   .wf-boss-row-v { grid-column: 2 / -1; }
 }
 .wf-boss-wfname { font-weight: 600; }

@@ -548,6 +548,7 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["mcp/connectors", "mcp_server:read"],
   ["mcp/gateways", "mcp_server:read"],
   ["mcp/servers", "mcp_server:read"],
+  ["mcp/servers/{}/background-reads", "mcp_server:read"],
   ["mcp/servers/{}/credentials", "mcp_server:read"],
   ["mcp/servers/{}/export", "mcp_server:read"],
   ["mcp/servers/{}/headers-policy", "mcp_server:read"],

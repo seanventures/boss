@@ -7,7 +7,7 @@ import type { Permission } from "../lib/identity/permissions.gen";
 import { routeForStep, useRunRoutes } from "./why-this-model";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { localWith } from "../lib/local-time";
-import { ArrowClockwise, ArrowLeft, CornersIn, CornersOut, PauseCircle, SkipForward, TreeStructure, UsersThree, Warning } from "@phosphor-icons/react";
+import { ArrowClockwise, ArrowLeft, CornersIn, CornersOut, SkipForward, TreeStructure, UsersThree, Warning } from "@phosphor-icons/react";
 import { StopReason } from "./workflows/stop-reason";
 import { tidyIds } from "../lib/work-links";
 import { ShareRunButton } from "./improve/share-run";
@@ -308,38 +308,8 @@ type Run = {
   started_on?: string | null;
 };
 
-export type CodeHold = {
-  sentence?: string;
-  running?: string;
-  started_on?: string;
-  decision_id?: string;
-  changes?: { handler: string; from_version?: number | null; to_version?: number; steps?: string[] }[];
-};
-
-/** The hold on the run's page: what changed, from which release to which, and where to answer. */
-export function CodeHoldNotice({ hold }: { hold: CodeHold }) {
-  return (
-    <div className="dw-blocked dw-stopped" data-testid="dw-code-hold" role="status">
-      <p>
-        <PauseCircle size={14} aria-hidden /> {hold.sentence
-          ?? "Held: BOSS changed the code this run started on. Nothing has run on the new code."}
-      </p>
-      {hold.changes?.length ? (
-        <ul className="dw-code-hold-changes">
-          {hold.changes.map((c) => (
-            <li key={c.handler} data-testid={`dw-code-hold-${c.handler}`}>
-              {c.handler}: v{c.from_version ?? "?"} → v{c.to_version ?? "?"}
-              {c.steps?.length ? ` (${c.steps.join(", ")})` : ""}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {hold.started_on || hold.running ? (
-        <p className="detail">Started on {hold.started_on ?? "an earlier release"}; running {hold.running ?? "a newer release"}.</p>
-      ) : null}
-    </div>
-  );
-}
+export { CodeHoldNotice, type CodeHold } from "./workflows/code-hold-notice";
+import { CodeHoldNotice, type CodeHold } from "./workflows/code-hold-notice";
 
 export type RunStanding = "active" | "stopped" | "closed" | "compensating";
 
@@ -3570,6 +3540,13 @@ export function retryExample(capability: string): string {
   return "e.g. what to do differently this time";
 }
 
+/** What Try again does, said beside it (or why it is not available). */
+function retryExplained(retry: RunAction): string {
+  return retry.enabled ? "Runs this step only; everything before it stays done. "
+    + "You can say what should change, a build gets your note."
+    : `Not available: ${retry.reason}.`;
+}
+
 export function FailedStepActions({ step, capability, actions, busy, onRetry, onSkip,
                             idPrefix = "dw-step", projectId }: {
   step: RunStep; capability?: Capability; busy: string | null;
@@ -3607,11 +3584,7 @@ export function FailedStepActions({ step, capability, actions, busy, onRetry, on
                   data-testid={`${idPrefix}-retry`}>
             <ArrowClockwise size={12} aria-hidden /> {busy === "Retry" ? "Queueing…" : retry.label}
           </GatedButton>
-          <Explain label="What retrying this step does">
-            {retry.enabled ? "Runs this step only; everything before it stays done. "
-              + "You can say what should change, a build gets your note."
-              : `Not available: ${retry.reason}.`}
-          </Explain>
+          <Explain label="What retrying this step does">{retryExplained(retry)}</Explain>
         </>
       ) : null}
       {skip && !panelOpen ? (

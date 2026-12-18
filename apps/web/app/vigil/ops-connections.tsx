@@ -103,7 +103,7 @@ export function OpsConnections({ projectId }: { projectId: string }) {
             <Pill tone={st.tone} testId={`vg-ops-mcp-state-${s.id}`}>{st.words}</Pill>
             <span className="vg-spacer" />
             {st.canSignIn ? (
-              <Btn icon={SignIn} primary busy={busy === s.id} testId={`vg-ops-mcp-signin-${s.id}`}
+              <Btn icon={SignIn} primary busy={busy === s.id} testId={`vg-ops-mcp-signin-${s.id}`} permission="connection:use_own"
                    title="Use my own account: the provider opens in a new tab; come back here when it says you are signed in"
                    onClick={() => void signIn(s)}>Sign in</Btn>
             ) : null}

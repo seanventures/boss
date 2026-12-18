@@ -514,12 +514,12 @@ describe("Vigil settings", () => {
     expect(host.querySelector('[data-testid="vg-param-latency-latency-min_rel"]')?.textContent).toContain("above normal");
     expect(host.querySelector('[data-testid="vg-param-latency-baseline_how-weeks"]')).toBeNull();
     // Root cause on Codex with a model it lists, apart from global routing.
-    const engine = host.querySelector('[data-testid="vg-in-root_cause-engine"]') as HTMLSelectElement;
-    expect([...engine.options].map((o) => o.value)).toEqual(["claude_code", "codex"]);
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(engine, "codex");
-      engine.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    const engine = host.querySelector('[data-testid="vg-in-root_cause-engine"]') as HTMLButtonElement;
+    await act(async () => { engine.click(); });
+    const options = [...document.querySelectorAll<HTMLButtonElement>('[data-testid="vg-in-root_cause-engine-opt"]')];
+    expect(options.map((o) => o.dataset.value)).toEqual(["claude_code", "codex"]);
+    await act(async () => { options.find((o) => o.dataset.value === "codex")!.click(); });
+    expect(engine.dataset.value).toBe("codex");
     const model = host.querySelector('[data-testid="vg-in-root_cause-model"]') as HTMLInputElement;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(model, "gpt-5-codex");

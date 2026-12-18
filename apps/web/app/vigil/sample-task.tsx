@@ -86,7 +86,7 @@ function SampleSheet({ sample, opsProjectId, onClose, onUsed }: {
         </div>
         <section className="vg-col" style={{ gap: 4 }}>
           <b>Task definition</b>
-          <span className="vg-s">What POST /v1/vigil/tasks takes; the two ids are filled in when you use the sample.</span>
+          <span className="vg-s">The task Use this sample creates, as it is saved; the two ids are filled in when you use it.</span>
           <pre className="vg-mono" data-testid="vg-sample-definition" style={{ fontSize: 12, overflowX: "auto", margin: 0 }}>
             {JSON.stringify(sample.definition, null, 2)}</pre>
         </section>

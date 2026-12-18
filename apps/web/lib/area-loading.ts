@@ -97,8 +97,10 @@ export const KEPT_AREAS = KEPT_HEAVY;
  */
 export const SERVER_FED_AREAS: readonly string[] = [
   "agent", "capabilities", "code_tasks", "comms", "dashboard", "decisions", "discovery",
-  "enterprise", "github", "meetings", "ops", "org", "overview", "portfolio", "reliability",
+  "enterprise", "github", "health", "meetings", "ops", "org", "overview", "portfolio",
   "reports", "sandboxes", "shepherd", "skills", "work", "workforce",
+  // Not "reliability": Reliability and AI SRE folded into Health & Reports (BOSSAPP-1678); both
+  // ids are aliases that land on "health" (legacy-areas.ts), which is the area that reads.
 ];
 
 export function areaWeightKb(area: string): number {

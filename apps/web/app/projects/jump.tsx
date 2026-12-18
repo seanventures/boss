@@ -142,7 +142,7 @@ export function JumpResults({ query, projectId, projects, onDone, internal = [] 
   const local: JumpRow[] = projects.filter((p) => q && match(p.name, q) && !items.some((i) => i.kind === "project" && i.label === p.name))
     .slice(0, 5).map((p) => ({ label: p.name, kind: "project", href: projectHref(p.id), sub: "project", hint: "Project", needs_you: false,
                                external_url: "", role_key: "", project_id: p.id }));
-  const approvalsOf = (id: string) => `?area=approvals&project_id=${encodeURIComponent(id)}&decision_filter=needs_action`;
+  const approvalsOf = (id: string) => `?area=decisions&project_id=${encodeURIComponent(id)}&decision_filter=needs_action`;
   const opsRows: JumpRow[] = internal.filter((p) => q && (match(p.name, q) || match("approvals", q)))
     .map((p) => ({ label: `${p.name} · approvals`, kind: "project", href: approvalsOf(p.id),
                    sub: p.needs ? `${p.needs} waiting on you` : "health skills, Vigil tasks", hint: "Approvals",

@@ -48,7 +48,7 @@ it("shows the workstation owner recovery action when the sign-in request is refu
   });
   const close = vi.fn();
   vi.spyOn(window, "open").mockReturnValue({close} as unknown as Window);
-  const server = {...SERVERS[0], enabled: true, auth: {type: "oauth" as const}, credential_policy: "per_user" as const};
+  const server = {...SERVERS[0], enabled: true, auth: {...SERVERS[0].auth, type: "oauth"}, credential_policy: "per_user" as const};
   const host = await render(<McpAccountSetup projectId="p1" actor="ceo" servers={[server]}/>);
   await act(async () => host.querySelector("input")!.click());
   await click(host.querySelector("button")!);
@@ -66,7 +66,7 @@ it("connects all eligible accounts in one click and continues after a connector 
   });
   vi.spyOn(window, "open").mockReturnValue({close: vi.fn()} as unknown as Window);
   const servers = ["first","second"].map(id => ({...SERVERS[0], id, name:id, enabled:true,
-    auth:{type:"oauth" as const}, credential_policy:"per_user" as const}));
+    auth:{...SERVERS[0].auth, type:"oauth"}, credential_policy:"per_user" as const}));
   const host = await render(<McpAccountSetup projectId="p1" actor="ceo" servers={servers}/>);
   const button = host.querySelector("button")!;
   expect(button.textContent).toContain("Connect all");

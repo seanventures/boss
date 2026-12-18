@@ -10,6 +10,7 @@
  */
 
 import { apiWrite } from "./api-write";
+import { formatMonthDay } from "./datetime";
 
 // ── shapes (S1: apps/api/app/routers/vigil.py) ─────────────────────────────────────────────────
 
@@ -1145,10 +1146,13 @@ export function sourceTestWords(r: SourceTestResult, nowS: number = Date.now() /
   let when = "in the last hour";
   if (end != null && nowS - end >= 600) {
     const span = r.start != null && end - r.start > 3600 ? `${Math.round((end - r.start) / 3600)} hours` : "hour";
-    const at = new Date(end * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+    // "30 Nov, 14:00" from the UTC parts: the same text on the server and in every browser.
+    const d = new Date(end * 1000);
+    const [day, mon] = formatMonthDay(d.toISOString()).split(" ").reverse();
+    const at = `${day} ${mon}, ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
     when = `in the ${span} to ${at} UTC`;
   }
-  const read = `${r.series} series · ${r.points.toLocaleString()} points ${when} (${r.query})`;
+  const read = `${r.series} series · ${r.points.toLocaleString("en-US")} points ${when} (${r.query})`;
   return r.fell_back ? `${read} · ${r.fell_back}` : read;
 }
 /** The test window for an "at" time (a datetime-local value, read as UTC): the hour before it.

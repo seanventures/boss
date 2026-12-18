@@ -15,6 +15,7 @@
  * them, so this screen never has to.
  */
 import React, { useMemo, useRef, useState } from "react";
+import { PickSelect } from "../../components/pick-select";
 import {
   ArrowsClockwise, Broadcast, FileCsv, ListChecks, MagnifyingGlass, PencilSimple, Plus, Trash, UploadSimple,
 } from "@phosphor-icons/react";
@@ -30,6 +31,7 @@ import { Btn, Card, Chip, Pill, ReadError, useVigilRead } from "./kit";
 import { vgWrite } from "./write";
 import { useTimezoneSuspects } from "./health-home";
 import { showToast } from "../client-forms";
+import { useNow } from "../agents/live-util";
 
 type RegionsAnswer = { regions: VigilRegion[] };
 type GroupsAnswer = { groups: VigilGroup[] };
@@ -221,17 +223,15 @@ function RegionDrawer({ region, groups, onClose, onSaved }: {
             <input className="input" value={display} onChange={(e) => setDisplay(e.target.value)} data-testid="vg-region-display" />
           </label>
           <label className="field" title="Sets run order, thresholds and weight in the health score"><span>Priority</span>
-            <select className="input" value={tier} onChange={(e) => setTier(Number(e.target.value))} data-testid="vg-region-tier">
-              {TIER_WORDS.map((w, i) => <option key={w} value={i}>{i} {w}</option>)}
-            </select>
+            <PickSelect label="Priority" testId="vg-region-tier" value={String(tier)} onChange={(v) => setTier(Number(v))}
+                        choices={TIER_WORDS.map((w, i) => ({ value: String(i), label: `${i} ${w}` }))} />
           </label>
           <label className="field" title="An IANA name such as Europe/Dublin: the region's days and hours of week are counted in it"><span>Timezone</span>
             <input className="input vg-mono" value={zone} list="vg-tz-list" data-testid="vg-region-timezone" onChange={(e) => setZone(e.target.value)} />
           </label>
           <label className="field" title="A retired region is never collected"><span>Status</span>
-            <select className="input" value={status} onChange={(e) => setStatus(e.target.value as RegionStatus)} data-testid="vg-region-status">
-              {REGION_STATUSES.map((s) => <option key={s} value={s}>{STATUS_WORD[s]}</option>)}
-            </select>
+            <PickSelect label="Status" testId="vg-region-status" value={status} onChange={(v) => setStatus(v as RegionStatus)}
+                        choices={REGION_STATUSES.map((s) => ({ value: s, label: STATUS_WORD[s] }))} />
           </label>
         </div>
       </DrawerSection>
@@ -489,7 +489,10 @@ function GroupRuleSheet({ group, regions, existing, onClose, onDone }: {
     : kind === "list" ? (keys.trim() ? { kind, keys: keys.split(",").map((k) => k.trim()).filter(Boolean) } : null)
     : kind === "others" ? { kind }
     : { kind, in: statuses };
-  const matches = ruleMatches(rule, regions, Date.now(),
+  // The console's clock (null until mounted, so the server render and hydration agree; the drawer
+  // opens on a press, so it is mounted by the time anyone reads the preview).
+  const now = useNow(60_000);
+  const matches = ruleMatches(rule, regions, now ?? 0,
     existing.filter((g) => g.name !== group?.name).map((g) => g.rule).filter((x): x is GroupRule => Boolean(x)));
   const nameTaken = !group && existing.some((g) => g.name === name.trim());
   const save = async () => {
@@ -526,26 +529,25 @@ function GroupRuleSheet({ group, regions, existing, onClose, onDone }: {
                    onChange={(e) => setName(e.target.value)} />
           </label>
           <label className="field" title="Regions in this group take this priority unless set by hand"><span>Priority</span>
-            <select className="input" value={tier} onChange={(e) => setTier(e.target.value)} data-testid="vg-rule-tier">
-              <option value="">No priority</option>
-              {TIER_WORDS.map((w, i) => <option key={w} value={i}>{i} {w}</option>)}
-            </select>
+            <PickSelect label="Priority" testId="vg-rule-tier" value={String(tier)} onChange={(v) => setTier(v)}
+                        choices={[{ value: "", label: "No priority" }, ...TIER_WORDS.map((w, i) => ({ value: String(i), label: `${i} ${w}` }))]} />
           </label>
           <label className="field" title="Optional: members take this IANA timezone unless set by hand"><span>Timezone</span>
             <input className="input vg-mono" value={zone} placeholder="none" list="vg-tz-list-g" data-testid="vg-rule-timezone" onChange={(e) => setZone(e.target.value)} />
             <datalist id="vg-tz-list-g">{TZ_NAMES.map((z) => <option key={z} value={z} />)}</datalist>
           </label>
           <label className="field" title="Fills the group"><span>Rule</span>
-            <select className="input" value={kind} onChange={(e) => setKind(e.target.value as RuleKind)} data-testid="vg-rule-kind">
-              <option value="regex">Region key matches</option>
-              <option value="label">A label equals</option>
-              <option value="top_traffic">Top N by traffic</option>
-              <option value="launched_within">Launched recently</option>
-              <option value="list">An explicit list</option>
-              <option value="others">All other regions</option>
-              <option value="status">By status</option>
-              <option value="none">By hand only</option>
-            </select>
+            <PickSelect label="Rule" testId="vg-rule-kind" value={kind} onChange={(v) => setKind(v as RuleKind)}
+                        choices={[
+                          { value: "regex", label: "Region key matches" },
+                          { value: "label", label: "A label equals" },
+                          { value: "top_traffic", label: "Top N by traffic" },
+                          { value: "launched_within", label: "Launched recently" },
+                          { value: "list", label: "An explicit list" },
+                          { value: "others", label: "All other regions" },
+                          { value: "status", label: "By status" },
+                          { value: "none", label: "By hand only" },
+                        ]} />
           </label>
         </div>
         <div className="vg-form">

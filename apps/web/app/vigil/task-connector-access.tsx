@@ -7,6 +7,7 @@ import {mcpApi, type BackgroundReads, type McpServer} from "../../lib/kit-api";
 import {sourcesUrl, taskUrl, type VigilSource, type VigilTask} from "../../lib/vigil";
 import {Btn, Card, ReadError, useHere, useVigilRead} from "./kit";
 import {vgWrite} from "./write";
+import {formatDate} from "../../lib/datetime";
 
 const roles = ["vigil_validator", "vigil_root_cause"];
 const names = ["Vigil Validator", "Vigil Root Cause"];
@@ -61,7 +62,7 @@ export function TaskConnectorAccess({task, actor, onChanged}: {task: VigilTask; 
     <div className="vg-col">
       <strong>{connector.name} · {ready ? "Reads authorized" : "Setup required"}</strong>
       <span className="vg-s">Vigil Validator and Vigil Root Cause · {tools.join(", ")}</span>
-      {ready ? <span className="vg-s">{standing ? "Covered by your Vigil delegation." : grant?.expires_at ? `Authorized through ${new Date(grant.expires_at).toLocaleDateString()}.` : "Authorized until revoked."}</span>
+      {ready ? <span className="vg-s">{standing ? "Covered by your Vigil delegation." : grant?.expires_at ? `Authorized through ${formatDate(grant.expires_at)}.` : "Authorized until revoked."}</span>
         : !scope.connected || !eligible || !reviewed ? <span>{!scope.connected ? "Connect your account" : !eligible ? "Enable the task agents" : "Review the metric tools"} in <a className="text-link" href={here({area:"skills",project_id:task.project_id,tab:"library",lib:"mcp",mcp:id,task:null})}>connector settings</a>.</span>
         : <span className="vg-s">Use your connected account {scope.default_days ? `for ${scope.default_days} days` : "until revoked"}. {missing.length > 0 && `This enables tool invocation on the organization Passports for ${missing.join(" and ")}.`}</span>}
       {scope.connected && eligible && reviewed && (!ready || needsLink) && <Btn icon={ShieldCheck} primary busy={busy} disabled={!actor || (missing.length > 0 && !passport.allowed)}

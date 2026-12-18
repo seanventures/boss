@@ -18,6 +18,7 @@
  * server (their feeds are server reads), so opening one is a navigation, not a client tab switch.
  */
 import React, { useEffect, useMemo, useState } from "react";
+import { PickSelect } from "../../components/pick-select";
 import { useGate } from "../../components/gated";
 import { PublishReview } from "./confluence";
 import { GettingStarted, GettingStartedButton } from "./getting-started";
@@ -799,10 +800,9 @@ function ReportView({ run, doc, versions, onBack, onVersion, onChanged }: {
         ) : <Pill tone="mut">v{latest}</Pill>}
         {sorted.length > 1 ? (
           <label className="vg-sub">Run{" "}
-            <select className="input" value={run.run_id} onChange={(e) => { setPicked(null); onVersion(e.target.value); }} data-testid="vg-report-version"
-                    style={{ minHeight: 30, padding: "4px 8px" }}>
-              {sorted.map((r) => <option key={r.run_id} value={r.run_id}>{shortDate(r.created_at)} · v{r.version}</option>)}
-            </select>
+            <PickSelect label="Run" testId="vg-report-version" value={run.run_id}
+                        onChange={(v) => { setPicked(null); onVersion(v); }}
+                        choices={sorted.map((r) => ({ value: r.run_id, label: `${shortDate(r.created_at)} · v${r.version}` }))} />
           </label>
         ) : null}
         <a className="button secondary vg-sm" href={fileOf("html")} target="_blank" rel="noreferrer" data-testid="vg-report-open-new">
