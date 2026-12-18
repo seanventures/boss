@@ -115,4 +115,4 @@ For the full command reference, see [terminal and API access](TERMINAL_API.md). 
 
 ## Report a vulnerability
 
-Report suspected vulnerabilities privately to [boss@sean.net](mailto:boss@sean.net). Do not open a public issue, and do not include credentials in the report. See [SECURITY.md](https://github.com/seanventures/boss/blob/main/SECURITY.md).
+Report suspected vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/seanventures/boss/security/advisories/new). Do not open a public issue, and do not include credentials in the report. See [SECURITY.md](https://github.com/seanventures/boss/blob/main/SECURITY.md).

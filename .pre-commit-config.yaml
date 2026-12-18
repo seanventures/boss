@@ -1,0 +1,8 @@
+# Optional local hooks. Install once with:  pip install pre-commit && pre-commit install
+# The same gitleaks rules (.gitleaks.toml) run in CI on every pull request
+# (.github/workflows/secret-scan.yml), so the hook only catches a secret earlier.
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1
+    hooks:
+      - id: gitleaks
