@@ -236,6 +236,12 @@ def allow_private_destination(connection: Connection, project_id: str, server_id
     return origin
 
 
+def _allowance(patterns: Optional[list[str]]) -> dict[str, Any]:
+    """``allow_patterns=`` for :func:`probe` only when there are any (a probe stand-in in a test
+    sees the call it always saw)."""
+    return {"allow_patterns": patterns} if patterns else {}
+
+
 def _guard_refusal(url: str, patterns: list[str]) -> Optional[str]:
     """Why the SSRF guard refuses ``url`` for a server holding ``patterns``, or None."""
     from . import outbound_guard
@@ -2465,10 +2471,10 @@ def servers_with_tools(
         if server_id and server.get("credential_policy") == "per_user":
             found[server["id"]] = probe(settings, server["url"], headers=headers,
                                         timeout=settings.mcp_personal_read_timeout_seconds,
-                                        allow_patterns=allowed.get(server["id"]))
+                                        **_allowance(allowed.get(server["id"])))
         else:
             found[server["id"]] = probe(settings, server["url"], headers=headers,
-                                        allow_patterns=allowed.get(server["id"]))
+                                        **_allowance(allowed.get(server["id"])))
     if found:
         with begin() as connection:
             for sid, result in found.items():
