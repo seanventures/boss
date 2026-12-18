@@ -8,7 +8,7 @@ Search existing issues first. If nothing matches, open one with the bug, install
 
 Strip secrets, tokens, and customer data from any logs or screenshots before you post them.
 
-> **Found a vulnerability?** Do not open a public issue. Email [boss@sean.net](mailto:boss@sean.net) and see [SECURITY.md](SECURITY.md).
+> **Found a vulnerability?** Do not open a public issue. Report it privately through [GitHub private vulnerability reporting](https://github.com/seanventures/boss/security/advisories/new); see [SECURITY.md](SECURITY.md).
 
 ## Set up a development environment
 

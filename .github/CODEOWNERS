@@ -1,0 +1,65 @@
+# Code owners for security-sensitive paths.
+#
+# A pull request that touches any path below asks these owners for review. Once branch
+# protection on main turns on "Require review from Code Owners", their approval is required
+# before the pull request can merge. Paths not listed here need no code-owner review.
+#
+# Syntax follows .gitignore. Later lines win, so keep specific paths below broad ones.
+# GitHub reads only one CODEOWNERS file, and this is it (.github/CODEOWNERS).
+
+# --- Repository, CI and supply chain -------------------------------------------------------
+/.github/                                   @paramg
+/.gitignore                                 @paramg
+/.gitleaks.toml                             @paramg
+/.pre-commit-config.yaml                    @paramg
+/SECURITY.md                                @paramg
+/LICENSE                                    @paramg
+/THIRD-PARTY-NOTICES.md                     @paramg
+/docs/enterprise/                           @paramg
+
+# --- Container images and deployment -------------------------------------------------------
+Dockerfile*                                 @paramg
+*.Dockerfile                                @paramg
+/.dockerignore                              @paramg
+/deploy/                                    @paramg
+/install.sh                                 @paramg
+/install.ps1                                @paramg
+/scripts/install/                           @paramg
+/scripts/enterprise-lane/                   @paramg
+
+# --- Identity, authentication and authorization --------------------------------------------
+*identity*                                  @paramg
+*auth*                                      @paramg
+/engine/boss_engine/identity/               @paramg
+/apps/web/app/(auth)/                       @paramg
+/packages/identity/                         @paramg
+/db/identity_seed.sql                       @paramg
+
+# --- MCP -----------------------------------------------------------------------------------
+*mcp*                                       @paramg
+/engine/boss_engine/mcp/                    @paramg
+/metatron/crates/metatron-mcp/              @paramg
+
+# --- Vault, secrets, credentials and keys --------------------------------------------------
+*vault*                                     @paramg
+*secret*                                    @paramg
+*credential*                                @paramg
+*redact*                                    @paramg
+*kms*                                       @paramg
+/engine/boss_engine/identity/signing_keys.py @paramg
+/engine/boss_engine/identity/dpop.py        @paramg
+/metatron/crates/metatron-secrets/          @paramg
+
+# --- Sandbox and egress --------------------------------------------------------------------
+*sandbox*                                   @paramg
+*egress*                                    @paramg
+*outbound*                                  @paramg
+/apps/egress/                               @paramg
+/apps/runner/                               @paramg
+/sandbox-host/                              @paramg
+/services/sandbox-service/                  @paramg
+/scripts/sandbox/                           @paramg
+/metatron/crates/metatron-sandbox/          @paramg
+
+# --- Workflow definitions (gates and approvals); CI workflows are under /.github/ above ---
+/packages/specpack/workflows/               @paramg

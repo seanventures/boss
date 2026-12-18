@@ -1,0 +1,37 @@
+# gitleaks configuration for the secret scan on pull requests (.github/workflows/secret-scan.yml)
+# and the optional pre-commit hook (.pre-commit-config.yaml).
+#
+# It extends gitleaks' default rules. The only exception is narrow: inside test code and
+# fixtures, the low-signal rules (generic "api key = ..." assignments, JWT-shaped strings,
+# truncated private-key stubs and curl auth headers) are allowed, because the redaction and
+# identity suites assert on fake values of exactly those shapes. Provider-specific rules (AWS,
+# GitHub, Stripe, Anthropic, OpenAI, Slack and the rest) still fire in tests: build a fake
+# provider token at runtime instead of writing it as a literal, or, for a reviewed one-off,
+# end the line with a `gitleaks:allow` comment.
+#
+# The workflow reads this file from the pull request's BASE branch, so a pull request cannot
+# widen the allowlist for itself. Changes to this file need a code-owner review.
+
+title = "BOSS gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fake low-signal credentials in test code and fixtures"
+targetRules = ["generic-api-key", "jwt", "private-key", "curl-auth-header"]
+paths = [
+  '''(^|/)tests?/''',
+  '''(^|/)fixtures?/''',
+  '''(^|/)testdata/''',
+  '''(^|/)test_[^/]*\.py$''',
+  '''[^/]*_test\.(py|go|rs)$''',
+  '''[^/]*\.test\.(ts|tsx|js|mjs)$''',
+  '''[^/]*\.spec\.(ts|tsx|js)$''',
+]
+
+[[allowlists]]
+description = "Example environment files hold placeholders only"
+paths = [
+  '''(^|/)\.env\.example$''',
+]

@@ -9,7 +9,7 @@ body:
 
         Never paste `.env`, API keys, model tokens, passwords, or private logs, and redact hostnames and customer data.
 
-        **Security vulnerability?** Please don't file it here. Email boss@sean.net instead.
+        **Security vulnerability?** Please don't file it here. Report it privately at https://github.com/seanventures/boss/security/advisories/new instead.
   - type: textarea
     id: doing
     attributes:
