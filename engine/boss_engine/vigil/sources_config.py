@@ -96,6 +96,9 @@ def check_config(connection: Any, org_id: str, kind: str, config: Mapping[str, A
         for k, v in (getattr(profile, "default_tools", None) or {}).items():
             if not (isinstance(out.get(k), str) and out[k].strip()):
                 out[k] = v
+        legacy_tools = getattr(profile, "validator_tools", ())
+        if len(legacy_tools) == 2 and not out.get("dashboard_tool") and not out.get("query_tool"):
+            out["dashboard_tool"], out["query_tool"] = legacy_tools
         if getattr(profile, "options", None) is not None:
             out["profile_options"] = dict(profile.options)
         if secret_ref or not all(isinstance(out.get(k), str) and out[k].strip()
@@ -157,6 +160,25 @@ def check_alternate(connection: Any, org_id: str, source_id: Any) -> str:
     return sid
 
 
+def prepare_validator(connection: Any, org_id: str, config: Mapping[str, Any], *,
+                      actor: str = "vigil") -> list[tuple[str, str]]:
+    """Before an MCP source's dashboard is imported: its server is given to Vigil's read agents
+    (Validator, Root Cause) in the Operations project, so a source registered before the agents
+    existed (or before the server was granted) reads at once. Database only: nothing is asked of
+    the server, no person's account is lent and no tool is reviewed here (a review stays a
+    person's, or the first-add annotation review's). A server a person took off an agent stays
+    off (vigil.access.grant_servers). Returns the (role, server) pairs granted now."""
+    from . import access, operations
+
+    project = operations.find(connection, org_id)
+    server_id = str((config or {}).get("server_id") or "").strip()
+    if not project or not server_id:
+        return []
+    pid = project["project_id"]
+    access.ensure_agents(connection, pid, actor=actor)
+    return access.grant_servers(connection, pid, actor=actor, server_ids=[server_id])
+
+
 def create(connection: Any, org_id: str, body: Mapping[str, Any], *, actor: str,
            resolve: Optional[Callable] = None) -> dict[str, Any]:
     name = str(body.get("name") or "").strip()
@@ -166,6 +188,12 @@ def create(connection: Any, org_id: str, body: Mapping[str, Any], *, actor: str,
     secret = body.get("secret_ref") or None
     config = check_config(connection, org_id, kind, body.get("config") or {}, secret,
                           resolve=resolve)
+    if kind == "mcp":
+        # Connecting an MCP metric source is the connector set-up: the read agents it is
+        # granted to exist from here (never written from a read path).
+        from . import operations
+
+        operations.prepare_read_agents(connection, org_id, actor=actor)
     sid = f"vs_{uuid.uuid4().hex[:16]}"
     try:
         with connection.begin_nested():

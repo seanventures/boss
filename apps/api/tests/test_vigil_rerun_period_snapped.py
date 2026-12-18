@@ -24,3 +24,29 @@ def test_a_rerun_says_the_period_it_snapped_to(client, org, store):
     aligned = client.post(f"/v1/vigil/tasks/{tid}/rerun", json={"period": {
         "start": "2025-11-27T00:00:00Z", "end": "2025-12-04T00:00:00Z"}}).json()["run"]
     assert aligned["period"]["snapped"] is False and "note" not in aligned["period"]
+
+
+def test_a_failed_period_gets_one_new_attempt(client, org, store, engine):
+    from sqlalchemy import text
+
+    _ops, source, signals = _setup(client)
+    created = client.post("/v1/vigil/tasks", json={"definition": {
+        "name": "Recovery", "source_id": source["id"], "signal_set_id": signals["id"],
+        "region_selector": {"all": True}}})
+    tid = created.json()["task"]["id"]
+    period = {"start": "2025-12-04T00:00:00Z", "end": "2025-12-11T00:00:00Z"}
+
+    def rerun():
+        answer = client.post(f"/v1/vigil/tasks/{tid}/rerun", json={"period": period})
+        assert answer.status_code == 202, answer.text
+        return answer.json()["run"]
+
+    first = rerun()
+    with engine.begin() as db:
+        db.execute(text("UPDATE workflow_runs SET status='failed' WHERE id=:id"),
+                   {"id": first["workflow_run_id"]})
+    second = rerun()
+    assert second["workflow_run_id"] != first["workflow_run_id"]
+    again = rerun()
+    assert again["duplicate"] and again["rerun_key"] == second["rerun_key"]
+    assert again["workflow_run_id"] == second["workflow_run_id"]

@@ -78,13 +78,13 @@ DECLARATIONS: tuple[dict[str, Any], ...] = (
     dict(key="vigil.publish", label="Publish the report",
          summary="Internal publishing is automatic; a Confluence page is proposed as a diff a "
                  "person approves.",
-         risk_tier=1, optional_inputs=("vigil_run_id",),
+         risk_tier=1, optional_inputs=("vigil_run_id", "report_version"),
          produces=("published", "confluence"), typical_minutes=1, **_COMMON),
     dict(key="vigil.root_cause", label="Find root causes",
          summary="Investigate the validated critical problems (at most three per run, within "
                  "budget) on the root-cause engine and model, and re-render the report with "
                  "the root causes.",
-         risk_tier=0, optional_inputs=("vigil_run_id",),
+         risk_tier=0, optional_inputs=("vigil_run_id", "prepare_report"),
          produces=("candidates", "investigated", "report_version", "status"),
          typical_minutes=1, **_COMMON),
     dict(key="vigil.learn", label="Learn and close the run",
@@ -288,8 +288,8 @@ def _collect_step(connection, app_settings, project_id, context, inputs) -> dict
         source = tasks.source_for_scope(connection, app_settings, scope)
         got = pl.collect_region(region, scope, source)
         if got["coverage"]["status"] != "collected":
-            cov = pl.not_collected(folder, region, got["coverage"].get("reason") or "no data")
-            cov["signals_failed"] = got["coverage"].get("signals_failed") or []
+            cov = {**got["coverage"], "findings": 0}
+            cov["reason"] = (cov.get("reason") or "no data")[:500]
             folder.put(f"coverage/{pl.fs_name(region['key'])}.json", pl.dumps(cov))
             findings = []
         else:
@@ -392,7 +392,7 @@ def _fan_in_step(connection, app_settings, project_id, context, inputs) -> dict[
     got = pl.fan_in(folder, scope, _settings_of(scope), previous=previous)
     # Counts only: the grade and the score stay in the run's folder (health.json, the report).
     counts = {k: got[k] for k in ("findings", "peer_findings", "problems", "resolved",
-                                  "regions_collected") if k in got}
+                                  "regions_collected", "regions_not_collected") if k in got}
     runs.add_counts(connection, run_id, counts)
     traffic = got.get("traffic") or {}
     if traffic and not scope.get("dry_run"):
@@ -504,7 +504,7 @@ def _publish_step(connection, app_settings, project_id, context, inputs) -> dict
     if conf:
         from . import publish
 
-        version = int(scope.get("report_version") or 1)
+        version = int(inputs.get("report_version") or scope.get("report_version") or 1)
         try:
             filed = publish.propose(connection, app_settings, project_id=project_id,
                                     folder=folder, scope=scope, conf=conf, version=version)
@@ -523,10 +523,17 @@ def _root_cause_step(connection, app_settings, project_id, context, inputs) -> d
     scope = _scope(folder)
     settings = _settings_of(scope)
     version = int(scope.get("report_version") or 1)
-    doc = pl.read_json(folder, f"report/v{version}.json") or {}
+    path = f"report/v{version}.json"
+    doc = pl.read_json(folder, path)
+    if doc is None and inputs.get("prepare_report"):
+        # RCA selects problems from the validated report. Generate that input without
+        # running weekly model analysis until RCA has finished.
+        pl.render(folder, scope, version=version, expires_at=folder.manifest.expires_at,
+                  run={"vigil_run_id": run_id, "workflow_run_id": str(context.get("run_id") or "")})
+        doc = pl.read_json(folder, path)
     from .rootcause import left_out, mark_not_investigated, select
 
-    auto = select(doc, settings)
+    auto = select(doc or {}, settings)
     if scope.get("dry_run"):
         auto = []
     marked = False

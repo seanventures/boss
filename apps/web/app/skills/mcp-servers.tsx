@@ -80,38 +80,36 @@ export function McpServersSection({ projectId, actor, crew, abilities, query, op
     return () => { seq.current++; };
   }, [load, version]);
 
-  /** Probe now and say what this server answered. The API has no single-server check yet (its
-   *  list's `check=now` probes every enabled server; `servers_with_tools(server_id=)` exists in the
-   *  engine but no route exposes it), so a row's Test asks them all and reports this one. */
+  // A personal endpoint can answer even before its owner connects an account.
   const test = async (ids: string[]) => {
     setTesting(new Set(ids));
-    const items = await load("now");
+    const r = await mcpApi.list(projectId, "endpoint", ids.length === 1 ? ids[0] : undefined);
     setTesting(new Set());
     const at = formatDateTime(new Date().toISOString());
-    if (!items) {
-      setResults((m) => new Map([...m, ...ids.map((id) => [id, { ok: false, text: "Couldn't reach BOSS", tip: `Tested ${at}` }] as const)]));
-      showToast("error", "Test failed, can't reach BOSS");
-      return;
-    }
-    const tested = items.filter((s) => ids.includes(s.id));
-    setResults((m) => {
-      const next = new Map(m);
-      for (const s of tested) {
-        next.set(s.id, s.reachable === false
-          ? { ok: false, text: shortError(s.last_error) || "Not reachable", tip: `${s.last_error ?? "Not reachable"} · tested ${at}` }
-          : { ok: true, text: `Connected · ${plural(s.tools.length, "tool")}`, tip: `Answered ${at}` });
+    const outcomes = ids.map(id => {
+      const s = r.ok ? r.data.items.find(item => item.id === id) : undefined;
+      const checked = s?.endpoint_check;
+      if (checked) {
+        const previous = servers?.find(server => server.id === id);
+        const account = previous?.last_error;
+        const action = account && /CredentialNeedsReauth|CredentialUnavailable/.test(account) ? shortError(account) : "";
+        return { id, ok: checked.ok, text: checked.ok && action ? `${checked.message} · ${action}` : checked.message,
+        tip: [checked.http_status && `HTTP ${checked.http_status}`, "Account access is tested during sign-in", at].filter(Boolean).join(" · ") };
       }
-      for (const id of ids) if (!tested.some((s) => s.id === id)) next.set(id, { ok: false, text: "Not in the list any more", tip: `Tested ${at}` });
+      if (s?.enabled !== false && s?.reachable === true)
+        return { id, ok: true, text: `Connected · ${plural(s.tools.length, "tool")}`, tip: `Answered ${at}` };
+      const text = !r.ok ? shortError(r.error) : !s ? "Server not found" : !s.enabled ? "Server disabled"
+        : s.reachable === false ? shortError(s.last_error) : "No test result";
+      return { id, ok: false, text, tip: `Tested ${at}` };
+    });
+    setResults(previous => {
+      const next = new Map(previous);
+      for (const outcome of outcomes) next.set(outcome.id, outcome);
       return next;
     });
-    const failed = tested.filter((s) => s.reachable === false);
-    if (ids.length === 1 && tested[0]) {
-      const s = tested[0];
-      if (s.reachable === false) showToast("error", `${s.name}: ${shortError(s.last_error)}`);
-      else showToast("success", `${s.name} connected, ${plural(s.tools.length, "tool")}`);
-    } else {
-      showToast(failed.length ? "error" : "success", failed.length ? `${plural(failed.length, "server")} failing` : "All servers connected");
-    }
+    const passed = outcomes.filter(outcome => outcome.ok).length;
+    showToast(passed === outcomes.length ? "success" : "error", outcomes.length === 1
+      ? outcomes[0].text : `${passed} of ${outcomes.length} endpoint tests passed`);
   };
 
   const remove = async (s: McpServer) => {
@@ -208,7 +206,7 @@ export function McpServersSection({ projectId, actor, crew, abilities, query, op
                   ) : null}
                 </span>
                 <span className="kit-srv-acts">
-                  <button type="button" className="kit-btn kit-btn-sm" aria-label={`Test ${s.name}`} data-tip="Ask the server now"
+                  <button type="button" className="kit-btn kit-btn-sm" aria-label={`Test ${s.name}`} data-tip="Test endpoint reachability from BOSS"
                           data-testid={`kit-mcp-test-${s.name}`} disabled={testing.size > 0} onClick={() => void test([s.id])}>
                     <ArrowClockwise size={14} aria-hidden="true" /><span className="kit-btn-word">Test</span>
                   </button>

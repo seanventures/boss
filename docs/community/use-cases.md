@@ -101,4 +101,4 @@ Ten opt-in workflows under `examples/` show the same control plane on jobs teams
 
 ## Report a vulnerability
 
-Report suspected vulnerabilities privately to [boss@sean.net](mailto:boss@sean.net) rather than opening a public issue. See [SECURITY.md](https://github.com/seanventures/boss/blob/main/SECURITY.md).
+Report suspected vulnerabilities privately through [GitHub private vulnerability reporting](https://github.com/seanventures/boss/security/advisories/new) rather than opening a public issue. See [SECURITY.md](https://github.com/seanventures/boss/blob/main/SECURITY.md).

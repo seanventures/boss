@@ -76,14 +76,14 @@ describe("row actions", () => {
   it("Test asks the servers now and says what this one answered", async () => {
     const calls = await home();
     await click('[data-testid="kit-mcp-test-web-intel"]');
-    expect(calls.some((c) => c.url.includes("check=now"))).toBe(true);
+    expect(calls.some((c) => c.url.includes("check=endpoint") && c.url.includes("server_id="))).toBe(true);
   });
 
   it("R5-4: Test's answer stays on the row — connected with its tools, or the error in words", async () => {
     let check = false;
     await home("/?area=skills", (url, _b, method) => {
       if (method !== "GET" || !url.startsWith("/api/mcp?project_id")) return undefined;
-      if (!url.includes("check=now")) return undefined;
+      if (!url.includes("check=endpoint")) return undefined;
       check = true;
       return { items: FAILING };
     });
@@ -101,6 +101,21 @@ describe("row actions", () => {
     expect(bad.hasAttribute("data-ok")).toBe(false);
     // The first row's answer is still there.
     expect($('[data-testid="kit-mcp-result-web-intel"]')!.textContent).toContain("Connected");
+  });
+
+  it("a protected endpoint can pass its test with no usable personal credential", async () => {
+    const personal = { ...SERVERS[1], credential_policy: "per_user", reachable: false,
+      last_error: "CredentialNeedsReauth: Your sign-in for this server has expired." };
+    await home("/?area=skills", (url, _b, method) => {
+      if (method !== "GET" || !url.startsWith("/api/mcp?project_id")) return undefined;
+      return { items: [url.includes("check=endpoint")
+        ? { ...personal, endpoint_check: { ok: true, http_status: 401, message: "Endpoint reachable" } }
+        : personal] };
+    });
+    await click('[data-testid="kit-mcp-test-context7"]');
+    const result = $('[data-testid="kit-mcp-result-context7"]')!;
+    expect(result.hasAttribute("data-ok")).toBe(true);
+    expect(result.textContent).toContain("Endpoint reachable · Reconnect your account");
   });
 
   it("Edit opens the server's drawer, with every option it had", async () => {

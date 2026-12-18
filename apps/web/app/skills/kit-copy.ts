@@ -92,6 +92,8 @@ export function plural(n: number, one: string, many = `${one}s`): string {
 export function shortError(message: string | null | undefined): string {
   const said = String(message ?? "").trim();
   if (!said) return "Test failed";
+  if (/CredentialNeedsReauth|sign-in for this server has expired/i.test(said)) return "Reconnect your account";
+  if (/CredentialUnavailable/.test(said)) return "Connect your account";
   // An install missing one of its own internal tokens names it (internal_tokens.py), never "Token rejected".
   const unset = /\b(BOSS_[A-Z0-9_]+) is not set on this install\b/.exec(said);
   if (unset) return `${unset[1]} not set`;
@@ -116,6 +118,15 @@ export function readableError(message: string | null | undefined): string {
   const sentence = /^[A-Za-z0-9][\s\S]{20,400}[.!?…]$/.test(said)
     && !/[{}<>"]|traceback|exception|errno|\bhttp\/|\bHTTP \d|^\d{3}\b|\b\d{3} [A-Z][a-z]+( [A-Z][a-z]+)?:|step_up_/i.test(said);
   return sentence ? said : shortError(said);
+}
+
+/** Account setup failures have a different recovery action from endpoint test failures. */
+export function accountSignInError(result: { error: string; code?: string; stepUp?: boolean }): string {
+  if (result.code === "no_owner") return "This connector has no recorded workstation owner. Use Sync MCP to import the owner from the published workstation inventory, then reconnect.";
+  if (result.code === "not_the_owner") return "Only the owner of this workstation connector can sign in. Use your own workstation connector.";
+  if (result.stepUp) return result.error;
+  const message = readableError(result.error);
+  return message === "Test failed" ? "BOSS could not start account sign-in. Check this connector’s OAuth settings." : message;
 }
 
 /** EACH OUTCOME NAMES ITS OWN ACTION (re-walk 6, R5-3: cancelling the step-up on Add server read

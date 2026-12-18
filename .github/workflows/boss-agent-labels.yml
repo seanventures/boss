@@ -10,22 +10,30 @@
 # from it, holds no secret but the default token, and only reads the body text; the label names
 # it applies come from fixed lists, never from the PR. It needs the BOSS team's approval to merge
 # (it is CI on the public repository).
+#
+# KEEP IT THAT WAY: never add actions/checkout of the PR head, never run a script or build from
+# the PR, and never pass a repository secret to this job. Code from a fork runs here with a
+# write token, so any of those turns a pull request into a takeover of the repository.
 name: Label BOSS agent PRs
 
 on:
   pull_request_target:
     types: [opened, edited, reopened, synchronize]
 
+# Read-only by default; only the labelling job may write, and only labels.
 permissions:
-  pull-requests: write
-  issues: write
+  contents: read
 
 jobs:
   label:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+      issues: write
     steps:
       - name: Label by author kind
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         with:
           script: |
             const AREAS = ["deploy", "build", "preview", "review", "workflow", "console", "install", "engine"];

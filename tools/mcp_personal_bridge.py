@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import ExitStack, asynccontextmanager, nullcontext
 import hmac
 import json
 import os
@@ -144,7 +144,7 @@ def create_app(command: list[str], read_tools: list[str], token: str, *,
                env_names: list[str] = (), ttl: float = 1800, timeout: float = 120,
                allowed_hosts: list[str] = (), tls: bool = False, authorization=None, credential_provider=None,
                upstream_extra_ca_file=None, state_file_env=None, upstream_base_url=None,
-               write_tools=(), full_catalog=False):
+               write_tools=(), full_catalog=False, read_parallelism=1):
     if not command or not all(isinstance(arg, str) and arg for arg in command):
         raise ValueError("An operator-reviewed command is required")
     if not Path(command[0]).is_absolute():
@@ -175,7 +175,6 @@ def create_app(command: list[str], read_tools: list[str], token: str, *,
             raise ValueError("Use an HTTPS upstream base URL without credentials, query or fragment")
         _ = parsed.port  # Reject malformed ports at setup.
     deadline = time.monotonic() + ttl
-    lock = asyncio.Lock()
     if (not isinstance(write_tools, (list, tuple)) or type(full_catalog) is not bool
             or not all(isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", n) for n in write_tools)
             or set(read_tools).intersection(write_tools)):
@@ -183,8 +182,15 @@ def create_app(command: list[str], read_tools: list[str], token: str, *,
     if write_tools and (authorization is None or set(write_tools) != set(authorization.write_tools)):
         raise ValueError("Write tools require matching personal OAuth consent.")
     allowed = frozenset(read_tools) | frozenset(write_tools)
-    state = {"adapter": None, "tools": None, "generation": 0}
+    if type(read_parallelism) is not int or read_parallelism not in (1, 2):
+        raise ValueError("Set read_parallelism to one or two")
+    if read_parallelism > 1 and (write_tools or state_file_env):
+        raise ValueError("Parallel reads require a read-only adapter without shared session files")
+    lanes = [{"lock": asyncio.Lock(), "adapter": None, "tools": None, "generation": 0}
+             for _ in range(read_parallelism)]
 
+    provider_generation = 0
+    generation_lock = asyncio.Lock()
     provider = ProviderCredential(**credential_provider) if credential_provider is not None else None
     if provider and authorization is None:
         raise ValueError("A workstation credential provider requires personal OAuth")
@@ -197,7 +203,7 @@ def create_app(command: list[str], read_tools: list[str], token: str, *,
     async def renew_upstream():
         while True:
             await asyncio.sleep(PROVIDER_REFRESH_POLL_SECONDS)
-            if (state.get("provider_generation") == authorization.generation and
+            if (any(lane.get("provider_generation") == authorization.generation for lane in lanes) and
                     authorization.renewal_active()):
                 try:
                     await provider.current()
@@ -206,15 +212,18 @@ def create_app(command: list[str], read_tools: list[str], token: str, *,
 
     @asynccontextmanager
     async def lifespan(app):
-        with (authorization.session() if authorization else nullcontext()), tempfile.TemporaryDirectory(prefix="boss-personal-mcp-") as home:
-            os.chmod(home, 0o700)
-            state["adapter"] = Adapter(command, env_names, home, timeout, upstream_extra_ca_file)
-            if upstream_base_url:
-                state["adapter"].environment[variable] = url
-            if state_file_env:
-                store = authorization.store
-                # Let the adapter maintain its own sign-in inside this operator's private directory.
-                state["adapter"].environment[state_file_env] = str(store.path.with_suffix("." + store.binding + ".state"))
+        with ExitStack() as sessions:
+            sessions.enter_context(authorization.session() if authorization else nullcontext())
+            for state in lanes:
+                home = sessions.enter_context(tempfile.TemporaryDirectory(prefix="boss-personal-mcp-"))
+                os.chmod(home, 0o700)
+                adapter = Adapter(command, env_names, home, timeout, upstream_extra_ca_file)
+                state["adapter"] = adapter
+                if upstream_base_url:
+                    adapter.environment[variable] = url
+                if state_file_env:
+                    store = authorization.store
+                    adapter.environment[state_file_env] = str(store.path.with_suffix("." + store.binding + ".state"))
             renewal = asyncio.create_task(renew_upstream()) if provider else None
             try:
                 yield
@@ -222,7 +231,7 @@ def create_app(command: list[str], read_tools: list[str], token: str, *,
                 if renewal:
                     renewal.cancel()
                     await asyncio.gather(renewal, return_exceptions=True)
-                await state["adapter"].close()
+                await asyncio.gather(*(lane["adapter"].close() for lane in lanes))
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     if authorization is not None:
@@ -235,6 +244,7 @@ def create_app(command: list[str], read_tools: list[str], token: str, *,
 
     @app.post("/mcp")
     async def invoke(request: Request):
+        nonlocal provider_generation
         host = request.headers.get("host", "").split(":", 1)[0]
         if host not in hosts or "origin" in request.headers:
             return Response(status_code=403)
@@ -280,13 +290,17 @@ def create_app(command: list[str], read_tools: list[str], token: str, *,
             return error(request_id, -32602, "Tool not granted")
         if method == "tools/call" and not isinstance(params.get("arguments", {}), dict):
             return error(request_id, -32602, "Invalid tool arguments")
-        if lock.locked():
+        state = next((lane for lane in lanes if not lane["lock"].locked()), None)
+        if state is None:
             return error(request_id, -32002, "Personal bridge busy; no request was queued")
-        async with lock:
+        async with state["lock"]:
             if authorization is not None and state["generation"] != authorization.generation:
                 await state["adapter"].close()
                 if provider:
-                    await provider.clear()
+                    async with generation_lock:
+                        if provider_generation != authorization.generation:
+                            await provider.clear()
+                            provider_generation = authorization.generation
                     state["adapter"].environment.pop(provider.env_name, None)
                 state.update(tools=None, generation=authorization.generation)
             stage = "adapter initialization"
@@ -344,6 +358,8 @@ def create_app(command: list[str], read_tools: list[str], token: str, *,
                     if offset + 25 < len(listing):
                         result["nextCursor"] = str(offset + 25)
                 else:
+                    if authorization and not authorization.valid(supplied[7:]):
+                        return Response(status_code=401)
                     stage = "upstream tool call"
                     result = await adapter.request("tools/call", {
                         "name": params["name"], "arguments": params.get("arguments", {})})

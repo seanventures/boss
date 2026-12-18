@@ -7,7 +7,7 @@ body:
       value: |
         Tell us the outcome you need and how you would know it works.
 
-        Never paste secrets. **Security vulnerability?** Please don't file it here. Email boss@sean.net instead.
+        Never paste secrets. **Security vulnerability?** Please don't file it here. Report it privately at https://github.com/seanventures/boss/security/advisories/new instead.
   - type: textarea
     id: doing
     attributes:

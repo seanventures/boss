@@ -5,7 +5,7 @@ Report a bug, a setup problem, or a feature request, and follow it from the firs
 To file one, [open a new issue](https://github.com/seanventures/boss/issues/new/choose) and pick the bug, installation, or feature form. You only need to describe what you were doing, what you expected, and what happened.
 
 !!! warning "Security vulnerabilities"
-    Do not open a public issue for a suspected vulnerability. Email **boss@sean.net** instead, and leave credentials out of the message. [SECURITY.md](https://github.com/seanventures/boss/blob/main/SECURITY.md) explains what to include.
+    Do not open a public issue for a suspected vulnerability. Report it privately through [GitHub private vulnerability reporting](https://github.com/seanventures/boss/security/advisories/new) instead, and leave credentials out of the report. [SECURITY.md](https://github.com/seanventures/boss/blob/main/SECURITY.md) explains what to include.
 
 ## Stuck during your first run?
 

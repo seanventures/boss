@@ -172,3 +172,104 @@ def test_getting_started_stays_useful_once_tasks_exist_and_ignores_archived_ones
     task = next(s for s in none["steps"] if s["key"] == "task")
     assert none["counts"]["tasks"] == 0 and task["status"] == "todo"
     assert task["next"] in none["next"] and none["complete"] is False
+
+
+def test_operations_setup_exposes_vigil_read_roles_before_first_import(engine, world, client):
+    project = _call(world, world.owner, client, "POST", "/v1/vigil/operations-project").json()["project"]
+    again = _call(world, world.owner, client, "POST", "/v1/vigil/operations-project").json()["project"]
+    assert project["project_id"] == again["project_id"]
+    with engine.connect() as connection:
+        keys = connection.execute(text("SELECT role_key FROM roles WHERE project_id = :p "
+                                       "AND role_key IN ('vigil_validator','vigil_root_cause')"),
+                                  {"p": project["project_id"]}).scalars().all()
+        assert sorted(keys) == ["vigil_root_cause", "vigil_validator"]
+
+
+def test_connector_background_reads_are_scoped_and_reused(engine, world, client, monkeypatch):
+    from boss_engine.identity import grants
+    from boss_engine.services import connection_credentials as creds, mcp_read_access, mcp_registry
+    from boss_engine.vigil import tasks
+
+    project = _call(world, world.owner, client, "POST", "/v1/vigil/operations-project").json()["project"]["project_id"]
+    with engine.begin() as db:
+        server = mcp_registry.register_mcp_server(db, project, "metrics", "https://metrics.example.test/mcp",
+                                                  risk_tier=0, actor="fixture")
+        sid = server["id"]
+        tools = [{"name": "dashboard"}, {"name": "update", "x-boss-access": "write"}]
+        db.execute(text("UPDATE mcp_servers SET credential_policy='per_user', provenance=jsonb_build_object('trusted', true), "
+                        "tools=CAST(:tools AS jsonb) WHERE id=:s"), {"s": sid, "tools": json.dumps(tools)})
+    # Stand in for the external OAuth callback only. Both grants and the role assignments use the DB.
+    monkeypatch.setattr(creds, "find", lambda *a, **kw: {"status": "active"} if kw["subject_id"] == world.owner.id else None)
+    path = f"/v1/mcp/servers/{sid}/background-reads"
+    with world.acting_as(world.ctx(world.owner, mfa=False)):
+        assert client.get(path, params={"project_id": project}).status_code == 200
+    roles = ["vigil_validator", "vigil_root_cause"]
+    defaults_path = f"/v1/mcp/servers/{sid}/project-read-defaults"
+    def apply_defaults():
+        reply = _call(world, world.owner, client, "POST", defaults_path, json={"project_id": project, "actor": world.owner.id})
+        assert reply.status_code == 200, reply.text
+        return reply.json()["added"]
+    from boss_engine.services import agents
+    with engine.begin() as db:
+        before = {r["role_key"]: r["tools"] for r in agents.list_role_mcp(db, project)
+                  if r["mcp_server_id"] == sid}
+    added = apply_defaults()
+    assert added > 0
+    assert apply_defaults() == 0
+    review = _call(world, world.owner, client, "POST", f"/v1/mcp/servers/{sid}/review",
+                   json={"project_id": project, "actor": world.owner.id, "apply_read_defaults": True})
+    assert review.status_code == 200, review.text
+    with engine.begin() as db:
+        assigned = [r for r in agents.list_role_mcp(db, project) if r["mcp_server_id"] == sid]
+        assert len(assigned) == len(before) + added
+        assert all(r["tools"] == before.get(r["role_key"], ["dashboard"]) for r in assigned)
+        agents.revoke_mcp(db, project, actor=world.owner.id, role_key=roles[1], mcp_server_id=sid)
+    assert apply_defaults() == 0
+    defaults = _call(world, world.owner, client, "GET", path, params={"project_id": project}).json()["default_roles"]
+    assert roles[0] in defaults and roles[1] not in defaults
+    body = {"project_id": project, "roles": roles, "tools": ["dashboard"]}
+    def submit(data):
+        return _call(world, world.owner, client, "POST", path, json=data)
+    assert submit({**body, "tools": ["update"]}).status_code == 422
+    # Current Vigil Passports include skill:invoke; no extra ceiling change is needed.
+    initial = _call(world, world.owner, client, "GET", path, params={"project_id": project}).json()
+    if set(roles).intersection(initial["needs_invocation"]):
+        assert submit(body).status_code == 422
+        body["enable_invocation"] = True
+    made = submit(body)
+    assert made.status_code == 200, made.text
+    assert submit(body).json()["id"] == made.json()["id"]
+    status = _call(world, world.owner, client, "GET", path, params={"project_id": project}).json()
+    assert status["connected"] and status["tools"] == ["dashboard"]
+    assert len(status["grants"]) == 1 and sorted(status["grants"][0]["roles"]) == sorted(roles)
+    with engine.begin() as db:
+        g = grants.load(made.json()["id"], db=db)
+        assert tasks._standing_grant(db, project, world.ctx(world.owner), sid).id == g.id
+        server = mcp_registry.get_mcp_server(db, project, sid)
+        from boss_engine.identity.runs import agent_for_role
+        who = creds.CredentialPrincipal(world.owner.id, roles[0], agent_for_role(db, project, roles[0]), g.id)
+        mcp_read_access.check_call(db, g, who, project, server, "dashboard")
+        # LISTING the server's tools (tools/list, no tool named) is allowed under the grant.
+        mcp_read_access.check_call(db, g, who, project, server, None)
+        for bad in ("update", "unknown"):
+            with pytest.raises(creds.NoDelegation):
+                mcp_read_access.check_call(db, g, who, project, server, bad)
+        # ...but not for another server, nor an agent the grant does not name.
+        with pytest.raises(creds.NoDelegation):
+            mcp_read_access.check_call(db, g, who, project, {**server, "id": "mcp_other"}, None)
+        stranger = creds.CredentialPrincipal(world.owner.id, "dev", "agt_stranger", g.id)
+        with pytest.raises(creds.NoDelegation):
+            mcp_read_access.check_call(db, g, stranger, project, server, None)
+        server["tool_policy"] = {"dashboard": "off"}
+        with pytest.raises(creds.NoDelegation):
+            mcp_read_access.check_call(db, g, who, project, server, "dashboard")
+    # A NEW AUTHORIZATION REPLACES THE EARLIER ONE: one agent now, so a different grant; the
+    # superseded grant is revoked, never left live beside it.
+    replaced = submit({**body, "roles": roles[:1]})
+    assert replaced.status_code == 200, replaced.text
+    assert replaced.json()["id"] != made.json()["id"]
+    with engine.begin() as db:
+        assert not grants.is_live(grants.load(made.json()["id"], db=db))
+        assert grants.is_live(grants.load(replaced.json()["id"], db=db))
+    status = _call(world, world.owner, client, "GET", path, params={"project_id": project}).json()
+    assert len(status["grants"]) == 1 and status["grants"][0]["roles"] == roles[:1]

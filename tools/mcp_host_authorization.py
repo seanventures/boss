@@ -321,14 +321,9 @@ class HostAuthorization:
                     except ValueError as refused:
                         return failure("access_denied", 403, str(refused))
                 code = secrets.token_urlsafe(32)
-                self.tokens.clear()
                 self.codes.clear()
-                self.refresh_digest = None
-                self.spent.clear()
-                self.grant_until = time.monotonic() + self.renewal_hours * 3600
-                self.save_grant()
-                self.generation += 1
                 self.codes[digest(code)] = {"params": params,
+                                           "grant_until": time.monotonic() + self.renewal_hours * 3600,
                                            "expires": time.monotonic() + 60}
                 query["code"] = code
             else:
@@ -375,6 +370,13 @@ class HostAuthorization:
                     or not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier)
                     or not hmac.compare_digest(challenge, grant["params"]["code_challenge"])):
                 return failure("invalid_grant")
+            # Replace the prior grant only after the BOSS callback redeems the new code.
+            # A second tab or an abandoned callback must not disconnect the current run.
+            self.tokens.clear()
+            self.spent.clear()
+            self.refresh_digest = None
+            self.grant_until = grant["grant_until"]
+            self.generation += 1
             return issue_tokens()
 
         def issue_tokens():

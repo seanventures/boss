@@ -32,6 +32,12 @@ class ProjectBody(BaseModel):
     actor: Optional[str] = None
 
 
+class ReadAccessBody(ProjectBody):
+    roles: list[str]
+    tools: list[str]
+    enable_invocation: bool = False
+
+
 class SignInBody(ProjectBody):
     #: "org" (the shared sign-in), "me" (the signed-in person's own) or "agent".
     subject: str = "org"
@@ -137,6 +143,72 @@ def build_mcp_credentials_router(
             raise HTTPException(status_code=getattr(error, "status", 422),
                                 detail=str(error)) from error
         raise error
+
+    @router.post("/v1/mcp/servers/{server_id}/project-read-defaults")
+    @permit(P.AGENT_ABILITY_ASSIGN, scope=Scope.project(body="project_id"))
+    def apply_project_read_defaults(server_id: str, body: ProjectBody):
+        from boss_engine.services.mcp_read_access import apply_project_defaults
+
+        with begin(engine) as db:
+            actor = require_write_actor(db, body.project_id, body.actor, "workflow_manage")
+            _server(db, body.project_id, server_id)
+            return {"added": apply_project_defaults(db, body.project_id, server_id, actor)}
+
+    @router.get("/v1/mcp/servers/{server_id}/background-reads")
+    @permit(P.MCP_SERVER_READ, scope=Scope.project(query="project_id"))
+    def background_reads(server_id: str, project_id: str, request: Request):
+        from boss_engine.identity import grants
+        from boss_engine.services import mcp_read_access as access
+        from sqlalchemy import text
+
+        person = _person(request)
+        with begin(engine) as db:
+            server = _server(db, project_id, server_id)
+            org = creds.org_of_project(db, project_id)
+            policy = grants.policy_for(org, db=db)
+            existing = list(access.personal_grants(db, person, project_id, server_id))
+            seats = db.execute(text(
+                "SELECT r.role_key, coalesce(a.canonical_agent_id,r.agent_id) AS aid, c.permission_key "
+                "FROM roles r LEFT JOIN identity_agent_aliases a ON a.agent_id=r.agent_id "
+                "LEFT JOIN identity_agent_ceilings c ON c.agent_id=coalesce(a.canonical_agent_id,r.agent_id) "
+                "AND c.permission_key='skill:invoke' WHERE r.project_id=:p"), {"p": project_id}).all()
+            names = {seat.aid: seat.role_key for seat in seats}
+            account = creds.find(db, project_id, server_id=server_id, subject_kind="user", subject_id=person)
+            from boss_engine.vigil import access as vigil_access
+
+            standing = (vigil_access.delegation_state(db, project_id, person)
+                        if vigil_access.is_operations(db, project_id) else {})
+            return {"vigil_delegation_state": standing.get("state"),
+                    "connected": bool(account and account["status"] == "active"),
+                    "tools": sorted(access.allowed_reads(server)),
+                    "default_roles": access.default_roles(db, project_id, server),
+                    "needs_invocation": [s.role_key for s in seats if s.permission_key is None],
+                    "default_days": None if policy.delegation_allow_until_revoked else policy.delegation_default_days,
+                    "grants": [{"id": g.id, "roles": [names[a] for a in g.agent_ids if a in names],
+                                "tools": g.resources["mcp"]["read_tools"], "expires_at": g.expires_at}
+                               for g in existing]}
+
+    @router.post("/v1/mcp/servers/{server_id}/background-reads")
+    @permit(P.DELEGATION_GRANT, scope=Scope.org())
+    def authorize_background_reads(server_id: str, body: ReadAccessBody, request: Request):
+        from boss_engine.identity import consent, grants, passports
+        from boss_engine.services import mcp_read_access
+        from .identity_access import require_permission
+        from .identity_agents import _ctx, _map
+
+        require_permission(request, P.CONNECTION_USE_OWN, body.project_id, label="personal MCP reads")
+        try:
+            with begin(engine) as db:
+                grant = mcp_read_access.authorize(db, _ctx(request), body.project_id, server_id,
+                                                  body.roles, body.tools,
+                                                  enable_invocation=body.enable_invocation)
+                return {"id": grant.id, "expires_at": grant.expires_at}
+        except (grants.GrantRefused, passports.PassportError) as error:
+            return _map(error)
+        except consent.AgentWithoutPassport as error:
+            raise HTTPException(409, "A selected project agent needs an active Passport.") from error
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
 
     # ------------------------------------------------------------------ 846: sign in
     def _start(server_id: str, body: SignInBody, request: Request) -> dict[str, Any]:

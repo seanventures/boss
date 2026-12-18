@@ -817,7 +817,7 @@ class Advancer:
                         # only take the run's row when it records (`_hold_run`).
                         for_upd = " FOR UPDATE OF s" if is_pg else ""
                         held = c.execute(text(
-                            "SELECT s.status, s.lease_owner, s.attempt, r.status AS run_status "
+                            "SELECT s.status, s.lease_owner, s.attempt, s.lease_expires_at, r.status AS run_status "
                             "FROM workflow_step_runs s "
                             "JOIN workflow_runs r ON r.id = s.workflow_run_id "
                             f"WHERE s.id = :i{for_upd}"), {"i": claimed["id"]}).mappings().first()
@@ -825,6 +825,11 @@ class Advancer:
                                 or held["lease_owner"] != self.worker_id
                                 or int(held["attempt"] or 0) != int(claimed.get("attempt") or 0)):
                             return                 # no longer ours (reclaimed, cancelled)
+                        # The transaction holds the step row through settlement. Its lease must
+                        # be live when we take the lock; no competing attempt can claim it while held.
+                        lease_checked_at = workflows.now_utc() if is_pg else None
+                        if lease_checked_at and held["lease_expires_at"] and held["lease_expires_at"] < lease_checked_at:
+                            return
                         if str(held.get("run_status") or "") in _CLOSED_RUN_STATUSES:
                             raise runner.RunEnded(f"run {run_id} ended ({held.get('run_status')})")
                         now_sql = "clock_timestamp()" if is_pg else "CURRENT_TIMESTAMP"
@@ -838,7 +843,8 @@ class Advancer:
                         runner._run_claimed_step(c, self.ctx_factory(), run, claimed,
                                                  spec_steps.get(claimed["step_id"]) or spec_step,
                                                  spec_steps, project_id=str(run["project_id"]),
-                                                 worker_id=self.worker_id, performed=performed)
+                                                 worker_id=self.worker_id, performed=performed,
+                                                 **({"locked_lease_at": lease_checked_at} if is_pg else {}))
                         self.stats["steps"] += 1
                 except runner.RunEnded:
                     # Cancelled while it ran: its attempt rolled back whole; the step is cancelled

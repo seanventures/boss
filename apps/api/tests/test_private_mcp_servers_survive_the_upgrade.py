@@ -222,3 +222,40 @@ def test_a_server_disabled_at_upgrade_is_allowed_by_a_person_not_by_the_upgrade(
     assert r.json()["private_destination"] == "http://host.docker.internal:8001"
     _guard(engine, "http://host.docker.internal:8001/mcp", sid)
     assert len(_events(engine, "mcp.private_destination_allowed", sid)) == 1
+
+
+def test_the_anonymous_endpoint_check_goes_through_the_guard(engine, monkeypatch):
+    """#586's endpoint check (check=endpoint) is an outbound call too: metadata never reaches it,
+    a private address is refused unless THAT server is allowed, and an allowed private server is
+    probed the signed way with its own allowance (the anonymous check is public-only)."""
+    from boss_engine.config import get_settings
+    from boss_engine.db import begin
+    from boss_engine.services import mcp_oauth
+
+    checked: list[str] = []
+    monkeypatch.setattr(mcp_oauth, "endpoint_check",
+                        lambda url: checked.append(url) or {"ok": True, "message": "ok"})
+    probed: dict[str, list] = {}
+
+    def fake_probe(_settings, url, **kw):
+        probed[url] = list(kw.get("allow_patterns") or [])
+        return {"reachable": True, "tools": [], "error": None}
+
+    monkeypatch.setattr(mcp_registry, "probe", fake_probe)
+    meta = _existing(engine, "https://169.254.169.254/mcp")
+    lan = _existing(engine, "https://new-lan.example.com:8443/mcp")
+    allowed_lan = _existing(engine, "https://new-lan.example.com:8444/mcp")
+    public = _existing(engine, "https://public.example.com/mcp")
+    with engine.begin() as c:
+        mcp_registry.allow_private_destination(c, PROJECT, allowed_lan,
+                                               "https://new-lan.example.com:8444/mcp",
+                                               actor="ceo", reason="test")
+    items = mcp_registry.servers_with_tools(lambda: begin(engine), get_settings(), PROJECT,
+                                            max_age_seconds=0, test_endpoint=True)
+    by_id = {i["id"]: i for i in items}
+    assert "metadata" in by_id[meta]["endpoint_check"]["message"]
+    assert by_id[lan]["endpoint_check"]["ok"] is False
+    assert "endpoint_check" not in by_id[allowed_lan]
+    assert probed["https://new-lan.example.com:8444/mcp"] == ["https://new-lan.example.com:8444"]
+    assert "https://public.example.com/mcp" in checked
+    assert not any("169.254" in u or "new-lan" in u for u in checked)

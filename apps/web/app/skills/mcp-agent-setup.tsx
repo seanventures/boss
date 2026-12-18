@@ -15,12 +15,11 @@ export function McpAgentSetup({ row, projectId, actor, crew = [], onEnabled }: {
 }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  // NOBODY BY DEFAULT (review of #409): the admin names one agent, or picks "every agent"
-  // knowing how many that is. Sync itself never grants.
-  const [target, setTarget] = useState("");
+  const [chosen, setTarget] = useState<string | null>(null);
   const reviewGate = useGate("mcp_server:review", projectId);
   if (!hasPublishedReads(row)) return null;
   const agents = crew.filter(m => m.role_key !== "human");
+  const target = chosen ?? (row.properties?.runtime_writes?.length || !agents.length ? "" : agents.length === 1 ? agents[0].role_key : "*");
   async function enable() {
     if (!target) return;
     setBusy(true);

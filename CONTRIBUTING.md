@@ -8,7 +8,9 @@ Search existing issues first. If nothing matches, open one with the bug, install
 
 Strip secrets, tokens, and customer data from any logs or screenshots before you post them.
 
-> **Found a vulnerability?** Do not open a public issue. Email [boss@sean.net](mailto:boss@sean.net) and see [SECURITY.md](SECURITY.md).
+> **Found a vulnerability?** Do not open a public issue. Report it privately through [GitHub private vulnerability reporting](https://github.com/seanventures/boss/security/advisories/new); see [SECURITY.md](SECURITY.md).
+
+**Secret scan.** Every pull request runs gitleaks over the commits it adds (rules in `.gitleaks.toml`). If it flags a fake credential in a test, build the fake at runtime instead of writing it as a literal. An inline `gitleaks:allow` comment silences one line, but it **needs a code-owner review**: the scan lists every `gitleaks:allow` your pull request adds, and a maintainer listed in `.github/CODEOWNERS` must approve it. Never use it on a real credential; rotate the credential instead.
 
 ## Set up a development environment
 

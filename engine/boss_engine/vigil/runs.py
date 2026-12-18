@@ -32,7 +32,12 @@ RESTRICTED_SQL = ("(vigil_runs.restricted OR EXISTS (SELECT 1 FROM vigil_run_gro
 #: cancelled, dead-lettered) reads as "failed" at once, with no write; the leased close in
 #: retention.tick seals its folder and records it later.
 ENDED_WORKFLOW = ("failed", "cancelled", "canceled", "deadlettered", "stopped")
-STATUS_SQL = ("(CASE WHEN vigil_runs.status = 'running' AND EXISTS (SELECT 1 FROM "
+# Older workflows could render and seal a report after every regional collection failed.
+# Surface the recorded coverage without rewriting their run folders or audit history.
+STATUS_SQL = ("(CASE WHEN vigil_runs.status = 'complete' "
+              "AND (vigil_runs.counts->>'regions_collected')::numeric = 0 "
+              "AND (vigil_runs.counts->>'regions_not_collected')::numeric > 0 THEN 'failed' "
+              "WHEN vigil_runs.status = 'running' AND EXISTS (SELECT 1 FROM "
               "vigil_task_runs tr_ JOIN workflow_runs wr_ ON wr_.id = tr_.workflow_run_id "
               "WHERE tr_.vigil_run_id = vigil_runs.run_id AND wr_.status IN ("
               + ", ".join(f"'{s}'" for s in ENDED_WORKFLOW) + ")) THEN 'failed' "
@@ -354,7 +359,7 @@ SPEND_KINDS = (("agent", ""), ("validator", "val:"), ("root_cause", "rc:"),
 #: (on-demand root cause) belongs to no step: it is shown after them.
 STEP_COSTS: tuple[tuple[str, Optional[str]], ...] = (
     ("scope", None), ("collect_region", None), ("fan_in", None), ("validate", "val:"),
-    ("impact", None), ("render", "weekly:"), ("publish", None), ("root_cause", "rc:"),
+    ("impact", None), ("root_cause", "rc:"), ("render", "weekly:"), ("publish", None),
     ("learn", None), ("investigate", "investigate:"))
 
 

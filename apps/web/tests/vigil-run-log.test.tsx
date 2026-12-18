@@ -53,7 +53,11 @@ describe("the progress header", () => {
     const pv = { workflow_status: "running", steps: ORDER.map((id, i) => step(id, i < 1 ? "completed" : i === 1 ? "running" : "pending",
       { started_at: i === 0 ? "2026-12-12T14:00:00Z" : i === 1 ? "2026-12-12T14:02:00Z" : null })),
       lanes: [{ region: "a", status: "collected" }, { region: "b", status: "collected" }, { region: "c", status: "running" }, { region: "d", status: "queued" }] } as unknown as PipelineView;
-    const p = runProgress(pv, [L(now - 1000, "c:1:9", "collect_region", "collect b · 36 series · 4 findings")], now);
+    const logs = [L(now - 240000, "a:1", "collect_region", "collect a · 36 series · 4 findings", { region: "a" }),
+                  L(now, "b:1", "collect_region", "collect b · 36 series · 4 findings", { region: "b" })];
+    const p = runProgress(pv, logs, now);
+    expect(runProgress(pv, logs, now + 60000).etaText).toBe("about 7 m 0 s left in Collect");
+    expect(runProgress(pv, logs.slice(0, 1), now).etaText).toBeNull();
     expect([p.index, p.total, p.name, p.state]).toEqual([2, 9, "Collect + Detect", "running"]);
     expect(p.doing).toBe("collect b · 36 series · 4 findings");
     expect(p.percent).toBe(16);                           // Scope + half of Collect, of 9

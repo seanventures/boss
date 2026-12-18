@@ -432,3 +432,16 @@ def test_full_catalog_and_personal_jira_update_round_trip():
         assert caller.call_tool(ORIGIN + "/mcp", "read_ticket", {}, headers)["summary"] == "Updated"
         with pytest.raises(mcp_client.MCPError):
             caller.call_tool(ORIGIN + "/mcp", "delete_ticket", {}, headers)
+
+
+def test_second_consent_only_replaces_grant_after_successful_exchange(companion):
+    client, authorization = companion
+    original = exchange(client, consent(client, begin(client))).json()
+    pending = consent(client, begin(client))
+    assert authorization.valid(original["access_token"])
+    rotated = client.post("/token", data={"grant_type": "refresh_token", "resource": ORIGIN + "/mcp",
+                          "client_id": authorization.client_id, "refresh_token": original["refresh_token"]})
+    assert rotated.status_code == 200
+    replacement = exchange(client, pending).json()
+    assert authorization.valid(replacement["access_token"])
+    assert not authorization.valid(rotated.json()["access_token"])

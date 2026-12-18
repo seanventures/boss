@@ -109,7 +109,7 @@ export function RunView({ runId, workflowRunId, taskId, projectId, onBack }: {
         <Btn icon={ArrowLeft} onClick={onBack} testId="vg-run-back" title="Back">Tasks</Btn>
         <h2 className="vg-h3" style={{ fontSize: "1.05rem" }}>{title}{r ? ` · ${periodText(r.period_start, r.period_end)}` : ""}</h2>
         {r ? <RunState run={r} /> : <Pill tone="info">{status}</Pill>}
-        {status === "running" ? <Pill tone="info">up to {atOnce} at once</Pill> : null}
+        {status === "running" && pv?.lanes.length ? <Pill tone="info">Active regions · {pv.lanes.filter((lane) => lane.status === "running").length}</Pill> : null}
         {pv?.dry_run ? <Pill tone="mut">Dry run</Pill> : null}
         <span className="vg-sub" data-testid="vg-run-totals">{r ? `v${r.version} · ` : ""}{status === "complete" ? countsText(counts) : "—"}
           {pv || cost.usd ? ` · ${cost.tokens.toLocaleString()} tokens · $${cost.usd.toFixed(2)}` : ""}</span>
@@ -131,6 +131,7 @@ export function RunView({ runId, workflowRunId, taskId, projectId, onBack }: {
       <ReadError error={pipeline.errorStatus === 404 ? null : pipeline.error} onRetry={pipeline.refresh} what="The run's steps" />
       <ReadError error={contentReadError(manifest.errorStatus, manifest.error)} onRetry={manifest.refresh} what="This run's files" />
       <ProgressHeader pv={pv} log={log.lines} live={live} cost={cost} />
+      {logRunId ? <RunLogPanel state={log} /> : null}
       <Pipeline nodes={nodes} selected={step} onSelect={(k) => setStep((cur) => (cur === k ? null : k))} />
       {wantsConfluence && conn.docs === 0 ? (
         <NotConnected what="Confluence" testId="vg-run-no-confluence" focus="documents"
@@ -155,7 +156,6 @@ export function RunView({ runId, workflowRunId, taskId, projectId, onBack }: {
           ) : <p className="vg-note">{sealed ? "This step wrote no files in this run." : "Its files can be opened once the run is sealed."}</p>}
         </Card>
       ) : null}
-      {logRunId ? <RunLogPanel state={log} /> : null}
       <Card title="Regions" testId="vg-run-regions">
         {lanes.length ? <Lanes lanes={lanes} /> : <p className="vg-note">The regions show once the run has scoped them.</p>}
         {notCollected.length ? (

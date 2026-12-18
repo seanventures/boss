@@ -230,3 +230,25 @@ def test_org_patterns_are_bounded_and_a_bad_one_never_runs():
     far = "x" * (channels.MAX_INPUT + 10) + "ALARM"
     assert channels.classify(far, "", config={"alarm_markers": ["ALARM"]}) == "Unclassified"
     assert channels.classify("ALARM fired", "", config={"alarm_markers": ["ALARM"]}) == "Alarm-filed"
+
+
+def test_absent_ticket_inventory_is_not_a_zero_count():
+    doc = {"period": {"start": "a", "end": "z"}, "incidents": []}
+    assert "Sev2 count unavailable" in weekly.sev2(doc)
+    assert "<meter" not in weekly.sev2(doc)
+    doc["ticket_coverage"] = {"severity_search_complete": True}
+    assert "0 scoped Sev2 filings" in weekly.sev2(doc)
+
+
+def test_a_daily_means_sparkline_draws_gaps_and_lone_days_never_blank():
+    """Review: a week's daily means with missing days (None) is drawn with gaps (the line
+    breaks), and a day with data between two without is a dot: never a blank chart, never a
+    drop to zero."""
+    from boss_engine.vigil.render.sparkline import svg
+
+    gappy = svg(list(range(7)), [1.0, None, 2.0, 3.0, None, None, 2.5], width=170, height=42)
+    assert gappy.count("<polyline") == 1 and gappy.count('class="spark-dot"') == 2
+    assert "no data" not in gappy
+    sparse = svg(list(range(7)), [None, 2.0, None, 3.0, None, 4.0, None], width=170, height=42)
+    assert sparse.count('class="spark-dot"') == 3 and "no data" not in sparse
+    assert "no data" in svg(list(range(7)), [None] * 7)

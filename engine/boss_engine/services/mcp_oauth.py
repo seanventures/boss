@@ -204,15 +204,43 @@ def _well_known(url: str, suffix: str) -> list[str]:
     return found
 
 
-def _probe_challenge(server_url: str) -> dict[str, str]:
-    """POST initialize with no token; a 401's challenge parameters (empty when it did not ask)."""
+def _anonymous_initialize(server_url: str):
+    """Send the normal MCP handshake with no account or application credentials."""
     body = json.dumps({"jsonrpc": "2.0", "id": 0, "method": "initialize",
                        "params": {"protocolVersion": PROBE_PROTOCOL_VERSION, "capabilities": {},
                                   "clientInfo": {"name": "boss", "version": "1.0.0"}}}).encode()
-    resp = _fetch("POST", server_url, what="MCP server", data=body,
+    return _fetch("POST", server_url, what="MCP server", data=body,
                   headers={"Content-Type": "application/json",
                            "Accept": "application/json, text/event-stream",
                            "MCP-Protocol-Version": PROBE_PROTOCOL_VERSION})
+
+
+def endpoint_check(server_url: str) -> dict[str, Any]:
+    """A 401 or 403 proves the HTTPS endpoint answered, independent of the viewer's grant."""
+    from .mcp_client import _sse_messages
+
+    response = _anonymous_initialize(server_url)
+    if response.status in (401, 403):
+        return {"ok": True, "message": "Endpoint reachable", "http_status": response.status}
+    if not 200 <= response.status < 300:
+        return {"ok": False, "message": f"Endpoint returned HTTP {response.status}"}
+    if response.headers.get("content-type", "").split(";")[0].strip() == "text/event-stream":
+        messages = _sse_messages(response.body.decode("utf-8", errors="replace"))
+    else:
+        try:
+            messages = [response.json()]
+        except ValueError:
+            messages = []
+    for message in messages:
+        if (isinstance(message, dict) and message.get("jsonrpc") == "2.0"
+                and type(message.get("id")) is int and message["id"] == 0
+                and (isinstance(message.get("result"), dict) or isinstance(message.get("error"), dict))):
+            return {"ok": True, "message": "MCP endpoint reachable", "http_status": response.status}
+    return {"ok": False, "message": "Endpoint did not answer MCP"}
+
+
+def _probe_challenge(server_url: str) -> dict[str, str]:
+    resp = _anonymous_initialize(server_url)
     if resp.status != 401:
         return {}
     return _auth_params(resp.headers.get("www-authenticate", ""))

@@ -439,3 +439,24 @@ def test_schema_sql_contains_bossapp_1539_idempotent_ddl():
         "SET advance_requested_at = clock_timestamp()",
     ):
         assert expected in schema, expected
+
+
+def test_advancer_locked_before_expiry_still_enforces_real_attempt_deadline(monkeypatch):
+    from datetime import timedelta
+    from unittest.mock import Mock
+    import pytest
+    from boss_engine.services import workflows
+
+    now = workflows.now_utc()
+    row = {"status": "leased", "lease_owner": "worker", "lease_expires_at": now - timedelta(seconds=10),
+           "attempt_timeout_at": now - timedelta(seconds=1)}
+    c = Mock()
+    c.execute.return_value.mappings.return_value.first.return_value = row
+    args = dict(project_id="p", step_run_id="s", worker_id="worker", output={}, evidence=[])
+    with pytest.raises(workflows.WorkflowLeaseError, match="expired"):
+        workflows.complete_step(c, **args)
+    monkeypatch.setattr(workflows, "_time_out_attempt", lambda c, row: {"status": "timed_out"})
+    assert workflows.complete_step(c, locked_lease_at=now-timedelta(seconds=20), **args) == {"status": "timed_out"}
+    row["lease_owner"] = "other"
+    with pytest.raises(workflows.WorkflowLeaseError, match="not leased"):
+        workflows.complete_step(c, locked_lease_at=now-timedelta(seconds=20), **args)

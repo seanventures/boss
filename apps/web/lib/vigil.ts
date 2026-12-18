@@ -1186,12 +1186,13 @@ export function pipelineNodes(view: Pick<PipelineView, "steps" | "lanes"> & { co
     const finished = (st: string) => !["queued", "running", "pending", "ready", "leased", "waiting"].includes(st.toLowerCase());
     const done = s.step_id === "collect_region" ? (s.regions_done ?? view.lanes.filter((l) => finished(l.status)).length) : null;
     const total = s.regions_total ?? view.lanes.length;
+    const active = view.lanes.filter((lane) => laneState(lane.status) === "running").length;
     // Wall-clock time where the step's start and end are known: a fanned-out step's own
     // duration sums its shards (acceptance D-08: "11 m 37 s" on a 3.5-minute run).
     const wall = s.started_at && s.completed_at ? (Date.parse(s.completed_at) - Date.parse(s.started_at)) / 1000 : NaN;
     return { key: s.step_id, name: w.name, state: stepState(s.status), model: w.model, tok,
              meta: durationText(Number.isFinite(wall) && wall >= 0 ? wall : s.duration_s),
-             count: s.step_id === "collect_region" && total ? `${done} / ${total} regions` : s.items > 1 ? `${s.items} items` : undefined,
+             count: s.step_id === "collect_region" && total ? `${done} / ${total} finished${active ? ` · ${active} active` : ""}` : s.items > 1 ? `${s.items} items` : undefined,
              error: s.last_error, attempts: s.attempts };
   });
 }
@@ -1476,10 +1477,18 @@ export function runProgress(pv: Pick<PipelineView, "steps" | "lanes" | "workflow
   const ends = (pv?.steps ?? []).map((s) => (s.completed_at ? Date.parse(s.completed_at) : NaN)).filter(Number.isFinite);
   const elapsedS = Number.isFinite(t0) ? Math.max(0, ((all && ends.length ? Math.max(...ends) : now) - t0) / 1000) : null;
   let etaText: string | null = null;
-  if (id === "collect_region" && collect?.started_at && lanesDone > 0 && lanesDone < lanes.length) {
-    const spent = (now - Date.parse(collect.started_at)) / 1000;
-    const left = (spent / lanesDone) * (lanes.length - lanesDone);
-    if (Number.isFinite(left) && left > 0) etaText = `about ${durationText(left)} left in Collect`;
+  if (id === "collect_region" && collect?.started_at && lanesDone >= 2 && lanesDone < lanes.length) {
+    // Estimate throughput at the last recorded completion. Wall time spent on the next
+    // region reduces the time left. Failed or missing observations cannot establish a pace.
+    const finished = new Set(lanes.filter((l) => laneState(l.status) === "done").map((l) => l.region));
+    const observations = log.filter((l) => l.step === "collect_region" && l.region && finished.has(l.region)
+      && /^collect .+ · \d+ series · \d+ findings/.test(l.msg));
+    if (finished.size === lanesDone && new Set(observations.map((l) => l.region)).size === lanesDone) {
+      const last = Math.max(...observations.map((l) => l.t));
+      const sampleMs = last - Date.parse(collect.started_at);
+      const left = (sampleMs / lanesDone * (lanes.length - lanesDone) - (now - last)) / 1000;
+      if (Number.isFinite(left) && sampleMs > 0 && left > 0) etaText = `about ${durationText(left)} left in Collect`;
+    }
   }
   const mine = id ? log.filter((l) => l.step === id || (id === "collect_region" && l.step === "collect_region")) : log;
   const lastLine = (mine.length ? mine : log)[(mine.length ? mine : log).length - 1];

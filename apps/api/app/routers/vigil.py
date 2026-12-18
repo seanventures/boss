@@ -916,6 +916,8 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         org = _org(request)
         try:
             with begin(engine) as c:
+                if body.kind == "mcp":
+                    operations.ensure(c, settings(), org, actor=_who(request))
                 return {"source": sources_config.create(c, org, body.model_dump(),
                                                         actor=_who(request))}
         except Exception as error:  # noqa: BLE001
@@ -1013,6 +1015,13 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
 
         org = _org(request)
         try:
+            if body.source_id:
+                # Existing sources may have been registered before tool discovery or review.
+                # Commit provisioning before contacting the external dashboard.
+                with begin(engine) as c:
+                    source = sources_config.get(c, org, body.source_id)
+                    if source and source["kind"] == "mcp":
+                        sources_config.prepare_validator(c, org, source["config"])
             with begin(engine) as c:
                 return {"signal_set": tasks.import_signal_set(
                     c, settings(), org, actor=_who(request), name=body.name,
@@ -1621,7 +1630,10 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         org = _org(request)
         try:
             with begin(engine) as c:
-                return {"project": operations.ensure(c, settings(), org, actor=_who(request))}
+                project = operations.ensure(c, settings(), org, actor=_who(request))
+                # Set up Operations is the connector set-up's explicit write: its read agents.
+                operations.prepare_read_agents(c, org, actor=_who(request))
+                return {"project": project}
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 

@@ -7,7 +7,7 @@ import { stepUpCode } from "./api-error";
 import { apiWrite, stepUpRetrySentence } from "./api-write";
 import type { Ability, CrewTest, GrantResult, Kit, McpCatalogueEntry, McpTestResult, McpUpgradeNotice, TestResult } from "./kit-types";
 
-export type Result<T> = { ok: true; data: T } | { ok: false; error: string; field?: string | null; status?: number;
+export type Result<T> = { ok: true; data: T } | { ok: false; error: string; code?: string; field?: string | null; status?: number;
   /** The API asked for a fresh second factor and it was not given (R5-3): the caller names its own action. */
   stepUp?: boolean };
 
@@ -40,7 +40,7 @@ async function write<T>(url: string, body: Record<string, unknown>, label: strin
       if (stepUpCode(data).code) {
         return { ok: false, error: stepUpRetrySentence(label, purpose), field: null, status: r.status, stepUp: true };
       }
-      return { ok: false, error: String(data?.error ?? `HTTP ${r.status}`), field: data?.field ?? null, status: r.status };
+      return { ok: false, error: String(data?.error ?? `HTTP ${r.status}`), code: data?.code, field: data?.field ?? null, status: r.status };
     }
     return { ok: true, data: data as T };
   } catch (e) {
@@ -79,7 +79,21 @@ export const kitApi = {
 
 export type McpInventoryEntry = { source: string; name: string; state: string; server_id: string | null; properties?: { kind?: string; launcher?: string; url?: string; auth?: string; runtime_tools?: string[]; runtime_writes?: string[] } };
 
+export type BackgroundReads = {
+  vigil_delegation_state?: "ok" | "restricted" | "expired" | "none" | null;
+  connected: boolean; tools: string[]; default_roles: string[]; needs_invocation: string[]; default_days: number | null;
+  grants: {id: string; roles: string[]; tools: string[]; expires_at: string | null}[];
+};
+
 export const mcpApi = {
+  applyProjectReadDefaults: (project: string, actor: string, server: string) => write<{added: number}>("/api/mcp",
+    {action: "project_read_defaults", project_id: project, actor, server_id: server}, "Apply project read defaults"),
+  backgroundReads: (project: string, server: string) => read<BackgroundReads>(
+    `/api/mcp?view=background_reads&project_id=${enc(project)}&server_id=${enc(server)}`),
+  authorizeReads: (project: string, actor: string, server: string, roles: string[], tools: string[], enableInvocation: boolean) =>
+    write<{id: string; expires_at: string | null}>("/api/mcp", {
+      action: "background_reads", project_id: project, actor, server_id: server, roles, tools, enable_invocation: enableInvocation,
+    }, "Authorize background reads", "authorize these agents to read using your account"),
   enableImportedReads: (projectId: string, actor: string, row: McpInventoryEntry, to: { role: string } | { all_agents: true }) =>
     write<{ server_id: string }>("/api/mcp", { action: "enable_import_reads", project_id: projectId, actor,
       source: row.source, name: row.name, url: row.properties?.url, tools: row.properties?.runtime_tools, writes: row.properties?.runtime_writes,
@@ -88,9 +102,9 @@ export const mcpApi = {
     write<{ server_id: string }>("/api/mcp", { action: "configure_import", project_id: projectId, actor, source: row.source, name: row.name, target, url }, "Connect imported server"),
   inventory: (projectId: string) => read<{ items: McpInventoryEntry[]; companion_url?: string | null }>(`/api/mcp?view=sync&project_id=${enc(projectId)}`),
   // Sync registers what the workstation published; it never grants an agent (Agent access does).
-  syncWorkstation: (projectId: string, actor: string) => write<{ items: McpInventoryEntry[] }>("/api/mcp",
-    { action: "sync_workstation", project_id: projectId, actor }, "Sync MCP"),
-  list: (projectId: string, check: "none" | "stale" | "now" = "none", serverId?: string) =>
+  syncWorkstation: (projectId: string, actor: string, applyReadDefaults = false) => write<{ items: McpInventoryEntry[] }>("/api/mcp",
+    { action: "sync_workstation", project_id: projectId, actor, apply_read_defaults: applyReadDefaults }, "Sync MCP"),
+  list: (projectId: string, check: "none" | "stale" | "now" | "endpoint" = "none", serverId?: string) =>
     read<{ items: McpServer[]; private_allowed_on_upgrade?: McpUpgradeNotice | null }>(`/api/mcp?project_id=${enc(projectId)}&check=${check}${serverId ? "&server_id=" + enc(serverId) : ""}`),
   catalogue: (projectId: string) => read<{ items: McpCatalogueEntry[] }>(`/api/mcp?view=catalogue&project_id=${enc(projectId)}`),
   test: (projectId: string, actor: string, url: string, auth: McpAuthInput | null, allowPrivate = false) =>
@@ -99,8 +113,8 @@ export const mcpApi = {
     write<McpServer>("/api/mcp", { action: "register", project_id: projectId, actor, server }, "Add server", "add a server"),
   update: (projectId: string, actor: string, serverId: string, changes: Record<string, unknown>) =>
     write<McpServer>("/api/mcp", { action: "update", project_id: projectId, actor, server_id: serverId, changes }, "Save"),
-  review: (projectId: string, actor: string, serverId: string) =>
-    write<McpServer>("/api/mcp", { action: "review", project_id: projectId, actor, server_id: serverId }, "Mark reviewed"),
+  review: (projectId: string, actor: string, serverId: string, applyReadDefaults = false) =>
+    write<McpServer>("/api/mcp", { action: "review", project_id: projectId, actor, server_id: serverId, apply_read_defaults: applyReadDefaults }, "Mark reviewed"),
   revertAutoReview: (projectId: string, actor: string, serverId: string) =>
     write<McpServer>("/api/mcp", { action: "revert_auto_review", project_id: projectId, actor, server_id: serverId }, "Undo auto-review"),
   remove: (projectId: string, actor: string, serverId: string, releaseGrants: boolean) =>
@@ -258,6 +272,7 @@ export type McpServer = {
   provenance: Record<string, unknown>; publisher: Record<string, unknown>;
   auth: { type: string; header_name: string | null; set: boolean;
           oauth?: { authorization_server?: string; client_id?: string; client_source?: string; scope?: string } };
+  endpoint_check?: { ok: boolean; message: string; http_status?: number };
   credential_policy?: CredentialPolicy; auth_status?: McpAuthStatus | null;
   references?: { custom_steps: { step_key: string; label?: string }[]; skills: { skill_key: string; label?: string }[];
                  agents: { role_key: string; tools: string[] }[] };

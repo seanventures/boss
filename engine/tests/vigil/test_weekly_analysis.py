@@ -86,3 +86,16 @@ def test_peak_ref_resolves_to_a_time_scoped_panel():
     assert record["highest_series_sample"] == 27
     assert parse_qs(urlsplit(record["url"]).query) == {
         "viewPanel": ["4"], "from": ["10200000"], "to": ["13800000"], "var-region": ["east"]}
+
+
+def test_catalogue_reviews_root_causes_before_weekly_narrative_and_publication():
+    from boss_engine.services.workflow_catalogue import _step
+    from boss_engine.vigil import catalogue
+
+    steps = {s["id"]: s for s in catalogue.entry(_step, lambda key: {"from_input": key})["steps"]}
+    assert steps["impact"]["next"] == ["root_cause"]
+    assert steps["root_cause"]["binding"]["inputs"]["prepare_report"] is True
+    assert steps["root_cause"]["next"] == ["render"]
+    assert steps["render"]["next"] == ["publish"]
+    assert steps["publish"]["binding"]["inputs"]["report_version"] == {
+        "from_step": "render", "field": "report_version"}

@@ -2395,6 +2395,7 @@ paths:
           - none
           - stale
           - now
+          - endpoint
           type: string
           default: none
           title: Check
@@ -2470,6 +2471,7 @@ paths:
           - none
           - stale
           - now
+          - endpoint
           type: string
           default: none
           title: Check
@@ -60802,7 +60804,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/KitBody'
+              $ref: '#/components/schemas/apps__api__app__routers__kit__ReviewBody'
       responses:
         '200':
           description: Successful Response
@@ -61507,6 +61509,98 @@ paths:
         schema:
           type: string
           title: Gateway Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/mcp/servers/{server_id}/project-read-defaults:
+    post:
+      tags:
+      - mcp
+      summary: Apply Project Read Defaults
+      operationId: post_v1_mcp_servers_server_id_project_read_defaults_34c62fb4
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/apps__api__app__routers__mcp_credentials__ProjectBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/mcp/servers/{server_id}/background-reads:
+    get:
+      tags:
+      - mcp
+      summary: Background Reads
+      operationId: get_v1_mcp_servers_server_id_background_reads_a08d86a1
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Server Id
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - mcp
+      summary: Authorize Background Reads
+      operationId: post_v1_mcp_servers_server_id_background_reads_f7a18143
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReadAccessBody'
       responses:
         '200':
           description: Successful Response
@@ -122028,6 +122122,36 @@ components:
         reference. Benchmark evidence may recommend a comparison, but it never creates
 
         or applies a code/configuration change on its own.'
+    ReadAccessBody:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        actor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor
+        roles:
+          items:
+            type: string
+          type: array
+          title: Roles
+        tools:
+          items:
+            type: string
+          type: array
+          title: Tools
+        enable_invocation:
+          type: boolean
+          title: Enable Invocation
+          default: false
+      type: object
+      required:
+      - project_id
+      - roles
+      - tools
+      title: ReadAccessBody
     Reason:
       properties:
         reason:
@@ -137874,6 +137998,10 @@ components:
           - type: string
           - type: 'null'
           title: Actor
+        apply_read_defaults:
+          type: boolean
+          title: Apply Read Defaults
+          default: false
         agent_reads:
           items:
             $ref: '#/components/schemas/AgentReads'
@@ -140475,6 +140603,24 @@ components:
       - tool_ref
       - policy
       title: PolicyBody
+    apps__api__app__routers__kit__ReviewBody:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        actor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor
+        apply_read_defaults:
+          type: boolean
+          title: Apply Read Defaults
+          default: false
+      type: object
+      required:
+      - project_id
+      title: ReviewBody
     apps__api__app__routers__kit__TryBody:
       properties:
         project_id:

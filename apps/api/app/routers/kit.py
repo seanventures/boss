@@ -16,7 +16,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from boss_engine.db import begin
@@ -25,6 +25,10 @@ from boss_engine.db import begin
 class KitBody(BaseModel):
     project_id: str
     actor: Optional[str] = None
+
+
+class ReviewBody(KitBody):
+    apply_read_defaults: bool = False
 
 
 class ConnectBody(KitBody):
@@ -363,12 +367,19 @@ def build_kit_router(
 
     @router.post("/v1/mcp/servers/{server_id}/review")
     @permit(P.MCP_SERVER_REVIEW, scope=Scope.project(body="project_id"))
-    def review(server_id: str, body: KitBody) -> dict[str, Any]:
+    def review(server_id: str, body: ReviewBody, request: Request) -> dict[str, Any]:
+        from .identity_access import require_permission
+        from boss_engine.services.mcp_read_access import apply_project_defaults
         from boss_engine.services.mcp_registry import review_mcp_server
 
         with begin(engine) as connection:
             actor = require_write_actor(connection, body.project_id, body.actor, "pack_manage")
+            if body.apply_read_defaults:
+                require_permission(request, P.AGENT_ABILITY_ASSIGN, body.project_id, label="project read defaults")
+                require_write_actor(connection, body.project_id, body.actor, "workflow_manage")
             row = review_mcp_server(connection, body.project_id, server_id, actor=actor)
+            if row and body.apply_read_defaults:
+                apply_project_defaults(connection, body.project_id, server_id, actor)
         if row is None:
             raise HTTPException(status_code=404, detail="MCP server not found.")
         return row

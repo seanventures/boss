@@ -2,10 +2,38 @@
 # (./install.sh --dir "$PWD", as the README shows) puts them inside this checkout.
 .env
 .env.*
+.env*
+*.env
 !.env.example
+!**/.env.example
 app.env
 boss-community.env.sh
 *.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+!*.pub
+.npmrc
+.pypirc
+.netrc
+credentials.json
+service-account*.json
+
+# Backups and editor leftovers: copies of a .env or a config keep the secrets in them
+# (e.g. .env.bak-edition). Never commit a backup.
+*.bak
+*.bak.*
+*.bak-*
+*.bak*
+*.backup
+*.orig
+*.old
+*.swp
+*~
 
 # Python
 .venv/
