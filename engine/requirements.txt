@@ -9,13 +9,16 @@ boto3==1.43.51
 httpx==0.28.1
 openai==1.93.0
 pydantic-settings==2.10.1
-PyJWT[crypto]==2.13.0
+PyJWT[crypto]==2.15.0
 cryptography==50.0.0
 PyYAML==6.0.2
 psycopg[binary]==3.2.9
 sqlalchemy==2.0.41
 websockets==15.0.1
 reportlab==4.5.1
+# reportlab's image dependency, pinned to what the image resolves so a rebuild cannot drift and a
+# scanner reads the real version (unpinned, osv-scanner guessed reportlab's floor, pillow 9.5.0).
+pillow==13.0.0
 markdown==3.9
 redis==5.2.1
 # Event-intake route filters (`matches`): a 2 ms timeout per match, never Python `re`
@@ -23,7 +26,7 @@ redis==5.2.1
 regex==2026.4.4
 # playwright is only needed by the visual/design screenshot path; install
 # separately if you enable those gates:  pip install playwright==1.60.0
-pypdf==5.9.0
+pypdf==6.21.4
 tree-sitter==0.25.2
 tree-sitter-c-sharp==0.23.5
 tree-sitter-go==0.25.0
@@ -35,7 +38,7 @@ tree-sitter-typescript==0.23.2
 # pyasn1 and pyOpenSSL.
 webauthn==3.0.1
 signxml==5.1.0
-lxml==6.0.3
+lxml==6.1.0
 # The TOTP enrolment QR code, rendered server-side (pure Python, no dependencies).
 segno==1.6.6
 # The claude_agent_sdk engine (services/agent_sdk_engine.py): Anthropic's Agent SDK, which

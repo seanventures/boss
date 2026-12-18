@@ -17,6 +17,13 @@ JWKS_HTTP_TIMEOUT_SECONDS = 5.0
 
 _JWKS_TRANSPORT_ERRORS = (TimeoutError, URLError, OSError, ConnectionError)
 
+# The only algorithms a bearer token is ever verified with: asymmetric signatures checked against
+# the IdP's published public keys. BOSS_OIDC_ALLOWED_ALGORITHMS can narrow this, never widen it:
+# "none" and the HMAC family (HS256/384/512) are dropped from whatever is configured, so a token
+# signed with the IdP's PUBLIC key as an HMAC secret (alg confusion) can never verify.
+ASYMMETRIC_ALGORITHMS = frozenset({"RS256", "RS384", "RS512", "PS256", "PS384", "PS512",
+                                   "ES256", "ES384", "ES512", "EdDSA"})
+
 
 class OidcConfigurationError(RuntimeError):
     pass
@@ -53,6 +60,12 @@ class OidcAuthenticator:
                 "OIDC authentication is enabled but issuer, audience, JWKS URL, "
                 "or allowed algorithms are not configured."
             )
+        algorithms = [a for a in self.settings.oidc_algorithm_values if a in ASYMMETRIC_ALGORITHMS]
+        if not algorithms:
+            raise OidcConfigurationError(
+                "BOSS_OIDC_ALLOWED_ALGORITHMS names no asymmetric algorithm "
+                f"(allowed: {', '.join(sorted(ASYMMETRIC_ALGORITHMS))}); 'none' and HS* are never used."
+            )
         try:
             signing_key = jwks_client_for_url(
                 str(self.settings.oidc_jwks_url)
@@ -60,7 +73,7 @@ class OidcAuthenticator:
             claims = jwt.decode(
                 token,
                 signing_key.key,
-                algorithms=list(self.settings.oidc_algorithm_values),
+                algorithms=algorithms,
                 audience=self.settings.oidc_audience,
                 issuer=self.settings.oidc_issuer,
                 options={"require": ["exp", "iss", "aud", "sub"]},
