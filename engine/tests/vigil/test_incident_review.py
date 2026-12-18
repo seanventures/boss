@@ -203,9 +203,9 @@ def test_ticket_location_from_configured_resource_type_only():
 
 def test_wrapped_multiselect_values_support_incident_regions_and_noc_attribution():
     cfg = {**CFG, "fields": {"affected_regions": "locations", "impacted_services": "affected"},
-           "service_names": ["Payments"]}
+           "service_names": ["Data plane"]}
     data = ticket()
-    data["fields"].update(locations={"value": ["West", "East"]}, affected={"value": ["Payments"]})
+    data["fields"].update(locations={"value": ["West", "East"]}, affected={"value": ["Data plane"]})
     issue = incident_evidence.from_jira(data, cfg)
     assert issue.region == "West East"
     assert "Service impacted" in issue.service_roles

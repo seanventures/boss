@@ -60,6 +60,17 @@ def _prepare_read_agents(connection: Any, project_id: str, actor: str) -> None:
             ensure_role(connection, project_id, role, actor=actor)
 
 
+def prepare_read_agents(connection: Any, org_id: str, *, actor: str = "boss") -> bool:
+    """The connector set-up's step: the Operations project's two read roles exist (so a person
+    can grant the connector to them). A write; never run from a read path. False when the org
+    has no Operations project yet."""
+    found = find(connection, org_id)
+    if found is None:
+        return False
+    _prepare_read_agents(connection, found["project_id"], actor)
+    return True
+
+
 def ensure(connection: Any, settings: Any, org_id: str, *, actor: str = "boss") -> dict[str, Any]:
     """The org's live Operations project, made when it has none."""
     from ..bootstrap import create_project
@@ -72,7 +83,9 @@ def ensure(connection: Any, settings: Any, org_id: str, *, actor: str = "boss") 
                        {"k": f"vigil.operations:{org_id}"})
     found = find(connection, org_id)
     if found is not None:
-        _prepare_read_agents(connection, found["project_id"], actor)
+        # A READ: an existing project is returned as it is (no role writes on every ensure);
+        # its read agents are prepared when it was made, or by the connector set-up
+        # (prepare_read_agents, from an MCP source's creation or Set up Operations).
         return found
     if connection.execute(text("SELECT 1 FROM orgs WHERE id = :o"), {"o": org_id}).first() is None:
         raise ValueError("That organization does not exist.")

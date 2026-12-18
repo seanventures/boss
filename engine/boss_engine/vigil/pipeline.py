@@ -367,6 +367,7 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
 
     skipped_signals: list[dict[str, str]] = []
     empty_signals: list[dict[str, str]] = []
+    capped_signals: list[dict[str, str]] = []
     signals = scope.get("signals") or []
     for index, sig in enumerate(signals, 1):
         # A scope written before duplicate ids became label-safe says "x~2": collect as "x__2"
@@ -416,6 +417,12 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
             attempt += 1
             if attempt < tries:
                 sleep(min(2.0 ** (attempt - 1), 8.0))
+        capped = (getattr(source, "capped", None) or {}).get(sq.id)
+        if capped and last is None:
+            # Read until the request cap: kept, and said so in coverage (signals_capped).
+            capped_signals.append({"signal": sq.id, "region": key, "reason": capped})
+            runlog.say(f"query {sq.id} · {capped}: the rest of its window was not read",
+                       level="warn", region=key)
         if last is not None:
             reason = getattr(last, "reason", "error")
             receipt = str(getattr(last, "receipt", "") or "")
@@ -434,6 +441,13 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
                            "detail": detail[:300],
                            "attempts": attempt, **({"receipt": receipt} if receipt else {})})
             if isinstance(last, SourceReconnectRequired):
+                # The rest use the same connector account: each is SKIPPED, and said so.
+                server = str(getattr(source, "name", "") or "the connector")
+                for rest in signals[index:]:
+                    skipped_signals.append({
+                        "signal": canonical_signal_id(rest.get("id")),
+                        "reason": f"reconnect required: {server}",
+                        "detail": "not read: the connector account must be reconnected"})
                 break  # Subsequent signals use the same connector account.
     # Pin the region on every series (a source that does not label it still answered for it).
     got = [s if s.key.region == key else replace_key(s, region=key) for s in got]
@@ -455,6 +469,7 @@ def collect_region(region: Mapping[str, Any], scope: Mapping[str, Any], source: 
     coverage = {"region": key, "status": status, "reason": reason, "series": len(rep),
                 "observed_events": events, "weekly_trends": trends, "baseline_series": len(base), "signals": len(scope.get("signals") or []),
                 "signals_failed": failed, "signals_skipped": skipped_signals,
+                "signals_capped": capped_signals,
                 "signals_empty": empty_signals,
                 "gap_buckets": gap_buckets,
                 "observed_samples": observed, "observed_signals": len(measured),

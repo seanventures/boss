@@ -50,7 +50,7 @@ font-size:12px}.scroll{overflow-x:auto}
 flex-wrap:wrap}.sev{font-weight:700}.tags span{display:inline-block;margin:2px 4px 2px 0;
 padding:0 6px;border-radius:4px;background:var(--bg);border:1px solid var(--line);font-size:12px}
 .spark{display:block;max-width:100%}.spark-line{fill:none;stroke:var(--spark);stroke-width:1.4}
-.spark-band{fill:var(--band);stroke:none}.spark-window{fill:var(--window)}
+.spark-band{fill:var(--band);stroke:none}.spark-window{fill:var(--window)}.spark-dot{fill:var(--spark);stroke:none}
 .spark-sev2{stroke:#d64545;stroke-width:1;stroke-dasharray:3 2}.spark-sev3{stroke:#d9822b;stroke-width:1;stroke-dasharray:3 2}
 .spark-empty{fill:var(--muted);font-size:11px}
 .banner{background:color-mix(in srgb,var(--watch) 18%,transparent);border:1px solid var(--watch);

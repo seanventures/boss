@@ -188,6 +188,12 @@ def create(connection: Any, org_id: str, body: Mapping[str, Any], *, actor: str,
     secret = body.get("secret_ref") or None
     config = check_config(connection, org_id, kind, body.get("config") or {}, secret,
                           resolve=resolve)
+    if kind == "mcp":
+        # Connecting an MCP metric source is the connector set-up: the read agents it is
+        # granted to exist from here (never written from a read path).
+        from . import operations
+
+        operations.prepare_read_agents(connection, org_id, actor=actor)
     sid = f"vs_{uuid.uuid4().hex[:16]}"
     try:
         with connection.begin_nested():

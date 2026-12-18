@@ -396,6 +396,13 @@ class GovernedSource(McpMetricSource):
         check = getattr(self.profile, "is_positive_event", None)
         return bool(check and check(signal))
 
+    #: At most this many reads (tool calls), and this many profile windows, for ONE signal in one
+    #: query_range. A profile whose requests or windows never end (a discovery answer that keeps
+    #: asking for more, a window plan without bound) stops here; what was read is kept and the
+    #: signal is recorded as capped (``capped``: signal id -> "request cap reached").
+    MAX_READS_PER_SIGNAL = 256
+    MAX_WINDOWS_PER_SIGNAL = 256
+
     def query_range(self, signal_query, start, end, step_s, dims=None):
         from .base import merge_chunks
 
@@ -406,6 +413,10 @@ class GovernedSource(McpMetricSource):
         log = runlog.current()
         next_update = 0.0
         reads = 0
+        self.capped = getattr(self, "capped", None) or {}
+        self.capped.pop(sq.id, None)
+        budget = {"reads": 0}
+        self._budget = budget
 
         def progress(batch, lo, hi):
             nonlocal next_update, reads
@@ -424,7 +435,10 @@ class GovernedSource(McpMetricSource):
             return self._query_window(sq, start, end, step_s, dims, progress)
         # Keep each returned grid at its native cadence, including hourly panels.
         parts = {}
-        for lo, hi in windows(sq, start, end, step_s):
+        for n, (lo, hi) in enumerate(windows(sq, start, end, step_s), 1):
+            if n > self.MAX_WINDOWS_PER_SIGNAL or sq.id in self.capped:
+                self.capped[sq.id] = "request cap reached"
+                break
             if not start <= lo <= hi <= end:
                 raise SourceBadQuery(f"{sq.id}: metric profile returned an invalid query window")
             chunk = self._query_window(sq, lo, hi, step_s, dims, progress)
@@ -444,7 +458,14 @@ class GovernedSource(McpMetricSource):
         # A discovery response can determine which request the profile yields next.
         todo = iter(self.profile.requests(sq, start, end, step_s, dims))
         splits = 0
+        budget = getattr(self, "_budget", None) or {"reads": 0}
         while (args := next(todo, None)) is not None:
+            if budget["reads"] >= self.MAX_READS_PER_SIGNAL:
+                # Past the cap: stop, keep what was read, and say so in coverage.
+                self.capped = getattr(self, "capped", None) or {}
+                self.capped[sq.id] = "request cap reached"
+                break
+            budget["reads"] += 1
             output = self._read(self.query_tool, args)
             payload = self.profile.series(output, args)
             items = payload.get("series") if isinstance(payload, dict) else payload
@@ -464,6 +485,8 @@ class GovernedSource(McpMetricSource):
             progress(got, start, end)
             parts.append(got)
         # A long range read in chunks is one series per key again.
+        if not parts:
+            return []
         if len(parts) == 1:
             return parts[0]
         by_cadence = {}

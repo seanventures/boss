@@ -1630,7 +1630,10 @@ def build_vigil_router(*, engine, settings: Callable[[], Any]) -> APIRouter:
         org = _org(request)
         try:
             with begin(engine) as c:
-                return {"project": operations.ensure(c, settings(), org, actor=_who(request))}
+                project = operations.ensure(c, settings(), org, actor=_who(request))
+                # Set up Operations is the connector set-up's explicit write: its read agents.
+                operations.prepare_read_agents(c, org, actor=_who(request))
+                return {"project": project}
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 

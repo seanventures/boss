@@ -55,8 +55,10 @@ def attach(doc, scope):
     for ident, s in signals.items():
         title = s.get("panel_title") or ident
         if names[title] > 1:
-            query = str(s.get("query") or "").strip()
-            target = query if query and len(query) <= 100 else s.get("ref_id") or ident
+            # Told apart by the panel's own target letter (or panel id), never by query text:
+            # a query can name hosts or tenants, and the title is published with the report.
+            target = (f"target {s['ref_id']}" if s.get("ref_id")
+                      else f"panel {s['panel_id']}" if s.get("panel_id") is not None else ident)
             title = f"{title} · {target}"
         titles[ident] = title
     collisions = Counter(titles.values())
