@@ -37,7 +37,7 @@ import re
 import threading
 import time
 from typing import Any, Callable, ContextManager, Optional
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -202,7 +202,136 @@ def mcp_allow_patterns(connection: Optional[Connection], project_id: Optional[st
     resolved_org = org_id or _org_id_for_project(connection, project_id)
     row = _read_org_allowlist_row(connection, resolved_org) if resolved_org else None
     raw = _loads(row.get("patterns"), []) if row is not None else []
-    return [str(p) for p in raw if isinstance(p, str)] if isinstance(raw, list) else []
+    patterns = [str(p) for p in raw if isinstance(p, str)] if isinstance(raw, list) else []
+    return list(dict.fromkeys([*patterns, *allowed_private_destinations(connection, project_id)]))
+
+
+def allowed_private_destinations(connection: Optional[Connection],
+                                 project_id: Optional[str]) -> list[str]:
+    """The private addresses a person (or the upgrade) allowed for this project's enabled
+    servers: ``scheme://host:port`` each (mcp_servers.allowed_private_destination, audit C-03)."""
+    if connection is None or not project_id:
+        return []
+    try:
+        with connection.begin_nested():
+            rows = connection.execute(text(
+                "SELECT DISTINCT allowed_private_destination FROM mcp_servers "
+                "WHERE project_id = :p AND enabled AND allowed_private_destination IS NOT NULL"),
+                {"p": project_id}).scalars().all()
+    except Exception:  # noqa: BLE001 — a minimal stub without the column allows nothing extra
+        return []
+    return [str(r) for r in rows if r]
+
+
+class McpPrivateAddressRefused(McpServerError):
+    """The address is cloud metadata: no person and no upgrade may allow it."""
+
+
+def allow_private_destination(connection: Connection, project_id: str, server_id: str,
+                              url: str, *, actor: str, reason: str) -> Optional[str]:
+    """Allow this server's private address (``scheme://host:port``) for the SSRF guard, with an
+    audit event. None when the address is public (nothing to allow). Cloud metadata is refused."""
+    from . import outbound_guard
+
+    kind = outbound_guard.destination_kind(url)
+    if kind == "metadata":
+        raise McpPrivateAddressRefused(
+            f"{url} is a cloud metadata address; BOSS never calls it, so it cannot be allowed.")
+    if kind not in ("private", "unknown"):
+        return None
+    origin = outbound_guard.origin_of(url)
+    connection.execute(text(
+        "UPDATE mcp_servers SET allowed_private_destination = :o "
+        "WHERE id = :id AND project_id = :p"), {"o": origin, "id": server_id, "p": project_id})
+    emit_event(connection, project_id, "mcp.private_destination_allowed", actor, "mcp_server",
+               server_id, {"destination": origin, "reason": reason})
+    return origin
+
+
+def private_destination_of(connection: Connection, project_id: str,
+                           server_id: str) -> Optional[str]:
+    try:
+        with connection.begin_nested():
+            return connection.execute(text(
+                "SELECT allowed_private_destination FROM mcp_servers "
+                "WHERE id = :id AND project_id = :p"), {"id": server_id, "p": project_id}).scalar()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+#: system_state key: the one-time upgrade that kept existing private MCP servers working.
+UPGRADE_KEY = "mcp.private_destinations.upgrade_v1"
+
+
+def allow_existing_private_servers(engine: Any) -> dict[str, Any]:
+    """ONCE PER INSTALL, at the first boot with the SSRF guard (audit C-03): every enabled HTTP
+    MCP server ALREADY registered on a loopback/private address gets that address allowed, with
+    an audit event each — so an upgrade does not silently cut off a working server (a LAN
+    Grafana at host.docker.internal, a personal bridge on 127.0.0.1). Never a metadata address;
+    never BOSS's own built-ins (always allowed). A server added after this ran is NOT allowed
+    by it: a person allows it in Skills & MCP. Returns the record kept in system_state."""
+    from datetime import datetime, timezone
+
+    from ..db import begin
+    from .mcp_auth import internal_mcp_host_problem
+
+    with begin(engine) as connection:
+        claimed = connection.execute(text(
+            "INSERT INTO system_state (key, value, updated_at) VALUES (:k, CAST(:v AS JSONB), now()) "
+            "ON CONFLICT (key) DO NOTHING RETURNING key"),
+            {"k": UPGRADE_KEY, "v": json.dumps({"running": True})}).scalar()
+        if not claimed:
+            done = connection.execute(text("SELECT value FROM system_state WHERE key = :k"),
+                                      {"k": UPGRADE_KEY}).scalar()
+            return {**(_loads(done, {}) or {}), "ran_now": False}
+        rows = connection.execute(text(
+            "SELECT id, project_id, name, url, transport FROM mcp_servers "
+            "WHERE enabled AND allowed_private_destination IS NULL ORDER BY created_at")).mappings().all()
+        allowed: list[dict[str, Any]] = []
+        refused: list[dict[str, Any]] = []
+        for row in rows:
+            url = str(row["url"] or "")
+            if str(row["transport"] or "") == "stdio" or url.startswith("stdio://") or \
+                    internal_mcp_host_problem(url) is not None:
+                continue
+            try:
+                origin = allow_private_destination(
+                    connection, row["project_id"], row["id"], url, actor="boss-upgrade",
+                    reason="registered before the SSRF guard (security audit C-03); kept working "
+                           "on upgrade")
+            except McpPrivateAddressRefused:
+                refused.append({"project_id": row["project_id"], "server_id": row["id"],
+                                "name": row["name"]})
+                emit_event(connection, row["project_id"], "mcp.private_destination_refused",
+                           "boss-upgrade", "mcp_server", row["id"],
+                           {"reason": "cloud metadata address; never allowed"})
+                continue
+            if origin:
+                allowed.append({"project_id": row["project_id"], "server_id": row["id"],
+                                "name": row["name"], "destination": origin})
+        record = {"ran_at": datetime.now(timezone.utc).isoformat(), "allowed": allowed,
+                  "refused_metadata": refused}
+        connection.execute(text(
+            "UPDATE system_state SET value = CAST(:v AS JSONB), updated_at = now() WHERE key = :k"),
+            {"k": UPGRADE_KEY, "v": json.dumps(record)})
+    return {**record, "ran_now": True}
+
+
+def upgrade_notice(connection: Connection, project_id: str) -> Optional[dict[str, Any]]:
+    """For Skills & MCP: how many of THIS project's servers the upgrade allowed, or None."""
+    try:
+        with connection.begin_nested():
+            value = connection.execute(text("SELECT value FROM system_state WHERE key = :k"),
+                                       {"k": UPGRADE_KEY}).scalar()
+    except Exception:  # noqa: BLE001
+        return None
+    record = _loads(value, {}) or {}
+    mine = [a for a in record.get("allowed") or [] if a.get("project_id") == project_id]
+    if not mine:
+        return None
+    return {"count": len(mine), "at": record.get("ran_at"),
+            "servers": [{"server_id": a["server_id"], "name": a["name"],
+                         "destination": a["destination"]} for a in mine]}
 
 
 def enforce_mcp_url_allowlist(
@@ -1223,6 +1352,7 @@ def register_mcp_server(
     tool_policy: Optional[dict[str, str]] = None,
     settings: Any = None,
     _seed: bool = False,
+    allow_private_address: bool = False,
 ) -> dict:
     """``_seed`` is BOSS's own seed (ensure_mcp_server: built-ins, the AML/DQ samples) and is the
     ONLY exemption from the internal-host refusal. It is a code path, never a value a caller
@@ -1294,6 +1424,11 @@ def register_mcp_server(
         server_id,
         {"name": name, "url": url, "risk_tier": int(risk_tier)},
     )
+    if allow_private_address and transport != "stdio":
+        # "ALLOW THIS PRIVATE ADDRESS" (Skills & MCP, audit C-03): the person adding the server
+        # allows its loopback/LAN address for the SSRF guard; audited; never cloud metadata.
+        allow_private_destination(connection, project_id, server_id, url, actor=actor,
+                                  reason="allowed by the person who added the server")
     # OPERATION VIGIL (v1.5.3): a server registered in the Operations project is given to Vigil's
     # agents, and the person registering it gets their standing delegation (vigil/access.py).
     from ..vigil import access as _vigil_access
@@ -1444,6 +1579,19 @@ def update_mcp_server(
         if not same_destination(str(current["url"] or ""), url):
             raise McpServerError("Paste the token again: a saved token is only sent to the "
                                  "server it was saved for.")
+    if url_changed:
+        from . import outbound_guard
+
+        if outbound_guard.origin_of(url) != outbound_guard.origin_of(str(current["url"] or "")):
+            # AN ALLOWED PRIVATE ADDRESS STAYS WITH THE ADDRESS (audit C-03): re-pointed
+            # elsewhere, the server is judged afresh.
+            try:
+                with connection.begin_nested():
+                    connection.execute(text(
+                        "UPDATE mcp_servers SET allowed_private_destination = NULL "
+                        "WHERE id = :id AND project_id = :p"), {"id": server_id, "p": project_id})
+            except Exception:  # noqa: BLE001 — a stub without the column
+                pass
     if url_changed and transport != "stdio":
         from .env_refs import same_destination
 
@@ -1869,7 +2017,8 @@ def _remember_key(project_id: str, url: str, auth: dict[str, Any]) -> str:
 
 def test_entered(settings: Any, connection: Optional[Connection], project_id: str, url: str,
                  auth: Optional[dict[str, Any]], *, timeout: float = 15.0,
-                 remember: bool = False) -> dict[str, Any]:
+                 remember: bool = False, allow_private: bool = False,
+                 known_allowed: Optional[list[str]] = None) -> dict[str, Any]:
     """Probe the URL and sign-in an operator TYPED, before anything is stored (Save & test).
 
     The token is used for this one call and dropped; nothing is written. `remember` keeps the
@@ -1895,14 +2044,36 @@ def test_entered(settings: Any, connection: Optional[Connection], project_id: st
         headers["Authorization"] = f"Bearer {secret}"
     elif secret and checked["type"] == "header":
         headers[str(checked["header_name"])] = secret
-    found = probe(settings, url, timeout=timeout, headers=headers,
-                  allow_patterns=mcp_allow_patterns(connection, project_id))
+    from . import outbound_guard
+    from .mcp_auth import mcp_destination_allowed
+
+    allowed = [*mcp_allow_patterns(connection, project_id), *(known_allowed or [])]
+    kind = "public" if transport == "stdio" else outbound_guard.destination_kind(url)
+    if allow_private and kind == "private":
+        allowed = [*allowed, outbound_guard.origin_of(url)]
+    found = probe(settings, url, timeout=timeout, headers=headers, allow_patterns=allowed)
     if remember:
         remember_probe(project_id, url, checked, found)
+    # SAY WHEN IT IS A PRIVATE ADDRESS NOBODY ALLOWED YET, so the Add-server sheet can offer
+    # "Allow this private address" instead of an env file edit.
+    needs_allow = (kind == "private" and not found["reachable"]
+                   and not mcp_destination_allowed(url, allowed)
+                   and not outbound_guard.allowed_by_operator(
+                       urlsplit(url).hostname or "", _port_of(url)))
     return {"ok": bool(found["reachable"]),
             "tools": [{"name": t["name"], "description": t["description"]}
                       for t in found["tools"]],
-            "latency_ms": found.get("latency_ms") or 0, "error": found["error"]}
+            "latency_ms": found.get("latency_ms") or 0, "error": found["error"],
+            "private_address": needs_allow,
+            "metadata_address": kind == "metadata"}
+
+
+def _port_of(url: str) -> Optional[int]:
+    try:
+        parts = urlsplit(url)
+        return parts.port or (443 if (parts.scheme or "").lower() == "https" else 80)
+    except ValueError:
+        return None
 
 
 def record_reachability(

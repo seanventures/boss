@@ -5,7 +5,7 @@
  */
 import { stepUpCode } from "./api-error";
 import { apiWrite, stepUpRetrySentence } from "./api-write";
-import type { Ability, CrewTest, GrantResult, Kit, McpCatalogueEntry, McpTestResult, TestResult } from "./kit-types";
+import type { Ability, CrewTest, GrantResult, Kit, McpCatalogueEntry, McpTestResult, McpUpgradeNotice, TestResult } from "./kit-types";
 
 export type Result<T> = { ok: true; data: T } | { ok: false; error: string; field?: string | null; status?: number;
   /** The API asked for a fresh second factor and it was not given (R5-3): the caller names its own action. */
@@ -91,10 +91,10 @@ export const mcpApi = {
   syncWorkstation: (projectId: string, actor: string) => write<{ items: McpInventoryEntry[] }>("/api/mcp",
     { action: "sync_workstation", project_id: projectId, actor }, "Sync MCP"),
   list: (projectId: string, check: "none" | "stale" | "now" = "none", serverId?: string) =>
-    read<{ items: McpServer[] }>(`/api/mcp?project_id=${enc(projectId)}&check=${check}${serverId ? "&server_id=" + enc(serverId) : ""}`),
+    read<{ items: McpServer[]; private_allowed_on_upgrade?: McpUpgradeNotice | null }>(`/api/mcp?project_id=${enc(projectId)}&check=${check}${serverId ? "&server_id=" + enc(serverId) : ""}`),
   catalogue: (projectId: string) => read<{ items: McpCatalogueEntry[] }>(`/api/mcp?view=catalogue&project_id=${enc(projectId)}`),
-  test: (projectId: string, actor: string, url: string, auth: McpAuthInput | null) =>
-    write<McpTestResult>("/api/mcp", { action: "test", project_id: projectId, actor, url, auth }, "Test connection", "test the connection"),
+  test: (projectId: string, actor: string, url: string, auth: McpAuthInput | null, allowPrivate = false) =>
+    write<McpTestResult>("/api/mcp", { action: "test", project_id: projectId, actor, url, auth, allow_private: allowPrivate }, "Test connection", "test the connection"),
   register: (projectId: string, actor: string, server: Record<string, unknown>) =>
     write<McpServer>("/api/mcp", { action: "register", project_id: projectId, actor, server }, "Add server", "add a server"),
   update: (projectId: string, actor: string, serverId: string, changes: Record<string, unknown>) =>

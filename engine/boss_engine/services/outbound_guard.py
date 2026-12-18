@@ -217,6 +217,11 @@ class GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def _open_url(request: Any, timeout: float, handlers: list[Any]) -> Any:
+    """The one place a guarded urllib request is sent. Tests replace this."""
+    return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
+
+
 def guarded_urlopen(request: Any, *, timeout: float, allow: Optional[Callable[[str], bool]] = None,
                     purpose: str = "this destination", context: Any = None) -> Any:
     """``urllib.request.urlopen`` with the guard on the first URL and on every redirect."""
@@ -225,4 +230,50 @@ def guarded_urlopen(request: Any, *, timeout: float, allow: Optional[Callable[[s
     handlers: list[Any] = [GuardedRedirectHandler(allow=allow, purpose=purpose)]
     if context is not None:
         handlers.append(urllib.request.HTTPSHandler(context=context))
-    return urllib.request.build_opener(*handlers).open(request, timeout=timeout)
+    return _open_url(request, timeout, handlers)
+
+
+# ── what kind of destination a URL is (for upgrades and the console; no allowlists) ─────────
+
+
+def origin_of(url: str) -> str:
+    """``scheme://host:port`` of ``url`` (the grain a private destination is allowed at)."""
+    parts = urlsplit(str(url or "").strip())
+    scheme = (parts.scheme or "").lower()
+    host = (parts.hostname or "").lower().rstrip(".")
+    try:
+        port = parts.port or (443 if scheme == "https" else 80)
+    except ValueError:
+        port = 443 if scheme == "https" else 80
+    shown = f"[{host}]" if ":" in host else host
+    return f"{scheme}://{shown}:{port}"
+
+
+def destination_kind(url: str) -> str:
+    """"metadata", "private" (loopback, private, link-local …), "public", or "unknown" (a name
+    that does not resolve here). Judged on every address, with no allowlist applied. An
+    unresolvable internal-looking name (``host.docker.internal`` outside Docker, ``*.local``)
+    counts as private."""
+    parts = urlsplit(str(url or "").strip())
+    host = (parts.hostname or "").lower().rstrip(".")
+    if not host:
+        return "unknown"
+    if host in METADATA_NAMES:
+        return "metadata"
+    literal = _ip(host)
+    if literal is not None:
+        addresses = [str(literal)]
+    else:
+        try:
+            port = parts.port or (443 if (parts.scheme or "").lower() == "https" else 80)
+        except ValueError:
+            port = 80
+        try:
+            addresses = _resolve(host, port)
+        except (OSError, UnicodeError):
+            addresses = []
+        if not addresses:
+            return "private" if internal_looking(host) else "unknown"
+    if any(is_metadata(a) for a in addresses):
+        return "metadata"
+    return "public" if all(is_public(a) for a in addresses) else "private"

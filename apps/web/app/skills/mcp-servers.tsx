@@ -15,7 +15,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { formatDateTime } from "../../lib/datetime";
 import { ArrowClockwise, CheckCircle, DotsThree, DownloadSimple, PencilSimple, Plugs, Plus, ShareNetwork, Trash, UploadSimple, Warning, X } from "@phosphor-icons/react";
 
-import type { Ability } from "../../lib/kit-types";
+import type { Ability, McpUpgradeNotice } from "../../lib/kit-types";
 import { mcpApi, type CrewMember, type McpServer } from "../../lib/kit-api";
 import { showToast } from "../client-forms";
 import { HolderStack, StatusPill } from "./ability-card";
@@ -44,6 +44,7 @@ export function McpServersSection({ projectId, actor, crew, abilities, query, op
   onKitChanged: () => void;
 }) {
   const [servers, setServers] = useState<McpServer[] | null>(null);
+  const [upgraded, setUpgraded] = useState<McpUpgradeNotice | null>(null);
   const [error, setError] = useState<{ text: string; status: number } | null>(null);
   const [testing, setTesting] = useState<Set<string>>(new Set());
   // WHAT THE LAST TEST SAID, ON THE ROW (re-walk 5, R5-4: Test only re-read the list; a toast can
@@ -66,6 +67,7 @@ export function McpServersSection({ projectId, actor, crew, abilities, query, op
     if (mine !== seq.current) return null;
     if (!r.ok) { setError({ text: r.error, status: r.status ?? 0 }); return null; }
     setServers(r.data.items);
+    setUpgraded(r.data.private_allowed_on_upgrade ?? null);
     setError(null);
     return r.data.items;
   }, [projectId]);
@@ -152,6 +154,14 @@ export function McpServersSection({ projectId, actor, crew, abilities, query, op
           ) : null}
         </span>
       </header>
+      {upgraded?.count ? (
+        <div className="kit-note" role="status" data-testid="kit-mcp-upgrade-notice"
+             data-tip={upgraded.servers.map((s) => `${s.name}: ${s.destination}`).join("\n")}>
+          <Warning size={14} aria-hidden="true" />
+          {upgraded.count} existing {upgraded.count === 1 ? "server was" : "servers were"} allowlisted on upgrade
+          <span className="kit-faint">· private addresses kept working; new ones need “Allow this private address”</span>
+        </div>
+      ) : null}
 
       {error ? (
         <ReadFailure testId="kit-mcp-error" retryTestId="kit-mcp-retry" problem={error} onRetry={() => void load("none")} />

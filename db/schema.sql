@@ -3171,6 +3171,12 @@ CREATE TABLE IF NOT EXISTS mcp_inventory_entries (
   PRIMARY KEY (project_id, source, name)
 );
 ALTER TABLE mcp_inventory_entries ADD COLUMN IF NOT EXISTS properties JSONB NOT NULL DEFAULT '{}'::jsonb;
+-- A PRIVATE ADDRESS SOMEBODY ALLOWED (security audit C-03, services/outbound_guard.py): the
+-- `scheme://host:port` the SSRF guard lets this server's calls reach although it is loopback or
+-- LAN. Set by the person adding the server ("Allow this private address") or, once, by the
+-- upgrade for servers registered before the guard. NULL: nothing private is allowed. Never
+-- cloud metadata. Cleared when the server is re-pointed elsewhere.
+ALTER TABLE mcp_servers ADD COLUMN IF NOT EXISTS allowed_private_destination TEXT;
 CREATE INDEX IF NOT EXISTS idx_mcp_servers_project ON mcp_servers(project_id, enabled);
 -- ONE NAME, ONE SERVER. The agent loop namespaces tools by the server's NAME, so a second
 -- server with the same name silently replaced the first's tools; a double-pressed Register was

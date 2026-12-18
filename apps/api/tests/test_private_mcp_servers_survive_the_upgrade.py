@@ -1,0 +1,133 @@
+"""Security audit C-03, the upgrade: the SSRF guard must not silently cut off a working server.
+
+A server registered before the guard on a loopback/LAN address — the operator's Grafana MCP at
+http://host.docker.internal:8001/mcp, a personal bridge on 127.0.0.1 — is allowed ONCE at the first
+boot with the guard, with an audit event, and Skills & MCP says how many. A private server added
+AFTER the upgrade is refused until a person allows it ("Allow this private address"), and a cloud
+metadata address is never allowed by anything.
+"""
+from __future__ import annotations
+
+import uuid
+
+import pytest
+from sqlalchemy import text
+
+from boss_engine.services import mcp_registry, outbound_guard
+from boss_engine.services.mcp_client import MCPCallFailed, MCPClient, allowing
+
+PROJECT = "boss-dogfood"
+ADDRESSES = {"host.docker.internal": ["192.168.65.254"], "new-lan.example.com": ["10.0.0.9"],
+             "public.example.com": ["93.184.216.34"]}
+
+
+@pytest.fixture(autouse=True)
+def _world(monkeypatch, engine):
+    monkeypatch.setattr(outbound_guard, "TEST_LOOPBACK_ALLOWED", False)
+    monkeypatch.setattr(outbound_guard, "_resolve",
+                        lambda host, port: ADDRESSES.get(host) or (_ for _ in ()).throw(OSError(host)))
+    monkeypatch.delenv("BOSS_MCP_URL_ALLOWLIST", raising=False)
+    from boss_engine.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "outbound_allow_private", "")
+    with engine.begin() as c:
+        c.execute(text("DELETE FROM system_state WHERE key = :k"), {"k": mcp_registry.UPGRADE_KEY})
+    yield
+    with engine.begin() as c:
+        c.execute(text("DELETE FROM system_state WHERE key = :k"), {"k": mcp_registry.UPGRADE_KEY})
+
+
+def _existing(engine, url: str) -> str:
+    """A server as an older release stored it: no allowance column set."""
+    sid = f"mcp_{uuid.uuid4().hex[:10]}"
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO mcp_servers (id, project_id, name, url, transport, enabled) "
+                       "VALUES (:id, :p, :n, :u, 'http', true)"),
+                  {"id": sid, "p": PROJECT, "n": f"old-{sid}", "u": url})
+    return sid
+
+
+def _guard(engine, url: str) -> None:
+    with engine.begin() as c:
+        patterns = mcp_registry.mcp_allow_patterns(c, PROJECT)
+    allowing(MCPClient(object()), patterns)._guard(url)  # type: ignore[arg-type]
+
+
+def test_an_existing_private_server_still_works_after_the_upgrade(engine, client):
+    grafana = _existing(engine, "http://host.docker.internal:8001/mcp")
+    metadata = _existing(engine, "http://169.254.169.254/latest/meta-data/")
+    public = _existing(engine, "https://public.example.com/mcp")
+
+    done = mcp_registry.allow_existing_private_servers(engine)
+    assert done["ran_now"] is True
+    allowed = {a["server_id"]: a["destination"] for a in done["allowed"]}
+    assert allowed.get(grafana) == "http://host.docker.internal:8001"
+    assert public not in allowed and metadata not in allowed
+    assert metadata in {r["server_id"] for r in done["refused_metadata"]}
+
+    _guard(engine, "http://host.docker.internal:8001/mcp")          # still reachable
+    with pytest.raises(MCPCallFailed):
+        _guard(engine, "http://host.docker.internal:5432/")          # not another port
+    with pytest.raises(MCPCallFailed, match="metadata"):
+        _guard(engine, "http://169.254.169.254/latest/meta-data/")
+
+    with engine.begin() as c:
+        audited = c.execute(text(
+            "SELECT count(*) FROM events WHERE event_type = 'mcp.private_destination_allowed' "
+            "AND entity_id = :id AND actor = 'boss-upgrade'"), {"id": grafana}).scalar()
+    assert audited == 1
+
+    # Skills & MCP says so.
+    listed = client.get("/v1/mcp/servers", params={"project_id": PROJECT})
+    assert listed.status_code == 200, listed.text
+    notice = listed.json()["private_allowed_on_upgrade"]
+    assert notice and notice["count"] >= 1
+    assert grafana in {s["server_id"] for s in notice["servers"]}
+    row = next(i for i in listed.json()["items"] if i["id"] == grafana)
+    assert row["private_destination"] == "http://host.docker.internal:8001"
+
+
+def test_it_runs_once_so_a_server_added_later_is_not_allowed_by_it(engine):
+    mcp_registry.allow_existing_private_servers(engine)
+    later = _existing(engine, "http://new-lan.example.com:9000/mcp")
+    again = mcp_registry.allow_existing_private_servers(engine)
+    assert again["ran_now"] is False
+    with engine.begin() as c:
+        assert mcp_registry.private_destination_of(c, PROJECT, later) is None
+    with pytest.raises(MCPCallFailed):
+        _guard(engine, "http://new-lan.example.com:9000/mcp")
+
+
+def test_a_new_private_server_is_refused_until_a_person_allows_it(engine, client):
+    mcp_registry.allow_existing_private_servers(engine)
+    url = "http://new-lan.example.com:9100/mcp"
+    tested = client.post("/v1/mcp/servers/test",
+                         json={"project_id": PROJECT, "actor": "ceo", "url": url})
+    assert tested.status_code == 200, tested.text
+    assert tested.json()["ok"] is False
+    assert tested.json()["private_address"] is True           # the sheet offers "Allow…"
+
+    name = f"lan-{uuid.uuid4().hex[:6]}"
+    plain = client.post("/v1/mcp/servers", json={"project_id": PROJECT, "actor": "ceo",
+                                                 "name": name, "url": url})
+    assert plain.status_code == 201, plain.text
+    with pytest.raises(MCPCallFailed):
+        _guard(engine, url)
+
+    allowed = client.post("/v1/mcp/servers", json={"project_id": PROJECT, "actor": "ceo",
+                                                   "name": name + "-ok", "url": url,
+                                                   "allow_private_address": True})
+    assert allowed.status_code == 201, allowed.text
+    _guard(engine, url)
+    with engine.begin() as c:
+        assert c.execute(text(
+            "SELECT count(*) FROM events WHERE event_type = 'mcp.private_destination_allowed' "
+            "AND entity_id = :id"), {"id": allowed.json()["id"]}).scalar() == 1
+
+
+def test_no_one_can_allow_a_metadata_address(client):
+    r = client.post("/v1/mcp/servers", json={
+        "project_id": PROJECT, "actor": "ceo", "name": f"meta-{uuid.uuid4().hex[:6]}",
+        "url": "http://169.254.169.254/latest/", "allow_private_address": True})
+    assert r.status_code == 422, r.text
+    assert "metadata" in r.text

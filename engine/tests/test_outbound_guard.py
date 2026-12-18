@@ -250,3 +250,39 @@ def test_a_secret_store_never_calls_metadata(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", no_urlopen)
     with pytest.raises(SecretStoreUnreachable, match="metadata"):
         VaultKvBackend("http://169.254.169.254", "t").get("k")
+
+
+def test_a_secret_store_redirect_is_checked_too(monkeypatch):
+    """The store's first URL is the operator's; a redirect it answers with is judged afresh."""
+    from boss_engine.services.secret_backends import SecretStoreUnreachable, VaultKvBackend
+
+    _resolves(monkeypatch, {"vault.example.com": ["93.184.216.34"]})
+
+    def opener(request, timeout, handlers):
+        redirect = next(h for h in handlers if isinstance(h, og.GuardedRedirectHandler))
+        redirect.redirect_request(request, None, 307, "Temporary Redirect", {},
+                                  "http://169.254.169.254/latest/meta-data/")
+        raise AssertionError("the redirect should have been refused")
+
+    monkeypatch.setattr(og, "_open_url", opener)
+    with pytest.raises(SecretStoreUnreachable, match="metadata"):
+        VaultKvBackend("https://vault.example.com", "t").get("k")
+
+
+@pytest.mark.parametrize("url,kind", [
+    ("http://host.docker.internal:8001/mcp", "private"),
+    ("http://10.1.2.3/", "private"),
+    ("http://169.254.169.254/", "metadata"),
+    ("https://public.example.com/", "public"),
+    ("https://nowhere.example.com/", "unknown"),
+    ("http://printer.local/", "private"),          # does not resolve, internal-looking
+])
+def test_what_kind_of_destination_a_url_is(monkeypatch, url, kind):
+    _resolves(monkeypatch, {"host.docker.internal": ["192.168.65.254"],
+                            "public.example.com": ["93.184.216.34"]})
+    assert og.destination_kind(url) == kind
+
+
+def test_an_allowed_private_destination_is_scheme_host_and_port():
+    assert og.origin_of("http://host.docker.internal:8001/mcp") == "http://host.docker.internal:8001"
+    assert og.origin_of("https://Grafana.LAN/mcp") == "https://grafana.lan:443"

@@ -1518,6 +1518,23 @@ def transport_auth_off_warning() -> Optional[str]:
             f"Per-route identity checks run in BOSS_AUTHZ_MODE={settings.authz_mode}.")
 
 
+def _keep_existing_private_mcp_servers_working() -> None:
+    """THE UPGRADE STEP FOR THE SSRF GUARD (audit C-03, mcp_registry.allow_existing_private_servers):
+    once per install, every enabled MCP server already registered on a loopback/LAN address is
+    allowed, audited, so the upgrade does not silently cut it off. Never fails the boot."""
+    try:
+        from boss_engine.services.mcp_registry import allow_existing_private_servers
+
+        done = allow_existing_private_servers(engine)
+        if done.get("ran_now"):
+            allowed, refused = done.get("allowed") or [], done.get("refused_metadata") or []
+            print(f"[upgrade] {len(allowed)} existing MCP server(s) on a private address were "
+                  "allowlisted so they keep working (security audit C-03); see Skills & MCP"
+                  + (f"; {len(refused)} on a cloud metadata address were NOT" if refused else ""))
+    except Exception as exc:  # noqa: BLE001 — a boot step that cannot run says so and moves on
+        print(f"[upgrade] could not check existing MCP servers' addresses: {type(exc).__name__}")
+
+
 def _warn_when_transport_auth_is_off() -> None:
     warning = transport_auth_off_warning()
     if warning:
@@ -1543,6 +1560,7 @@ async def lifespan(app: FastAPI):
 async def _lifespan(_: FastAPI, held: list):
     settings.artifact_root.mkdir(parents=True, exist_ok=True)
     _warn_when_transport_auth_is_off()
+    _keep_existing_private_mcp_servers_working()
     # THE PREVIEW ORIGIN (apps/api/app/preview_origin.py): previews on their own port, never the
     # console's origin. Only when apps/api/serve.py asked (one server process); the task ends
     # with this event loop.
@@ -7598,10 +7616,16 @@ def list_mcp(project_id: str, check: Literal["none", "stale", "now"] = "none",
     else:
         items = servers_with_tools(lambda: begin(engine), get_settings(), project_id,
                                    max_age_seconds=0 if check == "now" else 60, server_id=server_id)
+    from boss_engine.services.mcp_registry import private_destination_of, upgrade_notice
+
     with begin(engine) as connection:
         for item in items:
             item["references"] = mcp_server_references(connection, project_id, item["id"])
-    return {"project_id": project_id, "items": items}
+            # The loopback/LAN address allowed for this server (audit C-03), or None.
+            item["private_destination"] = private_destination_of(connection, project_id,
+                                                                 item["id"])
+        notice = upgrade_notice(connection, project_id)
+    return {"project_id": project_id, "items": items, "private_allowed_on_upgrade": notice}
 
 
 from boss_engine.services.mcp_auth import internal_host_problem_in_body  # noqa: E402
@@ -7644,6 +7668,7 @@ def register_mcp(payload: McpServerRegisterRequest):
                 actor=payload.actor,
                 auth=payload.auth,
                 settings=get_settings(),
+                allow_private_address=payload.allow_private_address,
             )
             if payload.credential_policy == "per_user":
                 from boss_engine.services import connection_credentials

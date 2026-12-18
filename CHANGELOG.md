@@ -4,6 +4,12 @@ All notable changes to BOSS Community. The format follows [Keep a Changelog](htt
 
 ## [Unreleased]
 
+### Security
+
+- **API authentication is on by default everywhere** (security audit C-02). `BOSS_REQUIRE_API_AUTH` now defaults to true in code, `.env.example` and the Helm chart (`api.requireApiAuth`). **Helm installs: after this upgrade every `/v1` request needs a session, a key or a run token**; the chart's workers use vault-minted credentials, and any script or console you run yourself needs a key. `false` is a dev/test opt-out, and the API warns at startup.
+- **MCP servers and secret stores on private addresses go through one SSRF guard** (C-03). Cloud metadata is never reachable; loopback, LAN and link-local addresses are reachable only when allowed. **On upgrade, every enabled MCP server already registered on a private address (for example `http://host.docker.internal:8001/mcp`) is allowlisted once, with an audit event**, so it keeps working; Skills & MCP says how many, and the API log prints `[upgrade] N existing MCP server(s) on a private address were allowlisted`. A server added after the upgrade on a private address needs "Allow this private address" in Skills & MCP (or the MCP URL allowlist, or `BOSS_OUTBOUND_ALLOW_PRIVATE`).
+- The OAuth callback pages escape what they print and send a no-script CSP; every API HTML page without its own policy gets one (C-01).
+
 ### Changed
 
 - A build holds its heavy-build slot only while it works the machine (writing sessions, installs, tests, the app). While it designs and plans, the slot goes to the next build, and it takes it back in order. Waits for the slot count as queue time on every repair clock, and the build says what it waits for.

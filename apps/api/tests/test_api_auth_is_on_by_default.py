@@ -85,3 +85,21 @@ def test_with_transport_auth_on_a_stranger_is_refused_at_the_transport(enforced)
     client = enforced(True)
     r = client.get("/v1/channels?project_id=boss-dogfood")
     assert r.status_code in (401, 403, 503), (r.status_code, r.text[:300])
+
+
+def test_the_charts_callers_carry_a_credential_and_the_notes_say_so():
+    """With auth on, the chart's own caller of the API — the worker — must authenticate: it mints
+    short-lived credentials from the mounted master key. The chart ships no console. NOTES and the
+    README tell a Helm upgrader that /v1 now needs a credential."""
+    values = yaml.safe_load((ROOT / "deploy/helm/boss/values.yaml").read_text())
+    assert values["worker"]["ephemeralCredentials"] is True
+    worker = (ROOT / "deploy/helm/boss/templates/worker-deployment.yaml").read_text()
+    assert "BOSS_CONTROL_PLANE_URL" in worker and "masterKeyMountPath" in worker
+    configmap = (ROOT / "deploy/helm/boss/templates/configmap.yaml").read_text()
+    assert "BOSS_WORKER_EPHEMERAL_CREDENTIALS" in configmap and "BOSS_MASTER_KEY_FILE" in configmap
+    templates = {p.name for p in (ROOT / "deploy/helm/boss/templates").iterdir()}
+    assert not any("web" in n for n in templates), "a console in the chart would need a key too"
+    notes = (ROOT / "deploy/helm/boss/templates/NOTES.txt").read_text()
+    assert "API AUTHENTICATION IS" in notes and "requireApiAuth" in notes
+    readme = (ROOT / "deploy/helm/boss/README.md").read_text()
+    assert "API authentication is now ON for Helm installs" in readme

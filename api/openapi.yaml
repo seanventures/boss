@@ -63442,9 +63442,11 @@ paths:
       tags:
       - vigil
       summary: Test Source
-      description: 'One read-only range query over the last hour (the first signal imported from this
+      description: 'One read-only range query (the first signal imported from this source, else
 
-        source, else count(up)): how many series and points came back. Writes nothing to the
+        count(up)) over the hour before ``end`` (default now), or the ``start``-``end`` window
+
+        (at most 24 h): how many series and points came back. Writes nothing to the
 
         catalogue.'
       operationId: post_v1_vigil_sources_source_id_test_cd267a57
@@ -63455,6 +63457,14 @@ paths:
         schema:
           type: string
           title: Source Id
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/SourceTestBody'
+              - type: 'null'
+              title: Body
       responses:
         '200':
           description: Successful Response
@@ -113522,6 +113532,10 @@ components:
           type: string
           title: Actor
           default: system
+        allow_private_address:
+          type: boolean
+          title: Allow Private Address
+          default: false
       type: object
       required:
       - project_id
@@ -113616,6 +113630,10 @@ components:
             type: object
           - type: 'null'
           title: Auth
+        allow_private:
+          type: boolean
+          title: Allow Private
+          default: false
       type: object
       required:
       - project_id
@@ -130264,6 +130282,24 @@ components:
       - kind
       - locator
       title: SourcePreviewBody
+    SourceTestBody:
+      properties:
+        start:
+          anyOf:
+          - type: integer
+          - type: number
+          - type: string
+          - type: 'null'
+          title: Start
+        end:
+          anyOf:
+          - type: integer
+          - type: number
+          - type: string
+          - type: 'null'
+          title: End
+      type: object
+      title: SourceTestBody
     SourceUpdateBody:
       properties:
         project_id:
