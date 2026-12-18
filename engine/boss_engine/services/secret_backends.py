@@ -73,6 +73,18 @@ def _http_failure(store: str, method: str, path: str, code: int) -> SecretUnavai
     return SecretUnavailable(message)
 
 
+def _guard_store_url(url: str, store: str) -> None:
+    """The central SSRF guard (outbound_guard, audit C-03) on a secret store call. The store's
+    address is the operator's own install setting (BOSS_VAULT_ADDR, BOSS_INFISICAL_URL, …), so a
+    private or loopback store is allowed; cloud metadata and non-http(s) URLs never are."""
+    from . import outbound_guard
+
+    try:
+        outbound_guard.check_url(url, allow=lambda _u: True, purpose=f"the {store}")
+    except outbound_guard.OutboundRefused as refused:
+        raise SecretStoreUnreachable(str(refused)) from None
+
+
 class SecretBackend(Protocol):
     kind: str
 
@@ -203,6 +215,7 @@ class PlatformSecretStoreBackend:
             data=json.dumps(payload).encode() if payload is not None else None,
             headers={"X-Ops-Token": self._token,
                      **({"Content-Type": "application/json"} if payload is not None else {})})
+        _guard_store_url(req.full_url, "platform secret store")
         try:
             with urllib.request.urlopen(req, timeout=self._timeout) as resp:
                 body = resp.read().decode() or "{}"
@@ -304,6 +317,7 @@ class InfisicalBackend:
             url, method=method,
             data=json.dumps(payload).encode() if payload is not None else None,
             headers=headers)
+        _guard_store_url(req.full_url, "infisical")
         try:
             with urllib.request.urlopen(req, timeout=self._timeout) as resp:
                 body = resp.read().decode() or "{}"
@@ -628,6 +642,7 @@ class VaultKvBackend:
             data=json.dumps(payload).encode() if payload is not None else None,
             headers=self._headers(),
         )
+        _guard_store_url(req.full_url, "vault")
         try:
             with urllib.request.urlopen(req, timeout=self._timeout) as resp:
                 body = resp.read().decode() or "{}"

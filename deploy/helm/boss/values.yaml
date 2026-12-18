@@ -109,6 +109,9 @@ api:
   # several processes. Keep replicaCount x dbConnections + the workers' pools + ~25 under the
   # profile's Postgres max_connections (README "Database connections").
   dbConnections: ""
+  # Transport authentication for every /v1 request (BOSS_REQUIRE_API_AUTH). Keep it true: false is
+  # a dev/test opt-out only, and the API logs a warning at startup when it is off.
+  requireApiAuth: true
   port: 8000
   terminationGracePeriodSeconds: 60
   preStopSleepSeconds: 5

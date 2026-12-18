@@ -5,6 +5,7 @@ import { apiWrite } from "../../../lib/api-write";
 import { apiErrorText } from "../../../lib/api-error";
 import { IMPROVE_OPS as OPS, IMPROVE_READS as READS } from "../../../lib/improve-ops";
 import { rawRequestUrl } from "../../../lib/raw-request-url";
+import { ownEntry } from "../../../lib/own-key";
 
 /**
  * Improve BOSS, scorecards, experiments and the person's feedback, off the Server Action path.
@@ -18,7 +19,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
   const q = rawRequestUrl(req).searchParams;
-  const view = READS[q.get("view") || ""];
+  const view = ownEntry(READS, q.get("view") || "");
   if (!q.get("project_id")?.trim() || !view) {
     return NextResponse.json({ error: "project_id and a view are required" }, { status: 400 });
   }
@@ -51,7 +52,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   let body: Record<string, unknown>;
   try { body = await req.json(); } catch { return NextResponse.json({ error: "invalid JSON body" }, { status: 400 }); }
-  const op = OPS[String(body.op ?? "")];
+  const op = ownEntry(OPS, String(body.op ?? ""));
   if (!op) return NextResponse.json({ error: `op must be one of: ${Object.keys(OPS).join(", ")}` }, { status: 400 });
   try {
     const r = await apiWrite(`${API_URL}${op.path(body)}`, {

@@ -25,6 +25,7 @@ from .low_trust import Ledger, blocked, outside_origin, remember, sink_for_skill
 from .mcp_client import MCPClient
 from .mcp_registry import auth_headers
 from .mcp_registry import list_mcp_servers
+from .mcp_registry import mcp_allow_patterns
 from .role_governance import RoleGovernanceService
 from .model_routing import governed, project_chat_adapter
 from .openai_adapter import OpenAIAdapter, _usage_from_response  # noqa: F401
@@ -2539,7 +2540,8 @@ def _execute_approved(connection: Connection, settings: Settings, run: dict, run
                 tool = next(
                     (
                         item
-                        for item in MCPClient(settings).list_tools(
+                        for item in MCPClient(settings, allow_patterns=mcp_allow_patterns(
+                                connection, project_id)).list_tools(
                             server["url"], headers=auth_headers(
                                 connection, settings, project_id, server))
                         if item.get("name") == pending.get("tool_name")
@@ -3493,7 +3495,7 @@ class AgentStepToolSet:
         project_id = self.project_id = run["project_id"]
         self.task_id = run.get("task_id")
         finalize_ctx = run.get("finalize_ctx") or {}
-        mcp = MCPClient(settings)
+        mcp = MCPClient(settings, allow_patterns=mcp_allow_patterns(connection, project_id))
 
         # A BOUNDED RUN GETS NO NATIVE TOOLS AT ALL.
         #

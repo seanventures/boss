@@ -29,6 +29,9 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+# The journeys call the API in process with claimed actors and no credential, as they always have.
+# Transport auth is on by default (security audit C-02), so this gate opts out EXPLICITLY.
+os.environ.setdefault("BOSS_REQUIRE_API_AUTH", "false")
 
 import engines  # noqa: E402  (the world: Postgres, local GitHub, the scripted engine)
 from engines import FIXTURE, OWNER, CheckFailed, World, check  # noqa: E402

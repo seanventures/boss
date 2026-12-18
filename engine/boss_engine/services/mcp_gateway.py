@@ -641,7 +641,8 @@ class McpGateway:
 
     def _upstream_tools(self, grant: GatewayGrant, server_key: str) -> list[dict]:
         from .mcp_client import MCPClient
-        from .mcp_registry import McpUrlNotAllowed, auth_headers, enforce_mcp_url_allowlist
+        from .mcp_registry import (McpUrlNotAllowed, auth_headers, enforce_mcp_url_allowlist,
+                                   mcp_allow_patterns)
 
         with self._tx() as c:
             server = self._server_row(c, grant, server_key)
@@ -658,6 +659,7 @@ class McpGateway:
                 )
             except McpUrlNotAllowed:
                 return []
+            allowed = mcp_allow_patterns(c, grant.project_id, org_id=grant.org_id)
             try:
                 headers = auth_headers(c, self.settings(), grant.project_id, server)
             except Exception:  # noqa: BLE001 — listed from the registry instead
@@ -665,7 +667,8 @@ class McpGateway:
         tools: list[dict] = []
         if headers is not None:
             try:
-                tools = MCPClient(self.settings()).list_tools(server["url"], headers=headers)
+                tools = MCPClient(self.settings(), allow_patterns=allowed
+                                  ).list_tools(server["url"], headers=headers)
             except Exception as exc:  # noqa: BLE001 — the registry's last list stands in
                 log.info("mcp gateway: live tools/list failed for %s: %s", server_key,
                          type(exc).__name__)

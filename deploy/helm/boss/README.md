@@ -55,6 +55,9 @@ kubectl -n boss create secret generic boss-redis-credentials \
 
 ## 2. Install on a Stock Cluster
 
+API transport authentication is on (`api.requireApiAuth: true`, which sets `BOSS_REQUIRE_API_AUTH`).
+Keep it on: `false` is a dev/test opt-out only, and the API logs a warning at startup when it is off.
+
 ### Stock / Small Cluster Defaults (`values.yaml`)
 
 ```bash

@@ -194,6 +194,17 @@ def set_mcp_url_allowlist(
     return get_mcp_url_allowlist(connection, org_id)
 
 
+def mcp_allow_patterns(connection: Optional[Connection], project_id: Optional[str], *,
+                       org_id: Optional[str] = None) -> list[str]:
+    """The org's MCP URL allowlist patterns (BOSSAPP-1532), for the MCP client's SSRF guard
+    (MCPClient(allow_patterns=…), outbound_guard): a loopback or private server the org listed
+    is reachable; one it did not list is not. ``BOSS_MCP_URL_ALLOWLIST`` is read by the guard."""
+    resolved_org = org_id or _org_id_for_project(connection, project_id)
+    row = _read_org_allowlist_row(connection, resolved_org) if resolved_org else None
+    raw = _loads(row.get("patterns"), []) if row is not None else []
+    return [str(p) for p in raw if isinstance(p, str)] if isinstance(raw, list) else []
+
+
 def enforce_mcp_url_allowlist(
     connection: Optional[Connection],
     project_id: Optional[str],
@@ -1776,7 +1787,8 @@ def _annotation_hints(tool: dict[str, Any]) -> dict[str, Any]:
 
 
 def probe(settings: Any, url: str, *, timeout: float = PROBE_TIMEOUT_SECONDS,
-          headers: Optional[dict[str, str]] = None) -> dict[str, Any]:
+          headers: Optional[dict[str, str]] = None,
+          allow_patterns: Optional[list[str]] = None) -> dict[str, Any]:
     """Ask a server for its tools. Never raises: the answer is reachable or not, with why.
 
     `headers` is the server's sign-in (:func:`auth_headers`). The error is the server's own
@@ -1788,7 +1800,8 @@ def probe(settings: Any, url: str, *, timeout: float = PROBE_TIMEOUT_SECONDS,
 
     started = _time.monotonic()
     try:
-        tools = MCPClient(settings, timeout=timeout).list_tools(url, headers=headers) or []
+        tools = MCPClient(settings, timeout=timeout, allow_patterns=allow_patterns
+                          ).list_tools(url, headers=headers) or []
         return {"reachable": True, "tools": _tool_summary(tools), "error": None,
                 "latency_ms": int((_time.monotonic() - started) * 1000)}
     except Exception as error:  # noqa: BLE001 — the reason IS the result
@@ -1882,7 +1895,8 @@ def test_entered(settings: Any, connection: Optional[Connection], project_id: st
         headers["Authorization"] = f"Bearer {secret}"
     elif secret and checked["type"] == "header":
         headers[str(checked["header_name"])] = secret
-    found = probe(settings, url, timeout=timeout, headers=headers)
+    found = probe(settings, url, timeout=timeout, headers=headers,
+                  allow_patterns=mcp_allow_patterns(connection, project_id))
     if remember:
         remember_probe(project_id, url, checked, found)
     return {"ok": bool(found["reachable"]),
@@ -2204,6 +2218,7 @@ def servers_with_tools(
 
     personal_errors: dict[str, str] = {}
     found: dict[str, dict[str, Any]] = {}
+    allowed = mcp_allow_patterns(connection, project_id) if stale else []
     for server in stale:
         headers = signed.get(server["id"])
         if isinstance(headers, CredentialUnavailable) and server.get("credential_policy") != "shared":
@@ -2215,9 +2230,11 @@ def servers_with_tools(
             continue
         if server_id and server.get("credential_policy") == "per_user":
             found[server["id"]] = probe(settings, server["url"], headers=headers,
-                                        timeout=settings.mcp_personal_read_timeout_seconds)
+                                        timeout=settings.mcp_personal_read_timeout_seconds,
+                                        allow_patterns=allowed)
         else:
-            found[server["id"]] = probe(settings, server["url"], headers=headers)
+            found[server["id"]] = probe(settings, server["url"], headers=headers,
+                                        allow_patterns=allowed)
     if found:
         with begin() as connection:
             for sid, result in found.items():
@@ -2549,8 +2566,10 @@ def _call_tool_with_receipt(
                 ids = "run_id" in (server_policy.get("forward") or [])
                 forwarded = {**forwarded, **step_attempt.headers(forward_ids=ids)}
                 step_meta = {"meta": step_attempt.meta(forward_ids=ids)}
-            client = (MCPClient(settings, timeout=personal_read_timeout, call_timeout=personal_read_timeout)
-                      if personal_read_timeout else MCPClient(settings))
+            allowed = mcp_allow_patterns(connection, project_id)
+            client = (MCPClient(settings, timeout=personal_read_timeout, call_timeout=personal_read_timeout,
+                                allow_patterns=allowed)
+                      if personal_read_timeout else MCPClient(settings, allow_patterns=allowed))
             try:
                 output = client.call_tool(
                     server["url"], tool_name, inputs, headers=headers,
@@ -2572,7 +2591,8 @@ def _call_tool_with_receipt(
                     if left < 1:
                         raise PersonalReadDeferred("Timed out waiting for your connector. Finish any "
                                                    "open provider sign-in, then try again.")
-                    client = MCPClient(settings, timeout=left, call_timeout=left)
+                    client = MCPClient(settings, timeout=left, call_timeout=left,
+                                       allow_patterns=allowed)
                 try:
                     output = client.call_tool(
                         server["url"], tool_name, inputs, headers=headers,
@@ -2721,8 +2741,9 @@ def call_tool_unattended(
     if tool_policy(server, tool_name, _declared_tier(server, tool_name)) != "allow":
         # Nobody is present on this road to ask, so Ask is refused like Off.
         raise McpToolOff(f"Did not call {tool_name}: it is not set to run without asking.")
-    client = MCPClient(settings) if timeout is None else MCPClient(
-        settings, timeout=timeout, call_timeout=timeout)
+    allowed = mcp_allow_patterns(connection, project_id or server.get("project_id"), org_id=org_id)
+    client = MCPClient(settings, allow_patterns=allowed) if timeout is None else MCPClient(
+        settings, timeout=timeout, call_timeout=timeout, allow_patterns=allowed)
     # BOSS's own sign-in for a row it seeded (R5-2: bound to the row, never the URL). The
     # meeting crawl, the AML / DQ samples, service-desk incidents and the web-search key test
     # all call built-ins on this road.

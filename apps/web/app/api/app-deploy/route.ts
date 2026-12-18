@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { API_URL, authHeaders } from "../../../lib/client";
 import { apiWrite } from "../../../lib/api-write";
 import { apiErrorText } from "../../../lib/api-error";
+import { ownEntry } from "../../../lib/own-key";
 
 /**
  * The app card's deployment actions, off the Server-Action path.
@@ -72,7 +73,7 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "invalid JSON body" }, { status: 400 });
   }
-  const build = OPS[String(body.op ?? "")];
+  const build = ownEntry(OPS, String(body.op ?? ""));
   if (!build) {
     return NextResponse.json(
       { error: `unknown op: ${String(body.op)}. Expected one of ${Object.keys(OPS).join(", ")}` },

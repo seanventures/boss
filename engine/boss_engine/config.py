@@ -576,7 +576,11 @@ class Settings(BaseSettings):
     email_dev_inbox: str = Field(default="", alias="BOSS_EMAIL_DEV_INBOX")
     #: Where a browser opens the dev inbox (Mailpit's UI), for the console's "Open inbox".
     email_dev_inbox_url: str = Field(default="", alias="BOSS_EMAIL_DEV_INBOX_URL")
-    require_api_auth: bool = Field(default=False, alias="BOSS_REQUIRE_API_AUTH")
+    # TRANSPORT AUTHENTICATION ON BY DEFAULT (security audit C-02). Every /v1 request must carry a
+    # session, a key or a run token. Turning it off is an explicit dev/test opt-out
+    # (BOSS_REQUIRE_API_AUTH=false) that the API names in a startup warning; the identity guard
+    # (BOSS_AUTHZ_MODE=enforce) still refuses an unauthenticated caller on every declared route.
+    require_api_auth: bool = Field(default=True, alias="BOSS_REQUIRE_API_AUTH")
     # BOSS IDENTITY ENFORCEMENT (docs/product/IDENTITY.md §6.6, IDENTITY_BUILD.md §2.4).
     # off | shadow | enforce. ENFORCE BY DEFAULT: a deny is refused. Shadow (evaluate, record the
     # would-deny, refuse nothing) is an explicit, upgrade-time setting only, and identity posture
@@ -2018,6 +2022,9 @@ class Settings(BaseSettings):
     argon2_profile: str = Field(default="default", alias="BOSS_ARGON2_PROFILE")
     #: Hosts (comma-separated names or IPs) the identity outbound client may reach on a private
     #: address, e.g. a LAN Keycloak. Each use is audited. Everything else private is refused.
+    #: The central SSRF guard (services/outbound_guard.py: MCP servers, secret stores) reads it
+    #: too, with NO_PROXY's grammar (host, .suffix, *.suffix, IP, CIDR, :port), e.g.
+    #: `host.docker.internal:8001`. Cloud metadata is never reachable whatever it says.
     outbound_allow_private: str = Field(default="", alias="BOSS_OUTBOUND_ALLOW_PRIVATE")
     #: 32 bytes, base64: the HMAC key for CSRF tokens and hashed rate-limit identifiers. When
     #: unset it is derived from the vault master key; with neither, a per-process key is used.

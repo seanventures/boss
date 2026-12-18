@@ -23,6 +23,7 @@ import { readCapped } from "./read-capped";
 import { normalisePath } from "./identity/forward";
 import { directFetch } from "./direct-fetch";
 import { rawRequestUrl } from "./raw-request-url";
+import { guardRelayedHtml } from "./html-csp";
 
 export const MONITORING_BODY_CAP = 4 * 1024 * 1024;
 
@@ -97,5 +98,6 @@ export async function forwardMonitoring(req: Request, opts: { apiUrl: string; fe
     const v = upstream.headers.get(name);
     if (v) headers.set(name, v);
   }
+  guardRelayedHtml(headers);
   return new Response(upstream.body, { status: upstream.status, headers });
 }
