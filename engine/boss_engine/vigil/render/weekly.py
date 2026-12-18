@@ -140,11 +140,17 @@ def trend_reading(t):
                  else "Compare the week", "Panel unavailable"))
 
 
-def trends(doc):
+def trends(doc, *, graphical=False):
     rows = []
     for t in doc.get("weekly_trends", []):
         assessment, chart = trend_reading(t)
-        rows.append([e(t.get("signal_title") or t["signal"]), e(t["region"]),
+        label = e(t.get("signal_title") or t["signal"])
+        ident = anchor("trend", t["signal"], t["region"], t.get("service"))
+        if graphical and t.get("daily_means"):
+            from .sparkline import svg
+            chart = svg(list(range(7)), t["daily_means"], width=170, height=42,
+                        title="Report week, daily means of matched samples") + chart
+        rows.append([f'<span id="{ident}">{label}</span>', e(t["region"]),
                      e(assessment), e(f"{t['coverage']:.0%} paired coverage"), chart])
     return "<h2>Weekly trends</h2>" + table(("Metric", "Region", "What changed", "Coverage", "Grafana"),
         rows, "No comparable weekly measurements.")
@@ -202,12 +208,6 @@ def findings(doc, snapshot=None, *, storage=False):
             g["observations"].append(e(f["region"]) + " · The weekly pattern changed. " + window(f))
     for i, t in enumerate(doc.get("weekly_trends", []), 1):
         ref_metric[f"trend/{i}"] = t["signal"]
-        g = group(t["signal"], t.get("signal_title") or t["signal"])
-        g["regions"].add(t["region"])
-        if t.get("excursion_slots"):
-            g["rank"] = min(1, g["rank"])
-        assessment, chart = trend_reading(t)
-        g["observations"].append("<b>" + e(t["region"]) + "</b> · " + e(assessment) + " " + chart)
     alarms = set()
     filed = sorted(filings(doc), key=lambda t: (not t.get("reported_impact"), not t.get("reported_cause"), t["created_at"]))
     for t in filed:
@@ -238,14 +238,14 @@ def findings(doc, snapshot=None, *, storage=False):
         for story in review["stories"]:
             refs = (ref["ref"].split("/") for ref in story["sources"])
             metric = next((ref_metric[key] for parts in refs if (key := "/".join(parts[:2])) in ref_metric), None)
-            if metric is None:
+            if metric not in groups:
                 unassigned.append(story)
             else:
                 groups[metric]["stories"].append(story)
         review = {**review, "stories": unassigned}
     out = [analysis_html(review), "<h2>Anomalies by metric</h2>",
            "<p>Critical marks confirmed high-severity findings or measured alarms with Sev2 filings. "
-           "Investigate marks detector findings and changes outside the prior range. Monitor marks other weekly comparisons.</p>"]
+           "Investigate marks findings that warrant review. Week-over-week comparisons appear under Weekly trends.</p>"]
     for row in doc.get("observed_events", []):
         metric = row["signal"]
         g = group(metric, row.get("signal_title") or metric)
@@ -265,8 +265,11 @@ def findings(doc, snapshot=None, *, storage=False):
         for region, f in sorted(g["measured"].items()):
             expected = f.get("expected")
             comparison = " against an expected " + value_text(expected, f.get("unit")) if expected is not None else ""
-            out.append("<p><b>" + e(region) + "</b> · " + e(value_text(f["observed"], f.get("unit")) + comparison)
-                       + ". Confirmed change from " + window(f) + " through " + e(f.get("end")) + ".</p>")
+            measure = next((note for note in f.get("notes", []) if f.get("kind") == "threshold"
+                            and note.startswith("past the ")), None)
+            detail = measure or (value_text(f["observed"], f.get("unit")) + comparison)
+            out.append("<p><b>" + e(region) + "</b> · " + e(detail) + ". "
+                       + window(f) + " through " + e(f.get("end")) + ".</p>")
         out.extend("<p>" + obs + "</p>" for obs in g["observations"])
         if g["alerts"]:
             alerts = g["alerts"]
@@ -354,6 +357,13 @@ def incident_metrics(t, problems):
 
 def sev2(doc, *, graphical=True):
     rows = filings(doc)
+    coverage = doc.get("ticket_coverage") or {}
+    notes = coverage.get("notes") or []
+    verified = coverage.get("severity_search_complete") is True
+    if not any(t.get("severity") == 2 for t in doc.get("incidents", [])) and not verified:
+        return ("<h2>Weekly Sev2 triage</h2><p>Sev2 count unavailable. This run has no verified, "
+                "complete search of the service’s severity field for the report period.</p>"
+                + "".join("<p>" + e(n) + "</p>" for n in notes))
     families = {}
     regions = Counter({r["region"]: 0 for r in doc.get("regions", [])})
     from ..channels import CHANNELS, UNCLASSIFIED
@@ -374,7 +384,7 @@ def sev2(doc, *, graphical=True):
         key = (tuple(rules), title.casefold(), channel, t.get("provider"))
         families.setdefault(key, (title, []))[1].append(t)
     overlap = sum(t.get("severity") == 2 for t in doc.get("incidents", [])) - len(rows)
-    out = ['<h2>Weekly Sev2 triage</h2>' + f'<p>{len(rows)} scoped Sev2 tickets were filed during the report period. '
+    out = ['<h2>Weekly Sev2 triage</h2>' + f'<p>{len(rows)} scoped Sev2 filings were found in the reviewed records. '
            f'{overlap} additional Sev2 tickets overlap the period. Each filing counts once.</p>'
            + '<h3>Filings by region</h3>' + bars(regions, graphical) + '<h3>How the tickets were filed</h3>' + bars(channels, graphical)
            + '<p><b>High incoming traffic as a reported cause</b> · '
@@ -436,7 +446,7 @@ def region_targets(doc):
             add(reg, "Sev2", anchor("filing", t.get("provider"), t["key"]), t["key"])
     for t in doc.get("weekly_trends", []):
         if t.get("excursion_slots"):
-            add(t["region"], "Trend", anchor("metric", t["signal"]), t.get("signal_title") or t["signal"])
+            add(t["region"], "Trend", anchor("trend", t["signal"], t["region"], t.get("service")), t.get("signal_title") or t["signal"])
     return targets
 
 

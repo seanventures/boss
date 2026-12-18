@@ -47,6 +47,30 @@ def _free_slug(connection: Any, org_id: str) -> str:
     raise ValueError("no free slug for the Operations project")
 
 
+def _prepare_read_agents(connection: Any, project_id: str, actor: str) -> None:
+    # Connector grants are picked before the first dashboard import. Make the
+    # two read roles selectable without granting a server or a person's account.
+    from .agents import ROLES, ensure_role
+
+    existing = set(connection.execute(text(
+        "SELECT role_key FROM roles WHERE project_id = :p AND role_key IN "
+        "('vigil_validator', 'vigil_root_cause')"), {"p": project_id}).scalars())
+    for role in ("validator", "root_cause"):
+        if ROLES[role]["key"] not in existing:
+            ensure_role(connection, project_id, role, actor=actor)
+
+
+def prepare_read_agents(connection: Any, org_id: str, *, actor: str = "boss") -> bool:
+    """The connector set-up's step: the Operations project's two read roles exist (so a person
+    can grant the connector to them). A write; never run from a read path. False when the org
+    has no Operations project yet."""
+    found = find(connection, org_id)
+    if found is None:
+        return False
+    _prepare_read_agents(connection, found["project_id"], actor)
+    return True
+
+
 def ensure(connection: Any, settings: Any, org_id: str, *, actor: str = "boss") -> dict[str, Any]:
     """The org's live Operations project, made when it has none."""
     from ..bootstrap import create_project
@@ -59,6 +83,9 @@ def ensure(connection: Any, settings: Any, org_id: str, *, actor: str = "boss") 
                        {"k": f"vigil.operations:{org_id}"})
     found = find(connection, org_id)
     if found is not None:
+        # A READ: an existing project is returned as it is (no role writes on every ensure);
+        # its read agents are prepared when it was made, or by the connector set-up
+        # (prepare_read_agents, from an MCP source's creation or Set up Operations).
         return found
     if connection.execute(text("SELECT 1 FROM orgs WHERE id = :o"), {"o": org_id}).first() is None:
         raise ValueError("That organization does not exist.")
@@ -68,6 +95,7 @@ def ensure(connection: Any, settings: Any, org_id: str, *, actor: str = "boss") 
         actor=actor, entitlements=EntitlementBrokerService(settings),
         members=MemberDirectoryService(settings), specpack=SpecPackService(settings),
         project_type=TYPE, internal_type=True)
+    _prepare_read_agents(connection, made["project_id"], actor)
     emit_event(connection, made["project_id"], "project.created", actor, "project",
                made["project_id"], {"name": made["name"], "slug": made["slug"], "org_id": org_id,
                                     "project_type": TYPE, "reason": "vigil.operations"})

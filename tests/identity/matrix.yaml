@@ -3,7 +3,7 @@
 # One line per operation: its declaration, then the built-in roles allowed
 # (O owner, A admin, P operator, V viewer, U auditor; '-' none). Every other role is denied
 # 403, or 404 when the operation names an object the role cannot even read.
-# 2702 operations.
+# 2705 operations.
 "GET /.well-known/agent-card.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-jwks.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-mcp-client.json": ["public:jwks", "OAPVU"]
@@ -1529,6 +1529,8 @@
 "DELETE /v1/mcp/servers/{server_id}": ["permit mcp_server:review @ project(query=project_id)", "OA"]
 "PATCH /v1/mcp/servers/{server_id}": ["permit mcp_server:review @ project(query=project_id)", "OA"]
 "POST /v1/mcp/servers/{server_id}/auto-review/revert": ["permit mcp_server:review @ project(body=project_id)", "OA"]
+"GET /v1/mcp/servers/{server_id}/background-reads": ["permit mcp_server:read @ project(query=project_id)", "OAPVU"]
+"POST /v1/mcp/servers/{server_id}/background-reads": ["permit delegation:grant @ org", "OAP"]
 "POST /v1/mcp/servers/{server_id}/credential-policy": ["permit mcp_server:review @ project(body=project_id)", "OA"]
 "GET /v1/mcp/servers/{server_id}/credentials": ["permit mcp_server:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/mcp/servers/{server_id}/credentials/agent": ["permit mcp_server:review @ project(body=project_id)", "OA"]
@@ -1541,6 +1543,7 @@
 "POST /v1/mcp/servers/{server_id}/oauth/mine": ["permit connection:use_own @ project(body=project_id)", "OAP"]
 "POST /v1/mcp/servers/{server_id}/oauth/start": ["permit mcp_server:review @ project(body=project_id)", "OA"]
 "POST /v1/mcp/servers/{server_id}/policy": ["permit mcp_server:review @ project(body=project_id)", "OA"]
+"POST /v1/mcp/servers/{server_id}/project-read-defaults": ["permit agent_ability:assign @ project(body=project_id)", "OA"]
 "POST /v1/mcp/servers/{server_id}/review": ["permit mcp_server:review @ project(body=project_id)", "OA"]
 "GET /v1/mcp/stdio-instances": ["permit mcp_server:read @ project(query=project_id)", "OAPVU"]
 "GET /v1/mcp/stdio-templates": ["permit mcp_server:read @ project(query=project_id)", "OAPVU"]

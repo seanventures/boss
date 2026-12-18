@@ -514,7 +514,12 @@ def test_background_companion_refresh_preserves_personal_read(eng, project, monk
             return client.post(url, json=kwargs["json"], headers=kwargs["headers"])
 
         monkeypatch.setattr(httpx, "post", post)
-        settings = get_settings().model_copy(update={"mcp_personal_read_timeout_seconds": 147})
+        # THE CHAT READS THIS TEST'S DATABASE: when apps/api tests run first in the same process,
+        # their conftest confines DATABASE_URL to a private schema (confine_to_private_schema),
+        # and the chat (get_engine(settings)) then read a schema without this test's server:
+        # discovery found no tools and no blockers, and the trace stopped at discover.
+        settings = get_settings().model_copy(update={"mcp_personal_read_timeout_seconds": 147,
+                                                     "database_url": TEST_DB})
         discovered = MCPClient(settings).list_tools(ORIGIN + "/mcp", headers=headers)
         with eng.begin() as db:
             db.execute(text("UPDATE mcp_servers SET tools=CAST(:tools AS jsonb) WHERE id=:sid"),
@@ -1059,3 +1064,23 @@ def test_a_personal_read_never_waits_past_the_idle_transaction_limit():
     assert reg._personal_read_timeout(SimpleNamespace(mcp_personal_read_timeout_seconds=600), server,
                                       "search") == reg.PERSONAL_READ_CEILING_SECONDS < 300
     assert reg._personal_read_timeout(SimpleNamespace(mcp_personal_read_timeout_seconds=60), server, "search") == 60
+
+
+@pytest.mark.parametrize(("status", "body", "ok"), [
+    (401, b"", True), (403, b"", True), (404, b"", False), (502, b"", False),
+    (200, b"<html>Login</html>", False),
+    (200, b'{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-03-26"}}', True),
+    (200, b'{"jsonrpc":"2.0","id":42,"result":{}}', False),
+])
+def test_endpoint_check_is_independent_of_account(monkeypatch, status, body, ok):
+    from boss_engine.identity.http import SafeResponse
+    from boss_engine.services import mcp_oauth
+
+    def fetch(method, url, *, what, data, headers):
+        assert method == "POST" and json.loads(data)["method"] == "initialize"
+        assert "authorization" not in {k.lower() for k in headers}
+        return SafeResponse(status=status, headers={"content-type": "application/json"}, body=body)
+
+    monkeypatch.setattr(mcp_oauth, "_fetch", fetch)
+    result = mcp_oauth.endpoint_check("https://metrics.example/mcp")
+    assert result["ok"] is ok

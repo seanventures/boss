@@ -6,7 +6,7 @@
  * asks a person whatever is chosen here, so offering Allow would be a lie. An unreviewed server
  * puts a Review row on top: one press records who vouched for it.
  */
-import { GatedButton } from "../../components/gated";
+import { GatedButton, useGate } from "../../components/gated";
 import React, { useState } from "react";
 import { Lock } from "@phosphor-icons/react";
 
@@ -62,10 +62,13 @@ export function ReviewRow({ server, projectId, actor, onReviewed, tools }: {
 }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const canAssign = useGate("agent_ability:assign", projectId).allowed;
+  const [projectReads, setProjectReads] = useState(true);
+  const hasReads = tools.some(t => t.tier === 0 && t.policy === "allow");
   const top = tools.reduce((m, t) => Math.max(m, t.tier), 0);
   const review = async () => {
     setBusy(true);
-    const r = await mcpApi.review(projectId, actor, server.server_id);
+    const r = await mcpApi.review(projectId, actor, server.server_id, hasReads && canAssign && projectReads);
     setBusy(false); setOpen(false);
     if (!r.ok) { showToast("error", shortError(r.error)); return; }
     showToast("success", "Marked reviewed");
@@ -82,6 +85,8 @@ export function ReviewRow({ server, projectId, actor, onReviewed, tools }: {
           <span className="kit-pop" role="dialog" aria-label="Mark reviewed" data-testid="kit-review-pop">
             <strong data-tip={server.name}>{server.name}</strong>
             {server.url ? <span className="kit-fact" data-tip={server.url} data-testid="kit-review-url" data-user-text>{server.url}</span> : null}
+            {canAssign && hasReads && <label><input type="checkbox" checked={projectReads}
+              onChange={e => setProjectReads(e.target.checked)} /> Give reviewed reads to all project agents</label>}
             <span data-testid="kit-review-facts">{plural(tools.length, "tool")}, Highest: {riskOf(top).label}</span>
             <span className="kit-pop-actions">
               <GatedButton permission="mcp_server:review" type="button" className="kit-btn kit-btn-primary kit-btn-sm" disabled={busy}

@@ -29,7 +29,7 @@ export function newerFailure(all: VigilRun[], good: VigilRun | null): VigilRun |
 }
 
 /** The failed step's reason, in a line, from the pipeline view. */
-const ORDER = ["scope", "collect_region", "fan_in", "validate", "impact", "render", "publish", "root_cause", "learn"];
+const ORDER = ["scope", "collect_region", "fan_in", "validate", "impact", "root_cause", "render", "publish", "learn"];
 
 /** The step that really failed: a FAILED (or dead-lettered) step before one that was only
  *  cancelled after it (re-test: "stopped at learn" when root cause failed), in workflow order,

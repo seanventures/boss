@@ -1,0 +1,13 @@
+.mcp-background-reads p,
+.mcp-background-reads .mcp-passport-note,
+.mcp-background-reads .mcp-passport-note summary {
+  font-size: var(--fs-body);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.mcp-background-reads p { margin-block: 0.4rem; }
+.mcp-background-reads .mcp-passport-note { margin-block: 0.75rem; color: var(--muted); }
+.mcp-background-reads .mcp-passport-note summary { cursor: pointer; }
+.mcp-background-reads legend,
+.mcp-background-reads .kit-chip,
+.mcp-background-reads code { font-size: var(--fs-meta); }

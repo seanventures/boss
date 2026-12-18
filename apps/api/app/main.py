@@ -7550,8 +7550,8 @@ def execute_github_community_job(
 
 @writing_get(app, "/v1/mcp/servers")
 @permit(P.MCP_SERVER_READ, scope=Scope.project(query="project_id"), writes_on_get=True,
-        writes_on_get_if={"check": ("stale", "now")})
-def list_mcp(project_id: str, check: Literal["none", "stale", "now"] = "none",
+        writes_on_get_if={"check": ("stale", "now", "endpoint")})
+def list_mcp(project_id: str, check: Literal["none", "stale", "now", "endpoint"] = "none",
              server_id: Optional[str] = None):
     """Every registered server, with what the last probe found and what points at it.
 
@@ -7570,7 +7570,8 @@ def list_mcp(project_id: str, check: Literal["none", "stale", "now"] = "none",
                 items = [item for item in items if item["id"] == server_id]
     else:
         items = servers_with_tools(lambda: begin(engine), get_settings(), project_id,
-                                   max_age_seconds=0 if check == "now" else 60, server_id=server_id)
+                                   max_age_seconds=60 if check == "stale" else 0, server_id=server_id,
+                                   test_endpoint=check == "endpoint")
     with begin(engine) as connection:
         for item in items:
             item["references"] = mcp_server_references(connection, project_id, item["id"])

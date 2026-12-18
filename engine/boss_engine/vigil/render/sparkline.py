@@ -107,15 +107,22 @@ def svg(t: Sequence[int], v: Sequence[Optional[float]], *, band_lo: Optional[Seq
         parts.append(f'<line class="spark-sev{ln["sev"]}" x1="{PAD}" x2="{width - PAD}" '
                      f'y1="{yy}" y2="{yy}"><title>Sev{ln["sev"]} line: {_fmt(float(ln["value"]))}'
                      '</title></line>')
-    for seg in _segments(t, v):
+    for seg in _segments(t, v, keep_single=True):
+        if len(seg) == 1:
+            # A lone value between gaps (a day with data between two without): a dot, so a
+            # sparse series is still drawn rather than coming out blank.
+            (a, b), = seg
+            parts.append(f'<circle class="spark-dot" cx="{_fmt(x(a))}" cy="{_fmt(y(b))}" r="1.6"/>')
+            continue
         pts = " ".join(f"{_fmt(x(a))},{_fmt(y(b))}" for a, b in seg)
         parts.append(f'<polyline class="spark-line" points="{pts}"/>')
     parts.append("</svg>")
     return "".join(parts)
 
 
-def _segments(t, *cols):
-    """Runs of consecutive points where every column is finite."""
+def _segments(t, *cols, keep_single=False):
+    """Runs of consecutive points where every column is finite (a missing value breaks the
+    run: a gap, never a drop to zero). ``keep_single`` keeps one-point runs (drawn as dots)."""
     seg: list = []
     out = []
     for i in range(len(t)):
@@ -127,7 +134,7 @@ def _segments(t, *cols):
             seg = []
     if seg:
         out.append(seg)
-    return [s for s in out if len(s) >= 2 or len(out) == 1]
+    return [s for s in out if keep_single or len(s) >= 2 or len(out) == 1]
 
 
 def downsample(t: Sequence[int], v: Sequence[Optional[float]], max_points: int = 240

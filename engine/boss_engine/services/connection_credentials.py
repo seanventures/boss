@@ -688,7 +688,7 @@ def _bearer_for(connection: Connection, settings: Any, project_id: str, server: 
 
 def headers_for(connection: Connection, settings: Any, project_id: str, server: dict[str, Any],
                 raw_auth: dict[str, Any], *, principal: Optional[CredentialPrincipal] = None,
-                rejected: Optional[str] = None) -> dict[str, str]:
+                rejected: Optional[str] = None, tool_name: Optional[str] = None) -> dict[str, str]:
     """The headers one call to `server` carries, by its credential policy and the run's
     principal. A shared server with static auth is exactly `headers_for_auth` (unchanged)."""
     from .mcp_registry import headers_for_auth
@@ -696,9 +696,13 @@ def headers_for(connection: Connection, settings: Any, project_id: str, server: 
     kind = str(raw_auth.get("type") or "none")
     policy = str(server.get("credential_policy") or _policy_of(connection, server) or "shared")
     static_shared = kind != "oauth"
+    who = principal if principal is not None else principal_from_context(connection, project_id)
+    if who.via_agent and who.grant_id:
+        from ..identity import grants
+        from .mcp_read_access import check_call
+        check_call(connection, grants.load(who.grant_id, db=connection), who, project_id, server, tool_name)
     if policy == "shared" and static_shared:
         return headers_for_auth(connection, settings, raw_auth)
-    who = principal if principal is not None else principal_from_context(connection, project_id)
     found = resolve(connection, project_id, policy=policy, principal=who,
                     server_id=str(server.get("id") or ""), static_shared=static_shared)
     if found.credential is None:

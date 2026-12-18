@@ -241,3 +241,74 @@ def test_a_shared_read_that_fails_is_audited_with_its_outcome(connector, monkeyp
         source.fetch_dashboard("weekly")
     assert [e[6]["outcome"] for e in events] == ["unreachable", "failed"]
     assert all(e[2] == "vigil.mcp.shared_read" and e[6]["for"] == "person" for e in events)
+
+def test_range_windows_reassemble_series_without_filling_gaps(connector, monkeypatch):
+    from boss_engine.vigil.sources.base import SignalQuery
+
+    source, _ = connector
+    monkeypatch.setattr(source.profile, "query_windows", lambda *args: [(0, 120), (120, 240)], raising=False)
+    def read(tool, args):
+        points = [[0, 4], [120, 7]] if args["start"] == 0 else [[120, 7], [240, 9]]
+        return {"series": [{"labels": {"region": "west"}, "points": points}]}
+
+    monkeypatch.setattr(source, "_read", read)
+    series, = source.query_range(SignalQuery(id="latency", query="latency"), 0, 240, 60)
+    assert series.t.tolist() == [0, 60, 120, 180, 240]
+    assert series.v[[0, 2, 4]].tolist() == [4, 7, 9]
+    import numpy as np
+    assert np.isnan(series.v[[1, 3]]).all()
+
+
+def test_progress_is_readable_before_the_next_window_finishes(connector, monkeypatch, tmp_path):
+    from boss_engine.vigil import runlog
+    from boss_engine.vigil.sources.base import SignalQuery
+    from boss_engine.vigil.store.local import LocalStore
+
+    source, _ = connector
+    store = LocalStore(tmp_path)
+    prefix = "org/task/period/run"
+    log = runlog.RunLog(store, prefix, "collect_region", region="west")
+    monkeypatch.setattr(source.profile, "query_windows", lambda *args: [(0, 120), (180, 240)], raising=False)
+
+    def read(tool, args):
+        if args["start"] == 180:
+            lines = runlog.read(store, prefix)["lines"]
+            assert len(lines) == 1
+            assert lines[0]["region"] == "west"
+            assert "1 sample in this response" in lines[0]["msg"]
+            assert "private-expression" not in lines[0]["msg"]
+        return {"series": [{"points": [[args["start"], 0]]}]}
+
+    monkeypatch.setattr(source, "_read", read)
+    with runlog.logging_to(log):
+        source.query_range(SignalQuery(id="latency", query="private-expression"), 0, 240, 60)
+
+
+def test_discovery_response_can_plan_later_metric_reads(connector, monkeypatch):
+    from boss_engine.vigil.sources.base import SignalQuery
+
+    source, _ = connector
+    names = []
+
+    def requests(*args):
+        yield {"operation": "discover"}
+        for name in names:
+            yield {"metric": name}
+
+    def series(response, args):
+        if args.get("operation") == "discover":
+            names.extend(response["names"])
+            return {"series": []}
+        return response
+
+    def read(tool, args):
+        if args.get("operation") == "discover":
+            return {"names": ["latency"]}
+        assert args == {"metric": "latency"}
+        return {"series": [{"points": [[60, 7]]}]}
+
+    monkeypatch.setattr(source.profile, "requests", requests)
+    monkeypatch.setattr(source.profile, "series", series)
+    monkeypatch.setattr(source, "_read", read)
+    result, = source.query_range(SignalQuery(id="latency"), 0, 120, 60)
+    assert result.v[1] == 7

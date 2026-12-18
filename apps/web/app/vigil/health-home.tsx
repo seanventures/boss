@@ -287,6 +287,7 @@ function FleetOverview({ run, doc, onOpenReport, onOpenProblem }: {
               <section key={g.name} className="vg-card vg-gcard" data-testid={`vg-gcard-${g.name}`}>
                 <span className="vg-eyebrow">{g.name} · priority {g.tier}</span>
                 <span className="vg-gval" data-tone={GRADE_TONE[grade]}>{gradeWords(g.score, g.grade)}</span>
+                {g.score === null && g.why?.length ? <span className="vg-s">{g.why[0]}</span> : null}
                 <span className="vg-s">
                   {worst ? `worst${g.tier === 0 ? "-of" : ""}: ${worst.region} at ${worst.score === null ? "—" : Math.round(worst.score)} · ` : ""}
                   {g.regions.length} region{g.regions.length === 1 ? "" : "s"}
@@ -300,6 +301,9 @@ function FleetOverview({ run, doc, onOpenReport, onOpenProblem }: {
         </div>
       ) : null}
       <Card title="Region health by day" sub="score per region per day; groups in priority order" actions={<GradeLegend />} testId="vg-heat-card">
+        {doc.fleet.score === null && doc.fleet.regions_collected > 0 && (
+          <p className="vg-note">Metrics collected in {doc.fleet.regions_collected} of {doc.fleet.regions_total} regions. {doc.fleet.why?.join(". ")}</p>
+        )}
         <Heatmap days={(doc.heatmap.days ?? []).map(dayLabel)} rows={rows} />
       </Card>
       {problems.length ? (

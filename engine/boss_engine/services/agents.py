@@ -209,6 +209,8 @@ def grant_mcp(connection: Connection, project_id: str, *, actor: str, role_key: 
         text(
             "INSERT INTO role_mcp_servers (id, project_id, role_key, mcp_server_id, tools, "
             "assigned_by) VALUES (:id, :p, :r, :s, CAST(:tools AS JSONB), :by) "
+            # WHO FIRST ASSIGNED IT stays on the row; who changed it is the event below
+            # (mcp.assigned_to_agent, with the actor and the tools).
             "ON CONFLICT (project_id, role_key, mcp_server_id) DO UPDATE "
             "SET tools = EXCLUDED.tools RETURNING id"
         ),

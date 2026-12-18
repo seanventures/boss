@@ -12,7 +12,7 @@
  * period (idempotent: one run per period and definition version), Dry run, Pause / Resume.
  */
 import React, { useState } from "react";
-import { Archive, ArrowLeft, ArrowCounterClockwise, ArrowRight, Flask, FlowArrow, Pause, PencilSimple, Play, Plus, Repeat, ShieldCheck } from "@phosphor-icons/react";
+import { Archive, ArrowLeft, ArrowCounterClockwise, ArrowRight, Flask, FloppyDisk, FlowArrow, Pause, PencilSimple, Play, Plus, Repeat, ShieldCheck } from "@phosphor-icons/react";
 
 import { Empty, Skeleton } from "../infra/kit";
 import {
@@ -25,6 +25,7 @@ import { actorWords } from "../../lib/actor-words";
 import { useIdentity } from "../../components/identity/identity-provider";
 import { vgWrite } from "./write";
 import { couldNot } from "../../lib/action-result";
+import { TaskConnectorAccess } from "./task-connector-access";
 import { GettingStarted } from "./getting-started";
 import { SampleTaskCard } from "./sample-task";
 import { EditTask } from "./task-edit";
@@ -178,6 +179,47 @@ function AuthorityLine({ taskId, a, who, onChanged }: {
   );
 }
 
+function TaskReportSettings({ task, onSaved }: { task: VigilTask; onSaved: () => void }) {
+  const original = JSON.stringify({ settings: task.definition?.settings ?? {}, outputs: task.definition?.outputs }, null, 2);
+  const [draft, setDraft] = useState(original);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    let patch;
+    try {
+      patch = JSON.parse(draft);
+      if (!patch || !patch.settings || !patch.outputs ||
+          Object.keys(patch).some(k => k !== "settings" && k !== "outputs")) {
+        throw new Error("Enter an object with settings and outputs.");
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Check the JSON format.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const result = await vgWrite(taskUrl(task.id), {
+        definition: { ...task.definition, settings: patch.settings, outputs: patch.outputs,
+          approval: patch.outputs.confluence ? { publish: "person" } : task.definition?.approval },
+        expected_version: task.version,
+      }, "Save report settings", "PUT", { quiet: true, ownError: true });
+      if (result.ok) onSaved();
+      else setError(couldNot("save report settings", result.error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <details className="vg-card">
+    <summary>Advanced report settings</summary>
+    <label className="vg-col">Task settings and outputs (JSON)
+      <textarea rows={12} spellCheck={false} value={draft} onChange={e => setDraft(e.target.value)} />
+    </label>
+    {error && <p role="alert" className="vg-err">{error}</p>}
+    <Btn icon={FloppyDisk} permission="vigil:manage" disabled={draft === original} busy={busy} onClick={save}>Save report settings</Btn>
+  </details>;
+}
+
 function TaskDetail({ taskId, onBack, onRun, onChanged }: {
   taskId: string; onBack: () => void; onRun: (runId: string | null, workflowRunId?: string | null) => void; onChanged: () => void;
 }) {
@@ -188,6 +230,9 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [archiving, setArchiving] = useState(false);
+
+  const [periodOpen, setPeriodOpen] = useState(false);
+  const [periodStart, setPeriodStart] = useState("");
   const viewer = useIdentity().me?.principal_id ?? null;
   const who = (actor: string | null | undefined) => actorWords(actor, null, viewer);
   const t = task.data?.task;
@@ -199,10 +244,10 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
     setBusy(key);
     const got = await vgWrite(path, body, label, "POST", { done });
     setBusy(null);
-    if (got.ok) refresh();
+    if (got.ok) { setPeriodOpen(false); refresh(); }
   };
   const rerun = async () => {
-    const from = window.prompt("Rerun which period? Its first day (YYYY-MM-DD, UTC):");
+    const from = periodStart;
     if (!from) return;
     const start = new Date(`${from.trim()}T00:00:00Z`);
     if (Number.isNaN(start.getTime())) return;
@@ -225,7 +270,7 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
         <Btn icon={Play} primary permission="vigil:manage" busy={busy === "run"} testId="vg-task-run" disabled={t.status === "archived"}
              onClick={() => act("run", `${taskUrl(t.id)}/run`, {}, "Run now", "Started for the latest period")}>Run now</Btn>
         <Btn icon={Repeat} permission="vigil:manage" busy={busy === "rerun"} testId="vg-task-rerun" disabled={t.status === "archived"}
-             title="Run a past period again: one run per period and definition version, which takes the next report version" onClick={rerun}>Rerun a period</Btn>
+             title="Run a past period again: one run per period and definition version, which takes the next report version" onClick={() => setPeriodOpen(open => !open)}>Rerun a period</Btn>
         <Btn icon={Flask} permission="vigil:manage" busy={busy === "dry"} testId="vg-task-dry" disabled={t.status === "archived"}
              title="A sample of 3 regions, nothing published, kept apart from the real reports"
              onClick={() => act("dry", `${taskUrl(t.id)}/dry-run`, { sample: 3 }, "Dry run", "Dry run started on 3 regions")}>Dry run</Btn>
@@ -263,6 +308,12 @@ function TaskDetail({ taskId, onBack, onRun, onChanged }: {
           You can restore it from Tasks › Show archived; it comes back paused.
         </ConfirmSheet>
       ) : null}
+      {t.status !== "archived" && periodOpen && <form className="vg-head" onSubmit={e => { e.preventDefault(); void rerun(); }}>
+        <label>Period start (UTC) <input type="date" required value={periodStart} onChange={e => setPeriodStart(e.target.value)}/></label>
+        <Btn icon={Play} type="submit" permission="vigil:manage" busy={busy === "rerun"} disabled={!periodStart}>Start period run</Btn>
+      </form>}
+      {d && t.status !== "archived" && <TaskReportSettings key={"settings:" + t.id + ":" + t.version} task={t} onSaved={refresh} />}
+      <TaskConnectorAccess key={t.id + ":" + t.version} task={t} actor={viewer ?? ""} onChanged={refresh}/>
       <div className="vg-row">
         <Card title="What it covers" testId="vg-task-def">
           <dl className="vg-kv">

@@ -53,6 +53,13 @@ def value(raw):
     return str(raw).strip() if isinstance(raw, (str, int)) else ""
 
 
+def option_values(raw):
+    """Jira REST arrays and MCP wrappers can both carry multi-select fields."""
+    if isinstance(raw, dict) and "value" in raw:
+        raw = raw["value"]
+    return [value(item) for item in (raw if isinstance(raw, list) else [raw]) if value(item)]
+
+
 def severity(raw):
     match = re.fullmatch(r"(?:sev(?:erity)?[ -]?)?([1-5])", value(raw), re.I)
     return int(match[1]) if match else None
@@ -99,8 +106,7 @@ def from_jira(row, config):
     roles = []
     for field, role in (("causing_service", "Service caused"), ("impacted_services", "Service impacted")):
         raw = data.get(config.get("fields", {}).get(field))
-        values = raw if isinstance(raw, list) else [raw]
-        if names.intersection(value(v).casefold() for v in values):
+        if names.intersection(v.casefold() for v in option_values(raw)):
             roles.append(role)
     description = str(data.get("description") or "")
     source = custom.get("channel", "").strip()
@@ -118,8 +124,7 @@ def from_jira(row, config):
     regions = []
     for name in ("region", "affected_regions", "region_domain"):
         raw = data.get(config.get("fields", {}).get(name))
-        for item in raw if isinstance(raw, list) else [raw]:
-            label = value(item)
+        for label in option_values(raw):
             if label and label not in regions:
                 regions.append(label)
     region = " ".join(regions)
@@ -181,10 +186,11 @@ def pages(call, tool, config, start, end, context):
         field = re.sub(r"^customfield_(\d+)$", r"cf[\1]", names["started"])
         clauses.append(f'({field} < "{day(end + 2 * 86400)}" AND '
                        f'(resolutiondate >= "{day(start - 86400)}" OR resolutiondate is EMPTY))')
-    jql = f"project in ({', '.join(config['projects'])}) AND (" + " OR ".join(clauses) + ") ORDER BY created ASC, key ASC"
+    jql = f"project in ({', '.join(config['projects'])}) AND (" + " OR ".join(clauses) + ")"
     cap = VigilSettings.from_dict(context["scope"].get("settings") or {}).impact.max_tickets
     offset, seen, out = 0, set(), []
     expected_total = None
+    missing_severity = False
     while offset < cap:
         batch = min(50, cap - offset)
         try:
@@ -214,6 +220,8 @@ def pages(call, tool, config, start, end, context):
             if row["key"] in seen:
                 continue
             seen.add(row["key"])
+            if names.get("severity") and names["severity"] not in row.get("fields", row):
+                missing_severity = True
             ticket = from_jira(row, config)
             if ticket and (start <= ticket.created_at < end or ticket.overlaps(start, end)):
                 out.append(ticket)
@@ -228,6 +236,10 @@ def pages(call, tool, config, start, end, context):
             break
     else:
         context.setdefault("source_notes", []).append(f"Jira search reached its configured limit of {cap}")
+    if missing_severity:
+        context.setdefault("source_notes", []).append("Jira omitted the requested severity field on some records")
+    elif names.get("severity") and not context.get("source_notes"):
+        context.get("completed_severity_searches", []).append(tuple(config["projects"]))
     return out
 
 
@@ -250,6 +262,9 @@ def compare_windows(folder, scope, ledger):
     for sig in scope.get("signals", []):
         # Use metric identifiers in the expression, never prose from the report.
         operands = re.findall(r"\b([A-Za-z_:][A-Za-z0-9_.:-]+)\s*(?=[\[{])", sig.get("query") or "")
+        native_metric = (sig.get("target") or {}).get("metric")
+        if isinstance(native_metric, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.:-]+", native_metric):
+            operands = list(dict.fromkeys([*operands, native_metric]))
         for row in ledger:
             title = set(re.findall(r"[a-z0-9]+", row["title"].lower()))
             for operand in operands:

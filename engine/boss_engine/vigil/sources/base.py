@@ -58,6 +58,10 @@ class SourceAuthError(SourceError):
     reason = "auth"
 
 
+class SourceReconnectRequired(SourceAuthError):
+    """The shared connector credential for these reads needs a new sign-in."""
+
+
 class SourceTimeout(SourceError):
     reason = "timeout"
 

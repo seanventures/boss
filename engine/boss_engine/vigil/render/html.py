@@ -50,7 +50,7 @@ font-size:12px}.scroll{overflow-x:auto}
 flex-wrap:wrap}.sev{font-weight:700}.tags span{display:inline-block;margin:2px 4px 2px 0;
 padding:0 6px;border-radius:4px;background:var(--bg);border:1px solid var(--line);font-size:12px}
 .spark{display:block;max-width:100%}.spark-line{fill:none;stroke:var(--spark);stroke-width:1.4}
-.spark-band{fill:var(--band);stroke:none}.spark-window{fill:var(--window)}
+.spark-band{fill:var(--band);stroke:none}.spark-window{fill:var(--window)}.spark-dot{fill:var(--spark);stroke:none}
 .spark-sev2{stroke:#d64545;stroke-width:1;stroke-dasharray:3 2}.spark-sev3{stroke:#d9822b;stroke-width:1;stroke-dasharray:3 2}
 .spark-empty{fill:var(--muted);font-size:11px}
 .banner{background:color-mix(in srgb,var(--watch) 18%,transparent);border:1px solid var(--watch);
@@ -210,6 +210,10 @@ def render(doc: Mapping[str, Any]) -> str:
     if f["not_collected"]:
         out.append("<p><b>Not collected:</b> " + ", ".join(
             f"{_e(n['region'])} ({_e(n['reason'])})" for n in f["not_collected"]) + "</p>")
+    if f["score"] is None and f.get("availability") is None and f.get("regions_collected"):
+        out.append("<p><b>Health index unavailable.</b> The collected metrics did not supply a usable "
+                   "availability measure for the fleet. Check the service’s availability indicator, "
+                   "its denominator and regional coverage before interpreting a score.</p>")
     if f.get("why"):
         out.append('<p class="muted">' + _e("; ".join(f["why"])) + "</p>")
 
@@ -399,7 +403,7 @@ def render(doc: Mapping[str, Any]) -> str:
     out += ["</section>", weekly.section("sev2"), weekly.sev2(doc), weekly.ticket_validation(doc), "</section>",
             weekly.section("upstream"), weekly.upstream(doc), "</section>"]
     # 6. Pattern shifts
-    out += [weekly.section("trends"), weekly.trends(doc)]
+    out += [weekly.section("trends"), weekly.trends(doc, graphical=True)]
     out.append(f"<h2>Weekly pattern shifts ({len(doc['pattern_shifts'])})</h2>")
     if doc["pattern_shifts"]:
         out.append("<ul>" + "".join(

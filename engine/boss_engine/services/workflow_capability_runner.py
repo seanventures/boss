@@ -10496,7 +10496,7 @@ def _claim_ready_steps(connection: Connection, run: Any, spec_steps: dict[str, A
 
 def _run_claimed_step(connection: Connection, ctx: Any, run: Any, claimed: dict[str, Any],
                       spec_step: dict[str, Any], spec_steps: dict[str, Any], *,
-                      project_id: str, worker_id: str, performed: list) -> None:
+                      project_id: str, worker_id: str, performed: list, locked_lease_at=None) -> None:
     """Execute one claimed step and record its outcome: what `_advance_one_run` did after its
     claim, also run by the advancer on a step it claimed in a pass of its own (BOSSAPP-1508).
     Every outcome is recorded with the run's row held (`_hold_run`)."""
@@ -10642,6 +10642,7 @@ def _run_claimed_step(connection: Connection, ctx: Any, run: Any, claimed: dict[
             workflows.complete_step(
                 connection, project_id=project_id, step_run_id=claimed["id"],
                 worker_id=worker_id, output=output,
+                **({"locked_lease_at": locked_lease_at} if locked_lease_at is not None else {}),
                 evidence=[{
                     "kind": "capability",
                     "capability": output.get("capability"),

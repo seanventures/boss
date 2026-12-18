@@ -24,6 +24,7 @@ import { plural, POLICY_LABEL, PROVENANCE, shortError, TIP, agentName } from "./
 import { serverProvenance } from "./library";
 import { PolicySeg, ReviewRow, RiskDot } from "./tools-section";
 import { TrySection } from "./try-section";
+import { BackgroundReadsSetup } from "./mcp-background-reads";
 import { AccessGrantsList, SignInSection } from "./mcp-signin";
 import { HeadersSection } from "./mcp-headers";
 
@@ -45,7 +46,7 @@ export function withAgent(server: McpServer, role: string, on: boolean, tools: s
 }
 
 export function serverStatus(s: McpServer, holders: number): AbilityStatus {
-  if (s.credential_policy === "per_user" && s.last_error?.includes("CredentialUnavailable")) return "setup";
+  if (s.credential_policy === "per_user" && /CredentialUnavailable|CredentialNeedsReauth/.test(s.last_error ?? "")) return "setup";
   // AN OAUTH SERVER WHOSE SHARED SIGN-IN IS MISSING OR EXPIRED (BOSSAPP-846) needs a person to
   // sign in before anything else about it matters (its probe answers 401 until then).
   if (s.auth?.type === "oauth" && s.auth_status !== "connected"
@@ -224,9 +225,10 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
           ) : null}
         </span>
       }
-      account={
+      account={<>
           <SignInSection projectId={projectId} actor={actor} server={server} crew={crew} onChanged={() => { setError(null); onChanged(); }} />
-      }
+          {(personalOnly || server.credential_policy === "per_user_fallback") && <BackgroundReadsSetup key={projectId + server.id} projectId={projectId} server={server} actor={actor} crew={crew} onChanged={onChanged} />}
+      </>}
       settings={<>
           <label className="kit-field">
             <span className="kit-field-label">Server URL</span>
@@ -328,6 +330,17 @@ export function McpDrawer({ projectId, actor, server, crew, abilities = [], onCl
           {imported && hasPublishedReads(imported) && <details className="mcp-advanced"><summary>Project access defaults</summary>
             <McpAgentSetup row={imported} projectId={projectId} actor={actor} crew={crew} onEnabled={() => onChanged()}/>
           </details>}
+          {tools.some(t => t.tier === 0 && t.policy === "allow") && server.enabled && server.trusted &&
+            <GatedButton permission="agent_ability:assign" projectId={projectId} className="kit-btn" type="button" disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  const r = await mcpApi.applyProjectReadDefaults(projectId, actor, server.id);
+                  if (!r.ok) { showToast("error", shortError(r.error)); return; }
+                  showToast("success", r.data.added ? `Granted reviewed reads to ${r.data.added} more project agents` : "Project agents are up to date");
+                  onChanged();
+                } finally { setBusy(false); }
+              }}>Apply reviewed reads to all project agents</GatedButton>}
           <AccessGrantsList projectId={projectId} actor={actor} serverId={server.id} onChanged={() => onChanged()} />
           {/* SAID BEFORE IT IS GRANTED (ent review should-fix 5): switching an agent on here also
               grants the reviewed write actions, so they are listed, as mcp-agent-setup lists them. */}
