@@ -134,6 +134,7 @@ import { looksStarved, releaseStreamsHere, resumeStreamsHere } from "../lib/long
 import { learnArea, warmArea, warmStats } from "../lib/area-warm";
 import { takeNavFailure } from "../lib/rsc-guard";
 import { forgetKeptExcept, keptAge, keptHolds, keptVersion, KEPT_FRESH_MS, setKeptOnScreen, subscribeKept } from "./kept-area";
+import { isInternalPlane } from "../lib/control-plane";
 import { asShell, moveLanded, setSoftMove, SOFT_CHECK_EVERY_MS, SOFT_RELOAD_MS, SOFT_REPUSH_MS, softMoveStep } from "../lib/soft-move";
 import { apiLooksSlow, oldestInFlightMs, requestsInFlight, rscPending } from "../lib/px-cache";
 
@@ -373,16 +374,8 @@ function planeLabel(url: string): string {
   }
 }
 
-/** An address only the console's own network can resolve ("api:8000", the compose service): it
- *  names no environment a person could tell apart, so the rail shows nothing rather than it. */
-export function isInternalPlane(url: string): boolean {
-  try {
-    const host = new URL(url).hostname;
-    return !host.includes(".") && !host.includes(":") && host !== "localhost" && !host.startsWith("[");
-  } catch {
-    return false;
-  }
-}
+// isInternalPlane lives in lib/control-plane.ts (a leaf module a test can load without the shell).
+export { isInternalPlane };
 
 /** Local means "this laptop's database", which is the case worth calling out: it looks like
  *  production and contains almost none of it. */

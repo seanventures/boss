@@ -71,7 +71,8 @@ describe("a local control plane is called out", () => {
 
 describe("an internal control plane is not shown", () => {
   it("hides a compose-internal name like api:8000, which tells a person nothing", async () => {
-    const { isInternalPlane } = await import("../app/ConsoleShell");
+    // The leaf module the shell imports it from (loading the whole shell timed out at 5 s on CI).
+    const { isInternalPlane } = await import("../lib/control-plane");
     expect(isInternalPlane("http://api:8000")).toBe(true);
     expect(isInternalPlane("http://localhost:8000")).toBe(false);
     expect(isInternalPlane("https://boss.acme.dev")).toBe(false);
