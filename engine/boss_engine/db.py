@@ -527,14 +527,29 @@ _ADD_COLUMN = re.compile(
     re.I)
 _CREATE_INDEX_IF = re.compile(
     r"^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?IF\s+NOT\s+EXISTS\s+\"?(\w+)\"?", re.I)
+#: Whitespace, `-- line` and `/* block */` comments at the head of a statement.
+_LEADING_COMMENTS = re.compile(r"^(?:\s+|--[^\n]*(?:\n|$)|/\*.*?\*/)*", re.S)
+#: How many more times a statement that lost its lock wait is tried, after the rest ran.
+BOOT_DDL_LOCK_RETRIES = 2
+
+
+def _is_lock_timeout(exc: BaseException) -> bool:
+    """True when ``exc`` is Postgres giving up on a lock wait (SQLSTATE 55P03, lock_not_available)."""
+    code = getattr(exc, "sqlstate", None) or getattr(exc, "pgcode", None)
+    return code == "55P03" or "lock timeout" in str(exc).lower()
 
 
 def ddl_already_applied(cursor, stmt: str, columns: set[tuple[str, str]]) -> bool:
     """True when ``stmt`` is an `ADD COLUMN IF NOT EXISTS` whose column exists, or a
     `CREATE INDEX IF NOT EXISTS` whose index exists. Both take a table lock even when they do
     nothing (ACCESS EXCLUSIVE and SHARE), so a booted install skips them instead of locking
-    every table it declares on every start. Read from the catalog only: no lock taken."""
-    head = stmt.lstrip()
+    every table it declares on every start. Read from the catalog only: no lock taken.
+
+    The statement's LEADING COMMENTS are skipped first: split_statements keeps the comment that
+    precedes a statement with it, so "-- Additive migration: ...\nALTER TABLE budget_policies ADD
+    COLUMN IF NOT EXISTS ..." never matched, ran on every boot, queued for ACCESS EXCLUSIVE behind
+    a running stack's readers and failed on its lock timeout (core-smoke, 2026-12-18)."""
+    head = _LEADING_COMMENTS.sub("", stmt)
     m = _ADD_COLUMN.match(head)
     if m:
         return (m.group(1).lower(), m.group(2).lower()) in columns
@@ -671,6 +686,8 @@ def ensure_schema(engine: Engine, settings: Optional[Settings] = None) -> Option
 
     Returns False, having done nothing, when the engine is the application role (BOSSAPP-1535).
     """
+    import time as _time
+
     resolved = settings or get_settings()
     # THE APP ROLE DOES NOT MIGRATE (BOSSAPP-1535). A compose install's API, worker and seed step
     # connect as boss_app, which may not change the schema; the owner's migration ran before the
@@ -719,27 +736,44 @@ def ensure_schema(engine: Engine, settings: Optional[Settings] = None) -> Option
             cursor.execute(f"SET lock_timeout = '{BOOT_DDL_LOCK_TIMEOUT}'")
             live = _live_columns(cursor)
             raw_connection.commit()
-            for stmt in statements:
-                try:
-                    if ddl_already_applied(cursor, stmt, live):
-                        skipped_noop += 1
-                        raw_connection.commit()
-                        continue
-                except Exception:  # noqa: BLE001 — cannot tell: run it, IF NOT EXISTS keeps it right
-                    raw_connection.rollback()
-                try:
-                    cursor.execute("SAVEPOINT _stmt")
-                    cursor.execute(stmt)
-                    cursor.execute("RELEASE SAVEPOINT _stmt")
-                except Exception as exc:  # noqa: BLE001 — isolate, name it, keep going
-                    cursor.execute("ROLLBACK TO SAVEPOINT _stmt")
-                    head = " ".join(stmt.split())[:120]
-                    failures.append(f"{head} -> {str(exc).strip()[:160]}")
-                # COMMIT EACH ONE. A released savepoint hands its locks to the transaction, so
-                # one transaction for the whole script held a lock on every table it touched
-                # (CREATE INDEX IF NOT EXISTS takes SHARE even when the index exists) until the
-                # last statement — and deadlocked any writer that reached two of them.
-                raw_connection.commit()
+            pending = list(statements)
+            # A LOST LOCK WAIT IS RETRIED, NOT RECORDED AT ONCE. A statement that gives up on
+            # its lock_timeout (a running stack's reader held the table) is tried again after
+            # the rest of the script, with a short pause, up to BOOT_DDL_LOCK_RETRIES more
+            # times; only then is it a failure. Every statement in the script is idempotent, so
+            # running one again is safe (test_schema_applies_clean applies it twice).
+            for attempt in range(BOOT_DDL_LOCK_RETRIES + 1):
+                lock_lost: list[str] = []
+                for stmt in pending:
+                    try:
+                        if ddl_already_applied(cursor, stmt, live):
+                            skipped_noop += 1
+                            raw_connection.commit()
+                            continue
+                    except Exception:  # noqa: BLE001 — cannot tell: run it, IF NOT EXISTS keeps it right
+                        raw_connection.rollback()
+                    try:
+                        cursor.execute("SAVEPOINT _stmt")
+                        cursor.execute(stmt)
+                        cursor.execute("RELEASE SAVEPOINT _stmt")
+                    except Exception as exc:  # noqa: BLE001 — isolate, name it, keep going
+                        cursor.execute("ROLLBACK TO SAVEPOINT _stmt")
+                        if _is_lock_timeout(exc) and attempt < BOOT_DDL_LOCK_RETRIES:
+                            lock_lost.append(stmt)
+                        else:
+                            head = " ".join(stmt.split())[:120]
+                            failures.append(f"{head} -> {str(exc).strip()[:160]}")
+                    # COMMIT EACH ONE. A released savepoint hands its locks to the transaction, so
+                    # one transaction for the whole script held a lock on every table it touched
+                    # (CREATE INDEX IF NOT EXISTS takes SHARE even when the index exists) until the
+                    # last statement — and deadlocked any writer that reached two of them.
+                    raw_connection.commit()
+                if not lock_lost:
+                    break
+                print(f"[ensure_schema] {len(lock_lost)} statement(s) lost their lock wait; "
+                      f"trying again (retry {attempt + 1} of {BOOT_DDL_LOCK_RETRIES})")
+                _time.sleep(1.0 + attempt)
+                pending = lock_lost
         raw_connection.commit()
         with raw_connection.cursor() as cursor:
             cursor.execute("RESET lock_timeout")

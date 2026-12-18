@@ -131,6 +131,34 @@ def test_boot_skips_ddl_that_is_already_in_place_without_a_lock():
     assert "SET lock_timeout" in source and "ddl_already_applied" in source
 
 
+def test_a_statement_led_by_a_comment_is_still_skipped_when_in_place():
+    """split_statements keeps the comment above a statement with it: the operational_intensity
+    ADD COLUMN ran on every boot behind its comment and failed on its lock timeout on a running
+    stack (core-smoke, 2026-12-18)."""
+    columns = {("budget_policies", "operational_intensity")}
+    stmt = ("-- Additive migration: operational_intensity post-dates the table.\n"
+            "-- CREATE TABLE IF NOT EXISTS won't add columns.\n"
+            "/* a block comment too */\n"
+            "ALTER TABLE budget_policies ADD COLUMN IF NOT EXISTS operational_intensity INTEGER")
+    assert boss_db.ddl_already_applied(_Cursor(True), stmt, columns)
+    assert boss_db.ddl_already_applied(_Cursor(True), "-- why\nCREATE INDEX IF NOT EXISTS idx_x ON t(id)",
+                                       set())
+    assert not boss_db.ddl_already_applied(_Cursor(False), "-- why\nCREATE INDEX IF NOT EXISTS idx_x ON t(id)",
+                                           set())
+    assert any("-- Additive migration: operational_intensity" in s and "ADD COLUMN IF NOT EXISTS" in s
+               for s in boss_db.split_statements(boss_db.get_settings().schema_path.read_text()))
+
+
+def test_a_lost_lock_wait_is_retried_before_it_is_a_failure():
+    class Lost(Exception):
+        sqlstate = "55P03"
+
+    assert boss_db._is_lock_timeout(Lost("canceling statement due to lock timeout"))
+    assert not boss_db._is_lock_timeout(ValueError("relation already exists"))
+    source = inspect.getsource(boss_db.ensure_schema)
+    assert "BOOT_DDL_LOCK_RETRIES" in source and "_is_lock_timeout" in source
+
+
 def test_boot_waits_for_a_database_that_is_starting_up(monkeypatch):
     answers = iter([False, False, True])
     monkeypatch.setattr(boss_db, "database_is_reachable", lambda _e: next(answers))
