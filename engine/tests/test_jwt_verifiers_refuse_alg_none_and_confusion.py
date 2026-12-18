@@ -290,3 +290,26 @@ def test_gmail_intake_refuses_alg_none_and_hs_rs_confusion(monkeypatch):
     assert verified(_good(claims)) == "ok"
     for token in _forgeries(claims).values():
         assert verified(token) in {"bad_signature", "unsupported_alg", "bad_token"}
+
+
+# ---- the GitHub App's own JWT (signing side, services/github_app_adapter.py) --------------------
+
+@pytest.mark.parametrize("escaped", [False, True])
+def test_github_app_jwt_is_rs256_and_verifies_with_the_apps_public_key(escaped):
+    """The App JWT BOSS sends to GitHub for an installation token: RS256 over the App's PKCS#8
+    key (also as a one-line ``\\n``-escaped env value), iss = the App id, a <= 10 minute life."""
+    from boss_engine.config import Settings
+    from boss_engine.services.github_app_adapter import GitHubAppAdapter
+
+    pem = PRIV_PEM.decode()
+    settings = Settings()
+    settings.github_app_id = "123456"
+    settings.github_app_private_key = pem.replace("\n", "\\n") if escaped else pem
+    token = GitHubAppAdapter(settings)._app_jwt()
+
+    assert jwt.get_unverified_header(token)["alg"] == "RS256"
+    claims = jwt.decode(token, PRIV.public_key(), algorithms=["RS256"])
+    assert claims["iss"] == "123456"
+    assert 0 < claims["exp"] - claims["iat"] <= 600
+    with pytest.raises(jwt.PyJWTError):  # and never verifies as HMAC with that public key
+        jwt.decode(token, PUB_PEM, algorithms=["HS256"])
