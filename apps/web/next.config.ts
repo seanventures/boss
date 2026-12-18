@@ -2,6 +2,11 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // THE IMAGE SHIPS ONLY WHAT THE SERVER RUNS (security audit D-07). Dockerfile.community builds
+  // with BOSS_WEB_STANDALONE=1: Next traces the runtime modules into .next/standalone and the web
+  // image copies that alone, so vitest, vite and the rest of the devDependencies stay in the build
+  // stage. Unset (dev, `next start` in the e2e harness), the build is unchanged.
+  ...(process.env.BOSS_WEB_STANDALONE === "1" ? { output: "standalone" as const } : {}),
   transpilePackages: ["@boss/api-client"],
   // A previewed app's own URLs pass through /v1/previews/<id>/web/ untouched. Next's default
   // 308 `/x/` -> `/x` fought every app that redirects `/docs` -> `/docs/` (http.server,

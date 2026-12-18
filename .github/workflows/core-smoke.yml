@@ -86,7 +86,7 @@ jobs:
             engine/requirements.txt
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
       - name: Install the Python dependencies
         run: python -m pip install -r apps/api/requirements.txt -r engine/requirements.txt
       - name: A git identity for the build's commits

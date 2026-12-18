@@ -19,7 +19,7 @@ from boss_engine.db import ensure_schema
 from sqlalchemy import create_engine, text
 
 OLD = "postgres:16-alpine"
-NEW = "boss-community-db:pg16.12-vector0.8.1-age1.6.0"
+NEW = "boss-community-db:pg16.16-vector0.8.1-age1.6.0"
 PASSWORD = "upgrade-proof"   # a throwaway container's password, nothing else uses it
 
 

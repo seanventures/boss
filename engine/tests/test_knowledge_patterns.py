@@ -1,6 +1,7 @@
 """Line-extractor conformance. The score is computed. It is not model precision."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from boss_engine.services.knowledge.patterns import (
@@ -42,14 +43,15 @@ def test_the_one_database_image_is_alpine_with_pgvector_and_age():
     """Operator decision 2026-10-22: one image, Postgres 16 on Alpine (the base and libc installs
     already run), pgvector 0.8.x and AGE 1.6.0 compiled in, the default everywhere, pinned by tag."""
     dockerfile = (ROOT / "scripts/install/db-image/Dockerfile").read_text()
-    assert "ARG PG_IMAGE=postgres:16.12-alpine3.23" in dockerfile
+    # Postgres 16 on the Alpine 3.23 line, pinned by the digest of its index (audit D-05).
+    assert re.search(r"^ARG PG_IMAGE=postgres:16\.\d+-alpine3\.23@sha256:[0-9a-f]{64}$", dockerfile, re.M)
     assert "PGVECTOR_VERSION=0.8.1" in dockerfile and "AGE_VERSION=1.6.0" in dockerfile
     assert 'OPTFLAGS=""' in dockerfile                      # no -march=native: portable
     assert "shared_preload_libraries = 'age'" in dockerfile
     assert "bookworm" not in dockerfile and "debian" not in dockerfile.lower()
     assert not (ROOT / "infra/postgres/Dockerfile").exists()
     community = (ROOT / "scripts/install/community-compose.yml").read_text()
-    assert "image: ${BOSS_RECOVERY_DB_IMAGE_ID:-boss-community-db:pg16.12-vector0.8.1-age1.6.0}" in community
+    assert "image: ${BOSS_RECOVERY_DB_IMAGE_ID:-boss-community-db:pg16.16-vector0.8.1-age1.6.0}" in community
     assert "shared_preload_libraries=age" in community
     assert "image: postgres:16-alpine" not in community
     schema = (ROOT / "db/schema.sql").read_text()

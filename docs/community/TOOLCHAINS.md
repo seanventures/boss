@@ -1,7 +1,7 @@
 # Build toolchains
 
 BOSS builds, tests and previews projects inside its build sandbox (see [SANDBOX.md](SANDBOX.md)).
-Python 3.11 and Node 20 are always installed. **Java and Go are on by default**, because most
+Python 3.11 and Node 22 are always installed. **Java and Go are on by default**, because most
 projects people bring use one of them. Each install can turn either off (and the security scanners
 on), so an install that never builds Java can drop the JDK.
 

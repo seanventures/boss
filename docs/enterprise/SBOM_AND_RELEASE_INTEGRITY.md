@@ -23,14 +23,14 @@ pins inside the Dockerfiles.
 
 | Input | How it is pinned | Evidence |
 |---|---|---|
-| Python base image | Digest (`python:3.11-slim-bookworm@sha256:a36c…`) | Dockerfile.community:36, :48, :55, :169, :207, :251 |
-| Node base images | Digest (`node:20-bookworm-slim@sha256:2cf0…`, `node:22-bookworm-slim@sha256:c3de…`) | Dockerfile.community:367-368, :582, :617 |
+| Python base image | Digest of `python:3.11.18-slim-bookworm` (`@sha256:ef56…`, pinned 2026-12-17; the tag and date are in a comment above each `FROM`), plus `apt-get upgrade` at build time | Dockerfile.community, every `FROM python:` and stage `python-base` |
+| Node base image | Digest of `node:22.24.0-bookworm-slim` (`@sha256:bb1b…`, pinned 2026-12-17) for the web build, the web runtime and the Node copied into the api/worker image | Dockerfile.community, stages `python-runtime`, `web-builder`, `web` |
 | JDK, Maven, Gradle, Go, osv-scanner, ZAP | Version + SHA-256/512 checked with `sha256sum -c` before unpacking | Dockerfile.community:57-63, :81, :85, :112-116, :142, :145, :171-173, :189 |
 | Semgrep rules | Content digest | Dockerfile.community:111 |
 | Python dependencies | Every top-level requirement pinned with `==` (36 in apps/api, 11 in apps/worker, 27 in engine). **No `--require-hashes`**, and transitive dependencies are resolved at build time, not locked. The Agent SDK layer is constrained to the versions the core layer resolved (`pip freeze` → `-c`). | apps/api/requirements.txt, apps/worker/requirements.txt, engine/requirements.txt; Dockerfile.community:297-342 |
 | Console (web) dependencies | `pnpm install --frozen-lockfile` against the committed `pnpm-lock.yaml` (integrity hashes in the lockfile) | Dockerfile.community:602; .github/workflows/ci.yml:108 |
 | Bundled CLIs (agent engines, pnpm) | `npm ci` against committed lockfiles | Dockerfile.community:405, :594, :637; scripts/install/cli-lock/package-lock.json, scripts/install/cli-lock/pnpm/package-lock.json |
-| Database image | Base tag `postgres:16.12-alpine3.23` (tag, not digest) plus pgvector 0.8.1 and AGE 1.6.0 | scripts/install/db-image/Dockerfile:14; community-compose.yml:72 |
+| Database image | Digest of `postgres:16.16-alpine3.23` (`@sha256:9cd3…`, pinned 2026-12-17) plus `apk upgrade`, pgvector 0.8.1 and AGE 1.6.0; gosu replaced by Alpine's su-exec | scripts/install/db-image/Dockerfile; community-compose.yml |
 | Optional third-party images | Tag only: `redis:7-alpine`, `prom/prometheus:v3.10.0`, `grafana/grafana:12.4.0`, `axllent/mailpit:v1.31.6`, `registry:2.8.3`. **`infisical/infisical:latest-postgres` is not pinned.** All are in optional profiles. | community-compose.yml:261, :274, :306, :326, :360, :378 |
 | CI actions | Major-version tags (`actions/checkout@v4` etc.), not commit SHAs; workflow token `contents: read` | .github/workflows/ci.yml:26, :54 |
 
