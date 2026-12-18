@@ -104,6 +104,9 @@ def test_the_two_person_rule_says_who_approved_and_how_many_more(monkeypatch):
     monkeypatch.setattr(separation_of_duties, "_org_of", lambda c, p: "org_1")
     monkeypatch.setattr(approvals, "waiver", lambda db, org: {"effective": False})
     monkeypatch.setattr(approvals, "recorded", lambda db, d: [{"display_name": "Paramaguru"}])
+    # A page's cards read their approvals in one batch (separation_of_duties.with_progress_many).
+    monkeypatch.setattr(approvals, "recorded_many",
+                        lambda db, ids: {d: [{"display_name": "Paramaguru"}] for d in ids})
     rule = separation_of_duties.card_rule({"recommendation": {"action": "resume_code_task"}})
     card = {"id": "dec_1", "project_id": "p", "status": "pending", "risk_tier": 3}
     got = separation_of_duties.with_progress(_Conn(), rule, card)

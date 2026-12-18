@@ -201,6 +201,13 @@ def boot(args: argparse.Namespace, smoke: Smoke) -> Optional[Under]:
     # Server-Timing on the API, so the statement-count checks can read each response's count.
     extra = json.loads(os.environ.get("BOSS_E2E_SERVICE_ENV") or "{}")
     extra.setdefault("BOSS_SERVER_TIMING", "1")
+    # AND WHICH STATEMENTS (request_metrics._log_line): a page that grows by a statement per row
+    # is named with the statement that grew, from this log, instead of only its count. Under
+    # artifacts/e2e/*/logs, so CI keeps it with the stack's logs.
+    METRICS_LOG.parent.mkdir(parents=True, exist_ok=True)
+    METRICS_LOG.unlink(missing_ok=True)
+    extra.setdefault("BOSS_METRICS_LOG", str(METRICS_LOG))
+    extra.setdefault("BOSS_METRICS_KEEP_SQL", "1")
     # THE EGRESS PROXY, as an install runs it (apps/egress, compose `egress`): under identity
     # enforcement a build gets its clone and GitHub access only through it, and without one every
     # build parks at awaiting_grant (identity/runs.py: egress_not_configured). Its port and the
@@ -985,6 +992,34 @@ LIST_ENDPOINTS = {
 }
 
 
+#: The API's per-request log (BOSS_METRICS_LOG): each request's statement texts.
+METRICS_LOG = REPO_ROOT / "artifacts" / "e2e" / "core-smoke-metrics" / "logs" / "api-requests.jsonl"
+
+
+def _logged_sql(path: str, since: int) -> Optional[list[str]]:
+    """The statements of the last request to `path` logged after line `since`, or None."""
+    try:
+        lines = METRICS_LOG.read_text(encoding="utf-8").splitlines()[since:]
+    except OSError:
+        return None
+    want = path.split("?", 1)[0]
+    for line in reversed(lines):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get("path") == want and isinstance(row.get("sql"), list):
+            return [str(x) for x in row["sql"]]
+    return None
+
+
+def _log_lines() -> int:
+    try:
+        return len(METRICS_LOG.read_text(encoding="utf-8").splitlines())
+    except OSError:
+        return 0
+
+
 def measure_statements(u: Under, session: Optional["SessionApi"]) -> dict[str, dict[str, Any]]:
     """Each endpoint's statements (Server-Timing `db;desc="N queries"`) and time, warm."""
     out: dict[str, dict[str, Any]] = {}
@@ -1006,6 +1041,7 @@ def measure_statements(u: Under, session: Optional["SessionApi"]) -> dict[str, d
         conn_cls = http.client.HTTPSConnection if base.scheme == "https" else http.client.HTTPConnection
         conn = conn_cls(base.hostname, base.port, timeout=120)
         for _ in range(2):                       # the first warms caches; the second is measured
+            logged = _log_lines()
             t0 = time.perf_counter()
             conn.request("GET", (base.path.rstrip("/") + path), headers=headers)
             res = conn.getresponse()
@@ -1026,7 +1062,8 @@ def measure_statements(u: Under, session: Optional["SessionApi"]) -> dict[str, d
             except ValueError:
                 pass
             got = {"status": status, "ms": round(ms), "rows": rows,
-                   "queries": int(found.group(1)) if found else None}
+                   "queries": int(found.group(1)) if found else None,
+                   "sql": _logged_sql(path, logged)}
         conn.close()
         out[name] = got
     return out
@@ -1046,8 +1083,20 @@ def compare_statements(small: dict, big: dict) -> list[str]:
         if b["queries"] > a["queries"] + STATEMENT_SLACK:
             problems.append(f"{name}: {a['queries']} statements for {a.get('rows')} rows, "
                             f"{b['queries']} for {b.get('rows')} rows (+{grew_rows} rows) — a "
-                            f"statement per row")
+                            f"statement per row{_grew(a.get('sql'), b.get('sql'))}")
     return problems
+
+
+def _grew(small: Optional[list[str]], big: Optional[list[str]]) -> str:
+    """The statements the big page ran more often than the small one, most first."""
+    if not small or not big:
+        return ""
+    from collections import Counter
+
+    more = Counter(big)
+    more.subtract(Counter(small))
+    top = [(n, q) for q, n in more.most_common(3) if n > 0]
+    return ("; grew: " + " | ".join(f"+{n}x {q[:160]}" for n, q in top)) if top else ""
 
 
 def check_latency_budget(u: Under) -> str:

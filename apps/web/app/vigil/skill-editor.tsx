@@ -167,7 +167,7 @@ export function JobView({ job, onProposal }: { job: SkillJob; onProposal: (p: Sk
   const now = polled.data?.job ?? job;
   React.useEffect(() => { if (now.status === "proposed" && now.proposal) onProposal(now.proposal); }, [now.status, now.proposal, onProposal]);
   const cost = now.cost && (now.cost.tokens || now.cost.usd)
-    ? ` · ${(now.cost.tokens ?? 0).toLocaleString()} tokens, $${Number(now.cost.usd ?? 0).toFixed(2)}` : "";
+    ? ` · ${(now.cost.tokens ?? 0).toLocaleString("en-US")} tokens, $${Number(now.cost.usd ?? 0).toFixed(2)}` : "";
   if (now.status === "failed") {
     return (
       <div className="vg-col" data-testid="vg-skill-job-failed">

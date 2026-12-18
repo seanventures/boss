@@ -38,15 +38,16 @@ function tsFields(iface: string): string[] {
 describe("the generated permission union", () => {
   // The same sizes engine/tests/test_identity_catalogue_is_generated.py pins: +1 run_hook:resume
   // (BOSSAPP-1516, 734a3eee7) and +1 run_content:read (BOSSAPP-1522, df112799e), each owner,
-  // admin and operator.
-  it("is the 216-entry catalogue with the reviewed role sizes", () => {
-    expect(PERMISSIONS.length).toBe(216);
-    expect(new Set(PERMISSIONS).size).toBe(216);
-    expect(ROLE_PERMISSIONS.owner.length).toBe(208);
-    expect(ROLE_PERMISSIONS.admin.length).toBe(199);
-    expect(ROLE_PERMISSIONS.operator.length).toBe(104);
-    expect(ROLE_PERMISSIONS.viewer.length).toBe(52);
-    expect(ROLE_PERMISSIONS.auditor.length).toBe(66);
+  // admin and operator; +4 Operation Vigil (BOSSAPP-1675, 7e384bf3b): vigil:read (every human
+  // role), vigil:manage, vigil:restricted_read and vigil:legal_hold (owner and admin).
+  it("is the 220-entry catalogue with the reviewed role sizes", () => {
+    expect(PERMISSIONS.length).toBe(220);
+    expect(new Set(PERMISSIONS).size).toBe(220);
+    expect(ROLE_PERMISSIONS.owner.length).toBe(212);
+    expect(ROLE_PERMISSIONS.admin.length).toBe(203);
+    expect(ROLE_PERMISSIONS.operator.length).toBe(105);
+    expect(ROLE_PERMISSIONS.viewer.length).toBe(53);
+    expect(ROLE_PERMISSIONS.auditor.length).toBe(67);
   });
 
   it("is closed: anything outside the catalogue is not a Permission", () => {

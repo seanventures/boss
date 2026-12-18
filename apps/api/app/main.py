@@ -3690,22 +3690,23 @@ def _delegation_person_name(delegation_id: str) -> Optional[str]:
     return principal_display_name(person) if person else None
 
 
-def decision_card_from_row(row, connection=None, project_id: Optional[str] = None) -> DecisionCard:
+_NOT_GIVEN: Any = object()
+
+
+def decision_card_from_row(row, connection=None, project_id: Optional[str] = None, *,
+                           rec: Any = _NOT_GIVEN, separation: Any = _NOT_GIVEN) -> DecisionCard:
+    """One card. A page passes `rec` and `separation` it read for all its cards at once
+    (decision_inbox), so a card costs no statement of its own for them."""
     from boss_engine.services import decision_actions, prd_record
     from boss_engine.services import separation_of_duties as _separation
     from boss_engine.services.core import decision_reason_from_payload
-
-    rec = row.get("recommendation") or {}
-    # A MERGE FAILURE IS SAID FOR ITS REPOSITORY'S KIND at display time: a local change never
-    # reads "GitHub would not merge it", whatever an older version stored.
     from boss_engine.services import merge_failures as _merge_failures
 
-    rec = _merge_failures.for_display(rec)
-    if isinstance(rec, dict):
-        # A PLAN GATE IS SAID AS A PLAN APPROVAL (plan_card), a card raised before the rule too.
-        from boss_engine.services import plan_card as _plan_card
-
-        rec = _plan_card.fill(rec, question=row.get("question"), connection=connection)
+    if rec is _NOT_GIVEN:
+        rec = _decision_card_rec(row, connection)
+    if separation is _NOT_GIVEN:
+        rule, decision = _separation_inputs(row, rec, project_id)
+        separation = _separation.with_progress(connection, rule, decision) if isinstance(rec, dict) else None
     _merge_url = rec.get("pull_request_url") if isinstance(rec, dict) else None
     # A MEETING'S PRD carries its record (BOSSAPP-929): every surface reading this card shows
     # the PRD, the panel that argued it and its file in the repository from one source.
@@ -3758,13 +3759,36 @@ def decision_card_from_row(row, connection=None, project_id: Optional[str] = Non
         **decision_actions.describe(row),
         prd=prd,
         held=held,
-        separation=(_separation.with_progress(
-            connection, _separation.card_rule({"recommendation": rec}),
-            {**dict(row), "recommendation": rec,
-             "project_id": row.get("project_id") or project_id})
-            if isinstance(rec, dict) else None),
+        separation=separation,
         **_decision_form(row, rec, connection),
     )
+
+
+def _decision_card_rec(row, connection=None, risks: Optional[dict] = None):
+    """The recommendation a card shows: merge words for its repository's kind, a plan gate's
+    title, summary and risk. `risks` ({run_id: risk record}) is a page's batched read."""
+    rec = row.get("recommendation") or {}
+    # A MERGE FAILURE IS SAID FOR ITS REPOSITORY'S KIND at display time: a local change never
+    # reads "GitHub would not merge it", whatever an older version stored.
+    from boss_engine.services import merge_failures as _merge_failures
+
+    rec = _merge_failures.for_display(rec)
+    if isinstance(rec, dict):
+        # A PLAN GATE IS SAID AS A PLAN APPROVAL (plan_card), a card raised before the rule too.
+        from boss_engine.services import plan_card as _plan_card
+
+        rec = _plan_card.fill(rec, question=row.get("question"), connection=connection, risks=risks)
+    return rec
+
+
+def _separation_inputs(row, rec, project_id: Optional[str]):
+    """(rule, decision) for separation_of_duties.with_progress[_many]; (None, {}) for no rule."""
+    from boss_engine.services import separation_of_duties as _separation
+
+    if not isinstance(rec, dict):
+        return None, {}
+    return (_separation.card_rule({"recommendation": rec}),
+            {**dict(row), "recommendation": rec, "project_id": row.get("project_id") or project_id})
 
 
 def _decision_form(row, rec, connection) -> dict:
@@ -25298,9 +25322,26 @@ def decision_inbox(
         if hidden:
             rows = [row for row in rows if not (isinstance(row["recommendation"], dict)
                     and row["recommendation"].get("work_item_id") in hidden)]
+        # ONE READ PER KIND OF FACT FOR THE PAGE, not one per card (core-smoke
+        # api.statements_per_page, 2026-12-18: 9 statements for 5 cards, 33 for 89). The plan
+        # gates' risk records and every pending guarded card's "who can approve" / two-person
+        # progress are read for all the cards at once and handed to each card.
+        from boss_engine.services import risk_decision as _risk_decision
+        from boss_engine.services import separation_of_duties as _separation
+
+        plan_runs = [str(r["recommendation"]["run_id"]) for r in rows
+                     if isinstance(r["recommendation"], dict)
+                     and r["recommendation"].get("action") == "resume_code_task"
+                     and r["recommendation"].get("run_id")]
+        risks = _risk_decision.recorded_many(connection, plan_runs)
+        recs = [_decision_card_rec(row, connection, risks=risks) for row in rows]
+        pairs = [_separation_inputs(row, rec, project_id) for row, rec in zip(rows, recs)]
+        progress = _separation.with_progress_many(connection, pairs)
         return DecisionInboxResponse(
             project_id=project_id,
-            items=[decision_card_from_row(row, connection, project_id) for row in rows],
+            items=[decision_card_from_row(row, connection, project_id, rec=rec,
+                                          separation=(sep if isinstance(rec, dict) else None))
+                   for row, rec, sep in zip(rows, recs, progress)],
             limit=limit,
             offset=offset,
         )

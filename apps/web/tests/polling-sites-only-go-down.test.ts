@@ -24,7 +24,12 @@ import { describe, expect, it } from "vitest";
 const WEB = join(__dirname, "..");
 // 127: + the sample setup's rows (app/start-project/sample-gallery.tsx, BOSSAPP-1592), read every
 // second ONLY while a setup runs on the server — its job has no live-stream event to wait on.
-const CEILING = 127;
+// 129: + Vigil's run log (app/vigil/run-log.tsx, one loop, BOSSAPP-1675) follows a running run by
+// its server cursor every 2 s — a Vigil run has no live-stream source (the stream carries event,
+// turn, step, meeting and output); its other two timers were folded into one loop and the shared
+// mounted clock (useNow). + the console shell's soft-move watchdog (app/ConsoleShell.tsx,
+// f9e1aac44): an interval only while a navigation is pending, and it reads no data.
+const CEILING = 129;
 
 const SITE = /setInterval\(|(?<!function )\busePolled\(|(?<!function )\busePolledRead\(|(?<!function )\buseLiveRefresh\(|setTimeout\([^\n]*(?:\btick\b|POLL)/g;
 

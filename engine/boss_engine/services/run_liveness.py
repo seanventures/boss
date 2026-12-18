@@ -120,10 +120,11 @@ class ClaimLost(RuntimeError):
 _LOST_HERE: set[str] = set()
 #: The lost claims whose stop is under way in this process (one stop per run).
 _STOPPING: set[str] = set()
-_RUN_IN_CONTEXT: "contextvars.ContextVar[Optional[str]]"
 import contextvars as _contextvars
 
-_RUN_IN_CONTEXT = _contextvars.ContextVar("boss_executing_run", default=None)
+_RUN_IN_CONTEXT: "_contextvars.ContextVar[Optional[str]]" = _contextvars.ContextVar(
+    "boss_executing_run", default=None
+)
 _GUARD_INSTALLED = False
 _BOSS_DATABASE: Optional[str] = None
 #: Statements that write nothing (a SELECT or VALUES is checked for side-effect functions).

@@ -123,7 +123,7 @@ export function McpSync({ projectId, actor, onSynced, onOpen, onInspect, onInven
         title="Import the linked workstation inventory; no enterprise tool is called">
         <ArrowsClockwise size={15} aria-hidden/> {busy ? "Syncing…" : "Sync MCP"}
       </GatedButton></header>
-    {canAssign && <label><input type="checkbox" checked={applyDefaults} onChange={e => setApplyDefaults(e.target.checked)} /> Give reviewed reads to all project agents on sync</label>}
+    {canAssign && <label title="Give reviewed reads to all project agents on sync"><input type="checkbox" checked={applyDefaults} onChange={e => setApplyDefaults(e.target.checked)} /> Reads for all agents on sync</label>}
     <details className="mcp-inventory-setup"><summary><LinkSimple size={16} aria-hidden/> Pair a workstation</summary>
       <small>Run in your workstation terminal</small>
       <div className="mcp-pair-actions"><code>boss mcp pair --copy</code>

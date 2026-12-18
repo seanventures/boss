@@ -17,6 +17,7 @@
  * for the steps and lanes, and the newest log line for what the step is doing now.
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { PickSelect } from "../../components/pick-select";
 import { ArrowDown, Copy, Warning } from "@phosphor-icons/react";
 
 import {
@@ -27,6 +28,7 @@ import { Btn, Card, Chip, Pill } from "./kit";
 import { showToast } from "../client-forms";
 import { couldNot } from "../../lib/action-result";
 import { AgentRunSheet } from "./problem-actions";
+import { useNow } from "../agents/live-util";
 
 const POLL_MS = 2_000;
 
@@ -46,12 +48,13 @@ export function useRunLog(runId: string | null, live: boolean): RunLogState {
     if (!runId) return undefined;
     let stop = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    // ONE follow loop, re-armed in one place (tests/polling-sites-only-go-down.test.ts): Vigil runs
+    // have no live-stream source, so the log is followed by cursor while the run runs, and a hidden
+    // tab only waits for the next turn.
+    const again = () => { if (!stop) timer = setTimeout(tick, POLL_MS); };
     const tick = async () => {
       if (stop) return;
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-        timer = setTimeout(tick, POLL_MS);
-        return;
-      }
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") { again(); return; }
       let more = live;
       try {
         const r = await fetch(runLogUrl(runId, cursor.current), { cache: "no-store", credentials: "same-origin" });
@@ -76,7 +79,7 @@ export function useRunLog(runId: string | null, live: boolean): RunLogState {
         if (stop) return;
         setState((s) => ({ ...s, loaded: true, error: error instanceof Error ? error.message : String(error) }));
       }
-      if (!stop && more) timer = setTimeout(tick, POLL_MS);
+      if (more) again();
     };
     void tick();
     return () => { stop = true; if (timer) clearTimeout(timer); };
@@ -84,21 +87,18 @@ export function useRunLog(runId: string | null, live: boolean): RunLogState {
   return state;
 }
 
-/** Ticks every second while `on`, so elapsed time and the ETA move between polls. */
-function useNow(on: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!on) return undefined;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [on]);
-  return now;
+/** The console's shared clock (app/agents/live-util.ts useNow: null until mounted, so the server
+ *  render and hydration agree), every second while `on` and once a minute otherwise, so elapsed
+ *  time and the ETA move between polls. Before it mounts, the newest log line's time stands in. */
+function useRunClock(on: boolean, log: LogLine[]): number {
+  const now = useNow(on ? 1000 : 60_000);
+  return now ?? (log.length ? log[log.length - 1].t : 0);
 }
 
 export function ProgressHeader({ pv, log, live, cost }: { pv: PipelineView | null; log: LogLine[]; live: boolean;
   /** The run's agent spend so far (runCost). */
   cost?: { tokens: number; usd: number } }) {
-  const now = useNow(live);
+  const now = useRunClock(live, log);
   const p: RunProgress = useMemo(() => runProgress(pv, log, now), [pv, log, now]);
   const tone = p.state === "failed" ? "bad" : p.state === "waiting" ? "warn" : p.state === "done" ? "ok" : "info";
   return (
@@ -116,7 +116,7 @@ export function ProgressHeader({ pv, log, live, cost }: { pv: PipelineView | nul
       </div>
       <span className="vg-sub" data-testid="vg-progress-time">
         {p.elapsedS !== null ? `elapsed ${durationText(p.elapsedS)}` : "not started yet"}{p.etaText ? ` · ${p.etaText}` : ""}
-        {cost ? ` · ${cost.tokens.toLocaleString()} tokens · $${cost.usd.toFixed(2)} on agents` : ""}
+        {cost ? ` · ${cost.tokens.toLocaleString("en-US")} tokens · $${cost.usd.toFixed(2)} on agents` : ""}
       </span>
       {p.problem ? (
         <p className={p.state === "failed" ? "vg-err" : "vg-note"} role={p.state === "failed" ? "alert" : "status"} data-testid="vg-progress-problem">
@@ -133,7 +133,7 @@ const STEP_LABEL: Record<string, string> = {
 };
 
 export function RunLogPanel({ state, testId = "vg-run-log" }: { state: RunLogState; testId?: string }) {
-  const now = useNow(state.running);
+  const now = useRunClock(state.running, state.lines);
   const latest = state.lines.at(-1);
   const liveLabel = latest ? `Live · last entry ${durationText(Math.max(0, (now - latest.t) / 1000))} ago` : "Live · waiting for first entry";
   const [step, setStep] = useState<string | null>(null);
@@ -204,11 +204,8 @@ export function RunLogPanel({ state, testId = "vg-run-log" }: { state: RunLogSta
         <Chip on={!step} onClick={() => setStep(null)} testId={`${testId}-step-all`}>All steps</Chip>
         {steps.map((s) => <Chip key={s} on={step === s} onClick={() => setStep(step === s ? null : s)} testId={`${testId}-step-${s}`}>{STEP_LABEL[s] ?? s}</Chip>)}
         {regions.length ? (
-          <select className="input vg-log-region" value={region ?? ""} onChange={(e) => setRegion(e.target.value || null)}
-                  aria-label="Region" data-testid={`${testId}-region`}>
-            <option value="">All regions</option>
-            {regions.map((r) => <option key={r} value={r}>{r}</option>)}
-          </select>
+          <PickSelect label="Region" testId={`${testId}-region`} value={region ?? ""} onChange={(v) => setRegion(v || null)}
+                      choices={[{ value: "", label: "All regions" }, ...regions.map((r) => ({ value: r, label: r }))]} />
         ) : null}
         <Chip on={errorsOnly} onClick={() => setErrorsOnly((v) => !v)} testId={`${testId}-errors`}>Errors only</Chip>
       </div>
@@ -221,7 +218,7 @@ export function RunLogPanel({ state, testId = "vg-run-log" }: { state: RunLogSta
                   onClick={() => { setEarlier(null); setFollow(true); }}>Back to the live log</button>
         </p>
       ) : state.truncated ? (
-        <p className="vg-note" data-testid={`${testId}-truncated`}>The newest {state.lines.length.toLocaleString()} lines are kept here.{" "}
+        <p className="vg-note" data-testid={`${testId}-truncated`}>The newest {state.lines.length.toLocaleString("en-US")} lines are kept here.{" "}
           <button type="button" className="text-link" onClick={loadEarlier} disabled={loadingEarlier} data-testid={`${testId}-load-earlier`}>
             {loadingEarlier ? "Loading…" : "Load earlier"}</button></p>
       ) : null}

@@ -237,7 +237,7 @@ export function AppTargetSheet({ projectId, actor, racks, hostId, environment = 
                        onChange={(e) => setHealth(e.target.value)} data-testid="inf-target-config-health" /></label>
             </div>
             {healthUrlHint(health) ? (
-              <p className="inf-muted" role="note" data-testid="inf-target-config-health-hint">{healthUrlHint(health)}</p>
+              <div className="inf-muted" role="note" data-testid="inf-target-config-health-hint">{healthUrlHint(health)}</div>
             ) : null}
             <div className="inf-form-row">
               <label className="inf-field" title="Optional: must be one of BOSS_CONFIG_RELOAD_COMMANDS; run in the directory after the files are written"><span>Reload command</span>
@@ -246,11 +246,11 @@ export function AppTargetSheet({ projectId, actor, racks, hostId, environment = 
                 <input name="reload_url" placeholder="optional, https://192.0.2.10:8443/-/reload" autoComplete="off" spellCheck={false} data-testid="inf-target-config-reload-url" /></label>
             </div>
             {cfgVm ? (
-              <p className="inf-muted" data-testid="inf-target-config-host-id">
+              <div className="inf-muted" data-testid="inf-target-config-host-id">
                 <span title="For boss targets add config --host">Host id </span>
                 <code className="inf-mono" data-copy="data">{cfgVm}</code>{" "}
                 <CopyButton text={cfgVm} label="Copy" icon={<Copy size={13} aria-hidden />} testId="inf-target-config-host-copy" tip="Copy the host id for boss targets add config --host" />
-              </p>
+              </div>
             ) : null}
           </>
         ) : (

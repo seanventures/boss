@@ -45,7 +45,7 @@ export function useUrlState<T>(read: (search: string) => T): [T, () => void] {
   const reader = useRef(read);
   reader.current = read;
   // ONE RE-READ, THE SAME FUNCTION EVERY RENDER, AND A NEW STATE ONLY WHEN THE ADDRESS MOVED
-  // (UI walk 2026-12-07, X-1: React #185 during Infra › + Add). A fresh `reread` each render made
+  // (UI walk 2026-12-07, X-1: React error 185 during Infra › + Add). A fresh `reread` each render made
   // every caller's `go` new each render, so each effect keyed on `go` ran on every render; and a
   // re-read of an unchanged address still set a new object, a render that could feed that loop.
   const seen = useRef<string | null>(null);
@@ -256,7 +256,7 @@ function OnTop({ children }: { children: React.ReactElement }) {
 
 /** A right drawer over the tab (full screen under 640 px). URL state, so Back closes it. */
 /**
- * ENTER IN A PICKER NEVER SUBMITS (UI re-walk N-12). Enter on a focused <select> inside an Infra
+ * ENTER IN A PICKER NEVER SUBMITS (UI re-walk N-12). Enter on a focused native select inside an Infra
  * form submitted it (Infra › + Add › App target: the native "Please fill out this field" bubble
  * was all that stopped a half-filled Create). Enter there is the picker's own key; the form is
  * submitted by its button (or Enter in a text field). Every Infra sheet and drawer holds it.

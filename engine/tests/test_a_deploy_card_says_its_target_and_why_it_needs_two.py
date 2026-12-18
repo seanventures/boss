@@ -74,6 +74,8 @@ def test_the_two_person_line_carries_the_reason(monkeypatch):
     monkeypatch.setattr(sod, "_org_of", lambda c, p: "org_1")
     monkeypatch.setattr(approvals, "waiver", lambda db, org: {"effective": False})
     monkeypatch.setattr(approvals, "recorded", lambda db, d: [])
+    # A page's cards read their approvals in one batch (separation_of_duties.with_progress_many).
+    monkeypatch.setattr(approvals, "recorded_many", lambda db, ids: {d: [] for d in ids})
     rec = {"capability": "promote_config", "environment": "production",
            "risk_reason": "Tier 3: it promotes the configuration staging passed to production."}
     card = {"id": "dec_1", "project_id": "p", "status": "pending", "risk_tier": 3,

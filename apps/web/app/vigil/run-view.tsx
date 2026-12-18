@@ -112,7 +112,7 @@ export function RunView({ runId, workflowRunId, taskId, projectId, onBack }: {
         {status === "running" && pv?.lanes.length ? <Pill tone="info">Active regions · {pv.lanes.filter((lane) => lane.status === "running").length}</Pill> : null}
         {pv?.dry_run ? <Pill tone="mut">Dry run</Pill> : null}
         <span className="vg-sub" data-testid="vg-run-totals">{r ? `v${r.version} · ` : ""}{status === "complete" ? countsText(counts) : "—"}
-          {pv || cost.usd ? ` · ${cost.tokens.toLocaleString()} tokens · $${cost.usd.toFixed(2)}` : ""}</span>
+          {pv || cost.usd ? ` · ${cost.tokens.toLocaleString("en-US")} tokens · $${cost.usd.toFixed(2)}` : ""}</span>
         <span className="vg-spacer" />
         {r && runId && r.status === "complete" && r.task_id.endsWith("-dry") ? (
           <a className="button secondary vg-sm" data-testid="vg-run-problems" href={here({ area: "health", view: "problems", run: runId, task: null, problem: null, wfr: null })}

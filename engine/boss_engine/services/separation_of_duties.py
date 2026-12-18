@@ -297,31 +297,91 @@ def with_progress(connection: Any, rule: Optional[dict[str, Any]],
       a second, different person was needed.
 
     `rule` unchanged when the rule does not apply, it was waived, or nothing can be read."""
-    if rule is None or connection is None or rule.get("waived"):
-        return rule
-    if str(decision.get("status") or "pending") not in ("pending", "delegated"):
-        return rule
-    try:
-        from ..identity.approvals import TWO_PERSON_TIERS, recorded, waiver, who_may_approve
+    return with_progress_many(connection, [(rule, decision)])[0]
 
-        tier = int(decision.get("risk_tier") or 0)
-        org = _org_of(connection, str(decision.get("project_id") or ""))
+
+def with_progress_many(connection: Any, items: list[tuple[Optional[dict[str, Any]], Mapping[str, Any]]]
+                       ) -> list[Optional[dict[str, Any]]]:
+    """`with_progress` for a PAGE of cards: (rule, decision) pairs in, rules out, aligned.
+
+    A FIXED NUMBER OF READS, WHATEVER THE PAGE HOLDS. Each pending guarded card read its org,
+    the org's waiver and active people, the requester (five tables), the seat holders and their
+    names, and its recorded approvals — about twenty statements a card, so the Approvals inbox
+    grew by a statement per row (core-smoke api.statements_per_page, 2026-12-18). The org's
+    facts are read once per org, the requesters and recorded approvals once per page, and "who
+    may approve" once per (org, tier, requester)."""
+    out: list[Optional[dict[str, Any]]] = [rule for rule, _decision in items]
+    if connection is None:
+        return out
+    todo = [i for i, (rule, decision) in enumerate(items)
+            if rule is not None and not rule.get("waived")
+            and str(decision.get("status") or "pending") in ("pending", "delegated")]
+    if not todo:
+        return out
+    try:
+        from ..identity.approvals import TWO_PERSON_TIERS, recorded_many, waiver, who_may_approve
+
+        orgs: dict[str, Optional[str]] = {}
+        for i in todo:
+            project = str(items[i][1].get("project_id") or "")
+            if project not in orgs:
+                orgs[project] = _org_of(connection, project)
         point = connection.begin_nested()
         try:
-            if org and waiver(connection, org)["effective"]:
-                point.commit()
-                return rule
-            asked = _requester_keys(connection, org, decision) if org else set()
-            who = _who_may_approve(connection, org, tier,
-                                   lambda db, o, t: who_may_approve(db, o, t, exclude=asked)) if org else None
-            approvals = (recorded(connection, str(decision["id"]))
-                         if tier in TWO_PERSON_TIERS else None)
+            waived = {org: bool(waiver(connection, org)["effective"])
+                      for org in dict.fromkeys(o for o in orgs.values() if o)}
+            live = [i for i in todo if not waived.get(orgs[str(items[i][1].get("project_id") or "")] or "")]
+            with_org = [i for i in live if orgs[str(items[i][1].get("project_id") or "")]]
+            people_of: dict[tuple[str, str], bool] = {}
+
+            def person(who: str, project: str) -> bool:
+                from .agent_identity import is_person
+
+                if (who, project) not in people_of:
+                    people_of[(who, project)] = is_person(who, connection, project or None)
+                return people_of[(who, project)]
+
+            try:
+                asked_people = requesters_many(connection, [items[i][1] for i in with_org],
+                                               person=person)
+            except Exception:  # noqa: BLE001 — a courtesy line; the refusal still applies
+                asked_people = [[] for _ in with_org]
+            keys_of: dict[tuple, frozenset] = {}
+            who_of: dict[tuple, Optional[dict[str, Any]]] = {}
+            whos: dict[int, Optional[dict[str, Any]]] = {}
+            for i, people in zip(with_org, asked_people):
+                org = str(orgs[str(items[i][1].get("project_id") or "")])
+                k = (org, tuple(people))
+                if k not in keys_of:
+                    try:
+                        keys_of[k] = frozenset(_same_person_keys(connection, org, people))
+                    except Exception:  # noqa: BLE001 — as _requester_keys: nobody read
+                        keys_of[k] = frozenset()
+                asked = keys_of[k]
+                tier = int(items[i][1].get("risk_tier") or 0)
+                w = (org, tier, asked)
+                if w not in who_of:
+                    who_of[w] = _who_may_approve(
+                        connection, org, tier, lambda db, o, t, asked=asked: who_may_approve(db, o, t, exclude=asked))
+                whos[i] = who_of[w]
+            two = [i for i in live if int(items[i][1].get("risk_tier") or 0) in TWO_PERSON_TIERS]
+            recorded_of = recorded_many(connection, [str(items[i][1]["id"]) for i in two]) if two else {}
         except Exception as error:  # noqa: BLE001 — an install without identity tables
             release_failed_savepoint(point, error, connection=connection)
-            return rule
+            return out
         point.commit()
     except Exception:  # noqa: BLE001 — the rule's own words still show
-        return rule
+        return out
+    for i in live:
+        rule, decision = items[i]
+        approvals = (recorded_of.get(str(decision["id"]), [])
+                     if int(decision.get("risk_tier") or 0) in TWO_PERSON_TIERS else None)
+        out[i] = _progress(rule, decision, whos.get(i), approvals)
+    return out
+
+
+def _progress(rule: dict[str, Any], decision: Mapping[str, Any], who: Optional[dict[str, Any]],
+              approvals: Optional[list[dict[str, Any]]]) -> dict[str, Any]:
     out = dict(rule)
     if who:
         out.update(approvers_words=who["words"],
@@ -352,40 +412,97 @@ _BUILD_REQUESTER = ("COALESCE(finalize_ctx->'origin'->>'actor', finalize_ctx->>'
                     "finalize_ctx->>'actor')")
 
 
+def _pairs(connection: Connection, sql: str, params: Mapping[str, Any]) -> list[tuple]:
+    """Rows of a batched read, in a savepoint of their own (a table an install lacks: none)."""
+    point = connection.begin_nested()
+    try:
+        found = [tuple(r) for r in connection.execute(text(sql), dict(params)).all()]
+    except Exception as error:  # noqa: BLE001 — a table an install lacks names nobody
+        release_failed_savepoint(point, error, connection=connection)
+        return []
+    point.commit()
+    return found
+
+
 def requesters(connection: Connection, decision: Mapping[str, Any]) -> list[str]:
     """The PEOPLE who asked for what this card approves, from the card's own ids."""
+    return requesters_many(connection, [decision])[0]
+
+
+def requesters_many(connection: Connection, decisions: list[Mapping[str, Any]],
+                    *, person: Optional[Any] = None) -> list[list[str]]:
+    """`requesters` for a PAGE of cards, in one read per source table — not one per card (the
+    Approvals inbox ran these five reads for every pending guarded card: core-smoke's
+    api.statements_per_page, 2026-12-18). Aligned with `decisions`. `person(who, project_id)`
+    answers "is this a person?" (agent_identity.is_person when not given; a page passes a
+    memoised one)."""
     from .agent_identity import is_person
 
-    rec = _rec(decision)
-    did = str(decision.get("id") or "")
-    project_id = str(decision.get("project_id") or "")
-    found: list[str] = [str(rec[k]) for k in ("requested_by", "requester", "started_by")
-                        if isinstance(rec.get(k), str) and rec.get(k)]
-    deployment = str(rec.get("deployment_id") or rec.get("stack_deployment_id") or "")
-    run = str(rec.get("deployment_run_id") or "")
-    found += _rows(connection, "SELECT created_by FROM stack_deployments WHERE decision_id = :d "
-                               "OR id = :i", {"d": did, "i": deployment})
-    found += _rows(connection, "SELECT created_by FROM deployment_runs WHERE decision_id = :d "
-                               "OR id = :i", {"d": did, "i": run})
-    found += _rows(connection, "SELECT actor FROM workflow_runs WHERE id = :w OR id IN "
-                               "(SELECT workflow_run_id FROM workflow_step_runs WHERE decision_id = :d)",
-                   {"d": did, "w": str(rec.get("workflow_run_id") or "")})
-    builds = [str(rec[k]) for k in ("run_id", "code_task_run_id", "build_run_id")
-              if isinstance(rec.get(k), str) and rec.get(k)]
-    if rec.get("self_fix_id"):
-        builds += _rows(connection, "SELECT run_id FROM self_fixes WHERE id = :i",
-                        {"i": str(rec["self_fix_id"])})
-    found += _rows(connection, f"SELECT {_BUILD_REQUESTER} FROM code_task_runs "
-                               "WHERE id = ANY(:ids) OR decision_id = :d",
-                   {"ids": builds, "d": did})
-    if rec.get("meeting_id"):
-        found += _rows(connection, "SELECT created_by FROM meetings WHERE id = :i",
-                       {"i": str(rec["meeting_id"])})
-    people: list[str] = []
-    for who in dict.fromkeys(str(x).strip() for x in found if str(x or "").strip()):
-        if is_person(who, connection, project_id or None):
-            people.append(who)
-    return people
+    is_a_person = person or (lambda who, project: is_person(who, connection, project or None))
+    cards = []
+    for decision in decisions:
+        rec = _rec(decision)
+        builds = [str(rec[k]) for k in ("run_id", "code_task_run_id", "build_run_id")
+                  if isinstance(rec.get(k), str) and rec.get(k)]
+        cards.append({
+            "rec": rec, "did": str(decision.get("id") or ""),
+            "project_id": str(decision.get("project_id") or ""),
+            "found": [str(rec[k]) for k in ("requested_by", "requester", "started_by")
+                      if isinstance(rec.get(k), str) and rec.get(k)],
+            "deployment": str(rec.get("deployment_id") or rec.get("stack_deployment_id") or ""),
+            "run": str(rec.get("deployment_run_id") or ""),
+            "workflow_run": str(rec.get("workflow_run_id") or ""),
+            "builds": builds,
+            "self_fix": str(rec.get("self_fix_id") or ""),
+            "meeting": str(rec.get("meeting_id") or ""),
+        })
+    if not cards:
+        return []
+    dids = sorted({c["did"] for c in cards})
+
+    def by(rows: list[tuple], match) -> None:
+        for card in cards:
+            card["found"] += [row[-1] for row in rows if row[-1] and match(card, row)]
+
+    rows = _pairs(connection, "SELECT decision_id, id, created_by FROM stack_deployments "
+                              "WHERE decision_id = ANY(:d) OR id = ANY(:i)",
+                  {"d": dids, "i": sorted({c["deployment"] for c in cards})})
+    by(rows, lambda c, r: r[0] == c["did"] or r[1] == c["deployment"])
+    rows = _pairs(connection, "SELECT decision_id, id, created_by FROM deployment_runs "
+                              "WHERE decision_id = ANY(:d) OR id = ANY(:i)",
+                  {"d": dids, "i": sorted({c["run"] for c in cards})})
+    by(rows, lambda c, r: r[0] == c["did"] or r[1] == c["run"])
+    # The run a card names, and every run with a step that raised it: one row per (run, card).
+    rows = _pairs(connection, "SELECT CAST(NULL AS TEXT), id, actor FROM workflow_runs WHERE id = ANY(:w) "
+                              "UNION SELECT s.decision_id, r.id, r.actor FROM workflow_step_runs s "
+                              "JOIN workflow_runs r ON r.id = s.workflow_run_id "
+                              "WHERE s.decision_id = ANY(:d)",
+                  {"d": dids, "w": sorted({c["workflow_run"] for c in cards})})
+    for card in cards:
+        runs = {r[1]: r[2] for r in rows if r[2] and (r[0] == card["did"] or r[1] == card["workflow_run"])}
+        card["found"] += list(runs.values())
+    fixes = sorted({c["self_fix"] for c in cards if c["self_fix"]})
+    if fixes:
+        rows = _pairs(connection, "SELECT id, run_id FROM self_fixes WHERE id = ANY(:i)", {"i": fixes})
+        for card in cards:
+            card["builds"] += [r[1] for r in rows if r[1] and r[0] == card["self_fix"]]
+    rows = _pairs(connection, f"SELECT id, decision_id, {_BUILD_REQUESTER} FROM code_task_runs "
+                              "WHERE id = ANY(:ids) OR decision_id = ANY(:d)",
+                  {"ids": sorted({b for c in cards for b in c["builds"]}), "d": dids})
+    by(rows, lambda c, r: r[1] == c["did"] or r[0] in c["builds"])
+    meetings = sorted({c["meeting"] for c in cards if c["meeting"]})
+    if meetings:
+        rows = _pairs(connection, "SELECT id, created_by FROM meetings WHERE id = ANY(:i)",
+                      {"i": meetings})
+        by(rows, lambda c, r: r[0] == c["meeting"])
+    out: list[list[str]] = []
+    for card in cards:
+        people: list[str] = []
+        for who in dict.fromkeys(str(x).strip() for x in card["found"] if str(x or "").strip()):
+            if is_a_person(who, card["project_id"]):
+                people.append(who)
+        out.append(people)
+    return out
 
 
 def _requester_keys(connection: Any, org_id: str, decision: Mapping[str, Any]) -> set[str]:

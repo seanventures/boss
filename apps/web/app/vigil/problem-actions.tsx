@@ -173,7 +173,7 @@ export function AgentRunSheet({ id, onClose }: { id: string; onClose: () => void
     <Sheet title={`Agent run ${id}`} testId="vg-agent-run" onClose={onClose} wide>
       {!r ? <p className="vg-note">{got.error ?? "Loading…"}</p> : (
         <div className="vg-col">
-          <p className="vg-sub">{r.role} · {r.engine}{r.model ? ` · ${r.model}` : ""} · {r.status} · {(r.tokens ?? 0).toLocaleString()} tokens · ${Number(r.usd ?? 0).toFixed(2)}</p>
+          <p className="vg-sub">{r.role} · {r.engine}{r.model ? ` · ${r.model}` : ""} · {r.status} · {(r.tokens ?? 0).toLocaleString("en-US")} tokens · ${Number(r.usd ?? 0).toFixed(2)}</p>
           {r.error ? <p className="vg-err">{r.error}</p> : null}
           <ol className="vg-col vg-turns" style={{ gap: 6, margin: 0, paddingLeft: 0, listStyle: "none" }} data-testid="vg-agent-turns">
             {(r.turns ?? []).map((t, i) => {
@@ -186,7 +186,7 @@ export function AgentRunSheet({ id, onClose }: { id: string; onClose: () => void
                     {v.tool ? <b className="vg-mono">{v.tool}</b> : null}
                     {v.args ? <span className="vg-s vg-mono" title={v.args}>{v.args}</span> : null}
                     <span className="vg-spacer" />
-                    {v.tokens !== null ? <span className="vg-s">{v.tokens.toLocaleString()} tok</span> : null}
+                    {v.tokens !== null ? <span className="vg-s">{v.tokens.toLocaleString("en-US")} tok</span> : null}
                   </div>
                   {v.result ? <div className={v.failed ? "vg-err" : "vg-s"}>→ {v.result}</div> : null}
                   <details><summary className="vg-s">show raw</summary><pre className="vg-code" style={{ whiteSpace: "pre-wrap" }}>{v.raw}</pre></details>

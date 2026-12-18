@@ -2,13 +2,16 @@
 
 import React, { useEffect, useState } from "react";
 import { GatedButton, useGate } from "../../components/gated";
+import { formatDate } from "../../lib/datetime";
 import { mcpApi, type BackgroundReads, type CrewMember, type McpServer } from "../../lib/kit-api";
+import { useIdentityVersion } from "../../lib/use-agent-identities";
 import "./mcp-background-reads.css";
 import { agentName } from "./kit-copy";
 
 export function BackgroundReadsSetup({ projectId, server, actor, crew, onChanged }: {
   projectId: string; server: McpServer; actor: string; crew: CrewMember[]; onChanged: () => void;
 }) {
+  useIdentityVersion(); // agent names repaint when identities load
   const [access, setAccess] = useState<BackgroundReads | null>(null);
   const [open, setOpen] = useState(false);
   const [selection, setRoles] = useState<string[] | null>(null);
@@ -44,7 +47,7 @@ export function BackgroundReadsSetup({ projectId, server, actor, crew, onChanged
     {error && <p role="alert">{error} <button type="button" className="kit-link" onClick={() => reload(v => v + 1)}>Refresh</button></p>}
     {!access && !error && open && <p role="status">Checking access…</p>}
     {access && <>
-      {access.grants.map(g => <p key={g.id}>{g.roles.map(agentName).join(", ")} · {g.tools.join(", ")} · {g.expires_at ? "Expires " + new Date(g.expires_at).toLocaleDateString() : "Until revoked"}</p>)}
+      {access.grants.map(g => <p key={g.id}>{g.roles.map(agentName).join(", ")} · {g.tools.join(", ")} · {g.expires_at ? "Expires " + formatDate(g.expires_at) : "Until revoked"}</p>)}
       {!access.connected ? <p>Connect your account above to enable background reads.</p> : !access.tools.length ?
         <p>Review this connector and allow its read tools first.</p> : <>
           <p>Selected agents can use your account for these reads {access.default_days ? `for ${access.default_days} days` : "until revoked"}. Manage access in My account › Agents for me.</p>

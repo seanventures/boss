@@ -5570,12 +5570,37 @@ CREATE INDEX IF NOT EXISTS idx_kg_edges_src_valid ON kg_edges(src_id) WHERE vali
 -- KG P7a: deleting a project drops its knowledge graph with it. kg_nodes/kg_edges predate the
 -- ON DELETE CASCADE every other KG table carries on project_id; add it idempotently so an
 -- existing database gets it too (a fresh one is built with it by the CREATE TABLEs above).
-ALTER TABLE kg_nodes DROP CONSTRAINT IF EXISTS kg_nodes_project_id_fkey;
-ALTER TABLE kg_nodes ADD CONSTRAINT kg_nodes_project_id_fkey
-  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE;
-ALTER TABLE kg_edges DROP CONSTRAINT IF EXISTS kg_edges_project_id_fkey;
-ALTER TABLE kg_edges ADD CONSTRAINT kg_edges_project_id_fkey
-  FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE;
+-- IDEMPOTENT AND LOCK-SAFE: only a database whose key is missing or lacks the cascade changes,
+-- and the drop + add are one statement (a lost lock wait between two statements left the key
+-- dropped, or the add failed with "already exists" when the drop had not run). The key is added
+-- NOT VALID (no table scan under ACCESS EXCLUSIVE) and validated by the next statement, which
+-- takes only SHARE UPDATE EXCLUSIVE and does not block reads or writes.
+DO $$
+DECLARE t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['kg_nodes', 'kg_edges'] LOOP
+    IF to_regclass(t) IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conrelid = to_regclass(t) AND conname = t || '_project_id_fkey'
+           AND contype = 'f' AND confdeltype = 'c'
+           AND confrelid = 'projects'::regclass) THEN
+      EXECUTE format('ALTER TABLE %I DROP CONSTRAINT IF EXISTS %I', t, t || '_project_id_fkey');
+      EXECUTE format('ALTER TABLE %I ADD CONSTRAINT %I FOREIGN KEY (project_id) '
+                     'REFERENCES projects(id) ON DELETE CASCADE NOT VALID', t, t || '_project_id_fkey');
+    END IF;
+  END LOOP;
+END $$;
+DO $$
+DECLARE t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['kg_nodes', 'kg_edges'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_constraint
+                WHERE conrelid = to_regclass(t) AND conname = t || '_project_id_fkey'
+                  AND NOT convalidated) THEN
+      EXECUTE format('ALTER TABLE %I VALIDATE CONSTRAINT %I', t, t || '_project_id_fkey');
+    END IF;
+  END LOOP;
+END $$;
 
 -- BOSS-357: knowledge retrieval evaluation snapshots (coverage + regression alarms)
 CREATE TABLE IF NOT EXISTS kg_eval_snapshots (
@@ -12354,9 +12379,17 @@ CREATE INDEX IF NOT EXISTS idx_app_watches_project ON app_watches (project_id);
 -- as a GitHub account, and every GitHub-only reader (which joins its connection) skips it.
 ALTER TABLE github_repository_bindings ADD COLUMN IF NOT EXISTS host TEXT NOT NULL DEFAULT 'github';
 ALTER TABLE github_repository_bindings ALTER COLUMN connection_id DROP NOT NULL;
-ALTER TABLE github_repository_bindings DROP CONSTRAINT IF EXISTS github_repository_bindings_host_check;
-ALTER TABLE github_repository_bindings ADD CONSTRAINT github_repository_bindings_host_check
-  CHECK (host IN ('github', 'local') AND (host = 'local' OR connection_id IS NOT NULL));
+-- Idempotent and lock-safe: added only when the check is missing (this is its one definition),
+-- so a booted install takes no ACCESS EXCLUSIVE lock for it, and a lost lock wait cannot leave it
+-- dropped nor fail a second add with "already exists".
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                  WHERE conrelid = 'github_repository_bindings'::regclass
+                    AND conname = 'github_repository_bindings_host_check') THEN
+    ALTER TABLE github_repository_bindings ADD CONSTRAINT github_repository_bindings_host_check
+      CHECK (host IN ('github', 'local') AND (host = 'local' OR connection_id IS NOT NULL));
+  END IF;
+END $$;
 
 -- A LOCAL CHANGE SET is a local repository's pull request: a branch, its diff against the base,
 -- the review panel's comments, the sandbox checks, and a person's Merge into the default branch.
