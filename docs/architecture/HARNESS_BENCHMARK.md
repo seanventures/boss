@@ -399,11 +399,13 @@ not part of the suite's sha256, so editing it never invalidates a baseline.
   text; the table says so. For S it checks the reverse: every stage sends exactly A's prompt.
   That check is judged on the scripted engine only, whose token counts are exact; a real run
   reports it as not checked.
-- **Why S may run as the shipped role.** The governed build never reads the role's memory pack
-  (`pe_memory`: its mission, guide skills and steers): `build_prompt_with_agent_setup` has no
-  caller. So the role's own text does not reach the build's prompts, and S differs from A only
-  in who builds. A test fails if a build starts calling it; S would then have to be labelled
-  "staffing plus the role's shipped instructions".
+- **What S carries beyond A.** Since BOSSAPP-1585 a build carries the setup of the agent it
+  runs as through one composition, `agent_instructions.for_build`: its boundaries (must /
+  must not) and its operator-written work instructions, never its persona or mission, and never
+  the role's memory pack (`pe_memory`). A runs as no agent and carries none; S runs as the
+  staffed shipped role and carries that role's boundaries, as the product would. So S measures
+  "who builds, as BOSS would run that agent", and its "sends A's prompts" line reports the
+  boundaries as a difference. A test fails if a build starts calling `pe_memory`.
 
 ### Measures and the decision
 

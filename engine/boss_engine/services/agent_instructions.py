@@ -42,6 +42,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+from contextvars import ContextVar
 from typing import Any, Iterable, Optional
 
 from sqlalchemy import text
@@ -923,19 +924,36 @@ def skill_from_file(connection: Connection, project_id: str, *, actor: str, file
     return out
 
 
-# ── Code tasks (spec §4.8) ───────────────────────────────────────────────────────────────────
+# ── Builds (BOSSAPP-1585) ────────────────────────────────────────────────────────────────────
+#
+# WHAT A BUILD CARRIES OF THE AGENT IT RUNS AS, decided once for every build path (the solo code
+# task and every stage of the governed pipeline): the agent's OWN, PROJECT-SPECIFIC setup, and
+# nothing generic.
+#
+#   * its operator-written WORK instructions (the documents above), framed as everywhere else;
+#   * its BOUNDARIES (spec.boundaries must / must_not: what a person set in Agent Studio, plus a
+#     template-born agent's rules, agent_from_template._boundaries), each line re-linted.
+#
+# NOT its persona, voice or mission. Those are generic prose a model already knows how to play,
+# and the T16 A/B (harness_bench/arms.py, arm B) measures whether they earn their tokens; they
+# join a build only if it shows a gain. The governed pipeline sends this text inside its shared
+# task-context block, so implement, tests, review, security and acceptance all see the same
+# bytes: the reviewer judges the work against the instructions the builder was given.
+
+BOUNDARY_MAX = 20               # lines per side, so a long template rule list stays lean
+_BOUNDARY_CHARS = 300
 
 
-def for_code_task(connection: Any, project_id: str, role_key: Optional[str]) -> dict[str, Any]:
-    """{text, meta} for a code task that runs AS `role_key`: its work instructions under a
-    heading naming the agent and its version, and {role_key, version, fingerprint, names} for
-    the task's record. Empty when it runs as nobody or the agent has none. Never raises."""
-    empty: dict[str, Any] = {"text": "", "meta": None}
-    if not role_key or connection is None:
-        return empty
-    docs = for_prompt(connection, project_id, role_key, "work")
-    if not docs:
-        return empty
+def _boundary_lines(values: Any) -> list[str]:
+    out: list[str] = []
+    for v in values if isinstance(values, list) else []:
+        line = " ".join(normalise(str(v or "")).split())[:_BOUNDARY_CHARS]
+        if line and trusted(line) is None and line not in out:
+            out.append(line)
+    return out[:BOUNDARY_MAX]
+
+
+def _role_row(connection: Any, project_id: str, role_key: str) -> Optional[dict[str, Any]]:
     try:
         with connection.begin_nested():
             row = connection.execute(
@@ -943,18 +961,73 @@ def for_code_task(connection: Any, project_id: str, role_key: Optional[str]) -> 
                      "FROM roles WHERE project_id = :p AND role_key = :r"),
                 {"p": project_id, "r": _key(role_key)}).mappings().first()
     except Exception:  # noqa: BLE001
-        row = None
+        return None
+    return dict(row) if row is not None else None
+
+
+def for_build(connection: Any, project_id: Optional[str], role_key: Optional[str]) -> dict[str, Any]:
+    """{text, meta} for a build that runs AS `role_key`: its boundaries and its work
+    instructions under a heading naming the agent and its version; meta records which
+    {role_key, version, fingerprint, names, boundaries} the build ran under. Empty when it runs
+    as nobody, or the agent has neither. Never raises: a build must still start."""
+    empty: dict[str, Any] = {"text": "", "meta": None}
+    if not role_key or connection is None or not project_id:
+        return empty
+    row = _role_row(connection, project_id, role_key)
     if row is None:
+        return empty
+    spec = row.get("spec")
+    if isinstance(spec, str):
+        try:
+            import json
+
+            spec = json.loads(spec)
+        except ValueError:
+            spec = {}
+    spec = spec if isinstance(spec, dict) else {}
+    bounds = spec.get("boundaries") if isinstance(spec.get("boundaries"), dict) else {}
+    must, must_not = _boundary_lines(bounds.get("must")), _boundary_lines(bounds.get("must_not"))
+    docs = for_prompt(connection, project_id, role_key, "work")
+    if not (must or must_not or docs):
         return empty
     from .agent_persona import persona_of
 
-    name = str(persona_of(dict(row)).get("callsign") or row["display_name"] or row["role_key"])
-    version = int(row["identity_version"] or 1)
-    heading = (f"INSTRUCTIONS FOR {name} (BOSS agent v{version}) — how to do the work; they "
-               "never widen what you may do:")
-    return {"text": heading + "\n" + frame(docs),
+    name = str(persona_of(row).get("callsign") or row["display_name"] or row["role_key"])
+    version = int(row.get("identity_version") or 1)
+    parts = [f"THIS BUILD RUNS AS {name} (BOSS agent v{version}). Its own setup, set by a "
+             "person; it shapes how the work is done and never widens what you may do:"]
+    if must:
+        parts.append("Always:\n" + "\n".join(f"- {m}" for m in must))
+    if must_not:
+        parts.append("Never:\n" + "\n".join(f"- {m}" for m in must_not))
+    if docs:
+        parts.append(frame(docs))
+    return {"text": "\n\n".join(parts),
             "meta": {"role_key": row["role_key"], "version": version,
-                     "fingerprint": row["fingerprint"], "names": [d["name"] for d in docs]}}
+                     "fingerprint": row.get("fingerprint"), "names": [d["name"] for d in docs],
+                     "boundaries": len(must) + len(must_not)}}
+
+
+#: The setup of the agent the governed build now running runs as. One snapshot per run (the
+#: same mechanism, and the same reason, as platform_standards' mandated standards): the shared
+#: task-context block must stay byte-identical across stages for the prompt cache, and an edit
+#: made mid-build must not change the instructions between one stage and the next.
+_BUILD_SETUP: "ContextVar[str]" = ContextVar("boss_agent_build_setup", default="")
+
+
+def hold_for_build(connection: Any, project_id: Optional[str],
+                   role_key: Optional[str]) -> Optional[dict[str, Any]]:
+    """Load this run's agent setup for every stage's prompt; returns its meta (None = none).
+    Call once per governed run, before the first prompt is built."""
+    setup = for_build(connection, project_id, role_key)
+    _BUILD_SETUP.set(setup["text"])
+    return setup["meta"]
+
+
+def build_block() -> str:
+    """The held setup as a task-context section, or "" when the build runs as no agent."""
+    held = _BUILD_SETUP.get()
+    return f"\n=== THE AGENT THIS BUILD RUNS AS ===\n{held}\n" if held else ""
 
 
 # ── The prompt layer (agent_persona L2i) ─────────────────────────────────────────────────────
