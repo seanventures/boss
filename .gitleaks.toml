@@ -7,7 +7,10 @@
 # identity suites assert on fake values of exactly those shapes. Provider-specific rules (AWS,
 # GitHub, Stripe, Anthropic, OpenAI, Slack and the rest) still fire in tests: build a fake
 # provider token at runtime instead of writing it as a literal, or, for a reviewed one-off,
-# end the line with a `gitleaks:allow` comment.
+# end the line with a `gitleaks:allow` comment. Every `gitleaks:allow` a pull request adds is
+# listed in the scan's log and job summary, and needs a code-owner review (CODEOWNERS).
+# `.env.example` files get the same narrow exception as tests: placeholders such as
+# `API_KEY=changeme` pass, but a real provider key pasted into one still fails.
 #
 # The workflow reads this file from the pull request's BASE branch, so a pull request cannot
 # widen the allowlist for itself. Changes to this file need a code-owner review.
@@ -31,7 +34,8 @@ paths = [
 ]
 
 [[allowlists]]
-description = "Example environment files hold placeholders only"
+description = "Example environment files hold placeholders; provider-specific rules still apply"
+targetRules = ["generic-api-key", "jwt", "private-key", "curl-auth-header"]
 paths = [
   '''(^|/)\.env\.example$''',
 ]

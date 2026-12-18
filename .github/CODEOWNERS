@@ -6,6 +6,11 @@
 #
 # Syntax follows .gitignore. Later lines win, so keep specific paths below broad ones.
 # GitHub reads only one CODEOWNERS file, and this is it (.github/CODEOWNERS).
+#
+# Inline `gitleaks:allow` comments switch the secret scan off for a line. A pull request that
+# adds one needs a code-owner review of that line, wherever the file lives; the Secret scan
+# workflow lists every one it finds in the job summary so the reviewer sees it. The scan's
+# rules (.gitleaks.toml) and the workflows themselves (.github/) are owned below.
 
 # --- Repository, CI and supply chain -------------------------------------------------------
 /.github/                                   @paramg

@@ -10,6 +10,8 @@ Strip secrets, tokens, and customer data from any logs or screenshots before you
 
 > **Found a vulnerability?** Do not open a public issue. Report it privately through [GitHub private vulnerability reporting](https://github.com/seanventures/boss/security/advisories/new); see [SECURITY.md](SECURITY.md).
 
+**Secret scan.** Every pull request runs gitleaks over the commits it adds (rules in `.gitleaks.toml`). If it flags a fake credential in a test, build the fake at runtime instead of writing it as a literal. An inline `gitleaks:allow` comment silences one line, but it **needs a code-owner review**: the scan lists every `gitleaks:allow` your pull request adds, and a maintainer listed in `.github/CODEOWNERS` must approve it. Never use it on a real credential; rotate the credential instead.
+
 ## Set up a development environment
 
 You need Node 20 with pnpm 9, Python 3.11 or newer, and Docker with Compose. The fastest way to a running stack is the installer from your clone:
