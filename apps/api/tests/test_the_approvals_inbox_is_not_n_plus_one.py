@@ -66,3 +66,47 @@ def test_the_inbox_reads_a_page_in_a_fixed_number_of_statements(client, engine):
     assert big_rows >= small_rows + 84, (small_rows, big_rows)
     assert big <= small + SLACK, (
         f"{small} statements for {small_rows} cards, {big} for {big_rows}: a statement per card")
+
+
+def _card(engine, did: str, rec: dict, *, status: str = "pending", tier: int = 2,
+          approved_by=None) -> None:
+    with engine.begin() as c:
+        c.execute(text(
+            "INSERT INTO decisions (id, project_id, question, recommendation, risk_tier, status, "
+            "approved_by) VALUES (:id, :p, :q, CAST(:r AS JSONB), :t, :s, :by)"),
+            {"id": did, "p": HOME, "q": f"Card {did}?", "r": json.dumps(rec), "t": tier,
+             "s": status, "by": approved_by})
+
+
+def _guarded(engine, tag: str, mark: str, n: int) -> None:
+    """`n` pending guarded cards (who may approve, the requester, the two-person progress), of
+    three kinds and two tiers. The facts a page reads once per org, tier and requester are on
+    the small page too, so what is counted is what a CARD costs."""
+    for i in range(n):
+        kind = ("review_plan_draft", "resume_code_task", "start_delivery_workflow")[i % 3]
+        _card(engine, f"dec_{tag}_{mark}{i}", {"action": kind, "run_id": f"crun_{tag}{mark}{i}",
+                                                "requested_by": "ceo"}, tier=2 + i % 2)
+
+
+def test_the_inbox_stays_flat_with_every_kind_of_card_on_the_page(client, engine):
+    """The small page carries the cards a real run raises (a merge, a plan gate, a PRD, a typed
+    question, a deploy, a decided card with an approver), so a lookup one of them turns on is
+    counted for the big page's rows too."""
+    tag = uuid4().hex[:6]
+    pr = f"https://github.com/e2e-org/e2e-app/pull/{int(tag, 16) % 9000 + 1}"
+    _card(engine, f"dec_{tag}_m", {"action": "review_pull_request", "pull_request_url": pr})
+    _card(engine, f"dec_{tag}_g", {"action": "resume_code_task", "run_id": f"crun_{tag}"}, tier=3)
+    _card(engine, f"dec_{tag}_p", {"action": "execute_agent_tool", "kind": "prd",
+                                   "args": {"title": "PRD: a thing", "markdown": "# x"}})
+    _card(engine, f"dec_{tag}_f", {"action": "answer_form"})
+    _card(engine, f"dec_{tag}_d", {"action": "deploy", "pull_request_url": pr})
+    _card(engine, f"dec_{tag}_a", {"action": "approve"}, status="approved",
+          approved_by="usr_abcdefghijk")
+    _guarded(engine, tag, "s", 6)
+    small, small_rows = _statements(client)
+    _seed(engine, 60, f"{tag}b")
+    _guarded(engine, tag, "x", 24)
+    big, big_rows = _statements(client)
+    assert big_rows >= small_rows + 84, (small_rows, big_rows)
+    assert big <= small + SLACK, (
+        f"{small} statements for {small_rows} cards, {big} for {big_rows}: a statement per card")

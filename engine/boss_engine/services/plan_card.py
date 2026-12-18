@@ -81,8 +81,10 @@ def risk_words(record: Optional[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
 
 
 def fill(rec: Mapping[str, Any], *, question: Optional[str] = None, design: Any = None,
-         connection: Any = None) -> dict[str, Any]:
-    """`rec` with title / plan_summary / risk filled where missing (a plan gate only)."""
+         connection: Any = None, risks: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    """`rec` with title / plan_summary / risk filled where missing (a plan gate only). `risks`
+    ({run_id: risk record}, risk_decision.recorded_many) is a page's one read for all its plan
+    gates; without it the record is read for this card."""
     out = dict(rec or {})
     if str(out.get("action") or "") != ACTION:
         return out
@@ -96,7 +98,11 @@ def fill(rec: Mapping[str, Any], *, question: Optional[str] = None, design: Any 
             summary = plan_summary(plan if plan is not None else out.get("plan"))
             if summary:
                 out["plan_summary"] = summary
-        if not out.get("risk") and connection is not None and out.get("run_id"):
+        if not out.get("risk") and out.get("run_id") and risks is not None:
+            risk = risk_words(risks.get(str(out["run_id"])))
+            if risk:
+                out["risk"] = risk
+        elif not out.get("risk") and connection is not None and out.get("run_id"):
             from .risk_decision import recorded
 
             risk = risk_words(recorded(connection, str(out["run_id"])))

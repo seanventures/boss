@@ -255,12 +255,24 @@ def eligible_people(db: Any, ids: list[str], exclude: Any = ()) -> list[str]:
 
 
 def recorded(db: Any, decision_id: str) -> list[dict[str, Any]]:
+    return recorded_many(db, [decision_id]).get(decision_id, [])
+
+
+def recorded_many(db: Any, decision_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """`recorded` for several decisions in two reads (a page of cards), {decision_id: [...]}."""
+    if not decision_ids:
+        return {}
     rows = db.execute(text(
-        "SELECT principal_id, seat_key, approved_at FROM identity_decision_approvals "
-        "WHERE decision_id = :d ORDER BY approved_at"), {"d": decision_id}).mappings().all()
-    names = _names(db, [r["principal_id"] for r in rows])
-    return [{"principal_id": r["principal_id"], "display_name": names.get(r["principal_id"]),
-             "seat_key": r["seat_key"], "at": r["approved_at"].isoformat()} for r in rows]
+        "SELECT decision_id, principal_id, seat_key, approved_at FROM identity_decision_approvals "
+        "WHERE decision_id = ANY(:d) ORDER BY approved_at"),
+        {"d": list(dict.fromkeys(decision_ids))}).mappings().all()
+    names = _names(db, list(dict.fromkeys(r["principal_id"] for r in rows)))
+    out: dict[str, list[dict[str, Any]]] = {d: [] for d in decision_ids}
+    for r in rows:
+        out.setdefault(r["decision_id"], []).append(
+            {"principal_id": r["principal_id"], "display_name": names.get(r["principal_id"]),
+             "seat_key": r["seat_key"], "at": r["approved_at"].isoformat()})
+    return out
 
 
 #: The console screen where seat holders are changed (apps/web/app/identity/seats).

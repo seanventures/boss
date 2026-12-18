@@ -180,6 +180,28 @@ def recorded(connection: Any, run_id: str) -> Optional[dict]:
     return dict(row) if isinstance(row, dict) else None
 
 
+def recorded_many(connection: Any, run_ids: list[str]) -> dict[str, Optional[dict]]:
+    """`recorded` for several builds in one read, {run_id: record or None} (a page of plan
+    gates: the Approvals inbox read one event per card)."""
+    ids = list(dict.fromkeys(str(r) for r in run_ids if r))
+    out: dict[str, Optional[dict]] = {r: None for r in ids}
+    if not ids:
+        return out
+    try:
+        with connection.begin_nested():   # a failed read never poisons the caller's transaction
+            rows = connection.execute(sql(
+                "SELECT DISTINCT ON (entity_id) entity_id, data FROM events "
+                "WHERE entity_id = ANY(:r) AND event_type = 'code_task.risk_tier_decided' "
+                "ORDER BY entity_id, created_at DESC"), {"r": ids}).all()
+    except Exception:  # noqa: BLE001 — no record: the cards say the tier without a reason
+        return out
+    for entity_id, data in rows:
+        if isinstance(data, str):
+            data = json.loads(data)
+        out[str(entity_id)] = dict(data) if isinstance(data, dict) else None
+    return out
+
+
 class RiskTierDecision:
     """`decide` on its own thread. `tier()` waits for it, at most `wait_seconds`; `peek()`
     never waits (None until decided). `fallback` (the keyword tier) answers if the thread dies
