@@ -186,7 +186,6 @@ def test_784_study_stage_replay_names_all_five_causes_and_enforces_red_first():
 
 @_NEEDS_DB
 def test_785_steer_recalled_in_next_build_and_console_instructions_change_prompt(eng):
-    from boss_engine.services import governed_code_task_service as gcts
     from boss_engine.services import pe_memory
 
     w = _mk_project(eng, "pe785")
@@ -239,12 +238,11 @@ def test_785_steer_recalled_in_next_build_and_console_instructions_change_prompt
         assert "engine/boss_engine/services/billing.py" in rec2["proposed_standard"]["scope_paths"]
 
         # 3. Build N+1 on the same area recalls the steer + console instructions + seeded opinions!
-        prompt_n1, pack_n1 = gcts.build_prompt_with_agent_setup(
+        # The PE memory pack is a library (pe_memory), not a build's prompt: a governed build
+        # carries the agent's setup through agent_instructions.for_build (BOSSAPP-1585).
+        pack_n1 = pe_memory.recall_for_build(
             c,
             project_id=pid,
-            title="Fix invoice retry bug",
-            instructions="Handle transient 503s cleanly.",
-            criteria=["Idempotent retries"],
             role_key="builder",
             touched_paths=["engine/boss_engine/services/billing.py"],
             areas=["billing"],
@@ -254,6 +252,7 @@ def test_785_steer_recalled_in_next_build_and_console_instructions_change_prompt
             ],
             org_id=oid,
         )
+        prompt_n1 = pack_n1["prompt_block"]
 
     assert "Never skip idempotency keys on billing invoice retries." in prompt_n1
     assert "Always validate tenant_id before querying billing tables." in prompt_n1
@@ -262,7 +261,7 @@ def test_785_steer_recalled_in_next_build_and_console_instructions_change_prompt
     assert "Use Tailwind tokens." not in prompt_n1  # path-scoped out!
     assert len(pack_n1["opinions"]) == 5
 
-    # Updating console instructions changes the governed build's prompt.
+    # Updating the role's instructions changes the recalled pack.
     with eng.begin() as c:
         c.execute(
             text(
@@ -276,16 +275,14 @@ def test_785_steer_recalled_in_next_build_and_console_instructions_change_prompt
                 }),
             },
         )
-        prompt_after, _ = gcts.build_prompt_with_agent_setup(
+        prompt_after = pe_memory.recall_for_build(
             c,
             project_id=pid,
-            title="Fix invoice retry bug",
-            instructions="Handle transient 503s cleanly.",
             role_key="builder",
             touched_paths=["engine/boss_engine/services/billing.py"],
             areas=["billing"],
             org_id=oid,
-        )
+        )["prompt_block"]
     assert "CUSTOM CONSOLE DIRECTIVE: emit structured audit events on every write." in prompt_after
 
 

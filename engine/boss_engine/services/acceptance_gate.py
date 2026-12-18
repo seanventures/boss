@@ -305,8 +305,18 @@ def acceptance_prompt(items: list[dict], *, title: str, stack: Mapping[str, Any]
         "matter of taste: judge it like any other.\n"
         "End with EXACTLY one final line:\n  ACCEPTANCE: MET\n  ACCEPTANCE: NOT MET\n\n"
         "THE BRANCH'S FILES:\n" + (tree or "(empty)") + "\n"
+        + _agent_setup_block()
         + _bench_arm_block()
     )
+
+
+def _agent_setup_block() -> str:
+    """The setup of the agent the build runs as (BOSSAPP-1585, agent_instructions.for_build):
+    this check does not send the shared task context, so it is added here too, so acceptance
+    judges the work against the same boundaries and instructions the builder was given."""
+    from .agent_instructions import build_block
+
+    return build_block()
 
 
 def _bench_arm_block() -> str:

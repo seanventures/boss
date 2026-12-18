@@ -27,6 +27,10 @@ THE SAME BASELINE FOR EVERY ARM. Nothing is installed on the bench project for a
 template, no playbook skill, no MCP grant. A, B, C, DB and DC run as BOSS's default builder; S
 alone runs as the role it staffed (the shipped role, no template on it), because who builds is
 what S changes. So each arm differs from A only in the text it names, or, for S, the agent.
+Since BOSSAPP-1585 a build carries the setup of the agent it runs as (its boundaries and its
+operator-written work instructions, agent_instructions.for_build), so S is "the staffed agent,
+as the product would run it": its shipped boundaries ride along, never its persona or mission,
+and no template text. A runs as no agent, so it carries none.
 
 THE ONE SEAM. A run-time arm's text goes into the build's shared task-context block
 (governed_code_task_service._render_ctx_block), which every stage of the pipeline sends

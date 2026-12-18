@@ -8,15 +8,15 @@ from apps.api.tests.instructions_support import MARKER, PROJECT, add, make_agent
 
 
 def test_the_role_it_runs_as_gives_its_instructions_and_no_other(client, engine):
-    from boss_engine.services.agent_instructions import for_code_task
+    from boss_engine.services.agent_instructions import for_build
 
     key = make_agent(client)
     other = make_agent(client)
     assert add(client, key, MARKER).status_code == 201
     with engine.begin() as c:
-        mine = for_code_task(c, PROJECT, key)
-        theirs = for_code_task(c, PROJECT, other)
-        nobody = for_code_task(c, PROJECT, None)
+        mine = for_build(c, PROJECT, key)
+        theirs = for_build(c, PROJECT, other)
+        nobody = for_build(c, PROJECT, None)
     assert "ZEBRA-CHECK-7" in mine["text"] and "(BOSS agent v" in mine["text"]
     assert mine["meta"]["names"] == ["review-checklist.md"] and mine["meta"]["role_key"] == key
     assert theirs == {"text": "", "meta": None} and nobody == {"text": "", "meta": None}

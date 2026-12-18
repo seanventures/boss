@@ -2543,8 +2543,7 @@ def _ctx_block(title, instructions, criteria, *, service: bool = False) -> str:
     return _render_ctx_block(title, instructions, criteria, service=sticky)
 
 
-def _render_ctx_block(title, instructions, criteria, *, service: bool = False,
-                      pe_context: str = "") -> str:
+def _render_ctx_block(title, instructions, criteria, *, service: bool = False) -> str:
     crit = "\n".join(f"- {c}" for c in criteria or []) or "- (none specified)"
 
     # Standards the PLATFORM requires, as distinct from the ones `_standards_prompt` infers by
@@ -2584,7 +2583,11 @@ def _render_ctx_block(title, instructions, criteria, *, service: bool = False,
     # the header, so it is the same bytes for every task's stages as well as one task's.
     from .agent_baseline import BUILD_PRIMER
 
-    pe_block = f"\n{pe_context.strip()}\n" if (pe_context and pe_context.strip()) else ""
+    # THE AGENT THIS BUILD RUNS AS (BOSSAPP-1585): its boundaries and work instructions, held
+    # once per run (`_hold_agent_setup`); "" when it runs as no agent.
+    from .agent_instructions import build_block as _agent_setup_block
+
+    agent_block = _agent_setup_block()
     # THE TEMPLATE A/B's RUN-TIME SEAM (BOSSAPP-1579, harness_bench/arms.py): the benchmark's
     # arm text, sent with every stage's model call. Empty unless the harness benchmark set it
     # for the build it is running in its own process: an install never sets it.
@@ -2595,46 +2598,29 @@ def _render_ctx_block(title, instructions, criteria, *, service: bool = False,
         "=== TASK CONTEXT (shared verbatim across all pipeline stages) ===\n"
         f"{BUILD_PRIMER}"
         f"TASK: {title}\n\n{instructions}\n\nACCEPTANCE CRITERIA:\n{crit}\n"
-        f"{standards}{references}{pe_block}{arm_block}\n"
+        f"{standards}{references}{agent_block}{arm_block}\n"
         "=== END TASK CONTEXT ===\n\n"
     )
 
 
-def build_prompt_with_agent_setup(
-    connection,
-    *,
-    project_id: str,
-    title: str,
-    instructions: str,
-    criteria=(),
-    role_key: Optional[str] = None,
-    touched_paths=(),
-    step: str = "implement",
-    areas=(),
-    repo_standards=(),
-    service: bool = False,
-    token_budget: int = 1800,
-    org_id: Optional[str] = None,
-) -> tuple[str, dict]:
-    """PE-B (BOSSAPP-785): assemble a governed build prompt carrying agent role instructions,
-    recalled steers/learnings, scoped repo standards, guide skills, and engineering opinions."""
-    from . import pe_memory
+def _hold_agent_setup(engine, project_id: str, run_id: str, spec: Optional[dict]) -> None:
+    """Hold the setup of the agent this governed build runs as (agent_instructions.for_build,
+    the one composition the solo path uses too) for `_render_ctx_block`, and record on the run
+    which definition and documents it ran under. A build that runs as no agent holds nothing
+    (and clears what a previous run on this thread held). Never fails the build."""
+    from .agent_instructions import hold_for_build
 
-    pack = pe_memory.recall_for_build(
-        connection,
-        project_id=project_id,
-        role_key=role_key,
-        touched_paths=touched_paths,
-        step=step,
-        areas=areas,
-        repo_standards=repo_standards,
-        token_budget=token_budget,
-        org_id=org_id,
-    )
-    prompt = _render_ctx_block(
-        title, instructions, criteria, service=service, pe_context=pack["prompt_block"]
-    )
-    return prompt, pack
+    role = str((spec or {}).get("role_key") or "").strip()
+    try:
+        with engine.begin() as c:
+            meta = hold_for_build(c, project_id, role or None)
+            if meta:
+                c.execute(sql("UPDATE code_task_runs SET finalize_ctx = COALESCE(finalize_ctx, "
+                              "'{}'::jsonb) || jsonb_build_object('ran_as_instructions', "
+                              "CAST(:m AS JSONB)) WHERE id = :id"),
+                          {"m": json.dumps(meta), "id": run_id})
+    except Exception:  # noqa: BLE001 — a build must not fail over its agent's optional text
+        _log_caught(logger)
 
 
 #: The test author writes no credential literal. BOSS's no_committed_secrets gate scans tests too,
@@ -6401,6 +6387,10 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
     from .platform_standards import load_reference_links
     with engine.begin() as _c:
         _n_mandated = load_mandated_standards(_c, project_id)
+    # THE AGENT IT RUNS AS REACHES EVERY STAGE (BOSSAPP-1585): its boundaries and its work
+    # instructions, held once like the standards above, so a person's edit in the console
+    # reaches implement, tests, review, security and acceptance, and cannot change mid-build.
+    _hold_agent_setup(engine, project_id, run_id, spec)
     # WHAT THIS BUILD OWES BEYOND ITS BRIEF (build_scope): ops endpoints and browser e2e only
     # when the brief asks, or the workflow deploys what it builds. Set once, read everywhere.
     from . import build_scope as _build_scope
