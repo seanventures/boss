@@ -1471,7 +1471,11 @@ def execute_job(engine: Any, settings: Any, *, job_id: str, worker_id: str, leas
             run_id = str(payload["run_id"])
             _wait_judged_elsewhere(engine, project_id, run_id)
             got = restaff_run(engine, settings, project_id, run_id, decide=decide)
-            return {"status": "succeeded", "target": "run", "run_id": run_id, **got}
+            # The job succeeded however the judgment came out; the judgment's own status (decided,
+            # skipped, undecided) is `staffing`, never the job's.
+            return {"status": "succeeded", "target": "run", "run_id": run_id,
+                    "staffing": got.get("status"), "moved": got.get("moved") or [],
+                    "reason": got.get("reason")}
         if payload.get("schedule_id"):
             schedule_id = str(payload["schedule_id"])
             got = judge_schedule(engine, settings, project_id, schedule_id, decide=decide)
