@@ -102,15 +102,15 @@ def test_learning_decay_and_promotion_rule():
 
 
 def test_the_database_upgrade_is_an_image_swap_under_a_protected_backup():
-    plan = plan_upgrade(source_image="postgres:16-alpine", target_image="boss-community-db:pg16.12-vector0.8.1-age1.6.0", populated=True)
+    plan = plan_upgrade(source_image="postgres:16-alpine", target_image="boss-community-db:pg16.16-vector0.8.1-age1.6.0", populated=True)
     assert plan["method"] == "image_swap" and plan["steps"][0] == "protected_backup"
     assert_no_in_place_copy(plan)
-    assert plan_upgrade(source_image="postgres:16-alpine", target_image="boss-community-db:pg16.12-vector0.8.1-age1.6.0",
+    assert plan_upgrade(source_image="postgres:16-alpine", target_image="boss-community-db:pg16.16-vector0.8.1-age1.6.0",
                         populated=False)["method"] == "fresh_volume"
     with pytest.raises(ValueError, match="libc"):
         plan_upgrade(source_image="postgres:16-alpine", target_image="postgres:16-bookworm", populated=True)
     with pytest.raises(ValueError, match="major"):
-        plan_upgrade(source_image="postgres:15-alpine", target_image="boss-community-db:pg16.12-vector0.8.1-age1.6.0", populated=True)
+        plan_upgrade(source_image="postgres:15-alpine", target_image="boss-community-db:pg16.16-vector0.8.1-age1.6.0", populated=True)
 
 def test_connectors_do_not_open_a_network():
     with pytest.raises(RuntimeError, match="live fetch"):

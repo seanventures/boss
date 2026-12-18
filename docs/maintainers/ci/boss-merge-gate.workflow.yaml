@@ -14,7 +14,7 @@
 #   - If your self-hosted runner does not allow Docker service containers, remove
 #     the `services:` block, point `BOSS_TEST_PG_URL` and `--database-url` at a
 #     disposable Postgres 16 + pgvector (+ optional Apache AGE) instance dedicated
-#     to CI, and ensure `psql`, Python 3.11, Node 20, and pnpm 9.15.0 are present.
+#     to CI, and ensure `psql`, Python 3.11, Node 22, and pnpm 9.15.0 are present.
 #   - For Postgres with both pgvector and Apache AGE (if running KG Cypher tiers),
 #     substitute your pinned pgvector+AGE image digest in `services.postgres.image`.
 #
@@ -91,10 +91,10 @@ jobs:
         with:
           version: 9.15.0
 
-      - name: Set up Node 20
+      - name: Set up Node 22
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: pnpm
 
       - name: Ensure PostgreSQL client (psql) is installed
