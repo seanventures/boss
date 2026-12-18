@@ -18,6 +18,7 @@ import { Sheet, Skeleton } from "../infra/kit";
 import { Btn, Pill, ReadError, useHere, useVigilRead } from "./kit";
 import { AddSource } from "./new-task";
 import { vgWrite } from "./write";
+import { ConnectionsButton } from "./ops-connections";
 
 export type StartStep = { key: "sources" | "regions" | "signals" | "skills" | "task" | "first_run" | string; label: string;
                           count: number; status: "done" | "todo" | "optional"; next: string; where: string };
@@ -124,7 +125,9 @@ export function GettingStarted({ onNewTask, testId = "vg-start", fallback = null
   return (
     <div className="vg-col" data-testid={testId}>
       <div className="vg-head"><Rocket size={18} aria-hidden /><h3 className="vg-h3">Get Vigil running</h3>
-        <span className="vg-sub">three steps, all from here</span></div>
+        <span className="vg-sub">three steps, all from here</span>
+        <span className="vg-spacer" />
+        {st.project ? <ConnectionsButton testId={`${testId}-connections`} projectId={opsProject(g)?.project_id ?? null} /> : null}</div>
       {!g.can_manage ? (
         <p className="vg-note" role="status" data-testid={`${testId}-ask`}>Setting up needs permission to manage Vigil (vigil:manage). Ask an owner or an SRE lead to do these steps.</p>
       ) : null}
