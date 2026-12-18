@@ -44,7 +44,7 @@ def _stage_prompts() -> dict[str, str]:
         "tests": g._qa_prompt(title, ins, crit, "pytest"),
         "review": g._review_prompt(title, crit, instructions=ins, change="diff"),
         "security": g._security_prompt(title, instructions=ins, criteria=crit, change="diff"),
-        "acceptance": acceptance_gate.acceptance_prompt([{"text": "Totals match"}], title=title,
+        "acceptance": acceptance_gate.acceptance_prompt([{"n": 1, "source": "brief", "text": "Totals match"}], title=title,
                                                         stack={}, tree="app.py"),
     }
 
