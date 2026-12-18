@@ -1403,40 +1403,114 @@ def _brief_hash(brief: str) -> str:
     return hashlib.sha256(brief.encode("utf-8")).hexdigest()[:24]
 
 
-def _after_commit(connection: Connection, run: Callable[[], None], name: str) -> None:
-    """Run `run` on a short-lived thread once `connection`'s transaction commits; never when it
-    rolls back. The thread inherits the caller's context (who it is for)."""
-    from sqlalchemy import event
+# ── The off-transaction judgment is a WORKER JOB (BOSSAPP-1586) ─────────────────────────────
+#
+# Re-staffing a run that started plain, and judging a schedule's prompt when it is saved, used to
+# run on a short-lived thread spawned when the transaction committed. A thread dies with its
+# process: a restart, a deploy or a crash left the run with its plain agents (safe, but the judged
+# pick lost) until the stale-pending age-out, and a failure was never retried. Now each is ONE
+# governed job, queued INSIDE the same transaction (it commits with the run or the schedule, and
+# a rollback leaves nothing queued), leased by a worker, run in the API (which holds the model
+# route), deduplicated per run, and retried by the queue.
 
-    from ..db import spawn_thread
+JOB_KIND = "workflow.staffing.judge"
+#: How many times the queue runs one judgment before giving up (the run keeps its plain agents).
+JOB_ATTEMPTS = 3
+#: A run's re-staff waits this long after its start commits: a start door's own judgment, still
+#: landing in the API process that started it, is kept first and read, never asked twice.
+RESTAFF_DELAY_SECONDS = 2
 
-    def committed(_conn: Any) -> None:
-        event.remove(connection, "rollback", rolled_back)
-        spawn_thread(run, name=name, daemon=True, as_background=True)
 
-    def rolled_back(_conn: Any) -> None:
-        event.remove(connection, "commit", committed)
+def _queue_judgment(connection: Connection, project_id: str, payload: dict[str, Any], *,
+                    dedupe_key: str, delay: int = 0) -> Optional[str]:
+    """Queue the judgment in the caller's transaction. Never fails the caller's write: a run or a
+    schedule that could not queue its judgment keeps its plain agents (and is logged)."""
+    from .jobs import JOB_PRIORITY_INTERACTIVE, enqueue_job
 
-    event.listen(connection, "commit", committed, once=True)
-    event.listen(connection, "rollback", rolled_back, once=True)
+    try:
+        with connection.begin_nested():
+            job = enqueue_job(connection, project_id, JOB_KIND, payload,
+                              priority=JOB_PRIORITY_INTERACTIVE, max_attempts=JOB_ATTEMPTS,
+                              run_after_seconds=delay, dedupe_key=dedupe_key,
+                              data_boundary="internal")
+        return (job or {}).get("id")
+    except Exception:  # noqa: BLE001 — staffing is advice; the write it rides on must land
+        _log.warning("step staffing: the judgment job for %s could not be queued", project_id,
+                     exc_info=True)
+        return None
 
 
 def after_start(connection: Connection, settings: Any, project_id: str, run_id: str,
                 run_input: Any) -> None:
     """Called by start_run once the run row is written: a run that started plain
-    (`restaff: pending`) is judged and re-staffed after its transaction commits."""
+    (`restaff: pending`) is queued for its judgment and re-staff (`restaff_run`), in this
+    transaction, once per run."""
     staffing = run_input.get(RUN_STAFFING) if isinstance(run_input, dict) else None
     if not isinstance(staffing, dict) or staffing.get("restaff") != "pending":
         return
-    engine = connection.engine
+    _queue_judgment(connection, project_id, {"run_id": run_id},
+                    dedupe_key=f"staffing:run:{run_id}", delay=RESTAFF_DELAY_SECONDS)
 
-    def run() -> None:
+
+def execute_job(engine: Any, settings: Any, *, job_id: str, worker_id: str, lease_token: str,
+                decide: Optional[Decide] = None) -> dict[str, Any]:
+    """The worker's leased `workflow.staffing.judge` job, run here (the API holds the model
+    route). {status: succeeded|failed, retry} — a failure the queue should retry says so."""
+    from .jobs import JobLeaseService, LeaseNotFoundError
+
+    with engine.begin() as c:
         try:
-            restaff_run(engine, settings, project_id, run_id)
-        except Exception:  # noqa: BLE001 — the run keeps its plain role agents
-            _log.warning("step staffing: re-staffing %s failed", run_id, exc_info=True)
+            job = JobLeaseService(settings).require_active_lease(c, worker_id, job_id, lease_token)
+        except LeaseNotFoundError as exc:
+            return {"status": "failed", "retry": False, "error": f"lease: {exc}"}
+    payload = job.get("payload")
+    payload = payload if isinstance(payload, dict) else json.loads(payload or "{}")
+    project_id = str(job.get("project_id") or "")
+    try:
+        if payload.get("run_id"):
+            run_id = str(payload["run_id"])
+            _wait_judged_elsewhere(engine, project_id, run_id)
+            got = restaff_run(engine, settings, project_id, run_id, decide=decide)
+            return {"status": "succeeded", "target": "run", "run_id": run_id, **got}
+        if payload.get("schedule_id"):
+            schedule_id = str(payload["schedule_id"])
+            got = judge_schedule(engine, settings, project_id, schedule_id, decide=decide)
+            return {"status": "succeeded", "target": "schedule", "schedule_id": schedule_id,
+                    "judged": bool(_judged(got))}
+    except Exception as error:  # noqa: BLE001 — the queue retries; the run stays plain meanwhile
+        _log.warning("step staffing: job %s failed", job_id, exc_info=True)
+        return {"status": "failed", "retry": True, "error": str(error)[:300]}
+    return {"status": "failed", "retry": False, "error": "a staffing job names no run or schedule"}
 
-    _after_commit(connection, run, f"step-staffing-{run_id}")
+
+def _wait_judged_elsewhere(engine: Any, project_id: str, run_id: str) -> None:
+    """A start door's judgment of this very run, still running in ANOTHER API process (it took
+    over JUDGE_SECONDS, so the run started plain), is waited for and then read from the store,
+    never asked a second time. Bounded by INFLIGHT_WAIT_SECONDS; never raises."""
+    import time as _time
+
+    try:
+        with engine.connect() as c:
+            row = c.execute(text(
+                "SELECT r.input, d.workflow_key FROM workflow_runs r "
+                "JOIN workflow_definitions d ON d.id = r.workflow_definition_id "
+                "WHERE r.id = :r AND r.project_id = :p"), {"r": run_id, "p": project_id}
+            ).mappings().first()
+    except Exception:  # noqa: BLE001
+        return
+    if row is None:
+        return
+    run_input = _input_object(row["input"]) or {}
+    brief_hash = _brief_hash(brief_of(run_input))
+    keys = [(project_id, str(row["workflow_key"] or ""), "", brief_hash)]
+    work_class = str(run_input.get("work_class") or "").strip()
+    if work_class:
+        keys.append((project_id, "", work_class, brief_hash))
+    until = _time.monotonic() + INFLIGHT_WAIT_SECONDS
+    while any(_judged_elsewhere(k) is not None for k in keys):
+        if _time.monotonic() >= until:
+            return
+        _time.sleep(CLAIM_POLL_SECONDS)
 
 
 #: A started step: leased, running, waiting or done. Only steps NOT started are re-staffed.
@@ -1639,8 +1713,9 @@ def apply_judgment(spec: dict[str, Any], steps: dict[str, Any], judged: dict[str
     return out, sorted(applied)
 
 
-#: A run left `restaff: pending` longer than this (a restart lost its thread) keeps its plain
-#: role agents: it is never re-staffed late, and a child run inherits it as it is.
+#: A run left `restaff: pending` longer than this (its judgment job never ran: no worker, or the
+#: queue gave up) keeps its plain role agents: it is never re-staffed late, and a child run
+#: inherits it as it is.
 STALE_PENDING_MINUTES = 30
 
 
@@ -1664,19 +1739,23 @@ def _json_dumps(value: Any) -> str:
 
 def judge_schedule_after_commit(connection: Connection, settings: Any, project_id: str,
                                 schedule_id: str) -> None:
-    """Called by workflow_schedules.create / replace_inputs: once the save commits, the
-    schedule's prompt is judged off the transaction and kept (`judge_schedule`)."""
+    """Called by workflow_schedules.create / replace_inputs: the schedule's prompt is queued for
+    its judgment in the save's transaction (`judge_schedule`, run by a worker), once per saved
+    prompt. The name is kept: the job runs only once the save commits."""
     if not enabled(settings) or not judgment_enabled(settings):
         return
-    engine = connection.engine
-
-    def run() -> None:
-        try:
-            judge_schedule(engine, settings, project_id, schedule_id)
-        except Exception:  # noqa: BLE001 — a firing then starts plain and is re-staffed
-            _log.warning("step staffing: judging schedule %s failed", schedule_id, exc_info=True)
-
-    _after_commit(connection, run, f"step-staffing-{schedule_id}")
+    try:
+        with connection.begin_nested():
+            row = connection.execute(text(
+                "SELECT input FROM workflow_schedules WHERE id = :s AND project_id = :p"),
+                {"s": schedule_id, "p": project_id}).mappings().first()
+    except Exception:  # noqa: BLE001
+        row = None
+    brief = brief_of(row["input"]) if row is not None else ""
+    if not brief:
+        return
+    _queue_judgment(connection, project_id, {"schedule_id": schedule_id},
+                    dedupe_key=f"staffing:schedule:{schedule_id}:{_brief_hash(brief)}")
 
 
 def _schedule_version(connection: Connection, project_id: str, workflow_key: str

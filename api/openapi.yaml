@@ -53715,6 +53715,37 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/workflows/staffing/execute:
+    post:
+      summary: Workflow Staffing Execute Endpoint
+      description: 'Worker-invoked: run one leased `workflow.staffing.judge` job here, where the model
+        route
+
+        is (step_staffing.execute_job, BOSSAPP-1586): a run that started plain is re-staffed, or a
+
+        saved schedule''s prompt is judged. Fenced by the lease.'
+      operationId: post_v1_workflows_staffing_execute_74bcc5bb
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StaffingJobBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Workflow Staffing Execute Endpoint V1 Workflows Staffing Execute Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/code-tasks/{run_id}/cancel:
     post:
       summary: Code Task Cancel Endpoint
@@ -130683,6 +130714,23 @@ components:
           default: true
       type: object
       title: StaffingBody
+    StaffingJobBody:
+      properties:
+        job_id:
+          type: string
+          title: Job Id
+        worker_id:
+          type: string
+          title: Worker Id
+        lease_token:
+          type: string
+          title: Lease Token
+      type: object
+      required:
+      - job_id
+      - worker_id
+      - lease_token
+      title: StaffingJobBody
     StagingIn:
       properties:
         host_id:

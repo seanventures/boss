@@ -2697,6 +2697,7 @@
 "GET /v1/workflows": ["permit workflow:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/workflows": ["permit workflow:create @ project(body=project_id)", "OAP"]
 "GET /v1/workflows/concurrency-limits": ["permit workflow:read @ project(query=project_id)", "OAPVU"]
+"POST /v1/workflows/staffing/execute": ["permit worker:lease @ org", "-"]
 "GET /v1/workflows/{definition_id}": ["permit workflow:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/workflows/{definition_id}/versions": ["permit workflow:publish @ project(body=project_id)", "OAP"]
 "POST /v1/workflows/{workflow_id}/precheck": ["permit workflow:read @ project(body=project_id)", "OAPVU"]
