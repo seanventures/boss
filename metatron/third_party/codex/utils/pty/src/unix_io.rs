@@ -1,7 +1,7 @@
 // Copyright 2025 OpenAI
 // SPDX-License-Identifier: Apache-2.0
 // Vendored from openai/codex@05ae1b0fdd5ab412d24248acc76c5d9f6f275440 (codex-rs/utils/pty/src/unix_io.rs)
-// changed by BOSS: allowed tokio AsyncFd::new deprecation for clippy -D warnings
+// changed by BOSS: AsyncFd::new (deprecated in tokio 1.54 as I/O-unsafe) replaced with AsyncFd::register
 
 use std::fs::File;
 use std::io;
@@ -41,8 +41,9 @@ impl PtyIo {
         // or the output channel is full; blocking read/send tasks cannot.
         // AsyncFd panics if the current runtime has no I/O driver.
         let fd = std::panic::catch_unwind(move || {
-            #[allow(deprecated)] // changed by BOSS: tokio >= 1.54 deprecates AsyncFd::new
-            AsyncFd::new(File::from(fd))
+            // SAFETY: the AsyncFd owns the duplicated descriptor (via File), so it stays open and
+            // refers to the same PTY for as long as it is registered. changed by BOSS
+            unsafe { AsyncFd::register(File::from(fd)) }.map_err(io::Error::from)
         })
         .map_err(|_| io::Error::other("PTY I/O requires a Tokio runtime with I/O enabled"))??;
         Ok(Self { fd: Arc::new(fd) })
