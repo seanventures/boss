@@ -4,6 +4,7 @@ import { API_URL, authHeaders } from "../../../lib/client";
 import { apiWrite } from "../../../lib/api-write";
 import { apiErrorText } from "../../../lib/api-error";
 import { rawRequestUrl } from "../../../lib/raw-request-url";
+import { ownEntry } from "../../../lib/own-key";
 
 /**
  * Setup's reads and writes, off the Server Action path (a Server Action waits on a
@@ -138,7 +139,7 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "invalid JSON body" }, { status: 400 });
   }
-  const op = OPS[String(body.op ?? "")];
+  const op = ownEntry(OPS, String(body.op ?? ""));
   if (!op) {
     return NextResponse.json({ error: `op must be one of: ${Object.keys(OPS).join(", ")}` },
                              { status: 400 });

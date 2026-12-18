@@ -26,11 +26,11 @@ cleanup() {
   done
 }
 trap cleanup EXIT
-cd "$P"   # no .env here: the API reads only what this script sets
+cd "$P"   # no .env here: the API reads only what this script sets (auth off EXPLICITLY: a loopback bench)
 python3 -c "from boss_engine.db import ensure_schema, get_engine; ensure_schema(get_engine())" || exit 1
 SEED_ONLY=1 python3 "$ROOT/scripts/live_stream_latency.py" x after || exit 1
 [ -n "${BASE:-}" ] && { SEED_ONLY=1 python3 "$ROOT/scripts/live_stream_latency.py" x before || exit 1; }
-python3 -m uvicorn apps.api.app.main:app --host 127.0.0.1 --port 18611 --log-level warning > "$P/api.log" 2>&1 &
+BOSS_REQUIRE_API_AUTH=false python3 -m uvicorn apps.api.app.main:app --host 127.0.0.1 --port 18611 --log-level warning > "$P/api.log" 2>&1 &
 pids+=($!)
 for i in $(seq 1 120); do curl -sf http://127.0.0.1:18611/health >/dev/null && break; sleep 1; done
 start_web() {  # checkout port log

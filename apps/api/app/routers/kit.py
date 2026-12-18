@@ -66,6 +66,8 @@ class McpTestBody(BaseModel):
     actor: Optional[str] = None
     url: str
     auth: Optional[dict[str, Any]] = None
+    #: Test a loopback/LAN address the person chose to allow (audit C-03); stored on Add.
+    allow_private: bool = False
 
 
 class CatalogueAddBody(KitBody):
@@ -353,8 +355,13 @@ def build_kit_router(
         with begin(engine) as connection:
             require_write_actor(connection, body.project_id, body.actor, "pack_manage")
         try:
+            from boss_engine.services.mcp_registry import mcp_allow_patterns
+
+            with begin(engine) as connection:
+                known = mcp_allow_patterns(connection, body.project_id)
             return test_entered(settings(), None, body.project_id, body.url, body.auth,
-                                remember=True)
+                                remember=True, allow_private=body.allow_private,
+                                known_allowed=known)
         except McpServerError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 

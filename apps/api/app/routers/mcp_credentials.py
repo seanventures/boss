@@ -271,19 +271,10 @@ def build_mcp_credentials_router(
         """Where the provider sends the browser back. Public by necessity (a redirect carries no
         BOSS credential); safe because nothing happens without a state BOSS minted, stored only
         as a hash, single-use and ten minutes long. Answers a page, never a token."""
-        import html
+        from ..html_pages import callback_page
 
         def page(title: str, body: str, ok: bool) -> Response:
-            colour = "#34d399" if ok else "#f2647a"
-            return Response(
-                content=("<!doctype html><meta charset='utf-8'><title>BOSS — sign in</title>"
-                         "<style>body{background:#090d17;color:#e6edf3;font:16px/1.6 system-ui,"
-                         "sans-serif;display:grid;place-items:center;height:100vh;margin:0}"
-                         f"div{{max-width:32rem;padding:2rem}}h1{{color:{colour};font-size:1.25rem;"
-                         "margin:0 0 .75rem}p{margin:.5rem 0;opacity:.85}</style>"
-                         f"<div><h1>{html.escape(title)}</h1><p>{html.escape(body)}</p>"
-                         "<p>You can close this tab and return to BOSS.</p></div>"),
-                media_type="text/html", status_code=200 if ok else 400)
+            return callback_page(title, body, ok, tab_title="sign in")
 
         try:
             done = mcp_oauth.complete(opener, settings(), state=state, code=code, error=error,

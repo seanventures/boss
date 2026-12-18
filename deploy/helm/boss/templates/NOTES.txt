@@ -1,0 +1,19 @@
+BOSS {{ .Chart.AppVersion }} is installed as "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
+
+API AUTHENTICATION IS {{ if ne .Values.api.requireApiAuth false }}ON{{ else }}OFF{{ end }} (api.requireApiAuth -> BOSS_REQUIRE_API_AUTH).
+{{- if ne .Values.api.requireApiAuth false }}
+  Every /v1 request needs a signed-in session, an API key or a run token. Since this release the
+  chart sets this explicitly (earlier charts left it unset, and the code default was off).
+  - Workers authenticate with short-lived vault-minted credentials
+    (worker.ephemeralCredentials: {{ .Values.worker.ephemeralCredentials }}; master key mounted from "{{ .Values.secrets.existingMasterKeySecret }}").
+  - Anything else that calls the API (scripts, CI, a console you run yourself) needs a key:
+    create a service account key in the console and send it as "Authorization: Bearer <key>".
+{{- else }}
+  WARNING: /v1 transport authentication is off. This is a dev/test opt-out only; never expose
+  this API beyond the cluster. Set api.requireApiAuth=true.
+{{- end }}
+
+MCP servers on private addresses are refused unless allowed (security audit C-03): allow them in
+Skills & MCP ("Allow this private address"), the MCP URL allowlist, or BOSS_OUTBOUND_ALLOW_PRIVATE
+via api.extraEnv / worker.extraEnv. Servers registered before this release were allowed once on
+upgrade (see the API log line "[upgrade] ... allowlisted").

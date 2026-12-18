@@ -77,6 +77,10 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
   const [personal, setPersonal] = useState(true);
   const [named, setNamed] = useState(false);
   const [test, setTest] = useState<TestState>(null);
+  // "ALLOW THIS PRIVATE ADDRESS" (audit C-03): a loopback/LAN server is refused by the SSRF guard
+  // until the person adding it allows it here; the API stores and audits the allowance on Add.
+  const [privateAddress, setPrivateAddress] = useState(false);
+  const [allowPrivate, setAllowPrivate] = useState(false);
   const [testing, setTesting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ field: string | null; message: string } | null>(null);
@@ -103,6 +107,7 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
     setForm((f) => ({ ...f, ...change, ...("auth" in change && change.auth !== f.auth ? { secret: "", clientSecret: "" } : {}) }));
     // ANYTHING THAT CHANGES WHAT IS REACHED voids the last test: Add waits for a new one.
     if ("target" in change || "auth" in change || "secret" in change || "header" in change) setTest(null);
+    if ("target" in change) { setAllowPrivate(false); setPrivateAddress(false); }
     setError(null);
   };
   const setTarget = (target: string) => {
@@ -125,10 +130,11 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
   const auth = (): McpAuthInput => ({ type: form.auth, ...(form.auth === "header" ? { header_name: form.header } : {}),
                                       ...(form.secret ? { secret: form.secret } : {}) });
 
-  const runTest = async () => {
+  const runTest = async (allow = allowPrivate) => {
     setTesting(true); setError(null);
-    const t = await mcpApi.test(projectId, actor, form.target.trim(), auth());
+    const t = await mcpApi.test(projectId, actor, form.target.trim(), auth(), allow);
     setTesting(false);
+    setPrivateAddress(Boolean(t.ok && t.data.private_address));
     if (!t.ok || !t.data.ok) {
       const message = t.ok ? String(t.data.error ?? "Can't reach server") : t.stepUp ? failedWords("test", t.error, true) : t.error;
       // A 422 is the API refusing THIS ADDRESS (an internal server): it can't be added at all.
@@ -212,6 +218,7 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
     const hints = connector ? toolOverrides(connector.prefill, found) : { tiers: {}, policies: {} };
     const r = await mcpApi.register(projectId, actor, {
       name, url: form.target.trim(), risk_tier: form.risk, transport: kind === "stdio" ? "stdio" : "http", auth: auth(),
+      ...(allowPrivate ? { allow_private_address: true } : {}),
       ...connectorFields(found),
       provenance: connector ? connector.prefill.provenance : { source: "custom" } });
     if (!r.ok) {
@@ -393,6 +400,19 @@ export function AddMcpSheet({ projectId, actor, onClose, onAdded, defaultAgents 
               ) : test && !test.ok ? (
                 <span className="kit-field-err" role="alert" data-tip={test.error ?? undefined} data-testid="kit-add-error">
                   {readableError(test.error)}
+                </span>
+              ) : null}
+              {privateAddress && !allowPrivate ? (
+                <GatedButton permission="mcp_server:review" type="button" className="kit-btn" data-testid="kit-add-allow-private"
+                             data-tip="This server is on a loopback or private network address. BOSS refuses those unless you allow them; the allowance is recorded."
+                             disabled={testing || busy} onClick={() => { setAllowPrivate(true); void runTest(true); }}>
+                  <Lock size={14} aria-hidden="true" /> Allow this private address
+                </GatedButton>
+              ) : null}
+              {allowPrivate ? (
+                <span className="kit-pill" data-testid="kit-add-private-allowed"
+                      data-tip="Saved with the server when you add it, and recorded in the audit log">
+                  <Lock size={12} aria-hidden="true" /> Private address allowed
                 </span>
               ) : null}
             </div>

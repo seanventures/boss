@@ -10,6 +10,7 @@ macOS where container host-networking is awkward. Containerized isolation is the
 from __future__ import annotations
 
 import contextlib
+import html
 import http.client
 import json
 import shlex
@@ -638,7 +639,7 @@ def create_fixture_preview(
 
 
 def fixture_html(preview_id: str) -> bytes:
-    return FIXTURE_HTML.replace("{preview_id}", preview_id).encode("utf-8")
+    return FIXTURE_HTML.replace("{preview_id}", html.escape(preview_id)).encode("utf-8")
 
 
 def _free_port() -> int:
@@ -5394,7 +5395,7 @@ def proxy_preview(engine, preview_id: str, subpath: str, method: str,
             "<h3>Preview is no longer running</h3>"
             "<p>Its process ended (this happens after a redeploy). Go back to the code task and click "
             "<b>Run preview</b> to regenerate it.</p>"
-            f"<p style=\"color:#888;font-size:12px\">{e}</p></div>"
+            f"<p style=\"color:#888;font-size:12px\">{html.escape(str(e))}</p></div>"
         ).encode(), {}
     location = response_headers.get("Location")
     if location:

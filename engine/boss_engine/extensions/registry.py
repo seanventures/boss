@@ -190,7 +190,13 @@ def _unpack(source: Path, into: Path) -> Path:
                 safe(member.name)
                 if not (member.isfile() or member.isdir()):
                     raise ExtensionRefused("bundle_unsafe", f"the archive holds a link or device: {member.name}")
-            tf.extractall(into)  # noqa: S202 — every member checked above (3.11 has no filter=)
+            # Every member is checked above, AND the stdlib's "data" filter (PEP 706; Python
+            # 3.11.4+, the images run 3.11.16) refuses absolute paths, links out, devices and
+            # unsafe modes itself (audit C-09).
+            if hasattr(tarfile, "data_filter"):
+                tf.extractall(into, filter="data")
+            else:  # pragma: no cover — an interpreter older than 3.11.4
+                tf.extractall(into)  # noqa: S202
     else:
         raise ExtensionRefused("bundle_unknown", "a bundle is a directory, a .zip or a .tar.gz")
     hits = sorted(into.rglob(MANIFEST_FILE), key=lambda p: len(p.parts))

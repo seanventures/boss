@@ -11,6 +11,7 @@ import { noReuse } from "../../../lib/feed-cache";
 import { clientHop, proxyHops } from "../../../lib/client-hop";
 import { rawRequestUrl } from "../../../lib/raw-request-url";
 import { forwardMonitoring, monitoringPath, oddMonitoringSpelling } from "../../../lib/monitoring-proxy";
+import { guardRelayedHtml } from "../../../lib/html-csp";
 
 /**
  * The control plane, on the console's own origin.
@@ -209,6 +210,8 @@ async function proxy(req: Request, path: string[]): Promise<Response> {
     const value = upstream.headers.get(name);
     if (value) headers.set(name, value);
   }
+  // …and an HTML answer that came without one gets a no-script policy here (lib/html-csp.ts).
+  guardRelayedHtml(headers);
   // THE API OWNS THE SESSION COOKIE (§4.1): sign-in, MFA, step-up and sign-out set or clear it,
   // and the browser must receive exactly what the API said. Never for a collector request.
   // Never from an answer the API sandboxed (a preview's, however its path was spelled): a

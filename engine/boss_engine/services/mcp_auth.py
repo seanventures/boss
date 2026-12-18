@@ -605,6 +605,19 @@ def env_url_allowlist() -> list[str]:
     return normalize_allowlist_patterns(raw)
 
 
+def mcp_destination_allowed(url: str, patterns: Sequence[str] = ()) -> bool:
+    """May an MCP call reach ``url`` although it is a loopback/private/link-local address
+    (outbound_guard, audit C-03)? Yes for BOSS's own built-in tool servers, and for a URL the
+    operator listed explicitly: ``BOSS_MCP_URL_ALLOWLIST`` or the org's MCP URL allowlist
+    (``patterns``, mcp_registry.mcp_allow_patterns). E.g. ``http://host.docker.internal:8001``.
+    ``BOSS_OUTBOUND_ALLOW_PRIVATE`` is read by the guard itself. Cloud metadata is never
+    reachable whatever this says."""
+    if internal_mcp_host_problem(url) is not None:
+        return True
+    listed = [*env_url_allowlist(), *[str(p) for p in patterns if isinstance(p, str)]]
+    return bool(listed) and url_matches_allowlist(url, listed)
+
+
 def _host_pattern_matches(host: str, pattern_host: str) -> bool:
     host = host.lower().rstrip(".")
     pattern_host = pattern_host.lower().rstrip(".")

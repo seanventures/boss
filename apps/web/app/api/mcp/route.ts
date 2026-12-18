@@ -137,7 +137,8 @@ export async function POST(req: Request) {
   if (action === "sync_workstation") return forward("/v1/mcp/sync/workstation", { method: "POST", body: { project_id: projectId, actor, agent_reads: body.agent_reads, apply_read_defaults: body.apply_read_defaults === true } });
   if (action === "test") {
     return forward("/v1/mcp/servers/test", { method: "POST", body: {
-      project_id: projectId, actor, url: String(body.url ?? ""), auth: body.auth ?? null } });
+      project_id: projectId, actor, url: String(body.url ?? ""), auth: body.auth ?? null,
+      allow_private: body.allow_private === true } });
   }
   if (action === "register") {
     return forward("/v1/mcp/servers", { method: "POST", body: {

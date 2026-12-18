@@ -1504,6 +1504,44 @@ def announce_claim_link_once() -> bool:
         return True
 
 
+def transport_auth_off_warning() -> Optional[str]:
+    """The startup warning when /v1 transport authentication is off (security audit C-02).
+
+    BOSS_REQUIRE_API_AUTH defaults to true in code, .env.example, compose and Helm; false is an
+    explicit dev/test opt-out. The identity guard (BOSS_AUTHZ_MODE=enforce, the default) still
+    refuses an unauthenticated caller on every @permit / @authenticated route, but the transport
+    check is the first line and an operator must know when it is down."""
+    if settings.require_api_auth or settings.oidc_enabled or settings.enterprise_saml_enabled:
+        return None
+    return ("BOSS_REQUIRE_API_AUTH=false: API transport authentication is OFF. This is a "
+            "development/test opt-out only; never expose this API beyond loopback. "
+            f"Per-route identity checks run in BOSS_AUTHZ_MODE={settings.authz_mode}.")
+
+
+def _keep_existing_private_mcp_servers_working() -> None:
+    """THE UPGRADE STEP FOR THE SSRF GUARD (audit C-03, mcp_registry.allow_existing_private_servers):
+    once per install, every enabled MCP server already registered on a loopback/LAN address is
+    allowed, audited, so the upgrade does not silently cut it off. Never fails the boot."""
+    try:
+        from boss_engine.services.mcp_registry import allow_existing_private_servers
+
+        done = allow_existing_private_servers(engine)
+        if done.get("ran_now"):
+            allowed, refused = done.get("allowed") or [], done.get("refused_metadata") or []
+            print(f"[upgrade] {len(allowed)} existing MCP server(s) on a private address were "
+                  "allowlisted so they keep working (security audit C-03); see Skills & MCP"
+                  + (f"; {len(refused)} on a cloud metadata address were NOT" if refused else ""))
+    except Exception as exc:  # noqa: BLE001 — a boot step that cannot run says so and moves on
+        print(f"[upgrade] could not check existing MCP servers' addresses: {type(exc).__name__}")
+
+
+def _warn_when_transport_auth_is_off() -> None:
+    warning = transport_auth_off_warning()
+    if warning:
+        LOGGER.warning(warning)
+        print(f"[lifespan] WARNING: {warning}")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """The API's start-up and shutdown (_lifespan). The boot lock it takes is released before it
@@ -1521,6 +1559,8 @@ async def lifespan(app: FastAPI):
 @asynccontextmanager
 async def _lifespan(_: FastAPI, held: list):
     settings.artifact_root.mkdir(parents=True, exist_ok=True)
+    _warn_when_transport_auth_is_off()
+    _keep_existing_private_mcp_servers_working()
     # THE PREVIEW ORIGIN (apps/api/app/preview_origin.py): previews on their own port, never the
     # console's origin. Only when apps/api/serve.py asked (one server process); the task ends
     # with this event loop.
@@ -2073,6 +2113,11 @@ identity_guard.bind_app(app)
 from starlette.middleware.gzip import GZipMiddleware  # noqa: E402
 
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+# NO HTML ANSWER RUNS SCRIPT BY DEFAULT (security audit C-01): every text/html response that did
+# not set its own Content-Security-Policy gets a no-script one (apps/api/app/html_pages.py).
+from .html_pages import HtmlCspMiddleware  # noqa: E402
+
+app.add_middleware(HtmlCspMiddleware)
 
 # BOSS'S OWN TELEMETRY (BOSSAPP-867, services/self_telemetry.py): OTel traces when
 # OTEL_EXPORTER_OTLP_ENDPOINT is set, Sentry when SENTRY_DSN is, a Prometheus listener when
@@ -7596,10 +7641,16 @@ def list_mcp(project_id: str, check: Literal["none", "stale", "now", "endpoint"]
         items = servers_with_tools(lambda: begin(engine), get_settings(), project_id,
                                    max_age_seconds=60 if check == "stale" else 0, server_id=server_id,
                                    test_endpoint=check == "endpoint")
+    from boss_engine.services.mcp_registry import private_destination_of, upgrade_notice
+
     with begin(engine) as connection:
         for item in items:
             item["references"] = mcp_server_references(connection, project_id, item["id"])
-    return {"project_id": project_id, "items": items}
+            # The loopback/LAN address allowed for this server (audit C-03), or None.
+            item["private_destination"] = private_destination_of(connection, project_id,
+                                                                 item["id"])
+        notice = upgrade_notice(connection, project_id)
+    return {"project_id": project_id, "items": items, "private_allowed_on_upgrade": notice}
 
 
 from boss_engine.services.mcp_auth import internal_host_problem_in_body  # noqa: E402
@@ -7642,6 +7693,7 @@ def register_mcp(payload: McpServerRegisterRequest):
                 actor=payload.actor,
                 auth=payload.auth,
                 settings=get_settings(),
+                allow_private_address=payload.allow_private_address,
             )
             if payload.credential_policy == "per_user":
                 from boss_engine.services import connection_credentials
@@ -7749,7 +7801,8 @@ def toggle_mcp(
     changes = payload.model_dump(exclude_unset=True) if payload is not None else {}
     if enabled is not None:
         changes["enabled"] = enabled
-    if not changes:
+    allow_private = bool(changes.pop("allow_private_address", False))
+    if not changes and not allow_private:
         raise HTTPException(
             status_code=422,
             detail="Nothing to change: send ?enabled= or a JSON body with the fields to edit.")
@@ -7757,12 +7810,22 @@ def toggle_mcp(
         actor = current_api_principal.get() or "executive_console"
         require_project_actor(connection, project_id, actor, "pack_manage")
         try:
-            if set(changes) == {"enabled"}:
+            if not changes:
+                row = get_mcp_server(connection, project_id, server_id)
+            elif set(changes) == {"enabled"}:
                 row = set_mcp_enabled(connection, project_id, server_id, changes["enabled"],
                                       actor=actor)
             else:
                 row = update_mcp_server(connection, project_id, server_id, actor=actor,
                                         settings=get_settings(), **changes)
+            if allow_private and row is not None and row.get("transport") != "stdio":
+                from boss_engine.services.mcp_registry import (allow_private_destination,
+                                                               private_destination_of)
+
+                allow_private_destination(connection, project_id, server_id, row["url"],
+                                          actor=actor, reason="allowed by a person in Skills & MCP")
+                row["private_destination"] = private_destination_of(connection, project_id,
+                                                                    server_id)
         except McpServerConflict as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
         except ValueError as error:
@@ -19305,23 +19368,12 @@ def finish_channel_connection(
     """
     from .services.channel_oauth import ChannelOAuthError, complete
 
+    from .html_pages import callback_page
+
+    # Everything below is attacker-chosen (the path, the query, a provider's error text) and this
+    # route is public: the shared renderer escapes all of it and sends a no-script CSP (C-01).
     def page(title: str, body: str, ok: bool) -> Response:
-        colour = "#34d399" if ok else "#f2647a"
-        return Response(
-            content=(
-                "<!doctype html><meta charset='utf-8'>"
-                "<title>BOSS — channel connection</title>"
-                "<style>body{background:#090d17;color:#e6edf3;font:16px/1.6 system-ui,sans-serif;"
-                "display:grid;place-items:center;height:100vh;margin:0}"
-                "div{max-width:32rem;padding:2rem}"
-                f"h1{{color:{colour};font-size:1.25rem;margin:0 0 .75rem}}"
-                "p{margin:.5rem 0;opacity:.85}</style>"
-                f"<div><h1>{title}</h1><p>{body}</p>"
-                "<p>You can close this tab and return to the console.</p></div>"
-            ),
-            media_type="text/html",
-            status_code=200 if ok else 400,
-        )
+        return callback_page(title, body, ok, tab_title="channel connection", close_to="the console")
 
     if provider != "youtube":
         return page("Unknown provider", f"BOSS has no channel provider '{provider}'.", False)
@@ -19336,7 +19388,7 @@ def finish_channel_connection(
     channel = result.get("channel") or {}
     if channel.get("verified"):
         return page("Channel connected",
-                    f"BOSS can now publish to <b>{channel.get('title')}</b>.", True)
+                    f"BOSS can now publish to “{channel.get('title')}”.", True)
     return page("Connected, but unverified",
                 "The credential is stored, but BOSS could not read the channel back: "
                 f"{channel.get('reason')}", True)

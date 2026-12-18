@@ -55,6 +55,22 @@ kubectl -n boss create secret generic boss-redis-credentials \
 
 ## 2. Install on a Stock Cluster
 
+> **Upgrade note: API authentication is now ON for Helm installs.** The chart now sets
+> `BOSS_REQUIRE_API_AUTH=true` (`api.requireApiAuth: true`). Earlier charts left it unset and the
+> code default was off, so every `/v1` request was let through the transport check. After this
+> upgrade every `/v1` request needs a signed-in session, an API key or a run token:
+>
+> - **Workers** are covered: they authenticate with short-lived vault-minted credentials
+>   (`worker.ephemeralCredentials: true`, the master key mounted from `secrets.existingMasterKeySecret`).
+> - **This chart deploys no console.** A console, script or CI job you run yourself against the API
+>   needs a key: create a service account key in the console and send `Authorization: Bearer <key>`.
+> - `api.requireApiAuth: false` is a dev/test opt-out only; the API logs a warning at startup.
+>
+> **MCP servers on private addresses** are refused unless allowed (security audit C-03). Servers
+> registered before this release were allowed once on upgrade (API log: `[upgrade] … allowlisted`);
+> add new ones with "Allow this private address" in Skills & MCP, the MCP URL allowlist, or
+> `BOSS_OUTBOUND_ALLOW_PRIVATE` via `api.extraEnv` / `worker.extraEnv`.
+
 ### Stock / Small Cluster Defaults (`values.yaml`)
 
 ```bash

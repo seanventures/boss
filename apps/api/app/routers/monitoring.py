@@ -34,6 +34,8 @@ from pydantic import BaseModel, Field
 from boss_engine.db import begin
 from boss_engine.identity import P, PublicReason, Scope, permit, public
 
+from ..html_pages import text_page
+
 
 class ProjectBody(BaseModel):
     project_id: str
@@ -273,10 +275,10 @@ def build_monitoring_router(
         with begin(engine) as c:
             seen = mon.peek_action_token(c, token)
         if not seen:
-            return HTMLResponse("<p>This link is not one BOSS sent.</p>", status_code=404)
+            return text_page("This link is not one BOSS sent.", status_code=404)
         if not seen["usable"]:
-            return HTMLResponse(f"<p>{seen['word']}.</p>", status_code=410)
-        label = "Acknowledge" if seen["action"] == "ack" else "Resolve"
+            return text_page(f"{seen['word']}.", status_code=410)
+        label = "Acknowledge" if seen["action"] == "ack" else "Resolve"   # fixed words only
         return HTMLResponse(
             "<!doctype html><meta charset=utf-8><meta name=viewport "
             "content='width=device-width'><title>BOSS</title><body style='font:16px "
@@ -292,12 +294,11 @@ def build_monitoring_router(
                 got = mon.use_action_token(c, token)
         except ValueError as exc:
             if "text/html" in request.headers.get("accept", ""):
-                return HTMLResponse(f"<p>{exc}.</p>", status_code=410)
+                return text_page(f"{exc}.", status_code=410)
             raise HTTPException(status_code=410, detail=str(exc)) from exc
         if "text/html" in request.headers.get("accept", ""):
-            return HTMLResponse("<p>Done: " + ("acknowledged; repeats stop for 4 hours."
-                                               if got["action"] == "ack" else "resolved.")
-                                + "</p>")
+            return text_page("Done: " + ("acknowledged; repeats stop for 4 hours."
+                                         if got["action"] == "ack" else "resolved."))
         return jsonable_encoder(got)
 
     @router.get("/monitoring/watchdog")

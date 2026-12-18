@@ -5,7 +5,7 @@
  */
 import { stepUpCode } from "./api-error";
 import { apiWrite, stepUpRetrySentence } from "./api-write";
-import type { Ability, CrewTest, GrantResult, Kit, McpCatalogueEntry, McpTestResult, TestResult } from "./kit-types";
+import type { Ability, CrewTest, GrantResult, Kit, McpCatalogueEntry, McpTestResult, McpUpgradeNotice, TestResult } from "./kit-types";
 
 export type Result<T> = { ok: true; data: T } | { ok: false; error: string; code?: string; field?: string | null; status?: number;
   /** The API asked for a fresh second factor and it was not given (R5-3): the caller names its own action. */
@@ -101,13 +101,14 @@ export const mcpApi = {
   configureImport: (projectId: string, actor: string, row: McpInventoryEntry, target: string | null, url: string | null) =>
     write<{ server_id: string }>("/api/mcp", { action: "configure_import", project_id: projectId, actor, source: row.source, name: row.name, target, url }, "Connect imported server"),
   inventory: (projectId: string) => read<{ items: McpInventoryEntry[]; companion_url?: string | null }>(`/api/mcp?view=sync&project_id=${enc(projectId)}`),
+  // Sync registers what the workstation published; it never grants an agent (Agent access does).
   syncWorkstation: (projectId: string, actor: string, applyReadDefaults = false) => write<{ items: McpInventoryEntry[] }>("/api/mcp",
     { action: "sync_workstation", project_id: projectId, actor, apply_read_defaults: applyReadDefaults }, "Sync MCP"),
   list: (projectId: string, check: "none" | "stale" | "now" | "endpoint" = "none", serverId?: string) =>
-    read<{ items: McpServer[] }>(`/api/mcp?project_id=${enc(projectId)}&check=${check}${serverId ? "&server_id=" + enc(serverId) : ""}`),
+    read<{ items: McpServer[]; private_allowed_on_upgrade?: McpUpgradeNotice | null }>(`/api/mcp?project_id=${enc(projectId)}&check=${check}${serverId ? "&server_id=" + enc(serverId) : ""}`),
   catalogue: (projectId: string) => read<{ items: McpCatalogueEntry[] }>(`/api/mcp?view=catalogue&project_id=${enc(projectId)}`),
-  test: (projectId: string, actor: string, url: string, auth: McpAuthInput | null) =>
-    write<McpTestResult>("/api/mcp", { action: "test", project_id: projectId, actor, url, auth }, "Test connection", "test the connection"),
+  test: (projectId: string, actor: string, url: string, auth: McpAuthInput | null, allowPrivate = false) =>
+    write<McpTestResult>("/api/mcp", { action: "test", project_id: projectId, actor, url, auth, allow_private: allowPrivate }, "Test connection", "test the connection"),
   register: (projectId: string, actor: string, server: Record<string, unknown>) =>
     write<McpServer>("/api/mcp", { action: "register", project_id: projectId, actor, server }, "Add server", "add a server"),
   update: (projectId: string, actor: string, serverId: string, changes: Record<string, unknown>) =>
@@ -264,6 +265,8 @@ export type AccessGrant = {
 export type McpServer = {
   id: string; name: string; url: string; enabled: boolean; risk_tier: number; data_boundary: string;
   description?: string | null; trusted: boolean; reachable: boolean | null; last_error?: string | null;
+  /** The loopback/LAN address allowed for THIS server (audit C-03), or null. */
+  private_destination?: string | null;
   last_checked_at?: string | null; tools: { name: string; description?: string; "x-boss-access"?: "catalog" | "write" | "read" }[];
   tool_policy: Record<string, string>; tool_risk_overrides: Record<string, number>;
   provenance: Record<string, unknown>; publisher: Record<string, unknown>;
