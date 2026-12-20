@@ -19,9 +19,9 @@ help:
 	  '  make seed    Rerun the idempotent project seed' \
 	  '  make status  Show service status' \
 	  '  make check   Check installation health' \
-	  '  make metatron  Open the local BOSS terminal in the API container (or: boss metatron)' \
-	  '  make metatron-build  Build the native Rust Metatron CLI binary (metatron/)' \
-	  '  make metatron-rust   Run the native Rust Metatron CLI against the local stack' \
+	  '  make metatron  Open Metatron, the BOSS terminal (Rust binary; same as: boss metatron)' \
+	  '  make metatron-build  Build the native Rust Metatron CLI binary from metatron/' \
+	  '  make metatron-rust   Build if needed, then run that local build against the local stack' \
 	  '  make mcp-setup  Give an agent client its own key for one project' \
 	  '  make mcp    Start a scoped MCP stdio session for an agent client' \
 	  '  make stop    Stop services and keep data' \
@@ -41,14 +41,11 @@ status: .env docker-ready
 check: .env
 	./scripts/install/checkup.sh
 
-# The terminal uses the host tools' key (BOSS_HOST_API_KEY, issued once by boss identity
-# host-key), passed by name so it never appears on a command line; the shared key is retired.
-metatron: .env docker-ready
-	@key="$$(sed -n 's/^BOSS_HOST_API_KEY=//p' .env | head -n 1)"; \
-	if [ -z "$$key" ]; then bash scripts/install/boss.sh --dir "$(CURDIR)" identity host-key >/dev/null 2>&1 || true; \
-	  key="$$(sed -n 's/^BOSS_HOST_API_KEY=//p' .env | head -n 1)"; fi; \
-	if [ -n "$$key" ]; then export BOSS_API_KEY="$$key"; set -- -e BOSS_API_KEY; else set --; fi; \
-	$(COMPOSE) exec -u boss "$$@" api sh -c 'BOSS_PROJECT_ID="$${BOSS_DEFAULT_PROJECT_ID:-boss-dogfood}" python scripts/metatron_tui.py'
+# Metatron is the Rust `metatron` binary (the Python terminal was retired, MT-11). boss.sh finds
+# it, installs the verified release binary when it is missing, and passes the host tools' key
+# (BOSS_HOST_API_KEY) through the environment so it never appears on a command line.
+metatron: .env
+	@bash scripts/install/boss.sh --dir "$(CURDIR)" metatron
 
 metatron-build:
 	cd metatron && cargo build --release --bin metatron

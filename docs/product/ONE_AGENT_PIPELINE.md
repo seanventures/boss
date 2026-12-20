@@ -36,7 +36,7 @@ Governance is the same for every caller: permission and identity gate, consent (
 |---|---|---|---|
 | Console Ask BOSS | `main.py:engine_agent_chat` (+ deprecated `agent_chat`) | the pipeline | `agent_turn` (unchanged) |
 | Metatron, plain text | `routers/metatron_captain.py:captain_session_turn` | **own path**: `MetatronCaptain.session_turn`, `interpret_turn` keywords, `decide_free_text` | A thin adapter onto `agent_turn`. It takes the console's request and returns the console's reply. The old decision code is deleted |
-| Metatron, numbered choice | `scripts/metatron_tui.py:MetatronClient.pick` | — (new) | `POST /v1/engine/agent/action`, the console's button path |
+| Metatron, numbered choice | the Rust client's `/pick` (`metatron/crates/metatron-tui`) | — (new) | `POST /v1/engine/agent/action`, the console's button path |
 | Metatron `/watch` `/overwatch` `/drive` `/go`, theater, goals | `routers/metatron_captain.py:_press` | **own engine**: `MetatronCaptain.watch_once/overwatch_once/drive/command_once` called directly | Each command presses the BOSS agent's own action (`captain_*` in `tools/captain_tools.py`) through `agent_action` |
 | Captain autopilot (worker) | `apps/worker/boss_worker/main.py:_tick_metatron_watch` | **own loop**: an always-on overwatch that applied moves | **Retired.** The worker runs `captain_watch` on a schedule through the press path. It only observes and scores goals. Applying moves happens only when a person asks |
 | Captain powers inside chat | `tools/captain_tools.py` | not reachable from chat | Agent actions. The agent may run `captain_watch`, `captain_goals` and `captain_set_goal` itself. It only offers `captain_drive`, `captain_overwatch` and `captain_theater` (`operator_only`), so plain text never runs them |

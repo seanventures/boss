@@ -93,12 +93,12 @@ From the install directory:
 make metatron
 ```
 
-This opens the terminal inside the API container using the host tools' key and the install's project.
+This opens Metatron, the Rust terminal client, using the host tools' key and the install's project.
 
-From a checkout where `BOSS_API_URL`, `BOSS_PROJECT_ID` and your own key in `BOSS_API_KEY` are set in the environment:
+From another machine where `BOSS_API_URL`, `BOSS_PROJECT_ID` and your own key in `BOSS_API_KEY` are set in the environment:
 
 ```sh
-python3 scripts/metatron_tui.py
+metatron
 ```
 
 At the `metatron>` prompt, work through these commands in order:

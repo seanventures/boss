@@ -19,6 +19,8 @@ Remaining long-term step: free-form host work through a Community-safe governed 
 
 ## 2. What Metatron does today
 
+> Historical: this section describes the Python client as it was when the gap was measured. It was retired in MT-11 (BOSSAPP-1382); the Rust `metatron` is the only CLI.
+
 One client, `scripts/metatron_tui.py` (about 2.6k lines, stdlib only), with an optional Rich renderer (`metatron_render.py`) and prompt_toolkit shell (`metatron_shell.py`).
 - Entry points: `boss metatron [--print CMD] [--json] [--plain] [--new]`; `make metatron` (inside the api container); `python -m boss_engine.cli.metatron`. `boss` itself is the install lifecycle tool, not a coding CLI. The boss MCP server lets an external coding agent drive BOSS tools.
 - Auth: `BOSS_API_KEY` (never printed), `BOSS_API_URL`, `BOSS_PROJECT_ID`; on the install machine it uses the install's host key. No per-person login for a remote laptop yet.

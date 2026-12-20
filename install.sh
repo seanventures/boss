@@ -2474,6 +2474,15 @@ if [[ -n "$B" ]]; then
   echo "  $B uninstall   # stop BOSS and keep data"
   echo ""
 fi
+# METATRON (MT-11): the terminal is the Rust `metatron` binary. Install it from the GitHub
+# release now (SHA-256 checked against SHA256SUMS; build attestation verified with gh when gh is
+# available). BOSS_METATRON_RELEASE_URL points it at a mirror; BOSS_METATRON_SKIP_INSTALL=1 skips
+# it. Best effort: `boss metatron` installs it on first use when this did not.
+if [[ -z "${BOSS_METATRON_SKIP_INSTALL:-}" && -f "$INSTALL_DIR/metatron/scripts/install-metatron.sh" ]]; then
+  bash "$INSTALL_DIR/metatron/scripts/install-metatron.sh" \
+    --bin-dir "${BOSS_METATRON_BIN_DIR:-$INSTALL_DIR/bin}" </dev/null ||
+    echo "Metatron was not installed now; it installs on first use of: ${B:-bash $INSTALL_DIR/scripts/install/boss.sh} metatron" >&2
+fi
 echo -e "${BOLD}On this machine${NC}"
 echo ""
 echo "  # Terminal on this machine"

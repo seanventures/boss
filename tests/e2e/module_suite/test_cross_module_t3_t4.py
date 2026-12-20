@@ -10,13 +10,9 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import os
-import subprocess
-import sys
 import threading
 import time
 import uuid
-from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -665,28 +661,8 @@ def test_e2e_t4_02_agent_framework_spec_deploy_intake_and_health(client, tenant_
 def test_e2e_t4_03_metatron_m6_slice_cli_captain_and_inspect_host(
     live_api_url, owner_headers, db_engine, tenant_factory, ssh_stub, tmp_path, monkeypatch
 ):
-    """E2E-T4-03 (M6 Slice): Python metatron CLI --print --json + /v1/metatron/watch + /drive + inspect_host via SSH stub."""
-    api_key = owner_headers["Authorization"].split(" ", 1)[1]
-    root = Path(__file__).resolve().parents[3]
-    env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "PYTHONPATH": f"{root}:{root / 'engine'}",
-        "HOME": str(tmp_path),
-        "BOSS_API_URL": live_api_url,
-        "BOSS_API_KEY": api_key,
-        "BOSS_PROJECT_ID": "boss-dogfood",
-    }
-    proc = subprocess.run(
-        [sys.executable, str(root / "scripts" / "metatron_tui.py"), "--print", "/status", "--json"],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert proc.returncode == 0, f"stderr={proc.stderr} stdout={proc.stdout}"
-    assert isinstance(json.loads(proc.stdout), dict)
-    assert api_key not in proc.stdout
-
+    """E2E-T4-03 (M6 Slice): /v1/metatron/watch + /drive + inspect_host via SSH stub. (The Python
+    metatron CLI was retired in MT-11; the Rust client is covered by the M3 acceptance suite.)"""
     watch = httpx.post(
         f"{live_api_url}/v1/metatron/watch",
         json={"project_id": "boss-dogfood", "actor": "ceo"},

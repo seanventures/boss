@@ -61,7 +61,6 @@ _PY_REQ_DEFAULT_FILES = (
     "apps/api/requirements-observability.txt",
     "apps/egress/requirements.txt",
     "apps/runner/requirements.txt",
-    "scripts/metatron-requirements.txt",
 )
 
 _PYPROJECT_DEFAULT_FILES = (

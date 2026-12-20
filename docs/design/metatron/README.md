@@ -5,7 +5,7 @@ This page is for people. The detailed, agent-facing design is [ARCHITECTURE.md](
 
 ## What it is
 
-Metatron is the terminal client of BOSS. Today it is a Python program (`scripts/metatron_tui.py`) that chats with the BOSS agent and calls BOSS's API. It cannot touch the machine it runs on.
+Metatron is the terminal client of BOSS. It was a Python program (`scripts/metatron_tui.py`) that chatted with the BOSS agent and called BOSS's API; that client was retired in MT-11 and the Rust `metatron` binary (`metatron/`) is now the only CLI.
 
 The plan is to rewrite it in Rust as a **governed operator CLI**, in the same class as Codex CLI or Kiro: a fast single binary that can run tools on your laptop and on your servers, with you approving what matters.
 

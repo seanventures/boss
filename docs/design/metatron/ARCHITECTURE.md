@@ -251,7 +251,7 @@ Example flow (resolve a customer ticket): read ticket via `boss_*`, `ssh_run sar
 | Concern | Today |
 |---|---|
 | Auth | Header `X-Boss-Api-Key` with a personal key (console: My account, API keys) or, on the install machine, the host tools' key `BOSS_HOST_API_KEY` (`boss identity host-key`). The Python client refuses redirects so the key cannot leak. |
-| Turn | `POST /v1/metatron/session` returns the whole reply (`scripts/metatron_tui.py`, around lines 1403-1410); waits up to 900 s (`BOSS_METATRON_TURN_TIMEOUT`); recovers dropped turns by polling the thread. |
+| Turn | `POST /v1/metatron/session` returns the whole reply (the retired Python client did this; the Rust client streams `/v1/metatron/turns`); waits up to 900 s (`BOSS_METATRON_TURN_TIMEOUT`); recovers dropped turns by polling the thread. |
 | Threads | `POST /v1/agent/threads/ensure`, `GET /v1/agent/threads/{id}/messages`, `GET /v1/agent/threads/{id}/progress` |
 | Buttons | `POST /v1/engine/agent/action` (the console's own button path; `/pick N` in the terminal) |
 | Other | `/v1/metatron/watch`, `/drive`, `/overwatch`, `/goals`; `/v1/tasks`; 970 Community operations reachable through the generic `/op` command (`docs/community/TERMINAL_CAPABILITY_MATRIX.md`) |
@@ -429,7 +429,9 @@ Copy (small, leaf-like; TODO verify each with `cargo tree` before copying): `uti
 
 ## 10. Migration off the Python TUI
 
-Today: `scripts/metatron_tui.py` (about 2.6k lines, stdlib only), optional `scripts/metatron_render.py` (Rich) and `scripts/metatron_shell.py` (prompt_toolkit), thin loader `engine/boss_engine/cli/metatron.py`, launcher `boss metatron` in `scripts/install/boss.sh` (`cmd_metatron`, builds a venv on first run), and `make metatron`.
+Done (MT-11, BOSSAPP-1382): step 5 is complete. The Python client, its loader, the venv bootstrap and `--legacy` are deleted; the Rust `metatron` is the only CLI, published as attested release binaries on every `v*` tag (see [RELEASE_AND_RETIREMENT.md](RELEASE_AND_RETIREMENT.md)). The plan as written:
+
+Before: `scripts/metatron_tui.py` (about 2.6k lines, stdlib only), optional `scripts/metatron_render.py` (Rich) and `scripts/metatron_shell.py` (prompt_toolkit), thin loader `engine/boss_engine/cli/metatron.py`, launcher `boss metatron` in `scripts/install/boss.sh` (`cmd_metatron`, builds a venv on first run), and `make metatron`.
 
 | Step | What | Python TUI |
 |---|---|---|

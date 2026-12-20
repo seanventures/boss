@@ -5,7 +5,7 @@
 
 The app is built with BOSS_EDITION=community and no database (as the Community image mounts it),
 and each operation's `operationId` is rewritten to the stable method+path ID the terminal
-(scripts/metatron_tui.operation_records) and the MCP matrix use, so a FastAPI-generated ID that
+(the Rust `metatron` client) and the MCP matrix use (boss_engine.services.api_operation_ids), so a FastAPI-generated ID that
 collides or changes never reaches the contract. The `info` block (title, version, description) is
 kept from the file already there: the version is the release's to bump.
 
@@ -51,7 +51,7 @@ def build() -> dict[str, Any]:
     sys.path[:0] = [str(ROOT), str(ROOT / "engine")]
     warnings.simplefilter("ignore")
     from apps.api.app.main import app
-    from scripts.metatron_tui import stable_operation_id
+    from boss_engine.services.api_operation_ids import stable_operation_id
 
     document = app.openapi()
     for path, methods in (document.get("paths") or {}).items():
@@ -78,12 +78,66 @@ def _resolve(document: dict[str, Any], schema: Any, seen: frozenset[str] = froze
     return schema
 
 
+def is_binary_schema(schema: Any) -> bool:
+    """Is this a file field? A binary string however the contract spells it (`format: binary`,
+    or `contentMediaType: application/octet-stream`), alone, as an array's items, or in an
+    anyOf/oneOf with null."""
+    if not isinstance(schema, dict):
+        return False
+    if schema.get("type") == "string" and (
+            schema.get("format") == "binary" or schema.get("contentMediaType") == BINARY):
+        return True
+    if schema.get("type") == "array":
+        return is_binary_schema(schema.get("items"))
+    return any(is_binary_schema(option) for key in ("anyOf", "oneOf")
+               for option in schema.get(key) or [])
+
+
+def _object_schema(document: dict[str, Any], schema: Any,
+                   seen: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """A bounded object shape: $ref and allOf resolved; an anyOf/oneOf only when exactly one
+    branch is an object (a union of several objects is ambiguous)."""
+    if not isinstance(schema, dict):
+        return {}
+    ref = schema.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/components/schemas/") and ref not in seen:
+        target = ((document.get("components") or {}).get("schemas") or {}).get(ref.rsplit("/", 1)[-1])
+        return _object_schema(document, target, seen | {ref})
+    if "allOf" in schema:
+        parts = [_object_schema(document, part, seen) for part in schema["allOf"]]
+        properties = dict(schema.get("properties") or {})
+        required = set(schema.get("required") or [])
+        for part in parts:
+            properties.update(part.get("properties") or {})
+            required.update(part.get("required") or [])
+        return {"properties": properties, "required": sorted(required)}
+    for variant_key in ("anyOf", "oneOf"):
+        if variant_key in schema:
+            candidates = [resolved for part in schema[variant_key]
+                          if (resolved := _object_schema(document, part, seen)).get("properties")]
+            return candidates[0] if len(candidates) == 1 else {}
+    return schema
+
+
+def _field_type(field: dict[str, Any]) -> str:
+    if isinstance(field.get("type"), str):
+        return str(field["type"])
+    if isinstance(field.get("$ref"), str):
+        return str(field["$ref"]).rsplit("/", 1)[-1]
+    for key in ("anyOf", "oneOf"):
+        if isinstance(field.get(key), list):
+            variants = sorted({_field_type(part) for part in field[key]
+                               if isinstance(part, dict) and part.get("type") != "null"})
+            if variants:
+                return " | ".join(variants)
+    return "composite"
+
+
 def projection(document: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
     """What the terminal and MCP read from the contract, per (METHOD, path), resolved with the
-    terminal's own resolver (metatron_tui._object_schema: $ref, allOf, an optional body's
-    anyOf with null): each parameter's location, name, required flag and type, and each body
-    media type's fields with their required flag and binary-ness."""
-    from scripts.metatron_tui import _field_type, _object_schema, is_binary_schema
+    resolver below (_object_schema: $ref, allOf, an optional body's anyOf with null): each
+    parameter's location, name, required flag and type, and each body media type's fields with
+    their required flag and binary-ness."""
 
     out: dict[tuple[str, str], dict[str, Any]] = {}
     for path, methods in (document.get("paths") or {}).items():

@@ -6,7 +6,7 @@ the pending branch name.
 Covers:
 - F2.1 MT-1 (BOSSAPP-1368): `sar`, `iostat`, `vmstat`, `mpstat`, `top -b -n 1`, `collect_diagnostics` (M3 Wave A — active)
 - F2.3 MT-10 (BOSSAPP-1381): Device code auth, capabilities, SSE turns, tool_results, JWS policy, audit (>=5 T1 + >=5 T2, M3 Wave B — pending)
-- F2.4 MT-0/2/11 (BOSSAPP-1380/1369/1382): Rust `metatron` binary, JSONL, completion, `--rust`/`--legacy` (>=5 T1 + >=5 T2, M3 Wave B — pending)
+- F2.4 MT-0/2/11 (BOSSAPP-1380/1369/1382): Rust `metatron` binary, JSONL, completion, `boss metatron` runs the Rust binary only (>=5 T1 + >=5 T2, M3 Wave B — pending)
 - F2.5 MT-3/4/5/6/7/9 (BOSSAPP-1370..1378): Modes, hard prompts, Seatbelt, cookie redirect strip & audit redaction, handoff (>=5 T1 + >=5 T2, M3 Wave B — pending)
 - E2E-T3-08 & full E2E-T4-03 Rust incident flow (M3 Wave B — pending)
 """
@@ -16,7 +16,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -304,28 +303,6 @@ def test_t1_f2_4_04_rust_metatron_completion_zsh():
     bin_path = _rust_metatron_bin()
     proc = subprocess.run([str(bin_path), "completion", "zsh"], capture_output=True, text=True, timeout=15)
     assert proc.returncode == 0 and "metatron" in proc.stdout
-
-
-@_PENDING_M3_WAVE_B
-def test_t1_f2_4_05_boss_metatron_rust_and_legacy_routing(live_api_url, owner_headers, tmp_path):
-    key = owner_headers["Authorization"].split(" ", 1)[1]
-    root = Path(__file__).resolve().parents[4]
-    env = {
-        "HOME": str(tmp_path),
-        "PATH": os.environ["PATH"],
-        "PYTHONPATH": f"{root}:{root / 'engine'}",
-        "BOSS_API_URL": live_api_url,
-        "BOSS_API_KEY": key,
-        "BOSS_PROJECT_ID": "boss-dogfood",
-    }
-    leg = subprocess.run(
-        [sys.executable, "-m", "boss_engine.cli.metatron", "--legacy", "--print", "/status", "--json"],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-    assert leg.returncode == 0
 
 
 @_PENDING_M3_WAVE_B

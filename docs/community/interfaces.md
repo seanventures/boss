@@ -53,7 +53,7 @@ From the install directory, open the Metatron terminal:
 make metatron
 ```
 
-This target runs `python scripts/metatron_tui.py` inside the API container with the host tools' key and the install's project, and never prints the key. Outside the container, run `python3 scripts/metatron_tui.py` after setting `BOSS_API_URL`, `BOSS_PROJECT_ID`, and your own key in `BOSS_API_KEY`.
+This target runs `boss metatron`: the Rust `metatron` binary (the only BOSS terminal client), with the host tools' key and the install's project, and never prints the key. On another machine, run `metatron` after setting `BOSS_API_URL`, `BOSS_PROJECT_ID`, and your own key in `BOSS_API_KEY`.
 
 The core commands are:
 
