@@ -683,8 +683,25 @@ async fn cmd_exec(
     }
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    // Linux: `metatron __metatron-linux-sandbox …` is the sandbox helper bubblewrap runs (Landlock
+    // + seccomp, then exec). It must run before any runtime threads start. Otherwise this
+    // registers this binary as the helper for sandboxed tools.
+    metatron_sandbox::dispatch_helper_or_register();
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("Failed to start the async runtime: {e}");
+            process::exit(ExitCode::RuntimeError.as_i32());
+        }
+    };
+    runtime.block_on(async_main());
+}
+
+async fn async_main() {
     let cli = Cli::parse();
 
     // Completion and schema need no config/network access.

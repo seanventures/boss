@@ -1,15 +1,98 @@
 //! OS-level sandboxing wrappers for local Metatron tools (`MT-3`):
 //! - macOS: Seatbelt (`sandbox-exec -p <SBPL>`)
-//! - Linux: Bubblewrap (`bwrap --unshare-all --ro-bind ... --bind <scratch>`)
+//! - Linux: Bubblewrap (`bwrap --unshare-all --ro-bind ... --bind <scratch>`) running the
+//!   Metatron sandbox helper, which adds Landlock (filesystem) and a seccomp filter (network and
+//!   dangerous syscalls) before it execs the tool; see [`linux`].
 //! - Fail-closed fallback: returns `SandboxError::Unavailable` so the orchestrator
-//!   prompts the human instead of silently running unsandboxed.
+//!   prompts the human instead of silently running unsandboxed. On Linux that covers a missing
+//!   `bwrap` and a missing helper; a kernel without Landlock makes the helper refuse (exit 126).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use thiserror::Error;
 
+#[cfg(target_os = "linux")]
+pub mod linux;
+
 pub const SEATBELT_BINARY: &str = "/usr/bin/sandbox-exec";
+
+/// argv[1] that turns a Metatron binary into the Linux sandbox helper.
+pub const HELPER_ARG: &str = "__metatron-linux-sandbox";
+
+/// Env override for the Linux helper binary (tests and unusual installs).
+pub const HELPER_ENV: &str = "METATRON_LINUX_SANDBOX_HELPER";
+
+/// System runtime paths a sandboxed tool may read and execute on Linux (bind-mounted read-only by
+/// bubblewrap and granted read+execute by Landlock).
+pub const LINUX_SYSTEM_READ_PATHS: &[&str] =
+    &["/usr", "/bin", "/lib", "/lib64", "/etc/ld.so.cache"];
+
+static REGISTERED_HELPER: OnceLock<PathBuf> = OnceLock::new();
+
+/// Called first thing in a Metatron binary's `main`: when argv[1] is [`HELPER_ARG`], this
+/// process is the Linux sandbox helper, so it applies Landlock + seccomp and execs the tool (it
+/// never returns). Otherwise it registers the running executable as the helper for
+/// [`wrap_command`] and returns.
+pub fn dispatch_helper_or_register() {
+    #[cfg(target_os = "linux")]
+    {
+        let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+        if argv.get(1).is_some_and(|a| a.as_os_str() == HELPER_ARG) {
+            linux::helper_main(&argv[1..]);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = REGISTERED_HELPER.set(exe);
+        }
+    }
+}
+
+/// The Linux helper to run inside bubblewrap: `$METATRON_LINUX_SANDBOX_HELPER`, else the
+/// executable registered by [`dispatch_helper_or_register`], else `metatron-linux-sandbox` next
+/// to the running executable (or, for a cargo test binary in `deps/`, the one cargo built beside
+/// it). `None` means sandboxing is unavailable (fail closed).
+pub fn linux_helper_path() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        resolve_helper(
+            std::env::var_os(HELPER_ENV).map(PathBuf::from),
+            REGISTERED_HELPER.get().cloned(),
+            std::env::current_exe().ok(),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = &REGISTERED_HELPER;
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_helper(
+    env_override: Option<PathBuf>,
+    registered: Option<PathBuf>,
+    exe: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(p) = env_override {
+        return linux::is_executable(&p).then_some(p);
+    }
+    if registered.is_some() {
+        return registered;
+    }
+    let exe = exe?;
+    let sibling = exe.with_file_name("metatron-linux-sandbox");
+    if linux::is_executable(&sibling) {
+        return Some(sibling);
+    }
+    // A cargo test binary lives in `target/<profile>/deps/`; the helper bin is one level up.
+    let dir = exe.parent()?;
+    if dir.file_name()? != "deps" {
+        return None;
+    }
+    let built = dir.parent()?.join("metatron-linux-sandbox");
+    linux::is_executable(&built).then_some(built)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SandboxBackend {
@@ -64,7 +147,7 @@ pub fn detect_backend() -> SandboxBackend {
     }
     #[cfg(target_os = "linux")]
     {
-        if find_in_path("bwrap").is_some() {
+        if find_in_path("bwrap").is_some() && linux_helper_path().is_some() {
             return SandboxBackend::Bubblewrap;
         }
         SandboxBackend::Unavailable
@@ -199,9 +282,23 @@ pub fn wrap_seatbelt(
 }
 
 /// Build a Linux Bubblewrap (`bwrap`) command invocation with read-only binds,
-/// per-session writable scratch dir, and network namespace isolation by default.
+/// per-session writable scratch dir, and network namespace isolation by default. Inside, the
+/// helper (see [`linux_helper_path`]) applies Landlock + seccomp before exec. Fails closed with
+/// `Unavailable` when no helper can be found.
 pub fn wrap_bwrap(
     policy: &SandboxPolicy,
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+) -> Result<SandboxedCommand, SandboxError> {
+    let helper = linux_helper_path().ok_or(SandboxError::Unavailable)?;
+    wrap_bwrap_with_helper(policy, &helper, program, args, cwd)
+}
+
+/// [`wrap_bwrap`] with an explicit helper binary.
+pub fn wrap_bwrap_with_helper(
+    policy: &SandboxPolicy,
+    helper: &Path,
     program: &str,
     args: &[String],
     cwd: &Path,
@@ -219,7 +316,7 @@ pub fn wrap_bwrap(
     if policy.network_allowed {
         bwrap_args.push("--share-net".to_string());
     }
-    for sys_dir in ["/usr", "/bin", "/lib", "/lib64"] {
+    for sys_dir in LINUX_SYSTEM_READ_PATHS {
         if Path::new(sys_dir).exists() {
             bwrap_args.push("--ro-bind".to_string());
             bwrap_args.push(sys_dir.to_string());
@@ -242,16 +339,24 @@ pub fn wrap_bwrap(
         bwrap_args.push(s);
     }
 
-    let scratch = policy.writable_scratch_dir.to_string_lossy().into_owned();
+    let scratch_s = policy.writable_scratch_dir.to_string_lossy().into_owned();
     bwrap_args.push("--bind".to_string());
-    bwrap_args.push(scratch.clone());
-    bwrap_args.push(scratch);
+    bwrap_args.push(scratch_s.clone());
+    bwrap_args.push(scratch_s);
+
+    let helper_s = helper.to_string_lossy().into_owned();
+    bwrap_args.push("--ro-bind".to_string());
+    bwrap_args.push(helper_s.clone());
+    bwrap_args.push(helper_s.clone());
+    bwrap_args.push("--setenv".to_string());
+    bwrap_args.push("TMPDIR".to_string());
+    bwrap_args.push(policy.writable_scratch_dir.to_string_lossy().into_owned());
 
     bwrap_args.push("--chdir".to_string());
     bwrap_args.push(cwd.to_string_lossy().into_owned());
     bwrap_args.push("--".to_string());
-    bwrap_args.push(program.to_string());
-    bwrap_args.extend(args.iter().cloned());
+    bwrap_args.push(helper_s);
+    bwrap_args.extend(helper_args(policy, program, args));
 
     Ok(SandboxedCommand {
         backend: SandboxBackend::Bubblewrap,
@@ -261,6 +366,24 @@ pub fn wrap_bwrap(
     })
 }
 
+/// Arguments for the Linux helper: `__metatron-linux-sandbox (--ro P)* --rw S [--net] -- prog args`.
+pub fn helper_args(policy: &SandboxPolicy, program: &str, args: &[String]) -> Vec<String> {
+    let mut out = vec![HELPER_ARG.to_string()];
+    for root in &policy.allowed_read_roots {
+        out.push("--ro".to_string());
+        out.push(root.to_string_lossy().into_owned());
+    }
+    out.push("--rw".to_string());
+    out.push(policy.writable_scratch_dir.to_string_lossy().into_owned());
+    if policy.network_allowed {
+        out.push("--net".to_string());
+    }
+    out.push("--".to_string());
+    out.push(program.to_string());
+    out.extend(args.iter().cloned());
+    out
+}
+
 /// Heuristic to detect whether a failed sandboxed command was blocked by the OS sandbox
 /// (triggering the Codex orchestrator's fresh-decision escalation flow).
 pub fn looks_like_sandbox_denial(exit_code: i32, output: &str) -> bool {
@@ -268,7 +391,12 @@ pub fn looks_like_sandbox_denial(exit_code: i32, output: &str) -> bool {
         return false;
     }
     let lower = output.to_ascii_lowercase();
-    lower.contains("operation not permitted")
+    // bubblewrap failing to build the sandbox (user namespaces off, AppArmor, mounts) prints
+    // `bwrap: …`; the Linux helper refusing (no Landlock) prints `metatron sandbox: …` and exits
+    // 126. Both are the sandbox failing closed, so they escalate like a denial.
+    lower.contains("bwrap:")
+        || lower.contains("metatron sandbox:")
+        || lower.contains("operation not permitted")
         || lower.contains("permission denied")
         || lower.contains("read-only file system")
         || lower.contains("sandbox")
@@ -297,8 +425,9 @@ mod tests {
             writable_scratch_dir: PathBuf::from("/tmp/metatron-scratch"),
             network_allowed: false,
         };
-        let cmd = wrap_bwrap(
+        let cmd = wrap_bwrap_with_helper(
             &policy,
+            Path::new("/opt/metatron/bin/metatron"),
             "/usr/bin/env",
             &["ls".to_string()],
             Path::new("/tmp/metatron-scratch"),
@@ -313,6 +442,91 @@ mod tests {
         assert!(cmd.args.windows(3).any(|w| {
             w[0] == "--bind" && w[1] == "/tmp/metatron-scratch" && w[2] == "/tmp/metatron-scratch"
         }));
+        // bwrap runs the helper (Landlock + seccomp), which then execs the tool.
+        let dashdash = cmd.args.iter().position(|a| a == "--").expect("--");
+        assert_eq!(
+            &cmd.args[dashdash + 1..],
+            &[
+                "/opt/metatron/bin/metatron",
+                HELPER_ARG,
+                "--ro",
+                "/opt/evidence",
+                "--rw",
+                "/tmp/metatron-scratch",
+                "--",
+                "/usr/bin/env",
+                "ls"
+            ]
+        );
+    }
+
+    #[test]
+    fn sandbox_setup_failures_count_as_denials() {
+        assert!(looks_like_sandbox_denial(
+            1,
+            "bwrap: No permissions to create a new namespace, likely because the kernel does not allow non-privileged user namespaces."
+        ));
+        assert!(looks_like_sandbox_denial(
+            126,
+            "metatron sandbox: refusing to run the command unsandboxed: this kernel does not enforce Landlock"
+        ));
+        assert!(!looks_like_sandbox_denial(0, "bwrap: fine"));
+        assert!(!looks_like_sandbox_denial(1, "grep: no match"));
+    }
+
+    #[test]
+    fn helper_args_carry_network_permission_only_when_allowed() {
+        let mut policy = SandboxPolicy {
+            allowed_read_roots: vec![],
+            writable_scratch_dir: PathBuf::from("/s"),
+            network_allowed: false,
+        };
+        assert!(!helper_args(&policy, "x", &[]).contains(&"--net".to_string()));
+        policy.network_allowed = true;
+        assert!(helper_args(&policy, "x", &[]).contains(&"--net".to_string()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_helper_resolution_fails_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::TempDir::new().expect("tmp");
+        let missing = tmp.path().join("nope");
+        // An env override that is not executable is never replaced by a fallback.
+        assert_eq!(resolve_helper(Some(missing), None, None), None);
+        // Nothing registered, no sibling, not in a deps dir: unavailable.
+        assert_eq!(
+            resolve_helper(None, None, Some(tmp.path().join("app"))),
+            None
+        );
+        // A cargo test binary in target/debug/deps finds target/debug/metatron-linux-sandbox.
+        let deps = tmp.path().join("debug").join("deps");
+        std::fs::create_dir_all(&deps).expect("mkdir");
+        let built = tmp.path().join("debug").join("metatron-linux-sandbox");
+        std::fs::write(&built, "#!/bin/sh\n").expect("write");
+        std::fs::set_permissions(&built, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert_eq!(
+            resolve_helper(None, None, Some(deps.join("metatron_core-abc"))),
+            Some(built.clone())
+        );
+        // Without the execute bit it does not count.
+        std::fs::set_permissions(&built, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        assert_eq!(
+            resolve_helper(None, None, Some(deps.join("metatron_core-abc"))),
+            None
+        );
+        // And with no helper at all, wrapping fails closed.
+        let policy = SandboxPolicy {
+            allowed_read_roots: vec![],
+            writable_scratch_dir: PathBuf::from("/tmp"),
+            network_allowed: false,
+        };
+        if linux_helper_path().is_none() {
+            assert!(matches!(
+                wrap_bwrap(&policy, "true", &[], Path::new("/tmp")),
+                Err(SandboxError::Unavailable)
+            ));
+        }
     }
 
     #[cfg(target_os = "macos")]

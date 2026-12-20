@@ -2,7 +2,8 @@
 #
 #   lint      cargo fmt --check, clippy -D warnings, and the vendored-crate provenance check
 #             (every file under metatron/third_party/codex/ keeps its licence header)
-#   test      cargo build + cargo test --workspace on Linux x64 and macOS arm64
+#   test      cargo build + cargo test --workspace on Linux x64 and macOS arm64; on Linux the
+#             sandbox escape tests run for real under bubblewrap + Landlock + seccomp
 #   deny      cargo deny check (licences, advisories, bans, sources) per metatron/deny.toml
 #   build     release binary for the four shipped targets, a --version smoke wherever the
 #             runner can execute it, packaged with notices + SHA256SUMS (package-release.sh)
@@ -95,6 +96,16 @@ jobs:
         with:
           workspaces: metatron
           key: test
+      # The Linux sandbox escape tests (metatron-sandbox/tests/linux_escape.rs) need bubblewrap
+      # and unprivileged user namespaces, which Ubuntu 24.04's AppArmor restricts by default.
+      # METATRON_REQUIRE_LINUX_SANDBOX makes a missing bwrap or Landlock a failure, not a skip.
+      - name: Install bubblewrap for the Linux sandbox escape tests
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          echo "METATRON_REQUIRE_LINUX_SANDBOX=1" >> "$GITHUB_ENV"
+          echo "LSMs: $(cat /sys/kernel/security/lsm 2>/dev/null || echo unknown)"
       - name: Build the workspace
         run: cargo build --workspace --all-targets --locked
       - name: Test the workspace

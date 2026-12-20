@@ -39,7 +39,8 @@ Server behavior on `/v1/` routes:
     "policy",
     "audit",
     "device_login",
-    "credential_lease"
+    "credential_lease",
+    "search"
   ],
   "limits": {
     "tool_result_inline_bytes": 65536,
@@ -135,6 +136,7 @@ Every event carries `id: <turn_id>:<seq>`, `event: <type>`, `data: <json>`. Keep
 ## Audit Ingest & Hosts
 
 - `POST /v1/metatron/audit` (`assistant:chat`): batch ingest into `metatron_audit_events`, idempotent by `event_id`. Rejects any event containing credential-shaped values or keys (`cookie_values`, `token`, `raw_secret`, `file_contents`, `private_key`, `authorization`, `password`, URL credentials, or secret token patterns including `boss_pat_`/`boss_sak_`/`boss_scim_`/`boss_run_` and JWTs) or invalid field types in `rejected[]` while accepting valid events.
+- `POST /v1/metatron/search` (`assistant:chat`, MT-9): body `{"project_id", "query", "limit" (1..20, capped at 10), "allowed_domains": [...]}`, answers `{"provider", "results": [{"title", "url", "snippet"}]}`. It runs the project's configured web search provider (Setup › Skills & MCP › Web search: Exa keyless by default, Tavily or Brave with the project's shared key) through the registered `web-intel` MCP server's `search_web`, via `mcp_registry.call_tool_unattended`, so the org's MCP URL allowlist, the server's review state and per-tool policy apply; the destination passes `outbound_guard.check_url` (SSRF guard) before any request. `allowed_domains` keeps only results on those domains or their subdomains. Errors: `409 search_not_configured` (no web-intel server for the project), `403 search_blocked` (SSRF guard) / `search_refused` (allowlist, review or tool policy), `502 search_failed` (provider error, retryable). Every search, answered or refused, writes a `metatron_audit_events` row (`tool: web_search`, `kind: server_tool`). Metatron's `web_search` tool prefers an approved search MCP server it can call directly and falls back to this route.
 - `GET /v1/metatron/hosts?project_id=...` (`host:read`, zero DB writes): returns registered hosts including `host_key_known_hosts` and `host_key_fingerprint`.
 - `POST /v1/metatron/hosts/{host_id}/credential-lease` (`host:exec`, `step_up=True` under `BOSS_AUTHZ_MODE=enforce`): returns a short-lived (`15..300` s), single-use TLS SSH-key lease (`Cache-Control: no-store`) backed by `resolve_secret_ref` (`secret_access_events` + `run_secret_redaction`), `receipts`, and `metatron_credential_leases`.
 

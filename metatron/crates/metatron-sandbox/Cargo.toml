@@ -6,8 +6,20 @@ publish.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[[bin]]
+# Linux only: applies Landlock + seccomp inside bubblewrap, then execs the tool command.
+# The `metatron` CLI embeds the same entry point (hidden `__metatron-linux-sandbox` argv[1]),
+# so the shipped single binary needs no extra file; this target serves tests and dev builds.
+name = "metatron-linux-sandbox"
+path = "src/bin/metatron-linux-sandbox.rs"
+
 [dependencies]
 thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock.workspace = true
+libc.workspace = true
+seccompiler.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
