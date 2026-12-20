@@ -25,6 +25,8 @@ version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.94.0"
+# Nothing here is published to crates.io; it also lets cargo-deny accept path-only deps.
+publish = false
 
 [workspace.dependencies]
 # First-party workspace crates
