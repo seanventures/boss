@@ -110,3 +110,25 @@ def test_the_inbox_stays_flat_with_every_kind_of_card_on_the_page(client, engine
     assert big_rows >= small_rows + 84, (small_rows, big_rows)
     assert big <= small + SLACK, (
         f"{small} statements for {small_rows} cards, {big} for {big_rows}: a statement per card")
+
+
+def test_more_tiers_and_requesters_cost_no_more_statements(client, engine):
+    """core-smoke `api.statements_per_page` (2026-12-20, main red at a1834899f): "who can approve"
+    was read once per (tier, requester) on the page — the waiver's active people, the seat
+    holders, the identities and the names each time — so a page that gained a tier or a
+    requester grew by a handful of statements (+2x the active-people read). They are read once
+    per org now, whatever mix of tiers and requesters the page holds."""
+    tag = uuid4().hex[:6]
+    _card(engine, f"dec_{tag}_one", {"action": "resume_code_task", "run_id": f"crun_{tag}o",
+                                     "requested_by": "ceo"}, tier=2)
+    small, small_rows = _statements(client)
+    for i in range(24):
+        who = ("ceo", "cto", "vp_engineering", f"usr_{tag}{i % 4}")[i % 4]
+        kind = ("review_plan_draft", "resume_code_task", "start_delivery_workflow")[i % 3]
+        _card(engine, f"dec_{tag}_mix{i}", {"action": kind, "run_id": f"crun_{tag}m{i}",
+                                            "requested_by": who}, tier=2 + i % 2)
+    big, big_rows = _statements(client)
+    assert big_rows >= small_rows + 24, (small_rows, big_rows)
+    assert big <= small + SLACK, (
+        f"{small} statements for {small_rows} cards, {big} for {big_rows}: a statement per "
+        "tier or requester")

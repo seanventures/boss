@@ -29,6 +29,32 @@ STATES = [("succeeded", "done"), ("succeeded", "pr_open"), ("failed", "tests"), 
 ROLES = ["vp_engineering", "staff_engineer", "qa_lead", "designer", "sre", "product_manager"]
 
 
+def seed_guarded(url: str) -> int:
+    """Pending GUARDED cards (separation of duties: "who can approve", the two-person progress),
+    tier 2 and tier 3, so a page measured before the volume seed already pays the reads such a
+    card turns on — once per page, whatever it holds — and the measured growth is what a CARD
+    costs. Without them the small page's count depended on whether a workflow happened to leave
+    a guarded gate pending at that moment (core-smoke api.statements_per_page, 2026-12-20:
+    approvals 12 statements for 4 rows, 36 for 88, then 14 → 12 on the next run)."""
+    import psycopg
+
+    url = url.replace("postgresql+psycopg://", "postgresql://")
+    now = datetime.now(timezone.utc)
+    with psycopg.connect(url) as conn, conn.cursor() as cur:
+        for tier in (2, 3):
+            cur.execute(
+                "INSERT INTO decisions (id, project_id, question, recommendation, options, risk_tier, "
+                "status, created_at, updated_at) VALUES (%s,%s,%s,%s,%s,%s,'pending',%s,%s) "
+                "ON CONFLICT DO NOTHING",
+                (f"dec_perf_guarded_{tier}", PROJECT, f"Promote the config to production (tier {tier})?",
+                 json.dumps({"capability": "promote_config", "environment": "production",
+                             "requested_by": "ceo"}),
+                 json.dumps([{"id": "approve", "label": "Approve"}, {"id": "reject", "label": "Reject"}]),
+                 tier, now, now))
+        conn.commit()
+    return 2
+
+
 def seed(url: str, scale: int = 1) -> dict[str, int]:
     import psycopg
 
