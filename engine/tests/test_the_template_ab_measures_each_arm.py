@@ -611,23 +611,27 @@ def test_the_text_free_check_is_judged_only_where_token_counts_are_exact():
           "arms": {"S": {"injection": got}}}])
 
 
-def test_the_code_task_pipeline_never_reads_the_roles_memory_pack():
-    """Why S may run as the shipped role and still be compared with A: the governed build never
-    calls pe_memory (the role's mission, guide skills and steers), so the role's own text cannot
-    reach its prompts. If a build ever starts calling it, this fails, and S must then be
-    labelled as staffing plus the role's shipped instructions."""
+def test_a_build_carries_only_its_agents_own_setup_never_the_memory_pack():
+    """What S may send beyond A (BOSSAPP-1585): a build carries the setup of the agent it runs
+    as through ONE composition, agent_instructions.for_build (its boundaries and work
+    instructions: no persona, no mission), and never pe_memory's pack (mission, guide skills,
+    steers). If a build ever starts calling pe_memory, this fails, and S must then be labelled
+    as staffing plus the role's memory pack."""
     import subprocess as sp
 
     def callers(name):
         hits = sp.run(["git", "grep", "-n", f"{name}(", "--", "engine/boss_engine", "apps"],
                       cwd=ROOT, capture_output=True, text=True).stdout.splitlines()
-        return [h for h in hits if f"def {name}(" not in h and "/pe_memory.py:" not in h]
+        return [h for h in hits if f"def {name}(" not in h and "/pe_memory.py:" not in h
+                and "/tests/" not in h]
 
-    # The one call into pe_memory is inside build_prompt_with_agent_setup, which nothing calls.
     assert callers("build_prompt_with_agent_setup") == []
-    recall = callers("recall_for_build")
-    assert len(recall) == 1 and "governed_code_task_service.py" in recall[0], recall
+    assert callers("recall_for_build") == []
     assert callers("_load_guide_skills") == []
+    built = callers("for_build")
+    assert any("code_task_service.py" in h and "governed" not in h for h in built), built
+    held = callers("hold_for_build")
+    assert len(held) == 1 and "governed_code_task_service.py" in held[0], held
 
 
 def test_the_table_shows_the_tokens_each_arm_sent(plans):

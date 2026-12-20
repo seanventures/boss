@@ -4258,10 +4258,12 @@ def _run_code_task(engine, settings: Settings, jobs, run_id: str,
             with _transaction(engine) as c:
                 harness_mcp = _prepare_mcp(c, settings, project_id, spec.get("role_key"),
                                            run_id=run_id)
-                # AND ITS INSTRUCTIONS (agent-loadout §4.8): only when it runs as a role.
-                from .agent_instructions import for_code_task
+                # AND ITS OWN SETUP (agent-loadout §4.8, BOSSAPP-1585): its boundaries and work
+                # instructions, only when it runs as a role. The governed pipeline sends the same
+                # text (agent_instructions.for_build is the one composition).
+                from .agent_instructions import for_build
 
-                ran_as = for_code_task(c, project_id, spec.get("role_key"))
+                ran_as = for_build(c, project_id, spec.get("role_key"))
             agent = make_code_agent(settings, mcp=harness_mcp)
             code_spec = CodeTaskSpec(
                 task_id=run_id, title=run["title"],
