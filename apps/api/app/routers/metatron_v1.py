@@ -244,12 +244,22 @@ def post_metatron_search(payload: WebSearchBody, request: Request) -> JSONRespon
             content={"error": {"code": "query_required", "message": "query is empty.", "retryable": False}},
         )
     with begin(get_engine()) as c:
+        from sqlalchemy import text
+
         from boss_engine.services import tool_policy_engine
 
-        org_id = (ctx.principal.org_id if ctx is not None else None) or tool_policy_engine.org_of(
-            c, payload.project_id
+        # The project's own id as stored, not the request's string, is what reaches the
+        # provider settings, secrets and audit below.
+        project_id = c.execute(
+            text("SELECT id FROM projects WHERE id = :p"), {"p": payload.project_id}
+        ).scalar()
+        org_id = (
+            (ctx.principal.org_id if ctx is not None else None)
+            or tool_policy_engine.org_of(c, project_id)
+            if project_id
+            else None
         )
-    if not org_id:
+    if not project_id or not org_id:
         return JSONResponse(
             status_code=404,
             content={"error": {"code": "project_not_found", "message": "Project not found.", "retryable": False}},
@@ -259,7 +269,7 @@ def post_metatron_search(payload: WebSearchBody, request: Request) -> JSONRespon
             lambda: begin(get_engine()),
             get_settings(),
             org_id=str(org_id),
-            project_id=payload.project_id,
+            project_id=str(project_id),
             principal_id=principal_id,
             actor=actor,
             query=payload.query.strip(),

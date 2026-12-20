@@ -50,27 +50,48 @@ pub fn dispatch_helper_or_register() {
 
 /// The Linux helper to run inside bubblewrap: `$METATRON_LINUX_SANDBOX_HELPER`, else the
 /// executable registered by [`dispatch_helper_or_register`], else `metatron-linux-sandbox` next
-/// to the running executable. `None` means sandboxing is unavailable (fail closed).
+/// to the running executable (or, for a cargo test binary in `deps/`, the one cargo built beside
+/// it). `None` means sandboxing is unavailable (fail closed).
 pub fn linux_helper_path() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
-        if let Some(p) = std::env::var_os(HELPER_ENV) {
-            let p = PathBuf::from(p);
-            return linux::is_executable(&p).then_some(p);
-        }
-        if let Some(p) = REGISTERED_HELPER.get() {
-            return Some(p.clone());
-        }
-        let sibling = std::env::current_exe()
-            .ok()?
-            .with_file_name("metatron-linux-sandbox");
-        linux::is_executable(&sibling).then_some(sibling)
+        resolve_helper(
+            std::env::var_os(HELPER_ENV).map(PathBuf::from),
+            REGISTERED_HELPER.get().cloned(),
+            std::env::current_exe().ok(),
+        )
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = &REGISTERED_HELPER;
         None
     }
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_helper(
+    env_override: Option<PathBuf>,
+    registered: Option<PathBuf>,
+    exe: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(p) = env_override {
+        return linux::is_executable(&p).then_some(p);
+    }
+    if registered.is_some() {
+        return registered;
+    }
+    let exe = exe?;
+    let sibling = exe.with_file_name("metatron-linux-sandbox");
+    if linux::is_executable(&sibling) {
+        return Some(sibling);
+    }
+    // A cargo test binary lives in `target/<profile>/deps/`; the helper bin is one level up.
+    let dir = exe.parent()?;
+    if dir.file_name()? != "deps" {
+        return None;
+    }
+    let built = dir.parent()?.join("metatron-linux-sandbox");
+    linux::is_executable(&built).then_some(built)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -467,12 +488,34 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_without_a_helper_is_unavailable_not_unsandboxed() {
-        // The unit-test binary registers no helper and has no sibling helper, and the env
-        // override points at nothing executable: wrapping must fail closed.
-        if std::env::var_os(HELPER_ENV).is_some() {
-            return;
-        }
+    fn linux_helper_resolution_fails_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::TempDir::new().expect("tmp");
+        let missing = tmp.path().join("nope");
+        // An env override that is not executable is never replaced by a fallback.
+        assert_eq!(resolve_helper(Some(missing), None, None), None);
+        // Nothing registered, no sibling, not in a deps dir: unavailable.
+        assert_eq!(
+            resolve_helper(None, None, Some(tmp.path().join("app"))),
+            None
+        );
+        // A cargo test binary in target/debug/deps finds target/debug/metatron-linux-sandbox.
+        let deps = tmp.path().join("debug").join("deps");
+        std::fs::create_dir_all(&deps).expect("mkdir");
+        let built = tmp.path().join("debug").join("metatron-linux-sandbox");
+        std::fs::write(&built, "#!/bin/sh\n").expect("write");
+        std::fs::set_permissions(&built, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert_eq!(
+            resolve_helper(None, None, Some(deps.join("metatron_core-abc"))),
+            Some(built.clone())
+        );
+        // Without the execute bit it does not count.
+        std::fs::set_permissions(&built, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        assert_eq!(
+            resolve_helper(None, None, Some(deps.join("metatron_core-abc"))),
+            None
+        );
+        // And with no helper at all, wrapping fails closed.
         let policy = SandboxPolicy {
             allowed_read_roots: vec![],
             writable_scratch_dir: PathBuf::from("/tmp"),
@@ -483,7 +526,6 @@ mod tests {
                 wrap_bwrap(&policy, "true", &[], Path::new("/tmp")),
                 Err(SandboxError::Unavailable)
             ));
-            assert_eq!(detect_backend(), SandboxBackend::Unavailable);
         }
     }
 
