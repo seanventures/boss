@@ -370,7 +370,12 @@ pub fn looks_like_sandbox_denial(exit_code: i32, output: &str) -> bool {
         return false;
     }
     let lower = output.to_ascii_lowercase();
-    lower.contains("operation not permitted")
+    // bubblewrap failing to build the sandbox (user namespaces off, AppArmor, mounts) prints
+    // `bwrap: …`; the Linux helper refusing (no Landlock) prints `metatron sandbox: …` and exits
+    // 126. Both are the sandbox failing closed, so they escalate like a denial.
+    lower.contains("bwrap:")
+        || lower.contains("metatron sandbox:")
+        || lower.contains("operation not permitted")
         || lower.contains("permission denied")
         || lower.contains("read-only file system")
         || lower.contains("sandbox")
@@ -432,6 +437,20 @@ mod tests {
                 "ls"
             ]
         );
+    }
+
+    #[test]
+    fn sandbox_setup_failures_count_as_denials() {
+        assert!(looks_like_sandbox_denial(
+            1,
+            "bwrap: No permissions to create a new namespace, likely because the kernel does not allow non-privileged user namespaces."
+        ));
+        assert!(looks_like_sandbox_denial(
+            126,
+            "metatron sandbox: refusing to run the command unsandboxed: this kernel does not enforce Landlock"
+        ));
+        assert!(!looks_like_sandbox_denial(0, "bwrap: fine"));
+        assert!(!looks_like_sandbox_denial(1, "grep: no match"));
     }
 
     #[test]
