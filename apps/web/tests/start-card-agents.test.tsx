@@ -32,8 +32,12 @@ import { mountAs, stubFetch, tid, unmount, type Call } from "./_helpers/multirep
 
 const P = "helpdesk-ai-demo";
 const STAFF = `/v1/projects/${P}/work/staffing`;
-const settle = async (n = 8) => { for (let i = 0; i < n; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); };
-const wait = async (ms: number) => { await act(async () => { await new Promise((r) => setTimeout(r, ms)); }); await settle(); };
+// THE DEBOUNCES RUN ON A FAKE CLOCK. The card waits for a pause in typing (new-work.tsx, 1.1 s)
+// and debounces its read (start-card-agents.tsx); sleeping through them for real cost ~4.5 s of a
+// 5 s budget in one case, and CI's loaded runner timed ten cases out (main, 2026-12-19). Only the
+// timers are faked (never Date), and every wait advances the clock by exactly what it waited.
+const settle = async (n = 8) => { for (let i = 0; i < n; i++) await act(async () => { await vi.advanceTimersByTimeAsync(0); }); };
+const wait = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); await settle(); };
 const press = async (el: Element | null) => { if (!el) throw new Error("nothing to press"); await act(async () => { (el as HTMLElement).click(); }); await settle(); };
 const type = async (el: Element | null, value: string) => {
   await act(async () => {
@@ -133,8 +137,11 @@ async function typeAndRead() {
   await wait(600);  // then the card (debounced)
 }
 
-beforeEach(() => { window.history.replaceState(null, "", "/"); try { window.localStorage.clear(); } catch { /* none */ } });
-afterEach(() => { unmount(); });
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  window.history.replaceState(null, "", "/"); try { window.localStorage.clear(); } catch { /* none */ }
+});
+afterEach(() => { unmount(); vi.useRealTimers(); });
 
 describe("in New work", () => {
   it("is one collapsed line, read with the body Start sends; Change opens the steps; why and the lock explain", async () => {
