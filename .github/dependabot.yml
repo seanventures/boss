@@ -10,3 +10,32 @@ updates:
       github-actions:
         patterns: ["*"]
     labels: ["dependencies"]
+
+  # Intentionally vulnerable fixtures. Their pinned, vulnerable dependencies are the point:
+  # - tests/e2e/security/vulnapp is the F4 security-scan proof's planted app ("Never deploy").
+  # - tests/e2e/security/vulnapp-fixed is its fixed twin; scan_proof.py asserts the findings that
+  #   remain keep their fingerprints, so its lockfile must not move.
+  # - templates/apps/banking-starter-insecure is the insecure-by-design training template;
+  #   commons-text 1.9 is planted flaw V9 in its vulns.yaml answer key.
+  # Ignoring every dependency here also stops Dependabot security-update PRs for these paths.
+  - package-ecosystem: npm
+    directory: /tests/e2e/security/vulnapp
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: "*"
+  - package-ecosystem: npm
+    directory: /tests/e2e/security/vulnapp-fixed
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: "*"
+  - package-ecosystem: maven
+    directory: /templates/apps/banking-starter-insecure/stacks/java
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: "*"
