@@ -297,7 +297,10 @@ export function unmount(): void {
   vi.unstubAllGlobals();
 }
 
-export const settle = () => act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); });
+/** One macrotask turn. Under fake timers (a test that advances its debounces instead of sleeping
+ *  through them) the turn is the fake clock's, or it would never come. */
+const nextTurn = () => (vi.isFakeTimers() ? vi.advanceTimersByTimeAsync(0) : new Promise((r) => setTimeout(r, 0)));
+export const settle = () => act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); await nextTurn(); });
 export const $ = (sel: string) => document.querySelector(sel) as HTMLElement | null;
 export const $$ = (sel: string) => [...document.querySelectorAll(sel)] as HTMLElement[];
 export const tid = (id: string) => $(`[data-testid="${id}"]`);
