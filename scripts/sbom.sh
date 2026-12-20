@@ -69,7 +69,7 @@ def add(c):
         seen.add(c["bom-ref"]); comps.append(c)
 for req in ("engine/requirements.txt", "apps/api/requirements.txt", "apps/worker/requirements.txt",
             "apps/api/requirements-observability.txt", "apps/egress/requirements.txt",
-            "apps/runner/requirements.txt", "scripts/metatron-requirements.txt"):
+            "apps/runner/requirements.txt"):
     p = root / req
     if not p.exists():
         continue

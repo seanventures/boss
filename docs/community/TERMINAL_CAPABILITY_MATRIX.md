@@ -99,7 +99,7 @@ For decisions, the API owns reviewer identity, role and risk checks, any require
 
 ## Verification and limits
 
-- `scripts/tests/test_metatron_tui.py` checks all 2,688 Community snapshot operations and verifies that every `/v1/` operation has a unique, addressable terminal alias. It also covers project discovery and selection, paged operation search, typed-body project defaults, parameter validation, duplicate FastAPI IDs, server-authenticated requests, and catalog-only route reporting.
+- `scripts/tests/test_community_openapi_contract.py` checks that `api/openapi.yaml` is the contract the Community API mounts, with the stable method+path operation IDs (`boss_engine.services.api_operation_ids`) the terminal and MCP address operations by. The Rust terminal's `/op`, `/api` and `/coverage` are tested in `metatron/crates/metatron-tui`.
 - `/coverage --json` (one-shot mode) enumerates every route from the *running* API's OpenAPI and catalog with `source`, `terminal_invokable`, `raw_api_invokable`, and `edition_policy_access`. The last field stays `unverified_server_enforced` until an actual authorized call is made.
 - A mounted route can still return an edition, role, budget, rollout, or approval denial. The TUI does not infer effective entitlements from OpenAPI.
 - Addressability through the API, TUI, and MCP is separate from proving every workflow on a clean installation. Live operator acceptance and any API behavior gaps are tracked as separate release evidence.

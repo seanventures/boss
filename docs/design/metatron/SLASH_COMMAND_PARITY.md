@@ -1,6 +1,6 @@
 # Metatron Rust CLI Slash Command Parity Table (`MT-2b`)
 
-Every slash command in the legacy Python client (`scripts/metatron_tui.py`) has a first-class Rust equivalent in `metatron/crates/metatron-tui/src/commands.rs`, verified by the unit test `every_python_slash_command_is_present_in_rust_catalog`.
+The legacy Python client (`scripts/metatron_tui.py`) was retired in MT-11 once this table was green; it is kept as the record. Every slash command it had has a first-class Rust equivalent in `metatron/crates/metatron-tui/src/commands.rs`, verified by the unit test `every_python_slash_command_is_present_in_rust_catalog`.
 
 ## Python TUI Parity Commands
 
