@@ -312,7 +312,8 @@ def test_the_coding_clis_come_from_a_lockfile_with_integrity_for_every_package()
     text = DOCKERFILE.read_text()
     assert "npm install -g" not in text and "npm install --global" not in text
     for lock_dir, prefix in (("scripts/install/cli-lock", "/opt/boss-clis"),
-                             ("scripts/install/cli-lock/pnpm", "/opt/boss-pnpm")):
+                             ("scripts/install/cli-lock/pnpm", "/opt/boss-pnpm"),
+                             ("scripts/install/cli-lock/npm", "/opt/boss-npm")):
         manifest = json.loads((ROOT / lock_dir / "package.json").read_text())
         lock = json.loads((ROOT / lock_dir / "package-lock.json").read_text())
         assert f"npm ci --prefix {prefix}" in text
@@ -320,6 +321,14 @@ def test_the_coding_clis_come_from_a_lockfile_with_integrity_for_every_package()
             assert re.fullmatch(r"\d+\.\d+\.\d+", version), f"{name} must be an exact version"
             assert lock["packages"][f"node_modules/{name}"]["version"] == version, name
         for path, entry in lock["packages"].items():
+            # A bundled dependency (npm ships its own inside its tarball) is covered by the
+            # integrity of the package that bundles it, which must itself be checked.
+            if path and entry.get("inBundle"):
+                parent = path
+                while lock["packages"][parent].get("inBundle"):
+                    parent = parent.rsplit("/node_modules/", 1)[0]
+                assert lock["packages"][parent].get("integrity", "").startswith("sha512-"), path
+                continue
             if path:
                 assert entry.get("integrity", "").startswith("sha512-"), path
                 assert entry.get("resolved", "").startswith("https://registry.npmjs.org/"), path
