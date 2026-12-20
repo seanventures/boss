@@ -65,6 +65,9 @@ JOB_KIND_PERMISSIONS: dict[str, str] = {
     # the onboarding agent (project_experience/onboarding.py): checks access, maps and reads the
     # repository, reads its CI and issues; no model, no change to the repository
     "project.onboarding": P.WORKFLOW_RUN_START,
+    # who runs each step of a run already started, or a saved schedule (step_staffing): a
+    # judgment over agents the run's own grant already covers; no outside effect
+    "workflow.staffing.judge": P.WORKFLOW_RUN_START,
     # repositories and GitHub
     "docs.update": P.GITHUB_MANAGE,
     "software_factory.propose_pr": P.CODE_TASK_CREATE,   # opens a PR from a build's boss/* branch
