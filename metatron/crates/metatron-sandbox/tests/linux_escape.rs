@@ -21,7 +21,36 @@ use tempfile::TempDir;
 const HELPER: &str = env!("CARGO_BIN_EXE_metatron-linux-sandbox");
 
 fn required() -> bool {
+    annotate_failures_on_ci();
     std::env::var_os("METATRON_REQUIRE_LINUX_SANDBOX").is_some()
+}
+
+/// On GitHub Actions, also print each failure as one `::error` workflow command, so it shows as
+/// an annotation (readable without signing in to the job log).
+fn annotate_failures_on_ci() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        return;
+    }
+    ONCE.call_once(|| {
+        let default = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let thread = std::thread::current();
+            let name = thread.name().unwrap_or("linux_escape");
+            let msg = info
+                .payload()
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| info.payload().downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
+            let flat = msg
+                .replace('%', "%25")
+                .replace('\r', "")
+                .replace('\n', "%0A");
+            println!("::error title=linux_escape {name}::{flat}");
+            default(info);
+        }));
+    });
 }
 
 /// Skip (or fail, when required) unless the kernel enforces Landlock for this helper.
@@ -47,13 +76,15 @@ fn landlock_works() -> bool {
         "{msg}"
     );
     if required() {
-        panic!("METATRON_REQUIRE_LINUX_SANDBOX is set but the helper refused: {msg}");
+        let lsm = std::fs::read_to_string("/sys/kernel/security/lsm").unwrap_or_default();
+        panic!("METATRON_REQUIRE_LINUX_SANDBOX is set but the helper refused: {msg} (LSMs: {lsm})");
     }
     eprintln!("skipping: {msg}");
     false
 }
 
 fn bwrap_works() -> bool {
+    let _ = required();
     let ok = Command::new("bwrap")
         .args(["--ro-bind", "/", "/", "--unshare-all", "--", "true"])
         .output()
@@ -295,6 +326,7 @@ fn bwrap_with_helper_blocks_network_when_policy_denies_it() {
 
 #[test]
 fn helper_refuses_rather_than_running_with_bad_arguments() {
+    let _ = required();
     let marker = TempDir::new().expect("tmp");
     let touched = marker.path().join("ran");
     // No --rw: the helper must refuse, and the command must never run.
