@@ -584,7 +584,7 @@ async fn cmd_exec(
         Some(session_store.clone()),
     );
     let http_cfg = Arc::new(HttpSessionConfig::new(cookie_policy, prompter));
-    register_default_tools(&mut orchestrator, http_cfg);
+    register_default_tools(&mut orchestrator, Arc::clone(&http_cfg));
 
     // Best-effort load of BOSS admin-approved MCP servers (cached tool metadata).
     let mcp_client = McpClient::from_boss_registry(&client, &project_id)
@@ -651,6 +651,8 @@ async fn cmd_exec(
     )
     .await;
 
+    // MT-6: session cookies and token consents never outlive the session.
+    http_cfg.end_session();
     if !json_mode {
         let _ = writeln!(stdout);
     }
@@ -992,7 +994,7 @@ async fn main() {
                 Some(session_store.clone()),
             );
             let http_cfg = Arc::new(HttpSessionConfig::new(cookie_policy, prompter));
-            register_default_tools(&mut orchestrator, http_cfg);
+            register_default_tools(&mut orchestrator, Arc::clone(&http_cfg));
 
             let mcp_client = McpClient::from_boss_registry(&client, &resolved.project)
                 .await
@@ -1058,6 +1060,8 @@ async fn main() {
                 )
                 .await
             };
+            // MT-6: session cookies and token consents never outlive the session.
+            http_cfg.end_session();
             match res {
                 Ok(()) => ExitCode::Ok,
                 Err(e) => {

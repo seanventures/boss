@@ -115,7 +115,41 @@ pub struct CookieRecord {
     pub path: String,
     pub secure: bool,
     pub http_only: bool,
+    /// Expiry in Unix seconds (`None` = session cookie). Chrome's 1601-epoch microseconds are
+    /// converted on read.
     pub expires_at: Option<i64>,
+}
+
+impl CookieRecord {
+    /// True once this cookie's own expiry has passed (session cookies never expire here; the
+    /// per-domain consent TTL bounds them).
+    pub fn is_expired(&self, now: DateTime<Utc>) -> bool {
+        self.expires_at.is_some_and(|e| e <= now.timestamp())
+    }
+}
+
+/// RFC 6265 §5.1.4 path-match: the cookie path equals the request path, or is a prefix of it
+/// that ends in `/` or is followed by `/` (so `/api` matches `/api/x` but never `/apix`).
+pub fn cookie_path_matches(cookie_path: &str, req_path: &str) -> bool {
+    let cookie_path = if cookie_path.is_empty() {
+        "/"
+    } else {
+        cookie_path
+    };
+    let req_path = if req_path.is_empty() { "/" } else { req_path };
+    if cookie_path == req_path {
+        return true;
+    }
+    req_path.starts_with(cookie_path)
+        && (cookie_path.ends_with('/') || req_path.as_bytes().get(cookie_path.len()) == Some(&b'/'))
+}
+
+/// Seconds between the Windows epoch (1601-01-01, Chrome's `expires_utc` base) and the Unix epoch.
+const CHROME_EPOCH_OFFSET_S: i64 = 11_644_473_600;
+
+/// Chrome stores `expires_utc` as microseconds since 1601-01-01; convert to Unix seconds.
+pub fn chrome_expires_to_unix(expires_utc: i64) -> i64 {
+    expires_utc / 1_000_000 - CHROME_EPOCH_OFFSET_S
 }
 
 /// Validate an exact hostname for per-domain consent (forbids wildcards `*`, paths, ports, spaces).
@@ -486,7 +520,7 @@ pub fn read_chrome_rows_for_domain(
             },
             secure: row.is_secure,
             http_only: row.is_httponly,
-            expires_at: row.expires_utc,
+            expires_at: row.expires_utc.map(chrome_expires_to_unix),
         });
     }
     if let Some(ref mut pw) = password {
@@ -590,7 +624,7 @@ impl CookieSessionManager {
         let host = validate_exact_host(exact_host)?;
         let filtered: Vec<CookieRecord> = cookies
             .into_iter()
-            .filter(|c| cookie_domain_matches_host(&c.domain, &host))
+            .filter(|c| cookie_domain_matches_host(&c.domain, &host) && !c.is_expired(now))
             .collect();
         let names: Vec<String> = filtered.iter().map(|c| c.name.clone()).collect();
         let entry = ApprovedDomainEntry {
@@ -610,7 +644,7 @@ impl CookieSessionManager {
         let guard = self.domains.lock().unwrap_or_else(PoisonError::into_inner);
         guard
             .get(&host)
-            .is_some_and(|e| now < e.expires_at && !e.cookies.is_empty())
+            .is_some_and(|e| now < e.expires_at && e.cookies.iter().any(|c| !c.is_expired(now)))
     }
 
     /// Return `(Cookie header value, cookie_names, source)` ONLY for `exact_host` while unexpired.
@@ -634,7 +668,10 @@ impl CookieSessionManager {
             if c.secure && !is_https {
                 continue;
             }
-            if !req_path.starts_with(&c.path) {
+            if c.is_expired(now) {
+                continue;
+            }
+            if !cookie_path_matches(&c.path, req_path) {
                 continue;
             }
             pairs.push(format!("{}={}", c.name, c.value.expose()));
@@ -646,9 +683,9 @@ impl CookieSessionManager {
         Some((pairs.join("; "), names, entry.source))
     }
 
-    /// Scrub every loaded cookie value (raw, URL-encoded, base64) plus standard secret patterns.
+    /// Scrub every loaded cookie value (raw, percent-encoded, form-encoded, base64) plus standard
+    /// secret patterns.
     pub fn redact_text(&self, text: &str) -> String {
-        let mut current = redact_secrets(text);
         let values: HashSet<String> = {
             let guard = self.domains.lock().unwrap_or_else(PoisonError::into_inner);
             guard
@@ -657,23 +694,88 @@ impl CookieSessionManager {
                 .filter(|v| v.len() >= 4)
                 .collect()
         };
-        for val in values {
-            if current.contains(&val) {
-                current = current.replace(&val, "[REDACTED:COOKIE]");
-            }
-            let b64 = B64.encode(val.as_bytes());
-            if b64.len() >= 6 && current.contains(&b64) {
-                current = current.replace(&b64, "[REDACTED:COOKIE]");
+        // Exact cookie values go FIRST (longest spelling first): a generic pattern scrub that ran
+        // earlier could rewrite part of a value (`x=...`) and leave the rest unmatched.
+        let mut variants: Vec<String> = values.iter().flat_map(|v| encoded_variants(v)).collect();
+        variants.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        variants.dedup();
+        let mut current = text.to_string();
+        for variant in variants {
+            if current.contains(&variant) {
+                current = current.replace(&variant, "[REDACTED:COOKIE]");
             }
         }
-        current
+        redact_secrets(&current)
     }
 
-    /// Drop all in-memory cookies for a host (or all hosts).
+    /// Forget the consent and every in-memory cookie for one exact host. Returns the cookie
+    /// names dropped (values are zeroized on drop); empty when nothing was held for that host.
+    pub fn forget_host(&self, exact_host: &str) -> Vec<String> {
+        let Ok(host) = validate_exact_host(exact_host) else {
+            return Vec::new();
+        };
+        let mut guard = self.domains.lock().unwrap_or_else(PoisonError::into_inner);
+        guard
+            .remove(&host)
+            .map(|e| e.cookies.iter().map(|c| c.name.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Exact hosts that currently hold consent (names only; for `/forget` listings).
+    pub fn consented_hosts(&self) -> Vec<String> {
+        let guard = self.domains.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut hosts: Vec<String> = guard.keys().cloned().collect();
+        hosts.sort();
+        hosts
+    }
+
+    /// Drop all in-memory cookies for every host (called when the session ends).
     pub fn clear(&self) {
         let mut guard = self.domains.lock().unwrap_or_else(PoisonError::into_inner);
         guard.clear();
     }
+}
+
+/// Every spelling of a cookie value that a page or log could echo back: raw, percent-encoded
+/// (strict and `encodeURIComponent` sets, upper- and lower-case hex), form-encoded, and base64.
+fn encoded_variants(val: &str) -> Vec<String> {
+    let mut out = vec![val.to_string()];
+    for keep in [&b""[..], &b"!'()*"[..]] {
+        for upper in [true, false] {
+            let pct = percent_encode(val, keep, upper, false);
+            out.push(pct);
+            out.push(percent_encode(val, keep, upper, true));
+        }
+    }
+    for b64 in [
+        B64.encode(val.as_bytes()),
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(val.as_bytes()),
+        base64::engine::general_purpose::STANDARD_NO_PAD.encode(val.as_bytes()),
+    ] {
+        if b64.len() >= 6 {
+            out.push(b64);
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn percent_encode(val: &str, keep: &[u8], upper: bool, space_plus: bool) -> String {
+    let mut s = String::with_capacity(val.len() * 3);
+    for &b in val.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') || keep.contains(&b)
+        {
+            s.push(b as char);
+        } else if space_plus && b == b' ' {
+            s.push('+');
+        } else if upper {
+            s.push_str(&format!("%{b:02X}"));
+        } else {
+            s.push_str(&format!("%{b:02x}"));
+        }
+    }
+    s
 }
 
 #[cfg(test)]
@@ -811,5 +913,127 @@ other.example.com\tFALSE\t/\tTRUE\t0\tother_tok\tshould_not_match
         let scrubbed = mgr.redact_text(leaked);
         assert!(!scrubbed.contains("planted_secret_val_42"));
         assert!(!redact_secrets(leaked).contains("planted_secret_val_42"));
+    }
+
+    #[test]
+    fn path_match_follows_rfc6265_boundary() {
+        assert!(cookie_path_matches("/", "/anything"));
+        assert!(cookie_path_matches("/api", "/api"));
+        assert!(cookie_path_matches("/api", "/api/ds/query"));
+        assert!(cookie_path_matches("/api/", "/api/ds"));
+        assert!(!cookie_path_matches("/api", "/apix"));
+        assert!(!cookie_path_matches("/api", "/apiary/x"));
+        assert!(!cookie_path_matches("/api/ds", "/api"));
+        assert!(cookie_path_matches("", "/x"));
+
+        let mgr = CookieSessionManager::new();
+        let now = Utc::now();
+        let cookies = parse_netscape_cookies(
+            "grafana.example.com\tFALSE\t/api\tFALSE\t0\tapi_tok\tpath_secret_val_1\n",
+        );
+        mgr.approve_domain(
+            "grafana.example.com",
+            CookieSourceKind::NamedFile,
+            cookies,
+            600,
+            now,
+        )
+        .expect("approve");
+        assert!(
+            mgr.header_for_host("grafana.example.com", "/api/x", false, now)
+                .is_some()
+        );
+        assert!(
+            mgr.header_for_host("grafana.example.com", "/apix", false, now)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn each_cookie_expiry_is_honoured_inside_the_consent_window() {
+        let mgr = CookieSessionManager::new();
+        let now = Utc::now();
+        let soon = now.timestamp() + 60;
+        let past = now.timestamp() - 60;
+        let cookies = parse_netscape_cookies(&format!(
+            "g.example.com\tFALSE\t/\tFALSE\t{soon}\tshort\tshort_lived_val\n\
+             g.example.com\tFALSE\t/\tFALSE\t0\tsess\tsession_val_xyz\n\
+             g.example.com\tFALSE\t/\tFALSE\t{past}\tdead\talready_dead_val\n"
+        ));
+        let names = mgr
+            .approve_domain(
+                "g.example.com",
+                CookieSourceKind::NamedFile,
+                cookies,
+                3_600,
+                now,
+            )
+            .expect("approve");
+        assert_eq!(names, vec!["short".to_string(), "sess".to_string()]);
+        let (hdr, _, _) = mgr
+            .header_for_host("g.example.com", "/", false, now)
+            .expect("hdr");
+        assert!(hdr.contains("short=short_lived_val") && hdr.contains("sess=session_val_xyz"));
+        // Two minutes later the consent (1h) is alive, but `short` has expired on its own.
+        let later = now + Duration::seconds(120);
+        let (hdr, names, _) = mgr
+            .header_for_host("g.example.com", "/", false, later)
+            .expect("hdr");
+        assert!(!hdr.contains("short_lived_val"));
+        assert_eq!(names, vec!["sess".to_string()]);
+        // Chrome's 1601-epoch microseconds are converted to Unix seconds.
+        assert_eq!(
+            chrome_expires_to_unix(13_000_000_000_000_000),
+            1_355_526_400
+        );
+    }
+
+    #[test]
+    fn forget_host_drops_only_that_host_and_clear_drops_all() {
+        let mgr = CookieSessionManager::new();
+        let now = Utc::now();
+        for host in ["a.example.com", "b.example.com"] {
+            let c = parse_netscape_cookies(&format!("{host}\tFALSE\t/\tFALSE\t0\tsid\tv_{host}\n"));
+            mgr.approve_domain(host, CookieSourceKind::NamedFile, c, 600, now)
+                .expect("ok");
+        }
+        assert_eq!(
+            mgr.consented_hosts(),
+            vec!["a.example.com", "b.example.com"]
+        );
+        assert_eq!(mgr.forget_host("A.example.com"), vec!["sid".to_string()]);
+        assert!(!mgr.has_active_consent("a.example.com", now));
+        assert!(mgr.has_active_consent("b.example.com", now));
+        assert!(mgr.forget_host("a.example.com").is_empty());
+        mgr.clear();
+        assert!(mgr.consented_hosts().is_empty());
+    }
+
+    #[test]
+    fn redact_text_scrubs_percent_and_form_encoded_values() {
+        let mgr = CookieSessionManager::new();
+        let now = Utc::now();
+        let val = "s3cr3t/val+ue=x y!";
+        let c = vec![CookieRecord {
+            name: "sid".to_string(),
+            value: CookieValue::new(val.to_string()),
+            domain: "g.example.com".to_string(),
+            path: "/".to_string(),
+            secure: false,
+            http_only: false,
+            expires_at: None,
+        }];
+        mgr.approve_domain("g.example.com", CookieSourceKind::NamedFile, c, 600, now)
+            .expect("ok");
+        for echoed in [
+            "s3cr3t%2Fval%2Bue%3Dx%20y%21",
+            "s3cr3t%2fval%2bue%3dx%20y%21",
+            "s3cr3t%2Fval%2Bue%3Dx%20y!",
+            "s3cr3t%2Fval%2Bue%3Dx+y%21",
+        ] {
+            let out = mgr.redact_text(&format!("echo {echoed} end"));
+            assert!(!out.contains(echoed), "not scrubbed: {echoed} -> {out}");
+            assert!(out.contains("[REDACTED:COOKIE]"));
+        }
     }
 }
