@@ -105,6 +105,7 @@ def capabilities_document(boss_version: str) -> dict[str, Any]:
             "audit",
             "device_login",
             "credential_lease",
+            "search",
         ],
         "limits": {
             "tool_result_inline_bytes": 65_536,
@@ -1015,3 +1016,151 @@ def issue_host_credential_lease(
         "host_key_fingerprint": host.get("host_key_fingerprint"),
         "material": material,
     }
+
+
+# --------------------------------------------------------------------------- #
+# Web search for Metatron's `web_search` tool (MT-9, BOSSAPP-1378)            #
+# --------------------------------------------------------------------------- #
+
+#: The search MCP server every project gets, and the tool on it (the `web_search` kit ability).
+SEARCH_SERVER = "web-intel"
+SEARCH_TOOL = "search_web"
+SEARCH_TIMEOUT_SECONDS = 20.0
+SEARCH_LIMIT_MAX = 10   # what web-intel's search_web returns at most
+
+
+def _domain_matches(url: str, allowed_domains: list[str]) -> bool:
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(str(url or "")).hostname or "").lower().rstrip(".")
+    if not host:
+        return False
+    for raw in allowed_domains:
+        domain = str(raw or "").strip().lower().lstrip(".").rstrip(".")
+        if domain and (host == domain or host.endswith("." + domain)):
+            return True
+    return False
+
+
+def _search_items(found: Any) -> list[dict[str, str]]:
+    items = found.get("results") if isinstance(found, Mapping) else found
+    out: list[dict[str, str]] = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, Mapping):
+            continue
+        url = str(item.get("url") or "").strip()
+        if not url:
+            continue
+        out.append({
+            "title": str(item.get("title") or url)[:500],
+            "url": url[:2000],
+            "snippet": str(item.get("snippet") or item.get("text") or "")[:2000],
+        })
+    return out
+
+
+def web_search(
+    begin: Any,
+    settings: Any,
+    *,
+    org_id: str,
+    project_id: str,
+    principal_id: str,
+    actor: str,
+    query: str,
+    limit: int,
+    allowed_domains: list[str],
+) -> dict[str, Any]:
+    """Run a web search for Metatron through the project's configured search provider.
+
+    The provider is the one the org set for the `web_search` ability (Setup › Skills & MCP ›
+    Web search: Exa keyless by default, or Tavily / Brave with the project's shared key), reached
+    through the registered ``web-intel`` MCP server. The call goes through
+    :func:`mcp_registry.call_tool_unattended`, so the org's MCP URL allowlist, the server's
+    review state and per-tool policy all apply, and the destination is checked by the SSRF
+    guard (``outbound_guard.check_url``) here and again in ``MCPClient`` before any request.
+    Every search, answered or refused, leaves a ``metatron_audit_events`` row.
+    """
+    from . import outbound_guard
+    from .kit_connections import search_headers, search_settings
+    from .mcp_auth import mcp_destination_allowed
+
+    started = _now()
+    limit = max(1, min(int(limit or 5), SEARCH_LIMIT_MAX))
+    domains = [str(d) for d in allowed_domains or [] if str(d or "").strip()][:20]
+
+    def audit(decision: str, provider: str, status: int, count: int) -> None:
+        shown = query[:300]
+        if _contains_credential_payload({"q": shown}):
+            shown = "[redacted]"
+        elapsed = int((_now() - started).total_seconds() * 1000)
+        with begin() as c:
+            ingest_audit_batch(
+                c,
+                org_id=org_id,
+                project_id=project_id,
+                principal_id=principal_id,
+                actor=actor,
+                session_id="metatron-search",
+                events=[{
+                    "event_id": make_id("mtsearch"),
+                    "kind": "server_tool",
+                    "tool": "web_search",
+                    "risk_class": "network",
+                    "argv_redacted": {"query": shown, "limit": limit, "allowed_domains": domains},
+                    "domain": provider or None,
+                    "decision": decision,
+                    "decided_by": "server",
+                    "status": status,
+                    "bytes": count,
+                    "duration_ms": elapsed,
+                }],
+            )
+
+    with begin() as c:
+        server = mcp_registry.find_mcp_server(c, project_id, SEARCH_SERVER)
+        stored = search_settings(c, settings, project_id, shared_only=True) if server else None
+        patterns = (mcp_registry.mcp_allow_patterns(c, project_id, org_id=org_id,
+                                                    server_id=server.get("id"))
+                    if server else [])
+    if server is None or not server.get("enabled", True):
+        audit("refused", "", 409, 0)
+        raise MetatronServerError(
+            409, "search_not_configured",
+            "Web search is not set up for this project: turn on Web search in Setup › Skills & "
+            "MCP (the web-intel MCP server), or connect a search MCP server to Metatron.")
+    provider = str((stored or {}).get("provider") or "exa")
+    url = str(server.get("url") or "")
+    if not url.startswith("stdio://"):
+        try:
+            outbound_guard.check_url(url, allow=lambda u: mcp_destination_allowed(u, patterns),
+                                     purpose="web search MCP server")
+        except outbound_guard.OutboundRefused as blocked:
+            audit("refused", provider, 403, 0)
+            raise MetatronServerError(403, "search_blocked", str(blocked)) from blocked
+    try:
+        with begin() as c:
+            found = mcp_registry.call_tool_unattended(
+                settings, server, SEARCH_TOOL, {"query": query, "n": limit},
+                timeout=SEARCH_TIMEOUT_SECONDS,
+                headers=search_headers(provider, str((stored or {}).get("key") or "")),
+                connection=c, project_id=project_id, org_id=org_id)
+    except (mcp_registry.McpServerError, outbound_guard.OutboundRefused) as refused:
+        audit("refused", provider, 403, 0)
+        raise MetatronServerError(403, "search_refused", str(refused)[:300]) from refused
+    except Exception as failed:  # noqa: BLE001 — the provider's failure is the answer
+        audit("error", provider, 502, 0)
+        raise MetatronServerError(
+            502, "search_failed", f"web search failed: {type(failed).__name__}",
+            retryable=True) from failed
+    if isinstance(found, Mapping) and found.get("error"):
+        audit("error", provider, 502, 0)
+        raise MetatronServerError(502, "search_failed", str(found["error"])[:300], retryable=True)
+    if isinstance(found, Mapping) and found.get("provider"):
+        provider = str(found["provider"])
+    results = _search_items(found)
+    if domains:
+        results = [r for r in results if _domain_matches(r["url"], domains)]
+    results = results[:limit]
+    audit("allow", provider, 200, len(results))
+    return {"provider": provider, "results": results}

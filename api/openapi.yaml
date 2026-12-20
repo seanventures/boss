@@ -44638,6 +44638,34 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/metatron/search:
+    post:
+      tags:
+      - metatron-v1
+      summary: Post Metatron Search
+      description: 'Metatron''s `web_search` fallback (MT-9): the project''s configured search provider
+        via the
+
+        registered web-intel MCP server, behind the MCP allowlist, review state, SSRF guard and audit.'
+      operationId: post_v1_metatron_search_b3beec9e
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebSearchBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/metatron/hosts:
     get:
       tags:
@@ -134084,6 +134112,35 @@ components:
       required:
       - project_id
       title: WebAppBuildBody
+    WebSearchBody:
+      properties:
+        project_id:
+          type: string
+          maxLength: 200
+          minLength: 1
+          title: Project Id
+        query:
+          type: string
+          maxLength: 1000
+          minLength: 1
+          title: Query
+        limit:
+          type: integer
+          maximum: 20.0
+          minimum: 1.0
+          title: Limit
+          default: 5
+        allowed_domains:
+          items:
+            type: string
+          type: array
+          maxItems: 50
+          title: Allowed Domains
+      type: object
+      required:
+      - project_id
+      - query
+      title: WebSearchBody
     WebhookBody:
       properties:
         actor:

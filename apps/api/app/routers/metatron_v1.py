@@ -54,6 +54,14 @@ class AuditIngestRequest(BaseModel):
     actor: Optional[str] = None
 
 
+class WebSearchBody(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    project_id: str = Field(min_length=1, max_length=200)
+    query: str = Field(min_length=1, max_length=1000)
+    limit: int = Field(default=5, ge=1, le=20)
+    allowed_domains: list[str] = Field(default_factory=list, max_length=50)
+
+
 class CredentialLeaseRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
     purpose: str = Field(min_length=1, max_length=400)
@@ -219,6 +227,47 @@ def post_metatron_audit(payload: AuditIngestRequest, request: Request) -> JSONRe
             session_id=payload.session_id,
             events=payload.events,
         )
+    return JSONResponse(status_code=200, content=out)
+
+
+@router.post("/v1/metatron/search")
+@permit(P.ASSISTANT_CHAT, scope=Scope.project(body="project_id"))
+def post_metatron_search(payload: WebSearchBody, request: Request) -> JSONResponse:
+    """Metatron's `web_search` fallback (MT-9): the project's configured search provider via the
+    registered web-intel MCP server, behind the MCP allowlist, review state, SSRF guard and audit."""
+    ctx = _ctx(request)
+    actor = _actor(request)
+    principal_id = str(ctx.principal.id) if ctx is not None else actor
+    if not payload.query.strip():
+        return JSONResponse(
+            status_code=422,
+            content={"error": {"code": "query_required", "message": "query is empty.", "retryable": False}},
+        )
+    with begin(get_engine()) as c:
+        from boss_engine.services import tool_policy_engine
+
+        org_id = (ctx.principal.org_id if ctx is not None else None) or tool_policy_engine.org_of(
+            c, payload.project_id
+        )
+    if not org_id:
+        return JSONResponse(
+            status_code=404,
+            content={"error": {"code": "project_not_found", "message": "Project not found.", "retryable": False}},
+        )
+    try:
+        out = metatron_server.web_search(
+            lambda: begin(get_engine()),
+            get_settings(),
+            org_id=str(org_id),
+            project_id=payload.project_id,
+            principal_id=principal_id,
+            actor=actor,
+            query=payload.query.strip(),
+            limit=payload.limit,
+            allowed_domains=payload.allowed_domains,
+        )
+    except metatron_server.MetatronServerError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.body())
     return JSONResponse(status_code=200, content=out)
 
 

@@ -2,7 +2,8 @@
 //! - `view_image`: reads a local image from `evidence_dir` or `scratch_dir` (elsewhere requires
 //!   approval), checks magic bytes and size cap, and returns `ToolContentItem::Image`.
 //! - `web_search`: prefers an admin-approved search MCP server (SearXNG/Brave/Tavily) in BOSS's
-//!   registry, falling back to BOSS's model gateway search endpoint (`/v1/metatron/search`).
+//!   registry, falling back to BOSS's `/v1/metatron/search`, which runs the project's configured
+//!   search provider (the `web_search` ability) through the web-intel MCP server, audited.
 //!   Never uses an OpenAI-hosted search tool.
 //! - `update_plan`: visible structured investigation checklist (`ReadLocal`, `parallel_ok = true`).
 
@@ -164,7 +165,7 @@ impl Tool for WebSearchTool {
     fn spec(&self) -> ClientToolSpec {
         ClientToolSpec {
             name: "web_search".to_string(),
-            description: "Search the web via a BOSS admin-approved search MCP server (SearXNG/Brave/Tavily) or BOSS's model gateway search endpoint.".to_string(),
+            description: "Search the web via a BOSS admin-approved search MCP server (SearXNG/Brave/Tavily) or the project's configured BOSS web search provider.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "required": ["query"],
@@ -247,10 +248,11 @@ impl Tool for WebSearchTool {
             }
         }
 
-        // 2. Fallback: BOSS model gateway search endpoint (`/v1/metatron/search`).
+        // 2. Fallback: BOSS's governed search route (`/v1/metatron/search`): the project's
+        //    configured provider through web-intel, with permission, SSRF guard and audit.
         let Some(ref boss) = ctx.boss_client else {
             return err_outcome(
-                "no approved search MCP server or BOSS gateway client available for web_search",
+                "web_search needs an approved search MCP server or a BOSS login (turn on Web search in BOSS Setup › Skills & MCP)",
             );
         };
         let req = WebSearchRequest {
@@ -280,7 +282,7 @@ impl Tool for WebSearchTool {
                     http_audit: None,
                 }
             }
-            Err(e) => err_outcome(&format!("BOSS gateway web_search failed: {e}")),
+            Err(e) => err_outcome(&format!("BOSS web_search failed: {e}")),
         }
     }
 }
