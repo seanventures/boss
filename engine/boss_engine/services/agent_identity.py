@@ -375,6 +375,44 @@ def is_person(actor: Optional[str], connection: Optional[Connection] = None,
     return role_agent is None
 
 
+def people_among(connection: Connection, asks: list[tuple[Optional[str], Optional[str]]]
+                 ) -> set[tuple[str, str]]:
+    """`is_person` for many (actor, project_id) pairs in at most three reads, not up to two per
+    actor: the (actor, project_id) pairs that are people (actor stripped, project_id as given).
+    The Approvals inbox asked once per requester on the page (core-smoke
+    api.statements_per_page, 2026-12-20)."""
+    out: set[tuple[str, str]] = set()
+    principals: set[tuple[str, str]] = set()
+    members: set[tuple[str, str]] = set()
+    for actor, project_id in asks:
+        value, project = str(actor or "").strip(), str(project_id or "")
+        if not value or value in _SYSTEM_ACTORS or value.startswith("agent:"):
+            continue
+        if connection is None or not project or value == CONSOLE_OPERATOR:
+            out.add((value, project))
+        elif value.startswith("usr_"):
+            principals.add((value, project))
+        else:
+            members.add((value, project))
+    if principals:
+        users = {r[0] for r in connection.execute(
+            text("SELECT id FROM identity_principals WHERE id = ANY(:p) AND status = 'active' "
+                 "AND kind = 'user'"), {"p": sorted({v for v, _p in principals})}).all()}
+        out |= {(v, p) for v, p in principals if v in users}
+    if members:
+        projects = sorted({p for _v, p in members})
+        names = sorted({v for v, _p in members})
+        human = {(r[0], r[1]) for r in connection.execute(
+            text("SELECT project_id, member_id FROM project_members WHERE project_id = ANY(:p) "
+                 "AND member_id = ANY(:m) AND member_type = 'human' "
+                 "AND COALESCE(status, 'active') = 'active'"), {"p": projects, "m": names}).all()}
+        agents = {(r[0], r[1]) for r in connection.execute(
+            text("SELECT project_id, role_key FROM roles WHERE project_id = ANY(:p) "
+                 "AND role_key = ANY(:m)"), {"p": projects, "m": names}).all()} if human else set()
+        out |= {(v, p) for v, p in members if (p, v) in human and (p, v) not in agents}
+    return out
+
+
 def _assign_identity(connection: Connection, project_id: str, row: dict[str, Any], *,
                      born_by: str, born_from: dict[str, Any], sponsor: Optional[str]) -> str:
     agent_id = new_agent_id()

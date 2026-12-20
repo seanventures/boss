@@ -236,8 +236,14 @@ def eligible_people(db: Any, ids: list[str], exclude: Any = ()) -> list[str]:
     never the requester — neither the requester's own principal nor another account of theirs
     (same email or same name). Video 2: the card listed the requester's alternate account and the
     same person twice."""
-    excluded = {str(x).strip().lower() for x in exclude or () if str(x or "").strip()}
     known = _identities(db, list(dict.fromkeys([*ids, *(x for x in exclude or () if x)])))
+    return _eligible(known, ids, exclude)
+
+
+def _eligible(known: dict[str, tuple[str, str]], ids: list[str], exclude: Any = ()) -> list[str]:
+    """`eligible_people` over identities already read (`_identities`), so a page of cards reads
+    them once, not once per requester."""
+    excluded = {str(x).strip().lower() for x in exclude or () if str(x or "").strip()}
     theirs = {v for pid, (email, name) in known.items() if str(pid).lower() in excluded
               for v in (email, name) if v}
     out: list[str] = []
@@ -320,26 +326,47 @@ def who_may_approve(db: Any, org_id: str, tier: Any, exclude: Any = ()) -> Optio
     Patel), not the requester". A vacant seat says an Owner stands in, as seat_refusal does.
     None when the tier needs no seat, or one person approves every tier (the waiver). `exclude`:
     the requester's ids (eligible_people drops them and their other accounts, and dedupes)."""
-    wanted = seats_for_tier(tier)
-    if not wanted:
-        return None
-    if waiver(db, org_id)["effective"]:
-        return None
+    return who_may_approve_many(db, org_id, [(tier, exclude)])[0]
+
+
+def who_may_approve_many(db: Any, org_id: str, asks: list[tuple[Any, Any]], *,
+                         waived: Optional[bool] = None) -> list[Optional[dict[str, Any]]]:
+    """`who_may_approve` for several (tier, exclude) pairs of ONE org, aligned with `asks`, in a
+    fixed number of reads however many tiers and requesters a page holds: the waiver (unless the
+    caller read it: `waived`), the seat holders, the identities and the names, once each. The
+    Approvals inbox read all four for every (tier, requester) on the page (core-smoke
+    api.statements_per_page, 2026-12-20: +2x the active-people read and a savepoint per pair)."""
+    wanted_of = [seats_for_tier(tier) for tier, _exclude in asks]
+    out: list[Optional[dict[str, Any]]] = [None for _ in asks]
+    if not any(wanted_of):
+        return out
+    if waived is None:
+        waived = bool(waiver(db, org_id)["effective"])
+    if waived:
+        return out
     held = holders(db, org_id)
-    ids = eligible_people(db, list(dict.fromkeys(pid for seat in wanted for pid in held.get(seat, ()))),
-                          exclude)
-    names = _names(db, ids)
-    people = [names.get(pid) or "someone" for pid in ids]
-    seat_words = " or ".join(seat_label(s) for s in wanted)
-    vacant = [s for s in wanted if not held.get(s)]
-    if people:
-        who = f"the {seat_words} seat ({', '.join(people)})"
-        if vacant:
-            who += f"; an Owner stands in for the vacant {' or '.join(seat_label(s) for s in vacant)}"
-    else:
-        who = f"an Owner (the {seat_words} seat is vacant)"
-    return {"seats": list(wanted), "holders": people, "vacant": vacant, "seat_words": f"the {seat_words} seat",
-            "words": f"Who can approve: {who}, not the requester", "href": SEATS_SCREEN}
+    seated = {i: list(dict.fromkeys(pid for seat in wanted for pid in held.get(seat, ())))
+              for i, wanted in enumerate(wanted_of) if wanted}
+    every = list(dict.fromkeys([*(pid for ids in seated.values() for pid in ids),
+                                *(x for i in seated for x in (asks[i][1] or ()) if x)]))
+    known = _identities(db, every)
+    eligible = {i: _eligible(known, ids, asks[i][1]) for i, ids in seated.items()}
+    names = _names(db, list(dict.fromkeys(pid for ids in eligible.values() for pid in ids)))
+    for i, ids in eligible.items():
+        wanted = wanted_of[i]
+        people = [names.get(pid) or "someone" for pid in ids]
+        seat_words = " or ".join(seat_label(s) for s in wanted)
+        vacant = [s for s in wanted if not held.get(s)]
+        if people:
+            who = f"the {seat_words} seat ({', '.join(people)})"
+            if vacant:
+                who += f"; an Owner stands in for the vacant {' or '.join(seat_label(s) for s in vacant)}"
+        else:
+            who = f"an Owner (the {seat_words} seat is vacant)"
+        out[i] = {"seats": list(wanted), "holders": people, "vacant": vacant,
+                  "seat_words": f"the {seat_words} seat",
+                  "words": f"Who can approve: {who}, not the requester", "href": SEATS_SCREEN}
+    return out
 
 
 @dataclass(frozen=True)

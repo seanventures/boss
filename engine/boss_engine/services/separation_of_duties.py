@@ -319,7 +319,7 @@ def with_progress_many(connection: Any, items: list[tuple[Optional[dict[str, Any
     if not todo:
         return out
     try:
-        from ..identity.approvals import TWO_PERSON_TIERS, recorded_many, waiver, who_may_approve
+        from ..identity.approvals import TWO_PERSON_TIERS, recorded_many, waiver, who_may_approve_many
 
         orgs: dict[str, Optional[str]] = {}
         for i in todo:
@@ -332,38 +332,34 @@ def with_progress_many(connection: Any, items: list[tuple[Optional[dict[str, Any
                       for org in dict.fromkeys(o for o in orgs.values() if o)}
             live = [i for i in todo if not waived.get(orgs[str(items[i][1].get("project_id") or "")] or "")]
             with_org = [i for i in live if orgs[str(items[i][1].get("project_id") or "")]]
-            people_of: dict[tuple[str, str], bool] = {}
-
-            def person(who: str, project: str) -> bool:
-                from .agent_identity import is_person
-
-                if (who, project) not in people_of:
-                    people_of[(who, project)] = is_person(who, connection, project or None)
-                return people_of[(who, project)]
-
             try:
-                asked_people = requesters_many(connection, [items[i][1] for i in with_org],
-                                               person=person)
+                asked_people = requesters_many(connection, [items[i][1] for i in with_org])
             except Exception:  # noqa: BLE001 — a courtesy line; the refusal still applies
                 asked_people = [[] for _ in with_org]
-            keys_of: dict[tuple, frozenset] = {}
-            who_of: dict[tuple, Optional[dict[str, Any]]] = {}
-            whos: dict[int, Optional[dict[str, Any]]] = {}
-            for i, people in zip(with_org, asked_people):
-                org = str(orgs[str(items[i][1].get("project_id") or "")])
-                k = (org, tuple(people))
-                if k not in keys_of:
-                    try:
-                        keys_of[k] = frozenset(_same_person_keys(connection, org, people))
-                    except Exception:  # noqa: BLE001 — as _requester_keys: nobody read
-                        keys_of[k] = frozenset()
-                asked = keys_of[k]
+            # Every requester's spellings in one read, then "who may approve" for every (tier,
+            # requester) of an org in one pass: a fixed number of reads, whatever the page holds.
+            card_org = {i: str(orgs[str(items[i][1].get("project_id") or "")]) for i in with_org}
+            try:
+                spellings = _same_person_keys_many(
+                    connection, [(card_org[i], people) for i, people in zip(with_org, asked_people)])
+            except Exception:  # noqa: BLE001 — as _requester_keys: nobody read
+                spellings = [frozenset() for _ in with_org]
+            asks_of: dict[str, dict[tuple, None]] = {}
+            key_of: dict[int, tuple] = {}
+            for i, asked in zip(with_org, spellings):
                 tier = int(items[i][1].get("risk_tier") or 0)
-                w = (org, tier, asked)
-                if w not in who_of:
-                    who_of[w] = _who_may_approve(
-                        connection, org, tier, lambda db, o, t, asked=asked: who_may_approve(db, o, t, exclude=asked))
-                whos[i] = who_of[w]
+                key_of[i] = (tier, frozenset(asked))
+                asks_of.setdefault(card_org[i], {})[key_of[i]] = None
+            who_of: dict[tuple, Optional[dict[str, Any]]] = {}
+            for org, asks in asks_of.items():
+                pairs = list(asks)
+                found = _who_may_approve(
+                    connection, org, 0, lambda db, o, _t, pairs=pairs, org=org: who_may_approve_many(
+                        db, o, pairs, waived=bool(waived.get(org))))
+                for pair, who in zip(pairs, found or [None] * len(pairs)):
+                    who_of[(org, *pair)] = who
+            whos: dict[int, Optional[dict[str, Any]]] = {i: who_of.get((card_org[i], *key_of[i]))
+                                                         for i in with_org}
             two = [i for i in live if int(items[i][1].get("risk_tier") or 0) in TWO_PERSON_TIERS]
             recorded_of = recorded_many(connection, [str(items[i][1]["id"]) for i in two]) if two else {}
         except Exception as error:  # noqa: BLE001 — an install without identity tables
@@ -495,14 +491,18 @@ def requesters_many(connection: Connection, decisions: list[Mapping[str, Any]],
         rows = _pairs(connection, "SELECT id, created_by FROM meetings WHERE id = ANY(:i)",
                       {"i": meetings})
         by(rows, lambda c, r: r[0] == c["meeting"])
-    out: list[list[str]] = []
-    for card in cards:
-        people: list[str] = []
-        for who in dict.fromkeys(str(x).strip() for x in card["found"] if str(x or "").strip()):
-            if is_a_person(who, card["project_id"]):
-                people.append(who)
-        out.append(people)
-    return out
+    found = [list(dict.fromkeys(str(x).strip() for x in card["found"] if str(x or "").strip()))
+             for card in cards]
+    if person is None:
+        # Every requester on the page in one batch (agent_identity.people_among), not two reads
+        # per requester (core-smoke api.statements_per_page, 2026-12-20).
+        from .agent_identity import people_among
+
+        known = people_among(connection, [(who, card["project_id"] or None)
+                                          for card, whos in zip(cards, found) for who in whos])
+        is_a_person = lambda who, project: (who, project or "") in known  # noqa: E731
+    return [[who for who in whos if is_a_person(who, card["project_id"])]
+            for card, whos in zip(cards, found)]
 
 
 def _requester_keys(connection: Any, org_id: str, decision: Mapping[str, Any]) -> set[str]:
@@ -535,6 +535,40 @@ def _same_person_keys(connection: Connection, org_id: Optional[str],
                 connection, "SELECT principal_id FROM identity_legacy_mappings WHERE org_id = :o "
                             "AND legacy_kind = 'member_id' AND legacy_ref = :r", {"o": org_id, "r": who})}
     return keys
+
+
+def _same_person_keys_many(connection: Connection, asks: list[tuple[Optional[str], Iterable[str]]]
+                           ) -> list[frozenset]:
+    """`_same_person_keys` for a page of (org, requester ids), aligned, in one read of the legacy
+    mappings for the whole page — not one per requester."""
+    wanted: dict[str, set[str]] = {}
+    for org_id, ids in asks:
+        for raw in ids:
+            who = str(raw or "").strip()
+            if org_id and who and not who.startswith("usr_"):
+                wanted.setdefault(str(org_id), set()).add(who)
+    taken: dict[tuple[str, str], set[str]] = {}
+    if wanted:
+        orgs = sorted(wanted)
+        refs = sorted({r for refs in wanted.values() for r in refs})
+        for org_id, ref, principal in _pairs(
+                connection, "SELECT org_id, legacy_ref, principal_id FROM identity_legacy_mappings "
+                            "WHERE org_id = ANY(:o) AND legacy_kind = 'member_id' AND legacy_ref = ANY(:r)",
+                {"o": orgs, "r": refs}):
+            if principal:
+                taken.setdefault((str(org_id), str(ref)), set()).add(str(principal).lower())
+    out: list[frozenset] = []
+    for org_id, ids in asks:
+        keys: set[str] = set()
+        for raw in ids:
+            who = str(raw or "").strip()
+            if not who:
+                continue
+            keys.add(who.lower())
+            if org_id and not who.startswith("usr_"):
+                keys |= taken.get((str(org_id), who), set())
+        out.append(frozenset(keys))
+    return out
 
 
 # ---- the exceptions ---------------------------------------------------------------------------

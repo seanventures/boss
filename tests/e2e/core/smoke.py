@@ -1346,6 +1346,15 @@ def run_checks(args: argparse.Namespace, smoke: Smoke, u: Under) -> None:
     smoke.run("builds.code_task_reached_pr", lambda: check_build(f))
     smoke.run("workflows.from_template_to_completed", lambda: check_template_completed(f))
 
+    # The small page carries every kind of card whose reads are paid once per page (a pending
+    # guarded card), so the big page's growth is what a ROW costs, not whether a workflow left a
+    # gate pending at that moment (tests/e2e/harness/perf_seed.seed_guarded).
+    try:
+        from e2e.harness.perf_seed import seed_guarded
+
+        seed_guarded(u.state.database_url)
+    except Exception as exc:  # noqa: BLE001 — the measure below names what is missing
+        print(f"note: no guarded cards seeded ({exc})", flush=True)
     small = measure_statements(u, session)
     tag = f"cs{secrets.token_hex(2)}"
     seeded: dict[str, Any] = {}
