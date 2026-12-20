@@ -4,19 +4,41 @@ All notable changes to BOSS Community. The format follows [Keep a Changelog](htt
 
 ## [Unreleased]
 
+### Changed
+
+- A build holds its heavy-build slot only while it works the machine (writing sessions, installs, tests, the app). While it designs and plans, the slot goes to the next build, and it takes it back in order. Waits for the slot count as queue time on every repair clock, and the build says what it waits for.
+- On installs that never saved Setup › Agent capacity, job slots are now measured on the machine: heavy builds at their memory request, thinking builds at about 400 MB, up to 4. Before, they matched "Builds at once". Setup says why each number was chosen.
+- The always-on system doctor adds a heavy slot when work has waited 10 minutes and the machine has had room for 10 minutes. It goes at most one above the measured value, drains when room goes (nothing is stopped), and backs off after a drain. Each episode is one row in "Decided for you"; Undo there removes the extra slot and keeps the doctor quiet for 24 h. A pinned "Builds at once" is never raised: the doctor says when your limit is what holds the queue. To turn the boost off, pin "Builds at once".
+- **BOSS knows where it was installed from (ENT-REC-54).** Every install and upgrade records the checkout (`.boss/selfsrc/install.json`) and mirrors its source for self-fixes; Govern › Self-fix shows what a self-fix still needs, with one action each. **On upgrade, an existing development install used by more than one person turns self-fix on** (it was off by default there); a production install with more than one person keeps it off. A development install also enrols the host self-installer once, unless `BOSS_SELF_FIX_INSTALLER=off`; it never installs a fix that changes what the host runs (installer, compose, Dockerfiles, `.boss/`).
+
+## [v1.5.5]
+
+Notes: [docs/community/RELEASE_NOTES_v1.5.5.md](docs/community/RELEASE_NOTES_v1.5.5.md). A security release: it closes the findings of BOSS's first full security audit.
+
 ### Security
 
 - **API authentication is on by default everywhere** (security audit C-02). `BOSS_REQUIRE_API_AUTH` now defaults to true in code, `.env.example` and the Helm chart (`api.requireApiAuth`). **Helm installs: after this upgrade every `/v1` request needs a session, a key or a run token**; the chart's workers use vault-minted credentials, and any script or console you run yourself needs a key. `false` is a dev/test opt-out, and the API warns at startup.
 - **MCP servers and secret stores on private addresses go through one SSRF guard** (C-03). Cloud metadata is never reachable; loopback, LAN and link-local addresses are reachable only when allowed. **On upgrade, every enabled MCP server already registered on a private address (for example `http://host.docker.internal:8001/mcp`) is allowlisted once, with an audit event**, so it keeps working; Skills & MCP says how many, and the API log prints `[upgrade] N existing MCP server(s) on a private address were allowlisted`. A server added after the upgrade on a private address needs "Allow this private address" in Skills & MCP (or the MCP URL allowlist, or `BOSS_OUTBOUND_ALLOW_PRIVATE`). **A private server that was disabled at upgrade time is not allowlisted: when you enable it again, a person has to allow it** ("Allow this private address", or one of the allowlists). An allowance belongs to one server and its exact `scheme://host:port`; re-pointing the server (by hand, by an import or by a release's seed) clears it and records `mcp.private_destination_cleared` with the old address.
 - The OAuth callback pages escape what they print and send a no-script CSP; every API HTML page without its own policy gets one (C-01).
+- **Dependency and image CVE cuts.** PyJWT 2.15.0 (asymmetric algorithms only on every bearer verifier), pypdf 6.21.4 with a size and page guard, lxml 6.1.0; base images refreshed and pinned by digest; the web console on Node 22 as a production-only standalone image; PostgreSQL 16.16 with `su-exec`; Go 1.27.5 and npm 11 in api/worker. trivy HIGH/CRITICAL fixable: api/worker 199 → 77, web 168 → 0, db 98 → 0, egress/mcp-tools 62 → 5.
+- **SECURITY.md and private reporting.** Vulnerability reports go through GitHub private vulnerability reporting, with supported versions and response targets. Actions are pinned by SHA, workflows default to `contents: read`, CODEOWNERS covers security-sensitive paths, a gitleaks secret scan is required on `main`, and force-push and deletion are blocked.
 
-### Changed
+### Metatron CLI
 
 - **Metatron is the Rust binary only (MT-11).** The Python terminal (`scripts/metatron_tui.py`, `metatron_render.py`, `metatron_shell.py`, `python -m boss_engine.cli.metatron`) and `boss metatron --legacy` are removed, with the host virtualenv and the API image's Rich and prompt_toolkit. `boss metatron` and `make metatron` run the `metatron` binary and install it on first use. Every `v*` tag publishes the four release archives and `SHA256SUMS` with GitHub artifact attestations (verify with `gh attestation verify <file> --repo seanventures/boss`). `install.sh`, `boss metatron --install-binary` and `boss upgrade` download from the GitHub release by default (`BOSS_METATRON_RELEASE_URL` overrides), refuse a checksum mismatch, and verify the attestation when `gh` is available.
-- A build holds its heavy-build slot only while it works the machine (writing sessions, installs, tests, the app). While it designs and plans, the slot goes to the next build, and it takes it back in order. Waits for the slot count as queue time on every repair clock, and the build says what it waits for.
-- On installs that never saved Setup › Agent capacity, job slots are now measured on the machine: heavy builds at their memory request, thinking builds at about 400 MB, up to 4. Before, they matched "Builds at once". Setup says why each number was chosen.
-- The always-on system doctor adds a heavy slot when work has waited 10 minutes and the machine has had room for 10 minutes. It goes at most one above the measured value, drains when room goes (nothing is stopped), and backs off after a drain. Each episode is one row in "Decided for you"; Undo there removes the extra slot and keeps the doctor quiet for 24 h. A pinned "Builds at once" is never raised: the doctor says when your limit is what holds the queue. To turn the boost off, pin "Builds at once".
-- **BOSS knows where it was installed from (ENT-REC-54).** Every install and upgrade records the checkout (`.boss/selfsrc/install.json`) and mirrors its source for self-fixes; Govern › Self-fix shows what a self-fix still needs, with one action each. **On upgrade, an existing development install used by more than one person turns self-fix on** (it was off by default there); a production install with more than one person keeps it off. A development install also enrols the host self-installer once, unless `BOSS_SELF_FIX_INSTALLER=off`; it never installs a fix that changes what the host runs (installer, compose, Dockerfiles, `.boss/`).
+- **Linux sandbox (MT-3).** Tools run under bubblewrap plus Landlock and seccomp, and fail closed: on a kernel without Landlock, or without `bwrap`, Metatron refuses to run a command instead of running it unsandboxed.
+- **Governed search (MT-9).** `POST /v1/metatron/search` serves the `web_search` fallback through the project's search MCP server, under `assistant:chat`, the MCP allowlist, the SSRF guard and an audit row per search.
+- **Cookie and session hardening (MT-6).** `http_session` pins every connection to checked addresses, re-checks redirects, never replays a POST across origins, follows RFC 6265 cookie paths and expiry, scrubs encoded cookie values, binds bearer tokens to their host, and ignores `HTTP_PROXY`.
+
+### Agent Templates
+
+- **T18:** an agent's boundaries and operator-written instructions reach every stage of the builds it runs, held once per run.
+- **T4:** re-staffing after a run starts runs as a governed, retried worker job (`workflow.staffing.judge`), not a thread.
+- **T16:** the template A/B showed no gain worth the tokens, so template persona and playbook text stays off builds.
+
+### Vigil
+
+- Fixes from a contributed patch, reviewed and extended: MCP account setup and scoped background grants, native-cadence collection, retry of failed periods without duplicates, missing versus measured-zero data, and Connections (MCP) for signing in to the Operations project's servers from Vigil.
 
 ## [v1.0-rc10.32]
 

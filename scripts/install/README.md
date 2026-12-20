@@ -4,7 +4,7 @@ Install BOSS Community on a machine you administer. This page is the installer r
 
 ## Install
 
-For v1.5.4, use the [commit-pinned GitHub checkout](#straight-from-github). You need Git and repository access; use an account with access if GitHub asks you to sign in. The website installer and hosted manual are deployed separately, so source publication alone does not verify their version.
+For v1.5.5, use the [commit-pinned GitHub checkout](#straight-from-github). You need Git and repository access; use an account with access if GitHub asks you to sign in. The website installer and hosted manual are deployed separately, so source publication alone does not verify their version.
 
 ### One command
 
@@ -24,7 +24,7 @@ Pass installer flags after `bash -s --`:
 
 ```bash
 curl -fsSL https://boss.sean.network/install.sh | bash -s -- --yes
-curl -fsSL https://boss.sean.network/install.sh | bash -s -- --ref v1.5.4 --console-origin https://boss.example.com
+curl -fsSL https://boss.sean.network/install.sh | bash -s -- --ref v1.5.5 --console-origin https://boss.example.com
 ```
 
 `BOSS_REF=main` (or `--ref main`) installs the development branch instead of a release.
@@ -140,13 +140,13 @@ This is the same command as [Install](#install): it installs the newest release 
 
 ### Straight from GitHub
 
-Install v1.5.4 without the website. This uses Git authentication if the repository requires access, checks out the reviewed release commit, and installs that same commit:
+Install v1.5.5 without the website. This uses Git authentication if the repository requires access, checks out the reviewed release commit, and installs that same commit:
 
 ```bash
 (
   set -e
   BOSS_RELEASE_COMMIT=5adf6235a6080e6291c1a0079046f9fede4017ad
-  git clone --branch v1.5.4 https://github.com/seanventures/boss.git boss-release
+  git clone --branch v1.5.5 https://github.com/seanventures/boss.git boss-release
   cd boss-release
   git checkout --detach "$BOSS_RELEASE_COMMIT"
   ./install.sh --dir "$PWD" --ref "$BOSS_RELEASE_COMMIT"
@@ -160,9 +160,9 @@ The `boss-release` directory must not already exist. Read the script in that che
 Clone the release and install it in place:
 
 ```bash
-git clone --branch v1.5.4 https://github.com/seanventures/boss.git
+git clone --branch v1.5.5 https://github.com/seanventures/boss.git
 cd boss
-./install.sh --dir "$PWD" --ref v1.5.4
+./install.sh --dir "$PWD" --ref v1.5.5
 ```
 
 A checkout at a release tag stays on that release. A checkout on a branch follows `main` unless you pass `--ref`, and the ref is then [recorded](#which-release-and-staying-on-it). From a checkout you already have on the branch you want:
@@ -478,7 +478,7 @@ curl -sS "$BOSS_API_URL/health"
 ```bash
 boss upgrade --dry-run                                      # show the release it would move to
 boss upgrade                                                # back up, then move to the newest release
-boss upgrade --to v1.5.4                                    # back up, then move to one ref
+boss upgrade --to v1.5.5                                    # back up, then move to one ref
 boss upgrade --no-rollback                                  # keep a failed release in place to inspect it
 ```
 
