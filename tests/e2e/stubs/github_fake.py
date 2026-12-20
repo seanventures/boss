@@ -9,7 +9,7 @@ every write here is a real git object in the bare repo under fakes/git/, and eve
 out of it.
 
 Implemented: repos, branches, git/ref(s), git/commits, git/blobs, git/trees, commits/{sha},
-commits/{sha}/status|check-runs, compare, contents (GET/PUT), merges, pulls (create, list, get,
+commits/{sha}/status|check-runs, compare, contents (GET/PUT/DELETE), merges, pulls (create, list, get,
 update, merge, update-branch, files, reviews), issue comments, deployments and statuses.
 """
 from __future__ import annotations
@@ -163,7 +163,11 @@ class GitHubFake:
                 if not path:
                     continue
                 if entry.get("sha") is None and "content" not in entry:
-                    _git(bare, "update-index", "--force-remove", "--", path, env=env)
+                    # A removal. `update-index --force-remove` needs a work tree, which a bare
+                    # repository has not ("this operation must be run in a work tree"); a zero
+                    # mode in --index-info removes the entry without one.
+                    _git(bare, "update-index", "--index-info", env=env,
+                         input_bytes=f"0 {'0' * 40}\t{path}\n".encode())
                     continue
                 sha = entry.get("sha")
                 if not sha:
@@ -366,6 +370,25 @@ class GitHubFake:
                 _git(bare, "update-ref", f"refs/heads/{branch}", sha)
                 return 201, {"content": {"sha": blob, "path": m.group(1)},
                              "commit": self._commit(bare, sha, full)}
+            if method == "DELETE":
+                # A build that removes a file (a stale lockfile, a renamed module) commits the
+                # removal file by file, as GitHub's contents API does. Without this every such
+                # build failed here with a 404 (T16's A/B lost 2 of 5 real builds to it).
+                branch = str(body.get("branch") or "main")
+                parent = self._sha_of(bare, f"refs/heads/{branch}")
+                try:
+                    blob = _git(bare, "rev-parse", f"{branch}:{m.group(1)}") if parent else ""
+                except GitError:
+                    blob = ""
+                if not blob:
+                    return 404, {"message": "Not Found"}
+                if body.get("sha") and str(body["sha"]) != blob:
+                    return 409, {"message": f"{m.group(1)} does not match {body['sha']}"}
+                base_tree = self._commit(bare, parent, full)["tree"]["sha"]
+                tree = self._write_tree(bare, base_tree, [{"path": m.group(1), "sha": None}])
+                sha = self._new_commit(bare, tree, [parent], str(body.get("message") or "delete"))
+                _git(bare, "update-ref", f"refs/heads/{branch}", sha)
+                return 200, {"content": None, "commit": self._commit(bare, sha, full)}
         if rest == "/merges" and method == "POST":
             head = self._sha_of(bare, str(body.get("head"))) or self._sha_of(
                 bare, f"refs/heads/{body.get('head')}")

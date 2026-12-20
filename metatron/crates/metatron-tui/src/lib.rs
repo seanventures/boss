@@ -1,6 +1,6 @@
 //! Ratatui terminal user interface for Metatron (`MT-2b`, `MT-7`, `MT-3`).
 //!
-//! Achieves 100% slash-command parity with `scripts/metatron_tui.py` (all 27 Python
+//! Achieves 100% slash-command parity with the retired Python TUI (all 27 Python
 //! commands plus `/resume`, `/fork`, `/compact`, `/copy`, `/export`, `/diff`, `/mode`,
 //! `/grants`, `/policy`, `/hosts`) and adds the governed approval overlay.
 

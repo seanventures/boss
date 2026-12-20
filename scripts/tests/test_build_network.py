@@ -234,8 +234,11 @@ def test_toolchain_mirror_args_and_registry_buildkit_secrets_in_dockerfile():
     assert not re.search(r"^(ARG|ENV) .*(NPMRC|PIP_CONF|boss_build_npmrc|boss_build_pip_conf)", text, re.M)
     for stage_name in ("pydeps", "pydeps-agent", "python-browser", "toolchains-security"):
         assert "--mount=type=secret,id=boss_build_pip_conf" in stage(stage_name), stage_name
-    for stage_name in ("python-runtime", "web-builder", "web"):
+    for stage_name in ("python-runtime", "web-builder"):
         assert "--mount=type=secret,id=boss_build_npmrc" in stage(stage_name), stage_name
+    # The console image installs nothing from a registry (security audit D-07): it copies Next's
+    # standalone server from web-builder, so it needs no registry credentials either.
+    assert not re.search(r"\b(npm|pnpm) (ci|install)\b", stage("web")), "web"
 
 
 # ---- the Dockerfile, as a class -------------------------------------------------------------------
@@ -309,7 +312,8 @@ def test_the_coding_clis_come_from_a_lockfile_with_integrity_for_every_package()
     text = DOCKERFILE.read_text()
     assert "npm install -g" not in text and "npm install --global" not in text
     for lock_dir, prefix in (("scripts/install/cli-lock", "/opt/boss-clis"),
-                             ("scripts/install/cli-lock/pnpm", "/opt/boss-pnpm")):
+                             ("scripts/install/cli-lock/pnpm", "/opt/boss-pnpm"),
+                             ("scripts/install/cli-lock/npm", "/opt/boss-npm")):
         manifest = json.loads((ROOT / lock_dir / "package.json").read_text())
         lock = json.loads((ROOT / lock_dir / "package-lock.json").read_text())
         assert f"npm ci --prefix {prefix}" in text
@@ -317,6 +321,14 @@ def test_the_coding_clis_come_from_a_lockfile_with_integrity_for_every_package()
             assert re.fullmatch(r"\d+\.\d+\.\d+", version), f"{name} must be an exact version"
             assert lock["packages"][f"node_modules/{name}"]["version"] == version, name
         for path, entry in lock["packages"].items():
+            # A bundled dependency (npm ships its own inside its tarball) is covered by the
+            # integrity of the package that bundles it, which must itself be checked.
+            if path and entry.get("inBundle"):
+                parent = path
+                while lock["packages"][parent].get("inBundle"):
+                    parent = parent.rsplit("/node_modules/", 1)[0]
+                assert lock["packages"][parent].get("integrity", "").startswith("sha512-"), path
+                continue
             if path:
                 assert entry.get("integrity", "").startswith("sha512-"), path
                 assert entry.get("resolved", "").startswith("https://registry.npmjs.org/"), path

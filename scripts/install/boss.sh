@@ -35,13 +35,14 @@ Commands:
                       dev profiles too (test database, runner, toolchains). Data is kept
   start               Start the services this install has enabled, without a rebuild. The
                       optional dev profiles stay stopped: boss dev up / boss toolchains enable
-  metatron [options]  Open Metatron, the BOSS terminal, on this machine (colours, keys and
-                      the terminal's size work natively). Talks to the local API with the
-                      host tools' key, never printed. Pass --rust for the native Rust
-                      binary (default when installed; no Python needed), --legacy for the
-                      Python TUI during retirement, or --install-binary to fetch and verify
-                      the signed/checksummed release binary. --print 'COMMAND' [--json]
-                      runs one command for scripts; --plain is plain text.
+  metatron [options]  Open Metatron, the BOSS terminal (the native Rust `metatron` binary, no
+                      Python needed), on this machine. Talks to the local API with the host
+                      tools' key, never printed. Installed on first use from the latest
+                      GitHub release: SHA-256 checked against SHA256SUMS and the build
+                      attestation verified with gh when gh is available. --install-binary
+                      [--tag TAG | --from-dir DIR | --base-url URL] (re)installs it;
+                      BOSS_METATRON_RELEASE_URL overrides where it downloads from.
+                      --print 'COMMAND' [--json] runs one command for scripts.
   password [reset]    Show the console password (terminal only), or rotate it
   doctor [--probe]    Check the install can do its job (runs checkup.sh). --repair lists the
                       known remedy for each failed check; --repair --apply runs the safe ones
@@ -1748,38 +1749,11 @@ cmd_self_fix() {
 
 # ---- the terminal -----------------------------------------------------------------------------
 
-# METATRON, NATIVELY (BOSSAPP-761). Colours, keys and the terminal's size work as they do for any
-# program on this machine, not through `docker compose exec`. The host tools' key reaches it
-# through the environment, never a command line, and is never printed. Rich and prompt_toolkit
-# live in a virtualenv of their own outside the install directory, rebuilt when their pins change;
-# if they cannot be installed Metatron still runs, as plain text. `make metatron` still runs it
-# inside the API container.
-metatron_python() {
-  local py req venv want stamp
-  py="$(command -v python3 || true)"
-  [[ -n "$py" ]] || die "Metatron needs python3 on this machine. Or run it in the container: cd $INSTALL_DIR && make metatron"
-  "$py" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' 2>/dev/null ||
-    die "Metatron needs Python 3.9 or newer here. Or run it in the container: cd $INSTALL_DIR && make metatron"
-  req="$INSTALL_DIR/scripts/metatron-requirements.txt"
-  if [[ ! -f "$req" || -n "${BOSS_METATRON_NO_INSTALL:-}" ]]; then
-    printf '%s\n' "$py"; return 0
-  fi
-  venv="${BOSS_METATRON_VENV:-${XDG_DATA_HOME:-$HOME/.local/share}/boss/metatron-venv}"
-  want="$(cksum <"$req" | cut -d' ' -f1)"
-  stamp="$venv/.boss-requirements"
-  if [[ ! -x "$venv/bin/python" || "$(cat "$stamp" 2>/dev/null || true)" != "$want" ]]; then
-    printf 'Setting up the terminal once (Rich, prompt_toolkit) in %s\n' "$venv" >&2
-    if mkdir -p "$(dirname "$venv")" && "$py" -m venv "$venv" >/dev/null 2>&1 &&
-       "$venv/bin/python" -m pip install --quiet --disable-pip-version-check -r "$req" >/dev/null 2>&1; then
-      printf '%s\n' "$want" >"$stamp"
-    else
-      printf 'boss: could not install Rich and prompt_toolkit; Metatron runs as plain text.\n' >&2
-      printf '%s\n' "$py"; return 0
-    fi
-  fi
-  printf '%s\n' "$venv/bin/python"
-}
-
+# METATRON, NATIVELY (BOSSAPP-761, MT-11). The Rust `metatron` binary runs on this machine, so
+# colours, keys and the terminal's size work as for any program, not through `docker compose
+# exec`. The host tools' key reaches it through the environment, never a command line, and is
+# never printed. The binary comes from the GitHub release (install-metatron.sh: SHA-256 checked,
+# attestation verified when gh is available); the Python terminal was retired.
 metatron_rust_bin() {
   local cand
   if [[ -n "${BOSS_METATRON_BIN:-}" && -x "${BOSS_METATRON_BIN}" ]]; then
@@ -1809,15 +1783,18 @@ metatron_install_binary() {
   bash "$installer" --bin-dir "$bin_dir" "$@"
 }
 
+# After an upgrade, refresh the binary: from BOSS_METATRON_RELEASE_DIR or _URL when set, else
+# from the default GitHub release when a binary is already installed here (a host that never
+# opened Metatron downloads nothing). Best effort: it never fails the upgrade.
 metatron_upgrade_binary() {
   local installer="$INSTALL_DIR/metatron/scripts/install-metatron.sh"
   [[ -f "$installer" ]] || return 0
   local bin_dir="${BOSS_METATRON_BIN_DIR:-$INSTALL_DIR/bin}"
   if [[ -n "${BOSS_METATRON_RELEASE_DIR:-}" && -d "${BOSS_METATRON_RELEASE_DIR}" ]]; then
-    bash "$installer" --bin-dir "$bin_dir" --from-dir "$BOSS_METATRON_RELEASE_DIR" >/dev/null 2>&1 ||
+    bash "$installer" --bin-dir "$bin_dir" --from-dir "$BOSS_METATRON_RELEASE_DIR" >/dev/null ||
       printf 'boss: metatron binary upgrade skipped (checksum or install error)\n' >&2
-  elif [[ -n "${BOSS_METATRON_RELEASE_URL:-}" ]]; then
-    bash "$installer" --bin-dir "$bin_dir" --base-url "$BOSS_METATRON_RELEASE_URL" >/dev/null 2>&1 ||
+  elif [[ -n "${BOSS_METATRON_RELEASE_URL:-}" || -x "$bin_dir/metatron" ]]; then
+    bash "$installer" --bin-dir "$bin_dir" >/dev/null ||
       printf 'boss: metatron binary upgrade skipped (download or verification error)\n' >&2
   fi
   return 0
@@ -1825,13 +1802,11 @@ metatron_upgrade_binary() {
 
 cmd_metatron() {
   need_install
-  local client_mode="${BOSS_METATRON_CLIENT:-auto}"
   local install_mode=0
   local pass_args=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --rust) client_mode=rust; shift ;;
-      --legacy) client_mode=legacy; shift ;;
+      --rust) shift ;;  # the only client now; accepted so older scripts keep working
       --install-binary) install_mode=1; shift ;;
       *) pass_args+=("$1"); shift ;;
     esac
@@ -1848,30 +1823,16 @@ cmd_metatron() {
   project="${BOSS_PROJECT_ID:-$(env_value BOSS_DEFAULT_PROJECT_ID)}"
   project="${project:-boss-dogfood}"
 
-  if [[ "$client_mode" != "legacy" ]]; then
+  rust_bin="$(metatron_rust_bin || true)"
+  if [[ -z "$rust_bin" ]]; then
+    printf 'boss: Metatron is not installed on this machine yet; installing the release binary.\n' >&2
+    metatron_install_binary >&2 ||
+      die "could not install Metatron. Retry with: $(hint_command) metatron --install-binary (or build it: make metatron-build)"
     rust_bin="$(metatron_rust_bin || true)"
+    [[ -n "$rust_bin" ]] || die "Metatron binary not found after install. Retry with: $(hint_command) metatron --install-binary"
   fi
-
-  if [[ "$client_mode" == "rust" ]]; then
-    [[ -n "$rust_bin" ]] || die "Rust Metatron binary not found. Install it with: $(hint_command) metatron --install-binary (or build: make metatron-build)"
-    BOSS_API_URL="$(api_url)" BOSS_API_KEY="$key" BOSS_PROJECT_ID="$project" \
-      exec "$rust_bin" ${pass_args[@]+"${pass_args[@]}"}
-  fi
-
-  if [[ "$client_mode" == "auto" && -n "$rust_bin" ]]; then
-    BOSS_API_URL="$(api_url)" BOSS_API_KEY="$key" BOSS_PROJECT_ID="$project" \
-      exec "$rust_bin" ${pass_args[@]+"${pass_args[@]}"}
-  fi
-
-  # Legacy Python TUI path (MT-11: retained behind --legacy during transition, then removed).
-  [[ -f "$INSTALL_DIR/scripts/metatron_tui.py" ]] || die "this release has no legacy Python Metatron terminal; install the Rust binary with: $(hint_command) metatron --install-binary"
-  if [[ "$client_mode" == "legacy" ]]; then
-    printf 'boss: using legacy Python Metatron TUI (--legacy); scheduled for removal after one release.\n' >&2
-  fi
-  local py
-  py="$(metatron_python)"
   BOSS_API_URL="$(api_url)" BOSS_API_KEY="$key" BOSS_PROJECT_ID="$project" \
-    exec "$py" "$INSTALL_DIR/scripts/metatron_tui.py" ${pass_args[@]+"${pass_args[@]}"}
+    exec "$rust_bin" ${pass_args[@]+"${pass_args[@]}"}
 }
 
 # ---- identity ---------------------------------------------------------------------------------

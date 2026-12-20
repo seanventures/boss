@@ -8,6 +8,7 @@ agent runs in. A reviewer does not need them.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from boss_engine.services import code_agent
@@ -45,5 +46,5 @@ def test_writing_stages_get_the_facts_and_reviewers_do_not(monkeypatch, tmp_path
 def test_the_runtime_image_has_curl_and_node_22():
     dockerfile = (REPO / "Dockerfile.community").read_text()
     runtime = dockerfile[dockerfile.index("AS python-runtime"):dockerfile.index("AS api")]
-    assert "node:22-bookworm-slim@sha256:" in runtime and "node:20-" not in runtime
+    assert re.search(r"node:22(\.\d+)*-bookworm-slim@sha256:", runtime) and "node:20-" not in runtime
     assert " curl " in runtime.replace("\\\n", " ")

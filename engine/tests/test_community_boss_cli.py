@@ -243,6 +243,8 @@ def world(tmp_path: Path) -> dict:
         BOSS_BIN_DIR=str(tmp_path / "userbin"),
         BOSS_OLLAMA_URL="http://127.0.0.1:9",
         BOSS_API_PORT="59731",
+        # Never download the Metatron release binary from the network in these tests.
+        BOSS_METATRON_SKIP_INSTALL="1",
         BOSS_TEST_DOCKER_LOG=str(tmp_path / "docker.log"),
         BOSS_TEST_BACKUP_TRACE=str(tmp_path / "backup-trace"),
         BOSS_TEST_BACKUP_ROOT=str(tmp_path / "backups"),
@@ -707,28 +709,25 @@ def test_boss_identity_host_key_keeps_the_key_in_env_and_never_prints_it(world) 
 
 
 def test_boss_metatron_runs_natively_with_the_host_key_never_printed(world) -> None:
-    """`boss metatron` runs the terminal on the host (not through docker compose exec), against
-    the local API, with the host tools' key passed through the environment."""
-    import sys
-
-    sys.path.insert(0, str(REPO / "scripts" / "tests"))
-    from metatron_fake_api import FakeBoss
-
+    """`boss metatron` runs the Rust terminal on the host (not through docker compose exec),
+    against the local API, with the host tools' key passed through the environment."""
     boss = _installed(world)
-    shutil.copy2(REPO / "scripts/metatron_tui.py", world["install"] / "scripts")
     key = "boss_sak_" + "M" * 43
     usage = _run(boss, "help", env=world["env"])
     assert "metatron" in usage.stdout
-    with FakeBoss() as api:
-        _set_env_line(world["install"], "BOSS_API_PORT", api.url.rsplit(":", 1)[1])
-        _set_env_line(world["install"], "BOSS_HOST_API_KEY", key)
-        Path(world["env"]["BOSS_TEST_DOCKER_LOG"]).write_text("")
-        env = dict(world["env"], BOSS_METATRON_NO_INSTALL="1")
-        result = _run(boss, "metatron", "--print", "/tasks", "--json", env=env)
-        keys = set(api.keys)
+    fake = world["tmp"] / "metatron"
+    _executable(fake, "#!/bin/sh\n"
+                      "printf 'url=%s project=%s key_is_host=%s args=%s\\n' \"$BOSS_API_URL\" "
+                      "\"$BOSS_PROJECT_ID\" \"$([ \"$BOSS_API_KEY\" = '" + key + "' ] && echo yes)\" \"$*\"\n")
+    _set_env_line(world["install"], "BOSS_API_PORT", "59999")
+    _set_env_line(world["install"], "BOSS_HOST_API_KEY", key)
+    Path(world["env"]["BOSS_TEST_DOCKER_LOG"]).write_text("")
+    env = dict(world["env"], BOSS_METATRON_BIN=str(fake))
+    result = _run(boss, "metatron", "--print", "/tasks", "--json", env=env)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert json.loads(result.stdout)["items"][0]["id"] == "task_1"
-    assert keys == {key}
+    assert "key_is_host=yes" in result.stdout
+    assert "url=http://127.0.0.1:59999" in result.stdout
+    assert "args=--print /tasks --json" in result.stdout
     assert key not in result.stdout + result.stderr
     assert "metatron" not in _docker_calls(world)
 

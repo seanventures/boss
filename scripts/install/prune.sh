@@ -141,7 +141,7 @@ run "${D[@]}" image prune -f --filter label=com.docker.compose.project=boss-comm
 # 3. Old BOSS image tags: keep the current release (<tag>), the rollback point (prev-<tag>,
 #    BOSSAPP-839) and any tag a container uses; every other tag of a RELEASE-TAGGED repository
 #    goes. A repository with no <tag> image is not one the installer tags per release — the
-#    database image (boss-community-db:pg16.12-…, built locally, not pullable) is pinned by
+#    database image (boss-community-db:pg16.16-…, built locally, not pullable) is pinned by
 #    version — and is never touched, whether or not a container happens to be running.
 for repo in $("${D[@]}" images --format '{{.Repository}}' | grep '^boss-community-' | sort -u || true); do
   [[ "$repo" == boss-community-db ]] && continue

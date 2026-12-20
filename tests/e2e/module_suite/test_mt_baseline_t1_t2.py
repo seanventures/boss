@@ -3,15 +3,12 @@
 Covers M1-present MetaTron capabilities with zero skips and zero LAST_MILE mocking:
 - F2.1: `inspect_host` read-only allowlist & shell-metacharacter ban (via real tool registry +
   fake `ssh` binary on PATH + real Postgres `deployment_hosts`).
-- F2.2: Python Metatron CLI (`boss_engine.cli.metatron`) & Captain HTTP endpoints
-  (`/v1/metatron/session`, `/goals`, `/watch`, `/drive`, `/overwatch`, `/theater`).
+- F2.2: Captain HTTP endpoints (`/v1/metatron/session`, `/goals`, `/watch`, `/drive`,
+  `/overwatch`, `/theater`). The Python Metatron CLI was retired (MT-11, BOSSAPP-1382); the Rust
+  `metatron` client's live-API checks are in deltas/test_m3_metatron_acceptance.py.
 """
 from __future__ import annotations
 
-import json
-import os
-import subprocess
-import sys
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -211,30 +208,6 @@ def test_t1_f2_2_04_metatron_overwatch_and_theater(client, owner_headers):
     assert isinstance(th.json(), dict)
 
 
-def test_t1_f2_2_05_python_metatron_cli_subprocess_status_json(live_api_url, owner_headers, tmp_path):
-    api_key = owner_headers["Authorization"].split(" ", 1)[1]
-    root = Path(__file__).resolve().parents[3]
-    env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "PYTHONPATH": f"{root}:{root / 'engine'}",
-        "HOME": str(tmp_path),
-        "BOSS_API_URL": live_api_url,
-        "BOSS_API_KEY": api_key,
-        "BOSS_PROJECT_ID": "boss-dogfood",
-    }
-    proc = subprocess.run(
-        [sys.executable, str(root / "scripts" / "metatron_tui.py"), "--print", "/status", "--json"],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert proc.returncode == 0, f"stderr={proc.stderr} stdout={proc.stdout}"
-    parsed = json.loads(proc.stdout)
-    assert isinstance(parsed, dict)
-    assert api_key not in proc.stdout and api_key not in proc.stderr
-
-
 def test_t2_f2_2_01_metatron_session_missing_project_rejected(client, owner_headers):
     res = client.get(
         "/v1/metatron/session",
@@ -256,28 +229,6 @@ def test_t2_f2_2_02_metatron_watch_missing_project_rejected(client, owner_header
 def test_t2_f2_2_03_metatron_theater_unauthenticated_refused(client):
     res = client.get("/v1/metatron/theater", params={"project_id": "boss-dogfood"})
     assert res.status_code == 401, res.text
-
-
-def test_t2_f2_2_04_metatron_cli_invalid_key_exits_nonzero_without_leak(live_api_url, tmp_path):
-    bad_key = "boss_pat_invalid_secret_never_echoed_999"
-    root = Path(__file__).resolve().parents[3]
-    env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "PYTHONPATH": f"{root}:{root / 'engine'}",
-        "HOME": str(tmp_path),
-        "BOSS_API_URL": live_api_url,
-        "BOSS_API_KEY": bad_key,
-        "BOSS_PROJECT_ID": "boss-dogfood",
-    }
-    proc = subprocess.run(
-        [sys.executable, str(root / "scripts" / "metatron_tui.py"), "--print", "/tasks", "--json"],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert proc.returncode != 0
-    assert bad_key not in proc.stdout and bad_key not in proc.stderr
 
 
 def test_t2_f2_2_05_metatron_goal_empty_title_rejected(client, owner_headers):

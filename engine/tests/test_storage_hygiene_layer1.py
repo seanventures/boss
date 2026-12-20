@@ -204,7 +204,7 @@ case "$1" in
     if [[ "$*" == *"--format {{.Repository}}"* && "$*" != *CreatedAt* ]]; then
       printf 'boss-community-api\nboss-community-worker\nboss-community-db\nboss-community-sidecar\n'
     elif [[ "$*" == *CreatedAt* && "$2" == boss-community-db ]]; then
-      printf '2026-11-01 01|boss-community-db:pg16.12-vector0.8.1-age1.6.0\n'
+      printf '2026-11-01 01|boss-community-db:pg16.16-vector0.8.1-age1.6.0\n'
       printf '2026-10-01 01|boss-community-db:pg16.10-vector0.8.0-age1.5.0\n'
     elif [[ "$*" == *CreatedAt* && "$2" == boss-community-sidecar ]]; then
       printf '2026-11-01 01|boss-community-sidecar:1.2.0\n'

@@ -83,7 +83,7 @@ PYTHON_BIN=/path/to/main/.venv/bin/python \
 
 ## Self-Hosted CI Usage
 
-On a self-hosted Linux/macOS CI host with Python 3.11+, Node 20 + pnpm 9.15.0, `psql`, and a
+On a self-hosted Linux/macOS CI host with Python 3.11+, Node 22 + pnpm 9.15.0, `psql`, and a
 disposable Postgres 16 (`pgvector`, optional `age`) server:
 
 ```bash

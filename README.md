@@ -68,6 +68,14 @@ No telemetry collector is set, so the daily heartbeat sends nothing until you se
 
 The console, the Metatron terminal, the CLI, and MCP call the same API. [How they fit](docs/community/interfaces.md).
 
+Metatron, the terminal, is a single Rust binary (`metatron`, no Python needed), the only BOSS CLI client. `boss metatron` installs it from the latest [release](https://github.com/seanventures/boss/releases) on first use. Every release archive and its `SHA256SUMS` carry a GitHub artifact attestation (Sigstore, keyless), and the installer checks both the SHA-256 and, when `gh` is installed, the attestation. To check a download yourself:
+
+```sh
+gh attestation verify metatron-<version>-<os>-<arch>.tar.gz --repo seanventures/boss
+```
+
+[Terminal and API](docs/community/TERMINAL_API.md#the-rust-binary-no-python-required) has the install options.
+
 ## Where to go next
 
 - [Documentation](https://boss.sean.network/docs/)

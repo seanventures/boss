@@ -1,7 +1,7 @@
 # Build toolchains
 
 BOSS builds, tests and previews projects inside its build sandbox (see [SANDBOX.md](SANDBOX.md)).
-Python 3.11 and Node 20 are always installed. **Java and Go are on by default**, because most
+Python 3.11 and Node 22 are always installed. **Java and Go are on by default**, because most
 projects people bring use one of them. Each install can turn either off (and the security scanners
 on), so an install that never builds Java can drop the JDK.
 
@@ -9,7 +9,7 @@ on), so an install that never builds Java can drop the JDK.
 |---|---|---|---|
 | `python`, `node` | Always installed | always | — |
 | `java` | Temurin JDK 21.0.12.1+1, Maven 3.9.16, Gradle 8.14.6 | on | about 0.5 GB on the api/worker image |
-| `go` | Go 1.27.4 (`go`, `gofmt`) | on | about 0.25 GB on the api/worker image |
+| `go` | Go 1.27.5 (`go`, `gofmt`) | on | about 0.25 GB on the api/worker image |
 | `security` | Semgrep, OSV-Scanner, OWASP ZAP (includes Java) | off (opt-in) | see the security review docs |
 
 `BOSS_TOOLCHAINS` in the install's `.env` is `none` or a comma-separated list with no spaces,

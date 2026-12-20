@@ -1,1 +1,1 @@
-"""Optional engine-side CLIs. The Metatron TUI lives in scripts/metatron_tui.py."""
+"""Optional engine-side CLIs. Metatron, the BOSS terminal, is the Rust binary under metatron/."""

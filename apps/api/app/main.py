@@ -33757,6 +33757,29 @@ def code_task_review_pr_again_run_endpoint(run_id: str, payload: open_bodies.Wor
         return pr_review_again.execute(engine, get_settings(), {**(payload or {}), "run_id": run_id})
 
 
+class StaffingJobBody(BaseModel):
+    job_id: str
+    worker_id: str
+    lease_token: str
+
+
+@app.post("/v1/workflows/staffing/execute")
+@permit(P.WORKER_LEASE)
+def workflow_staffing_execute_endpoint(payload: StaffingJobBody) -> dict:
+    """Worker-invoked: run one leased `workflow.staffing.judge` job here, where the model route
+    is (step_staffing.execute_job, BOSSAPP-1586): a run that started plain is re-staffed, or a
+    saved schedule's prompt is judged. Fenced by the lease."""
+    from boss_engine.services import step_staffing
+
+    require_worker_principal()
+    if not database_is_reachable(engine):
+        raise HTTPException(status_code=503, detail="Postgres is not reachable.")
+    with background():
+        return step_staffing.execute_job(engine, get_settings(), job_id=payload.job_id,
+                                         worker_id=payload.worker_id,
+                                         lease_token=payload.lease_token)
+
+
 class CodeTaskCancelBody(BaseModel):
     actor: str
     reason: str = ""

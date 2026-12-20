@@ -1,20 +1,18 @@
 # Terminal
 
-Metatron is the interactive terminal for your BOSS install. It runs inside the API container and calls the same authenticated HTTP API as the console, so every rule the API enforces applies here too.
+Metatron is the terminal for your BOSS install: the native Rust binary `metatron`, the only BOSS CLI client (the Python terminal was retired). It calls the same authenticated HTTP API as the console, so every rule the API enforces applies here too.
 
 ## Open the terminal
 
-From the install directory:
-
 ```bash
-make metatron
+boss metatron        # or, from the install directory: make metatron
 ```
 
-This opens the Metatron TUI inside the API container, using the host tools' key (`BOSS_HOST_API_KEY`, issued for you if missing) and the install's project. The key is never printed.
+This runs `metatron` with the host tools' key (`BOSS_HOST_API_KEY`, issued for you if missing) and the install's project. The key is never printed. The first run installs the binary from the latest [GitHub release](https://github.com/seanventures/boss/releases): its SHA-256 must match `SHA256SUMS`, and its build attestation is verified with `gh attestation verify ... --repo seanventures/boss` when the GitHub CLI is available. See [Terminal and API](TERMINAL_API.md#the-rust-binary-no-python-required).
 
-## Run it outside the container
+## Run it from another machine
 
-Set `BOSS_API_URL` and `BOSS_PROJECT_ID` (sourcing `boss-community.env.sh` does), and put your own key in `BOSS_API_KEY`: a personal key from **My account › API keys**, or on the install machine `export BOSS_API_KEY="$(sed -n 's/^BOSS_HOST_API_KEY=//p' .env)"`. Then run `python3 scripts/metatron_tui.py`.
+Install the binary (`metatron/scripts/install-metatron.sh` from a checkout), set `BOSS_API_URL` and `BOSS_PROJECT_ID` (sourcing `boss-community.env.sh` does), and put your own key in `BOSS_API_KEY`: a personal key from **My account › API keys**. Then run `metatron`, or sign in once with `metatron login --url URL`.
 
 !!! warning
     Load the API key from the environment. Never pass it on the command line.

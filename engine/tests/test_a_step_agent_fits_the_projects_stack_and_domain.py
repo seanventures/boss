@@ -409,6 +409,25 @@ def _until(check, seconds=20.0):
 BRIEF = {"directive": UI, "title": "Sales dashboard"}
 
 
+def run_staffing_job(pg_engine, pid, run_id, *, decide=None):
+    """Lease the run's queued `workflow.staffing.judge` job and run it, as the worker does."""
+    return run_job(pg_engine, pid, f"staffing:run:{run_id}", decide=decide)
+
+
+def run_job(pg_engine, pid, dedupe_key, *, decide=None):
+    from boss_engine.services.jobs import JobLeaseService
+
+    with pg_engine.begin() as conn:
+        job_id = conn.execute(text("SELECT id FROM jobs WHERE project_id = :p AND kind = :k "
+                                   "AND dedupe_key = :d"),
+                              {"p": pid, "k": ss.JOB_KIND, "d": dedupe_key}).scalar()
+        assert job_id, f"the judgment was queued with its write: {dedupe_key}"
+        leased = JobLeaseService(_real()).lease_owned_job(
+            conn, project_id=pid, job_id=job_id, worker_id="w_staff", lease_ttl_seconds=60)
+    return ss.execute_job(pg_engine, _real(), job_id=job_id, worker_id="w_staff",
+                          lease_token=leased["lease_token"], decide=decide)
+
+
 def test_a_judged_start_is_kept_and_reused_where_no_model_may_be_asked(pg_engine, committed,
                                                                         monkeypatch):
     pid, version_id = committed
@@ -454,8 +473,10 @@ def test_a_slow_judgment_starts_plain_and_lands_after_the_commit(pg_engine, comm
     first = _staffing(pg_engine, run_id)
     assert first["steps"]["build"]["agent"] == "engineering_captain"
     assert first["restaff"] == "pending"
-    landed = _until(lambda: _staffing(pg_engine, run_id).get("restaff") == "done"
-                    and _staffing(pg_engine, run_id))
+    # The re-staff is a worker job queued with the run (BOSSAPP-1586): run it as a worker would.
+    assert run_staffing_job(pg_engine, pid, run_id)["status"] == "succeeded"
+    landed = _staffing(pg_engine, run_id)
+    assert landed["restaff"] == "done"
     assert landed and landed["steps"]["build"]["agent"] == "ui_engineer_b"
     assert "build" in landed["restaffed"]
     assert len(calls) == 1, "the re-staff used the judgment in flight, never a second call"
@@ -531,7 +552,10 @@ def test_a_schedule_is_judged_when_saved_and_its_firing_uses_it(pg_engine, commi
         made = workflow_schedules.create(conn, project_id=pid, workflow_key="spd",
                                          name="Weekly dashboard", cadence="daily", minute=0,
                                          hour=6, actor="ceo", input_data=dict(BRIEF))
-    kept = _until(lambda: _kept_for_schedule(pg_engine, pid, version_id, made["id"]))
+    # The judgment is a worker job queued with the save (BOSSAPP-1586): run it as a worker would.
+    assert run_job(pg_engine, pid, f"staffing:schedule:{made['id']}:"
+                   f"{ss._brief_hash(ss.brief_of(BRIEF))}")["judged"] is True
+    kept = _kept_for_schedule(pg_engine, pid, version_id, made["id"])
     assert kept and kept["steps"]["build"]["agent"] == "ui_engineer_b"
     with pg_engine.begin() as conn:
         staffing = ss.for_schedule(conn, _real(), pid, made["id"], version_id, dict(BRIEF))

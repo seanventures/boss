@@ -9,9 +9,16 @@
 #             runner can execute it, packaged with notices + SHA256SUMS (package-release.sh)
 #   bundle    merges the four packages into one SHA256SUMS, verifies every archive with
 #             verify-release.sh, and installs from it with install-metatron.sh (no Python)
+#   attest    (tag push v*, or workflow_dispatch as a dry run) signs a build-provenance
+#             attestation for each archive and SHA256SUMS with GitHub artifact attestations
+#             (Sigstore keyless: no key, no secret), then verifies them with `gh attestation
+#             verify` through the same verify-release.sh users run
+#   publish   (tag push v* only) attaches the archives and SHA256SUMS to that tag's GitHub
+#             release. A workflow_dispatch run stops after attest: nothing is uploaded.
 #
 # The toolchain comes from metatron/rust-toolchain.toml (one place to bump it). No secrets: the
-# packages are unsigned here; signing and publishing happen in the release pipeline.
+# signature is the attestation, made with the job's own OIDC token. Users verify with
+#   gh attestation verify <file> --repo seanventures/boss
 name: Metatron
 
 on:
@@ -23,6 +30,8 @@ on:
       - "third_party/notices/codex-*"
   push:
     branches: [main]
+    # Path filters are not applied to tag pushes: every v* tag builds, attests and publishes.
+    tags: ["v*"]
     paths:
       - "metatron/**"
       - ".github/workflows/metatron.yml"
@@ -231,7 +240,7 @@ jobs:
       - name: Every archive verifies against SHA256SUMS
         run: |
           for a in "$RUNNER_TEMP"/dist/metatron-*.tar.gz; do
-            metatron/scripts/verify-release.sh --archive "$a" --checksums "$RUNNER_TEMP/dist/SHA256SUMS"
+            metatron/scripts/verify-release.sh --archive "$a" --checksums "$RUNNER_TEMP/dist/SHA256SUMS" --attestation skip
           done
       - name: The installer installs a working binary from the bundle
         run: |
@@ -243,3 +252,79 @@ jobs:
           path: ${{ runner.temp }}/dist/*
           if-no-files-found: error
           retention-days: 14
+
+  attest:
+    needs: bundle
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write       # the OIDC token Sigstore signs with (keyless)
+      attestations: write   # stores the attestation on this repository
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: metatron-release-bundle
+          path: ${{ runner.temp }}/dist
+      - name: Attest each archive and SHA256SUMS
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/dist/metatron-*.tar.gz
+            ${{ runner.temp }}/dist/SHA256SUMS
+      - name: Verify the attestations the way users do
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          for a in "$RUNNER_TEMP"/dist/metatron-*.tar.gz; do
+            metatron/scripts/verify-release.sh --archive "$a" --checksums "$RUNNER_TEMP/dist/SHA256SUMS" \
+              --attestation require --attest-repo "$REPO"
+          done
+          gh attestation verify "$RUNNER_TEMP/dist/SHA256SUMS" --repo "$REPO" >/dev/null
+          echo "SHA256SUMS attestation verified"
+      - name: The installer installs with the attestation required
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOSS_METATRON_REPO: ${{ github.repository }}
+        run: |
+          metatron/scripts/install-metatron.sh --from-dir "$RUNNER_TEMP/dist" \
+            --bin-dir "$RUNNER_TEMP/bin" --attestation require
+          "$RUNNER_TEMP/bin/metatron" --version
+      - name: Dry run summary
+        if: github.event_name == 'workflow_dispatch'
+        run: echo "Dry run (workflow_dispatch) - attested and verified; nothing uploaded." >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: attest
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write       # gh release upload, this job only
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: metatron-release-bundle
+          path: ${{ runner.temp }}/dist
+      - name: Attach the archives and SHA256SUMS to the tag's release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The release is normally published right after the tag; wait for it (up to 20 min)
+          # rather than race the publisher, then create a plain one so the binaries still ship.
+          for _ in $(seq 1 40); do
+            gh release view "$TAG" >/dev/null 2>&1 && break
+            sleep 30
+          done
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "$TAG" \
+              --notes "Release notes to follow. Metatron binaries: verify with gh attestation verify <file> --repo $GH_REPO"
+          fi
+          gh release upload "$TAG" "$RUNNER_TEMP"/dist/metatron-*.tar.gz "$RUNNER_TEMP/dist/SHA256SUMS" --clobber

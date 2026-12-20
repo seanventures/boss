@@ -2,7 +2,7 @@
 
 This document defines the HTTP and Server-Sent Events (SSE) contract between the Rust Metatron CLI (`metatron`) and the BOSS Control Plane (`/v1`).
 
-> Legacy note: `POST /v1/metatron/session` and `scripts/metatron_tui.py` remain intact for `boss metatron --legacy` until retired per the two-release migration plan in [Terminal and API](TERMINAL_API.md). All streaming turns use the `/v1/metatron/turns` contract below and inherit the financial-authority guarantees of [Conversation stream authority](CONVERSATION_STREAMS.md).
+> The Rust `metatron` is the only CLI client; the Python terminal and `boss metatron --legacy` were retired (MT-11). `POST /v1/metatron/session` stays on the server for the console and other API clients. All streaming turns use the `/v1/metatron/turns` contract below and inherit the financial-authority guarantees of [Conversation stream authority](CONVERSATION_STREAMS.md).
 
 ## Contract Versioning & Headers
 

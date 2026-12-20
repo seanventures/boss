@@ -1,0 +1,8 @@
+{
+  "name": "boss-npm",
+  "private": true,
+  "description": "The npm the API/worker image runs, pinned with integrity by package-lock.json. Replaces the npm bundled with the Node 22 base image (10.9.x ships cross-spawn 7.0.6 and brace-expansion 2.0.2, both with HIGH/CRITICAL advisories).",
+  "dependencies": {
+    "npm": "11.21.3"
+  }
+}

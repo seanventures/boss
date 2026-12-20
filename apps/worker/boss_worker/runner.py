@@ -404,6 +404,9 @@ def capabilities() -> list[str]:
         # The onboarding agent (project_experience/onboarding.py): the API checks access, maps
         # the repository and proposes the backlog under this lease. Declared here or it sits queued.
         "project.onboarding",
+        # Who runs each step (step_staffing, BOSSAPP-1586): a run that started plain is re-staffed,
+        # a saved schedule's prompt is judged. Declared here or the run keeps its plain agents.
+        "workflow.staffing.judge",
         # Review this PR again (services/pr_review_again.py): the API runs the reviewer on the
         # pull request's real diff and posts the round. Declared here or it sits queued.
         "pull_request.review_again",
@@ -1026,6 +1029,14 @@ def execute_job(job: LeasedJob, client: ControlPlaneClient) -> dict[str, Any]:
         # graph. A pass that waits on the code graph queues its own next pass, so this completes.
         result = client.run_project_onboarding({"job_id": job.id, "worker_id": client.worker_id,
                                                 "lease_token": job.lease_token})
+        return result
+    if job.kind == "workflow.staffing.judge":
+        # The one staffing judgment, off any transaction, in the API (which holds the model
+        # route). A failure the queue should retry raises; the run keeps its plain agents.
+        result = client.run_staffing_judgment({"job_id": job.id, "worker_id": client.worker_id,
+                                               "lease_token": job.lease_token})
+        if result.get("status") == "failed" and result.get("retry"):
+            raise RuntimeError(result.get("error") or "Step staffing judgment failed.")
         return result
     if job.kind == "repo.push_pending":
         # A build that finished while GitHub was down (github_outage): push its branch from the

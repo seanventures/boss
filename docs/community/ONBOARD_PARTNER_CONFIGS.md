@@ -323,7 +323,7 @@ If the card shows open gaps or findings, the approver ticks **I've read the … 
 
 | What you see | What to do |
 | --- | --- |
-| "couldn't validate here: its program is not installed here" | Your checker needs a module or program the sandbox lacks. Python 3.11 and Node 20 are always present, and PyYAML comes with BOSS. Go and Java can be turned off: `boss toolchains list`, then `boss toolchains enable go` ([Toolchains](TOOLCHAINS.md)). |
+| "couldn't validate here: its program is not installed here" | Your checker needs a module or program the sandbox lacks. Python 3.11 and Node 22 are always present, and PyYAML comes with BOSS. Go and Java can be turned off: `boss toolchains list`, then `boss toolchains enable go` ([Toolchains](TOOLCHAINS.md)). |
 | "couldn't validate here: it could not download what it needs (no network in the sandbox)" | The checker tried to download packages. Vendor them into the repository (for Go, `go mod vendor`). |
 | "Executable is not allowlisted" | `run` starts with a program the sandbox does not allow. Start it with `python3`, `node`, `go`, `java` or `make`, or ask the operator to add the program to `BOSS_SANDBOX_VALIDATION_ALLOWED_COMMANDS` ([Build sandbox](SANDBOX.md)). |
 | "… is shell syntax, and sandbox commands run WITHOUT a shell" | Remove pipes, `&&` and redirects from `run`. Put them in a script. |

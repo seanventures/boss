@@ -1,4 +1,4 @@
-//! Complete slash-command catalog and parser with 100% parity with `scripts/metatron_tui.py`
+//! Complete slash-command catalog and parser with 100% parity with the retired Python TUI
 //! plus MT-2 (`/resume`, `/fork`, `/compact`, `/copy`, `/export`, `/diff`) and
 //! MT-7 (`/mode`, `/grants`, `/policy`, `/hosts`) commands.
 
@@ -15,7 +15,7 @@ pub struct SlashCommandSpec {
 
 /// Complete command catalog — every Python TUI command has a first-class Rust entry.
 pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
-    // --- 27+ Python TUI parity commands (scripts/metatron_tui.py lines 102-132) ---
+    // --- 27+ parity commands from the retired Python TUI (MT-11) ---
     SlashCommandSpec {
         name: "/help",
         args: "",

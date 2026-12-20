@@ -14,7 +14,7 @@ Strip secrets, tokens, and customer data from any logs or screenshots before you
 
 ## Set up a development environment
 
-You need Node 20 with pnpm 9, Python 3.11 or newer, and Docker with Compose. The fastest way to a running stack is the installer from your clone:
+You need Node 22 with pnpm 9, Python 3.11 or newer, and Docker with Compose. The fastest way to a running stack is the installer from your clone:
 
 ```sh
 git clone https://github.com/<you>/boss.git && cd boss

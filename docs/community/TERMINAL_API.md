@@ -11,34 +11,45 @@ New to BOSS? The [quickstart](QUICKSTART.md) gets you to a console on `127.0.0.1
 ### On the install machine
 
 ```sh
-boss metatron                 # uses the native Rust binary when installed, else legacy Python TUI
-boss metatron --rust          # explicitly launch the native Rust binary (no Python needed)
-boss metatron --legacy        # explicitly launch the legacy Python TUI (scheduled for removal)
+boss metatron                 # the native Rust binary; installed from the release on first use
+boss metatron --install-binary  # install or reinstall it now (latest release)
 ```
 
-#### Native Rust binary (recommended; zero Python required)
+Metatron is the Rust binary `metatron`. It is the only terminal client: the Python terminal (`scripts/metatron_tui.py`, `boss metatron --legacy`) was retired in MT-11. It talks to the local API with the host tools' key (`BOSS_HOST_API_KEY`, issued for you if missing), which it passes through the environment and never prints.
+
+#### The Rust binary (no Python required)
 
 Metatron's Rust binary (`metatron`) runs natively without Python or a virtualenv and adds governed local/remote tools (`shell_local`, `ssh_run`, `transfer`, `pcap`, `pyrun`, `dashboard`, `http_session`, `handoff_code_task`), BOSS admin-approved MCP servers, shared `SKILL.md` skills, and four approval modes (`read-only`, `ask`, `risky-only`, `act-on-my-behalf`).
 
-Install or upgrade a verified release binary (SHA-256 checksum verified, optional minisign signature verification):
+Every `v*` tag of this repository publishes signed release binaries for macOS (arm64, x86_64) and Linux (arm64, x86_64, static musl) on its [GitHub release](https://github.com/seanventures/boss/releases), with one `SHA256SUMS`. The signature is a GitHub artifact attestation (Sigstore keyless build provenance): no key to distribute, and anyone can check that an archive was built by this repository's release workflow.
+
+`boss metatron --install-binary` (and `install.sh`, and `boss metatron` on first use) downloads the archive for this machine from the latest release, refuses it unless its SHA-256 matches `SHA256SUMS`, and verifies its attestation with `gh attestation verify` when the GitHub CLI is installed and signed in. Without `gh` it says that only the checksum was checked. Options and overrides:
+
+| Option / variable | Effect |
+|---|---|
+| `--tag vX.Y.Z` / `BOSS_METATRON_TAG` | Install from that release instead of the latest |
+| `--base-url URL` / `BOSS_METATRON_RELEASE_URL` | Download from a mirror that holds the archives and `SHA256SUMS` |
+| `--from-dir DIR` / `BOSS_METATRON_RELEASE_DIR` | Install from a local release bundle (checksum only, unless `--attestation` is given) |
+| `--attestation require` / `BOSS_METATRON_ATTESTATION=require` | Refuse unless the attestation verifies (needs `gh`) |
+| `BOSS_METATRON_SKIP_INSTALL=1` | `install.sh` skips the binary; `boss metatron` installs it on first use |
+
+To verify a download by hand:
 
 ```sh
-boss metatron --install-binary --base-url https://releases.example.com/metatron/v0.1.0
-# Or build locally from a checkout:
-make metatron-build && make metatron-rust
+# Checksum: the archive's SHA-256 must match the release's SHA256SUMS
+shasum -a 256 -c SHA256SUMS --ignore-missing      # or: sha256sum -c SHA256SUMS --ignore-missing
+# Provenance: built by this repository's release workflow (GitHub artifact attestation, Sigstore)
+gh attestation verify metatron-<version>-<os>-<arch>.tar.gz --repo seanventures/boss
+gh attestation verify SHA256SUMS --repo seanventures/boss
 ```
 
-`boss upgrade` refreshes the installed Rust binary automatically when `BOSS_METATRON_RELEASE_URL` (or `BOSS_METATRON_RELEASE_DIR`) is configured. See `docs/design/metatron/RELEASE_AND_RETIREMENT.md` for the Homebrew formula generator, checksum verification, and two-release Python TUI retirement schedule.
+Or build locally from a checkout: `make metatron-build && make metatron-rust`. `boss upgrade` refreshes an installed binary from the latest release (or from `BOSS_METATRON_RELEASE_URL` / `BOSS_METATRON_RELEASE_DIR`). See `docs/design/metatron/RELEASE_AND_RETIREMENT.md` for the release pipeline and the Homebrew formula generator.
 
-#### Legacy Python TUI
-
-When the Rust binary is not installed (or when `--legacy` is passed), `boss metatron` falls back to the legacy Python TUI. It talks to the local API with the host tools' key (`BOSS_HOST_API_KEY`, issued for you if missing), which it passes through the environment and never prints. The first run installs Rich and prompt_toolkit into `~/.local/share/boss/metatron-venv` (set `BOSS_METATRON_VENV` to put it elsewhere). If they cannot be installed, Metatron still runs, as plain text. It needs Python 3.9 or newer.
-
-`make metatron`, from the install directory, still opens the same terminal inside the API container, with no host Python needed.
+`make metatron`, from the install directory, runs `boss metatron`.
 
 ### From a checkout
 
-Set these environment variables, then run `python3 scripts/metatron_tui.py`:
+Set these environment variables, then run `metatron` (or `make metatron-rust`):
 
 | Variable | Required | Purpose |
 |---|---|---|
@@ -87,12 +98,10 @@ A recorded session (scripted API, no model) is in [`assets/metatron/`](assets/me
 
 | How it runs | What you get |
 |---|---|
-| A terminal, Rich and prompt_toolkit installed | The interactive terminal described above |
-| `--plain`, `TERM=dumb`, or Rich missing | The plain prompt (`metatron>`) and plain text |
-| Output not a terminal (a pipe, a file, CI) | Plain text, unchanged from earlier releases |
-| `NO_COLOR` set | The same layout with no colour and no escape sequences |
-| `--print 'COMMAND'` (or `--exec`, `-p`) | One command, then exit. A spinner with the elapsed time goes to stderr only when stderr is a terminal |
-| `--print 'COMMAND' --json` | The API's JSON, exactly as before. Scripts and the case-study harness rely on it |
+| A terminal | The interactive terminal described above |
+| `--plain` | The plain prompt (`metatron>`) and plain text |
+| `metatron exec 'PROMPT'` | One agent turn, then exit (`-` or no prompt reads stdin) |
+| `metatron exec --json 'PROMPT'` | The turn as a typed JSONL event stream (`metatron schema` prints its JSON Schema) |
 
 ### Slow turns
 
@@ -292,14 +301,11 @@ metatron> /api POST /v1/metatron/watch {"project_id":"boss-dogfood","actor":"exe
 
 ## Scripting with one-shot mode
 
-Run one command and receive one JSON result:
+Run one agent turn and receive its events as JSONL:
 
 ```sh
-boss metatron --print 'is anything stuck right now?' --json
-python3 scripts/metatron_tui.py --exec '/api GET /v1/tasks?project_id=boss-dogfood' --json
-python3 scripts/metatron_tui.py --exec '/api tasks' --json
-python3 scripts/metatron_tui.py --exec '/op get_v1_tasks_339c8c60' --json
-python3 scripts/metatron_tui.py --exec '/coverage' --json > tui-coverage.json
+boss metatron exec --json 'is anything stuck right now?'
+metatron exec --non-interactive -o answer.txt 'summarize open decisions'
 ```
 
 | Exit code | Meaning |
