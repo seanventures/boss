@@ -191,6 +191,28 @@ class GitHubAdapter:
         except GitHubAppConfigurationError as error:
             raise IntegrationConfigurationError(str(error)) from error
 
+    def _credential_after_denial(self, method: str, error: "httpx.HTTPStatusError") -> Optional[str]:
+        """Another credential for a write GitHub refused with 403 for THIS credential, or None.
+        A read, a rate limit or a token the caller handed in is never swapped."""
+        if self._token_override or method.upper() == "GET" or error.response is None \
+                or error.response.status_code != 403:
+            return None
+        try:
+            if error.response.headers.get("x-ratelimit-remaining") == "0" \
+                    or "rate limit" in (error.response.text or "").lower():
+                return None
+        except Exception:  # noqa: BLE001
+            pass
+        if self.api_base_url != github_urls.api_base():
+            return None            # another host's credentials are its own connection's
+        try:
+            from .github_app_adapter import repo_token_after_denial
+
+            denied = self._auth_token()
+            return repo_token_after_denial(self.settings, self.owner, self.repo, denied)
+        except Exception:  # noqa: BLE001 — the refusal stands
+            return None
+
     def _headers(self) -> dict[str, str]:
         token = self._auth_token()
         # THE SEND POINT (BOSSAPP-1286): every request of this adapter goes to api_base_url (REST
@@ -232,8 +254,21 @@ class GitHubAdapter:
         headers = self._headers()
         if accept:
             headers["Accept"] = accept
-        response = self._send(method, f"{self.api_base_url}{path}", headers=headers,
-                              json=json_body)
+        try:
+            response = self._send(method, f"{self.api_base_url}{path}", headers=headers,
+                                  json=json_body)
+        except httpx.HTTPStatusError as error:
+            fallback = self._credential_after_denial(method, error)
+            if fallback is None:
+                raise
+            # A WRITE REFUSED FOR THE CREDENTIAL, NOT THE WORK: the next credential that can do
+            # it (the org token bound to this repository), for the rest of this adapter's life.
+            self._token_override = fallback
+            headers = self._headers()
+            if accept:
+                headers["Accept"] = accept
+            response = self._send(method, f"{self.api_base_url}{path}", headers=headers,
+                                  json=json_body)
         if response_text:
             return response.text
         if allow_empty and not response.content:

@@ -182,6 +182,52 @@ def repo_token(settings, owner: str, repo: str, *, api_base_url: str = "", app=N
         % (owner, repo))
 
 
+def repo_token_after_denial(settings, owner: str, repo: str, denied: Any, *, connection=None,
+                            project_id: str = "") -> Optional[str]:
+    """The NEXT credential for a write or pull request on owner/repo after GitHub refused the one
+    repo_token chose (403 "Resource not accessible by integration"): the configured token, the
+    project's registered credential, then the org token bound to the repository — never the
+    refused one again, never the App (it was the App, or the App cannot do more than it). None
+    when nothing else is held: the refusal stands."""
+    refused = str(denied or "")
+    seen: list[Any] = []
+    env = getattr(settings, "github_token", "")
+    if env:
+        seen.append(_tagged(env, ""))
+    if connection is not None and project_id:
+        try:
+            from .github_connections import GitHubConnectionService
+
+            registered = GitHubConnectionService(settings).token_for_repository(
+                connection, project_id=project_id, owner=owner, repo=repo)
+            if registered:
+                seen.append(registered)
+        except Exception:  # noqa: BLE001 — the org token below may still do
+            logging.getLogger(__name__).debug("github: no registered credential after a denial")
+    try:
+        from boss_engine.identity import github_setup
+
+        if connection is not None:
+            with connection.begin_nested():
+                held = github_setup.control_plane_token(connection, owner, repo,
+                                                        skip=(github_setup.CREDENTIAL_APP,))
+        else:
+            from boss_engine.db import begin
+
+            with begin() as db:
+                held = github_setup.control_plane_token(db, owner, repo,
+                                                        skip=(github_setup.CREDENTIAL_APP,))
+        if held:
+            seen.append(_tagged(held, ""))
+    except Exception as error:  # noqa: BLE001 — never a new way for a build to die
+        logging.getLogger(__name__).debug("github: org token lookup after a denial failed: %s",
+                                          type(error).__name__)
+    for token in seen:
+        if token and str(token) != refused:
+            return token
+    return None
+
+
 class GitHubAppConfigurationError(RuntimeError):
     pass
 
