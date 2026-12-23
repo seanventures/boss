@@ -47,6 +47,8 @@ class GitHubRefused(Exception):
         super().__init__(code)
         self.code = code
         self.status = status
+        #: A token GitHub minted that must not be used (the wrong repository); revoke it.
+        self.stray_token: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -217,6 +219,20 @@ def mint_prepared(prepared: PreparedMint) -> InstallationToken:
         # 422 "permissions requested are not granted": refuse. Never widen to the installation's set.
         raise GitHubRefused(f"mint_failed_{resp.status}", 502 if resp.status >= 500 else 403)
     data = resp.json()
+    # THE TOKEN MUST BE FOR THE REPOSITORY ASKED FOR. The request names repositories without
+    # their owner; an installation on another account answers for ITS same-named repository
+    # (paramg/boss for seanventures/boss) — a token that reads a public repository and can write
+    # nothing there. GitHub lists what it minted for: anything else is a refusal.
+    listed = data.get("repositories") if isinstance(data, dict) else None
+    if isinstance(listed, list) and listed and all(isinstance(r, dict) and r.get("full_name") for r in listed):
+        got = {str(r["full_name"]).lower() for r in listed}
+        if not {str(r).lower() for r in repos} <= got:
+            refused = GitHubRefused("repository_not_in_installation", 403)
+            # Never revoked here (the caller may hold a transaction): handed back, so the
+            # caller registers it with the sweep like every other control-plane token.
+            refused.stray_token = (github_urls.tag(str(data["token"]), api_base())
+                                   if data.get("token") else None)
+            raise refused
     exp = datetime.fromisoformat(str(data.get("expires_at", "")).replace("Z", "+00:00")) \
         if data.get("expires_at") else datetime.now(timezone.utc) + timedelta(hours=1)
     # The App's token belongs to the App's GitHub (the install's API base, BOSSAPP-1286).

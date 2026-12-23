@@ -905,32 +905,78 @@ def control_plane_permissions(db: Any, full_name: str) -> dict[str, str]:
     return perms
 
 
-def control_plane_token(db: Any, owner: str, repo: str) -> Optional[str]:
-    """The credential the WORKER uses for one repo when the operator connected GitHub in Setup ›
-    GitHub access: an installation token of the Setup-created App (1 hour, this repo only), else
-    the org's fine-grained token when it was given for this repo. None when neither covers it.
-    (An App configured in the environment is the legacy adapter's own; it is not read here.)"""
+def app_installed_on_owner(db: Any, owner: str, cfg: Optional[Mapping[str, Any]] = None) -> bool:
+    """Whether the Setup App has an installation on the account that OWNS a repository: one
+    recorded for that owner (Add a GitHub account), or the default installation's own account.
+    An unknown default account (an older row) is not ruled out: the mint's answer decides."""
+    cfg = cfg if cfg is not None else app_config(db)
+    if installation_for_owner(db, owner):
+        return True
+    login = str(cfg.get("account_login") or "").strip().lower()
+    return not login or login == str(owner or "").strip().lower()
+
+
+#: The kinds of credential control_plane_credential hands out (never their values).
+CREDENTIAL_APP = "app"
+CREDENTIAL_ORG_TOKEN = "org_token"
+
+
+def control_plane_credential(db: Any, owner: str, repo: str, *,
+                             skip: Iterable[str] = ()) -> Optional[tuple[str, str]]:
+    """(kind, token) of the first control-plane credential that can do the WORK on one
+    repository (read, push, open a pull request), or None.
+
+    CREDENTIAL BY CAPABILITY, NOT BY PREFERENCE (seanventures/boss, 2026-12-23). The App was
+    preferred whenever a mint succeeded. On a public repository of an account the App is NOT
+    installed on, the mint went to the default installation, which answered for a same-named
+    repository of ITS account: a token that could read the public repository but neither push
+    nor open a pull request, while the org token given for that repository (full write) was only
+    tried when minting failed. Now:
+
+      1. the App only when it is installed on the repository's owner, and only with a token
+         GitHub minted FOR that repository with the write set (mint_prepared checks the answer);
+      2. else the org token bound to that repository.
+
+    `skip`: kinds already refused for this work (a 403 on a write), so the next one is tried."""
+    skip = set(skip or ())
     full = f"{owner}/{repo}".lower()
     cfg = app_config(db)
-    if cfg["source"] == "setup" and app_ready(db):
+    if CREDENTIAL_APP not in skip and cfg["source"] == "setup" and app_ready(db) \
+            and app_installed_on_owner(db, owner, cfg):
         try:
             perms = control_plane_permissions(db, full)
             key = _reusable_key(db, cfg, full, perms)
             _note_asked(key, full, perms)
             held = _reuse(key)
             if held:
-                return github_urls.tag(held, "")           # the install's App: its host
+                return CREDENTIAL_APP, github_urls.tag(held, "")   # the install's App: its host
             tok = github_app.mint_installation_token([full], perms, db=db)
             _account_for(replace(tok, kind=github_app.CONTROL_PLANE_KIND))
             _keep_for_reuse(key, tok.token)
-            return github_urls.tag(tok.token, "")          # the install's App: its host
-        except github_app.GitHubRefused:
-            pass
-    token = org_token_for(db, full)
-    if token is not None:
-        # The org store only ever holds install-host tokens (store_org_token refuses others).
-        return github_urls.tag(vault.org_github_token(token["id"], db=db), "")
+            return CREDENTIAL_APP, github_urls.tag(tok.token, "")  # the install's App: its host
+        except github_app.GitHubRefused as refused:
+            if refused.stray_token:             # minted for the wrong repository: the sweep revokes it
+                from datetime import datetime, timezone
+
+                _account_for(github_app.InstallationToken(
+                    token=refused.stray_token, expires_at=datetime.now(timezone.utc),
+                    repositories=(), permissions={}, kind=github_app.CONTROL_PLANE_KIND))
+    if CREDENTIAL_ORG_TOKEN not in skip:
+        token = org_token_for(db, full)
+        if token is not None:
+            # The org store only ever holds install-host tokens (store_org_token refuses others).
+            return CREDENTIAL_ORG_TOKEN, github_urls.tag(vault.org_github_token(token["id"], db=db), "")
     return None
+
+
+def control_plane_token(db: Any, owner: str, repo: str, *, skip: Iterable[str] = ()) -> Optional[str]:
+    """The credential the WORKER uses for one repo when the operator connected GitHub in Setup ›
+    GitHub access: an installation token of the Setup-created App (1 hour, this repo only) when
+    the App is installed on the repo's owner and can write there, else the org's fine-grained
+    token when it was given for this repo. None when neither covers it (control_plane_credential).
+    (An App configured in the environment is the legacy adapter's own; it is not read here.)"""
+    found = control_plane_credential(db, owner, repo, skip=skip)
+    return found[1] if found else None
 
 
 def installation_token_all(db: Any, installation_id: Optional[str] = None, *,

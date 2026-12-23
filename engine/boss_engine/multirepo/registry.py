@@ -404,6 +404,9 @@ def _shape(row: dict[str, Any], used_by: list[dict[str, Any]], *, app: bool = Fa
         "source": row.get("source"),
         "checks": {k: {"ok": (checks.get(k) or {}).get("ok"), "state": (checks.get(k) or {}).get("state")}
                    for k in ("read", "write", "pull_requests")},
+        # Which credential the check's answer is about (its kind, never its value) and the fix.
+        "credential": checks.get("credential"), "credential_label": checks.get("credential_label"),
+        "hint": checks.get("hint"),
         "checked_at": iso(row.get("checked_at")), "state": state_of(row),
         "pushed_at": iso(row.get("pushed_at")),
         "used_by": used_by,
@@ -508,35 +511,74 @@ def by_full_name(db: Any, org_id: str, full_name: str) -> Optional[dict[str, Any
 
 # ── the checks ───────────────────────────────────────────────────────────────────────────────
 
+#: What the repo check names a credential by (its kind, never its value).
+CREDENTIAL_LABELS = {"app": "the BOSS GitHub App", "org_token": "the org access token",
+                     "app_read": "the BOSS GitHub App (read only)"}
+
+
+def _probe_score(found: dict[str, Any]) -> int:
+    checks = found.get("checks") or {}
+    return sum(1 for name in ("read", "write", "pull_requests")
+               if (checks.get(name) or {}).get("ok") is True)
+
+
 def default_prober(db: Any, settings: Any, org_id: str, project_id: str, full_name: str) -> dict[str, Any]:
-    """Probe with a credential limited to THIS repository: an installation token minted for it
-    alone (write first; read-only when the App holds only read there), else the org token."""
-    from ..identity import github_app, github_setup, vault
+    """Probe with every credential limited to THIS repository and report the BEST one's real
+    capability, naming its kind (`credential`): the App's installation token when it is installed
+    on the owner, the org token given for the repository, and last a read-only App token.
+
+    The first credential that minted used to be the answer: on a public repository the App was
+    not installed for, its token read and could not write, so the check said `cant_write` while
+    the org token beside it had full write (seanventures/boss, 2026-12-23)."""
+    from ..identity import github_app, github_setup
     from ..services import setup_checks
 
     owner, _, name = full_name.partition("/")
-    token: Optional[str] = None
-    try:
-        token = github_setup.control_plane_token(db, owner, name)
-    except Exception:  # noqa: BLE001 — write was refused: try to read
-        token = None
-    if token is None and github_setup.app_ready(db, org_id):
+    best: Optional[dict[str, Any]] = None
+    skip: list[str] = []
+    tried: list[str] = []
+    while True:
+        try:
+            found_cred = github_setup.control_plane_credential(db, owner, name, skip=skip)
+        except Exception:  # noqa: BLE001 — this kind could not be used: the next one may
+            found_cred = None
+        if found_cred is None:
+            break
+        kind, token = found_cred
+        skip.append(kind)
+        tried.append(kind)
+        found = setup_checks.probe_repository(token, full_name, api_base=github_app.api_base())
+        found["credential"] = kind
+        if best is None or _probe_score(found) > _probe_score(best):
+            best = found
+        if found.get("state") == "working":
+            break
+    if (best is None or _probe_score(best) == 0) and github_setup.app_ready(db, org_id):
         try:
             tok = github_app.mint_installation_token([full_name], {"contents": "read", "metadata": "read"}, db=db)
             github_setup._account_for(tok)  # noqa: SLF001 — revoked like every control-plane token
-            token = tok.token
+            found = setup_checks.probe_repository(tok.token, full_name, api_base=github_app.api_base())
+            found["credential"] = "app_read"
+            tried.append("app_read")
+            if best is None or _probe_score(found) > _probe_score(best):
+                best = found
         except Exception:  # noqa: BLE001
-            token = None
-    if token is None:
-        org = github_setup.org_token_for(db, norm_repo(full_name), org_id)
-        if org is not None:
-            token = vault.org_github_token(org["id"], db=db)
-    if not token:
+            pass
+    if best is None:
         at = setup_checks.iso(setup_checks.now_utc())
-        return {"state": "no_access", "checks": {"read": {"ok": False, "state": "no_access", "at": at},
-                                                 "write": {"ok": None, "state": "not_run", "at": None},
-                                                 "pull_requests": {"ok": None, "state": "not_run", "at": None}}}
-    return setup_checks.probe_repository(token, full_name, api_base=github_app.api_base())
+        return {"state": "no_access", "credential": None, "credentials_tried": tried,
+                "checks": {"read": {"ok": False, "state": "no_access", "at": at},
+                           "write": {"ok": None, "state": "not_run", "at": None},
+                           "pull_requests": {"ok": None, "state": "not_run", "at": None}}}
+    best["credentials_tried"] = tried
+    best["credential_label"] = CREDENTIAL_LABELS.get(str(best.get("credential")), "")
+    if best.get("state") in ("cant_write", "cant_open_prs"):
+        best["hint"] = (
+            "No credential BOSS holds for %s can %s. Install the BOSS GitHub App on %s with "
+            "Contents and Pull requests set to Read and write, or add an access token for %s "
+            "with those permissions." % (full_name, "write to it" if best["state"] == "cant_write"
+                                         else "open pull requests there", owner, full_name))
+    return best
 
 
 def check(db: Any, settings: Any, project_id: str, repo_id: str, *, actor: str = "operator",
@@ -545,6 +587,9 @@ def check(db: Any, settings: Any, project_id: str, repo_id: str, *, actor: str =
     row = get_row(db, org_id, repo_id)
     found = (prober or default_prober)(db, settings, org_id, project_id, row["full_name"])
     checks = {**(found.get("checks") or {}), "state": found.get("state")}
+    for extra in ("credential", "credential_label", "hint"):
+        if found.get(extra):
+            checks[extra] = found[extra]
     db.execute(sql("UPDATE github_repos SET checks = CAST(:c AS JSONB), checked_at = now(), "
                    "default_branch = COALESCE(:b, default_branch), updated_at = now() WHERE id = :i"),
                {"c": jdump(checks), "b": found.get("default_branch"), "i": repo_id})
