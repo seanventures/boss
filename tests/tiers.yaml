@@ -32,6 +32,10 @@ P0:
     # Sandbox and network fence
     - engine/tests/test_identity_f1_sandbox_boundary.py
     - engine/tests/test_sandbox_network_fence.py
+    # ... on a real kernel: a sandbox uid resolves names through Docker's embedded DNS (its DNAT
+    # to a high port hid the dport-53 allowance: EAI_AGAIN build-services) and 5432 stays refused
+    - engine/tests/test_sandbox_dns_through_docker_embedded_dns.py
+    - engine/tests/test_sandbox_loopback_isolation_1537.py
     - engine/tests/test_a_build_fans_out_inside_its_sandbox.py
     # The enterprise install lane, tier 1 (docs/community/ENTERPRISE_NETWORK.md): the one settings
     # block and every consumer of it, no credential in a build argument, the extra CA trusted at
