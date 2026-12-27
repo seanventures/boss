@@ -4734,14 +4734,7 @@ def _perform_capability(
         return {"capability": key, "tool": None, "status": "skipped", "skipped": "no_host",
                 "reason": NO_HOST_WORDS, "note": NO_HOST_WORDS, "summary": NO_HOST_WORDS}
     extend = key == "build" and bool(inputs.pop("extend", False))
-    increment = inputs.pop("increment", None) if key == "build" else None
-    if increment:
-        # INCREMENTAL BUILD: this build builds one increment of the plan, said first.
-        from .workflow_catalogue import increment_brief
-
-        told = increment_brief(int(increment))
-        inputs["instructions"] = (told if extend else
-                                  f"{told}\n\n{inputs.get('instructions') or ''}".strip())
+    inputs.pop("increment", None)
     if advisory_preview:
         return _advisory_preview(connection, ctx, project_id=project_id, actor=actor,
                                  step=step, context=context, capability=capability,
