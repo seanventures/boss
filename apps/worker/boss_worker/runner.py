@@ -52,6 +52,17 @@ class RetryableJobError(RuntimeError):
     """A transient effect failure that should use the durable job backoff path."""
 
 
+def api_process_lost(error: BaseException) -> bool:
+    """Did the HTTP call to the API fail because the API process serving it went away (dropped
+    connection, refused while it restarts, read cut off) rather than because of an answer?"""
+    try:
+        import httpx
+    except ImportError:  # pragma: no cover - the worker image ships httpx
+        return False
+    return isinstance(error, (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError,
+                              httpx.ConnectError))
+
+
 # Claims frozen / missing host task: the code-task run is already terminal.
 # Raising here would fail() the job into the DLQ. Complete instead.
 SANDBOX_FAIL_CLOSED_REASON_CODES = frozenset(
@@ -937,9 +948,20 @@ def execute_job(job: LeasedJob, client: ControlPlaneClient) -> dict[str, Any]:
         # Send the lease token so the pipeline can FENCE its writes: a worker whose lease
         # was reclaimed must not be able to mutate the run any more. Without this the
         # pipeline has no way to know which execution it is.
-        result = client.run_code_task({"run_id": job.payload["run_id"],
-                                       "fencing_token": job.lease_token,
-                                       "job_id": job.id})
+        try:
+            result = client.run_code_task({"run_id": job.payload["run_id"],
+                                           "fencing_token": job.lease_token,
+                                           "job_id": job.id})
+        except Exception as error:  # noqa: BLE001
+            if api_process_lost(error):
+                # The API process running this build went away mid-request (a worker replaced,
+                # the API restarted). That is not the build failing: the attempt is redelivered
+                # and the API resumes it (run_liveness.run_once takes over a dead executor's
+                # claim; recorded stages are not repeated). Bounded by the job's max_attempts.
+                raise RetryableJobError(
+                    f"the API process running this build went away ({error}); "
+                    "the build resumes on the next attempt") from error
+            raise
         if result.get("status") == "failed":
             # Host 404 / claims frozen already marked the run failed. Completing
             # the job avoids a retry loop that deadletters the same 422.
