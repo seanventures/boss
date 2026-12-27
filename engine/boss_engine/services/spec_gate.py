@@ -24,6 +24,8 @@ from typing import Any, Optional
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
+from .core import emit_event
+
 #: Where the mark lives on the decision's recommendation.
 SKIPPED_KEY = "spec_gate_skipped"
 
@@ -73,6 +75,117 @@ def workflow_build_for_prd(connection: Connection, decision_id: str,
     if not _builds(connection, run_id):
         return None
     return {"workflow_run_id": run_id, "build": run_build(connection, run_id)}
+
+
+def _incremental_build_version_id(connection: Connection, project_id: str) -> Optional[str]:
+    """The published version of the `incremental_build` catalogue workflow for this project —
+    the version `workflows.start_run` would start, mirroring the lookup the catalogue itself
+    uses to repoint a mapping (workflow_catalogue._repoint_default)."""
+    row = connection.execute(text(
+        "SELECT v.id FROM workflow_versions v "
+        "  JOIN workflow_definitions d ON d.id = v.workflow_definition_id "
+        " WHERE v.project_id = :p AND d.workflow_key = 'incremental_build' "
+        "   AND v.status = 'published' "
+        " ORDER BY (v.id = d.active_version_id) DESC, v.created_at DESC LIMIT 1"),
+        {"p": project_id}).first()
+    return str(row[0]) if row else None
+
+
+def staged_plan_for_decision(connection: Connection, decision_row: dict[str, Any],
+                             recommendation: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Parse this PRD decision's plan ONCE, at approval, and route on its stage count.
+
+    - unreadable (`parse_stage_plan` returns a question) -> the question is recorded on the
+      decision and nothing starts.
+    - over `staged_build_max_stages` -> a refusal naming the ceiling is recorded and nothing
+      starts.
+    - exactly 1 stage -> None, so the caller falls through to today's single-code-task /
+      decomposed-build routing unchanged.
+    - 2 or more stages -> a staged `incremental_build` run is started (idempotently, keyed on
+      this decision), seeded with the plan already parsed here (`stage_plan` on the run's
+      input) so the run's own `spec_review` never re-parses the PRD or re-convenes a meeting.
+    """
+    from . import prd_stage_plan
+    from ..config import get_settings
+
+    settings = get_settings()
+    if not getattr(settings, "staged_build_enabled", True):
+        return None  # staged routing off at the install level -> today's routing unchanged
+
+    args = recommendation.get("args") or {}
+    prd_markdown = str(args.get("markdown") or "")
+    decision_id = str(decision_row["id"])
+    project_id = decision_row["project_id"]
+    task_id = decision_row.get("task_id")
+
+    plan = prd_stage_plan.parse_stage_plan(prd_markdown)
+    if plan.question:
+        connection.execute(text(
+            "UPDATE decisions SET resolution_note = CONCAT_WS(E'\\n\\n', "
+            "NULLIF(resolution_note, ''), CAST(:why AS TEXT)), updated_at = now() "
+            "WHERE id = :d"), {"d": decision_id, "why": plan.question[:1000]})
+        emit_event(connection, project_id, "code_task.not_started", "system", "task",
+                   str(task_id or ""), {"decision_id": decision_id,
+                                        "reason": "staged_plan_unreadable",
+                                        "question": plan.question})
+        return {"question": plan.question}
+
+    ceiling = int(getattr(settings, "staged_build_max_stages", 20) or 20)
+    refusal = prd_stage_plan.enforce_ceiling(len(plan.stages), ceiling)
+    if refusal:
+        connection.execute(text(
+            "UPDATE decisions SET resolution_note = CONCAT_WS(E'\\n\\n', "
+            "NULLIF(resolution_note, ''), CAST(:why AS TEXT)), updated_at = now() "
+            "WHERE id = :d"), {"d": decision_id, "why": refusal[:1000]})
+        emit_event(connection, project_id, "code_task.not_started", "system", "task",
+                   str(task_id or ""), {"decision_id": decision_id,
+                                        "reason": "staged_plan_over_ceiling",
+                                        "refusal": refusal})
+        return {"refusal": refusal}
+
+    if len(plan.stages) < 2:
+        return None
+
+    version_id = _incremental_build_version_id(connection, project_id)
+    if not version_id:
+        refusal = (f"This PRD's plan has {len(plan.stages)} stages, but this project has no "
+                   "staged build workflow installed to run them — approving starts nothing.")
+        connection.execute(text(
+            "UPDATE decisions SET resolution_note = CONCAT_WS(E'\\n\\n', "
+            "NULLIF(resolution_note, ''), CAST(:why AS TEXT)), updated_at = now() "
+            "WHERE id = :d"), {"d": decision_id, "why": refusal[:1000]})
+        emit_event(connection, project_id, "code_task.not_started", "system", "task",
+                   str(task_id or ""), {"decision_id": decision_id,
+                                        "reason": "staged_workflow_not_installed",
+                                        "refusal": refusal})
+        return {"refusal": refusal}
+
+    from . import workflows
+
+    stage_plan_payload = {
+        "source": plan.source,
+        "stages": [{"index": s.index, "title": s.title, "scope": s.scope,
+                   "acceptance_tests": s.acceptance_tests, "dependencies": s.dependencies}
+                  for s in plan.stages],
+    }
+    title_raw = str(args.get("title") or "Staged build")
+    title = title_raw[5:].strip() if title_raw.startswith("PRD: ") else title_raw
+    run_input = {
+        "title": title,
+        "directive": prd_markdown or f"Implement the approved staged plan: {title}",
+        "stage_plan": stage_plan_payload,
+        **({"repository": args["repository"]} if args.get("repository") else {}),
+    }
+    run = workflows.start_run(
+        connection, project_id=project_id, actor="system", input_data=run_input,
+        dedupe_key=f"prd-staged:{decision_id}",
+        workflow_version_id=version_id, selector_kind=None, selector_value=None)
+    emit_event(connection, project_id, "code_task.staged_run_started", "system", "workflow_run",
+               str(run.get("id") or ""), {"decision_id": decision_id,
+                                          "workflow_run_id": run.get("id"),
+                                          "stage_count": len(plan.stages),
+                                          "duplicate": bool(run.get("duplicate"))})
+    return {"workflow_run_id": run.get("id"), "stage_count": len(plan.stages)}
 
 
 def skipped_sentence(build_run_id: str) -> str:
