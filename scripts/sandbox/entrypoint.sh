@@ -199,8 +199,13 @@ fence_network() {
     echo ":BOSS_SANDBOX_LO - [0:0]"
     echo ":BOSS_SANDBOX_LO_REPLY - [0:0]"
     if [ "$family" = "ipv4" ]; then
-      echo "-A BOSS_SANDBOX_LO -o lo -d 127.0.0.11/32 -p udp --dport 53 -j ACCEPT"
-      echo "-A BOSS_SANDBOX_LO -o lo -d 127.0.0.11/32 -p tcp --dport 53 -j ACCEPT"
+      # Docker's embedded DNS: its nat OUTPUT rules (DOCKER_OUTPUT) DNAT 127.0.0.11:53 to a random
+      # high port BEFORE this filter chain sees the packet, so `--dport 53` never matches and every
+      # name lookup from a sandbox uid fails (EAI_AGAIN). Match the connection's ORIGINAL
+      # destination instead: only what was sent to 127.0.0.11:53 passes, never the high port
+      # itself. It also matches when nothing DNATs (the original and the seen tuple are equal).
+      echo "-A BOSS_SANDBOX_LO -o lo -d 127.0.0.11/32 -p udp -m conntrack --ctorigdst 127.0.0.11 --ctorigdstport 53 -j ACCEPT"
+      echo "-A BOSS_SANDBOX_LO -o lo -d 127.0.0.11/32 -p tcp -m conntrack --ctorigdst 127.0.0.11 --ctorigdstport 53 -j ACCEPT"
     fi
     if [ -n "$lo_proxy_ports" ]; then
       echo "-A BOSS_SANDBOX_LO -o lo -d $lo_dst -p tcp --dport $lo_proxy_ports -j ACCEPT"

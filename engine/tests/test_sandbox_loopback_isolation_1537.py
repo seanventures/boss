@@ -107,8 +107,12 @@ def _run_fence_capture(tmp_path: Path, *, extra_env: Optional[dict[str, str]] = 
 
 
 def _eval_lo_chain(restore_lines: list[str], *, uid: int, dst_ip: str, proto: str, dport: int,
-                   ctstate: str = "NEW") -> tuple[str, Optional[int]]:
+                   ctstate: str = "NEW", orig_dport: Optional[int] = None) -> tuple[str, Optional[int]]:
     """Evaluate a NEW loopback packet against the rendered BOSS_SANDBOX_LO chain.
+
+    `dport` is the port the filter table sees (after nat OUTPUT, e.g. Docker's embedded-DNS
+    DNAT of 127.0.0.11:53 to a high port); `orig_dport` the port the process sent to (the
+    conntrack original tuple, `--ctorigdstport`). Without a DNAT the two are the same.
 
     Returns (verdict, connmark) where verdict is 'ACCEPT' or 'REJECT' and connmark is the
     CONNMARK value stamped (or None if unmarked).
@@ -146,6 +150,9 @@ def _eval_lo_chain(restore_lines: list[str], *, uid: int, dst_ip: str, proto: st
                     break
             if not matched_port:
                 continue
+        m_orig = re.search(r"--ctorigdstport (\d+)", line)
+        if m_orig and int(m_orig.group(1)) != (dport if orig_dport is None else orig_dport):
+            continue
         m_ct = re.search(r"--ctstate (\S+)", line)
         if m_ct and ctstate not in m_ct.group(1).split(","):
             continue
@@ -304,10 +311,23 @@ def test_concurrent_runs_loopback_rules_isolate_peers_and_control_plane(tmp_path
         v_udp, _ = _eval_lo_chain(rules, uid=uid_a, dst_ip=lo_ip, proto="udp", dport=range_a[0])
         assert v_udp == "REJECT", family_name
 
-    # 7. Docker embedded DNS (127.0.0.11:53) is permitted on IPv4; other ports on 127.0.0.11 or
-    #    other 127.0.0.0/8 addresses (e.g. 127.0.0.2) are rejected.
-    assert _eval_lo_chain(res["v4_restore"], uid=uid_a, dst_ip="127.0.0.11", proto="udp", dport=53)[0] == "ACCEPT"
-    assert _eval_lo_chain(res["v4_restore"], uid=uid_a, dst_ip="127.0.0.11", proto="tcp", dport=53)[0] == "ACCEPT"
+    # 7. Docker embedded DNS (127.0.0.11:53) is permitted on IPv4 — as the filter table really
+    #    sees it, after Docker's nat OUTPUT DNAT to a high port (udp ~39055, tcp ~44301), and
+    #    without a DNAT. The high port itself, other ports on 127.0.0.11 and other 127.0.0.0/8
+    #    addresses (e.g. 127.0.0.2) are rejected. The real-kernel proof is
+    #    test_sandbox_dns_through_docker_embedded_dns.py.
+    for proto, high in (("udp", 39055), ("tcp", 44301)):
+        assert _eval_lo_chain(res["v4_restore"], uid=uid_a, dst_ip="127.0.0.11", proto=proto,
+                              dport=high, orig_dport=53)[0] == "ACCEPT", proto
+        assert _eval_lo_chain(res["v4_restore"], uid=uid_a, dst_ip="127.0.0.11", proto=proto,
+                              dport=53)[0] == "ACCEPT", proto
+        assert _eval_lo_chain(res["v4_restore"], uid=uid_a, dst_ip="127.0.0.11", proto=proto,
+                              dport=high)[0] == "REJECT", f"{proto}: the DNAT target port itself"
+    # A DNS allowance keyed on the post-NAT `--dport 53` never matches under Docker (the bug that
+    # left every sandboxed build without name resolution); it must be on the original tuple.
+    for line in res["v4_restore"]:
+        if "127.0.0.11" in line and "-j ACCEPT" in line:
+            assert "--ctorigdstport 53" in line and "--dport" not in line, line
     assert _eval_lo_chain(res["v4_restore"], uid=uid_a, dst_ip="127.0.0.11", proto="tcp", dport=8000)[0] == "REJECT"
     assert _eval_lo_chain(res["v4_restore"], uid=uid_a, dst_ip="127.0.0.2", proto="tcp", dport=range_a[0])[0] == "REJECT"
 
