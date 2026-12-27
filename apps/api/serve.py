@@ -289,6 +289,12 @@ WORKER_HUNG_SECONDS = 600.0
 SUPERVISOR_GAP_SECONDS = 30.0
 
 
+def _clock() -> float:
+    import time
+
+    return time.monotonic()
+
+
 def worker_hung_seconds(environ=None) -> float:
     import os
 
@@ -304,11 +310,9 @@ def patient_is_alive(self, timeout: float = 5) -> bool:  # noqa: ARG001 - uvicor
     """uvicorn's Process.is_alive, without the 5-second death sentence: dead means EXITED, or
     silent for worker_hung_seconds() while the supervisor itself kept running. Never blocks the
     supervisor (one ping outstanding at a time, answers read when they are there)."""
-    import time
-
     if not self.process.is_alive():
         return False
-    now = time.monotonic()
+    now = _clock()
     last_check = getattr(self, "_boss_last_check", None)
     if last_check is None or now - last_check > SUPERVISOR_GAP_SECONDS:
         self._boss_last_answer = now  # first look, or the supervisor was frozen too

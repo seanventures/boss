@@ -27,7 +27,6 @@ import subprocess
 import sys
 import textwrap
 import time
-import urllib.request
 from multiprocessing import Pipe
 from pathlib import Path
 
@@ -59,7 +58,7 @@ class _Worker:
 
 def _clock(monkeypatch, start=1000.0):
     now = [start]
-    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(serve, "_clock", lambda: now[0])
     return now
 
 
@@ -147,14 +146,16 @@ _APP = textwrap.dedent('''
 
 _RUNNER = textwrap.dedent('''
     import sys
-    sys.path.insert(0, sys.argv[1])
-    sys.path.insert(0, sys.argv[2])
-    if sys.argv[4] == "patient":
-        from apps.api.serve import install_patient_supervisor
-        install_patient_supervisor()
-    import uvicorn
-    uvicorn.run("stall_app:app", host="127.0.0.1", port=int(sys.argv[3]), workers=2,
-                log_level="info")
+
+    if __name__ == "__main__":  # the spawned workers re-import this file
+        sys.path.insert(0, sys.argv[1])
+        sys.path.insert(0, sys.argv[2])
+        if sys.argv[4] == "patient":
+            from apps.api.serve import install_patient_supervisor
+            install_patient_supervisor()
+        import uvicorn
+        uvicorn.run("stall_app:app", host="127.0.0.1", port=int(sys.argv[3]), workers=2,
+                    log_level="info", app_dir=sys.argv[1])
 ''')
 
 
@@ -165,11 +166,11 @@ def _free_port() -> int:
 
 
 def _children(pid: int) -> set[int]:
-    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,command="], capture_output=True,
+    out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,ppid=,command="], capture_output=True,
                          text=True).stdout
     return {int(p) for p, pp, cmd in (line.split(None, 2) for line in out.splitlines()
                                       if len(line.split(None, 2)) == 3)
-            if int(pp) == pid and "multiprocessing" in cmd}
+            if int(pp) == pid and "spawn_main" in cmd}
 
 
 def _supervised(tmp_path, mode: str):
@@ -183,15 +184,17 @@ def _supervised(tmp_path, mode: str):
     end = time.monotonic() + 60
     while time.monotonic() < end:
         try:
-            urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=1).read()
+            # no proxy from the environment: the request must reach these workers
+            httpx.get(f"http://127.0.0.1:{port}/", timeout=1, trust_env=False)
             kids = _children(proc.pid)
             if len(kids) == 2:
                 return proc, kids, tmp_path / f"{mode}.log"
-        except OSError:
+        except (OSError, httpx.HTTPError):
             pass
         time.sleep(0.2)
     proc.kill()
-    raise AssertionError("uvicorn did not start 2 workers")
+    raise AssertionError("uvicorn did not start 2 workers: "
+                         + (tmp_path / f"{mode}.log").read_text()[-2000:])
 
 
 def _stall(pid: int, seconds: float) -> None:
@@ -199,7 +202,10 @@ def _stall(pid: int, seconds: float) -> None:
     try:
         time.sleep(seconds)
     finally:
-        os.kill(pid, signal.SIGCONT)
+        try:
+            os.kill(pid, signal.SIGCONT)
+        except ProcessLookupError:
+            pass  # killed while stopped: uvicorn's own rule
 
 
 def _stop(proc) -> None:
