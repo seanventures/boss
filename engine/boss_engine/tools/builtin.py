@@ -1748,9 +1748,10 @@ def _register_write_tools(reg: ToolRegistry) -> None:
         from .registry import trusted_step_arg
 
         _request = (cts.change_request(args.get("instructions") or "", title=args.get("title"),
-                                       actor=actor)
+                                       criteria=args.get("acceptance_criteria"), actor=actor)
                     if trusted_step_arg("person_request") is True
-                    and str(args.get("instructions") or "").strip()
+                    and (str(args.get("instructions") or "").strip()
+                         or [c for c in (args.get("acceptance_criteria") or []) if str(c).strip()])
                     else None)
         result = cts.retry_code_task(
             ctx.engine, ctx.settings, ctx.jobs, args["run_id"],
