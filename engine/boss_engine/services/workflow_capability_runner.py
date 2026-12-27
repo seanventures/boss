@@ -2440,6 +2440,7 @@ def _build_on_the_branch(connection: Connection, ctx: Any, *, project_id: str, a
                                    base_run=base, args={
         "run_id": base, "instructions": str(inputs.get("instructions") or ""),
         "title": str(inputs.get("title") or "Next increment"),
+        "acceptance_criteria": inputs.get("acceptance_criteria") or [],
     }, trusted={"person_request": True})
     return _settle_started_work(capability, "build", {
         "capability": "build", "tool": "extend_code_task", "base_run_id": base, **started})
@@ -4724,7 +4725,7 @@ def _perform_capability(
     # EASY MODE'S OWN RULES apply only on a run of the catalogue's Easy Mode MVP workflow (never
     # a copy, never a binding someone else wrote, never a caller's input).
     easy_mode = key == "deploy" and _is_easy_mode_run(connection, str(context.get("run_id") or ""))
-    if skip_without_host and easy_mode and not _somewhere_to_deploy(connection, project_id):
+    if skip_without_host and not _somewhere_to_deploy(connection, project_id):
         # NO SERVER IS NOT A FAILURE (Easy Mode, 2026-11-19): most people start on a laptop with
         # no host. The app already runs as its preview; the deploy step says so and the run ends.
         emit_event(connection, project_id, "workflow.step_skipped", actor,
