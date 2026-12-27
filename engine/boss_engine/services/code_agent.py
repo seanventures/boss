@@ -36,6 +36,7 @@ from .repo_files import MAX_SCAN_BYTES, RepoFileRefused, RepoFiles
 from .agent_turns import StreamParser, capture_enabled, parse_stream
 from .llm_telemetry import get_llm_context, record_agent_turns, record_llm_call
 from . import harness_failures
+from . import stage_prompt_budget
 from .engine_contract import PARTIAL_SUBTYPES, EngineCapabilities, partial_stop_reason
 
 
@@ -991,6 +992,16 @@ def build_repo_context(
     )
 
 
+class ContextOverflowError(RuntimeError):
+    """The engine said the conversation no longer fits its context ("Prompt is too long").
+    A RuntimeError, so callers that treat any engine failure as one keep working; run_role
+    catches it first and compacts (stage_prompt_budget)."""
+
+    def __init__(self, message: str, *, session_id: Optional[str] = None):
+        super().__init__(message)
+        self.session_id = session_id
+
+
 class CodeAgent(Protocol):
     def run(
         self, spec: CodeTaskSpec, repo: RepoContext, sandbox: EphemeralSandbox
@@ -1603,6 +1614,13 @@ class ClaudeCodeAgent:
                 if reason or subtype:
                     detail = " — ".join(p for p in (subtype, reason[:220]) if p)
             last_error = f"claude code agent exited {proc.returncode}: {detail}"
+            if stage_prompt_budget.is_context_overflow(detail):
+                # THE CONTEXT IS FULL — not a harness failure and not a verdict on the work: the
+                # engine's "success — Prompt is too long" (crun_d5cae457). Raised as its own class
+                # so run_role compacts and retries once instead of failing the run.
+                raise ContextOverflowError(
+                    last_error,
+                    session_id=(data or {}).get("session_id") if isinstance(data, dict) else None)
             if capturing and data is None:
                 # Non-zero exit AND nothing parseable — which is what a CLI that rejects
                 # `--output-format stream-json` looks like. Every other failure mode still
@@ -1702,18 +1720,33 @@ class ClaudeCodeAgent:
         across roles, which would break reviewer independence."""
         if getattr(self, "redact", False):  # data-boundary: mask PII for restricted tasks
             prompt = _redact_pii(prompt)[0]
+        # EVERY STAGE PROMPT FITS ITS BUDGET (stage_prompt_budget): the one choke point every
+        # stage — design, write_tests, implement, repair, review — passes through. Under budget
+        # nothing changes (the shared cached prefix stays byte-identical).
+        prompt, _fitted = stage_prompt_budget.fit(prompt)
+        if _fitted:
+            _log.warning("stage prompt compacted to fit the context budget: %s", _fitted)
         started = time.monotonic()
-        try:
+
+        def _call(p: str, sid: Optional[str]) -> dict:
             # A read-only role IS the review seat — it judges, it does not write. That is
             # exactly the distinction the stray-process reaper needs and could not make from a
             # command line: a writing agent must never be reaped as though it were a reviewer.
-            data = self._invoke(prompt, cwd, read_only=read_only, model=model,
-                                resume_session_id=resume_session_id, max_turns=max_turns,
-                                fork_session=bool(fork_session and resume_session_id),
+            return self._invoke(p, cwd, read_only=read_only, model=model,
+                                resume_session_id=sid, max_turns=max_turns,
+                                fork_session=bool(fork_session and sid),
                                 seat=("review" if read_only else "agent"),
                                 parallel_agents=0 if read_only else int(parallel_agents or 0),
                                 **({"max_budget_usd": max_budget_usd}
                                    if max_budget_usd is not None else {}))
+
+        try:
+            try:
+                data = _call(prompt, resume_session_id)
+            except ContextOverflowError as overflow:
+                # A FULL CONTEXT IS COMPACTED, NOT A FAILED RUN — one retry, then the verdict.
+                data, prompt, resume_session_id = self._after_overflow(
+                    overflow, prompt, resume_session_id, cwd, model=model, call=_call)
         except Exception as exc:
             failed_model = model or getattr(self.settings, "claude_cli_model", None) or ""
             record_llm_call(engine_name=self.engine, usage={"model": failed_model},
@@ -1747,6 +1780,35 @@ class ClaudeCodeAgent:
             **({"budget_ceiling_usd": float(max_budget_usd)}
                if max_budget_usd is not None else {}),
         }
+
+    def _after_overflow(self, overflow, prompt: str, resume_session_id: Optional[str], cwd,
+                        *, model: Optional[str], call) -> tuple[dict, str, Optional[str]]:
+        """ONE retry after the engine said the context is full. Returns (data, prompt, session).
+
+        * A RESUMED session (a repair continuing its own conversation) holds history BOSS
+          cannot re-send: the engine's own compaction (`/compact` on that session) shrinks it,
+          and the same short follow-up is asked once more on the compacted session.
+        * A FRESH session overflowed on what BOSS sent: the prompt is compacted to the tighter
+          retry budget and the stage runs once more in a new session, told that the tree may
+          already hold the first session's edits.
+
+        A second overflow (or a failed compaction) raises ContextOverflowError — a RuntimeError,
+        so every caller's existing fallback (a resume failure starts cold) still applies."""
+        _log.warning("engine context full (%s); compacting and retrying once", overflow)
+        if resume_session_id:
+            try:
+                compacted = self._invoke("/compact", cwd, model=model,
+                                         resume_session_id=resume_session_id, max_turns=1,
+                                         seat="agent")
+            except Exception as exc:  # noqa: BLE001 — the caller's cold fallback takes over
+                raise ContextOverflowError(
+                    f"{overflow} (the session could not be compacted: {exc})",
+                    session_id=resume_session_id) from exc
+            sid = str(compacted.get("session_id") or resume_session_id)
+            return call(prompt, sid), prompt, sid
+        retry_prompt, _ = stage_prompt_budget.fit(prompt, retry=True)
+        retry_prompt = retry_prompt + stage_prompt_budget.retry_note()
+        return call(retry_prompt, None), retry_prompt, None
 
     def _plain_adapter(self, model: Optional[str]):
         """The lean one-shot backend `run_plain` answers on: `claude -p` with its own short

@@ -37,6 +37,7 @@ from typing import Any, Callable, Optional, Sequence
 from . import build_budget as _build_budget
 from . import lineage_cap as _lineage_cap
 from . import brief_items as _brief_items
+from . import stage_prompt_budget as _prompt_budget
 from . import brief_tests as _brief_tests
 from . import input_fidelity as _input_fidelity
 from .work_hold import PauseAtCheckpoint as _PauseAtCheckpoint
@@ -2996,7 +2997,10 @@ def app_scope_rule(scope: Optional[str], prompt: str) -> str:
 
 
 def _impl_prompt(title, instructions, test_files, test_cmd, *, criteria=(), iac=False, ui=False, app_root=None):
-    tf = ", ".join(test_files) or "(the test files in this repo)"
+    # NAMED, NOT DUMPED (stage_prompt_budget): a repair whose existing suite stood as the oracle
+    # listed all 4,833 of BOSS's own test paths here — a 332 KB prompt the engine refused as
+    # "Prompt is too long" (crun_d5cae457, crun_a5606fe4). A long set is summarised by directory.
+    tf = _prompt_budget.name_files(test_files) or "(the test files in this repo)"
     scope = (
         f"- Work ONLY under `{app_root}/`. Do not edit sibling apps.\n"
         if app_root else ""
@@ -3281,8 +3285,20 @@ def _repair_prompt(base_prompt: str, evidence: str, attempt: int) -> str:
         "Your previous attempt did NOT pass BOSS's authoritative check (BOSS ran the tests "
         "itself; the agent's self-report is not trusted). The tests are FROZEN and correct — "
         "do NOT edit, delete, or weaken any test file. Fix ONLY the implementation. Concrete "
-        f"evidence from the failed check:\n{evidence}\n"
+        f"evidence from the failed check:\n{_carried(evidence)}\n"
     )
+
+
+def _carried(material) -> str:
+    """Evidence, findings or a handoff carried from one stage into another, within its share of
+    the stage budget (stage_prompt_budget): long lists keep head and tail, long output is
+    trimmed with the cut named. Deterministic, so a resumed session sees the same bytes."""
+    return _prompt_budget.compact(_prompt_budget.cap_lists(str(material or "")),
+                                  CARRIED_MATERIAL_CHARS)[0]
+
+
+#: The most characters of evidence / review findings one fix prompt carries (~10k tokens).
+CARRIED_MATERIAL_CHARS = 30_000
 
 
 def _json_dumps(value) -> str:
@@ -3862,7 +3878,7 @@ def _targeted_fix_prompt(findings: str, round_i: int) -> str:
         "refactor unrelated code, do NOT touch any test file, and keep every "
         "currently-passing behavior intact. Run the tests to confirm they still pass, "
         "then end with a one-line summary of what you fixed.\n\n"
-        f"{findings}\n"
+        f"{_carried(findings)}\n"
     )
 
 
@@ -3875,7 +3891,7 @@ def _repair_resume_prompt(evidence: str, attempt: int) -> str:
         "Your implementation did NOT pass BOSS's authoritative check (BOSS ran the tests "
         "itself; your self-report is not trusted). The tests are FROZEN and correct — do "
         "NOT edit, delete, or weaken any test file. Fix ONLY the implementation. Concrete "
-        f"evidence from the failed check:\n{evidence}\n"
+        f"evidence from the failed check:\n{_carried(evidence)}\n"
     )
 
 
@@ -3935,7 +3951,7 @@ def _cross_run_resume_prompt(evidence: str, attempt: int) -> str:
         "turn). The tests are FROZEN and correct — do NOT edit, delete, or weaken any test "
         "file. Address EVERY finding below with the smallest correct change, run the tests, and "
         "end with a one-line summary of what you fixed.\n"
-        f"The findings:\n{evidence}\n"
+        f"The findings:\n{_carried(evidence)}\n"
     )
 
 
