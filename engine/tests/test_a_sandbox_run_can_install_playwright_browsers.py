@@ -46,8 +46,7 @@ def _ident(tmp_path: Path) -> sandbox_identity.SandboxIdentity:
     ident = sandbox_identity.SandboxIdentity(key="run-g24", uid=61424, run_dir=tmp_path / "run")
     ident.run_dir.mkdir()
     for sub in (ident.home, ident.tmp, ident.browsers):   # what acquire() makes
-        sub.mkdir()
-        os.chmod(sub, 0o2777)
+        sub.mkdir(mode=0o700)       # this process plays both BOSS and the run: owner-only is enough
     return ident
 
 
@@ -56,13 +55,13 @@ def read_only(tmp_path):
     made: list[Path] = []
 
     def lock(path: Path) -> Path:
-        os.chmod(path, 0o555)
+        os.chmod(path, 0o500)       # not writable, as the shared cache is to a run uid
         made.append(path)
         return path
 
     yield lock
     for path in made:
-        os.chmod(path, 0o755)
+        os.chmod(path, 0o700)
 
 
 def test_a_run_installs_into_its_own_browsers_directory_not_the_shared_cache(tmp_path, read_only):
