@@ -45,6 +45,8 @@ MODE_ENV = "BOSS_SANDBOX_ISOLATION"
 HELPER_ENV = "BOSS_SANDBOX_HELPER"
 DEFAULT_HELPER = "/usr/local/libexec/boss/boss-sandbox-exec"
 RUN_ROOT_ENV = "BOSS_SANDBOX_RUN_ROOT"
+#: The run's own Playwright browsers directory under its run directory (browsers_env).
+BROWSERS_SUBDIR = "browsers"
 DEFAULT_RUN_ROOT = "/var/lib/boss/sandboxes"          # compiled into the helper
 SHIM_ROOT = "/run/boss-shim"                          # compiled into the helper
 UID_BASE = 61000
@@ -246,6 +248,11 @@ class SandboxIdentity:
         return self.run_dir / "tmp"
 
     @property
+    def browsers(self) -> Path:
+        """This run's own Playwright browsers directory (seed_browsers / browsers_env)."""
+        return self.run_dir / BROWSERS_SUBDIR
+
+    @property
     def loopback_port_range(self) -> Optional[tuple[int, int]]:
         """This run uid's allocated loopback TCP port slice (inclusive), matching entrypoint.sh."""
         return loopback_port_range_for_uid(self.uid)
@@ -291,6 +298,7 @@ class SandboxIdentity:
                     "LOGNAME": f"sbx{self.uid}", "XDG_CONFIG_HOME": f"{home}/.config",
                     "XDG_CACHE_HOME": f"{home}/.cache", "CLAUDE_CONFIG_DIR": f"{home}/.claude",
                     "npm_config_cache": f"{home}/.npm", "BOSS_SANDBOX_UID": str(self.uid)})
+        out.update(self.browsers_env(out))
         lo_range = None if self.sealed else self.loopback_port_range
         if lo_range is not None:
             out["BOSS_SANDBOX_LOOPBACK_PORT_START"] = str(lo_range[0])
@@ -374,6 +382,53 @@ class SandboxIdentity:
             no_proxy = "localhost,127.0.0.1,::1,api,egress"
             out["NO_PROXY"] = out["no_proxy"] = no_proxy
         return out
+
+    def browsers_env(self, env: Mapping[str, str]) -> dict[str, str]:
+        """PLAYWRIGHT_BROWSERS_PATH for this run: its OWN directory, holding links to every
+        browser in the install's shared cache — never the shared cache itself.
+
+        G24 (Marquee Retail, crun_8fe4d3f0): the run was pointed at BOSS's shared browser cache
+        (playwright_cache, 0755 boss — read-only to the run by design), and every
+        `playwright install` takes a lock INSIDE the browsers directory before it even checks
+        what is there: `EACCES: permission denied, mkdir '…/toolchain-cache/playwright/
+        __dirlock'`. So any install — BOSS's fallback, or the app's own test setup — failed,
+        cached browser or not. Now the run's directory is its own (made by acquire before any
+        of its code ran; writable to the run uid only): a cached browser is a link Playwright
+        sees as installed, an uncached one downloads into the run's directory, and the shared
+        cache stays BOSS's, unwritable to every run. Links are refreshed on every spawn, so a
+        browser BOSS cached mid-run (playwright_cache.ensure) is seen by the next command."""
+        shared = str(env.get("PLAYWRIGHT_BROWSERS_PATH") or "").strip()
+        if not shared or shared == "0" or self._inside(shared):
+            return {}
+        own = self.browsers
+        try:
+            st = os.lstat(own)
+        except OSError:
+            return {}       # a run acquired before this existed keeps its old path
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+            return {}       # never write into a directory the run could have swapped
+        try:
+            entries = [e for e in os.listdir(shared) if not e.startswith((".", "__"))]
+        except OSError:
+            entries = []
+        try:
+            fd = os.open(own, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError:
+            return {}
+        try:
+            for name in entries:
+                src = os.path.join(shared, name)
+                if not os.path.isdir(src):
+                    continue
+                try:
+                    os.symlink(src, name, dir_fd=fd)
+                except FileExistsError:
+                    pass        # linked already, or the run put its own download there
+                except OSError as exc:
+                    log.debug("sandbox %s: browser link %s not made: %s", self.key, name, exc)
+        finally:
+            os.close(fd)
+        return {"PLAYWRIGHT_BROWSERS_PATH": str(own)}
 
     def _inside(self, path: Any) -> bool:
         try:
@@ -547,7 +602,7 @@ def acquire(owner_id: str, *, project_id: Optional[str] = None,
         # files would be created world-writable meanwhile (process_umask guard test).
         ident.run_dir.mkdir(mode=0o700)
         os.chmod(ident.run_dir, 0o700)
-        for sub in (ident.home, ident.tmp):
+        for sub in (ident.home, ident.tmp, ident.browsers):
             sub.mkdir()
             os.chmod(sub, 0o2777)
         if seed_logins and not sealed:

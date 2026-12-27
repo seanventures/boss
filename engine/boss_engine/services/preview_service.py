@@ -1916,6 +1916,49 @@ class AppRun:
         return shlex.join(argv)
 
 
+def declared_app_run(workdir: Path, changed: Optional[list[str]] = None) -> Optional[AppRun]:
+    """What THE BUILD declared about running its app, or None: its boss.preview.command
+    (find_run_declaration), else the command for the app its boss.preview.app names. The first
+    answer of how_app_runs, and the one fact no folder a run happens to record may override.
+
+    G23 (Marquee Retail, crun_8fe4d3f0): the change declared a root boss.preview.command and
+    boss.preview.app = node:apps/web, and the run's stale app map named apps/api. The preview
+    asked local_preview_command, which went straight into the NAMED folder and ran
+    `@lumen/api dev` — `no_page_at_root`, twice — while how_app_runs, asked the same question,
+    answered with the declaration. Every start path now asks this first."""
+    # HOW THE BUILD SAID TO RUN IT beats everything, including which app BOSS derived: the
+    # build wrote the command and proved it served before it passed (find_run_declaration).
+    run_declaration = find_run_declaration(workdir, changed)
+    if run_declaration:
+        return AppRun(run_declared_command(*run_declaration, workdir=workdir), "declared",
+                      declared_in=run_declaration[0], declared_command=run_declaration[1])
+
+    # WHAT THE BUILD DECLARED BEATS ANYTHING INFERRED LATER. The build knew which app it
+    # produced; everything below is this function trying to work that out again from a
+    # repository that has gained apps since. Read the declaration first and skip the guessing.
+    #
+    # The same ownership rule as the run declaration: when the lineage is known, a
+    # boss.preview.app naming an app it never wrote is another app's (a root file merged in
+    # from elsewhere) and must not decide what this lineage runs — least of all at deploy,
+    # where an operator's app_entry hint rides in `changed` and the wrong app is served
+    # publicly.
+    declared = workdir / DECLARED_APP_FILE
+    if declared.is_file():
+        entry = parse_declared_app(declared.read_text(errors="ignore"))
+        owned = [_repo_rel(c) for c in (changed or []) if str(c).strip()]
+        if entry and owned and not _entry_is_the_lineages(entry, owned):
+            entry = None
+        if entry:
+            command = command_for_entry(workdir, entry[0], entry[1])
+            if command:
+                return AppRun(command, "derived", entry)
+            logger.warning(
+                "preview: build declared %s:%s but no command could be built for it — "
+                "falling back to detection", *entry)
+
+    return None
+
+
 def how_app_runs(workdir: Path, changed: Optional[list[str]] = None, *,
                  app_map: Any = None, require_map: bool = False) -> Optional[AppRun]:
     """THE answer to "what command runs this lineage's app". Every runner asks this function.
@@ -1980,35 +2023,9 @@ def how_app_runs(workdir: Path, changed: Optional[list[str]] = None, *,
             scoped_entry = (scoped_entry[0], val)
         return AppRun(inner_cmd, inner.source, scoped_entry, declared_in=declared_in,
                       declared_command=inner.declared_command)
-    # HOW THE BUILD SAID TO RUN IT beats everything, including which app BOSS derived: the
-    # build wrote the command and proved it served before it passed (find_run_declaration).
-    run_declaration = find_run_declaration(workdir, changed)
-    if run_declaration:
-        return AppRun(run_declared_command(*run_declaration, workdir=workdir), "declared",
-                      declared_in=run_declaration[0], declared_command=run_declaration[1])
-
-    # WHAT THE BUILD DECLARED BEATS ANYTHING INFERRED LATER. The build knew which app it
-    # produced; everything below is this function trying to work that out again from a
-    # repository that has gained apps since. Read the declaration first and skip the guessing.
-    #
-    # The same ownership rule as the run declaration: when the lineage is known, a
-    # boss.preview.app naming an app it never wrote is another app's (a root file merged in
-    # from elsewhere) and must not decide what this lineage runs — least of all at deploy,
-    # where an operator's app_entry hint rides in `changed` and the wrong app is served
-    # publicly.
-    declared = workdir / DECLARED_APP_FILE
-    if declared.is_file():
-        entry = parse_declared_app(declared.read_text(errors="ignore"))
-        owned = [_repo_rel(c) for c in (changed or []) if str(c).strip()]
-        if entry and owned and not _entry_is_the_lineages(entry, owned):
-            entry = None
-        if entry:
-            command = command_for_entry(workdir, entry[0], entry[1])
-            if command:
-                return AppRun(command, "derived", entry)
-            logger.warning(
-                "preview: build declared %s:%s but no command could be built for it — "
-                "falling back to detection", *entry)
+    declared = declared_app_run(workdir, changed)
+    if declared is not None:
+        return declared
 
     app_rel = "."
     # REFUSE, DO NOT FALL BACK TO THE ROOT: an AmbiguousAppError propagates. Swallowing it
@@ -2114,6 +2131,14 @@ def local_preview_command(workdir: Path, changed: Optional[list[str]] = None,
         from .app_root import home_on_tree
 
         rel = home_on_tree(workdir, rel) or None
+    # WHAT THE BUILD DECLARED OUTRANKS THE FOLDER A RUN RECORDED (G23). The named folder comes
+    # from the run's context (its app map, app_dir), which can be stale: a lineage that added a
+    # web app and declared it was previewed as the API the map still named. how_app_runs puts
+    # the declaration first; so does every start path through here.
+    declared = declared_app_run(workdir, changed)
+    if declared is not None and declared.command:
+        logger.info("preview: running the %s command %s", declared.source, declared.command)
+        return declared.command
     app = workdir / rel if rel else None
     if rel and app is not None and (app / "package.json").is_file():
         command = _detect_command(app, _changed_inside(changed, rel))

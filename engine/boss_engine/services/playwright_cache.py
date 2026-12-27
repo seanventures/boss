@@ -78,18 +78,38 @@ def browsers_dir(*, create: bool = True) -> Optional[Path]:
         return None
 
 
+#: How far up from the app folder Node's own resolution is followed for an installed Playwright.
+_MAX_HOIST_LEVELS = 6
+
+
 def project_version(app_dir: Any) -> Optional[str]:
     """The Playwright version the app's tests run, from its installed packages (data only, never
-    executed). None when it has none, or when the value is not a plain version."""
+    executed). None when it has none, or when the value is not a plain version.
+
+    WHERE NODE FINDS IT, NOT ONLY THE APP FOLDER (G24). An npm/pnpm/yarn workspace hoists
+    `@playwright/test` to the workspace root's node_modules, so `apps/web/node_modules` has none
+    and the app's `playwright` still runs it. Asked only about the app folder, Marquee Retail's
+    apps/web answered None ("no Playwright version found in the app's node_modules"), the shared
+    cache was never consulted — though it held that very version — and the build installed the
+    browser itself. The parents are read the way Node resolves a package, up to the repository
+    (the first folder with `.git`) and never more than a few levels."""
     base = Path(app_dir)
-    for pkg in ("@playwright/test", "playwright"):
+    for _ in range(_MAX_HOIST_LEVELS + 1):
+        for pkg in ("@playwright/test", "playwright"):
+            try:
+                raw = json.loads((base / "node_modules" / pkg / "package.json").read_text("utf-8"))
+            except (OSError, ValueError):
+                continue
+            version = raw.get("version") if isinstance(raw, dict) else None
+            if isinstance(version, str) and _VERSION.match(version):
+                return version
         try:
-            raw = json.loads((base / "node_modules" / pkg / "package.json").read_text("utf-8"))
-        except (OSError, ValueError):
-            continue
-        version = raw.get("version") if isinstance(raw, dict) else None
-        if isinstance(version, str) and _VERSION.match(version):
-            return version
+            at_repo_root = (base / ".git").exists()
+        except OSError:
+            at_repo_root = True
+        if at_repo_root or base.parent == base:
+            break
+        base = base.parent
     return None
 
 
