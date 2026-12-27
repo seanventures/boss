@@ -277,12 +277,71 @@ def connection_environment(environ: dict, served: int) -> dict[str, str]:
     return {**sized, "BOSS_API_SERVED_WORKERS": str(served)}
 
 
+#: How long a LIVE worker process may go without answering the supervisor before it is treated
+#: as hung and replaced. uvicorn's own rule is 5 seconds, then SIGKILL: a host that stalls for 5 s
+#: (swap exhausted, an IO stall, a laptop's Docker VM catching up after sleep) killed a worker
+#: that was serving hour-long builds in its request threads, and every build it held died with
+#: "Server disconnected without sending a response" (crun_8ccd3707, crun_897c8acf, 2026-12-27).
+#: BOSS_API_WORKER_HUNG_SECONDS overrides it; a worker that has EXITED is replaced at once.
+WORKER_HUNG_SECONDS = 600.0
+#: A gap this long between two supervisor checks means the supervisor itself was frozen (the
+#: same stall), so a missing answer across it is no evidence against the worker.
+SUPERVISOR_GAP_SECONDS = 30.0
+
+
+def worker_hung_seconds(environ=None) -> float:
+    import os
+
+    raw = (environ if environ is not None else os.environ).get("BOSS_API_WORKER_HUNG_SECONDS")
+    try:
+        value = float(raw) if raw not in (None, "") else WORKER_HUNG_SECONDS
+    except ValueError:
+        value = WORKER_HUNG_SECONDS
+    return max(10.0, value)
+
+
+def patient_is_alive(self, timeout: float = 5) -> bool:  # noqa: ARG001 - uvicorn's signature
+    """uvicorn's Process.is_alive, without the 5-second death sentence: dead means EXITED, or
+    silent for worker_hung_seconds() while the supervisor itself kept running. Never blocks the
+    supervisor (one ping outstanding at a time, answers read when they are there)."""
+    import time
+
+    if not self.process.is_alive():
+        return False
+    now = time.monotonic()
+    last_check = getattr(self, "_boss_last_check", None)
+    if last_check is None or now - last_check > SUPERVISOR_GAP_SECONDS:
+        self._boss_last_answer = now  # first look, or the supervisor was frozen too
+        self._boss_waiting = False
+    self._boss_last_check = now
+    try:
+        while self.parent_conn.poll(0):
+            self.parent_conn.recv()
+            self._boss_last_answer = now
+            self._boss_waiting = False
+        if not self._boss_waiting:
+            self.parent_conn.send(b"ping")
+            self._boss_waiting = True
+    except (OSError, EOFError):
+        return False
+    return now - self._boss_last_answer <= worker_hung_seconds()
+
+
+def install_patient_supervisor() -> None:
+    """Make uvicorn's multi-worker supervisor replace only workers that exited or are truly hung
+    (patient_is_alive). Applied before uvicorn starts; a single worker has no supervisor."""
+    from uvicorn.supervisors import multiprocess
+
+    multiprocess.Process.is_alive = patient_is_alive
+
+
 def main(argv: list[str] | None = None) -> None:
     import os
 
     from boss_engine.config import get_settings
     import uvicorn.main
 
+    install_patient_supervisor()
     for name in drop_foreign_worker_counts(os.environ):
         print(f"[serve] {name} ignored: the worker count is BOSS_API_WORKERS", flush=True)
     given = with_workers(list(sys.argv[1:] if argv is None else argv),
