@@ -2243,6 +2243,14 @@ class DecisionService:
                             "detail": "The workflow that convened this panel builds the "
                                       "approved spec in its own Build step."})
             return
+        # THE ONE SEAM (G9): a 2+-stage plan starts a staged `incremental_build` run here —
+        # before either the extend-onto-an-app path or the single-code-task / decomposed-build
+        # path below ever runs — so a staged PRD is never also built as one giant task.
+        # `staged_plan_for_decision` parses the plan exactly once; a 1-stage (or unparseable
+        # legacy) plan returns None and today's routing continues unchanged.
+        staged = spec_gate.staged_plan_for_decision(connection, row, recommendation)
+        if staged is not None:
+            return
         # WHICH APP THIS PANEL SPECCED A FEATURE FOR, if any — structured first, the old text
         # marker only for rows written before it was structured (see extend_run_of_prd).
         extend_run_id = extend_run_of_prd(connection, row, recommendation)
