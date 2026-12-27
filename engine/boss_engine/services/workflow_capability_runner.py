@@ -9871,6 +9871,63 @@ def _park_for_decision(
     return decision_id
 
 
+def _stage_plan_for_spec_review(connection: Connection, run_id: str) -> Optional[dict[str, Any]]:
+    """The staged plan this run's `spec_review` gate carries on its output, or None when this
+    run's workflow is not staged (no `for_each` reads `stage_plan` from this step).
+
+    Parsed from the run's own input (`stage_plan` — the seam at decisions.spec_gate already
+    parsed it once and seeded the run with it, so a run that starts staged never re-parses or
+    re-convenes a meeting) or, failing that, from the meeting step's own `prd_markdown`. Refuses
+    (fails the gate) rather than building partway when the plan is unreadable or over the
+    install's ceiling.
+    """
+    try:
+        spec = workflows._run_spec(connection, run_id)
+    except Exception:  # noqa: BLE001 — an unreadable spec is not a staged run
+        return None
+    steps = spec.get("steps") or []
+    staged = any(
+        isinstance(s, dict) and s.get("kind") == "for_each"
+        and "stage_plan" in str(s.get("items") or "")
+        for s in steps
+    )
+    if not staged:
+        return None
+
+    from . import prd_stage_plan
+
+    run = workflows._run_row(connection, run_id)
+    run_input = workflows._json(run.get("input"), {}) if run else {}
+    seeded = (run_input or {}).get("stage_plan")
+    if isinstance(seeded, dict) and seeded.get("stages"):
+        return seeded
+
+    context = workflows._run_context(connection, run_id)
+    prd_markdown = ""
+    meeting_out = (context.get("meeting") or {}).get("output") if isinstance(
+        context.get("meeting"), dict) else None
+    if isinstance(meeting_out, dict):
+        prd_markdown = str(meeting_out.get("prd_markdown") or "")
+    if not prd_markdown:
+        prd_markdown = str((run_input or {}).get("directive") or "")
+
+    plan = prd_stage_plan.parse_stage_plan(prd_markdown)
+    settings = _settings()
+    ceiling = int(getattr(settings, "staged_build_max_stages", 20) or 20)
+    refusal = None if plan.question else prd_stage_plan.enforce_ceiling(
+        len(plan.stages), ceiling)
+    return {
+        "question": plan.question,
+        "refusal": refusal,
+        "source": plan.source,
+        "stages": [] if (plan.question or refusal) else [
+            {"index": s.index, "title": s.title, "scope": s.scope,
+             "acceptance_tests": s.acceptance_tests, "dependencies": s.dependencies}
+            for s in plan.stages
+        ],
+    }
+
+
 def _resume_answered_gates(
     connection: Connection, project_id: str, run: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -9943,8 +10000,34 @@ def _resume_answered_gates(
         decided_automatically = approved_by == DECISION_SYSTEM_ACTOR
 
         if snapshot.get("gate_completes_step", True):
-            # The approval was the work. Same direct UPDATE the timeout sweep uses, and for the
-            # same reason: this step is leased by nobody, so `complete_step` would refuse it.
+            gate_output = {
+                "approved_by": approved_by,
+                "outcome": "approved",
+            }
+            # A STAGED BUILD'S `spec_review` PARSES THE PLAN ONCE, here, where its own approval
+            # becomes its output — never re-parsed per stage. A plan over the install's ceiling
+            # (settings.staged_build_max_stages) fails the gate rather than building partway;
+            # `for_each` below reads `stage_plan.stages`.
+            stage_plan_refusal = None
+            if str(row["step_id"]) == "spec_review":
+                plan_block = _stage_plan_for_spec_review(connection, run["id"])
+                if plan_block is not None:
+                    gate_output["stage_plan"] = plan_block
+                    stage_plan_refusal = plan_block.get("question") or plan_block.get("refusal")
+            if stage_plan_refusal:
+                connection.execute(
+                    text("UPDATE workflow_step_runs SET status='failed', "
+                         "last_error=:err, output=CAST(:output AS JSONB), "
+                         "completed_at=now(), updated_at=now() "
+                         "WHERE id=:id AND status='waiting'"),
+                    {"id": row["id"], "err": str(stage_plan_refusal)[:2000],
+                     "output": json.dumps(gate_output)},
+                )
+                workflows._stop_run_at(connection, run["id"], workflows._step_row(
+                    connection, run["id"], str(row["step_id"]), int(row["iteration"])))
+                acted.append({"run_id": run["id"], "step_id": row["step_id"],
+                              "outcome": "stage_plan_unreadable"})
+                continue
             done = connection.execute(
                 text(
                     """
@@ -9958,10 +10041,7 @@ def _resume_answered_gates(
                 ),
                 {
                     "id": row["id"],
-                    "output": json.dumps({
-                        "approved_by": approved_by,
-                        "outcome": "approved",
-                    }),
+                    "output": json.dumps(gate_output),
                     "evidence": json.dumps([{
                         "kind": "auto_approval" if decided_automatically else "approval",
                         "decided_by": approved_by,
