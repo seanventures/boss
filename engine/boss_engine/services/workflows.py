@@ -220,6 +220,16 @@ def loop_bodies(spec: dict[str, Any]) -> dict[str, str]:
     return out
 
 
+def for_each_body(step: dict[str, Any]) -> list[str]:
+    """The steps a for_each runs per item, in order. `body` is one step id, or — A MULTI-STEP
+    BODY — a list run in sequence each item (a staged build's stage_build, stage_review,
+    stage_tests, stage_release, stage_gate, all once per stage)."""
+    body = step.get("body")
+    if isinstance(body, (list, tuple)):
+        return [str(b).strip() for b in body if str(b or "").strip()]
+    return [str(body).strip()] if str(body or "").strip() else []
+
+
 #: What a bounded_loop does when its rounds are used up and its expression still says go on:
 #: `block` stops the run (the default, as before), `continue` goes on to its next steps with what
 #: the last round found (the DQ RCA loop: after two re-runs, "insufficient evidence" is itself the
@@ -244,7 +254,9 @@ def _targets(step: dict[str, Any]) -> list[str]:
     elif kind == "bounded_loop":
         targets.extend(loop_body(step))
     elif kind == "for_each" and step.get("body"):
-        targets.append(str(step["body"]))
+        members = for_each_body(step)
+        if members:
+            targets.append(members[0])
     # An error path is an edge too: a step that fails terminally goes on to it. Counted here so
     # an error-only step is reachable, an error path back into the graph is a cycle, and a step
     # an in-flight step may still fail into is not skipped (`_skip_unless_reachable`).
@@ -554,8 +566,12 @@ FOR_EACH_FAILED = "for_each_failed"
 
 def for_each_bodies(spec: dict[str, Any]) -> dict[str, str]:
     """Every step some for_each repeats, to the for_each that repeats it."""
-    return {str(s.get("body")): str(s.get("id")) for s in spec.get("steps") or []
-            if isinstance(s, dict) and s.get("kind") == "for_each" and s.get("body")}
+    out: dict[str, str] = {}
+    for s in spec.get("steps") or []:
+        if isinstance(s, dict) and s.get("kind") == "for_each" and s.get("body"):
+            for member in for_each_body(s):
+                out.setdefault(member, str(s.get("id")))
+    return out
 
 
 def _whole_number(raw: Any, default: int) -> Optional[int]:
@@ -637,18 +653,28 @@ def _for_each_graph_problems(
     item is a step run numbered by its index, and a second round would reuse those numbers.
     """
     found: list[dict[str, Any]] = []
+    # body_lists maps each for_each's id to its ordered body member ids, so internal chain edges
+    # (member N -> member N+1) can be told apart from edges the rest of the graph is not allowed
+    # to make into a for_each's body.
+    body_lists: dict[str, list[str]] = {
+        str(s["id"]): for_each_body(s) for s in normalized_steps
+        if s.get("kind") == "for_each" and s.get("body")
+    }
     for step in normalized_steps:
         sid, kind = str(step["id"]), step["kind"]
         if kind == "for_each":
-            body = str(step.get("body") or "")
-            target = steps.get(body)
-            if body == sid:
-                found.append(problem(sid, "body", f"for_each step '{sid}' cannot repeat "
-                                                  "itself; pick the step to run for each item."))
-            elif target is not None and target["kind"] in CONTROL_KINDS:
-                found.append(problem(sid, "body", (
-                    f"for_each step '{sid}' repeats a {target['kind']} step '{body}'. It repeats "
-                    "one step that does work: pick an agent task or a capability.")))
+            members = body_lists.get(sid, [])
+            for body in members:
+                target = steps.get(body)
+                if body == sid:
+                    found.append(problem(sid, "body", f"for_each step '{sid}' cannot repeat "
+                                                      "itself; pick the step to run for each "
+                                                      "item."))
+                elif target is not None and target["kind"] in CONTROL_KINDS:
+                    found.append(problem(sid, "body", (
+                        f"for_each step '{sid}' repeats a {target['kind']} step '{body}'. It "
+                        "repeats one step that does work: pick an agent task or a "
+                        "capability.")))
             source = _items_source(step)
             if source is not None and source not in steps:
                 found.append(problem(sid, "items", (
@@ -660,11 +686,23 @@ def _for_each_graph_problems(
                     f"bounded_loop step '{sid}' repeats for_each step '{member}', and a loop "
                     "cannot repeat a for_each yet. Put the for_each before or after the loop.")))
         if sid in each_bodies:
-            if step.get("next"):
-                found.append(problem(sid, "next", (
-                    f"step '{sid}' is the step for_each '{each_bodies[sid]}' repeats, so it "
-                    "returns to the for_each after each item and cannot have next steps. Put "
-                    f"what comes after on '{each_bodies[sid]}'.")))
+            each_id = each_bodies[sid]
+            members = body_lists.get(each_id, [])
+            is_last = bool(members) and members[-1] == sid
+            if is_last:
+                if step.get("next"):
+                    found.append(problem(sid, "next", (
+                        f"step '{sid}' is the step for_each '{each_id}' repeats, so it "
+                        "returns to the for_each after each item and cannot have next steps. "
+                        f"Put what comes after on '{each_id}'.")))
+            else:
+                index = members.index(sid)
+                following = members[index + 1]
+                targets = _success_targets(step)
+                if targets != [following]:
+                    found.append(problem(sid, "next", (
+                        f"step '{sid}' is a step in for_each '{each_id}''s body, so it must go "
+                        f"on to the next step of that body, '{following}'.")))
         else:
             inputs = (step.get("binding") or {}).get("inputs") or {}
             for name, value in (inputs.items() if isinstance(inputs, dict) else ()):
@@ -674,9 +712,15 @@ def _for_each_graph_problems(
                         "step a for_each repeats has one.")))
         for target in _success_targets(step):
             if target in each_bodies and each_bodies[target] != sid:
-                found.append(problem(sid, "next", (
-                    f"step '{sid}' leads to step '{target}', the step for_each "
-                    f"'{each_bodies[target]}' repeats. Only its for_each may start it.")))
+                each_id = each_bodies[target]
+                members = body_lists.get(each_id, [])
+                # The internal chain edge from one body member to the next is the for_each's
+                # own wiring, not an outside step trying to jump into the body.
+                if not (members and sid in members and members.index(sid) + 1 < len(members)
+                        and members[members.index(sid) + 1] == target):
+                    found.append(problem(sid, "next", (
+                        f"step '{sid}' leads to step '{target}', the step for_each "
+                        f"'{each_id}' repeats. Only its for_each may start it.")))
     return found
 
 
@@ -5150,9 +5194,17 @@ def _after_success(
     steps = _step_map(spec)
     template = steps[step_id]
 
-    # A for_each's body returns to its for_each, which starts the next item or finishes.
+    # A for_each's body returns to its for_each, which starts the next item or finishes. A
+    # MULTI-STEP BODY goes on to its next member, same item, same iteration; only the last
+    # member hands back to the for_each.
     each = for_each_bodies(spec).get(step_id)
     if each in steps:
+        each_members = for_each_body(steps[each])
+        if step_id in each_members and each_members.index(step_id) < len(each_members) - 1:
+            _activate_step(connection, run_id,
+                           each_members[each_members.index(step_id) + 1], iteration)
+            _drain_control_steps(connection, run_id)
+            return
         _advance_for_each(connection, run_id, steps[each])
         _drain_control_steps(connection, run_id)
         _maybe_finish_run(connection, run_id)
@@ -5447,7 +5499,8 @@ def _start_for_each(connection: Connection, run: Any, row: Any, template: dict[s
             _fail_for_each(connection, run_id, row, refusal)
             return
     assert items is not None
-    body_id = str(template["body"])
+    members = for_each_body(template)
+    body_id = members[0]
     count = len(items)
     at_once = for_each_concurrency(template, context, previous)
     data = {"count": count, "concurrency": at_once,
@@ -5457,7 +5510,8 @@ def _start_for_each(connection: Connection, run: Any, row: Any, template: dict[s
         _emit_step_event(connection, run, "workflow.for_each_started", row, data)
         _succeed_internal(connection, run_id, sid, int(row["iteration"]),
                           {"for_each": sid, "count": 0, "done": 0, "results": []})
-        _mark_skipped(connection, run_id, body_id, "no_items")
+        for member_id in members:
+            _mark_skipped(connection, run_id, member_id, "no_items")
         _emit_step_event(connection, run, "workflow.for_each_finished",
                          _step_row(connection, run_id, sid, int(row["iteration"])),
                          {"count": 0})
@@ -5469,9 +5523,10 @@ def _start_for_each(connection: Connection, run: Any, row: Any, template: dict[s
                  "started_at=NULL, completed_at=NULL, lease_owner=NULL, lease_expires_at=NULL, "
                  "heartbeat_at=NULL, attempt_timeout_at=NULL, run_after=now(), "
                  "output = COALESCE(output, '{}'::jsonb) - CAST(:mark AS TEXT), "
-                 "updated_at=now() WHERE workflow_run_id=:r AND step_id=:s "
-                 "AND status IN ('failed', 'deadlettered', 'cancelled')"),
-            {"r": run_id, "s": body_id, "mark": FOR_EACH_FAILED},
+                 "updated_at=now() WHERE workflow_run_id=:r AND step_id IN :s "
+                 "AND status IN ('failed', 'deadlettered', 'cancelled')"
+                 ).bindparams(bindparam("s", expanding=True)),
+            {"r": run_id, "s": members, "mark": FOR_EACH_FAILED},
         )
     connection.execute(
         text("UPDATE workflow_step_runs SET status='waiting', last_error=NULL, "
@@ -5496,21 +5551,26 @@ def _advance_for_each(connection: Connection, run_id: str, template: dict[str, A
     run = _run_row(connection, run_id)
     if run["status"] not in {"running", "waiting"}:
         return
-    sid, body_id = str(template["id"]), str(template["body"])
+    members = for_each_body(template)
+    sid, body_id, last_id = str(template["id"]), members[0], members[-1]
     each = _step_row(connection, run_id, sid, 0)
     if each is None or each["status"] != "waiting":
         return
     out = _json(each["output"], {}) or {}
     items = out.get("items") if isinstance(out.get("items"), list) else []
     count = len(items)
-    rows = {int(r["iteration"]): r for r in connection.execute(
+    first_rows = {int(r["iteration"]): r for r in connection.execute(
         text("SELECT * FROM workflow_step_runs WHERE workflow_run_id=:r AND step_id=:s"),
         {"r": run_id, "s": body_id}).mappings().all()}
-    done = [i for i in range(count) if i in rows and _settled_for_downstream(rows[i])]
+    last_rows = first_rows if last_id == body_id else {
+        int(r["iteration"]): r for r in connection.execute(
+            text("SELECT * FROM workflow_step_runs WHERE workflow_run_id=:r AND step_id=:s"),
+            {"r": run_id, "s": last_id}).mappings().all()}
+    done = [i for i in range(count) if i in last_rows and _settled_for_downstream(last_rows[i])]
     if len(done) == count:
         results = [
-            _json(rows[i]["output"], {}) if rows[i]["status"] == "succeeded"
-            else {"skipped": True, "reason": (_json(rows[i]["output"], {}) or {}).get(
+            _json(last_rows[i]["output"], {}) if last_rows[i]["status"] == "succeeded"
+            else {"skipped": True, "reason": (_json(last_rows[i]["output"], {}) or {}).get(
                 "skip_reason")}
             for i in range(count)
         ]
@@ -5527,13 +5587,16 @@ def _advance_for_each(connection: Connection, run_id: str, template: dict[str, A
                  "updated_at=now() WHERE id=:id"),
             {"id": each["id"], "d": json.dumps({"done": len(done)})},
         )
-    live = sum(1 for r in rows.values() if r["status"] in ACTIVE_STEP_STATES)
+    # An item occupies a concurrency slot from its first member's start until its last member
+    # settles — not just while its current member happens to be active.
+    started = sum(1 for i in range(count) if i in first_rows)
+    live = started - len(done)
     room = int(out.get("concurrency") or template.get("concurrency") or 1) - live
     body = _step_map(_run_spec(connection, run_id))[body_id]
     for index in range(count):
         if room <= 0:
             break
-        if index not in rows or rows[index]["status"] == "pending":
+        if index not in first_rows or first_rows[index]["status"] == "pending":
             _activate_for_each_item(connection, run_id, sid, body, index, items[index], count)
             room -= 1
 
@@ -7413,6 +7476,21 @@ def retry_failed_step(
              + "WHERE id=:id"),
         {"id": row["id"], "retry": json.dumps(retry_marker)},
     )
+    # A GATE SENDS WORK BACK TO ITS OWN STAGE, NOT TO STAGE 1. `retry_from` on the retried
+    # step's template names another step whose row, AT THIS SAME ITERATION, is reset too —
+    # a staged build's stage_gate retried re-runs that stage's own stage_build, leaving every
+    # earlier stage's rows (and its own iteration's row on any step outside this one) untouched.
+    retry_from = str((_step_map(_run_spec(connection, run_id)).get(str(step_id)) or {})
+                     .get("retry_from") or "").strip()
+    if retry_from:
+        from_row = _step_row(connection, run_id, retry_from, int(row["iteration"]))
+        if from_row is not None:
+            connection.execute(
+                text("UPDATE workflow_step_runs SET status='ready', attempt=0, "
+                     "last_error=NULL, started_at=NULL, completed_at=NULL, lease_owner=NULL, "
+                     "lease_expires_at=NULL, run_after=now(), updated_at=now() WHERE id=:id"),
+                {"id": from_row["id"]},
+            )
     if row["status"] == "skipped":
         # UN-SKIPPED: the operator's skip is kept as history (`unskipped`), never as the state of
         # a step that is about to run — a later success must not still read "skipped by …".
