@@ -26,6 +26,7 @@ secrets:
     test_default: generated
 env:
   - {name: EMAIL_PROVIDER, default: ''}
+  - {name: EMAIL_PROFILE, default: ''}  # 'mailpit' resolves SMTP-to-mailpit defaults for dev/CI/e2e; refused in production
   - {name: EMAIL_FROM, default: ''}
   - {name: EMAIL_REPLY_TO, default: ''}
   - {name: SMTP_HOST, default: ''}
