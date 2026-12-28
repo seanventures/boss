@@ -36,8 +36,32 @@ function safeLogoUrl(theme) {
   return /^https?:\/\/[^\s"<>]+$/i.test(url) ? url : "";
 }
 
-function layout(theme, appName, bodyHtml) {
+// A theme color must be a hex code or a plain CSS color keyword: nothing that could break out of
+// a style attribute or inject a CSS declaration (no ";", "(", "url(", etc).
+function safeColor(value, fallback) {
+  const v = String(value ?? "");
+  return /^#[0-9a-fA-F]{3,8}$|^[a-zA-Z]{3,20}$/.test(v) ? v : fallback;
+}
+
+// A theme font stack: letters, digits, spaces, commas, hyphens and quotes only.
+function safeFont(value, fallback) {
+  const v = String(value ?? "");
+  return /^[A-Za-z0-9 ,'"_-]{1,120}$/.test(v) ? v : fallback;
+}
+
+function safeTheme(theme) {
   const t = { ...DEFAULT_THEME, ...theme };
+  return {
+    primaryColor: safeColor(t.primaryColor, DEFAULT_THEME.primaryColor),
+    textColor: safeColor(t.textColor, DEFAULT_THEME.textColor),
+    mutedColor: safeColor(t.mutedColor, DEFAULT_THEME.mutedColor),
+    logoUrl: t.logoUrl,
+    font: safeFont(t.font, DEFAULT_THEME.font),
+  };
+}
+
+function layout(theme, appName, bodyHtml) {
+  const t = safeTheme(theme);
   const logo = safeLogoUrl(t);
   const logoHtml = logo ? `<p><img src="${escapeHtml(logo)}" alt="${escapeHtml(appName)}" style="max-height:32px"></p>` : "";
   return `<!doctype html><html><head><meta charset="utf-8">` +
@@ -51,7 +75,7 @@ function layout(theme, appName, bodyHtml) {
 }
 
 function button(theme, url, label) {
-  const t = { ...DEFAULT_THEME, ...theme };
+  const t = safeTheme(theme);
   return `<p><a href="${escapeHtml(url)}" style="display:inline-block;padding:10px 16px;border-radius:6px;` +
     `background:${escapeHtml(t.primaryColor)};color:#fff;text-decoration:none">${escapeHtml(label)}</a></p>`;
 }
@@ -228,6 +252,20 @@ function matchesType(value, type) {
   if (type === "number") return typeof value === "number" && Number.isFinite(value);
   if (type === "string") return typeof value === "string";
   return true; // an unknown declared type never blocks a send; it is a contract bug, not a caller's
+}
+
+// Fix the class, not the instance: a caller-supplied template registry (the `templates` option
+// to createEmail) must shape up like the built-in ones before anything can be sent with it, or
+// an old function-style template silently breaks at send time instead of at startup.
+export function validateTemplates(templates) {
+  for (const [name, tpl] of Object.entries(templates || {})) {
+    if (!tpl || typeof tpl !== "object") throw new Error(`email template "${name}" must be an object with class, vars and render`);
+    if (tpl.class !== "transactional" && tpl.class !== "marketing") {
+      throw new Error(`email template "${name}" needs class: "transactional" or "marketing"`);
+    }
+    if (!Array.isArray(tpl.vars)) throw new Error(`email template "${name}" needs a vars array (its variable contract)`);
+    if (typeof tpl.render !== "function") throw new Error(`email template "${name}" needs a render(vars, theme) function`);
+  }
 }
 
 export function render(templates, name, vars, theme = DEFAULT_THEME) {
