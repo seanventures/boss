@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "test": "node --test \"test/*.test.mjs\""
   },
   "dependencies": {
     "@lumen/shared": "0.1.0",

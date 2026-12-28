@@ -7,7 +7,7 @@
     "packages/*"
   ],
   "scripts": {
-    "test": "node --test --test-concurrency=1 \"packages/*/test/*.test.mjs\" \"apps/*/test/*.test.mjs\"",
+    "test": "npm run test --workspaces --if-present",
     "db:migrate": "node apps/api/scripts/migrate.mjs",
     "db:seed": "node apps/api/scripts/seed.mjs",
     "e2e": "playwright test --config e2e/playwright.config.mjs"

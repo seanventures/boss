@@ -5,7 +5,8 @@
   "type": "module",
   "main": "src/server.mjs",
   "scripts": {
-    "start": "node src/server.mjs"
+    "start": "node src/server.mjs",
+    "test": "node --test --test-concurrency=1 \"test/*.test.mjs\""
   },
   "dependencies": {
     "@lumen/shared": "0.1.0",

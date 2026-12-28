@@ -1,9 +1,10 @@
 import { PRODUCT_FIELDS } from "@lumen/shared";
+import { apiBase } from "../lib/api.mjs";
 
 export const dynamic = "force-dynamic";
 
 async function products() {
-  const base = process.env.LUMEN_API_URL || "http://127.0.0.1:4100";
+  const base = apiBase();
   const res = await fetch(`${base}/api/products`, { cache: "no-store" });
   if (!res.ok) throw new Error(`the API answered ${res.status}`);
   return (await res.json()).products;
