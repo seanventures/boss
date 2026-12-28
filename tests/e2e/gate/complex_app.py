@@ -586,6 +586,17 @@ print(json.dumps(out))
                         "boss.preview.command"):
                 if not any(f.startswith(pkg) for f in files):
                     bad.append(f"{pkg} is not on the pull request's branch")
+            if bad:
+                # What the build's own commands said: the last one that failed.
+                failed = [e.get("data") or {} for e in b["events"]
+                          if e["event_type"] in ("sandbox.command", "code_task.install_failed")
+                          and (e.get("data") or {}).get("exit_code") not in (0, None)
+                          or e["event_type"] == "code_task.install_failed"]
+                if failed:
+                    from boss_engine.services import build_services
+
+                    said = build_services.scrub(json.dumps(failed[-1], default=str))
+                    bad.insert(0, f"last failing command: {str(said)[:500]}")
             need(not bad, "; ".join(bad))
             return (f"{run.get('status')} in {b['seconds']}s, stages {b['stages']}, PR "
                     f"{run.get('pull_request_url')}, {len(files)} files on the branch")
