@@ -11,11 +11,12 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 export const TRANSITIONS = {
-  queued: ["sending"],
+  queued: ["sending", "suppressed"],
   sending: ["sent", "caught", "retrying", "failed"],
   retrying: ["sending"],
   sent: [],
   caught: [],
+  suppressed: [],
   failed: ["sending"], // a person (or the app) may send a failed message again
 };
 
@@ -35,6 +36,18 @@ export class MemoryEmailStore {
     this.messages = new Map(); // id -> message
     this.byDedupe = new Map(); // dedupe_key -> id
     this.tokens = new Map(); // token_hash -> token row
+    this.suppressions = new Map(); // email -> suppression row
+  }
+
+  // ---- marketing suppression --------------------------------------------------------------
+  isSuppressed(email) {
+    return this.suppressions.has(email);
+  }
+
+  suppress(email, { reason = "unsubscribed" } = {}) {
+    const row = { email, reason, created_at: new Date(this.now()).toISOString() };
+    this.suppressions.set(email, row);
+    return row;
   }
 
   // ---- outbox ---------------------------------------------------------------------------------
@@ -64,7 +77,7 @@ export class MemoryEmailStore {
   }
 
   counts() {
-    const out = { queued: 0, sending: 0, retrying: 0, sent: 0, caught: 0, failed: 0 };
+    const out = { queued: 0, sending: 0, retrying: 0, sent: 0, caught: 0, suppressed: 0, failed: 0 };
     for (const m of this.messages.values()) out[m.status] += 1;
     return out;
   }
