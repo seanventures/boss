@@ -47,6 +47,7 @@ from .apply import (DEFAULT_WORKFLOW, MAX_INLINE_REFERENCE, UNTRUSTED_BEGIN, UNT
 from .manifest import TemplateManifest, validate_manifest
 from .service import TemplateError, files_of, get_row, manifest_of
 from .validator import BRIEF_FILE, digest_of
+from ..services import app_runtime_contract
 
 MIN_CONNECTORS = 2
 MAX_CONNECTORS = 6
@@ -373,6 +374,14 @@ def build_directive(*, members: list[tuple[dict, TemplateManifest, dict[str, byt
         f"{stack}, whole). Read and copy from there; this brief may inline only part of it. Never "
         "write into that directory.",
         "The routes these connectors add: " + ", ".join(merged.routes) + ".",
+        # A composed app is usually several services (a web app, its API, Postgres): the
+        # runtime contract says which ports and database it gets, and how it stays checkable.
+        "RUNTIME: the composed app follows the app runtime contract ("
+        + app_runtime_contract.DOC_PATH + "): the web server on $PORT; an internal API on "
+        "127.0.0.1 at a port from $" + app_runtime_contract.INTERNAL_PORT_START_ENV + " (every "
+        "other loopback port is refused) and declared in " + app_runtime_contract.SERVICES_FILE
+        + " with its health and ready routes; the database from $DATABASE_URL; pages that read "
+        "the API rendered at request time, never prerendered during the build.",
     ]
     if merged.env:
         head.append("The settings they read (env): " + ", ".join(e.name for e in merged.env) + ".")

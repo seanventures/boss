@@ -12960,6 +12960,22 @@ def list_previews_endpoint(project_id: Optional[str] = None, limit: int = 50):
     }
 
 
+@app.get("/v1/previews/{preview_id}")
+@permit(P.PREVIEW_READ, scope=Scope.of("app_preview", path="preview_id"))
+def get_preview_endpoint(preview_id: str):
+    """One preview by the id its start returned (G28): its status, health (every declared
+    service, `degraded` with reasons) and where its log is. The log file carries this same id."""
+    if not database_is_reachable(engine):
+        raise HTTPException(status_code=503, detail="Postgres is not reachable.")
+    from .services.preview_service import get_preview
+    with begin(engine) as connection:
+        require_preview_reader(connection, preview_id)
+    got = get_preview(engine, preview_id, settings)
+    if got is None:
+        raise HTTPException(status_code=404, detail=f"preview not found: {preview_id}")
+    return got
+
+
 @app.get("/v1/previews/{preview_id}/logs")
 @permit(P.PREVIEW_READ, scope=Scope.of("app_preview", path="preview_id"))
 def preview_logs_endpoint(preview_id: str, stream: bool = True):

@@ -215,6 +215,7 @@
   "POST /v1/identity/users/{user_id}/verify-email",
   "POST /v1/previews/fixture",
   "POST /v1/previews/load",
+  "GET /v1/previews/{preview_id}",
   "POST /v1/previews/{preview_id}/approve",
   "POST /v1/previews/{preview_id}/feedback",
   "GET /v1/previews/{preview_id}/gate",

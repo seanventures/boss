@@ -4097,6 +4097,12 @@ ALTER TABLE app_previews ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ;
 -- The app's demo logins this preview signs in with (names only: DEMO_PASSWORD…). BOSS generated
 -- the password; its reviewer reads it in the app's Setup › Demo logins (templates.secrets).
 ALTER TABLE app_previews ADD COLUMN IF NOT EXISTS demo_logins JSONB NOT NULL DEFAULT '[]'::jsonb;
+-- The app runtime contract (docs/community/APP_RUNTIME_CONTRACT.md): the services a running preview is
+-- checked on (its web server and every service boss.preview.services declares, ports resolved),
+-- and the last check: {state: ok|degraded, checked_at, services, reasons}. A preview whose API died
+-- under a live web server reads degraded, with why (G27).
+ALTER TABLE app_previews ADD COLUMN IF NOT EXISTS services JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE app_previews ADD COLUMN IF NOT EXISTS health JSONB;
 
 -- EVERYTHING A BUILD MAKES IS OWNED AND REAPED (stability spec §4a.1). One row per resource BOSS
 -- creates — a process tree, a container, an image, a directory — written BEFORE it is created

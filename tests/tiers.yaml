@@ -51,6 +51,11 @@ P0:
     # Build pipeline happy path. test_code_task_service.py was an empty file (pytest
     # "no tests ran"), which the P0 gate treated as a finished run (BOSSAPP-972).
     - engine/tests/test_a_build_proves_its_app_runs.py
+    # The app runtime contract (docs/community/APP_RUNTIME_CONTRACT.md): one id per preview (its
+    # row, log, sandbox and database), ports/DATABASE_URL told to every app and agent, a refused
+    # connect said, every declared service checked at start and while running, GET one preview,
+    # the failure owner's retry always has a job service, Next.js prerender failures named
+    - engine/tests/test_a_preview_runs_under_the_app_runtime_contract.py
     # Workflow runner core: gates, retry/skip, one approval per deploy
     - engine/tests/test_an_approved_gate_releases_the_work.py
     - engine/tests/test_one_approval_per_deploy.py

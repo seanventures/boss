@@ -2299,6 +2299,33 @@ def withdraw_settled_cards(c: Any, *, project_id: Optional[str] = None) -> int:
     return n
 
 
+class _JobsOnDemand:
+    """THE JOB SERVICE A RETRY NEEDS, THERE WHEN IT IS NEEDED (G29). The monitor tick calls
+    `sweep` with no job service, and every surface's retry was handed `jobs=None`: a preview whose
+    app had to be rebuilt crashed in retry_code_task on "'NoneType' object has no attribute
+    'create_job'", three attempts out of three, and the failure was never owned. Each surface
+    guarding it itself (Meetings did; Previews, Code tasks and Workflow runs did not) is the bug
+    class; `sweep` and `on_answered` hand every surface this instead, which builds the real
+    JobLeaseService on first use."""
+
+    def __init__(self, settings: Any):
+        self._settings = settings
+        self._service: Any = None
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if self._service is None:
+            from .jobs import JobLeaseService
+
+            self._service = JobLeaseService(self._settings)
+        return getattr(self._service, name)
+
+
+def jobs_or_on_demand(jobs: Any, settings: Any) -> Any:
+    return jobs if jobs is not None else _JobsOnDemand(settings)
+
+
 def sweep(engine: Any, settings: Any, *, now: Optional[datetime] = None, jobs: Any = None,
           max_acts: int = MAX_ACTS_PER_TICK, only: Optional[list[str]] = None,
           project_id: Optional[str] = None) -> dict[str, Any]:
@@ -2308,6 +2335,7 @@ def sweep(engine: Any, settings: Any, *, now: Optional[datetime] = None, jobs: A
     from . import projects_archive
 
     now = now or _now()
+    jobs = jobs_or_on_demand(jobs, settings)
     since = now - timedelta(days=REACH_DAYS)
     budget = _Budget(acts=max_acts)
     report: dict[str, Any] = {"items": 0, FIXING: 0, NEEDS_PERSON: 0, RESOLVED: 0, "errors": 0}
@@ -2367,6 +2395,7 @@ def on_answered(connection: Any, settings: Any, jobs: Any, decision: Mapping[str
     """"Done — retry" (approve): every item on the card runs again as the person, its owner row
     says so; "Leave it" (reject): BOSS stops owning those failures, saying who decided."""
     rec = _json(decision.get("recommendation"), {}) or {}
+    jobs = jobs_or_on_demand(jobs, settings)
     surface = SURFACES.get(str(rec.get("surface") or ""))
     now = _now()
     refs = []
