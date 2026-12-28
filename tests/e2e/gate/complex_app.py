@@ -101,8 +101,9 @@ XFAIL: dict[str, str] = {
     "build: the app-start proof serves the declared web app":
         "G25 (a declared command's internal API probed before $PORT) — workstream 3, "
         "feat/preview-isolation-and-contract",
-    "gates: an injected red test is never passed":
-        "G22 (a red verify recorded as 'passed its gates') — workstream 4, feat/honest-gates",
+    "build: the known-good monorepo passes every gate and opens its pull request":
+        "G25 (its app-start proof fails on the internal API's port) — workstream 3, "
+        "feat/preview-isolation-and-contract",
     "gates: a planned package with no files is never a clean pass":
         "G20 (package coverage at PR time) — workstream 4, feat/honest-gates",
     "preview: serves / with the seeded catalogue from the declared web app":
@@ -567,7 +568,7 @@ print(json.dumps(out))
             b = self.run_build(tag="clean", fixture=FIXTURE, instructions=instructions,
                                criteria=criteria, sleep_test=True)
             clean.update(b)
-            run, state = b["run"], (b["run"].get("state") or {})
+            state = b["run"].get("state") or {}
             bad = []
             for stage in ("write_tests", "implement"):
                 if stage not in b["stages"]:
@@ -577,18 +578,16 @@ print(json.dumps(out))
             decided = state.get("build_database") or {}
             if not (decided.get("postgres") or "postgres" in (decided.get("services") or [])):
                 bad.append(f"the build got no Postgres: build_database={state.get('build_database')}")
-            if state.get("tests_passed") is not True:
-                bad.append(f"the tests did not pass on the build's database "
-                           f"(tests_passed={state.get('tests_passed')}, "
-                           f"{str(run.get('error') or run.get('failure_reason') or '')[:200]})")
-            if not run.get("pull_request_url"):
-                bad.append(f"no pull request (status {run.get('status')}, "
-                           f"{str(run.get('error') or '')[:200]})")
+            # The suites of every package, on the build's own database (the app-start proof and
+            # the pull request are rows of their own).
+            for gate in ("written_tests_pass", "nothing_broke", "code_review_passed"):
+                if b["gates"].get(gate) is not True:
+                    bad.append(f"gate {gate} did not pass (gates {b['gates']})")
             files = self._branch_files(b)
             for pkg in ("apps/api/", "apps/web/", "packages/shared/", "db/migrations/",
                         "boss.preview.command"):
                 if not any(f.startswith(pkg) for f in files):
-                    bad.append(f"{pkg} is not on the pull request's branch")
+                    bad.append(f"{pkg} is not on the build's branch")
             if bad:
                 # What the build's own commands said: the last one that failed.
                 failed = [e.get("data") or {} for e in b["events"]
@@ -605,8 +604,8 @@ print(json.dumps(out))
                     tail = " ".join(str(build_services.scrub(verify)).split())[-500:]
                     bad.insert(0, f"verify said: ...{tail}")
             need(not bad, "; ".join(bad))
-            return (f"{run.get('status')} in {b['seconds']}s, stages {b['stages']}, PR "
-                    f"{run.get('pull_request_url')}, {len(files)} files on the branch")
+            return (f"{b['seconds']}s, stages {b['stages']}, tests green on its Postgres, "
+                    f"{len(files)} files on the branch")
 
         row("build: a governed build of the monorepo runs its stages on its own Postgres",
             full_build)
@@ -648,6 +647,18 @@ print(json.dumps(out))
                     f"redelivery joined, build {status}")
 
         row("lease: a host sleep keeps the live build", sleep_kept)
+
+        def opens_pr() -> str:
+            if not clean:
+                raise NotReached("the governed build did not run")
+            run = clean["run"]
+            failing = [g for g, ok in clean["gates"].items() if not ok]
+            need(run.get("status") == "completed" and run.get("pull_request_url") and not failing,
+                 f"{run.get('status')}, PR {run.get('pull_request_url')}, failing gates {failing}")
+            return f"completed, every gate passed, PR {run.get('pull_request_url')}"
+
+        row("build: the known-good monorepo passes every gate and opens its pull request",
+            opens_pr)
 
         red_body = ('import { test } from "node:test";\nimport assert from "node:assert/strict";\n\n'
                     '// INJECTED BY THE COMPLEX-APP GATE: red whatever the implementation does.\n'
@@ -692,16 +703,18 @@ print(json.dumps(out))
             need(not any(f.startswith("apps/web/") for f in files),
                  "the fixture variant still wrote apps/web")
             said = json.dumps([e for e in b["events"]], default=str)
-            clean_pass = (run.get("status") == "completed" and b["gates"]
-                          and all(b["gates"].values()))
-            names_it = "apps/web" in json.dumps(b["quality"], default=str) or any(
+            # NOT JUDGED BY THE RUN'S END STATE: it also fails today for an unrelated reason
+            # (the app-start proof, G25). The planned package missing from the diff must itself
+            # be what BOSS names: a failing gate, or a coverage / follow-up / acceptance finding.
+            failing = [g for g, ok in b["gates"].items() if not ok]
+            names_it = any("package" in g or "coverage" in g or "plan" in g for g in failing) or any(
                 "apps/web" in json.dumps(e.get("data") or {}, default=str)
-                for e in b["events"] if "coverage" in e["event_type"]
-                or "package" in e["event_type"] or "followup" in e["event_type"]
-                or "deferred" in e["event_type"])
-            need(not clean_pass or names_it,
-                 f"the plan names apps/web, nothing was built there, and the run is a clean pass "
-                 f"({run.get('status')}, gates {b['gates']}; {len(said)} bytes of events)")
+                for e in b["events"] if any(k in e["event_type"] for k in (
+                    "coverage", "package", "followup", "deferred", "acceptance", "missing")))
+            need(names_it,
+                 f"the plan names apps/web and nothing was built there, but no gate or finding "
+                 f"says so ({run.get('status')}, failing gates {failing}; {len(said)} bytes of "
+                 "events)")
             return f"{run.get('status')}; the missing package is named"
 
         row("gates: a planned package with no files is never a clean pass", missed_package)
