@@ -83,18 +83,25 @@ export function isRetryable(run: {
 }
 
 /**
- * The gates a finished build recorded as failing, read the way the engine reads them.
- *
- * code_task_service.refuse_finished_retry says `advisory_failing_gates or failing_gates`: an
- * EMPTY advisory list falls through to failing_gates. This said `??`, which stops at an empty
- * array, so a build with no advisory failures but real failing gates had its Retry hidden
- * while the engine would have accepted it.
+ * The gates a finished build recorded as failing, read the way the engine reads them: the SAME
+ * keys as engine/boss_engine/services/gate_truth.failing_gates (G22). A PR that opened with its
+ * checks failing records them under `checks_failing` and `unresolved_dissent`, not
+ * `failing_gates`; reading only two keys hid Retry on a red build ("passed its gates").
  */
 export function failingGatesOf(ctx: Record<string, unknown> | null | undefined): string[] {
-  for (const gates of [ctx?.advisory_failing_gates, ctx?.failing_gates]) {
-    if (Array.isArray(gates) && gates.length > 0) return gates.map(String);
-  }
-  return [];
+  const out: string[] = [];
+  const add = (gates: unknown) => {
+    if (!Array.isArray(gates)) return;
+    for (const g of gates) {
+      const name = String((g && typeof g === "object" ? (g as { gate?: unknown }).gate : g) ?? "").trim();
+      if (name && !out.includes(name)) out.push(name);
+    }
+  };
+  add(ctx?.failing_gates);
+  add(ctx?.advisory_failing_gates);
+  add((ctx?.checks_failing as { gates?: unknown } | undefined)?.gates);
+  add((ctx?.unresolved_dissent as { unresolved_gates?: unknown } | undefined)?.unresolved_gates);
+  return out;
 }
 
 import { callAction, callRead } from "../../lib/call-action";
