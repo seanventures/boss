@@ -13,7 +13,7 @@ const quiet = { error() {}, log() {} };
 
 async function boot() {
   const config = loadEmailConfig({ APP_BASE_URL: BASE_URL, APP_NAME: "Shop" });
-  const app = createApp(config, { logger: quiet, markUserVerified: async () => {} });
+  const app = createApp(config, { logger: quiet, markUserVerified: async () => {}, isMarketingOptedIn: async () => true });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
   });
