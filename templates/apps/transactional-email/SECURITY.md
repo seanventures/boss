@@ -45,7 +45,9 @@ verify, notification, and the order/shipping/payment/refund mail that is about a
 recipient took) never carries either header. The unsubscribe link is a token signed with
 `EMAIL_UNSUBSCRIBE_SECRET` (an app secret in production; an ephemeral per-process value
 otherwise, so it cannot be guessed and does not need to be provisioned for a build or preview);
-opening it with GET or POST suppresses only that address's future marketing mail. Transactional
+only `POST`ing it (the RFC 8058 one-click submission) suppresses that address's future marketing
+mail; `GET`ting the same link only confirms the token and never changes anything, so a mail
+scanner prefetching the link cannot unsubscribe anyone. Transactional
 mail to the same address is never suppressed — unsubscribing from marketing cannot be used to
 silence a password reset or an order notice. The token is accepted from the query string (either
 method) and, on POST, from a JSON or `application/x-www-form-urlencoded` body too, matching how a
