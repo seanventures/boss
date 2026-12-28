@@ -464,7 +464,10 @@ print(json.dumps(out))
                 "stages": out["stages"], "gates": out["gates"], "sleep": out.get("sleep"),
                 "run": {k: out["run"].get(k) for k in ("status", "phase", "pull_request_url",
                                                        "failure_reason")},
-                "events": [e["event_type"] for e in out["events"]]}
+                "events": [e["event_type"] for e in out["events"]],
+                "commands": [{k: (e.get("data") or {}).get(k) for k in ("label", "exit_code",
+                                                                       "seconds")}
+                             for e in out["events"] if e["event_type"].startswith("sandbox.command")]}
         (self.work / f"build-{tag}.json").write_text(json.dumps(kept, default=str, indent=1))
         return out
 
@@ -592,11 +595,15 @@ print(json.dumps(out))
                           if e["event_type"] in ("sandbox.command", "code_task.install_failed")
                           and (e.get("data") or {}).get("exit_code") not in (0, None)
                           or e["event_type"] == "code_task.install_failed"]
-                if failed:
-                    from boss_engine.services import build_services
+                from boss_engine.services import build_services
 
+                if failed:
                     said = build_services.scrub(json.dumps(failed[-1], default=str))
-                    bad.insert(0, f"last failing command: {str(said)[:500]}")
+                    bad.insert(0, f"last failing command: {str(said)[:300]}")
+                verify = str(state.get("last_verify_output") or "")
+                if verify:
+                    tail = " ".join(str(build_services.scrub(verify)).split())[-500:]
+                    bad.insert(0, f"verify said: ...{tail}")
             need(not bad, "; ".join(bad))
             return (f"{run.get('status')} in {b['seconds']}s, stages {b['stages']}, PR "
                     f"{run.get('pull_request_url')}, {len(files)} files on the branch")
