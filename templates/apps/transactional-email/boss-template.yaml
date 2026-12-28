@@ -2,7 +2,7 @@ schema: boss.template/v1
 id: transactional-email
 name: Email (SMTP or Resend)
 version: 1.0.0
-summary: Password reset, invite and notification emails through SMTP or Resend, with a local mail catcher for builds and previews
+summary: Password reset, invites, email verification and a retail transactional/marketing email set (welcome, order, shipping, refund, abandoned cart, ...) through SMTP or Resend, with signed one-click unsubscribe for marketing mail and a local mail catcher for builds and previews
 adds: [routes, ui, db_tables, email]
 stacks:
   node:   {frameworks: [express], min_toolchain: node20}
