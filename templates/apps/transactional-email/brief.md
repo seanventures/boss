@@ -21,7 +21,7 @@ app's router, data layer and UI rather than copying files over the top of the ap
 | `POST /api/email/invites/accept` | `{token}` → `400 invalid_token`, else the app's `onInviteAccepted({email, role, invitedBy}, req)` and `200 {email, role}` |
 | `POST /api/email/verify/send` | `{email}` → `202 {"ok": true}` whether or not the address has an account (no enumeration); a one-use token valid `EMAIL_VERIFY_TTL_MINUTES` and the `verify_email` email |
 | `POST /api/email/verify/confirm` | `{token}` → `204` once, then `400 invalid_token` (unknown, used, expired, or another kind); on success calls the app's `markUserVerified` hook |
-| `GET /api/email/unsubscribe`, `POST /api/email/unsubscribe` | A signed, one-click (RFC 8058) unsubscribe link; suppresses later **marketing** sends to that address only — transactional mail (reset, invite, verify, notification, order, payment, shipping, refund) is never suppressed |
+| `GET /api/email/unsubscribe`, `POST /api/email/unsubscribe` | A signed, one-click (RFC 8058) unsubscribe link; suppresses later **marketing** sends to that address only — transactional mail (reset, invite, verify, notification, order, payment, shipping, refund) is never suppressed. The token is read from the query string on either method, and additionally from a JSON or `application/x-www-form-urlencoded` body on POST (the shape a one-click mail client submits). Both routes are rate-limited per IP+token; past the limit, `429` |
 | `GET /dev/mail` | The mail catcher's inbox (HTML, escaped, `Content-Security-Policy: default-src 'none'`); when a provider is set, or in production, a page that says the catcher is off |
 | `GET /dev/mail/messages`, `GET /dev/mail/messages/:id`, `DELETE /dev/mail/messages` | The caught messages as JSON, one message, and emptying the catcher; `enabled: false` and no messages when it is off |
 
@@ -39,13 +39,19 @@ app's router, data layer and UI rather than copying files over the top of the ap
   `production`) the catcher never runs: with no provider email is `off` and every send fails
   visibly with `email_not_configured`. SMTP requires STARTTLS by default (`SMTP_TLS`:
   `starttls`, `implicit` for port 465, `none` refused in production). Resend's API host is
-  fixed in the code, never configuration.
+  fixed in the code, never configuration. `EMAIL_PROFILE=mailpit` is a dev/CI/e2e shortcut that
+  resolves `EMAIL_PROVIDER=smtp`, `SMTP_HOST=mailpit`, `SMTP_PORT=1025`, `SMTP_TLS=none` as
+  defaults (an explicit env var of the same name still wins); refused outright in production.
 - **Templates**: 11 built in — `password_reset`, `invite`, `notification`, `welcome`,
   `verify_email`, `order_confirmation`, `payment_failed`, `shipped`, `delivered`,
   `refund_issued`, `abandoned_cart` — each `{subject, text, html, class}`, `class` being
   `transactional` or `marketing`. Restyle them in the app's own voice and brand (the `templates`
   option) or pass a `theme` (colors, logo, font) read at render time with no template edits;
-  every variable stays escaped in the HTML and no CR/LF reaches a subject.
+  every variable stays escaped in the HTML and no CR/LF reaches a subject. Each template declares
+  which variables it needs (`vars`) and, for most of them, the type each must be (`varTypes`:
+  `string`, `number`, `boolean` or `array`) — a wrong-typed variable is refused before anything
+  renders or sends, same as a missing one. `order_confirmation` additionally accepts an optional
+  `subtotal`/`shipping`/`tax` breakdown, rendered above the total when given.
 - **Marketing and unsubscribe**: a `marketing`-class send gets `List-Unsubscribe` and
   `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (RFC 8058) on both SMTP and Resend; a
   `transactional`-class send gets neither. The link in that header, opened with GET or POST,
