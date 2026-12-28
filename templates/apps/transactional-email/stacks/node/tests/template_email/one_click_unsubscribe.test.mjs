@@ -17,7 +17,7 @@ const quiet = { error() {}, log() {} };
 
 async function boot({ env = {}, options = {} } = {}) {
   const config = loadEmailConfig({ APP_BASE_URL: BASE_URL, APP_NAME: "Shop", ...env });
-  const app = createApp(config, { logger: quiet, markUserVerified: async () => {}, ...options });
+  const app = createApp(config, { logger: quiet, markUserVerified: async () => {}, isMarketingOptedIn: async () => true, ...options });
   const server = await new Promise((resolve) => {
     const s = app.listen(0, "127.0.0.1", () => resolve(s));
   });
@@ -41,6 +41,38 @@ function oneClickUrlFrom(listUnsubscribeHeader, localBase) {
   assert.equal(url.origin, BASE_URL, "the one-click URL is built from the configured APP_BASE_URL");
   return `${localBase}${url.pathname}${url.search}`;
 }
+
+// New test: GET must never unsubscribe (mail-link scanners and preview fetchers prefetch GET
+// links). Only POST, including RFC 8058's one-click resubmission, performs the suppression.
+test("GET /api/email/unsubscribe never unsubscribes; only POST does", async () => {
+  const smtp = await startFakeSmtp();
+  const t = await boot({ env: { SMTP_HOST: smtp.host, SMTP_PORT: String(smtp.port), SMTP_TLS: "none" } });
+  try {
+    const sent = await t.email.send("abandoned_cart", { to: "ada@example.com", vars: { url: "/cart" } });
+    const token = sent.unsubscribe_token;
+    const url = `${t.base}/api/email/unsubscribe?token=${encodeURIComponent(token)}`;
+
+    const get1 = await fetch(url);
+    assert.equal(get1.status, 200);
+    const getBody = await get1.json();
+    assert.equal(getBody.unsubscribed, false, "GET confirms but does not unsubscribe");
+
+    await t.email.send("abandoned_cart", { to: "ada@example.com", vars: { url: "/cart" } });
+    assert.equal(smtp.state.messages.length, 2, "the address is still subscribed after a GET");
+
+    const post = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: "List-Unsubscribe=One-Click",
+    });
+    assert.equal(post.status, 200);
+    const postBody = await post.json();
+    assert.equal(postBody.unsubscribed, true, "POST performs the suppression");
+
+    await t.email.send("abandoned_cart", { to: "ada@example.com", vars: { url: "/cart" } });
+    assert.equal(smtp.state.messages.length, 2, "marketing mail is suppressed only after the POST");
+  } finally { await t.close(); await smtp.close(); }
+});
 
 test("RFC 8058 one-click POST (SMTP path): suppresses marketing, never suppresses transactional", async () => {
   const smtp = await startFakeSmtp();
