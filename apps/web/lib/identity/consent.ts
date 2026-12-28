@@ -57,6 +57,9 @@ export type ConsentRequest = {
   multirepo?: MultiRepoConsent | null;
   /** One line on what this consent also covers (a new piece of work: its delivery workflow). */
   covers?: string | null;
+  /** The request's own page (`/account/agents?consent=pcn_…`, G11): bound to the person asked,
+   *  shown wherever a start is refused so the person can grant it later or from another device. */
+  consent_url?: string | null;
   /** Called with the new grant id, or null when the person cancels. */
   onDecided?: (grantId: string | null) => void;
 };
@@ -127,6 +130,7 @@ export function consentFromBody(raw: unknown): ConsentRequest | null {
     return [{ kind: x.kind, label: str(x.label) || (x.kind === "task" ? "For this run only" : "Standing"), days: typeof x.days === "number" ? x.days : null }];
   });
   const taskRunId = str(b.task_run_id) || null;
+  const link = consentUrlOf(b);
   return {
     scope: str(b.scope) || null,
     covers: str(b.covers) || null,
@@ -141,7 +145,29 @@ export function consentFromBody(raw: unknown): ConsentRequest | null {
     durations: durations.filter((d) => d.kind === "standing" || taskRunId),
     max_days: typeof b.max_days === "number" ? b.max_days : null,
     ...(b.multirepo ? { multirepo: multirepoConsentFrom(b.multirepo) } : {}),
+    ...(link ? { consent_url: link } : {}),
   };
+}
+
+/** The one link a consent request carries (engine identity/consent.asked): `consent_url`, else
+ *  the older `grant_url` / `grant_href`. Only a console path or an http(s) URL; anything else is
+ *  dropped, so a body can never put a script URL behind "Grant access". */
+export function consentUrlOf(raw: unknown): string | null {
+  if (!raw || typeof raw !== "object") return null;
+  const b = raw as Record<string, unknown>;
+  for (const k of ["consent_url", "grant_url", "grant_href"]) {
+    const v = str(b[k]).trim();
+    if (v && (/^\/(?!\/)/.test(v) || /^https?:\/\//i.test(v))) return v;
+  }
+  return null;
+}
+
+/** A duration choice as the sheet's button says it (G11): "Allow for this build", "Allow for 30
+ *  days". The API's own label stays the tooltip. */
+export function allowLabel(d: ConsentDuration, scope: string | null = null): string {
+  if (d.kind === "task") return scope === "workflow_run" ? "Allow for this run" : "Allow for this build";
+  if (typeof d.days === "number" && d.days > 0) return `Allow for ${d.days} ${d.days === 1 ? "day" : "days"}`;
+  return `Allow · ${d.label}`;
 }
 
 /** From an IdentityError (lib/identity/api.ts keeps the refusal's body). */
@@ -224,5 +250,5 @@ export async function withConsentResult<R extends { ok: boolean; data?: unknown 
 export const CONSENT_LINK_PARAM = "consent";
 
 /** An offer made from a call refused for want of consent (engine intent_router.consent_link). */
-export type ConsentLink = { consent_id?: string; grant_href?: string; grant_url?: string };
+export type ConsentLink = { consent_id?: string; grant_href?: string; grant_url?: string; consent_url?: string };
 

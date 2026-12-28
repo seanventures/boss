@@ -6,6 +6,7 @@ import { consentFromBody } from "../../../lib/identity/consent";
 import { AgentsForMe } from "./agents-for-me";
 import { ApproveOnMyBehalf, type ApprovalDelegationsAnswer } from "./approve-on-my-behalf";
 import { MY_PROJECTS_PATH, type MyProject } from "../../../lib/identity/held-anywhere";
+import { choicesFrom } from "../../../lib/identity/agent-groups";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +30,10 @@ export default async function AgentsForMePage({ searchParams }: Props) {
     serverGet<{ projects: MyProject[] }>(MY_PROJECTS_PATH),
   ]);
   const consentAsk = asked && asked.ok ? consentFromBody(asked.data) : null;
+  // A `pcn_` link is bound to the person asked (G11): opened by anyone else it says so.
+  // The agents picker lists only the projects you are a member of (an agent of a project you are
+  // not in is not yours to grant to); `null` when your projects could not be read.
+  const forSomeoneElse = !!asked && !asked.ok && asked.code === "for_someone_else";
   // Your grants failing to load must never read as "no agent acts for you".
   if (!mine.ok) return <ErrorState what="the agents acting for you" failure={mine} />;
   const approvable = myProjects.ok
@@ -39,14 +44,15 @@ export default async function AgentsForMePage({ searchParams }: Props) {
     <>
     <AgentsForMe
       delegations={mine.data.delegations}
-      agents={agents.ok ? agents.data.agents.filter((a) => a.status === "active").map((a) => ({ id: a.id, name: a.name })) : null}
+      agents={agents.ok ? choicesFrom(agents.data.agents.filter((a) => a.status === "active") as unknown as Record<string, unknown>[]) : null}
+      memberOf={myProjects.ok ? myProjects.data.projects.map((p) => p.project_id) : null}
       connections={connections.ok ? connections.data.connections : []}
       connectionsFailed={!connections.ok}
       untilRevokedAllowed={policy.ok ? policy.data.delegation_until_revoked : false}
       openNew={query.new === "1"}
       connectOutcome={{ connected: query.connected ?? null, error: query.connect_error ?? null }}
       consentAsk={consentAsk}
-      consentLink={query.consent ? (consentAsk ? "open" : "gone") : "none"}
+      consentLink={query.consent ? (consentAsk ? "open" : forSomeoneElse ? "someone_else" : "gone") : "none"}
     />
     {approvals.ok ? <ApproveOnMyBehalf initial={approvals.data} projects={approvable} /> : null}
     </>

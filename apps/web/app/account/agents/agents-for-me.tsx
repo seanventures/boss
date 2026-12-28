@@ -7,7 +7,7 @@
  * permission no agent may hold. Plus your connections (GitHub) the vault keeps for you.
  */
 import React, { useEffect, useMemo, useState } from "react";
-import { ArrowsClockwise, Clock, GithubLogo, Laptop, Plus, Prohibit, Robot, Warning } from "@phosphor-icons/react";
+import { ArrowsClockwise, Clock, FolderSimple, GithubLogo, Laptop, MagnifyingGlass, Plus, Prohibit, Robot, ShieldCheck, Warning } from "@phosphor-icons/react";
 
 import { AgentAvatar } from "../../agent-avatar";
 import { IdentityError, errorSentence, idDelete, idGet, idPost, refusalSentence } from "../../../lib/identity/api";
@@ -16,13 +16,14 @@ import { EmptyState } from "../../../components/identity/states";
 import { ListHeader } from "../../../components/identity/list-header";
 import { plainText } from "../../../lib/identity/plain";
 import { PERMISSION_META, type Permission } from "../../../lib/identity/permissions.gen";
-import type { CascadePreview, Connection, Delegation, Ref } from "../../../lib/identity/types";
+import type { CascadePreview, Connection, Delegation } from "../../../lib/identity/types";
 import { CanButton, useGuardedCall, useIdentity } from "../../../components/identity/identity-provider";
 import { Ago, ErrorLine, Perm, Pill, Sheet, shortDate, useNow } from "../../../components/identity/kit";
 import { showToast } from "../../client-forms";
 import { fetchSignin } from "../../../lib/identity/github-signin";
 import { ConsentSheet } from "../../../components/identity/consent-sheet";
-import type { ConsentRequest } from "../../../lib/identity/consent";
+import { allowLabel, type ConsentRequest } from "../../../lib/identity/consent";
+import { groupAgents, type AgentChoice } from "../../../lib/identity/agent-groups";
 
 /** ONE SURFACE PER JOB: with "Sign in with GitHub" offered (the published BOSS app), connecting
  *  or reconnecting your GitHub here goes to that one sign-in in Setup. */
@@ -45,10 +46,10 @@ export const ABILITIES: { id: string; label: string; tip: string; permissions: P
   { id: "read", label: "Read the factory", tip: "See builds, artifacts and runs", permissions: ["code_task:read", "artifact:read", "workflow_run:read"] },
 ];
 
-const FALLBACK_AGENTS: Ref[] = [
+const FALLBACK_AGENTS: AgentChoice[] = [
   { id: "agt_atlas", name: "Atlas" }, { id: "agt_forge", name: "Forge" }, { id: "agt_vera", name: "Vera" },
   { id: "agt_juno", name: "Juno" }, { id: "agt_rook", name: "Rook" }, { id: "agt_harbor", name: "Harbor" },
-];
+].map((a) => ({ ...a, role_key: null, projects: [] }));
 
 const roleKey = (id: string) => id.replace(/^agt_/, "");
 
@@ -82,16 +83,19 @@ export function connectOutcomeLine(o: ConnectOutcome | undefined): { tone: "ok" 
 }
 
 export function AgentsForMe({ delegations: initial, agents, connections, untilRevokedAllowed, openNew, connectOutcome, connectionsFailed = false,
-  consentAsk = null, consentLink = "none" }: {
-  delegations: Delegation[]; agents: Ref[] | null; connections: Connection[]; untilRevokedAllowed: boolean; openNew: boolean;
+  consentAsk = null, consentLink = "none", memberOf = null }: {
+  delegations: Delegation[]; agents: AgentChoice[] | null; connections: Connection[]; untilRevokedAllowed: boolean; openNew: boolean;
+  /** The projects you are a member of: the agent picker lists only theirs (null: unknown, all). */
+  memberOf?: string[] | null;
   connectOutcome?: ConnectOutcome;
   /** Your connections could not be read: said, never shown as "not connected". */
   connectionsFailed?: boolean;
   /** Opened from a consent link (/account/agents?consent=<id>): the request an agent turn, Metatron
    *  or a key met, shown in the same consent sheet the console opens in place. */
   consentAsk?: ConsentRequest | null;
-  /** "gone": the link's request expired, was not yours, or never existed. */
-  consentLink?: "none" | "open" | "gone";
+  /** "gone": the link's request expired or never existed; "someone_else": it was raised for
+   *  another person, so nothing of it is shown and nothing is granted (G11). */
+  consentLink?: "none" | "open" | "gone" | "someone_else";
 }) {
   const now = useNow();
   const [delegations, setDelegations] = useState(initial);
@@ -114,12 +118,16 @@ export function AgentsForMe({ delegations: initial, agents, connections, untilRe
   const linkLine = consented === "granted"
     ? "Consent given. Go back to where you asked and run it again: in Metatron, /pick the same choice."
     : consented === "declined" ? "Nothing was granted. The agents won't act for you on it."
-      : consentLink === "gone" ? "That consent link has expired or isn't yours. Ask again where you started it." : null;
+      : consentLink === "someone_else" ? "This request is for someone else. Nothing was granted."
+        : consentLink === "gone" ? "That consent link has expired. Ask again where you started it." : null;
 
   return (
     <div className="idn-cols">
       {linkLine ? (
         <div className={consented === "granted" ? "idn-ok idn-row idn-full" : "idn-dim idn-row idn-full"} role="status" data-testid="consent-link-outcome">{linkLine}</div>
+      ) : null}
+      {consentAsk && consented !== "granted" ? (
+        <ConsentPreset request={consentAsk} onOpen={() => setAsking(consentAsk)} />
       ) : null}
       <section className="idn-card" aria-labelledby="afm-h">
         <ListHeader level={2} id="afm-h" title="Agents acting for me" sub={`${live.length} active`} empty={!delegations.length} create={grant} />
@@ -166,7 +174,7 @@ export function AgentsForMe({ delegations: initial, agents, connections, untilRe
       </div>
 
       {granting ? (
-        <GrantSheet agents={agents ?? FALLBACK_AGENTS} untilRevokedAllowed={untilRevokedAllowed}
+        <GrantSheet agents={agents ?? FALLBACK_AGENTS} memberOf={memberOf} untilRevokedAllowed={untilRevokedAllowed}
           onClose={() => setGranting(false)} onDone={() => { setGranting(false); reload().catch(() => undefined); }} />
       ) : null}
       {asking ? (
@@ -272,8 +280,8 @@ export function grantBody(input: { agents: string[]; permissions: Permission[]; 
   };
 }
 
-function GrantSheet({ agents, untilRevokedAllowed, onClose, onDone }: {
-  agents: Ref[]; untilRevokedAllowed: boolean; onClose: () => void; onDone: () => void;
+function GrantSheet({ agents, memberOf = null, untilRevokedAllowed, onClose, onDone }: {
+  agents: AgentChoice[]; memberOf?: string[] | null; untilRevokedAllowed: boolean; onClose: () => void; onDone: () => void;
 }) {
   const { org, projectId } = useIdentity();
   const guarded = useGuardedCall();
@@ -383,17 +391,8 @@ function GrantSheet({ agents, untilRevokedAllowed, onClose, onDone }: {
   return (
     <Sheet title="Let an agent act for me" icon={<Robot size={18} aria-hidden />} onClose={onClose} wide testId="grant-sheet">
       <p className="idn-lede2" data-copy="prose">They act with your access, never more, and every action says it was them, for you.</p>
-      <div className="idn-field">
-        <span className="idn-label" id="grant-agents">Agents</span>
-        <div className="idn-segs" role="group" aria-labelledby="grant-agents">
-          {agents.map((a) => (
-            <button key={a.id} type="button" aria-pressed={picked.includes(a.id)} className="idn-agent-pick"
-              onClick={() => setPicked((xs) => (xs.includes(a.id) ? xs.filter((x) => x !== a.id) : [...xs, a.id]))}>
-              <AgentAvatar agent={roleKey(a.id)} size={22} /> {a.name}
-            </button>
-          ))}
-        </div>
-      </div>
+      <AgentPicker agents={agents} memberOf={memberOf} picked={picked}
+        onToggle={(id) => setPicked((xs) => (xs.includes(id) ? xs.filter((x) => x !== id) : [...xs, id]))} />
       <div className="idn-field">
         <span className="idn-label" id="grant-abilities">Abilities</span>
         <div className="idn-segs" role="group" aria-labelledby="grant-abilities">
@@ -489,6 +488,92 @@ function GrantSheet({ agents, untilRevokedAllowed, onClose, onDone }: {
         <button type="button" className="idn-btn primary" disabled={!ready || busy} onClick={submit} data-testid="grant-submit">{busy ? "Granting…" : "Grant"}</button>
       </div>
     </Sheet>
+  );
+}
+
+/**
+ * THE AGENTS TO GRANT TO, GROUPED (G11): by project, then role, with a search over name, role and
+ * project. Agents of archived projects and of projects quiet for 30 days wait behind "Show older".
+ */
+export function AgentPicker({ agents, memberOf = null, picked, onToggle, now: nowAt }: {
+  agents: AgentChoice[]; memberOf?: string[] | null; picked: string[]; onToggle: (id: string) => void; now?: number;
+}) {
+  const [query, setQuery] = useState("");
+  const [showOlder, setShowOlder] = useState(false);
+  const [clock] = useState(() => nowAt ?? Date.now());
+  const member = useMemo(() => (memberOf ? new Set(memberOf) : null), [memberOf]);
+  const { groups, hidden } = useMemo(
+    () => groupAgents(agents, { query, showOlder, now: clock, memberOf: member }), [agents, query, showOlder, clock, member]);
+  return (
+    <div className="idn-field" data-testid="agent-picker">
+      <span className="idn-label" id="grant-agents">Agents</span>
+      <div className="idn-row">
+        <label className="idn-search" title="Search by agent, role or project">
+          <MagnifyingGlass size={14} aria-hidden />
+          <input type="search" placeholder="Search agents" aria-label="Search agents"
+            value={query} onChange={(e) => setQuery(e.target.value)} data-testid="agent-search" />
+        </label>
+        <span className="idn-spacer" />
+        {hidden || showOlder ? (
+          <button type="button" className="idn-btn sm ghost" aria-pressed={showOlder} data-testid="agent-show-older"
+            title="Agents of archived projects and of projects with no activity in 30 days"
+            onClick={() => setShowOlder((v) => !v)}>
+            <Clock size={14} aria-hidden /> {showOlder ? "Hide older" : `Show older (${hidden})`}
+          </button>
+        ) : null}
+      </div>
+      {!groups.length ? (
+        <p className="idn-dim idn-small" role="status" data-testid="agent-picker-empty">
+          {query ? "No agent matches." : "No agent in your active projects."}
+        </p>
+      ) : <div className="idn-agent-picker-list">{groups.map((g) => (
+        <section key={g.project.id || "none"} className="idn-agent-group" aria-label={g.project.name} data-testid={`agent-group-${g.project.id || "none"}`}>
+          <div className="idn-small idn-dim idn-row"><FolderSimple size={13} aria-hidden /> <b data-user-text>{g.project.name}</b></div>
+          {g.roles.map((r) => (
+            <div key={r.role} className="idn-row" role="group" aria-label={`${g.project.name}: ${r.role}`}>
+              <span className="idn-small idn-dim" data-testid="agent-role">{r.role}</span>
+              <span className="idn-segs">
+                {r.agents.map((a) => (
+                  <button key={a.id} type="button" aria-pressed={picked.includes(a.id)} className="idn-agent-pick" data-agent={a.id}
+                    onClick={() => onToggle(a.id)}>
+                    <AgentAvatar agent={a.role_key ?? roleKey(a.id)} size={22} /> {a.name}
+                  </button>
+                ))}
+              </span>
+            </div>
+          ))}
+        </section>
+      ))}</div>}
+    </div>
+  );
+}
+
+/**
+ * "AGENTS THIS BUILD NEEDS" (G11): opened from a consent link, the page leads with that one
+ * request: only its agents, its project and repositories, and the choices it offers. Nothing else
+ * on the page is pre-selected.
+ */
+function ConsentPreset({ request, onOpen }: { request: ConsentRequest; onOpen: () => void }) {
+  const repos = [...(request.github?.repos ?? []), ...(request.local?.names ?? [])];
+  const first = request.durations[0];
+  return (
+    <section className="idn-card idn-full" aria-labelledby="preset-h" data-testid="consent-preset">
+      <div className="idn-card-h"><h2 id="preset-h"><ShieldCheck size={16} aria-hidden /> Agents this build needs</h2>
+        <span className="idn-sub" data-copy="data">{request.task}</span></div>
+      <div className="idn-perms">
+        {request.agents.map((a) => (
+          <span key={a.id} className="idn-chip" data-testid="preset-agent"><AgentAvatar agent={a.role_key ?? a.name} size={18} /> {a.name}</span>
+        ))}
+        {repos.map((r) => <span key={r} className="idn-chip" data-testid="preset-repo"><GithubLogo size={12} aria-hidden /> <span data-user-text>{r}</span></span>)}
+      </div>
+      <div className="idn-mf">
+        <span className="idn-dim idn-small" data-copy="prose">Only these agents, only for this work. Revoke any time below.</span>
+        <span className="idn-spacer" />
+        <button type="button" className="idn-btn primary" onClick={onOpen} data-testid="preset-open" title="Review the agents, repositories and scopes, then allow">
+          <ShieldCheck size={14} aria-hidden /> {first ? allowLabel(first, request.scope) : "Review"}
+        </button>
+      </div>
+    </section>
   );
 }
 

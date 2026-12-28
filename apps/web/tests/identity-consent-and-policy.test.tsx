@@ -154,7 +154,7 @@ describe("consent, from the API's 409", () => {
     // The sheet is drawn above whatever asked for it (portalled to <body>, the step-up layer).
     expect(document.querySelector("[data-testid='consent-task']")).toBeNull();
     const standing = document.querySelector("[data-testid='consent-standing']") as HTMLElement;
-    expect(standing.textContent).toBe("For 14 days");
+    expect(standing.textContent).toBe("Allow for 14 days");
     await click(standing);
     const post = calls.find((c) => c.method === "POST" && c.path === "/v1/identity/me/delegations")!;
     expect(post.body).toEqual({ agents: ["agt_juno"], permissions: ["workflow_run:start"], projects: ["boss-dogfood"], kind: "standing", days: 14, purpose: "Nightly triage" });

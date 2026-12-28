@@ -382,7 +382,7 @@ def require_authority(*, org_id: Optional[str], project_id: Optional[str], role_
             return None
         # No sheet to show a key: say what is missing and where to grant it. Never a task-bound
         # pending grant (that needs a person at a console).
-        raise ConsentRequired(offer_link(db, ctx, {
+        raise asked(db, ctx, {
             "error": "consent_required", "task": task[:200], "task_run_id": None,
             "agents": agent_rows(db, agents),
             "permissions": sorted(needed), "projects": [project_id] if project_id else [],
@@ -393,8 +393,8 @@ def require_authority(*, org_id: Optional[str], project_id: Optional[str], role_
             "hint": "No grant of yours covers this. Open the link to give consent in the console, then "
                     "retry with the same key.",
             **({"covers": covers} if covers else {}),
-        }))
-    raise ConsentRequired(offer_link(db, ctx, {
+        })
+    raise asked(db, ctx, {
         "error": "consent_required",
         "task": task[:200],
         "task_run_id": grants.PENDING_PREFIX + secrets.token_urlsafe(12),
@@ -407,7 +407,7 @@ def require_authority(*, org_id: Optional[str], project_id: Optional[str], role_
                        "days": int(pol.delegation_default_days)}],
         "max_days": int(pol.delegation_max_days),
         **({"covers": covers} if covers else {}),
-    }))
+    })
 
 
 # ---- consent asked where no sheet can open ---------------------------------------------------------
@@ -433,7 +433,9 @@ def offer_link(db: Any, ctx: Any, body: dict[str, Any]) -> dict[str, Any]:
         logging.getLogger("boss.identity.consent").warning("[identity] pending consent not recorded", exc_info=True)
         return body
     href = GRANT_PATH + consent_id
-    out = {**body, "consent_id": consent_id, "grant_href": href}
+    # `consent_url` (G11): the one link a caller hands the person — the public URL when the
+    # install has an origin, else the console path.
+    out = {**body, "consent_id": consent_id, "grant_href": href, "consent_url": href}
     try:
         from .authn_support import public_origin
 
@@ -442,7 +444,15 @@ def offer_link(db: Any, ctx: Any, body: dict[str, Any]) -> dict[str, Any]:
         origin = None
     if origin:
         out["grant_url"] = origin.rstrip("/") + href
+        out["consent_url"] = out["grant_url"]
     return out
+
+
+def asked(db: Any, ctx: Any, body: dict[str, Any]) -> "ConsentRequired":
+    """THE ONE WAY A CONSENT REQUEST IS RAISED (G11): the body with its `pcn_` link
+    (`consent_url`, bound to the person asked) and the duration choices, as ConsentRequired. A
+    guard test fails on any other `ConsentRequired(...)` construction."""
+    return ConsentRequired(offer_link(db, ctx, body))
 
 
 def remember_pending(db: Any, *, org_id: str, principal_id: str, body: dict[str, Any]) -> str:
@@ -453,7 +463,7 @@ def remember_pending(db: Any, *, org_id: str, principal_id: str, body: dict[str,
     from .ids import new_id
 
     consent_id = new_id("pcn")
-    stored = {k: v for k, v in body.items() if k not in ("consent_id", "grant_href", "grant_url")}
+    stored = {k: v for k, v in body.items() if k not in ("consent_id", "grant_href", "grant_url", "consent_url")}
     engine = getattr(db, "engine", None)
     with engine.begin() as own:
         own.execute(text("DELETE FROM identity_pending_consents WHERE expires_at < now()"))
@@ -476,7 +486,20 @@ def pending_consent(db: Any, consent_id: str, *, principal_id: str) -> Optional[
     if row is None:
         return None
     body = dict(row) if isinstance(row, dict) else __import__("json").loads(row)
-    return {**body, "consent_id": consent_id, "grant_href": GRANT_PATH + consent_id}
+    return {**body, "consent_id": consent_id, "grant_href": GRANT_PATH + consent_id,
+            "consent_url": GRANT_PATH + consent_id}
+
+
+def for_someone_else(db: Any, consent_id: str, *, principal_id: str, org_id: str) -> bool:
+    """A live consent request of this org raised for ANOTHER person (G11: a `pcn_` link is bound
+    to the identity that was asked). The link then says so and grants nothing; another org's or
+    an expired request stays indistinguishable from one that never existed."""
+    from sqlalchemy import text
+
+    return bool(db.execute(text(
+        "SELECT 1 FROM identity_pending_consents WHERE id = :id AND org_id = :org "
+        "AND principal_id <> :who AND expires_at > now()"),
+        {"id": str(consent_id or ""), "org": org_id, "who": principal_id}).scalar())
 
 
 def agent_rows(db: Any, agents: Iterable[Any]) -> list[dict[str, Any]]:
@@ -611,9 +634,19 @@ def _repos_for(db: Any, project_id: str, input_data: Any) -> list[str]:
         if row and row[0] and row[1]:
             return [f"{row[0]}/{row[1]}"]
     if db.execute(text("SELECT to_regclass('github_repository_bindings') IS NOT NULL")).scalar():
-        rows = db.execute(text("SELECT full_name FROM github_repository_bindings WHERE project_id = :p "
-                               "AND COALESCE(status, 'active') = 'active' ORDER BY full_name"), {"p": project_id}).scalars().all()
-        return sorted({r for r in rows if r and r.count("/") == 1})
+        # ONLY THE REPOSITORY THE RUN WILL TOUCH (G11): the one a build with no selector builds in
+        # (repo_registry.resolve_repository_target: the primary binding, else the lone active
+        # one). Asking for every binding of the project put a dead, unused repository on the
+        # consent sheet. Several active bindings and no primary: the build needs a selector
+        # anyway, so the sheet names them all rather than guess.
+        rows = db.execute(text("SELECT full_name, role FROM github_repository_bindings WHERE project_id = :p "
+                               "AND COALESCE(status, 'active') = 'active' AND NOT COALESCE(archived, false) "
+                               "ORDER BY created_at, full_name"), {"p": project_id}).all()
+        rows = [(r[0], str(r[1] or "").lower()) for r in rows if r[0] and str(r[0]).count("/") == 1]
+        primary = [n for n, role in rows if role == "primary"]
+        if primary:
+            return [primary[0]]
+        return sorted({n for n, _role in rows})
     return []
 
 
@@ -1099,7 +1132,7 @@ def require_for_workflow(db: Any, *, project_id: str, spec: Any, input_data: Any
                 from ..multirepo import grants as repo_grants
 
                 body["multirepo"] = repo_grants.consent_details(db, project_id, multi, run_label=title or None)
-            raise ConsentRequired(body)
+            raise asked(db, ctx, body)
         return Acting(principal_id=ctx.principal.id, org_id=ctx.principal.org_id, grant_id=grant.id, run_id=wf_run)
     # A schedule firing (or a job) under a stored standing grant: it must still cover, standing only.
     g = grants.load(ambient.grant_id, db=db)
@@ -1154,7 +1187,7 @@ def require_for_retry(db: Any, *, project_id: str, run_id: str, spec: Any, input
             body["hint"] = ("The grant this run was started under does not let "
                             + ", ".join(_name(db, p.agent_id) for p in missing)
                             + " act, and this run needs it. Consent again to retry.")
-        raise ConsentRequired(body)
+        raise asked(db, ctx, body)
     db.execute(text("UPDATE workflow_runs SET grant_id = :g, updated_at = now() WHERE id = :r"),
                {"g": grant.id, "r": run_id})
     return Acting(principal_id=recorded.principal_id, org_id=recorded.org_id, grant_id=grant.id, run_id=wf_run)
@@ -1268,7 +1301,7 @@ def require_for_schedule(db: Any, *, project_id: str, spec: Any, input_data: Any
                 if not g.task_run_id and not grants.is_boss_kept_authority(g) and grants.covers(g, agent_ids=[p.agent_id for p in agents], permissions=needed,
                                                        project_id=project_id, repos=repos, run_id=None, db=db)]
     if not standing:
-        raise ConsentRequired(_consent_body(db, ctx_person=ctx.principal.id, org_id=ctx.principal.org_id, agents=agents,
+        raise asked(db, ctx, _consent_body(db, ctx_person=ctx.principal.id, org_id=ctx.principal.org_id, agents=agents,
                                             needed=needed, project_id=project_id, repos=repos,
                                             task=name or "this schedule", scope="schedule", standing_only=True))
     g = sorted(standing, key=lambda x: (x.expires_at is None, x.expires_at))[-1]     # the longest-lived
