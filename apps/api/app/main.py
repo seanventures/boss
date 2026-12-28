@@ -9021,6 +9021,18 @@ def run_code_task_step_endpoint(payload: open_bodies.CodeTaskStepBody):
                     connection, run["project_id"], actor, "workflow_execute"
                 )
         from .services.code_task_service import run_code_task
+        from boss_engine.services import build_host
+
+        if build_host.detached():
+            # THE BUILD OUTLIVES THIS API WORKER (G18): it runs in a build host of its own and
+            # this request only waits for it; a redelivery joins a live one (build_host).
+            try:
+                return build_host.run_detached(
+                    run_id, job_id=str(payload.get("job_id") or "") or None,
+                    fencing_token=payload.get("fencing_token"))
+            except build_host.BuildHostCrashed as exc:
+                LOGGER.error("code_task_build_host_crashed run_id=%s — %s", run_id, exc)
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
         try:
             job_id = str(payload.get("job_id") or "")
             return run_code_task(engine, settings, jobs, run_id,
