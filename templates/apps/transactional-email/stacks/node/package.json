@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node server.mjs",
     "pretest:transactional-email": "npm install --no-audit --no-fund --loglevel=error",
-    "test:transactional-email": "node --test --test-reporter=junit --test-reporter-destination=boss-template-junit.xml --test-reporter=spec --test-reporter-destination=stdout tests/template_email/email.test.mjs"
+    "test:transactional-email": "node --test --test-reporter=junit --test-reporter-destination=boss-template-junit.xml --test-reporter=spec --test-reporter-destination=stdout tests/template_email/email.test.mjs tests/template_email/retail_email.test.mjs"
   },
   "dependencies": {
     "express": "5.2.1",
