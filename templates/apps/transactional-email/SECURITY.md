@@ -47,7 +47,11 @@ recipient took) never carries either header. The unsubscribe link is a token sig
 otherwise, so it cannot be guessed and does not need to be provisioned for a build or preview);
 opening it with GET or POST suppresses only that address's future marketing mail. Transactional
 mail to the same address is never suppressed — unsubscribing from marketing cannot be used to
-silence a password reset or an order notice.
+silence a password reset or an order notice. The token is accepted from the query string (either
+method) and, on POST, from a JSON or `application/x-www-form-urlencoded` body too, matching how a
+real one-click mail client submits `List-Unsubscribe-Post`. Both routes are rate-limited per
+IP+token (sliding window); past the limit the request gets `429` and no suppression happens,
+guarding the link against being hammered.
 
 ## Messages
 
