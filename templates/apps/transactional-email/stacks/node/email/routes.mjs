@@ -15,8 +15,9 @@
 //   GET    /dev/mail/messages/:id               one caught message, with its text and HTML
 //   DELETE /dev/mail/messages                   empty the catcher
 import express from "express";
+import crypto from "node:crypto";
 
-import { escapeHtml, oneLine, render, DEFAULT_TEMPLATES } from "./templates.mjs";
+import { escapeHtml, oneLine, render, DEFAULT_TEMPLATES, DEFAULT_THEME } from "./templates.mjs";
 import { MemoryEmailStore } from "./store.mjs";
 import { TransportError, transportFor } from "./transports.mjs";
 
@@ -36,15 +37,41 @@ export function normalizeEmail(value) {
   return email;
 }
 
+// An unsubscribe token names an address and proves it was signed by this app: base64url(email) +
+// "." + hex(HMAC-SHA256(secret, email)). Verified with a constant-time compare; an invalid token
+// never reveals whether the address it names exists.
+export function signUnsubscribeToken(secret, email) {
+  const payload = Buffer.from(email, "utf8").toString("base64url");
+  const mac = crypto.createHmac("sha256", secret).update(email).digest("hex");
+  return `${payload}.${mac}`;
+}
+
+export function verifyUnsubscribeToken(secret, token) {
+  if (typeof token !== "string" || !token.includes(".")) return null;
+  const [payload, mac] = token.split(".");
+  let email;
+  try { email = Buffer.from(payload, "base64url").toString("utf8"); } catch { return null; }
+  const expected = crypto.createHmac("sha256", secret).update(email).digest("hex");
+  const a = Buffer.from(mac || "", "hex");
+  const b = Buffer.from(expected, "hex");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  return email;
+}
+
 export function createEmail(config, options = {}) {
+  if (typeof options.markUserVerified !== "function") {
+    throw new Error("createEmail needs a markUserVerified(userId) hook to confirm a verify-email token");
+  }
   const now = options.now || (() => Date.now());
   const sleep = options.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const log = options.logger || console;
   const store = options.store || new MemoryEmailStore({ now });
   const transport = transportFor(config, { ...options, now });
   const templates = { ...DEFAULT_TEMPLATES, ...(options.templates || {}) };
+  const theme = { ...DEFAULT_THEME, ...(options.theme || {}) };
   const findUserByEmail = options.findUserByEmail || (async () => null);
   const setPassword = options.setPassword || (async () => { throw new Error("setPassword is not wired"); });
+  const markUserVerified = options.markUserVerified;
   const canInvite = options.canInvite || (() => false); // default: nobody may invite
   const onInviteAccepted = options.onInviteAccepted || (async () => {});
   const inviteRoles = options.inviteRoles || ["member"];
@@ -52,6 +79,10 @@ export function createEmail(config, options = {}) {
 
   function link(path, token) {
     return `${config.baseUrl}${path}?token=${encodeURIComponent(token)}`;
+  }
+
+  function unsubscribeLink(token) {
+    return `${config.baseUrl}/api/email/unsubscribe?token=${encodeURIComponent(token)}`;
   }
 
   function absoluteUrl(url) {
@@ -68,18 +99,34 @@ export function createEmail(config, options = {}) {
   async function send(template, { to, vars = {}, dedupeKey = null }) {
     const address = normalizeEmail(to);
     if (!address) throw new EmailInputError("not an email address");
-    const msg = render(templates, template, { appName: config.appName, ...vars });
+    const msg = render(templates, template, { appName: config.appName, ...vars }, theme);
     let row = store.createMessage({ dedupeKey, template, to: address, subject: msg.subject, provider: transport.name });
     if (row.status !== "queued" && row.status !== "failed") return { ...row };
-    const message = { ...msg, template, from: config.from, replyTo: config.replyTo, to: address,
-      headers: { "X-Entity-Ref-ID": row.id } };
+
+    const suppressed = msg.class === "marketing" && store.isSuppressed(address);
+    if (suppressed) {
+      row = store.transition(row.id, "suppressed", { last_error: null });
+      return { ...row };
+    }
+
+    // The header allow-list: a caller never gets to pass arbitrary headers. X-Entity-Ref-ID
+    // always; List-Unsubscribe and its RFC 8058 one-click companion only for marketing mail that
+    // was not suppressed.
+    const headers = { "X-Entity-Ref-ID": row.id };
+    let unsubscribeToken;
+    if (msg.class === "marketing") {
+      unsubscribeToken = signUnsubscribeToken(config.unsubscribeSecret, address);
+      headers["List-Unsubscribe"] = `<mailto:${config.unsubscribeMailto}>, <${unsubscribeLink(unsubscribeToken)}>`;
+      headers["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click";
+    }
+    const message = { ...msg, template, from: config.from, replyTo: config.replyTo, to: address, headers };
     for (;;) {
       row = store.transition(row.id, "sending", { attempts: row.attempts + 1 });
       try {
         const { providerId } = await transport.send(message, { idempotencyKey: dedupeKey || row.id });
         row = store.transition(row.id, transport.name === "catcher" ? "caught" : "sent",
           { provider_message_id: providerId, sent_at: new Date(now()).toISOString(), last_error: null });
-        return { ...row };
+        return { ...row, unsubscribe_token: unsubscribeToken };
       } catch (err) {
         const e = err instanceof TransportError ? err : new TransportError("send_failed", { transient: false });
         if (e.transient && row.attempts < config.maxAttempts) {
@@ -146,6 +193,30 @@ export function createEmail(config, options = {}) {
     } catch (err) { return next(err); }
   });
 
+  router.post("/api/email/verify/send", json, async (req, res, next) => {
+    try {
+      const email = normalizeEmail(req.body && req.body.email);
+      // One answer for every address: whether an account exists is never revealed.
+      const answer = () => res.status(202).json({ ok: true });
+      if (!email) return bad(res, 400, "bad_email");
+      if (store.recentTokenCount("verify_email", email, RESET_WINDOW_MS) >= RESET_LIMIT) return answer();
+      const user = await findUserByEmail(email);
+      if (!user) return answer();
+      const { token, row } = store.issueToken({ kind: "verify_email", email, userId: String(user.id), ttlMs: config.verifyTtlMs });
+      await send("verify_email", { to: email, dedupeKey: `verify_email:${row.id}`, vars: { url: link(config.verifyPath, token) } });
+      return answer();
+    } catch (err) { return next(err); }
+  });
+
+  router.post("/api/email/verify/confirm", json, async (req, res, next) => {
+    try {
+      const row = store.useToken("verify_email", req.body && req.body.token);
+      if (!row) return bad(res, 400, "invalid_token");
+      await markUserVerified(row.user_id);
+      return res.status(204).end();
+    } catch (err) { return next(err); }
+  });
+
   router.post("/api/email/invites", json, async (req, res, next) => {
     try {
       const inviter = await canInvite(req);
@@ -172,6 +243,24 @@ export function createEmail(config, options = {}) {
       if (!row) return bad(res, 400, "invalid_token");
       await onInviteAccepted({ email: row.email, role: row.role, invitedBy: row.invited_by }, req);
       return res.json({ email: row.email, role: row.role });
+    } catch (err) { return next(err); }
+  });
+
+  // One-click unsubscribe (RFC 8058): GET for the mailbox-client-click link, POST for the
+  // one-click resubmission email clients perform. Both suppress only future marketing mail.
+  router.get("/api/email/unsubscribe", async (req, res, next) => {
+    try {
+      const email = verifyUnsubscribeToken(config.unsubscribeSecret, req.query && req.query.token);
+      if (email) store.suppress(email);
+      return res.status(200).json({ ok: true });
+    } catch (err) { return next(err); }
+  });
+
+  router.post("/api/email/unsubscribe", json, async (req, res, next) => {
+    try {
+      const email = verifyUnsubscribeToken(config.unsubscribeSecret, req.body && req.body.token);
+      if (email) store.suppress(email);
+      return res.status(200).json({ ok: true });
     } catch (err) { return next(err); }
   });
 
