@@ -63,7 +63,9 @@ or invites.
 4. Ask to verify an email address, then open the caught `verify_email` message and follow its
    link: `{{preview_url}}/api/email/verify/confirm` answers once, then `400 invalid_token` on a
    second try with the same token.
-5. Open a caught `marketing`-class message (for example `abandoned_cart`) and follow its
-   `List-Unsubscribe` link: it answers `200 {"ok": true}` and later marketing mail to that
-   address is suppressed (counted under `outbox.suppressed`), while a transactional message to
-   the same address still sends.
+5. With no `isMarketingOptedIn` hook wired, a `marketing`-class send (for example
+   `abandoned_cart`) is skipped and counted under `outbox.skipped_no_consent` — wire the hook to
+   see it actually send. Once it sends, `POST`ing its `List-Unsubscribe` link (the one-click
+   resubmission a real mail client performs) suppresses later marketing mail to that address
+   (counted under `outbox.suppressed`); `GET`ting the same link only confirms the token and
+   never unsubscribes. A transactional message to the same address always still sends.
