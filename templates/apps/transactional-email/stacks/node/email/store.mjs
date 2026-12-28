@@ -11,14 +11,15 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 export const TRANSITIONS = {
-  queued: ["sending", "suppressed"],
+  queued: ["sending", "suppressed", "skipped_no_consent"],
   sending: ["sent", "caught", "retrying", "failed"],
   retrying: ["sending"],
   sent: [],
   caught: [],
   suppressed: [],
-  failed: ["sending", "suppressed"], // a person (or the app) may send a failed message again,
-  // or it may turn out the address unsubscribed since the failure (marketing mail only)
+  skipped_no_consent: [], // marketing mail with no affirmative opt-in (no isMarketingOptedIn hook wired)
+  failed: ["sending", "suppressed", "skipped_no_consent"], // a person (or the app) may send a failed message again,
+  // or it may turn out the address unsubscribed (or lost consent) since the failure (marketing mail only)
 };
 
 export class TransitionError extends Error {}
@@ -78,7 +79,7 @@ export class MemoryEmailStore {
   }
 
   counts() {
-    const out = { queued: 0, sending: 0, retrying: 0, sent: 0, caught: 0, suppressed: 0, failed: 0 };
+    const out = { queued: 0, sending: 0, retrying: 0, sent: 0, caught: 0, suppressed: 0, skipped_no_consent: 0, failed: 0 };
     for (const m of this.messages.values()) out[m.status] += 1;
     return out;
   }
