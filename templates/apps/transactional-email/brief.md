@@ -1,11 +1,14 @@
-# Add transactional email: password reset, invites and notifications
+# Add transactional email: password reset, invites, verification and a retail email set
 
-Add email to this app: a password-reset flow, invites, and notifications the app's own code
-sends, through **SMTP** or **Resend**. With no provider set (every build and preview), nothing
-leaves the app: each message is kept in a local **mail catcher** at `/dev/mail`, so a reviewer
-can open a reset or invite link from the preview. Follow the reference implementation for this
-app's stack; adapt it to the app's router, data layer and UI rather than copying files over the
-top of the app's own.
+Add email to this app: a password-reset flow, invites, email verification, notifications, and a
+retail set the app's own code sends (`welcome`, `order_confirmation`, `payment_failed`,
+`shipped`, `delivered`, `refund_issued`, `abandoned_cart`) — 11 templates in all — through
+**SMTP** or **Resend**. Each template is `transactional` or `marketing`; marketing mail carries a
+signed one-click `List-Unsubscribe` header and an unsubscribe route, transactional mail never
+does. With no provider set (every build and preview), nothing leaves the app: each message is
+kept in a local **mail catcher** at `/dev/mail`, so a reviewer can open a reset, invite or verify
+link from the preview. Follow the reference implementation for this app's stack; adapt it to the
+app's router, data layer and UI rather than copying files over the top of the app's own.
 
 ## The contract (the connector's own tests check exactly this, over HTTP)
 
@@ -16,6 +19,9 @@ top of the app's own.
 | `POST /api/email/password-reset/confirm` | `{token, password}` → `400 weak_password` (under 8 characters), `400 invalid_token` (unknown, used, expired, or another kind), else the app's `setPassword(userId, password)` and `204` |
 | `POST /api/email/invites` | `403 forbidden` unless the app's `canInvite(req)` says yes (default: nobody); `{email, role?}`, `400 bad_email` / `bad_role` (role from the app's `inviteRoles`, default `["member"]`); a one-use token valid `EMAIL_INVITE_TTL_HOURS` and the `invite` email; `201 {invite_id, message_id, status}`, or `502 email_not_sent` with the failure code when the email could not be sent |
 | `POST /api/email/invites/accept` | `{token}` → `400 invalid_token`, else the app's `onInviteAccepted({email, role, invitedBy}, req)` and `200 {email, role}` |
+| `POST /api/email/verify/send` | `{email}` → `202 {"ok": true}` whether or not the address has an account (no enumeration); a one-use token valid `EMAIL_VERIFY_TTL_MINUTES` and the `verify_email` email |
+| `POST /api/email/verify/confirm` | `{token}` → `204` once, then `400 invalid_token` (unknown, used, expired, or another kind); on success calls the app's `markUserVerified` hook |
+| `GET /api/email/unsubscribe`, `POST /api/email/unsubscribe` | A signed, one-click (RFC 8058) unsubscribe link; suppresses later **marketing** sends to that address only — transactional mail (reset, invite, verify, notification, order, payment, shipping, refund) is never suppressed |
 | `GET /dev/mail` | The mail catcher's inbox (HTML, escaped, `Content-Security-Policy: default-src 'none'`); when a provider is set, or in production, a page that says the catcher is off |
 | `GET /dev/mail/messages`, `GET /dev/mail/messages/:id`, `DELETE /dev/mail/messages` | The caught messages as JSON, one message, and emptying the catcher; `enabled: false` and no messages when it is off |
 
@@ -34,13 +40,22 @@ top of the app's own.
   visibly with `email_not_configured`. SMTP requires STARTTLS by default (`SMTP_TLS`:
   `starttls`, `implicit` for port 465, `none` refused in production). Resend's API host is
   fixed in the code, never configuration.
-- **Templates**: `password_reset`, `invite`, `notification`, each `{subject, text, html}`. Restyle
-  them in the app's own voice and brand (the `templates` option); every variable stays escaped
-  in the HTML and no CR/LF reaches a subject.
+- **Templates**: 11 built in — `password_reset`, `invite`, `notification`, `welcome`,
+  `verify_email`, `order_confirmation`, `payment_failed`, `shipped`, `delivered`,
+  `refund_issued`, `abandoned_cart` — each `{subject, text, html, class}`, `class` being
+  `transactional` or `marketing`. Restyle them in the app's own voice and brand (the `templates`
+  option) or pass a `theme` (colors, logo, font) read at render time with no template edits;
+  every variable stays escaped in the HTML and no CR/LF reaches a subject.
+- **Marketing and unsubscribe**: a `marketing`-class send gets `List-Unsubscribe` and
+  `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (RFC 8058) on both SMTP and Resend; a
+  `transactional`-class send gets neither. The link in that header, opened with GET or POST,
+  suppresses later marketing mail to that address; transactional mail to the same address still
+  sends.
 - **Data**: the outbox and the token table (`schema.sql`) mapped onto the app's database; user
   ids are the app's own users. Hooks connect the connector to the app: `findUserByEmail`,
   `setPassword` (the app's own password hashing), `canInvite` (the app's sign-in, role and CSRF
-  check), `onInviteAccepted` (create the membership), `onFailure`.
+  check), `onInviteAccepted` (create the membership), `onFailure`, `markUserVerified` (required —
+  `createEmail`/`createApp` throws at startup, not at a later request, if it is missing).
 - **UI**: a forgot-password form, the choose-a-new-password page the reset link opens, an invite
   form for the people `canInvite` allows, and the accept-invite page, built with the app's own
   components. With `login-oauth`, `canInvite` reads its signed-in user and `X-CSRF-Token`.
@@ -60,9 +75,12 @@ top of the app's own.
 ## Its tests stay with the connector
 
 This connector is pre-tested. Its own tests send through an in-process fake SMTP server and a
-fake Resend API (no network) and check the catcher, the reset and invite flows, one-use and
-expiring tokens, no account enumeration, links built from `APP_BASE_URL`, dedupe, retries and
-visible failures, and production's refusal of the catcher. They run in the connector's
+fake Resend API (no network) and check the catcher, the reset, invite and verify-email flows,
+one-use and expiring tokens, no account enumeration, links built from `APP_BASE_URL`, dedupe,
+retries and visible failures, production's refusal of the catcher, that every declared template
+renders, that marketing mail (and only marketing mail) carries `List-Unsubscribe` on both
+transports and that unsubscribing suppresses it, and that a theme option reaches the rendered
+HTML. They run in the connector's
 own test tier, not in the app: do not copy them (or the reference `package.json`'s
 `test:transactional-email` scripts) into the app, and do not write tests for the connector. A
 build that adds it is checked for its wiring only: the app starts and these routes answer.
