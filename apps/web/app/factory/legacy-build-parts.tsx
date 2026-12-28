@@ -86,7 +86,7 @@ export function isRetryable(run: {
  * The gates a finished build recorded as failing, read the way the engine reads them: the SAME
  * keys as engine/boss_engine/services/gate_truth.failing_gates (G22). A PR that opened with its
  * checks failing records them under `checks_failing` and `unresolved_dissent`, not
- * `failing_gates`; reading only two keys hid Retry on a red build ("passed its gates").
+ * `failing_gates`; reading only two keys hid Retry on a red build.
  */
 export function failingGatesOf(ctx: Record<string, unknown> | null | undefined): string[] {
   const out: string[] = [];

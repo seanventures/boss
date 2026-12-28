@@ -138,6 +138,8 @@ def test_the_console_never_hardcodes_the_claim():
             if "/tests/" in rel or ".test." in rel or "node_modules" in rel:
                 continue
             for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if line.lstrip().startswith(("*", "/*")):
+                    continue        # a block comment is not a surface
                 code = line.split("//", 1)[0]
                 if _CLAIM.search(code):
                     offenders.append(f"{rel}:{i}")
