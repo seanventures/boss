@@ -123,6 +123,24 @@ export class MemoryEmailStore {
     return n;
   }
 
+  // ---- PII retention ----------------------------------------------------------------------
+  // A rendered message's recipient address and subject are PII; keep them only for
+  // `maxAgeMs` after the message was created, then null them and keep the rest (status,
+  // template, timestamps, attempts) as metadata. The host app's operator schedules this
+  // (EMAIL_PII_RETENTION_DAYS); the connector itself never schedules a timer.
+  purgeExpiredPii(maxAgeMs) {
+    const cutoff = this.now() - maxAgeMs;
+    let purged = 0;
+    for (const row of this.messages.values()) {
+      if (row.pii_purged_at || Date.parse(row.created_at) > cutoff) continue;
+      row.to_address = null;
+      row.subject = null;
+      row.pii_purged_at = new Date(this.now()).toISOString();
+      purged += 1;
+    }
+    return purged;
+  }
+
   // ---- a general per-bucket request counter, the same in-memory, per-process shape as the
   // token rate limit above (recentTokenCount): used where there is no token to count, such as
   // the unsubscribe routes. `hit` records one request now and returns the count still inside
