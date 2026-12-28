@@ -17,7 +17,8 @@ export const TRANSITIONS = {
   sent: [],
   caught: [],
   suppressed: [],
-  failed: ["sending"], // a person (or the app) may send a failed message again
+  failed: ["sending", "suppressed"], // a person (or the app) may send a failed message again,
+  // or it may turn out the address unsubscribed since the failure (marketing mail only)
 };
 
 export class TransitionError extends Error {}
@@ -120,5 +121,31 @@ export class MemoryEmailStore {
       if (t.kind === kind && t.email === email && Date.parse(t.created_at) > since) n += 1;
     }
     return n;
+  }
+
+  // ---- a general per-bucket request counter, the same in-memory, per-process shape as the
+  // token rate limit above (recentTokenCount): used where there is no token to count, such as
+  // the unsubscribe routes. `hit` records one request now and returns the count still inside
+  // the window (including this one); the caller compares it to its own limit.
+  hit(bucket, key, windowMs) {
+    if (!this.hits) this.hits = new Map();
+    const mapKey = `${bucket}:${key}`;
+    const since = this.now() - windowMs;
+    let times = this.hits.get(mapKey);
+    if (!times) { times = []; this.hits.set(mapKey, times); }
+    while (times.length && times[0] <= since) times.shift();
+    times.push(this.now());
+    const count = times.length;
+    if (times.length === 0) this.hits.delete(mapKey);
+    // An unauthenticated caller can mint unbounded distinct keys (ip:token); without a ceiling on
+    // the number of tracked buckets that is itself a memory-exhaustion path, so once the map gets
+    // large, sweep every bucket that has gone idle past its own window.
+    if (this.hits.size > 10_000) {
+      for (const [k, v] of this.hits) {
+        while (v.length && v[0] <= since) v.shift();
+        if (v.length === 0) this.hits.delete(k);
+      }
+    }
+    return count;
   }
 }
