@@ -1426,7 +1426,10 @@ services:
     restart: unless-stopped
     logging: *boss-logging
     init: true
-    mem_limit: 384m
+    # 512m, not 384m (WS1 memory, 2026-12-28): at 384m egress reached its limit 69 times in a
+    # day while git clones of a 157 MB pack were read whole. Clones now stream (proxy.
+    # _streaming_upstream); a push is still held whole for its checks (up to MAX_PUSH_BYTES, 64 MB).
+    mem_limit: ${BOSS_EGRESS_MEM_LIMIT:-512m}
     oom_score_adj: -300
     depends_on:
       api:

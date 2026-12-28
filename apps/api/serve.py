@@ -138,10 +138,34 @@ def available_cores() -> int:
 WORKER_MEMORY_BYTES = 2 * 1024 ** 3
 
 
+#: With no container limit the API shares the host (a laptop's Docker VM) with Postgres, the
+#: builds it runs in its own container, test databases and the rest of the stack. `auto` sizes
+#: its workers on the host's memory less this much (BOSS_API_MEMORY_RESERVE_MB), and never on
+#: more than is available when it starts. WS1 memory, 2026-12-28: on the laptop's 7.6 GB VM
+#: (swap exhausted) two workers at ~600 MB each were sized on a start-time MemAvailable, while
+#: Postgres held 1.3 GB and one build's tree another 1-2 GB.
+HOST_RESERVE_BYTES = 4 * 1024 ** 3
+
+
+def host_share(available: int, total: int | None, environ) -> tuple[int, str]:
+    """(bytes `auto` may size workers on, why) on a host without a container limit."""
+    try:
+        reserve = int(str(environ.get("BOSS_API_MEMORY_RESERVE_MB", "")).strip()) * 1024 ** 2
+    except ValueError:
+        reserve = HOST_RESERVE_BYTES
+    reserve = max(0, reserve)
+    if total is None or total - reserve >= available:
+        return available, f"the host's available memory ({available // 1024 ** 2} MB)"
+    share = max(0, total - reserve)
+    return share, (f"the host's memory less {reserve // 1024 ** 2} MB kept for Postgres and "
+                   f"builds ({share // 1024 ** 2} MB)")
+
+
 def memory_for_workers() -> tuple[int | None, str]:
     """(bytes the API may use for its worker processes, where that number came from): the
     container's cgroup memory limit when one is set (v2 memory.max, v1 limit_in_bytes), else the
-    host's available memory (/proc/meminfo MemAvailable), else its physical memory; (None, ...)
+    host's share (host_share: MemAvailable, at most MemTotal less HOST_RESERVE_BYTES), else its
+    physical memory; (None, ...)
     when none can be read (then memory caps nothing)."""
     import os
 
@@ -153,11 +177,14 @@ def memory_for_workers() -> tuple[int | None, str]:
         if raw and raw != "max" and int(raw) < (1 << 60):
             return int(raw), f"the container's memory limit ({int(raw) // 1024 ** 2} MB)"
     try:
+        info = {}
         for line in open("/proc/meminfo", encoding="ascii"):
-            if line.startswith("MemAvailable:"):
-                kb = int(line.split()[1])
-                return kb * 1024, f"the host's available memory ({kb // 1024} MB)"
-    except (OSError, ValueError):
+            name, _, rest = line.partition(":")
+            if name in ("MemTotal", "MemAvailable"):
+                info[name] = int(rest.split()[0]) * 1024
+        if "MemAvailable" in info:
+            return host_share(info["MemAvailable"], info.get("MemTotal"), os.environ)
+    except (OSError, ValueError, IndexError):
         pass
     try:
         total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")

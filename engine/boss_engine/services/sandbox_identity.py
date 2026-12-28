@@ -883,3 +883,92 @@ def end_owner(owner_id: str) -> None:
         ident = _ACTIVE.get(owner_id)
     if ident is not None:
         ident.killall()
+
+
+# ---- orphans: run-uid processes whose launcher is gone (WS1 memory, 2026-12-28) ----------------
+#
+# `boss-sandbox-exec run <uid>` ends its command's PROCESS GROUP when the command exits. A
+# descendant that started a session of its own leaves that group: Playwright starts its
+# `webServer` commands detached, and an agent's background `npm run dev &` may setsid. Measured
+# on the laptop install: after an e2e command ended, its `npm run dev -w apps/api` and
+# `npm run start -w apps/web` trees (ts-node, next-server: ~300 MB) lived on, reparented to PID 1,
+# until the whole run ended and `kill <uid>` took everything of the uid. The control plane could
+# not see them as its own: their BOSS_OWNER_TOKENS sit in an environment only the run's uid may
+# read, and the API's uid may not signal them, so OwnedPopen.end() reported a clean tree.
+#
+# The rule needs neither: a process of the sandbox pool whose parent is neither another process
+# of the pool nor the helper has lost its launcher, because every legitimate one sits below a live
+# `boss-sandbox-exec run`. It and everything below it are ended, as its own uid.
+
+#: /proc/<pid>/stat's comm of the helper (the kernel keeps 15 characters).
+HELPER_COMM = "boss-sandbox-ex"
+
+
+def _pool_uid(pid: int) -> Optional[int]:
+    try:
+        with open(f"/proc/{pid}/status", encoding="ascii", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("Uid:"):
+                    uid = int(line.split()[1])
+                    return uid if UID_BASE <= uid < UID_BASE + UID_COUNT else None
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def orphaned_processes(census: Optional[list] = None,
+                       uid_of: Optional[Any] = None) -> dict[int, list[int]]:
+    """{uid: [pids]}: sandbox-pool processes whose launcher is gone (their parent is neither the
+    helper nor another pool process: PID 1, typically), with every pool descendant of theirs."""
+    from . import owned_process
+
+    census = census if census is not None else owned_process.processes()
+    uid_of = uid_of or _pool_uid
+    by_pid = {p.pid: p for p in census}
+    uids = {p.pid: uid_of(p.pid) for p in census}
+    children: dict[int, list[int]] = {}
+    for p in census:
+        children.setdefault(p.ppid, []).append(p.pid)
+    out: dict[int, set[int]] = {}
+    for p in census:
+        uid = uids.get(p.pid)
+        if uid is None or p.state.startswith("Z"):
+            continue
+        parent = by_pid.get(p.ppid)
+        if uids.get(p.ppid) is not None:
+            continue                                   # inside a pool tree
+        if parent is not None and parent.comm.startswith(HELPER_COMM):
+            continue                                   # a live launcher's command
+        found = out.setdefault(uid, set())
+        frontier = [p.pid]
+        while frontier:
+            pid = frontier.pop()
+            if pid in found or uids.get(pid) != uid:
+                continue
+            found.add(pid)
+            frontier.extend(children.get(pid, ()))
+    return {uid: sorted(pids) for uid, pids in out.items() if pids}
+
+
+def reap_orphans(*, uid: Optional[int] = None, census: Optional[list] = None) -> dict[str, Any]:
+    """End every orphaned sandbox-pool process (only `uid`'s when given), SIGKILL as its own uid
+    through the helper. Called when a sandboxed command ends, on every reaper pass, and once when
+    the API starts. Returns {"processes": n, "uids": [...]}."""
+    found = orphaned_processes(census)
+    if uid is not None:
+        found = {u: p for u, p in found.items() if u == uid}
+    helper = helper_path()
+    if not found or helper is None:
+        return {"processes": 0, "uids": []}
+    from . import owned_process
+
+    ended = 0
+    for run_uid, pids in found.items():
+        with contextlib.suppress(Exception):
+            owned_process.run([helper, "run", str(run_uid), "--", "/bin/kill", "-KILL",
+                               *[str(p) for p in pids]], capture_output=True, timeout=30,
+                              sandboxed=False, cwd="/")
+            ended += len(pids)
+    log.warning("ended %d orphaned sandbox process(es) of uid(s) %s: their launcher was gone",
+                 ended, sorted(found))
+    return {"processes": ended, "uids": sorted(found)}

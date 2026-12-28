@@ -56,6 +56,20 @@ def get_system_health() -> dict[str, Any]:
     return health_body(cap, state)
 
 
+@router.get("/v1/system/resources")
+@permit(P.SYSTEM_READ, scope=Scope.org())
+def get_system_resources() -> dict[str, Any]:
+    """Memory pressure in one cheap read: the machine (Docker VM) memory and swap, PSI stall
+    time, this container's cgroup, each API worker's RSS and swap, build processes that outlived
+    their command, and long-idle database sessions; `level` ok / elevated / critical with the
+    reasons (services/memory_pressure)."""
+    from boss_engine.services import memory_pressure
+
+    with background():
+        with begin(get_engine()) as connection:
+            return memory_pressure.report(connection)
+
+
 @router.put("/v1/projects/{project_id}/settings/builds_at_once")
 @permit(P.PROJECT_UPDATE, scope=Scope.org())
 def put_builds_at_once(project_id: str, payload: BuildsAtOnceBody) -> dict[str, Any]:

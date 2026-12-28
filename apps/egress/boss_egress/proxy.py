@@ -45,7 +45,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional
 from urllib.parse import parse_qsl, urlsplit
 
 from boss_engine.identity import egress_rules, github_app, github_urls, grants, lineage, repo_scope, runs, tokens
@@ -123,6 +123,16 @@ class EgressResponse:
     status: int
     headers: Mapping[str, str] = field(default_factory=dict)
     body: bytes = field(default=b"", repr=False)
+    #: A successful answer's body as chunks, sent on as they arrive instead of `body` (a clone's
+    #: pack: see _streaming_upstream). None: the whole body is in `body`.
+    stream: Optional[Iterator[bytes]] = field(default=None, repr=False, compare=False)
+
+    def size(self) -> int:
+        """Bytes in the body: its length, or a streamed one's content-length (0 when unknown)."""
+        if self.stream is None:
+            return len(self.body)
+        raw = next((v for k, v in self.headers.items() if k.lower() == "content-length"), "")
+        return int(raw) if str(raw).isdigit() else 0
 
 
 #: (method, url, headers, body) -> EgressResponse. Replaced in tests.
@@ -153,6 +163,51 @@ def _httpx_upstream(method: str, url: str, headers: Mapping[str, str], body: byt
         request = client.build_request(method, httpx.URL(url), headers=dict(headers), content=body or None)
         resp = client.send(request)
         return EgressResponse(resp.status_code, dict(resp.headers), resp.content)
+
+
+#: Chunk size a streamed answer is read and sent in.
+STREAM_CHUNK = 64 * 1024
+
+
+def _streaming_upstream(method: str, url: str, headers: Mapping[str, str],
+                        body: bytes) -> EgressResponse:
+    """The git proxy's upstream: a SUCCESSFUL answer's body is streamed through, never held.
+
+    WS1 memory, 2026-12-28: a clone of the BOSS repository (a 157 MB pack) through
+    _httpx_upstream was read whole (httpx's chunks, then the joined bytes: ~2x) in a container
+    limited to 384 MiB, and egress reached its limit 69 times in a day; two clones at once could
+    not fit at all. Only a 2xx body streams: the fresh-token retry (_settle_fresh_token) and the
+    log read a refusal's status and size, which stay small and whole."""
+    import ssl
+
+    import httpx
+
+    ca = (os.environ.get("SSL_CERT_FILE") or os.environ.get("GIT_SSL_CAINFO") or "").strip()
+    verify: Any = ssl.create_default_context(cafile=ca) if ca else True
+    client = httpx.Client(timeout=60.0, follow_redirects=False, verify=verify)
+    try:
+        request = client.build_request(method, httpx.URL(url), headers=dict(headers),
+                                       content=body or None)
+        resp = client.send(request, stream=True)
+    except BaseException:
+        client.close()
+        raise
+    if not 200 <= resp.status_code < 300:
+        try:
+            resp.read()
+            return EgressResponse(resp.status_code, dict(resp.headers), resp.content)
+        finally:
+            resp.close()
+            client.close()
+
+    def chunks() -> Iterator[bytes]:
+        try:
+            yield from resp.iter_bytes(STREAM_CHUNK)
+        finally:
+            resp.close()
+            client.close()
+
+    return EgressResponse(resp.status_code, dict(resp.headers), b"", stream=chunks())
 
 
 def _sha_ok(kind: int, data: bytes, sha: str) -> bool:
@@ -356,7 +411,7 @@ def _check_push_offline(body: bytes, pattern: str, perms: Mapping[str, str], *,
 class EgressProxy:
     def __init__(self, engine: Any, *, upstream: Optional[Upstream] = None):
         self.engine = engine
-        self.upstream = upstream or _httpx_upstream
+        self.upstream = upstream or _streaming_upstream
 
     # ---- the one entry point ----------------------------------------------------------------------
     def handle(self, req: EgressRequest) -> EgressResponse:
@@ -670,10 +725,10 @@ class EgressProxy:
         except Exception:  # noqa: BLE001
             resp = EgressResponse(502, {}, b'{"error":"upstream_unreachable"}')
         with self.engine.begin() as db:
-            self._log(db, claims, provider, req.method, template, resp.status, len(req.body), len(resp.body),
+            self._log(db, claims, provider, req.method, template, resp.status, len(req.body), resp.size(),
                       "allowed", None)
         out_headers = {k: v for k, v in resp.headers.items() if k.lower() in _PASS_RESPONSE}
-        return EgressResponse(resp.status, out_headers, resp.body)
+        return EgressResponse(resp.status, out_headers, resp.body, stream=resp.stream)
 
     # ---- pieces -----------------------------------------------------------------------------------
     def _settle_fresh_token(self, provider: str, rest: str, req: EgressRequest, url: str,

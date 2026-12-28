@@ -62,6 +62,9 @@ def reap_processes(engine: Any = None, *, ledger: bool = True) -> dict[str, Any]
     memory" meant "owner gone"; with N it meant "every sibling's work", every minute)."""
     collected = owned_process.poll_all()
     orphans = owned_process.sweep_orphans()
+    from . import sandbox_identity
+
+    sandboxed = _safe(sandbox_identity.reap_orphans)
     released = 0
     sibling = 0
     if engine is not None and ledger:
@@ -98,7 +101,9 @@ def reap_processes(engine: Any = None, *, ledger: bool = True) -> dict[str, Any]
         except Exception:  # noqa: BLE001
             _log.debug("process ledger pass failed", exc_info=True)
     return {"collected": collected, "orphan_trees": orphans["trees"],
-            "orphan_processes": orphans["processes"], "released_rows": released,
+            "orphan_processes": orphans["processes"],
+            "sandbox_orphans": sandboxed.get("processes", 0),
+            "released_rows": released,
             "siblings_kept": sibling}
 
 
@@ -801,6 +806,12 @@ def start(engine: Any, settings: Any, *, interval: float = INTERVAL_SECONDS) -> 
         return _THREAD
 
     def _loop() -> None:
+        # On start, before the first full pass: what a previous API process (killed, OOM-killed,
+        # replaced by a deploy) left running is ended now, not a minute into the new one.
+        _safe(owned_process.sweep_orphans)
+        from . import sandbox_identity
+
+        _safe(sandbox_identity.reap_orphans)
         while True:
             time.sleep(interval)
             try:

@@ -322,8 +322,8 @@ def get_engine(settings: Optional[Settings] = None, *,
             return cached
     kwargs = {"future": True, "pool_pre_ping": True}
     if cacheable:
-        kwargs["pool_size"] = _env_int("BOSS_DB_POOL_SIZE", 5)
-        kwargs["max_overflow"] = _env_int("BOSS_DB_MAX_OVERFLOW", 10)
+        kwargs.update(pool_shape(_env_int("BOSS_DB_POOL_SIZE", 5),
+                                 _env_int("BOSS_DB_MAX_OVERFLOW", 10)))
     engine = create_engine(url, **kwargs)
     session_limits = connection_limits_sql(idle_in_transaction_seconds,
                                            statement_timeout_seconds if cacheable else 0)
@@ -368,6 +368,34 @@ def _env_int(name: str, default: int) -> int:
         return max(0, int(os.environ.get(name) or default))
     except ValueError:
         return default
+
+
+#: How many connections a pool KEEPS open while idle (BOSS_DB_POOL_KEEP). Its peak is unchanged:
+#: the rest of its size becomes overflow, opened for a burst and closed when handed back.
+POOL_KEEP = 4
+#: A pooled connection older than this is replaced at its next checkout
+#: (BOSS_DB_POOL_RECYCLE_SECONDS; 0 turns recycling off).
+POOL_RECYCLE_SECONDS = 900
+
+
+def pool_shape(size: int, overflow: int = 0) -> dict[str, int]:
+    """create_engine kwargs for a Postgres pool that may hold `size + overflow` connections at its
+    busiest but keeps at most POOL_KEEP of them open while idle, each for at most
+    POOL_RECYCLE_SECONDS (WS1 memory, 2026-12-28).
+
+    Measured on the laptop install (8 GB Docker VM, swap exhausted): 90 idle `boss_app` sessions
+    held 950 MB resident plus 462 MB in swap, ~15.7 MB each. A Postgres backend keeps the catalog
+    and plan caches of every relation it has touched (BOSS's schema has thousands), so a session
+    idle for hours costs as much as a busy one. The API's sessions had been idle 80 minutes on
+    average, mostly the workflow advancer's pool, sized for its busiest pass and kept whole.
+    Peak capacity (and so db_sizing's budget) is unchanged; idle sessions beyond the kept few are
+    closed, and a long-lived one is renewed with fresh, small caches."""
+    size = max(1, int(size))
+    peak = size + max(0, int(overflow))
+    keep = max(1, min(size, _env_int("BOSS_DB_POOL_KEEP", POOL_KEEP) or POOL_KEEP))
+    recycle = _env_int("BOSS_DB_POOL_RECYCLE_SECONDS", POOL_RECYCLE_SECONDS)
+    return {"pool_size": keep, "max_overflow": peak - keep,
+            "pool_recycle": recycle if recycle > 0 else -1}
 
 
 def database_is_reachable(engine: Engine) -> bool:
