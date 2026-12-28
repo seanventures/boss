@@ -54,9 +54,23 @@ function localPath(value, name) {
   return value;
 }
 
+//: EMAIL_PROFILE=mailpit resolves these, as defaults only: an explicit EMAIL_PROVIDER, SMTP_HOST,
+//: SMTP_PORT or SMTP_TLS in the environment still wins. Refused outright in production (below),
+//: so this profile can never reach a deploy even if something sets it there by mistake.
+const MAILPIT_PROFILE = { EMAIL_PROVIDER: "smtp", SMTP_HOST: "mailpit", SMTP_PORT: "1025", SMTP_TLS: "none" };
+const PROFILES = { mailpit: MAILPIT_PROFILE };
+
 export function loadEmailConfig(env = process.env) {
-  const get = (name) => (env[name] ?? DEFAULTS[name] ?? "").toString().trim();
   const production = isProduction(env);
+  const profileName = (env.EMAIL_PROFILE ?? "").toString().trim().toLowerCase();
+  if (profileName && !PROFILES[profileName]) {
+    throw new EmailConfigError(`EMAIL_PROFILE must be one of ${Object.keys(PROFILES).join(", ")} (or unset)`);
+  }
+  if (profileName && production) {
+    throw new EmailConfigError(`EMAIL_PROFILE=${profileName} is for dev/CI/e2e; production refuses it`);
+  }
+  const profile = profileName ? PROFILES[profileName] : {};
+  const get = (name) => (env[name] ?? profile[name] ?? DEFAULTS[name] ?? "").toString().trim();
   const baseUrl = get("APP_BASE_URL").replace(/\/+$/, "");
   if (!/^https?:\/\/[^\s/]+/.test(baseUrl)) throw new EmailConfigError("APP_BASE_URL must be an http(s) address");
 
