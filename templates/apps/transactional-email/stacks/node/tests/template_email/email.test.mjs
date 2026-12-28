@@ -31,6 +31,7 @@ async function boot({ env = {}, options = {} } = {}) {
     },
     onInviteAccepted: async (invite) => accepted.push(invite),
     onFailure: (row) => failures.push(row),
+    markUserVerified: async () => {},
     ...options,
   });
   const server = await new Promise((resolve) => {
@@ -71,7 +72,10 @@ test("without a provider, a build or preview uses the mail catcher and /dev/mail
     assert.equal(status.status, 200);
     assert.equal(status.body.provider, "catcher");
     assert.equal(status.body.catcher_url, "/dev/mail");
-    assert.deepEqual(status.body.templates, ["password_reset", "invite", "notification"]);
+    assert.deepEqual(status.body.templates, [
+      "password_reset", "invite", "notification", "welcome", "verify_email",
+      "order_confirmation", "payment_failed", "shipped", "delivered", "refund_issued", "abandoned_cart",
+    ]);
     await t.email.notify("ada@example.com", { title: "Your report <b>is</b> ready", body: "Open it", url: "/reports/7" });
     const list = await t.get("/dev/mail/messages");
     assert.equal(list.body.enabled, true);
@@ -296,7 +300,7 @@ test("an invite whose email fails says so (502) instead of pretending it was sen
 test("production never runs the catcher: with no provider, email is off and every send fails visibly", async () => {
   assert.throws(() => loadEmailConfig({ NODE_ENV: "production", EMAIL_PROVIDER: "catcher" }), EmailConfigError);
   assert.throws(() => loadEmailConfig({ APP_ENV: "production", SMTP_HOST: "smtp.example.com", SMTP_TLS: "none" }), EmailConfigError);
-  const t = await boot({ env: { NODE_ENV: "production" } });
+  const t = await boot({ env: { NODE_ENV: "production", EMAIL_UNSUBSCRIBE_SECRET: "test-unsubscribe-secret-for-production-boot" } });
   try {
     assert.equal((await t.get("/api/email/status")).body.provider, "off");
     assert.equal((await t.post("/api/email/password-reset", { email: "ada@example.com" })).status, 202);
@@ -335,4 +339,16 @@ test("the outbox only moves along its state machine", () => {
   assert.deepEqual(TRANSITIONS.caught, []);
   assert.ok(TRANSITIONS.failed.includes("sending"), "a failed message may be sent again");
   assert.ok(!TRANSITIONS.queued.includes("sent"), "nothing is sent without an attempt");
+});
+
+// The ephemeral unsubscribeSecret fallback (outside production, with no EMAIL_UNSUBSCRIBE_SECRET
+// set) signs real unsubscribe links, so it must come from a CSPRNG, never Math.random(): a
+// predictable secret would let an attacker forge another address's unsubscribe token.
+test("an ephemeral unsubscribeSecret is high-entropy and different on every load", () => {
+  const configs = Array.from({ length: 5 }, () => loadEmailConfig({ APP_BASE_URL: BASE_URL, APP_NAME: "Shop" }));
+  const secrets = configs.map((c) => c.unsubscribeSecret);
+  assert.equal(new Set(secrets).size, secrets.length, "each ephemeral secret is unique");
+  for (const secret of secrets) {
+    assert.match(secret, /^ephemeral-[A-Za-z0-9_-]{30,}$/, "the secret carries real random material, not a short/predictable value");
+  }
 });

@@ -11,12 +11,15 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 export const TRANSITIONS = {
-  queued: ["sending"],
+  queued: ["sending", "suppressed", "skipped_no_consent"],
   sending: ["sent", "caught", "retrying", "failed"],
   retrying: ["sending"],
   sent: [],
   caught: [],
-  failed: ["sending"], // a person (or the app) may send a failed message again
+  suppressed: [],
+  skipped_no_consent: [], // marketing mail with no affirmative opt-in (no isMarketingOptedIn hook wired)
+  failed: ["sending", "suppressed", "skipped_no_consent"], // a person (or the app) may send a failed message again,
+  // or it may turn out the address unsubscribed (or lost consent) since the failure (marketing mail only)
 };
 
 export class TransitionError extends Error {}
@@ -35,6 +38,18 @@ export class MemoryEmailStore {
     this.messages = new Map(); // id -> message
     this.byDedupe = new Map(); // dedupe_key -> id
     this.tokens = new Map(); // token_hash -> token row
+    this.suppressions = new Map(); // email -> suppression row
+  }
+
+  // ---- marketing suppression --------------------------------------------------------------
+  isSuppressed(email) {
+    return this.suppressions.has(email);
+  }
+
+  suppress(email, { reason = "unsubscribed" } = {}) {
+    const row = { email, reason, created_at: new Date(this.now()).toISOString() };
+    this.suppressions.set(email, row);
+    return row;
   }
 
   // ---- outbox ---------------------------------------------------------------------------------
@@ -64,7 +79,7 @@ export class MemoryEmailStore {
   }
 
   counts() {
-    const out = { queued: 0, sending: 0, retrying: 0, sent: 0, caught: 0, failed: 0 };
+    const out = { queued: 0, sending: 0, retrying: 0, sent: 0, caught: 0, suppressed: 0, skipped_no_consent: 0, failed: 0 };
     for (const m of this.messages.values()) out[m.status] += 1;
     return out;
   }
@@ -107,5 +122,49 @@ export class MemoryEmailStore {
       if (t.kind === kind && t.email === email && Date.parse(t.created_at) > since) n += 1;
     }
     return n;
+  }
+
+  // ---- PII retention ----------------------------------------------------------------------
+  // A rendered message's recipient address and subject are PII; keep them only for
+  // `maxAgeMs` after the message was created, then null them and keep the rest (status,
+  // template, timestamps, attempts) as metadata. The host app's operator schedules this
+  // (EMAIL_PII_RETENTION_DAYS); the connector itself never schedules a timer.
+  purgeExpiredPii(maxAgeMs) {
+    const cutoff = this.now() - maxAgeMs;
+    let purged = 0;
+    for (const row of this.messages.values()) {
+      if (row.pii_purged_at || Date.parse(row.created_at) > cutoff) continue;
+      row.to_address = null;
+      row.subject = null;
+      row.pii_purged_at = new Date(this.now()).toISOString();
+      purged += 1;
+    }
+    return purged;
+  }
+
+  // ---- a general per-bucket request counter, the same in-memory, per-process shape as the
+  // token rate limit above (recentTokenCount): used where there is no token to count, such as
+  // the unsubscribe routes. `hit` records one request now and returns the count still inside
+  // the window (including this one); the caller compares it to its own limit.
+  hit(bucket, key, windowMs) {
+    if (!this.hits) this.hits = new Map();
+    const mapKey = `${bucket}:${key}`;
+    const since = this.now() - windowMs;
+    let times = this.hits.get(mapKey);
+    if (!times) { times = []; this.hits.set(mapKey, times); }
+    while (times.length && times[0] <= since) times.shift();
+    times.push(this.now());
+    const count = times.length;
+    if (times.length === 0) this.hits.delete(mapKey);
+    // An unauthenticated caller can mint unbounded distinct keys (ip:token); without a ceiling on
+    // the number of tracked buckets that is itself a memory-exhaustion path, so once the map gets
+    // large, sweep every bucket that has gone idle past its own window.
+    if (this.hits.size > 10_000) {
+      for (const [k, v] of this.hits) {
+        while (v.length && v[0] <= since) v.shift();
+        if (v.length === 0) this.hits.delete(k);
+      }
+    }
+    return count;
   }
 }

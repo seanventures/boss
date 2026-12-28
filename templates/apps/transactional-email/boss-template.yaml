@@ -2,7 +2,7 @@ schema: boss.template/v1
 id: transactional-email
 name: Email (SMTP or Resend)
 version: 1.0.0
-summary: Password reset, invite and notification emails through SMTP or Resend, with a local mail catcher for builds and previews
+summary: Password reset, invites, email verification and an 11-template retail email set through SMTP or Resend, with signed one-click unsubscribe for marketing mail and a local mail catcher
 adds: [routes, ui, db_tables, email]
 stacks:
   node:   {frameworks: [express], min_toolchain: node20}
@@ -20,8 +20,13 @@ secrets:
     required: false
     purpose: The SMTP server's password for SMTP_USER; unset uses Resend or the mail catcher
     test_default: stub
+  - name: EMAIL_UNSUBSCRIBE_SECRET
+    required: false
+    purpose: Signs one-click unsubscribe links; required in production, an ephemeral value is used elsewhere
+    test_default: generated
 env:
   - {name: EMAIL_PROVIDER, default: ''}
+  - {name: EMAIL_PROFILE, default: ''}  # 'mailpit' resolves SMTP-to-mailpit defaults for dev/CI/e2e; refused in production
   - {name: EMAIL_FROM, default: ''}
   - {name: EMAIL_REPLY_TO, default: ''}
   - {name: SMTP_HOST, default: ''}
@@ -36,6 +41,9 @@ env:
   - {name: EMAIL_RESET_TTL_MINUTES, default: 30}
   - {name: EMAIL_INVITE_TTL_HOURS, default: 168}
   - {name: EMAIL_MAX_ATTEMPTS, default: 3}
+  - {name: EMAIL_VERIFY_PATH, default: /verify-email}
+  - {name: EMAIL_VERIFY_TTL_MINUTES, default: 60}
+  - {name: EMAIL_PII_RETENTION_DAYS, default: 30}
 # Resend's API and its SMTP relay. Another SMTP server is the operator's: add its host to the
 # app's egress when you set SMTP_HOST.
 egress: [api.resend.com, smtp.resend.com]
@@ -46,12 +54,16 @@ routes:
   - POST /api/email/password-reset/confirm
   - POST /api/email/invites
   - POST /api/email/invites/accept
+  - POST /api/email/verify/send
+  - POST /api/email/verify/confirm
+  - GET /api/email/unsubscribe
+  - POST /api/email/unsubscribe
   - GET /dev/mail
   - GET /dev/mail/messages
   - GET /dev/mail/messages/:id
   - DELETE /dev/mail/messages
 tests:
-  node:   {command: npm run test:transactional-email, report: junit, min_tests: 12}
+  node:   {command: npm run test:transactional-email, report: junit, min_tests: 24}
 security_note: SECURITY.md
 guide: guide.md
 labels: [connector]

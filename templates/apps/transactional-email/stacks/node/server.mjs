@@ -24,5 +24,8 @@ export function createApp(config = loadEmailConfig(), options = {}) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
   const port = Number(process.env.PORT || 3000);
-  createApp().listen(port, () => console.log(`listening on :${port}`));
+  const host = process.env.HOST || "0.0.0.0";
+  // Placeholder for the host app's real hook: mark the app's own user record verified.
+  const markUserVerified = async (userId) => console.log(`[email] user ${userId} verified`);
+  createApp(undefined, { markUserVerified }).listen(port, host, () => console.log(`listening on ${host}:${port}`));
 }

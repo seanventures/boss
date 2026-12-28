@@ -7,10 +7,11 @@
   "scripts": {
     "start": "node server.mjs",
     "pretest:transactional-email": "npm install --no-audit --no-fund --loglevel=error",
-    "test:transactional-email": "node --test --test-reporter=junit --test-reporter-destination=boss-template-junit.xml --test-reporter=spec --test-reporter-destination=stdout tests/template_email/email.test.mjs"
+    "test:transactional-email": "node --test --test-reporter=junit --test-reporter-destination=boss-template-junit.xml --test-reporter=spec --test-reporter-destination=stdout tests/template_email/email.test.mjs tests/template_email/retail_email.test.mjs tests/template_email/mailpit_profile.test.mjs tests/template_email/one_click_unsubscribe.test.mjs tests/template_email/typed_vars.test.mjs tests/template_email/unsubscribe_rate_limit.test.mjs"
   },
   "dependencies": {
     "express": "5.2.1",
+    "express-rate-limit": "8.7.6",
     "nodemailer": "10.1.4"
   }
 }

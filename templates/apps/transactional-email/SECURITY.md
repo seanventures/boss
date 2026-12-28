@@ -28,6 +28,33 @@ until the app wires it).
 - **Passwords**: the connector checks a minimum length (8) and hands the password to the app's
   `setPassword`, which hashes it the app's way. The connector never stores or logs one.
 
+## Email verification
+
+Verifying that an address belongs to the account owner uses the same token shape as reset: a
+one-use, expiring, SHA-256-stored token, sent with the same no-enumeration `202` answer for a
+known or unknown address, and the same per-address rate limit. Confirming calls the app's
+`markUserVerified` hook, never a hook the connector invents on its own; `createEmail`/`createApp`
+refuses to start — not to answer a later request — if that hook is missing.
+
+## Marketing mail and unsubscribe
+
+Every template is `transactional` or `marketing`. A `marketing` send carries `List-Unsubscribe`
+and `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (RFC 8058) on both SMTP and Resend, so a
+mail client can unsubscribe without opening the message; a `transactional` send (reset, invite,
+verify, notification, and the order/shipping/payment/refund mail that is about an action the
+recipient took) never carries either header. The unsubscribe link is a token signed with
+`EMAIL_UNSUBSCRIBE_SECRET` (an app secret in production; an ephemeral per-process value
+otherwise, so it cannot be guessed and does not need to be provisioned for a build or preview);
+only `POST`ing it (the RFC 8058 one-click submission) suppresses that address's future marketing
+mail; `GET`ting the same link only confirms the token and never changes anything, so a mail
+scanner prefetching the link cannot unsubscribe anyone. Transactional
+mail to the same address is never suppressed — unsubscribing from marketing cannot be used to
+silence a password reset or an order notice. The token is accepted from the query string (either
+method) and, on POST, from a JSON or `application/x-www-form-urlencoded` body too, matching how a
+real one-click mail client submits `List-Unsubscribe-Post`. Both routes are rate-limited per
+IP+token (sliding window); past the limit the request gets `429` and no suppression happens,
+guarding the link against being hammered.
+
 ## Messages
 
 - Every variable is HTML-escaped in a template's HTML part; CR/LF never reach a subject, and an
@@ -71,11 +98,20 @@ to the app as environment variables at run time. They go only into the provider'
 Authorization header or SMTP AUTH, never into a log, an error, `/api/email/status` or the tests
 (which use fakes and values that say they are fake).
 
+## PII retention
+
+Outbox rows hold the recipient address and subject only until `EMAIL_PII_RETENTION_DAYS` (default
+30) has passed, after which `purgePii()` nulls them out. `createEmail()` schedules this itself on
+an unref'd timer (default once a day, `options.piiPurgeIntervalMs` to change it) so retention is
+enforced even if the host app never calls `purgePii()` on its own; pass `options.autoPurgePii:
+false` to disable the built-in timer and own the schedule yourself (a cron, a worker tick).
+
 ## What it does not do
 
 - No inbound email, bounces or complaint webhooks: a hard bounce shows as a failed send only when
   the provider refuses it at once.
 - No queue worker: a send runs in the request that causes it. For bulk notifications, call
   `notify` from the app's own background job.
-- No unsubscribe handling; it is for transactional mail, not marketing.
+- Marketing mail gets signed one-click unsubscribe (below); there is still no general preference
+  centre, list management, or bounce/complaint-driven suppression beyond that one link.
 - No password login of its own: it resets a password the app already keeps.
