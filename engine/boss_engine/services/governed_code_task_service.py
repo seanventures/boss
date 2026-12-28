@@ -35,6 +35,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Optional, Sequence
 
 from . import build_budget as _build_budget
+from . import change_risk as _change_risk
 from . import lineage_cap as _lineage_cap
 from . import brief_items as _brief_items
 from . import stage_prompt_budget as _prompt_budget
@@ -103,7 +104,6 @@ from .pipeline_profiles import (
     materialize_route,
     plan_gate_explanation,
     route_for_step,
-    sensitive_markers_in,
 )
 # LocalSubprocessProvider stays importable here: the factory's default answer is
 # that provider, and tests patch its acquire through this module. The PIPELINE
@@ -5974,14 +5974,48 @@ def _plan_covers_brief(engine, settings, project_id, run_id, design, *, title, i
         return design, spent[0]
 
 
-def _requires_plan_approval(risk_tier: int) -> bool:
-    # Top-risk changes pause for a human to sign off the plan BEFORE any code is written.
-    return risk_tier >= 3
+def _requires_plan_approval(gate: "_change_risk.GateTier") -> bool:
+    # Top-risk changes pause for a human to sign off the plan BEFORE any code is written. The
+    # tier is change_risk.gate_tier's (G19): what the plan changes, never the brief's words.
+    return gate.needs_person
+
+
+def _plan_gate_tier(engine, *, project_id, run_id, spec, design, rigor_tier,
+                    root=None) -> "_change_risk.GateTier":
+    """The plan's gate tier (change_risk.for_plan), recorded on the build as
+    `code_task.gate_tier_decided` and in its state (the final diff compares against it)."""
+    gate = _change_risk.for_plan(spec, design, rigor_tier=int(rigor_tier or 0), root=root)
+    try:
+        with _transaction(engine) as c:
+            c.execute(sql("UPDATE code_task_runs SET state = COALESCE(state, '{}'::jsonb) "
+                          "|| jsonb_build_object('gate_tier', CAST(:g AS JSONB)) WHERE id = :id"),
+                      {"g": json.dumps(gate.record()), "id": run_id})
+            emit_event(c, project_id, "code_task.gate_tier_decided", "boss", "code_task_run",
+                       run_id, {**gate.record(), "rigor_tier": int(rigor_tier or 0)})
+    except Exception:  # noqa: BLE001 — a lost record never changes the tier decided
+        _log_caught(logger)
+    return gate
+
+
+def _diff_gate_tier(engine, *, project_id, run_id, spec, changed, rigor_tier, root=None,
+                    plan_gate=None) -> Optional[dict]:
+    """THE FINAL DIFF CAN STILL RAISE (G19): a sensitive path the change touches that the plan
+    did not name makes it tier 3 at the merge gate, with the paths. Returns the raise, or None."""
+    try:
+        diff = _change_risk.for_diff(spec, changed, rigor_tier=int(rigor_tier or 0), root=root)
+        raised = _change_risk.raised_by_diff(plan_gate, diff)
+        if raised:
+            with _transaction(engine) as c:
+                emit_event(c, project_id, "code_task.gate_tier_raised", "boss", "code_task_run",
+                           run_id, raised)
+        return raised
+    except Exception:  # noqa: BLE001 — the record of a raise never fails a build
+        _log_caught(logger)
+        return None
 
 
 def _block_for_plan_approval(engine, budget, *, run_id, project_id, task_id, reservation_id,
-                             design, risk_tier, title="", sensitive_markers=None,
-                             fence_token=None):
+                             design, risk_tier, title="", gate=None, fence_token=None):
     """Wire-Phase 2b: pause the run after the design phase, persist the design so the resumed run
     reuses it, release budget + sandbox during the wait, and raise a Decision whose approval
     re-enqueues the code.task job (decisions._handle_approved_follow_on → resume_code_task).
@@ -5989,9 +6023,11 @@ def _block_for_plan_approval(engine, budget, *, run_id, project_id, task_id, res
     The decision explains WHY a human is needed (the concrete sensitive surfaces it touches) and
     surfaces the actual plan + automated plan review, so the operator decides with real context —
     not a naked 'approve the plan?' with nothing to look at."""
-    markers = sensitive_markers or []
+    # WHAT THE PLAN CHANGES, BY PATH (G19), never "it mentions ...".
+    markers = sorted((gate.sensitive if gate is not None and gate.needs_person else {}) or {})
     plan_ok = bool(design.get("plan_ok", True))
-    why = plan_gate_explanation(markers, plan_ok=plan_ok)
+    why = plan_gate_explanation(markers, plan_ok=plan_ok,
+                                reason=gate.reason if gate is not None else "")
     coverage = design.get("coverage") if isinstance(design.get("coverage"), dict) else {}
     gap = _plan_coverage.gap_words(coverage)
     if gap:
@@ -6039,6 +6075,10 @@ def _block_for_plan_approval(engine, budget, *, run_id, project_id, task_id, res
                 # First, so nothing it carries can replace the card's own action.
                 **_plan_card.extras(run_id=run_id, title=title, question=question,
                                     design=design, connection=c),
+                # The card's tier and reason are the plan's gate tier (G19).
+                **({"risk": {"tier": gate.tier, "reason": gate.reason[:400],
+                             "rule_tier": risk_tier}} if gate is not None else {}),
+                **({"gate_tier": gate.record()} if gate is not None else {}),
                 "action": "resume_code_task",
                 "run_id": run_id,
                 "why": why,
@@ -9638,17 +9678,20 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             _asked_again = bool(prior_state.get("plan_change_request"))
             # THE QUALITY BAR: a prototype needs no plan sign-off (a plan a person sent back
             # still goes back to them). Standard and production keep it.
+            # THE GATE TIER COMES FROM THE PLAN (G19): the paths it names, the declared sensitive
+            # areas they fall in, the grants and egress it asks for. The brief's words chose the
+            # rigor above; here they are only a "review this" hint, never a person gate.
+            _gate = _plan_gate_tier(engine, project_id=project_id, run_id=run_id,
+                                    spec={**spec, "title": title}, design=design,
+                                    rigor_tier=risk_tier, root=root)
             _plan_signoff = _quality_bar.plan_signoff_required(
-                _qbar, risk_tier,
-                bool(sensitive_markers_in({**spec, "title": title})))
-            if _requires_plan_approval(risk_tier) or _gaps or _asked_again:
+                _qbar, _gate.tier, _gate.needs_person)
+            if _requires_plan_approval(_gate) or _gaps or _asked_again:
               if _plan_signoff or _asked_again:
                 return _block_for_plan_approval(
                     engine, budget, run_id=run_id, project_id=project_id, task_id=task_id,
-                    reservation_id=reservation_id, design=design, risk_tier=max(risk_tier, 2),
-                    title=title,
-                    sensitive_markers=sensitive_markers_in({**spec, "title": title}),
-                    fence_token=_fence)
+                    reservation_id=reservation_id, design=design, risk_tier=max(_gate.tier, 2),
+                    title=title, gate=_gate, fence_token=_fence)
 
         r1 = {"cost_usd_micros": 0, "summary": "", "usage": {}, "model": None}
         test_files: list[str] = []
@@ -12616,6 +12659,26 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             "security_summary": r4.get("summary", "")[:4000],
             "consistency_summary": r6.get("summary", "")[:1500],
         }
+        # THE FINAL DIFF CAN STILL RAISE (G19): a sensitive path the plan did not name lifts the
+        # merge gate to tier 3, with the paths, whatever the plan's tier was.
+        try:
+            with _transaction(engine) as c:
+                _plan_gate_rec = c.execute(sql(
+                    "SELECT state->'gate_tier' FROM code_task_runs WHERE id = :id"),
+                    {"id": run_id}).scalar()
+            if isinstance(_plan_gate_rec, str):
+                _plan_gate_rec = json.loads(_plan_gate_rec)
+        except Exception:  # noqa: BLE001 — no plan record: the diff is judged on its own
+            _log_caught(logger)
+            _plan_gate_rec = None
+        _diff_raise = _diff_gate_tier(
+            engine, project_id=project_id, run_id=run_id, spec={**spec, "title": title},
+            changed=list(changed_files or {}), rigor_tier=risk_tier,
+            root=None if use_microvm else root,
+            plan_gate=_plan_gate_rec if isinstance(_plan_gate_rec, dict) else None)
+        if _diff_raise:
+            evidence["risk_tier"] = 3
+            evidence["gate_tier_raised"] = _diff_raise
         if getattr(gates, "not_applicable", None):
             evidence["gates_skipped"] = {**dict(evidence.get("gates_skipped") or {}),
                                          **gates.not_applicable}

@@ -102,7 +102,7 @@ def test_the_pipeline_gives_the_note_to_the_design_session_only():
 
 def test_a_re_plan_after_request_changes_is_always_asked_again():
     src = inspect.getsource(g)
-    gate = src.index("if _requires_plan_approval(risk_tier) or _gaps or _asked_again:")
+    gate = src.index("if _requires_plan_approval(_gate) or _gaps or _asked_again:")
     assert src.index("_asked_again = bool(prior_state.get(\"plan_change_request\"))") < gate
     # Only the design path reaches it; the approved re-plan resumes without asking a third time.
     assert src.index("        if do_design and resume_design:") < gate
