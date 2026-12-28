@@ -35,6 +35,9 @@ async function boot({ env = {}, options = {} } = {}) {
       verified.push(userId);
       for (const u of users.values()) if (u.id === userId) u.verified = true;
     },
+    // Tests here exercise marketing sends (headers, unsubscribe) with consent already granted;
+    // the no-hook-wired default (skipped_no_consent) is covered separately below.
+    isMarketingOptedIn: async () => true,
     ...options,
   });
   const server = await new Promise((resolve) => {
@@ -216,6 +219,25 @@ test("P1: existing password-reset flow still works unchanged", async () => {
     assert.equal(t.caught().length, 1);
     assert.equal(t.caught()[0].template, "password_reset");
   } finally { await t.close(); }
+});
+
+// P1 (new): with no isMarketingOptedIn hook wired, marketing mail defaults to NOT opted in and
+// is skipped (recorded as skipped_no_consent); transactional mail is unaffected by the default.
+test("P1: marketing mail is skipped_no_consent by default when no isMarketingOptedIn hook is wired", async () => {
+  const smtp = await startFakeSmtp();
+  const t = await boot({ env: { SMTP_HOST: smtp.host, SMTP_PORT: String(smtp.port), SMTP_TLS: "none" },
+    options: { isMarketingOptedIn: undefined } });
+  try {
+    const marketing = await t.email.send("abandoned_cart", { to: "ada@example.com", vars: { url: "/cart" } });
+    assert.equal(marketing.status, "skipped_no_consent");
+    assert.equal(smtp.state.messages.length, 0, "no marketing mail reaches SMTP with no consent hook wired");
+
+    await t.email.send("welcome", { to: "ada@example.com", vars: { url: "/start" } });
+    assert.equal(smtp.state.messages.length, 1, "transactional mail still sends with no consent hook wired");
+
+    const status = await t.get("/api/email/status");
+    assert.equal(status.body.outbox.skipped_no_consent, 1);
+  } finally { await t.close(); await smtp.close(); }
 });
 
 // P1 (AC8): fix the class, not the instance — every marketing template carries unsubscribe
