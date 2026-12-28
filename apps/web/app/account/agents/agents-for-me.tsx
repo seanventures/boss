@@ -49,7 +49,7 @@ export const ABILITIES: { id: string; label: string; tip: string; permissions: P
 const FALLBACK_AGENTS: AgentChoice[] = [
   { id: "agt_atlas", name: "Atlas" }, { id: "agt_forge", name: "Forge" }, { id: "agt_vera", name: "Vera" },
   { id: "agt_juno", name: "Juno" }, { id: "agt_rook", name: "Rook" }, { id: "agt_harbor", name: "Harbor" },
-].map((a) => ({ ...a, role_key: null, projects: [] }));
+].map((a) => ({ ...a, projects: [] }));
 
 const roleKey = (id: string) => id.replace(/^agt_/, "");
 

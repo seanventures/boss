@@ -107,6 +107,8 @@ export const REFUSAL_WORDS: Readonly<Record<string, (body: Body) => string>> = {
   people_only: () => "Only a person signed in to the console can do this",
   person_inactive: () => "Your account isn't active",
   not_found: () => "Not found",
+  // A consent link raised for another person (G11): it is not yours to grant.
+  for_someone_else: () => "This request is for someone else",
   no_agents: () => "Pick at least one agent",
   no_projects: () => "Pick at least one project",
   empty_permissions: () => "Pick at least one ability",
