@@ -36,10 +36,13 @@ refuses to start with it.
 ### Mailpit, for dev/CI/e2e
 
 To see real-looking mail in a local SMTP inbox instead of (or alongside) `/dev/mail` — useful
-for CI and end-to-end runs — point the connector at a Mailpit container: `EMAIL_PROVIDER=smtp`,
-`SMTP_HOST=mailpit`, `SMTP_PORT=1025`, `SMTP_TLS=none`. Mailpit's web UI reads the same messages
-without a real mailbox. This profile is for development only: `SMTP_TLS=none` is refused when
-`NODE_ENV`/`APP_ENV` is `production`, so this cannot reach a deploy.
+for CI and end-to-end runs — set `EMAIL_PROFILE=mailpit`. That resolves `EMAIL_PROVIDER=smtp`,
+`SMTP_HOST=mailpit`, `SMTP_PORT=1025`, `SMTP_TLS=none` as defaults (an explicit `EMAIL_PROVIDER`,
+`SMTP_HOST`, `SMTP_PORT` or `SMTP_TLS` in the environment still wins), so a Mailpit container
+reachable at that host picks up every message. Mailpit's web UI reads the same messages without a
+real mailbox. This profile is for development only: it is refused outright when `NODE_ENV`/
+`APP_ENV` is `production` — the connector throws at startup rather than silently ignoring it — so
+it cannot reach a deploy even if something sets it there by mistake.
 
 ## Production
 
@@ -57,3 +60,10 @@ or invites.
 3. A message that failed is counted under `outbox.failed`; the app's log names its code
    (`resend_auth_failed`, `smtp_rejected`, ...). A provider that rejects the sender usually means
    `EMAIL_FROM` is not on a verified domain.
+4. Ask to verify an email address, then open the caught `verify_email` message and follow its
+   link: `{{preview_url}}/api/email/verify/confirm` answers once, then `400 invalid_token` on a
+   second try with the same token.
+5. Open a caught `marketing`-class message (for example `abandoned_cart`) and follow its
+   `List-Unsubscribe` link: it answers `200 {"ok": true}` and later marketing mail to that
+   address is suppressed (counted under `outbox.suppressed`), while a transactional message to
+   the same address still sends.
