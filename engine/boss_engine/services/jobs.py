@@ -791,12 +791,22 @@ class JobLeaseService:
                             reason="unknown_outcome_hold",
                         )
                     continue
+            # A LAPSED LEASE ON A LIVE BUILD IS NOT A LOST ATTEMPT. The worker's lease is only
+            # the queue's view; the build itself executes in an API process that holds the run's
+            # claim (run_liveness). When the laptop sleeps, Docker's VM freezes with it, the
+            # lease (300 s) runs out during the sleep, and on wake another slot reclaims the job
+            # and JOINS the still-live execution — nothing is redone. Counting that reclaim as an
+            # attempt made three lid closes deadletter two healthy overnight builds and cancel
+            # their live agents ("exited 143"; crun_f7740690, crun_d5d0a6a9, 2026-12-27). Only a
+            # build nobody is executing any more spends an attempt or is retired.
+            reclaim_alive = (candidate["status"] in {"leased", "running"}
+                             and self._reclaimed_build_still_executing(connection, candidate))
             # A RECLAIM PAST ITS LAST ATTEMPT ENDS HERE. Reclaiming an expired lease added an
             # attempt and never compared it with max_attempts, so a job whose every attempt died
             # before it could report (the step endpoint 500'd, the worker's fail() hit a reset
             # connection) was re-leased every five minutes for hours: four CVE builds on the
             # laptop reached attempt 30 of 3 while the console said "Queued" (2026-11-07).
-            if (candidate["status"] in {"leased", "running"}
+            if (candidate["status"] in {"leased", "running"} and not reclaim_alive
                     and int(candidate["attempt"] or 0) >= int(candidate["max_attempts"] or 1)):
                 with connection.begin_nested():
                     self.retire_lost_lease(
@@ -966,9 +976,16 @@ class JobLeaseService:
                     SET status = 'leased',
                         lease_owner = :worker_id,
                         lease_token_hash = :lease_token_hash,
-                        lease_expires_at = :lease_expires_at,
+                        -- NEVER A LEASE THAT IS BORN EXPIRED. A claim frozen mid-transaction by a
+                        -- host sleep computed its expiry before the sleep and committed after it:
+                        -- the reclaim at 20:08:57 was already past its own expiry, and a second
+                        -- slot reclaimed the same build five seconds later (job_fdc9edbd,
+                        -- 2026-12-27). The TTL counts from when the row is written.
+                        lease_expires_at = GREATEST(CAST(:lease_expires_at AS timestamptz),
+                                                    clock_timestamp()
+                                                    + make_interval(secs => :lease_ttl)),
                         heartbeat_at = :now_utc,
-                        attempt = jobs.attempt + 1,
+                        attempt = jobs.attempt + :attempt_step,
                         payload = COALESCE(jobs.payload, '{}'::jsonb) - 'takeover_from_epoch',
                         fence_epoch = """ + _NEXT_EPOCH_SQL + """,
                         updated_at = :now_utc
@@ -998,6 +1015,10 @@ class JobLeaseService:
                     "lease_token_hash": lease_token_hash,
                     "lease_expires_at": lease_expires_at,
                     "now_utc": current_time,
+                    "lease_ttl": int(lease_ttl_seconds),
+                    # A join of a live build keeps the attempt where the work actually is.
+                    "attempt_step": 0 if (reclaim_alive and int(candidate["attempt"] or 0) > 0)
+                    else 1,
                 },
             ).mappings().one()
 
@@ -1020,7 +1041,9 @@ class JobLeaseService:
                 worker_id,
                 "job",
                 row["id"],
-                {"attempt": row["attempt"], "kind": row["kind"]},
+                {"attempt": row["attempt"], "kind": row["kind"],
+                 **({"still_executing": True, "attempt_not_counted": True}
+                    if reclaim_alive else {})},
             )
             if row["kind"] == "agent.studio.execute":
                 connection.execute(
@@ -1827,6 +1850,33 @@ class JobLeaseService:
     #: lease every minute or two, so an hour is far past any live holder.
     ABANDONED_LEASE_MINUTES = 60
 
+    @staticmethod
+    def _reclaimed_build_still_executing(connection: Connection, job: Any) -> bool:
+        """Is the build behind this expired code.task lease still executing (its API process
+        holds the run's claim and is alive, or a boss-runner reports its turn alive)?
+
+        The ONE liveness rule remedies already use (run_liveness.executing_now). False for any
+        other kind, a job that names no run, or an unreadable answer: no proof of life is
+        treated as dead, which is the pre-existing (attempt-counting) path."""
+        if job.get("kind") != "code.task":
+            return False
+        payload = job.get("payload") or {}
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except ValueError:
+                return False
+        run_id = payload.get("run_id") if isinstance(payload, dict) else None
+        if not run_id:
+            return False
+        from . import run_liveness
+
+        try:
+            with connection.begin_nested():
+                return bool(run_liveness.executing_now(connection, str(run_id)))
+        except Exception:  # noqa: BLE001 — no answer is not proof of life
+            return False
+
     def retire_lost_lease(self, connection: Connection, job_id: str, *, actor: str,
                           reason: str) -> Optional[dict[str, Any]]:
         """End a job whose lease expired and whose attempts are spent: the same terminal path a
@@ -1942,7 +1992,20 @@ class JobLeaseService:
 
         turn = runner_registry.live_session(connection, str(run_id))
         if turn is None:
-            return False
+            # THE SAME FOR A BUILD AN API PROCESS STILL EXECUTES: a host that slept longer than
+            # the reap horizon (an hour with the lid closed) left the lease long expired, but the
+            # build woke with the host and carries on. Re-queued without the attempt; the
+            # redelivery joins the live execution (run_liveness.run_once).
+            from . import run_liveness
+
+            try:
+                with connection.begin_nested():
+                    alive = bool(run_liveness.executing(connection, str(run_id)))
+            except Exception:  # noqa: BLE001 — no answer is not proof of life
+                alive = False
+            if not alive:
+                return False
+            turn = {"session_id": None, "runner_id": None, "seq": 0}
         moved = connection.execute(text(
             "UPDATE jobs SET status = 'queued', lease_owner = NULL, lease_token_hash = NULL, "
             "lease_expires_at = NULL, heartbeat_at = NULL, attempt = GREATEST(jobs.attempt - 1, 0), "
@@ -1952,7 +2015,8 @@ class JobLeaseService:
             emit_event(connection, r["project_id"], "job.readopted_runner", actor, "job", r["id"],
                        {"kind": r["kind"], "run_id": str(run_id), "runner_session": turn["session_id"],
                         "runner_id": turn["runner_id"], "acked_seq": int(turn["seq"] or 0),
-                        "silent_minutes": silent})
+                        "silent_minutes": silent,
+                        "executing_in_api": turn["session_id"] is None})
         return bool(moved)
 
     def close_abandoned(
