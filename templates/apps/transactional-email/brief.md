@@ -21,7 +21,7 @@ app's router, data layer and UI rather than copying files over the top of the ap
 | `POST /api/email/invites/accept` | `{token}` → `400 invalid_token`, else the app's `onInviteAccepted({email, role, invitedBy}, req)` and `200 {email, role}` |
 | `POST /api/email/verify/send` | `{email}` → `202 {"ok": true}` whether or not the address has an account (no enumeration); a one-use token valid `EMAIL_VERIFY_TTL_MINUTES` and the `verify_email` email |
 | `POST /api/email/verify/confirm` | `{token}` → `204` once, then `400 invalid_token` (unknown, used, expired, or another kind); on success calls the app's `markUserVerified` hook |
-| `GET /api/email/unsubscribe`, `POST /api/email/unsubscribe` | A signed, one-click (RFC 8058) unsubscribe link; suppresses later **marketing** sends to that address only — transactional mail (reset, invite, verify, notification, order, payment, shipping, refund) is never suppressed. The token is read from the query string on either method, and additionally from a JSON or `application/x-www-form-urlencoded` body on POST (the shape a one-click mail client submits). Both routes are rate-limited per IP+token; past the limit, `429` |
+| `GET /api/email/unsubscribe`, `POST /api/email/unsubscribe` | A signed, one-click (RFC 8058) unsubscribe link. `GET` never changes state (mail-link scanners and preview fetchers prefetch `GET` links) — it only confirms the token and returns `{ok, unsubscribed: false, message, form}` telling the caller to `POST`. `POST` is the only verb that suppresses later **marketing** sends to that address — transactional mail (reset, invite, verify, notification, order, payment, shipping, refund) is never suppressed. The token is read from the query string on either method, and additionally from a JSON or `application/x-www-form-urlencoded` body on POST (the shape a one-click mail client submits). Both routes are rate-limited per IP+token; past the limit, `429` |
 | `GET /dev/mail` | The mail catcher's inbox (HTML, escaped, `Content-Security-Policy: default-src 'none'`); when a provider is set, or in production, a page that says the catcher is off |
 | `GET /dev/mail/messages`, `GET /dev/mail/messages/:id`, `DELETE /dev/mail/messages` | The caught messages as JSON, one message, and emptying the catcher; `enabled: false` and no messages when it is off |
 
@@ -54,9 +54,12 @@ app's router, data layer and UI rather than copying files over the top of the ap
   `subtotal`/`shipping`/`tax` breakdown, rendered above the total when given.
 - **Marketing and unsubscribe**: a `marketing`-class send gets `List-Unsubscribe` and
   `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (RFC 8058) on both SMTP and Resend; a
-  `transactional`-class send gets neither. The link in that header, opened with GET or POST,
-  suppresses later marketing mail to that address; transactional mail to the same address still
-  sends.
+  `transactional`-class send gets neither. `POST`ing the link in that header (the one-click
+  resubmission a real mail client performs) suppresses later marketing mail to that address;
+  `GET`ting it never does. Marketing mail also needs affirmative consent: the app's
+  `isMarketingOptedIn(address)` hook decides, and with no hook wired every address defaults to
+  **not** opted in, so marketing sends are skipped and recorded `skipped_no_consent` until the
+  app wires real consent tracking (transactional mail is unaffected by this hook).
 - **Data**: the outbox and the token table (`schema.sql`) mapped onto the app's database; user
   ids are the app's own users. Hooks connect the connector to the app: `findUserByEmail`,
   `setPassword` (the app's own password hashing), `canInvite` (the app's sign-in, role and CSRF
