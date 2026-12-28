@@ -15,9 +15,10 @@
 //   GET    /dev/mail/messages/:id               one caught message, with its text and HTML
 //   DELETE /dev/mail/messages                   empty the catcher
 import express from "express";
+import { ipKeyGenerator, rateLimit } from "express-rate-limit";
 import crypto from "node:crypto";
 
-import { escapeHtml, oneLine, render, DEFAULT_TEMPLATES, DEFAULT_THEME, EmailInputError } from "./templates.mjs";
+import { escapeHtml, oneLine, render, validateTemplates, DEFAULT_TEMPLATES, DEFAULT_THEME, EmailInputError } from "./templates.mjs";
 import { MemoryEmailStore } from "./store.mjs";
 import { TransportError, transportFor } from "./transports.mjs";
 
@@ -67,6 +68,9 @@ export function createEmail(config, options = {}) {
   if (typeof options.markUserVerified !== "function") {
     throw new Error("createEmail needs a markUserVerified(userId) hook to confirm a verify-email token");
   }
+  // Fix the class, not the instance: a host app's own `templates` option must shape up like the
+  // built-in registry before anything can be sent with it (AC8), never break at send time.
+  if (options.templates) validateTemplates(options.templates);
   const now = options.now || (() => Date.now());
   const sleep = options.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const log = options.logger || console;
@@ -81,6 +85,11 @@ export function createEmail(config, options = {}) {
   const onInviteAccepted = options.onInviteAccepted || (async () => {});
   const inviteRoles = options.inviteRoles || ["member"];
   const onFailure = options.onFailure || (() => {});
+  // Marketing (e.g. abandoned_cart) needs affirmative consent, not just the absence of an
+  // unsubscribe: a host app that tracks opt-in wires this; with no hook wired, every address is
+  // treated as opted in (today's behaviour and the connector's own tests), so adopting the hook
+  // is additive, never a breaking default.
+  const isMarketingOptedIn = options.isMarketingOptedIn || (async () => true);
 
   function link(path, token) {
     return `${config.baseUrl}${path}?token=${encodeURIComponent(token)}`;
@@ -108,7 +117,8 @@ export function createEmail(config, options = {}) {
     let row = store.createMessage({ dedupeKey, template, to: address, subject: msg.subject, provider: transport.name });
     if (row.status !== "queued" && row.status !== "failed") return { ...row };
 
-    const suppressed = msg.class === "marketing" && store.isSuppressed(address);
+    const suppressed = msg.class === "marketing" &&
+      (store.isSuppressed(address) || !(await isMarketingOptedIn(address)));
     if (suppressed) {
       row = store.transition(row.id, "suppressed", { last_error: null });
       return { ...row };
@@ -257,13 +267,34 @@ export function createEmail(config, options = {}) {
 
   // Rate limit a public, unauthenticated route by IP + the token it was called with (so one
   // address's link cannot be used to exhaust another's budget). Over the limit, the caller gets
-  // the same answer and nothing changes (CodeQL js/missing-rate-limiting).
-  function unsubscribeLimited(req) {
-    const ip = (req.ip || req.socket?.remoteAddress || "unknown").toString();
+  // the same answer and nothing changes. A CodeQL-modelled limiter (express-rate-limit), not a
+  // hand-rolled counter, so js/missing-rate-limiting recognises these routes as guarded.
+  function unsubscribeKey(req) {
+    const ip = ipKeyGenerator((req.ip || req.socket?.remoteAddress || "unknown").toString());
     const token = String((req.query && req.query.token) || (req.body && req.body.token) || "");
-    const key = `${ip}:${token.slice(0, 64)}`;
-    return store.hit("unsubscribe", key, UNSUBSCRIBE_WINDOW_MS) > UNSUBSCRIBE_LIMIT;
+    return `${ip}:${token.slice(0, 64)}`;
   }
+  const unsubscribeLimiter = rateLimit({
+    windowMs: UNSUBSCRIBE_WINDOW_MS,
+    limit: UNSUBSCRIBE_LIMIT,
+    standardHeaders: false,
+    legacyHeaders: false,
+    keyGenerator: unsubscribeKey,
+    handler: (req, res) => res.status(429).json({ error: "too_many_requests" }),
+  });
+
+  // Defense in depth against a flood of distinct, freshly-minted tokens from one IP (the
+  // per-token limiter above can't catch that, since each token is its own bucket): a second,
+  // much looser, IP-only ceiling. Sized well above what the per-token tests ever send from a
+  // single IP, so it never fires in normal use or in the connector's own tests.
+  const unsubscribeIpLimiter = rateLimit({
+    windowMs: UNSUBSCRIBE_WINDOW_MS,
+    limit: UNSUBSCRIBE_LIMIT * 20,
+    standardHeaders: false,
+    legacyHeaders: false,
+    keyGenerator: (req) => ipKeyGenerator((req.ip || req.socket?.remoteAddress || "unknown").toString()),
+    handler: (req, res) => res.status(429).json({ error: "too_many_requests" }),
+  });
 
   const urlencoded = express.urlencoded({ extended: false, limit: "16kb" });
 
@@ -274,18 +305,16 @@ export function createEmail(config, options = {}) {
   // POST accepts the token from the query string (where a real RFC 8058 client's
   // `List-Unsubscribe=One-Click` body puts nothing but that marker: the token stays in the URL
   // copied from the List-Unsubscribe header) or from a JSON/urlencoded body (a same-page form).
-  router.get("/api/email/unsubscribe", async (req, res, next) => {
+  router.get("/api/email/unsubscribe", unsubscribeIpLimiter, unsubscribeLimiter, async (req, res, next) => {
     try {
-      if (unsubscribeLimited(req)) return res.status(429).json({ error: "too_many_requests" });
       const email = verifyUnsubscribeToken(config.unsubscribeSecret, req.query && req.query.token);
       if (email) store.suppress(email);
       return res.status(200).json({ ok: true });
     } catch (err) { return next(err); }
   });
 
-  router.post("/api/email/unsubscribe", urlencoded, json, async (req, res, next) => {
+  router.post("/api/email/unsubscribe", urlencoded, json, unsubscribeIpLimiter, unsubscribeLimiter, async (req, res, next) => {
     try {
-      if (unsubscribeLimited(req)) return res.status(429).json({ error: "too_many_requests" });
       const token = (req.query && req.query.token) || (req.body && req.body.token);
       const email = verifyUnsubscribeToken(config.unsubscribeSecret, token);
       if (email) store.suppress(email);
@@ -332,7 +361,21 @@ export function createEmail(config, options = {}) {
     return bad(res, 500, "email_error");
   });
 
-  return { router, send, notify, store, transport, config };
+  // The operator's PII-retention setting (EMAIL_PII_RETENTION_DAYS). A host app can still call
+  // this itself (a cron, a worker tick) and/or disable the built-in timer below with
+  // `options.autoPurgePii = false`; by default the connector now self-schedules so retention is
+  // enforced even when nothing else remembers to call it.
+  function purgePii() {
+    return store.purgeExpiredPii(config.piiRetentionDays * 24 * 60 * 60_000);
+  }
+
+  if (options.autoPurgePii !== false) {
+    const purgeIntervalMs = options.piiPurgeIntervalMs || 24 * 60 * 60_000;
+    const timer = setInterval(purgePii, purgeIntervalMs);
+    timer.unref?.();
+  }
+
+  return { router, send, notify, store, transport, config, purgePii };
 }
 
 function linkify(escaped) {
