@@ -65,6 +65,7 @@ FAILED_WORDS: dict[str, str] = {
     "template_tests": "Template tests fail",
     "no_committed_secrets": "A secret was committed",
     "stayed_in_app": "Changed another app",
+    "plan_complete": "Planned parts missing",
 }
 
 

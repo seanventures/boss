@@ -26,6 +26,7 @@ _GATE_WORDS = {
     "web_package_honest": "Package honest", "template_tests": "Template tests",
     "no_committed_secrets": "No secrets", "acceptance_met": "Must-haves met",
     "input_fidelity": "Derived from input", "stayed_in_app": "Stayed in app",
+    "plan_complete": "Plan complete",
 }
 
 

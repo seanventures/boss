@@ -666,6 +666,7 @@ from .request_bodies import (
     AutoDeployBody,
     CodeTaskFeedbackBody,
     CodeTaskFollowUpBody,
+    CodeTaskRetryBody,
     CodeTaskStartBody,
     CodeTaskSteerBody,
     DecisionModelKeyBody,
@@ -9194,9 +9195,15 @@ def code_task_steer_endpoint(run_id: str, payload: CodeTaskSteerBody):
         # tenant's running task (including "delete the app" / "exfiltrate secrets").
         require_project_actor(connection, row["project_id"], actor, "task_create")
         if row["status"] in ("completed", "failed", "cancelled"):
+            # NEVER A DROPPED STEER: the answer says exactly how to give this guidance to a
+            # finished build — a retry with it as the fix note (a completed build too).
             raise HTTPException(
                 status_code=409,
-                detail=f"run is {row['status']}; steering only applies to a running task")
+                detail={"message": f"run is {row['status']}; steering only applies to a running "
+                                   "task. Retry it with this guidance as its fix_note instead.",
+                        "error_kind": "not_running",
+                        "retry": {"method": "POST", "href": f"/v1/code-tasks/{run_id}/retry",
+                                  "body": {"fix_note": guidance[:4000], "actor": actor}}})
         # The one steer path: the change page's PR agent chat steers through it too (BOSSAPP-954).
         from boss_engine.services.change_review import queue_guidance
 
@@ -12094,12 +12101,17 @@ def shepherd_answer_endpoint(escalation_id: str, payload: open_bodies.ShepherdAn
 
 @app.post("/v1/code-tasks/{run_id}/retry")
 @permit(P.CODE_TASK_RETRY, scope=Scope.of("code_task", path="run_id"))
-def retry_code_task_endpoint(run_id: str, payload: Optional[dict] = None):
+def retry_code_task_endpoint(run_id: str, payload: Optional[CodeTaskRetryBody] = None):
     """Resume a failed/blocked code task as a new attempt in the same lineage, carrying its prior
-    findings forward so the agent fixes the identified issues instead of regenerating from scratch."""
+    findings forward so the agent fixes the identified issues instead of regenerating from scratch.
+
+    The body is STRICT (CodeTaskRetryBody): `note` instead of `fix_note` is a 422 naming
+    `fix_note`, never a retry that silently drops the note (G28). At the retry ceiling the 409
+    carries `continue`: the same call with `continue_as_new: true` continues the lineage as a
+    new build on its branch, its history carried over."""
     if not database_is_reachable(engine):
         raise HTTPException(status_code=503, detail="Postgres is not reachable.")
-    p = payload or {}
+    p = payload.payload() if payload is not None else {}
     actor = str(p.get("actor") or "").strip()
     if not actor:
         raise HTTPException(status_code=422, detail="actor is required")
@@ -12134,7 +12146,7 @@ def retry_code_task_endpoint(run_id: str, payload: Optional[dict] = None):
             and getattr(auth_ctx, "act", None) is None
             and not is_bridge_principal(auth_ctx.principal.id)
         )
-    from .services.code_task_service import RetryRefused, retry_code_task
+    from .services.code_task_service import RetryCeilingReached, RetryRefused, retry_code_task
     from .services.shepherd_service import SHEPHERD_MAX_LINEAGE_ATTEMPTS
     try:
         rr = p.get("repair_retries")
@@ -12159,7 +12171,12 @@ def retry_code_task_endpoint(run_id: str, payload: Optional[dict] = None):
             repair_retries=(int(rr) if isinstance(rr, int) else None),
             attempt_ceiling=ceiling,
             by_person=by_person,
+            continue_as_new=bool(p.get("continue_as_new")),
         )
+    except RetryCeilingReached as exc:
+        # NOT A DEAD END: the answer names the next step, continue as a new build on the branch.
+        raise HTTPException(status_code=409, detail={"message": str(exc), "error_kind":
+                                                     "retry_ceiling", "continue": exc.offer})
     except RetryRefused as exc:
         # Not "not found": the run exists and is finished. 409 with what to do instead.
         raise HTTPException(status_code=409, detail=str(exc))

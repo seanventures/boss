@@ -71,6 +71,7 @@ _BLOCKS: dict[str, tuple[bool, bool, bool]] = {
     "acceptance_met": (True, True, True),
     "input_fidelity": (True, True, True),            # a remediation's output comes from its input
     "stayed_in_app": (True, True, True),             # another app's files are not this change's
+    "plan_complete": (True, True, True),             # every planned package built (build_coverage)
 }
 
 

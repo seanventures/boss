@@ -6212,7 +6212,16 @@ paths:
       description: 'Resume a failed/blocked code task as a new attempt in the same lineage, carrying its
         prior
 
-        findings forward so the agent fixes the identified issues instead of regenerating from scratch.'
+        findings forward so the agent fixes the identified issues instead of regenerating from scratch.
+
+
+        The body is STRICT (CodeTaskRetryBody): `note` instead of `fix_note` is a 422 naming
+
+        `fix_note`, never a retry that silently drops the note (G28). At the retry ceiling the 409
+
+        carries `continue`: the same call with `continue_as_new: true` continues the lineage as a
+
+        new build on its branch, its history carried over.'
       operationId: post_v1_code_tasks_run_id_retry_7fb71f98
       parameters:
       - name: run_id
@@ -6226,8 +6235,7 @@ paths:
           application/json:
             schema:
               anyOf:
-              - type: object
-                additionalProperties: true
+              - $ref: '#/components/schemas/CodeTaskRetryBody'
               - type: 'null'
               title: Payload
       responses:
@@ -96312,6 +96320,47 @@ components:
       - lease_token
       - attempt
       title: CodeTaskRedeliveredBody
+    CodeTaskRetryBody:
+      properties:
+        actor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor
+        fix_note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Fix Note
+        profile:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Profile
+        repair_retries:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Repair Retries
+        attempt_ceiling:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Attempt Ceiling
+        continue_as_new:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Continue As New
+      additionalProperties: false
+      type: object
+      required:
+      - actor
+      title: CodeTaskRetryBody
+      description: 'POST /v1/code-tasks/{id}/retry. `continue_as_new` continues a lineage that reached
+        its
+
+        retry ceiling as a new build on the same branch, its history carried over.'
     CodeTaskSetupDeploymentBody:
       properties:
         actor:
@@ -96497,7 +96546,7 @@ components:
           - type: string
           - type: 'null'
           title: Actor
-      additionalProperties: true
+      additionalProperties: false
       type: object
       required:
       - guidance

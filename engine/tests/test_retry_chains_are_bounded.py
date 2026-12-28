@@ -44,7 +44,9 @@ def test_the_bound_is_on_lineage_not_on_the_run_id():
     """`attempt` is carried in finalize_ctx across the whole lineage and cannot be reset by
     minting a new run. A bound on `run_id` is exactly the defect."""
     src = inspect.getsource(retry_code_task)
-    assert "attempt > attempt_ceiling" in src
+    # Counted from the lineage's last continuation (`ceiling_base`, a person's "continue as a
+    # new build"), never from the run id.
+    assert "attempt - _ceiling_base > attempt_ceiling" in src
     assert 'attempt = int(fctx_prev.get("attempt", 1)) + 1' in src
 
 

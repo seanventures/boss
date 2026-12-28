@@ -58,6 +58,8 @@ from . import start_profile as _start_profile
 from .checks_failing import wait_for_person as _checks_failing_wait
 from . import quality_bar as _quality_bar
 from . import plan_coverage as _plan_coverage
+from . import build_coverage as _build_coverage
+from . import fix_rounds as _fix_rounds
 from . import acceptance_gate as _acceptance_gate
 from . import seat_policy as _seat_policy
 from .knowledge import learning_context, learning_writeback  # learning while executing (BOSSAPP-768)
@@ -1506,7 +1508,7 @@ _JUDGMENT_GATES = frozenset({"code_review_passed", "security_clean", "consistent
 #: tests written after the code) is not a finding a warm round fixes: the legacy paths judge it.
 _CONVERGEABLE = _JUDGMENT_GATES | frozenset({"written_tests_pass", "nothing_broke",
                                              "web_package_honest", "app_serves",
-                                             "acceptance_met"})
+                                             "acceptance_met", _build_coverage.GATE})
 
 
 #: What a template gate's `because` names as the gate it is a consequence of.
@@ -8307,6 +8309,11 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             engine, run_id, project_id, root, spec, fctx, run, _app_id,
             _app_root_mod.clean_rel(_app_id or _app_scope)
             or _app_root_mod.clean_rel(_recorded_app), _write_exempt)
+        # THE APPROVED PLAN'S PACKAGES ARE THIS CHANGE'S (build_coverage, G20): building
+        # `apps/web` that the plan lists is never "another app's files".
+        for _pc in fctx.get(_build_coverage.KEY) or ():
+            if isinstance(_pc, str) and _pc and _pc not in _write_exempt:
+                _write_exempt.append(_pc)
         # CONTINUE FROM THE FAILED ATTEMPT'S WORKSPACE (saved_workspace_files). Seeded after the
         # verify manifest is pinned, exactly as the parent's agents wrote after it. A seeded run
         # skips the design chain, write_tests and the first implement: its first pass is the
@@ -12223,6 +12230,47 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     + "\n".join(f"- {f}" for f in _other_app_files[:40]))
 
         _judge_stayed_in_app()
+
+        #: THE APPROVED PLAN IS THE SCOPE (build_coverage, G20/G27): its record, once judged.
+        _coverage_record: dict = {}
+
+        def _judge_plan_complete() -> None:
+            """Every package the approved plan lists has files on the tree the PR will carry,
+            and every file a person said to remove is gone. Nothing to check, no gate."""
+            if use_microvm or _recheck:
+                return
+            try:
+                _pd = fctx.get("parent_design") if isinstance(fctx.get("parent_design"), dict) \
+                    else {}
+                _planned = _build_coverage.planned_components(
+                    design if isinstance(design, dict) else None,
+                    carried=fctx.get(_build_coverage.KEY) or (),
+                    extra_text=str((_pd or {}).get("plan") or ""))
+                _removals = [str(x) for x in fctx.get(_build_coverage.REMOVALS_KEY) or [] if x]
+                if not _planned and not _removals:
+                    return
+                for _pc in _planned:
+                    if _pc not in _write_exempt:
+                        _write_exempt.append(_pc)
+                _rec = _build_coverage.check(root, _planned, _removals)
+            except Exception:  # noqa: BLE001 — a check that cannot run never invents a failure
+                _log_caught(logger)
+                return
+            _coverage_record.clear()
+            _coverage_record.update(_rec)
+            gates[_build_coverage.GATE] = bool(_rec["ok"])
+            try:
+                evidence[_build_coverage.GATE] = dict(_rec)
+            except NameError:  # the first judgement runs before `evidence` exists (below)
+                pass
+            if not _rec["ok"]:
+                with _transaction(engine) as c:
+                    emit_event(c, project_id, "code_task.plan_incomplete", "boss",
+                               "code_task_run", run_id,
+                               {"missing": _rec["missing"], "still_present": _rec["still_present"],
+                                "words": _rec["words"]})
+
+        _judge_plan_complete()
         _brief_missing: list[str] = []
         if _named_tests and not _recheck:
             # HELD TO ITS OWN BRIEF (BOSSAPP-1330): every test the brief or its plan names exists
@@ -12763,6 +12811,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                             + _acceptance_gate.findings_summary(_acceptance_record))
                     if STAYED_IN_APP_GATE in failing and _other_app_files:
                         finding_bits.append(_other_app_note())
+                    if _build_coverage.GATE in failing and _coverage_record:
+                        finding_bits.insert(0, _build_coverage.repair_brief(_coverage_record))
                     if "app_serves" in failing:
                         # The app's OWN error, not "preview timed out": this is what lets the
                         # implementer fix an ImportError instead of guessing at a port.
@@ -12904,6 +12954,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     if "nothing_broke" in gates:
                         _set_nothing_broke(tests_passed)
                     _judge_stayed_in_app()
+                    _judge_plan_complete()
                     if tests_passed and "app_serves" in gates:
                         # Green again: re-prove the app against the code as it now stands.
                         app_serves_record = _check_app_serves(
@@ -13727,6 +13778,11 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 if STAYED_IN_APP_GATE in failing and _other_app_files:
                     _details[STAYED_IN_APP_GATE] = ("another app's files changed: "
                                                     + ", ".join(_other_app_files[:5]))[:700]
+                if _build_coverage.GATE in failing and _coverage_record:
+                    # "missing: apps/web" leads the draft PR, the card and the follow-up.
+                    _details[_build_coverage.GATE] = (
+                        _build_coverage.words(_coverage_record) + ". "
+                        + _build_coverage.repair_brief(_coverage_record))[:700]
                 if "existing_tests_intact" in failing and _weakened:
                     # "Old tests broke" NAMES the tests: a file deleted, or fewer tests in it.
                     _details["existing_tests_intact"] = "; ".join(_weakened[:5])
@@ -13868,6 +13924,9 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                               # The other app's files, by name, so the repair restores them.
                               + ("\n\n" + _other_app_note()
                                  if STAYED_IN_APP_GATE in failing and _other_app_files else "")
+                              # The planned packages still missing, by name (G20).
+                              + ("\n\n" + _build_coverage.repair_brief(_coverage_record)
+                                 if _build_coverage.GATE in failing and _coverage_record else "")
                               # The must-haves the acceptance check found undelivered.
                               + ("\n\nMUST-HAVES NOT DELIVERED (the acceptance check read the "
                                  "whole branch; deliver each one for real):\n"
@@ -14430,7 +14489,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             _save_workspace("delivery_failed")
             with _transaction(engine) as c:
                 _release(budget, c, project_id, reservation_id,
-                         "the build passed its gates; delivering it to GitHub failed", run_id=run_id)
+                         "the build finished its gates; delivering it to GitHub failed",
+                         run_id=run_id)
                 return hold_delivery(
                     c, run_id, project_id,
                     files=[{"path": f.path, "content": f.content} for f in _pr_files],
@@ -14568,6 +14628,18 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             with _transaction(engine) as c:
                 emit_event(c, project_id, "code_task.followup_skipped", "boss",
                            "code_task_run", run_id, {"reason": _followup_skip_reason})
+        # THE NEXT ROUND OF A SPLIT FIX LIST (fix_rounds): this round's items are recorded done
+        # or not, and the next round starts on this branch with its items and this round's open
+        # findings — it owns the branch, so no separate follow-up starts beside it.
+        _fq = fctx.get(_fix_rounds.KEY)
+        if isinstance(_fq, dict) and _fq.get("items") and not _recheck and _followup_ok:
+            _next_round = _fix_rounds.start_next_round(
+                engine, settings, jobs, run_id=run_id, project_id=project_id, queue=_fq,
+                leftovers=deferred_findings or ())
+            if _next_round:
+                _followup_ok = False
+                _followup_skip_reason = (f"the next fix round ({_next_round}) carries this "
+                                         "round's open findings")
         if _recheck:
             # A RE-CHECK NEVER STARTS A BUILD ON ITS OWN (#168 review R1): its findings go to
             # the ledger and ONE card, "Fix these (about $X)", starts the follow-up when a person

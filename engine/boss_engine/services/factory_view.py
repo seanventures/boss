@@ -380,6 +380,8 @@ GATE_LABELS: dict[str, tuple[str, str]] = {
     "no_committed_secrets": ("No secrets", "check"),
     # The diff stays inside the app the build is for (ENT-REC-51).
     "stayed_in_app": ("Stayed in app", "build"),
+    # Every package the approved plan lists was built; every removal made (build_coverage).
+    "plan_complete": ("Plan complete", "build"),
 }
 #: Gates a waiver can never open a PR past: the app must start, and an applied template's own
 #: tests must pass and its diff must hold no secret (governed_code_task_service.TEMPLATE_GATES).
@@ -425,6 +427,7 @@ GATE_NOUNS: dict[str, str] = {
     "template_tests": "template tests",
     "no_committed_secrets": "secrets",
     "stayed_in_app": "app scope",
+    "plan_complete": "planned parts",
 }
 def gate_noun(name: str) -> str:
     """A failing gate in one or two lower-case words ("review", "must-haves", "infra: vpc")."""
@@ -1684,8 +1687,11 @@ def _retry_offer(run: Mapping[str, Any]) -> tuple[bool, Optional[str]]:
         return False, "Still running"
     if status == "simulated":
         return False, "A fixture can't be retried"
-    if status == "completed" and not (fctx.get("advisory_failing_gates")
-                                      or fctx.get("failing_gates")):
+    # ONE SOURCE FOR THE VERDICT (gate_truth, G22): a completed build whose PR opened with
+    # its checks failing is offered Retry; only a build with no failing gate anywhere is not.
+    from . import gate_truth
+
+    if status == "completed" and gate_truth.passed({**dict(run), "finalize_ctx": fctx}):
         return False, "Already passed its checks"
     return True, None
 
