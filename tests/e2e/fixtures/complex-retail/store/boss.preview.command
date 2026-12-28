@@ -1,0 +1,1 @@
+export NEXT_TELEMETRY_DISABLED=1 API_PORT="${BOSS_SANDBOX_LOOPBACK_PORT_START:-4100}" && npm run db:migrate && npm run db:seed && (HOST=127.0.0.1 PORT="$API_PORT" node apps/api/src/server.mjs &) && export LUMEN_API_URL="http://127.0.0.1:$API_PORT" && cd apps/web && npx next build && exec npx next start -H 0.0.0.0 -p "$PORT"

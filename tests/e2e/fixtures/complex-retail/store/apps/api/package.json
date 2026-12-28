@@ -1,0 +1,14 @@
+{
+  "name": "@lumen/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/server.mjs",
+  "scripts": {
+    "start": "node src/server.mjs"
+  },
+  "dependencies": {
+    "@lumen/shared": "0.1.0",
+    "pg": "8.13.1"
+  }
+}

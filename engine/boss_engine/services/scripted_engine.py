@@ -27,7 +27,8 @@ engine's telemetry is):
 The app is a known-good fixture (tests/e2e/fixtures/plain-node by default; BOSS_SCRIPTED_FIXTURE
 names another directory). Its files are split into tests (written by write_tests) and the app
 (written by implement); `BOSS_SCRIPTED_APP_DIR` (default: the directory the prompt names, else
-"plain") is where they go.
+"plain") is where they go. The planning stages answer the slug fixture's design, or the text of
+the file `BOSS_SCRIPTED_DESIGN` names (a fixture whose plan names its own packages).
 
 FAULTS (BOSS_SCRIPTED_FAULTS, comma-separated), each injected once and fixed on the next writing
 turn, to exercise the fix rounds:
@@ -90,6 +91,21 @@ _DESIGN = (
     "=== PLAN REVIEW ===\nThe plan covers the spec and the tests come first.\nPLAN: OK\n"
     "=== WORK PACKAGES ===\n- one package: the whole app\n"
 )
+
+
+
+def _design() -> str:
+    """The design sections the planning stages answer: the slug fixture's, or the text of the
+    file BOSS_SCRIPTED_DESIGN names (a fixture whose plan must name its own packages, e.g. the
+    complex-app gate's monorepo: tests/e2e/fixtures/complex-retail/design.txt)."""
+    path = (os.environ.get("BOSS_SCRIPTED_DESIGN") or "").strip()
+    if path:
+        try:
+            return Path(path).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ScriptedFault(f"the scripted engine's design {path} is unreadable: {exc}") from exc
+    return _DESIGN
+
 
 _BROKEN_SLUG = ("// scripted fault: failing_test\nexport function slug(text) {\n"
                 "  return String(text ?? \"\");\n}\n")
@@ -332,7 +348,7 @@ class ScriptedEngine:
         if "ROUTING: NOT_A_CODE_TASK" in text or stage == "review_plan":
             return "The plan covers the spec and the tests come first.\nPLAN: OK", written
         if stage in ("standards", "spec", "plan", "design"):
-            return _DESIGN, written
+            return _design(), written
         if "ARBITER:" in text:
             return ("The failing test encodes the criteria; the code is wrong.\n"
                     "ARBITER: CODE_WRONG — the implementation, not the test"), written
