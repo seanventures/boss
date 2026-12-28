@@ -96,6 +96,14 @@ to the app as environment variables at run time. They go only into the provider'
 Authorization header or SMTP AUTH, never into a log, an error, `/api/email/status` or the tests
 (which use fakes and values that say they are fake).
 
+## PII retention
+
+Outbox rows hold the recipient address and subject only until `EMAIL_PII_RETENTION_DAYS` (default
+30) has passed, after which `purgePii()` nulls them out. `createEmail()` schedules this itself on
+an unref'd timer (default once a day, `options.piiPurgeIntervalMs` to change it) so retention is
+enforced even if the host app never calls `purgePii()` on its own; pass `options.autoPurgePii:
+false` to disable the built-in timer and own the schedule yourself (a cron, a worker tick).
+
 ## What it does not do
 
 - No inbound email, bounces or complaint webhooks: a hard bounce shows as a failed send only when
