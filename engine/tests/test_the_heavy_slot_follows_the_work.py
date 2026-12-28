@@ -34,6 +34,9 @@ def fast(monkeypatch, eng):  # noqa: F811
     monkeypatch.setattr(heavy_slot, "RELEASE_AFTER_SECONDS", 0.05)
     monkeypatch.setattr(heavy_slot, "POLL_SECONDS", 0.05)
     monkeypatch.setattr(admission, "sample", lambda: HOST)
+    # The slot's hand-off, on a host whose build cap (admission.max_concurrent_builds, G18)
+    # lets more builds run than it has heavy slots: an 8 GB host's default cap is 1 build.
+    monkeypatch.setenv("BOSS_MAX_CONCURRENT_BUILDS", "4")
     with eng.begin() as c:
         c.execute(text("DELETE FROM heavy_slot_releases"))
         c.execute(text("UPDATE jobs SET status = 'succeeded' WHERE status IN ('leased', 'running', "

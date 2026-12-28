@@ -34,6 +34,19 @@ and two per core, at most MAX_JOB_SLOTS. Job slots follow it (heavy builds + age
 lease a light agent is admitted only while memory beyond the reserve fits its request, the
 kernel is not stalling on memory and the system doctor is below L2; otherwise it stays queued
 with the shortfall in the operator's words (`deferred_reason=host_capacity`), never failed.
+
+BUILDS RUNNING AT ONCE, THINKING OR NOT (G18, 2026-12-27). "Builds at once" counts builds that
+HOLD the heavy slot; a build that gave its slot back to think (design, plan) did not count, so on
+the laptop's 8 GB Docker VM three design sessions and then BOSS's own auto-retries (four builds)
+ran together, the VM's swap ran out and the API's workers were killed under the stall. Every
+build is an engine session (a CLI, its tools, its clone) whatever stage it is in, so a second
+cap counts EVERY live build across all projects: `max_concurrent_builds` — set by
+BOSS_MAX_CONCURRENT_BUILDS or pinned in system_state, otherwise from the memory BOSS can use: 1
+under 12 GB, 2 under 24 GB, above that "Builds at once" alone. A build past it stays queued
+"waiting for capacity: 2 builds running, limit 2" and starts by itself when one ends. It is
+asked at lease, so it covers every way a build starts: a first start, a person's retry, BOSS's
+own automatic retry and repair, and a workflow step (all of them queue a code.task job). Swap
+is read too: with swap nearly gone a new build waits (nothing running still lets one run).
 """
 from __future__ import annotations
 
@@ -68,6 +81,16 @@ LIGHT_AGENTS_PER_CORE = 2
 #: How long a light agent deferred for room waits before it is asked again (a build waits 20 s).
 LIGHT_DEFER_SECONDS = 5
 
+#: MAX CONCURRENT BUILDS by host size (G18): the memory BOSS can use, in GB, below which at most
+#: this many builds (engine sessions, thinking or working) run at once. Above the last band the
+#: cap is "Builds at once" alone.
+BUILD_CAP_BANDS_GB: tuple[tuple[float, int], ...] = ((12.0, 1), (24.0, 2))
+#: The job kinds that run an engine session (a build): what max_concurrent_builds counts.
+ENGINE_SESSION_KINDS = ("code.task", "governed.code_task", "discovery.run")
+#: Swap nearly gone holds a new build: free swap below this many MB, or below this share of it.
+SWAP_FREE_FLOOR_MB = 256.0
+SWAP_FREE_FLOOR_FRACTION = 0.10
+
 #: Degradation ladder (spec §4b.3).
 L0, L1, L2, L3 = 0, 1, 2, 3
 LEVEL_WORDS = {L0: "normal", L1: "pressure warning", L2: "critical", L3: "sustained critical"}
@@ -84,6 +107,8 @@ class Capacity:
     disk_used_pct: float = 0.0
     load_per_core: float = 0.0
     swap_used_mb: float = 0.0
+    #: 0 when the host has no swap or it could not be read (then swap never holds a build).
+    swap_total_mb: float = 0.0
     scope: str = "machine"            # machine | docker_vm | container
     limit_mb: Optional[float] = None  # the container's own cap, when it has one
     notes: list[str] = field(default_factory=list)
@@ -99,6 +124,13 @@ class Capacity:
     @property
     def spare_mb(self) -> float:
         return max(0.0, self.available_mb - self.reserve_mb)
+
+    @property
+    def swap_free_mb(self) -> Optional[float]:
+        """Free swap in MB, or None when the host has none (or it was not read)."""
+        if self.swap_total_mb <= 0:
+            return None
+        return max(0.0, self.swap_total_mb - self.swap_used_mb)
 
 
 def build_disk_floor_gb() -> float:
@@ -165,6 +197,7 @@ def sample() -> Capacity:
         disk_used_pct=float(disk.get("used_pct") or 0.0) if disk else 0.0,
         load_per_core=float(cpu.get("load_per_core") or 0.0),
         swap_used_mb=float(mem.get("host_swap_used_mb") or 0.0),
+        swap_total_mb=float(mem.get("host_swap_total_mb") or 0.0),
         scope=scope, limit_mb=float(limit) if limit else None, unknown=unknown,
     )
 
@@ -208,6 +241,67 @@ def derived_slots_why(cap: Capacity, request_mb: float, *,
     return {"value": value, "why": f"{memory}; {cpu}; {limit} → {value}."}
 
 
+def default_max_builds(cap: Capacity) -> Optional[int]:
+    """The builds (thinking or working) a host of this size runs at once, or None above the
+    last band (then "Builds at once" alone limits). Unreadable memory: 1."""
+    if cap.total_mb <= 0:
+        return 1
+    gb = cap.total_mb / 1024.0
+    for below_gb, limit in BUILD_CAP_BANDS_GB:
+        if gb < below_gb:
+            return limit
+    return None
+
+
+def _env_max_builds() -> Optional[int]:
+    import os
+
+    raw = (os.environ.get("BOSS_MAX_CONCURRENT_BUILDS") or "").strip()
+    try:
+        value = int(raw) if raw else 0
+    except ValueError:
+        return None
+    return value if value >= 1 else None
+
+
+def max_concurrent_builds(connection: Any, cap: Capacity) -> dict[str, Any]:
+    """{value, source, why}: the most builds that run at once across every project. `value`
+    None means no cap beyond "Builds at once". The setting (BOSS_MAX_CONCURRENT_BUILDS) wins,
+    then a pin (system_state.max_concurrent_builds {"value": n}), then the host's size."""
+    from_env = _env_max_builds()
+    if from_env is not None:
+        return {"value": from_env, "source": "setting",
+                "why": f"BOSS_MAX_CONCURRENT_BUILDS={from_env}."}
+    pinned = _state(connection, "max_concurrent_builds").get("value") if connection is not None \
+        else None
+    if isinstance(pinned, int) and pinned >= 1:
+        return {"value": pinned, "source": "pinned", "why": f"Pinned at {pinned}."}
+    value = default_max_builds(cap)
+    size = _gb(cap.total_mb) if cap.total_mb > 0 else "unreadable memory"
+    if value is None:
+        return {"value": None, "source": "auto",
+                "why": f"{size}: no cap beyond Builds at once."}
+    return {"value": value, "source": "auto",
+            "why": f"{size}: {value} at a time (1 under 12 GB, 2 under 24 GB)."}
+
+
+def capacity_wait_words(running: int, limit: int) -> str:
+    """The reason a build waits for the build cap, as the console shows it."""
+    return (f"waiting for capacity: {running} build{'s' if running != 1 else ''} running, "
+            f"limit {limit}")
+
+
+def swap_shortfall(cap: Capacity) -> Optional[str]:
+    """Swap nearly gone, in the operator's words, or None."""
+    free = cap.swap_free_mb
+    if free is None:
+        return None
+    floor = max(SWAP_FREE_FLOOR_MB, SWAP_FREE_FLOOR_FRACTION * cap.swap_total_mb)
+    if free >= floor:
+        return None
+    return f"swap nearly full ({free:.0f} MB of {cap.swap_total_mb:.0f} MB free)"
+
+
 @dataclass
 class Decision:
     admitted: bool
@@ -241,13 +335,21 @@ def disk_shortfall(cap: Capacity, floor_gb: Optional[float] = None) -> Optional[
 def decide(cap: Capacity, profile: Profile, *, in_flight: int, slots: int,
            level: int = L0, force_one: bool = False,
            disk_floor_gb: Optional[float] = None,
-           running_total: Optional[int] = None) -> Decision:
+           running_total: Optional[int] = None,
+           max_builds: Optional[int] = None,
+           builds_running: Optional[int] = None) -> Decision:
     """Pure: admit or defer one heavy job. Every refusal says what is short, in GB.
 
     `in_flight` is what counts against the slots (builds holding the heavy slot, and running
     builds waiting to take it back — heavy_slot); `running_total`, when given, is every heavy
     job leased at all, which is what "nothing running" means (a build thinking with its slot
-    given back is still running on this machine)."""
+    given back is still running on this machine).
+
+    `max_builds` (max_concurrent_builds) caps `builds_running` — every live build, thinking or
+    working, across all projects (defaults to `running_total`): at the cap the build waits,
+    whatever the slots and the memory say (G18)."""
+    running_builds = (builds_running if builds_running is not None else
+                      running_total if running_total is not None else in_flight)
     problems: list[str] = []
     if cap.total_mb > 0 and cap.spare_mb < profile.request_mb:
         problems.append(f"needs {_gb(profile.request_mb)}, {_gb(cap.spare_mb)} free")
@@ -259,6 +361,9 @@ def decide(cap: Capacity, profile: Profile, *, in_flight: int, slots: int,
         problems.append(disk_low)
     if cap.load_per_core >= MAX_LOAD_PER_CORE:
         problems.append(f"CPU load {cap.load_per_core:.1f} per core")
+    swap_low = swap_shortfall(cap)
+    if swap_low:
+        problems.append(swap_low)
     if level >= L2:
         problems.append("the system doctor has paused new builds until pressure eases")
     # NOTHING RUNNING MEANS ONE MAY RUN. A small or busy machine runs one build at a time
@@ -269,6 +374,14 @@ def decide(cap: Capacity, profile: Profile, *, in_flight: int, slots: int,
     # (Review of PR #300: holding the idle probe on CPU load or memory pressure alone left
     # queued builds waiting for a person on any busy host. Sustained pressure is the system
     # doctor's L2, which still holds it, as on main.)
+    if max_builds is not None and max_builds >= 1 and running_builds >= max_builds:
+        # AT THE BUILD CAP: the build waits, whatever the slots say; anything else short is
+        # said after it.
+        words = "; ".join([capacity_wait_words(running_builds, max_builds), *problems])
+        return Decision(admitted=False, reason=words, code="max_concurrent_builds",
+                        slots=slots, in_flight=in_flight, level=level, shortfall=words,
+                        disk_low=bool(disk_low),
+                        capacity={k: v for k, v in asdict(cap).items() if k != "notes"})
     nothing_running = (in_flight if running_total is None else running_total) == 0
     if problems and not disk_low and nothing_running and (
             level < L2 or (force_one and level < L3)):
@@ -336,6 +449,14 @@ def heavy_counts(connection: Any) -> dict[str, int]:
                                int(row["waiting"] or 0))
     return {"holding": holding, "waiting": waiting, "light": max(0, total - holding - waiting),
             "total": total}
+
+
+def engine_sessions(connection: Any) -> int:
+    """Live builds across every project (ENGINE_SESSION_KINDS leased or running, the lease
+    unexpired), whether they hold the heavy slot or gave it back to think."""
+    return int(connection.execute(text(
+        f"SELECT count(*) FROM jobs j WHERE {_LIVE_HEAVY_SQL}"),
+        {"k": list(ENGINE_SESSION_KINDS)}).scalar() or 0)
 
 
 def heavy_in_flight(connection: Any) -> int:
@@ -669,9 +790,16 @@ def admit_job(connection: Any, kind: str, *, cap: Optional[Capacity] = None) -> 
     # A running build waiting to take its slot back goes first (heavy_slot): it counts as in
     # flight, so a new lease never takes the slot it is waiting for.
     counts = heavy_counts(connection)
+    # EVERY BUILD COUNTS AGAINST THE BUILD CAP (G18), thinking or not; a preview start is not
+    # a build and is held only by the room and the slots.
+    max_builds = builds_running = None
+    if kind in ENGINE_SESSION_KINDS:
+        max_builds = max_concurrent_builds(connection, cap)["value"]
+        builds_running = engine_sessions(connection) if max_builds is not None else None
     return decide(cap, profile, in_flight=counts["holding"] + counts["waiting"], slots=slots,
                   level=current_level(connection, cap), force_one=force_one,
-                  running_total=counts["total"])
+                  running_total=counts["total"], max_builds=max_builds,
+                  builds_running=builds_running)
 
 
 def _agents_for_setup(connection: Any, cap: Capacity, builds: int, request_mb: float,
@@ -704,8 +832,11 @@ def snapshot(connection: Any, *, cap: Optional[Capacity] = None) -> dict[str, An
         "SELECT count(*) FROM jobs WHERE kind = ANY(:k) AND status = 'queued' "
         "AND last_error->>'code' = 'host_capacity'"),
         {"k": sorted(HEAVY_JOB_KINDS)}).scalar() or 0)
+    build_cap = max_concurrent_builds(connection, cap)
     probe = decide(cap, profile, in_flight=in_flight + counts["waiting"], slots=bao["value"],
-                   level=current_level(connection, cap), running_total=counts["total"])
+                   level=current_level(connection, cap), running_total=counts["total"],
+                   max_builds=build_cap["value"],
+                   builds_running=engine_sessions(connection) if build_cap["value"] else None)
     label = f"Builds at once: {bao['value']} ({'auto' if bao['auto'] else 'pinned'})"
     waiting = f" · {queued} queued, waiting for {probe.shortfall}" if queued and probe.shortfall \
         else (f" · {queued} queued" if queued else "")
@@ -726,6 +857,7 @@ def snapshot(connection: Any, *, cap: Optional[Capacity] = None) -> dict[str, An
         workers_why = f"Raised to {workers} with the heavy builds the system doctor added. " + workers_why
     return {"worker_slots": workers, "worker_slots_auto": type(configured_workers) is not int,
             "worker_slots_why": workers_why, "builds_at_once": bao, "running": in_flight,
+            "max_concurrent_builds": build_cap,
             "thinking": counts["light"] + counts["waiting"],
             "waiting_for_slot": counts["waiting"], "queued_for_capacity": queued,
             "agents_at_once": _agents_for_setup(connection, cap, int(bao["value"] or 1),

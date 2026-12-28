@@ -244,6 +244,7 @@ def memory_snapshot() -> dict[str, Any]:
         out["host_total_mb"] = round(host.get("MemTotal", 0) / 1024, 1) or None
         out["host_available_mb"] = round(host.get("MemAvailable", 0) / 1024, 1) or None
         if host.get("SwapTotal"):
+            out["host_swap_total_mb"] = round(host.get("SwapTotal", 0) / 1024, 1)
             out["host_swap_used_mb"] = round(
                 (host.get("SwapTotal", 0) - host.get("SwapFree", 0)) / 1024, 1)
     # The `host_*` keys above are named for what they are on a server. On Docker Desktop they

@@ -936,6 +936,11 @@ _SYSTEM_FAILURE_MARKERS = (
     "connection reset",
     "infrastructure error",
     "executable is not allowlisted",
+    # The API process running the build went away (G18): uvicorn killed a stalled worker, the
+    # API restarted or redeployed. The worker's words (runner.api_process_lost) and httpx's.
+    "server disconnected without sending a response",
+    "remoteprotocolerror",
+    "the api process running this build went away",
 )
 
 
@@ -10250,7 +10255,22 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         # default 25), fix round and continuations included. Past it no new session starts, a
         # running one is ended (code_agent caps its timeout at the deadline), and the build fails
         # with its failing tests listed. The job's own timeout stays as the backstop.
-        _impl_budget_s = _implement_budget_seconds(engine, project_id, settings)
+        # THE BUDGET FITS THE CHANGE (stage_time_budget, G18): the configured minutes cover a
+        # small change; a design naming more files or work packages gets more, bounded.
+        from . import stage_time_budget as _stage_time
+
+        _impl_budget_base_s = _implement_budget_seconds(engine, project_id, settings)
+        _impl_change = _stage_time.planned_change(design)
+        _impl_budget_s = _stage_time.scaled_budget_seconds(_impl_budget_base_s, **_impl_change)
+        if _impl_budget_s != _impl_budget_base_s:
+            with _transaction(engine) as c:
+                emit_event(c, project_id, "code_task.stage_budget_scaled", "boss",
+                           "code_task_run", run_id,
+                           {"stage": "implement", "base_minutes": _impl_budget_base_s // 60,
+                            "budget_minutes": _impl_budget_s // 60, **_impl_change})
+        # A STAGE THAT IS WORKING GETS MORE TIME (stage_time_budget.may_extend): an extension
+        # moves the deadlines (and the budget, so the stage's start stays put); counted here.
+        _impl_extensions = [0]
         _impl_deadline = (time.time() + _impl_budget_s) if _impl_budget_s else None
         # THE WARM FIX HAS ITS OWN SLICE (implement_work_deadline): the attempts before it stop
         # WARM_FIX_RESERVE_SECONDS early, so the budget can no longer cut off the one turn
@@ -10264,6 +10284,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                         if _impl_deadline is not None else None)
 
         def _impl_over_budget(final: bool = False) -> bool:
+            nonlocal _impl_deadline, _impl_work_deadline, _impl_budget_s
             dl = _impl_deadline if (final or _warm_fix_ran[0]) else _impl_work_deadline
             # BOSSAPP-814 seam: time parked at the MCP gateway for a person is not spent.
             from . import stage_clock
@@ -10272,7 +10293,33 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             # Parks unreadable: not over budget within the grace, then judged on the last pause
             # read (stage_clock.extended_or_last; None = judge nothing now).
             limit = stage_clock.extended_or_last(run_id, dl, since=_impl_deadline - _impl_budget_s)
-            return limit is not None and time.time() >= limit
+            if limit is None or time.time() < limit:
+                return False
+            try:
+                with _transaction(engine) as c:
+                    from . import run_liveness as _liveness
+
+                    quiet_for = _liveness.seconds_since_activity(c, run_id)
+            except Exception:  # noqa: BLE001 — unreadable activity: no extension
+                _log_caught(logger)
+                quiet_for = None
+            if not _stage_time.may_extend(seconds_since_activity=quiet_for,
+                                          extensions_used=_impl_extensions[0]):
+                return True
+            _impl_extensions[0] += 1
+            _impl_deadline += _stage_time.EXTENSION_SECONDS
+            _impl_budget_s += _stage_time.EXTENSION_SECONDS
+            if _impl_work_deadline is not None:
+                _impl_work_deadline += _stage_time.EXTENSION_SECONDS
+            set_llm_context(stage_deadline=_impl_deadline if (final or _warm_fix_ran[0])
+                            else _impl_work_deadline)
+            with _transaction(engine) as c:
+                emit_event(c, project_id, "code_task.stage_extended", "boss", "code_task_run",
+                           run_id, {"stage": "implement",
+                                    "added_minutes": _stage_time.EXTENSION_SECONDS // 60,
+                                    "extension": _impl_extensions[0],
+                                    "last_activity_seconds_ago": int(quiet_for or 0)})
+            return False
 
         def _within_budget(call, model):
             """A session the deadline ended is a finished attempt (its tests then run), not a

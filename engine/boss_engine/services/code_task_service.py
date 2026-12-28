@@ -1665,6 +1665,19 @@ def _is_system_failure(error) -> bool:
     return is_system_failure(error)
 
 
+def carries_design(design: Any, *, fresh: bool, prior_error: Any) -> bool:
+    """Does a retry inherit its parent's design (and so skip the design chain)?
+
+    A repair does whenever a real plan exists. A FRESH build (the parent kept no files) does
+    only when the parent died of a platform failure (is_system_failure): its design was never
+    judged, and redoing it is minutes of the same thinking (G18: an API worker killed after 5
+    minutes of design, and the retry was "a fresh, full build"). After a code verdict a fresh
+    build designs again."""
+    if not (isinstance(design, dict) and str(design.get("plan") or "").strip()):
+        return False
+    return (not fresh) or _is_system_failure(prior_error)
+
+
 def _resume_stages_after_steer(
     completed_stages: list, *, stage_hashes: dict, brief_text: str, steer_notes: list,
 ) -> list:
@@ -2768,9 +2781,14 @@ def retry_code_task(
                           # false even on runs that shipped clean, so it would disable resume.
                           # A FRESH build carries none of a repair's shortcuts (the design, the
                           # failed gates, the finished stages): it builds the brief in full.
+                          # A DESIGN SURVIVES AN INFRA DEATH (G18): a fresh build keeps no code,
+                          # but a design finished before the platform failed (an API worker
+                          # killed, a dropped connection, a timeout) was never judged, so the
+                          # retry continues from it instead of designing again
+                          # (carries_design).
                           **({"inherited_design": state["design"]}
-                             if not fresh and isinstance(state.get("design"), dict)
-                             and (state["design"].get("plan") or "").strip() else {}),
+                             if carries_design(state.get("design"), fresh=fresh,
+                                               prior_error=prev.get("error")) else {}),
                           # RESUME FROM WHERE IT FAILED. Which gates failed says which stages
                           # are actually stale: a run rejected for `code_review_passed` has a
                           # perfectly good test suite sitting on the branch, and re-authoring it

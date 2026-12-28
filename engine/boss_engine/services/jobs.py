@@ -2770,6 +2770,10 @@ class JobLeaseService:
             # the space usually is.
             message = (f"Queued: {verdict.shortfall}. BOSS resumes on its own once space is "
                        "back; free some (boss prune; old backups) to resume sooner.")
+        elif getattr(verdict, "code", None) == "max_concurrent_builds":
+            # THE BUILD CAP (G18): said as the console shows it, and that it starts by itself.
+            message = (f"Queued, {verdict.shortfall}. It starts by itself when a running build "
+                       "finishes.")
         else:
             message = f"Queued: waiting for room on this machine ({verdict.shortfall})."
         capacity = verdict.capacity or {}
