@@ -45,7 +45,10 @@ def _engine():
     url = os.environ.get("DATABASE_URL") or os.environ.get("BOSS_DATABASE_URL")
     if not url:
         raise RuntimeError("boss-egress needs DATABASE_URL")
-    return create_engine(url.replace("postgresql://", "postgresql+psycopg://"), pool_size=5, max_overflow=5)
+    from boss_engine.db import pool_shape
+
+    return create_engine(url.replace("postgresql://", "postgresql+psycopg://"), pool_pre_ping=True,
+                         **pool_shape(5, 5))
 
 
 def process_notices(engine: Any, after_id: int) -> int:
@@ -128,6 +131,12 @@ def build_app(engine: Optional[Any] = None, *, upstream=None, registry_upstream=
         from starlette.concurrency import run_in_threadpool
 
         resp = await run_in_threadpool(proxy.handle, req)
+        if resp.stream is not None:
+            # A clone's pack goes on as it arrives (proxy._streaming_upstream): never held whole.
+            from starlette.responses import StreamingResponse
+
+            return StreamingResponse(resp.stream, status_code=resp.status,
+                                     headers=dict(resp.headers))
         return Response(resp.body, status_code=resp.status, headers=dict(resp.headers))
 
     def forward_registry(kind: str):

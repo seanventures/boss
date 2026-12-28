@@ -100,6 +100,11 @@ P0:
     - engine/tests/test_a_self_fix_keeps_its_clock_and_hold_through_a_long_queue.py
     # A rate limit holds for every span of its window, across a boundary too (A1)
     - engine/tests/test_a_rate_limit_holds_across_a_window_boundary.py
+    # Memory and process hygiene on a small host (WS1, 2026-12-28): no build process outlives
+    # its command, pools keep few idle Postgres sessions, auto workers fit the host, a clone
+    # streams through egress, and memory pressure is reported
+    - engine/tests/test_no_build_process_outlives_its_command.py
+    - engine/tests/test_memory_stays_bounded_on_a_small_host.py
   api:
     - apps/api/tests/test_api_e2e_smoke.py
     # Sign-in, step-up, CSRF
@@ -122,6 +127,8 @@ P0:
     # A stalled API worker is not SIGKILLed after 5 s, and a build survives its API process
     # going away (2026-12-27: builds died "Server disconnected without sending a response")
     - apps/api/tests/test_a_stalled_api_worker_is_not_killed.py
+    # Every in-memory cache evicts or has a fixed key set (WS1, 2026-12-28)
+    - apps/api/tests/test_caches_stay_bounded.py
   web:
     - apps/web/tests/every-failure-says-what-to-do.test.ts
     - apps/web/tests/console-routes-answer-what-the-console-asks.test.ts

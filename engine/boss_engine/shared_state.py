@@ -58,8 +58,10 @@ def _own_engine(quick: bool = False) -> Any:
     if own is None:
         from sqlalchemy import create_engine
 
-        own = create_engine(shared.url, future=True, pool_pre_ping=True, pool_size=OWN_POOL_SIZE,
-                            max_overflow=OWN_POOL_OVERFLOW,
+        from .db import pool_shape
+
+        own = create_engine(shared.url, future=True, pool_pre_ping=True,
+                            **pool_shape(OWN_POOL_SIZE, OWN_POOL_OVERFLOW),
                             pool_timeout=QUICK_POOL_TIMEOUT_S if quick else OWN_POOL_TIMEOUT_S)
         _OWN[key] = own
     return own

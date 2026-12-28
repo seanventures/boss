@@ -43,6 +43,7 @@ import socket
 import ssl
 import struct
 import threading
+import time
 from typing import Any, Iterable, NamedTuple, Optional, Union
 
 from boss_engine.identity import github_urls
@@ -515,12 +516,47 @@ def _dial_upstream(route: Upstream) -> tuple[Optional[socket.socket], bytes, str
     return sock, rest, ""
 
 
-def _pipe(src: socket.socket, dst: socket.socket) -> None:
+#: A tunnel with no byte in EITHER direction for this long is closed (BOSS_EGRESS_TUNNEL_IDLE_SECONDS;
+#: 0: never). Its two threads and buffers otherwise lived as long as a peer that vanished without
+#: a FIN (a killed build's half-open connection) kept the socket. Model streams send keep-alive
+#: events every few seconds, so a live one is never idle this long.
+TUNNEL_IDLE_SECONDS = 900.0
+
+
+def tunnel_idle_seconds() -> Optional[float]:
+    raw = os.environ.get("BOSS_EGRESS_TUNNEL_IDLE_SECONDS", "")
+    try:
+        value = float(raw) if raw.strip() else TUNNEL_IDLE_SECONDS
+    except ValueError:
+        value = TUNNEL_IDLE_SECONDS
+    return value if value > 0 else None
+
+
+class _Activity:
+    """When a tunnel last carried a byte, in either direction."""
+
+    def __init__(self) -> None:
+        self.at = time.monotonic()
+
+    def touch(self) -> None:
+        self.at = time.monotonic()
+
+
+def _pipe(src: socket.socket, dst: socket.socket, activity: Optional[_Activity] = None,
+          idle: Optional[float] = None) -> None:
     try:
         while True:
-            data = src.recv(65536)
+            try:
+                data = src.recv(65536)
+            except socket.timeout:
+                # Quiet this way; the tunnel is idle only when the other way is quiet too.
+                if activity is None or idle is None or time.monotonic() - activity.at >= idle:
+                    break
+                continue
             if not data:
                 break
+            if activity is not None:
+                activity.touch()
             dst.sendall(data)
     except OSError:
         pass
@@ -566,11 +602,14 @@ def handle(client: socket.socket) -> None:
             client.sendall(early)
         if rest:
             upstream.sendall(rest)
-        client.settimeout(None)
-        upstream.settimeout(None)
-        t = threading.Thread(target=_pipe, args=(upstream, client), daemon=True)
+        idle = tunnel_idle_seconds()
+        activity = _Activity()
+        # Each direction wakes at least every `idle` seconds to ask whether the tunnel is idle.
+        client.settimeout(idle)
+        upstream.settimeout(idle)
+        t = threading.Thread(target=_pipe, args=(upstream, client, activity, idle), daemon=True)
         t.start()
-        _pipe(client, upstream)
+        _pipe(client, upstream, activity, idle)
         t.join(timeout=5)
         upstream.close()
     except OSError:

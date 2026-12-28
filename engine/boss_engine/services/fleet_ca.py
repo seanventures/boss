@@ -437,15 +437,15 @@ def on_proof_connection(fn: Any) -> Any:
     from sqlalchemy import create_engine
     from sqlalchemy.exc import DBAPIError
 
-    from ..db import get_engine
+    from ..db import get_engine, pool_shape
 
     base = get_engine()
     key = str(base.url)
     engine = _PROOF_ENGINE.get(key)
     if engine is None:
         engine = _PROOF_ENGINE[key] = create_engine(
-            base.url, future=True, pool_pre_ping=False, pool_size=4, max_overflow=16,
-            isolation_level="AUTOCOMMIT")
+            base.url, future=True, pool_pre_ping=False, isolation_level="AUTOCOMMIT",
+            **pool_shape(4, 16))
     for attempt in (1, 2):
         try:
             with engine.connect() as connection:

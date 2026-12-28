@@ -273,8 +273,10 @@ def _own_engine(engine: Any) -> Any:
     try:
         from sqlalchemy import create_engine
 
-        return create_engine(engine.url, future=True, pool_pre_ping=True, pool_size=1,
-                             max_overflow=0, pool_timeout=5)
+        from ..db import pool_shape
+
+        return create_engine(engine.url, future=True, pool_pre_ping=True, pool_timeout=5,
+                             **pool_shape(1, 0))
     except Exception:  # noqa: BLE001 — an engine without a URL (a test double): share it
         return engine
 

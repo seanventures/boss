@@ -34,8 +34,8 @@ def test_what_one_process_holds_is_what_the_code_opens():
     slots = (ROOT / "engine/boss_engine/services/model_call_slots.py").read_text()
     assert workflow_advancer.PASS_THREADS == db_sizing.ADVANCER_PASS_THREADS
     assert re.search(r'"BOSS_WORKFLOW_SLOW_STEPS", 4\) \+ 2\)', advancer)
-    assert re.search(r"pool_size=size,\s*max_overflow=2\)", advancer)
-    assert "pool_size=1, max_overflow=3" in slots
+    assert "pool_shape(size, 2)" in advancer        # peak size + 2 (db.pool_shape keeps fewer idle)
+    assert "pool_shape(1, 3)" in slots
     assert db_sizing.process_peak(db_sizing.knobs(COMPOSE_API)) == 48
 
 
@@ -99,7 +99,10 @@ def test_each_worker_process_opens_only_its_share():
     got = [o.get(timeout=120) for o in outs]
     for p in procs:
         p.join(timeout=30)
-    assert got == [(int(sized["BOSS_DB_POOL_SIZE"]), int(sized["BOSS_DB_MAX_OVERFLOW"]))] * 3
+    # The PEAK is the share; db.pool_shape keeps at most POOL_KEEP of it open while idle.
+    peak = int(sized["BOSS_DB_POOL_SIZE"]) + int(sized["BOSS_DB_MAX_OVERFLOW"])
+    assert [size + overflow for size, overflow in got] == [peak] * 3
+    assert all(size <= 4 for size, _ in got)
 
 
 def test_compose_gives_postgres_room_for_every_process():

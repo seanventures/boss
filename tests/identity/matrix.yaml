@@ -2366,6 +2366,7 @@
 "POST /v1/system-doctor/findings/{finding_id}/act": ["permit system:operate @ org", "OA"]
 "GET /v1/system/deploy-readiness": ["permit system:read @ org", "OAPVU"]
 "GET /v1/system/health": ["permit system:read @ org", "OAPVU"]
+"GET /v1/system/resources": ["permit system:read @ org", "OAPVU"]
 "GET /v1/tasks": ["permit work_item:read @ project(query=project_id)|org", "OAPVU"]
 "POST /v1/tasks": ["permit work_item:manage @ project(body=project_id)", "OAP"]
 "DELETE /v1/tasks/{task_id}": ["permit work_item:manage @ project(query=project_id)", "OAP"]

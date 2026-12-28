@@ -653,6 +653,15 @@ class OwnedPopen(subprocess.Popen):
                 self._end_sandboxed(grace)
             result = terminate_tree(self.pgid, self.token, grace=grace, reap=self._reap_leader)
             self._reap_leader()
+            if self.sandbox is not None:
+                # What the command started in a session of its own (Playwright's webServer, a
+                # setsid'd dev server) left the helper's group and is invisible to the census
+                # above (its token is in an environment only the run's uid may read): ended by
+                # the launcher-gone rule, as the run's uid (sandbox_identity.reap_orphans).
+                with contextlib.suppress(Exception):
+                    from . import sandbox_identity
+
+                    sandbox_identity.reap_orphans(uid=self.sandbox.uid)
             self.end_reason = self.end_reason or reason
             self.end_result = result
             self._ended = True

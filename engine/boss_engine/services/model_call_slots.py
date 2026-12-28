@@ -119,8 +119,9 @@ def _own_pool(engine: Any) -> Any:
     from sqlalchemy import create_engine
 
     try:
-        return create_engine(engine.url, future=True, pool_size=1, max_overflow=3,
-                             pool_pre_ping=True)
+        from ..db import pool_shape
+
+        return create_engine(engine.url, future=True, pool_pre_ping=True, **pool_shape(1, 3))
     except Exception:  # noqa: BLE001 — an engine without a URL (a test double): share it
         return engine
 

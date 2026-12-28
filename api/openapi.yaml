@@ -29275,6 +29275,28 @@ paths:
                 additionalProperties: true
                 type: object
                 title: Response Get System Health V1 System Health Get
+  /v1/system/resources:
+    get:
+      tags:
+      - system-health
+      summary: Get System Resources
+      description: 'Memory pressure in one cheap read: the machine (Docker VM) memory and swap, PSI stall
+
+        time, this container''s cgroup, each API worker''s RSS and swap, build processes that outlived
+
+        their command, and long-idle database sessions; `level` ok / elevated / critical with the
+
+        reasons (services/memory_pressure).'
+      operationId: get_v1_system_resources_15a0c876
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Get System Resources V1 System Resources Get
   /v1/projects/{project_id}/settings/builds_at_once:
     put:
       tags:

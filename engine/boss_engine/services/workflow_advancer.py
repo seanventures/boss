@@ -1254,8 +1254,10 @@ def start_for_api(engine: Any, *, begin_with: Optional[Callable[[Any], Any]] = N
 
             size = (PASS_THREADS + _env_int("BOSS_WORKFLOW_FAST_STEPS", 8)
                     + _env_int("BOSS_WORKFLOW_SLOW_STEPS", 4) + 2)
-            own = create_engine(engine.url, future=True, pool_pre_ping=True, pool_size=size,
-                                max_overflow=2)
+            from ..db import pool_shape
+
+            own = create_engine(engine.url, future=True, pool_pre_ping=True,
+                                **pool_shape(size, 2))
             _ADVANCER = Advancer(own, ctx_factory=EngineContext.create,
                                  begin=(lambda: begin_with(own)) if begin_with else None).start()
             _ADVANCER.wake_live_runs_soon()

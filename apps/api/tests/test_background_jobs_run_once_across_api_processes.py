@@ -409,7 +409,7 @@ def test_the_heartbeat_has_a_connection_of_its_own():
 
     source = inspect.getsource(api_processes.start)
     assert "_own_engine(engine)" in source and "beat(own)" in source
-    assert "max_overflow=0" in inspect.getsource(api_processes._own_engine)  # noqa: SLF001
+    assert "pool_shape(1, 0)" in inspect.getsource(api_processes._own_engine)  # noqa: SLF001
 
 
 # ── the skill-source sync runs on one process per cycle (BOSSAPP-1642 #536 review) ──────────────

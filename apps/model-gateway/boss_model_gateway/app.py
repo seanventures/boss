@@ -33,8 +33,10 @@ def _engine():
     url = os.environ.get("DATABASE_URL") or os.environ.get("BOSS_DATABASE_URL")
     if not url:
         raise RuntimeError("boss-model-gateway needs DATABASE_URL")
-    return create_engine(url.replace("postgresql://", "postgresql+psycopg://"), pool_size=8,
-                         max_overflow=16, pool_pre_ping=True)
+    from boss_engine.db import pool_shape
+
+    return create_engine(url.replace("postgresql://", "postgresql+psycopg://"), pool_pre_ping=True,
+                         **pool_shape(8, 16))
 
 
 def _settings():
