@@ -28,6 +28,27 @@ until the app wires it).
 - **Passwords**: the connector checks a minimum length (8) and hands the password to the app's
   `setPassword`, which hashes it the app's way. The connector never stores or logs one.
 
+## Email verification
+
+Verifying that an address belongs to the account owner uses the same token shape as reset: a
+one-use, expiring, SHA-256-stored token, sent with the same no-enumeration `202` answer for a
+known or unknown address, and the same per-address rate limit. Confirming calls the app's
+`markUserVerified` hook, never a hook the connector invents on its own; `createEmail`/`createApp`
+refuses to start — not to answer a later request — if that hook is missing.
+
+## Marketing mail and unsubscribe
+
+Every template is `transactional` or `marketing`. A `marketing` send carries `List-Unsubscribe`
+and `List-Unsubscribe-Post: List-Unsubscribe=One-Click` (RFC 8058) on both SMTP and Resend, so a
+mail client can unsubscribe without opening the message; a `transactional` send (reset, invite,
+verify, notification, and the order/shipping/payment/refund mail that is about an action the
+recipient took) never carries either header. The unsubscribe link is a token signed with
+`EMAIL_UNSUBSCRIBE_SECRET` (an app secret in production; an ephemeral per-process value
+otherwise, so it cannot be guessed and does not need to be provisioned for a build or preview);
+opening it with GET or POST suppresses only that address's future marketing mail. Transactional
+mail to the same address is never suppressed — unsubscribing from marketing cannot be used to
+silence a password reset or an order notice.
+
 ## Messages
 
 - Every variable is HTML-escaped in a template's HTML part; CR/LF never reach a subject, and an
@@ -77,5 +98,6 @@ Authorization header or SMTP AUTH, never into a log, an error, `/api/email/statu
   the provider refuses it at once.
 - No queue worker: a send runs in the request that causes it. For bulk notifications, call
   `notify` from the app's own background job.
-- No unsubscribe handling; it is for transactional mail, not marketing.
+- Marketing mail gets signed one-click unsubscribe (below); there is still no general preference
+  centre, list management, or bounce/complaint-driven suppression beyond that one link.
 - No password login of its own: it resets a password the app already keeps.
