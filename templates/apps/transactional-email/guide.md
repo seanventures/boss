@@ -33,6 +33,14 @@ Any SMTP server works: your mail host's, or a provider's relay (Resend's is `smt
 `SMTP_TLS=none` is for a local catcher such as Mailpit during development; a production app
 refuses to start with it.
 
+### Mailpit, for dev/CI/e2e
+
+To see real-looking mail in a local SMTP inbox instead of (or alongside) `/dev/mail` — useful
+for CI and end-to-end runs — point the connector at a Mailpit container: `EMAIL_PROVIDER=smtp`,
+`SMTP_HOST=mailpit`, `SMTP_PORT=1025`, `SMTP_TLS=none`. Mailpit's web UI reads the same messages
+without a real mailbox. This profile is for development only: `SMTP_TLS=none` is refused when
+`NODE_ENV`/`APP_ENV` is `production`, so this cannot reach a deploy.
+
 ## Production
 
 In production (`NODE_ENV=production`, which every BOSS deploy sets) the mail catcher never runs.
