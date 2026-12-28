@@ -9,6 +9,7 @@ export async function GET() {
     if (res.ok) return Response.json({ ok: true });
     return Response.json({ ok: false, api: res.status }, { status: 503 });
   } catch (err) {
-    return Response.json({ ok: false, api: String(err.message || err) }, { status: 503 });
+    console.error("[web] the API did not answer:", err.message);
+    return Response.json({ ok: false, api: "unreachable" }, { status: 503 });
   }
 }

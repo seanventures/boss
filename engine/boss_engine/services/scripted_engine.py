@@ -121,6 +121,30 @@ _GENERIC_BREAK = {
 }
 
 
+def _open_to_run(root: Path, rel: str) -> None:
+    """What this engine writes stays editable by the run's sandbox uid, as a real engine's files
+    are (the agent runs AS that uid) and as BOSS's own writes into a workspace are
+    (workspace_perms.write_text): this engine writes in BOSS's process, so without this the run's
+    `npm install` could not rewrite a package-lock.json it wrote, nor create node_modules in a
+    folder it made (the complex-app gate's monorepo: EACCES on package-lock.json)."""
+    from .workspace_perms import usable_mode
+
+    me = os.geteuid()
+    path = Path(root) / rel
+    chain = [path] + [p for p in path.parents if p != Path(root) and Path(root) in p.parents]
+    for p in chain:
+        try:
+            st = os.lstat(p)
+            if st.st_uid != me or os.path.islink(p):
+                continue
+            mode = st.st_mode & 0o7777
+            want = usable_mode(mode, is_dir=os.path.isdir(p))
+            if want != mode:
+                os.chmod(p, want)
+        except OSError:
+            continue
+
+
 class ScriptedFault(RuntimeError):
     """The `crash` fault: an engine that cannot run at all."""
 
@@ -316,6 +340,7 @@ class ScriptedEngine:
 
         with RepoFiles(root) as files:
             files.write_text(rel, content)
+        _open_to_run(root, rel)
         turns.append({"direction": "tool_call", "tool_name": "write_file",   # a non-Claude name:
                       "content": {"path": rel, "content": content[:200]}})   # BOSS normalises it
         turns.append({"direction": "tool_result", "tool_name": "write_file",

@@ -27,6 +27,7 @@ export async function handle(req, res) {
     }
     return send(res, 404, { error: "not_found", path: url.pathname });
   } catch (err) {
-    return send(res, 503, { error: "unavailable", detail: String(err.message || err) });
+    console.error("[api] request failed:", err.message);
+    return send(res, 503, { error: "unavailable" });
   }
 }

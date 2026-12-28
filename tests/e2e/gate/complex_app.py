@@ -459,7 +459,13 @@ print(json.dumps(out))
                         **{g: False for g in (gate_row or {}).get("gates_failed") or []}}
         out["script"] = [dict(x) for x in scripted_engine.run_state(run_id).calls]
         out["stages"] = engines.stages_run(out)
-        (self.work / f"build-{tag}.json").write_text(json.dumps(out, default=str, indent=1))
+        # What a reader needs to see why a row failed, and nothing that could hold a secret.
+        kept = {"run_id": run_id, "seconds": out["seconds"], "error": out["error"],
+                "stages": out["stages"], "gates": out["gates"], "sleep": out.get("sleep"),
+                "run": {k: out["run"].get(k) for k in ("status", "phase", "pull_request_url",
+                                                       "failure_reason")},
+                "events": [e["event_type"] for e in out["events"]]}
+        (self.work / f"build-{tag}.json").write_text(json.dumps(kept, default=str, indent=1))
         return out
 
     def _sleep_through(self, run_id: str, jobs, execute) -> dict[str, Any]:
@@ -565,8 +571,8 @@ print(json.dumps(out))
                     bad.append(f"stage {stage} never ran (ran: {b['stages']})")
             if not any(s in b["stages"] for s in ("review_code", "review_panel")):
                 bad.append(f"no review ran (ran: {b['stages']})")
-            services = ((state.get("build_database") or {}).get("services") or [])
-            if "postgres" not in services:
+            decided = state.get("build_database") or {}
+            if not (decided.get("postgres") or "postgres" in (decided.get("services") or [])):
                 bad.append(f"the build got no Postgres: build_database={state.get('build_database')}")
             if state.get("tests_passed") is not True:
                 bad.append(f"the tests did not pass on the build's database "
@@ -633,7 +639,9 @@ print(json.dumps(out))
         def red_never_passes() -> str:
             from boss_engine.services import code_task_service
 
-            fixture = fixture_variant(self.work, "red", add={
+            # Without the storefront: this row is about the test gate, and Next.js is the
+            # slowest part of an install and of the app-start proof.
+            fixture = fixture_variant(self.work, "red", drop=("apps/web",), add={
                 "apps/api/test/zz-injected-red.test.mjs": red_body})
             b = self.run_build(tag="red", fixture=fixture, instructions=instructions,
                                criteria=criteria)
@@ -769,13 +777,14 @@ print(json.dumps(out))
             status, body = http(prep["row"]["url"] + "/")
             need(status == 200 and SEED_MARK in body,
                  f"/ answered {status} without the seeded catalogue: {body[:200]}")
+            prep["served"] = True
             return f"/ lists {SEED_MARK!r} on port {prep['row']['port']}"
 
         row("preview: serves / with the seeded catalogue from the declared web app", serves)
 
         def own_database() -> str:
-            if prep.get("row", {}).get("status") != "running":
-                raise NotReached("the preview is not running")
+            if not prep.get("served"):
+                raise NotReached("the preview never served the storefront")
             event = prep.get("db_event") or {}
             need(event.get("database") and event["database"] != prep["build_db"],
                  f"the preview has no database of its own (event {event}, build's "
@@ -792,8 +801,8 @@ print(json.dumps(out))
         row("preview: keeps serving when the build's database is dropped", own_database)
 
         def dead_api() -> str:
-            if prep.get("row", {}).get("status") != "running":
-                raise NotReached("the preview is not running")
+            if not prep.get("served"):
+                raise NotReached("the preview never served the storefront")
             event = prep.get("db_event") or {}
             name = event.get("database")
             need(name, "the preview's database is unknown")
@@ -825,7 +834,7 @@ print(json.dumps(out))
 
     # -- 5. Playwright in the sandbox --------------------------------------------------------------
     def check_playwright(self) -> None:
-        from boss_engine.services import owned_process, playwright_cache
+        from boss_engine.services import owned_process, playwright_cache, workspace_perms
 
         version = json.loads((FIXTURE / "package.json").read_text())["devDependencies"][
             "@playwright/test"]
@@ -838,7 +847,8 @@ print(json.dumps(out))
                  f"{primed.get('detail')}")
             with self.sandbox("pw") as (_owner, ident):
                 ws = ident.workspace("e2e")
-                shutil.copytree(FIXTURE / "e2e", ws / "e2e", dirs_exist_ok=True)
+                # BOSS's own way to seed a tree another uid runs (opened to the run's uid).
+                workspace_perms.copy_tree(FIXTURE / "e2e", ws / "e2e")
                 (ws / "package.json").write_text(json.dumps({
                     "name": "lumen-e2e", "private": True,
                     "devDependencies": {"@playwright/test": version}}, indent=2))
@@ -861,8 +871,11 @@ print(json.dumps(out))
                 test = sh(["npx", "playwright", "test", "--config", "e2e/playwright.config.mjs"],
                           600)
                 said = (test.stdout or "") + (test.stderr or "")
+                first = [ln.strip() for ln in said.splitlines()
+                         if "EACCES" in ln or "Error" in ln or "error" in ln][:3]
                 need(test.returncode == 0 and "1 passed" in said,
-                     f"the Playwright suite did not pass in the sandbox: {said[-500:]}")
+                     f"the Playwright suite did not pass in the sandbox: {' | '.join(first)} "
+                     f"... {said[-300:]}")
             return (f"chromium for {version} from BOSS's cache "
                     f"({'cached' if primed.get('cached') else 'primed'}); suite: "
                     + " ".join(said.split())[-120:])
