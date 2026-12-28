@@ -19,7 +19,7 @@ import { ipKeyGenerator, rateLimit } from "express-rate-limit";
 import crypto from "node:crypto";
 
 import { escapeHtml, oneLine, render, validateTemplates, DEFAULT_TEMPLATES, DEFAULT_THEME, EmailInputError } from "./templates.mjs";
-import { MemoryEmailStore } from "./store.mjs";
+import { MemoryEmailStore, hashToken, newToken } from "./store.mjs";
 import { TransportError, transportFor } from "./transports.mjs";
 
 const EMAIL = /^[^\s@<>()",;:\\[\]]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?)+$/;
@@ -86,17 +86,28 @@ export function createEmail(config, options = {}) {
   const inviteRoles = options.inviteRoles || ["member"];
   const onFailure = options.onFailure || (() => {});
   // Marketing (e.g. abandoned_cart) needs affirmative consent, not just the absence of an
-  // unsubscribe: a host app that tracks opt-in wires this; with no hook wired, every address is
-  // treated as opted in (today's behaviour and the connector's own tests), so adopting the hook
-  // is additive, never a breaking default.
-  const isMarketingOptedIn = options.isMarketingOptedIn || (async () => true);
+  // unsubscribe: a host app that tracks opt-in wires this hook. With no hook wired, every
+  // address defaults to NOT opted in, so marketing mail is skipped (recorded as
+  // skipped_no_consent) until a host app wires real consent tracking; transactional mail is
+  // never affected by this hook.
+  const isMarketingOptedIn = options.isMarketingOptedIn || (async () => false);
 
   function link(path, token) {
     return `${config.baseUrl}${path}?token=${encodeURIComponent(token)}`;
   }
 
   function unsubscribeLink(token) {
-    return `${config.baseUrl}/api/email/unsubscribe?token=${encodeURIComponent(token)}`;
+    // RFC 8058 one-click unsubscribe is required to be reachable over https; force the scheme
+    // regardless of APP_BASE_URL's own (a dev/preview catcher may run over plain http).
+    const httpsBase = config.baseUrl.replace(/^http:/i, "https:");
+    return `${httpsBase}/api/email/unsubscribe?token=${encodeURIComponent(token)}`;
+  }
+
+  // Equivalent work for the "no such account" branch of the reset/verify-send routes, so a
+  // known address never takes measurably longer to answer than an unknown one (issueToken does
+  // the same newToken()+hashToken() work; this discards the result instead of storing it).
+  function dummyTokenWork() {
+    hashToken(newToken());
   }
 
   function absoluteUrl(url) {
@@ -117,10 +128,12 @@ export function createEmail(config, options = {}) {
     let row = store.createMessage({ dedupeKey, template, to: address, subject: msg.subject, provider: transport.name });
     if (row.status !== "queued" && row.status !== "failed") return { ...row };
 
-    const suppressed = msg.class === "marketing" &&
-      (store.isSuppressed(address) || !(await isMarketingOptedIn(address)));
-    if (suppressed) {
+    if (msg.class === "marketing" && store.isSuppressed(address)) {
       row = store.transition(row.id, "suppressed", { last_error: null });
+      return { ...row };
+    }
+    if (msg.class === "marketing" && !(await isMarketingOptedIn(address))) {
+      row = store.transition(row.id, "skipped_no_consent", { last_error: null });
       return { ...row };
     }
 
@@ -186,7 +199,7 @@ export function createEmail(config, options = {}) {
       if (!email) return bad(res, 400, "bad_email");
       if (store.recentTokenCount("password_reset", email, RESET_WINDOW_MS) >= RESET_LIMIT) return answer();
       const user = await findUserByEmail(email);
-      if (!user) return answer();
+      if (!user) { dummyTokenWork(); return answer(); }
       const { token, row } = store.issueToken({ kind: "password_reset", email, userId: String(user.id), ttlMs: config.resetTtlMs });
       // The link is built from APP_BASE_URL, NEVER from the request's Host header (reset poisoning).
       // Not awaited: a known address must answer exactly as fast as an unknown one, or the
@@ -218,7 +231,7 @@ export function createEmail(config, options = {}) {
       if (!email) return bad(res, 400, "bad_email");
       if (store.recentTokenCount("verify_email", email, RESET_WINDOW_MS) >= RESET_LIMIT) return answer();
       const user = await findUserByEmail(email);
-      if (!user) return answer();
+      if (!user) { dummyTokenWork(); return answer(); }
       const { token, row } = store.issueToken({ kind: "verify_email", email, userId: String(user.id), ttlMs: config.verifyTtlMs });
       // Not awaited, for the same reason as password-reset above: a known address must not take
       // measurably longer to answer than an unknown one.
@@ -298,18 +311,26 @@ export function createEmail(config, options = {}) {
 
   const urlencoded = express.urlencoded({ extended: false, limit: "16kb" });
 
-  // One-click unsubscribe (RFC 8058): GET for the mailbox-client-click link (the connector's own
-  // tests open this one directly, so it keeps suppressing on its own — a host app that wants a
-  // confirm-then-POST page can build one in front of it using the same token), POST for the
-  // one-click resubmission real mail clients perform. Both suppress only future marketing mail.
-  // POST accepts the token from the query string (where a real RFC 8058 client's
-  // `List-Unsubscribe=One-Click` body puts nothing but that marker: the token stays in the URL
-  // copied from the List-Unsubscribe header) or from a JSON/urlencoded body (a same-page form).
+  // One-click unsubscribe (RFC 8058): GET is the mailbox-client-click link, but GET must never
+  // change state (mail-link scanners and preview-fetchers prefetch GET links, which would
+  // unsubscribe an address nobody asked to unsubscribe). GET only confirms the token is valid
+  // and tells the caller to POST; POST is the one-click resubmission real mail clients perform
+  // (and what a confirm-then-POST page built on this token would call) and is the only verb that
+  // calls suppress(). POST accepts the token from the query string (where a real RFC 8058
+  // client's `List-Unsubscribe=One-Click` body puts nothing but that marker: the token stays in
+  // the URL copied from the List-Unsubscribe header) or from a JSON/urlencoded body (a same-page
+  // form).
   router.get("/api/email/unsubscribe", unsubscribeIpLimiter, unsubscribeLimiter, async (req, res, next) => {
     try {
       const email = verifyUnsubscribeToken(config.unsubscribeSecret, req.query && req.query.token);
-      if (email) store.suppress(email);
-      return res.status(200).json({ ok: true });
+      if (!email) return res.status(200).json({ ok: false, error: "invalid_token" });
+      return res.status(200).json({
+        ok: true,
+        unsubscribed: false,
+        message: "This link has not unsubscribed you yet. Submit the form below (or your mail " +
+          "client's one-click unsubscribe) to confirm.",
+        form: { method: "POST", action: req.originalUrl },
+      });
     } catch (err) { return next(err); }
   });
 
@@ -317,8 +338,9 @@ export function createEmail(config, options = {}) {
     try {
       const token = (req.query && req.query.token) || (req.body && req.body.token);
       const email = verifyUnsubscribeToken(config.unsubscribeSecret, token);
-      if (email) store.suppress(email);
-      return res.status(200).json({ ok: true });
+      if (!email) return res.status(200).json({ ok: false, error: "invalid_token" });
+      store.suppress(email);
+      return res.status(200).json({ ok: true, unsubscribed: true });
     } catch (err) { return next(err); }
   });
 
