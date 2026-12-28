@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS email_messages (
   subject             TEXT NOT NULL,
   provider            TEXT NOT NULL,                -- smtp | resend | catcher | off
   status              TEXT NOT NULL DEFAULT 'queued'
-                      CHECK (status IN ('queued', 'sending', 'retrying', 'sent', 'caught', 'suppressed', 'failed')),
+                      CHECK (status IN ('queued', 'sending', 'retrying', 'sent', 'caught', 'suppressed', 'skipped_no_consent', 'failed')),
   attempts            INTEGER NOT NULL DEFAULT 0,
   last_error          TEXT,                         -- a fixed code, never a provider's raw answer
   provider_message_id TEXT,
