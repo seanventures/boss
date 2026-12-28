@@ -17,7 +17,7 @@
 import express from "express";
 import crypto from "node:crypto";
 
-import { escapeHtml, oneLine, render, DEFAULT_TEMPLATES, DEFAULT_THEME } from "./templates.mjs";
+import { escapeHtml, oneLine, render, DEFAULT_TEMPLATES, DEFAULT_THEME, EmailInputError } from "./templates.mjs";
 import { MemoryEmailStore } from "./store.mjs";
 import { TransportError, transportFor } from "./transports.mjs";
 
@@ -26,10 +26,15 @@ const ROLE = /^[a-z][a-z0-9_-]{0,31}$/;
 //: At most this many reset emails per address per window; more requests get the same 202 and no mail.
 export const RESET_LIMIT = 3;
 export const RESET_WINDOW_MS = 15 * 60_000;
+//: Unsubscribe is a public, unauthenticated link (RFC 8058 one-click): this many requests per
+//: IP+token per window, then the same no-state-change answer and no further suppress() call
+//: (CodeQL js/missing-rate-limiting).
+export const UNSUBSCRIBE_LIMIT = 10;
+export const UNSUBSCRIBE_WINDOW_MS = 60_000;
 const MIN_PASSWORD = 8;
 const MAX_PASSWORD = 512;
 
-export class EmailInputError extends Error {}
+export { EmailInputError };
 
 export function normalizeEmail(value) {
   const email = String(value ?? "").trim().toLowerCase();
@@ -174,8 +179,10 @@ export function createEmail(config, options = {}) {
       if (!user) return answer();
       const { token, row } = store.issueToken({ kind: "password_reset", email, userId: String(user.id), ttlMs: config.resetTtlMs });
       // The link is built from APP_BASE_URL, NEVER from the request's Host header (reset poisoning).
-      await send("password_reset", { to: email, dedupeKey: `password_reset:${row.id}`,
-        vars: { url: link(config.resetPath, token), minutes: Math.round(config.resetTtlMs / 60_000) } });
+      // Not awaited: a known address must answer exactly as fast as an unknown one, or the
+      // response time alone reveals whether the account exists.
+      send("password_reset", { to: email, dedupeKey: `password_reset:${row.id}`,
+        vars: { url: link(config.resetPath, token), minutes: Math.round(config.resetTtlMs / 60_000) } }).catch(() => {});
       return answer();
     } catch (err) { return next(err); }
   });
@@ -203,7 +210,9 @@ export function createEmail(config, options = {}) {
       const user = await findUserByEmail(email);
       if (!user) return answer();
       const { token, row } = store.issueToken({ kind: "verify_email", email, userId: String(user.id), ttlMs: config.verifyTtlMs });
-      await send("verify_email", { to: email, dedupeKey: `verify_email:${row.id}`, vars: { url: link(config.verifyPath, token) } });
+      // Not awaited, for the same reason as password-reset above: a known address must not take
+      // measurably longer to answer than an unknown one.
+      send("verify_email", { to: email, dedupeKey: `verify_email:${row.id}`, vars: { url: link(config.verifyPath, token) } }).catch(() => {});
       return answer();
     } catch (err) { return next(err); }
   });
@@ -246,19 +255,39 @@ export function createEmail(config, options = {}) {
     } catch (err) { return next(err); }
   });
 
-  // One-click unsubscribe (RFC 8058): GET for the mailbox-client-click link, POST for the
-  // one-click resubmission email clients perform. Both suppress only future marketing mail.
+  // Rate limit a public, unauthenticated route by IP + the token it was called with (so one
+  // address's link cannot be used to exhaust another's budget). Over the limit, the caller gets
+  // the same answer and nothing changes (CodeQL js/missing-rate-limiting).
+  function unsubscribeLimited(req) {
+    const ip = (req.ip || req.socket?.remoteAddress || "unknown").toString();
+    const token = String((req.query && req.query.token) || (req.body && req.body.token) || "");
+    const key = `${ip}:${token.slice(0, 64)}`;
+    return store.hit("unsubscribe", key, UNSUBSCRIBE_WINDOW_MS) > UNSUBSCRIBE_LIMIT;
+  }
+
+  const urlencoded = express.urlencoded({ extended: false, limit: "16kb" });
+
+  // One-click unsubscribe (RFC 8058): GET for the mailbox-client-click link (the connector's own
+  // tests open this one directly, so it keeps suppressing on its own — a host app that wants a
+  // confirm-then-POST page can build one in front of it using the same token), POST for the
+  // one-click resubmission real mail clients perform. Both suppress only future marketing mail.
+  // POST accepts the token from the query string (where a real RFC 8058 client's
+  // `List-Unsubscribe=One-Click` body puts nothing but that marker: the token stays in the URL
+  // copied from the List-Unsubscribe header) or from a JSON/urlencoded body (a same-page form).
   router.get("/api/email/unsubscribe", async (req, res, next) => {
     try {
+      if (unsubscribeLimited(req)) return res.status(429).json({ error: "too_many_requests" });
       const email = verifyUnsubscribeToken(config.unsubscribeSecret, req.query && req.query.token);
       if (email) store.suppress(email);
       return res.status(200).json({ ok: true });
     } catch (err) { return next(err); }
   });
 
-  router.post("/api/email/unsubscribe", json, async (req, res, next) => {
+  router.post("/api/email/unsubscribe", urlencoded, json, async (req, res, next) => {
     try {
-      const email = verifyUnsubscribeToken(config.unsubscribeSecret, req.body && req.body.token);
+      if (unsubscribeLimited(req)) return res.status(429).json({ error: "too_many_requests" });
+      const token = (req.query && req.query.token) || (req.body && req.body.token);
+      const email = verifyUnsubscribeToken(config.unsubscribeSecret, token);
       if (email) store.suppress(email);
       return res.status(200).json({ ok: true });
     } catch (err) { return next(err); }
