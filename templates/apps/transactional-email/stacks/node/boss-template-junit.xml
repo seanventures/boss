@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <testsuites>
-	<testcase name="without a provider, a build or preview uses the mail catcher and /dev/mail shows the mail" time="0.016567" classname="test" failure="fetch failed">
+	<testcase name="without a provider, a build or preview uses the mail catcher and /dev/mail shows the mail" time="0.020002" classname="test" failure="fetch failed">
 		<failure type="testCodeFailure" message="fetch failed">
 [Error [ERR_TEST_FAILURE]: fetch failed] {
   code: 'ERR_TEST_FAILURE',
@@ -8,23 +8,23 @@
   cause: TypeError: fetch failed
       at node:internal/deps/undici/undici:15503:13
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
-      at async Object.get (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:50:17)
-      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:71:20)
+      at async Object.get (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:50:17)
+      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:71:20)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3) {
-    [cause]: Error: connect ECONNREFUSED 127.0.0.1:33317
+    [cause]: Error: connect ECONNREFUSED 127.0.0.1:41093
         at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16) {
       errno: -111,
       code: 'ECONNREFUSED',
       syscall: 'connect',
       address: '127.0.0.1',
-      port: 33317
+      port: 41093
     }
   }
 }
 		</failure>
 	</testcase>
-	<testcase name="a reset link is built from APP_BASE_URL, never from the request's Host header" time="0.005175" classname="test" failure="fetch failed">
+	<testcase name="a reset link is built from APP_BASE_URL, never from the request's Host header" time="0.006177" classname="test" failure="fetch failed">
 		<failure type="testCodeFailure" message="fetch failed">
 [Error [ERR_TEST_FAILURE]: fetch failed] {
   code: 'ERR_TEST_FAILURE',
@@ -32,23 +32,23 @@
   cause: TypeError: fetch failed
       at node:internal/deps/undici/undici:15503:13
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
-      at async Object.post (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:45:17)
-      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:101:15)
+      at async Object.post (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:45:17)
+      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:101:15)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
-    [cause]: Error: connect ECONNREFUSED 127.0.0.1:43941
+    [cause]: Error: connect ECONNREFUSED 127.0.0.1:34309
         at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16) {
       errno: -111,
       code: 'ECONNREFUSED',
       syscall: 'connect',
       address: '127.0.0.1',
-      port: 43941
+      port: 34309
     }
   }
 }
 		</failure>
 	</testcase>
-	<testcase name="an unknown address gets the same answer and no mail (no account enumeration)" time="0.001939" classname="test" failure="fetch failed">
+	<testcase name="an unknown address gets the same answer and no mail (no account enumeration)" time="0.002710" classname="test" failure="fetch failed">
 		<failure type="testCodeFailure" message="fetch failed">
 [Error [ERR_TEST_FAILURE]: fetch failed] {
   code: 'ERR_TEST_FAILURE',
@@ -56,23 +56,23 @@
   cause: TypeError: fetch failed
       at node:internal/deps/undici/undici:15503:13
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
-      at async Object.post (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:45:17)
-      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:120:19)
+      at async Object.post (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:45:17)
+      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:120:19)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
-    [cause]: Error: connect ECONNREFUSED 127.0.0.1:38435
+    [cause]: Error: connect ECONNREFUSED 127.0.0.1:46433
         at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16) {
       errno: -111,
       code: 'ECONNREFUSED',
       syscall: 'connect',
       address: '127.0.0.1',
-      port: 38435
+      port: 46433
     }
   }
 }
 		</failure>
 	</testcase>
-	<testcase name="a reset token sets the password once, and expires" time="0.001617" classname="test" failure="fetch failed">
+	<testcase name="a reset token sets the password once, and expires" time="0.004217" classname="test" failure="fetch failed">
 		<failure type="testCodeFailure" message="fetch failed">
 [Error [ERR_TEST_FAILURE]: fetch failed] {
   code: 'ERR_TEST_FAILURE',
@@ -80,23 +80,23 @@
   cause: TypeError: fetch failed
       at node:internal/deps/undici/undici:15503:13
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
-      at async Object.post (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:45:17)
-      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:133:5)
+      at async Object.post (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:45:17)
+      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:133:5)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
-    [cause]: Error: connect ECONNREFUSED 127.0.0.1:42067
+    [cause]: Error: connect ECONNREFUSED 127.0.0.1:42485
         at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16) {
       errno: -111,
       code: 'ECONNREFUSED',
       syscall: 'connect',
       address: '127.0.0.1',
-      port: 42067
+      port: 42485
     }
   }
 }
 		</failure>
 	</testcase>
-	<testcase name="a new reset link replaces the earlier one, and reset mail is rate limited per address" time="0.001609" classname="test" failure="fetch failed">
+	<testcase name="a new reset link replaces the earlier one, and reset mail is rate limited per address" time="0.005022" classname="test" failure="fetch failed">
 		<failure type="testCodeFailure" message="fetch failed">
 [Error [ERR_TEST_FAILURE]: fetch failed] {
   code: 'ERR_TEST_FAILURE',
@@ -104,23 +104,23 @@
   cause: TypeError: fetch failed
       at node:internal/deps/undici/undici:15503:13
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
-      at async Object.post (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:45:17)
-      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:155:5)
+      at async Object.post (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:45:17)
+      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:155:5)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
-    [cause]: Error: connect ECONNREFUSED 127.0.0.1:34045
+    [cause]: Error: connect ECONNREFUSED 127.0.0.1:37211
         at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16) {
       errno: -111,
       code: 'ECONNREFUSED',
       syscall: 'connect',
       address: '127.0.0.1',
-      port: 34045
+      port: 37211
     }
   }
 }
 		</failure>
 	</testcase>
-	<testcase name="nobody may invite until the app says who can; an invite is accepted once" time="0.001935" classname="test" failure="fetch failed">
+	<testcase name="nobody may invite until the app says who can; an invite is accepted once" time="0.002272" classname="test" failure="fetch failed">
 		<failure type="testCodeFailure" message="fetch failed">
 [Error [ERR_TEST_FAILURE]: fetch failed] {
   code: 'ERR_TEST_FAILURE',
@@ -128,24 +128,24 @@
   cause: TypeError: fetch failed
       at node:internal/deps/undici/undici:15503:13
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
-      at async Object.post (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:45:17)
-      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:174:15)
+      at async Object.post (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:45:17)
+      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:174:15)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
-    [cause]: Error: connect ECONNREFUSED 127.0.0.1:34571
+    [cause]: Error: connect ECONNREFUSED 127.0.0.1:33389
         at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16) {
       errno: -111,
       code: 'ECONNREFUSED',
       syscall: 'connect',
       address: '127.0.0.1',
-      port: 34571
+      port: 33389
     }
   }
 }
 		</failure>
 	</testcase>
-	<testcase name="a notification with the same dedupe key is sent once" time="0.001492" classname="test"/>
-	<testcase name="SMTP: delivers through the server with AUTH, and a try-later answer is retried" time="0.002386" classname="test" failure="fetch failed">
+	<testcase name="a notification with the same dedupe key is sent once" time="0.001927" classname="test"/>
+	<testcase name="SMTP: delivers through the server with AUTH, and a try-later answer is retried" time="0.002444" classname="test" failure="fetch failed">
 		<failure type="testCodeFailure" message="fetch failed">
 [Error [ERR_TEST_FAILURE]: fetch failed] {
   code: 'ERR_TEST_FAILURE',
@@ -153,23 +153,23 @@
   cause: TypeError: fetch failed
       at node:internal/deps/undici/undici:15503:13
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
-      at async Object.get (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:50:17)
-      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:222:19)
+      at async Object.get (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:50:17)
+      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:222:19)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
-    [cause]: Error: connect ECONNREFUSED 127.0.0.1:39217
+    [cause]: Error: connect ECONNREFUSED 127.0.0.1:37531
         at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16) {
       errno: -111,
       code: 'ECONNREFUSED',
       syscall: 'connect',
       address: '127.0.0.1',
-      port: 39217
+      port: 37531
     }
   }
 }
 		</failure>
 	</testcase>
-	<testcase name="SMTP: a rejected message fails visibly, once, with a fixed code" time="0.009371" classname="test" failure="Expected values to be strictly deep-equal:+ actual - expected  [    'failed',+   3,+   'smtp_unreachable'-   1,-   'smtp_rejected'  ]">
+	<testcase name="SMTP: a rejected message fails visibly, once, with a fixed code" time="0.008254" classname="test" failure="Expected values to be strictly deep-equal:+ actual - expected  [    'failed',+   3,+   'smtp_unreachable'-   1,-   'smtp_rejected'  ]">
 		<failure type="testCodeFailure" message="Expected values to be strictly deep-equal:+ actual - expected  [    'failed',+   3,+   'smtp_unreachable'-   1,-   'smtp_rejected'  ]">
 [Error [ERR_TEST_FAILURE]: Expected values to be strictly deep-equal:
 + actual - expected
@@ -195,7 +195,7 @@
   -   'smtp_rejected'
     ]
   
-      at TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:246:12)
+      at TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:246:12)
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
@@ -209,7 +209,7 @@
 }
 		</failure>
 	</testcase>
-	<testcase name="Resend: the API key goes only in the Authorization header, with an Idempotency-Key per message" time="0.001750" classname="test" failure="fetch failed">
+	<testcase name="Resend: the API key goes only in the Authorization header, with an Idempotency-Key per message" time="0.003921" classname="test" failure="fetch failed">
 		<failure type="testCodeFailure" message="fetch failed">
 [Error [ERR_TEST_FAILURE]: fetch failed] {
   code: 'ERR_TEST_FAILURE',
@@ -217,23 +217,23 @@
   cause: TypeError: fetch failed
       at node:internal/deps/undici/undici:15503:13
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
-      at async Object.get (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:50:17)
-      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:266:20)
+      at async Object.get (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:50:17)
+      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:266:20)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
-    [cause]: Error: connect ECONNREFUSED 127.0.0.1:43935
+    [cause]: Error: connect ECONNREFUSED 127.0.0.1:35679
         at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16) {
       errno: -111,
       code: 'ECONNREFUSED',
       syscall: 'connect',
       address: '127.0.0.1',
-      port: 43935
+      port: 35679
     }
   }
 }
 		</failure>
 	</testcase>
-	<testcase name="an invite whose email fails says so (502) instead of pretending it was sent" time="0.002251" classname="test" failure="fetch failed">
+	<testcase name="an invite whose email fails says so (502) instead of pretending it was sent" time="0.002626" classname="test" failure="fetch failed">
 		<failure type="testCodeFailure" message="fetch failed">
 [Error [ERR_TEST_FAILURE]: fetch failed] {
   code: 'ERR_TEST_FAILURE',
@@ -241,23 +241,23 @@
   cause: TypeError: fetch failed
       at node:internal/deps/undici/undici:15503:13
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
-      at async Object.post (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:45:17)
-      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:293:15)
+      at async Object.post (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:45:17)
+      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:293:15)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
-    [cause]: Error: connect ECONNREFUSED 127.0.0.1:37645
+    [cause]: Error: connect ECONNREFUSED 127.0.0.1:37087
         at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16) {
       errno: -111,
       code: 'ECONNREFUSED',
       syscall: 'connect',
       address: '127.0.0.1',
-      port: 37645
+      port: 37087
     }
   }
 }
 		</failure>
 	</testcase>
-	<testcase name="production never runs the catcher: with no provider, email is off and every send fails visibly" time="0.001080" classname="test" failure="fetch failed">
+	<testcase name="production never runs the catcher: with no provider, email is off and every send fails visibly" time="0.001381" classname="test" failure="fetch failed">
 		<failure type="testCodeFailure" message="fetch failed">
 [Error [ERR_TEST_FAILURE]: fetch failed] {
   code: 'ERR_TEST_FAILURE',
@@ -265,26 +265,26 @@
   cause: TypeError: fetch failed
       at node:internal/deps/undici/undici:15503:13
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
-      at async Object.get (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:50:17)
-      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:305:19)
+      at async Object.get (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:50:17)
+      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/email.test.mjs:305:19)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
-    [cause]: Error: connect ECONNREFUSED 127.0.0.1:35891
+    [cause]: Error: connect ECONNREFUSED 127.0.0.1:39239
         at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16) {
       errno: -111,
       code: 'ECONNREFUSED',
       syscall: 'connect',
       address: '127.0.0.1',
-      port: 35891
+      port: 39239
     }
   }
 }
 		</failure>
 	</testcase>
-	<testcase name="configuration names what is wrong without echoing a value, and Resend's host is fixed" time="0.000328" classname="test"/>
-	<testcase name="the outbox only moves along its state machine" time="0.000045" classname="test"/>
-	<testcase name="an ephemeral unsubscribeSecret is high-entropy and different on every load" time="0.000164" classname="test"/>
-	<testcase name="P0: GET /api/email/status lists all 11 templates" time="0.013111" classname="test" failure="fetch failed">
+	<testcase name="configuration names what is wrong without echoing a value, and Resend's host is fixed" time="0.000325" classname="test"/>
+	<testcase name="the outbox only moves along its state machine" time="0.000046" classname="test"/>
+	<testcase name="an ephemeral unsubscribeSecret is high-entropy and different on every load" time="0.000191" classname="test"/>
+	<testcase name="P0: GET /api/email/status lists all 11 templates" time="0.017504" classname="test" failure="fetch failed">
 		<failure type="testCodeFailure" message="fetch failed">
 [Error [ERR_TEST_FAILURE]: fetch failed] {
   code: 'ERR_TEST_FAILURE',
@@ -292,25 +292,25 @@
   cause: TypeError: fetch failed
       at node:internal/deps/undici/undici:15503:13
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
-      at async Object.get (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:53:17)
-      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:75:20)
+      at async Object.get (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:53:17)
+      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:75:20)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async startSubtestAfterBootstrap (node:internal/test_runner/harness:296:3) {
-    [cause]: Error: connect ECONNREFUSED 127.0.0.1:35605
+    [cause]: Error: connect ECONNREFUSED 127.0.0.1:45105
         at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16) {
       errno: -111,
       code: 'ECONNREFUSED',
       syscall: 'connect',
       address: '127.0.0.1',
-      port: 35605
+      port: 45105
     }
   }
 }
 		</failure>
 	</testcase>
-	<testcase name="P0: a missing markUserVerified hook fails app startup, not a later request" time="0.001426" classname="test"/>
-	<testcase name="P1: every declared template renders text+html and a missing variable is refused at send time" time="0.002531" classname="test"/>
-	<testcase name="P1: verify-email sends once, confirms once, expires, and never reveals whether the account exists" time="0.002500" classname="test" failure="fetch failed">
+	<testcase name="P0: a missing markUserVerified hook fails app startup, not a later request" time="0.001472" classname="test"/>
+	<testcase name="P1: every declared template renders text+html and a missing variable is refused at send time" time="0.003075" classname="test"/>
+	<testcase name="P1: verify-email sends once, confirms once, expires, and never reveals whether the account exists" time="0.003625" classname="test" failure="fetch failed">
 		<failure type="testCodeFailure" message="fetch failed">
 [Error [ERR_TEST_FAILURE]: fetch failed] {
   code: 'ERR_TEST_FAILURE',
@@ -318,36 +318,36 @@
   cause: TypeError: fetch failed
       at node:internal/deps/undici/undici:15503:13
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
-      at async Object.post (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:48:17)
-      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:113:19)
+      at async Object.post (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:48:17)
+      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:113:19)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
-    [cause]: Error: connect ECONNREFUSED 127.0.0.1:38095
+    [cause]: Error: connect ECONNREFUSED 127.0.0.1:40305
         at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16) {
       errno: -111,
       code: 'ECONNREFUSED',
       syscall: 'connect',
       address: '127.0.0.1',
-      port: 38095
+      port: 40305
     }
   }
 }
 		</failure>
 	</testcase>
-	<testcase name="P1: marketing mail carries List-Unsubscribe over SMTP; unsubscribe suppresses marketing only" time="0.007134" classname="test" failure="Cannot read properties of undefined (reading 'raw')">
+	<testcase name="P1: marketing mail carries List-Unsubscribe over SMTP; unsubscribe suppresses marketing only" time="0.011134" classname="test" failure="Cannot read properties of undefined (reading 'raw')">
 		<failure type="testCodeFailure" message="Cannot read properties of undefined (reading 'raw')">
 [Error [ERR_TEST_FAILURE]: Cannot read properties of undefined (reading 'raw')] {
   code: 'ERR_TEST_FAILURE',
   failureType: 'testCodeFailure',
   cause: TypeError: Cannot read properties of undefined (reading 'raw')
-      at TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:145:55)
+      at TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:145:55)
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
 }
 		</failure>
 	</testcase>
-	<testcase name="P1: marketing mail carries List-Unsubscribe over Resend; transactional mail never does" time="0.007081" classname="test" failure="Expected values to be strictly equal:0 !== 2">
+	<testcase name="P1: marketing mail carries List-Unsubscribe over Resend; transactional mail never does" time="0.006734" classname="test" failure="Expected values to be strictly equal:0 !== 2">
 		<failure type="testCodeFailure" message="Expected values to be strictly equal:0 !== 2">
 [Error [ERR_TEST_FAILURE]: Expected values to be strictly equal:
 
@@ -359,7 +359,7 @@
   
   0 !== 2
   
-      at TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:171:12)
+      at TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:171:12)
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
@@ -373,21 +373,21 @@
 }
 		</failure>
 	</testcase>
-	<testcase name="P1: a theme option changes the rendered HTML layout with no template edits" time="0.001974" classname="test"/>
-	<testcase name="P1: a template sent through the fake-SMTP transport arrives as multipart/alternative" time="0.004970" classname="test" failure="Cannot read properties of undefined (reading 'raw')">
+	<testcase name="P1: a theme option changes the rendered HTML layout with no template edits" time="0.001729" classname="test"/>
+	<testcase name="P1: a template sent through the fake-SMTP transport arrives as multipart/alternative" time="0.003056" classname="test" failure="Cannot read properties of undefined (reading 'raw')">
 		<failure type="testCodeFailure" message="Cannot read properties of undefined (reading 'raw')">
 [Error [ERR_TEST_FAILURE]: Cannot read properties of undefined (reading 'raw')] {
   code: 'ERR_TEST_FAILURE',
   failureType: 'testCodeFailure',
   cause: TypeError: Cannot read properties of undefined (reading 'raw')
-      at TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:204:20)
+      at TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:204:20)
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
 }
 		</failure>
 	</testcase>
-	<testcase name="P1: existing password-reset flow still works unchanged" time="0.002308" classname="test" failure="fetch failed">
+	<testcase name="P1: existing password-reset flow still works unchanged" time="0.002948" classname="test" failure="fetch failed">
 		<failure type="testCodeFailure" message="fetch failed">
 [Error [ERR_TEST_FAILURE]: fetch failed] {
   code: 'ERR_TEST_FAILURE',
@@ -395,29 +395,29 @@
   cause: TypeError: fetch failed
       at node:internal/deps/undici/undici:15503:13
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
-      at async Object.post (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:48:17)
-      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:214:15)
+      at async Object.post (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:48:17)
+      at async TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:214:15)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:744:7) {
-    [cause]: Error: connect ECONNREFUSED 127.0.0.1:36943
+    [cause]: Error: connect ECONNREFUSED 127.0.0.1:44125
         at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1638:16) {
       errno: -111,
       code: 'ECONNREFUSED',
       syscall: 'connect',
       address: '127.0.0.1',
-      port: 36943
+      port: 44125
     }
   }
 }
 		</failure>
 	</testcase>
-	<testcase name="P1: every marketing template gets unsubscribe headers and every transactional template never does" time="0.003215" classname="test" failure="Cannot read properties of undefined (reading 'raw')">
+	<testcase name="P1: every marketing template gets unsubscribe headers and every transactional template never does" time="0.005923" classname="test" failure="Cannot read properties of undefined (reading 'raw')">
 		<failure type="testCodeFailure" message="Cannot read properties of undefined (reading 'raw')">
 [Error [ERR_TEST_FAILURE]: Cannot read properties of undefined (reading 'raw')] {
   code: 'ERR_TEST_FAILURE',
   failureType: 'testCodeFailure',
   cause: TypeError: Cannot read properties of undefined (reading 'raw')
-      at TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/fef7b6fa40e5466126f277a4/crun_915f838c351644cea8b7-whwwzznp/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:243:71)
+      at TestContext.&lt;anonymous> (file:///var/lib/boss/sandboxes/dfb00ebe220fe86a26495d29/crun_6d29ff8cb87b4183af69-zmt6cju6/templates/apps/transactional-email/stacks/node/tests/template_email/retail_email.test.mjs:243:71)
       at process.processTicksAndRejections (node:internal/process/task_queues:103:5)
       at async Test.run (node:internal/test_runner/test:1054:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:744:7)
@@ -431,5 +431,5 @@
 	<!-- cancelled 0 -->
 	<!-- skipped 0 -->
 	<!-- todo 0 -->
-	<!-- duration_ms 148.759333 -->
+	<!-- duration_ms 174.064542 -->
 </testsuites>
