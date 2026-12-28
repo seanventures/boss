@@ -10,6 +10,8 @@
 // fails visibly (`email_not_configured`), so a password reset can never land in a page that
 // anyone on the internet could read.
 
+import { randomBytes } from "node:crypto";
+
 export class EmailConfigError extends Error {}
 
 //: Resend's API host is FIXED; it is never read from configuration (a test passes its fake's
@@ -120,5 +122,5 @@ export function loadEmailConfig(env = process.env) {
 }
 
 function cryptoRandomFallback() {
-  return `ephemeral-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+  return `ephemeral-${randomBytes(24).toString("base64url")}`;
 }
