@@ -1,0 +1,4 @@
+# Build/test artifacts: never commit these from the connector's own test run.
+stacks/node/boss-template-junit.xml
+stacks/node/package-lock.json
+stacks/node/node_modules/
