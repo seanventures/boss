@@ -29,6 +29,7 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
+from . import docker
 from .api import Api, ApiDown
 from .sampler import now
 
@@ -90,9 +91,13 @@ def classify(run: Optional[dict[str, Any]], *, timed_out: bool = False,
 
 class Driver:
     def __init__(self, api: Api, record: Callable[[dict[str, Any]], None], *,
-                 project: str = "soak-harness", concurrency: int = 2,
+                 prefix: Optional[str] = None, project: str = "soak-harness", concurrency: int = 2,
                  build_timeout: float = 45 * 60, poll: float = 15.0, open_pr: bool = True):
         self.api, self.record = api, record
+        #: The install whose api container must run the scripted engine before EVERY build
+        #: (None: the caller vouches, as the self-tests do). A container recreated without the
+        #: overlay mid-soak would otherwise send the next build to the install's paid engine.
+        self.prefix = prefix
         self.project, self.concurrency = project, concurrency
         self.build_timeout, self.poll, self.open_pr = build_timeout, poll, open_pr
         self.repo_owner = self.repo_name = ""
@@ -126,6 +131,14 @@ class Driver:
 
     # -- one build ------------------------------------------------------------------------------
     def start_build(self, tag: str = "soak") -> Optional[str]:
+        if self.prefix is not None:
+            st = docker.scripted_status(f"{self.prefix}-api-1")
+            if not (st["engine"] and st["fixture"]):
+                self.record({"kind": "build", "at": now(), "tag": tag, "class": "harness",
+                             "detail": "refused: the api container no longer runs the scripted "
+                                       "engine (no build may reach a paid model)"})
+                self.stop.set()
+                return None
         body = {"project_id": self.project, "title": f"Lumen Market store ({tag})",
                 "instructions": INSTRUCTIONS, "acceptance_criteria": CRITERIA,
                 "test_commands": ["npm test"], "owner": self.repo_owner, "repo": self.repo_name,

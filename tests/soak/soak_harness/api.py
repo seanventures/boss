@@ -19,8 +19,9 @@ import json
 import os
 import threading
 import time
-import urllib.error
-import urllib.request
+from urllib import error as urlerror
+from urllib import parse as urlparse
+from urllib import request as urlrequest
 from pathlib import Path
 from typing import Any, Optional
 
@@ -74,21 +75,20 @@ class Api:
         else:
             url = self.base_url + path
             if params:
-                import urllib.parse
-                url += "?" + urllib.parse.urlencode(params)
+                url += "?" + urlparse.urlencode(params)
             data = None if body is None else json.dumps(body).encode()
             headers = {"Accept": "application/json"}
             if data is not None:
                 headers["Content-Type"] = "application/json"
             if self._key:
                 headers["Authorization"] = f"Bearer {self._key}"
-            req = urllib.request.Request(url, data=data, method=method, headers=headers)
+            req = urlrequest.Request(url, data=data, method=method, headers=headers)
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                with urlrequest.urlopen(req, timeout=timeout) as resp:
                     status, text = resp.status, resp.read().decode(errors="replace")
-            except urllib.error.HTTPError as exc:
+            except urlerror.HTTPError as exc:
                 status, text = exc.code, exc.read().decode(errors="replace")
-            except (urllib.error.URLError, ConnectionError, TimeoutError, OSError) as exc:
+            except (urlerror.URLError, ConnectionError, TimeoutError, OSError) as exc:
                 raise ApiDown(f"{method} {path}: {type(exc).__name__}") from None
         if status == 401:
             self.auth_lost = True

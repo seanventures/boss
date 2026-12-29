@@ -224,3 +224,17 @@ def disk(container: str, path: str = "/") -> Optional[dict[str, Any]]:
         return None
     return {"path": path, "free_gb": round(avail / 2 ** 20, 1),
             "used_pct": round(100 * used / max(size, 1), 1)}
+
+
+SCRIPTED_PROBE = ('printf "%s|%s|%s" "${BOSS_SCRIPTED_ENGINE:-}" '
+                  '"$([ -d "${BOSS_SCRIPTED_FIXTURE:-/nonexistent}" ] && echo yes)" '
+                  '"$([ -f "${BOSS_SCRIPTED_DESIGN:-/nonexistent}" ] && echo yes)"')
+
+
+def scripted_status(container: str) -> dict[str, bool]:
+    """Is the scripted engine switched on in this container, with its fixture and plan mounted?
+    Reads the flag and two paths' existence only: never any other environment value."""
+    out = exec_(container, SCRIPTED_PROBE, timeout=10)
+    flag, fixture, design = ((out or "||").split("|") + ["", "", ""])[:3]
+    return {"engine": flag.strip().lower() in ("1", "true", "yes"),
+            "fixture": fixture == "yes", "design": design == "yes"}

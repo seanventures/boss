@@ -127,6 +127,10 @@ P0:
     # summing with headroom; leftovers cleaned with a dry run, never a live one; disk pressure
     - engine/tests/test_host_memory_is_sized_for_every_container.py
     - engine/tests/test_leftovers_are_cleaned_never_a_live_one.py
+    # The Phase 0 soak gate's own judge (tests/soak/soak.py): an OOM kill, an API worker
+    # restart, a lost build, an orphan left behind or one critical memory reading each fail it,
+    # a reading never taken is NOT MEASURED (never a pass), and no build may reach a paid model
+    - tests/soak/test_soak_harness.py
   api:
     - apps/api/tests/test_api_e2e_smoke.py
     # Sign-in, step-up, CSRF

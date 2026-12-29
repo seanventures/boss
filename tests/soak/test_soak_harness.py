@@ -203,3 +203,36 @@ def test_drills_are_judged_and_summarised(tmp_path):
     assert result["verdict"] == "FAIL"
     md = gate.markdown(result, "drills")
     assert "| drill: api-restart | PASS |" in md and "| drill: runner-kill | FAIL |" in md
+
+
+# -- never a paid model ---------------------------------------------------------------------- #
+
+def test_preflight_refuses_and_says_how_to_enable_when_the_scripted_engine_is_off(monkeypatch):
+    import soak
+
+    class Up(FakeApi):
+        base_url, mode = "http://api.test", "api-key"
+
+        def healthy(self):
+            return True
+
+    monkeypatch.setattr(docker, "containers", lambda prefix: [f"{prefix}-api-1"])
+    monkeypatch.setattr(docker, "scripted_status",
+                        lambda c: {"engine": False, "fixture": False, "design": False})
+    out = soak.preflight(Up(), "boss-community")
+    assert not out["ready"] and "paid model" in out["refusal"]
+    help_text = "\n".join(out["how_to_enable"])
+    assert "BOSS_SCRIPTED_ENGINE=1" in help_text and "tests/soak/compose.scripted.yml" in help_text
+    monkeypatch.setattr(docker, "scripted_status",
+                        lambda c: {"engine": True, "fixture": True, "design": True})
+    assert soak.preflight(Up(), "boss-community")["ready"]
+
+
+def test_the_driver_refuses_a_build_once_the_scripted_engine_is_gone(monkeypatch):
+    rows: list[dict] = []
+    api = FakeApi()
+    monkeypatch.setattr(docker, "scripted_status",
+                        lambda c: {"engine": False, "fixture": True, "design": True})
+    d = Driver(api, rows.append, prefix="boss-community")
+    assert d.start_build() is None and api.n == 0, "nothing was sent to the API"
+    assert rows[-1]["class"] == "harness" and d.stop.is_set()

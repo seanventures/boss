@@ -52,6 +52,19 @@ from soak_harness.driver import Driver, PreviewCycler  # noqa: E402
 from soak_harness.drills import DRILLS, run_drill  # noqa: E402
 from soak_harness.sampler import Sampler, now  # noqa: E402
 
+ENABLE_HELP = """\
+Enable the scripted engine (no model, no spend) on the install, after an upgrade and never while
+a gate runs:
+  1. env BOSS_SCRIPTED_ENGINE=1 on the api and worker, with BOSS_SCRIPTED_FIXTURE and
+     BOSS_SCRIPTED_DESIGN naming the complex-retail fixture: the overlay
+     tests/soak/compose.scripted.yml sets all three and mounts the fixture read-only.
+  2. from this checkout:
+       BOSS_SOAK_FIXTURE=$PWD/tests/e2e/fixtures/complex-retail \\
+         docker compose -f <install>/scripts/install/community-compose.yml \\
+                        -f tests/soak/compose.scripted.yml up -d api worker
+  3. python3 tests/soak/soak.py preflight   (expect "ready": true)
+  To put the install back: the same compose command without the second -f."""
+
 MODES = {"smoke": 20 * 60, "short": 45 * 60, "full": 24 * 3600}
 
 
@@ -98,27 +111,34 @@ def preflight(api: Api, prefix: str) -> dict[str, Any]:
     except ApiDown:
         out["system_resources"] = False
     out["containers"] = [n.removeprefix(prefix + "-") for n in docker.containers(prefix)]
-    probe = docker.exec_(api_c, 'printf "%s|%s|%s" "${BOSS_SCRIPTED_ENGINE:-}" '
-                                '"$([ -d "${BOSS_SCRIPTED_FIXTURE:-/nonexistent}" ] && echo yes)" '
-                                '"$([ -f "${BOSS_SCRIPTED_DESIGN:-/nonexistent}" ] && echo yes)"')
-    flag, fixture, design = ((probe or "||").split("|") + ["", "", ""])[:3]
-    out["scripted_engine"] = flag.strip().lower() in ("1", "true", "yes")
-    out["scripted_fixture"] = fixture == "yes"
-    out["scripted_design"] = design == "yes"
-    out["ready"] = bool(out["health"] and out["principal"] and out["scripted_engine"]
-                        and out["scripted_fixture"])
-    missing = [k for k in ("health", "principal", "scripted_engine", "scripted_fixture")
-               if not out[k]]
+    api_s = docker.scripted_status(api_c)
+    worker_s = docker.scripted_status(f"{prefix}-worker-1")
+    out["scripted_engine"] = api_s["engine"]
+    out["scripted_fixture"] = api_s["fixture"]
+    out["scripted_design"] = api_s["design"]
+    out["worker_scripted_engine"] = worker_s["engine"]
+    need = ("health", "principal", "scripted_engine", "scripted_fixture", "scripted_design")
+    missing = [k for k in need if not out[k]]
+    out["ready"] = not missing
+    out["paid_model"] = "never: builds ask for model_config {default: scripted} and are refused " \
+                        "unless the api container runs the scripted engine"
     if missing:
-        out["refusal"] = ("cannot build on this install: " + ", ".join(missing) + " missing"
-                          + (" (turn the scripted engine on with tests/soak/compose.scripted.yml)"
-                             if "scripted_engine" in missing else ""))
+        out["refusal"] = ("REFUSED, nothing will be built (a build here could reach a paid "
+                          "model): " + ", ".join(missing) + " missing")
+        if any(k.startswith("scripted") for k in missing):
+            out["how_to_enable"] = ENABLE_HELP.splitlines()
     return out
 
 
 def cmd_preflight(args: argparse.Namespace) -> int:
     url, prefix = _env()
-    print(json.dumps(preflight(Api(url), prefix), indent=2))
+    out = preflight(Api(url), prefix)
+    print(json.dumps({k: v for k, v in out.items() if k != "how_to_enable"}, indent=2))
+    if not out["ready"]:
+        print("\n" + out["refusal"], file=sys.stderr)
+        if out.get("how_to_enable"):
+            print("\n" + ENABLE_HELP, file=sys.stderr)
+        return 2
     return 0
 
 
@@ -142,7 +162,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         "prefix": prefix, "started_at": now(), "preflight": pre, "sample_only": not builds})
     print(f"[soak] run dir {tl.dir}", flush=True)
     if builds and not pre["ready"]:
-        print(f"[soak] REFUSED: {pre.get('refusal')}", flush=True)
+        print(f"[soak] {pre.get('refusal')}", flush=True)
+        if pre.get("how_to_enable"):
+            print(ENABLE_HELP, flush=True)
         tl({"kind": "harness", "at": now(), "event": "refused", "detail": pre.get("refusal")})
         tl.summarize(f"BOSS soak ({args.mode})")
         return 2
@@ -159,7 +181,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             if cycler is not None and row.get("kind") == "build":
                 cycler.note(row)        # a completed build is the next preview's source
 
-        driver = Driver(api, record, project=args.project, concurrency=args.concurrency,
+        driver = Driver(api, record, prefix=prefix, project=args.project, concurrency=args.concurrency,
                         build_timeout=args.build_timeout * 60)
         tl({"kind": "harness", "at": now(), "event": "project", **driver.ensure_project()})
         threads.append(threading.Thread(target=driver.loop, args=(deadline,), daemon=True))
@@ -207,11 +229,13 @@ def cmd_drill(args: argparse.Namespace) -> int:
     tl({"kind": "meta", "at": now(), "mode": f"drill-{args.name}", "api_url": url,
         "auth": api.mode, "prefix": prefix, "started_at": now(), "preflight": pre})
     if not pre["ready"]:
-        print(f"[soak] REFUSED: {pre.get('refusal')}", flush=True)
+        print(f"[soak] {pre.get('refusal')}", flush=True)
+        if pre.get("how_to_enable"):
+            print(ENABLE_HELP, flush=True)
         tl({"kind": "harness", "at": now(), "event": "refused", "detail": pre.get("refusal")})
         tl.summarize("BOSS restart drills")
         return 2
-    driver = Driver(api, tl, project=args.project, concurrency=1)
+    driver = Driver(api, tl, prefix=prefix, project=args.project, concurrency=1)
     tl({"kind": "harness", "at": now(), "event": "project", **driver.ensure_project()})
     sampler = Sampler(api, prefix=prefix)
     tl(sampler.sample())
