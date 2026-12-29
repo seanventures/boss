@@ -1158,8 +1158,12 @@ def run_investigation(engine, settings: Settings, *, investigation_id: str,
                        "investigation", investigation_id,
                        {"error": f"{type(exc).__name__}: {exc}"[:500]})
             _post_failure_to_thread(c, record.get("thread_id"), investigation_id, exc)
+            # The caller gets what the investigation RECORDED (bounded, on its row), never the
+            # live exception object.
+            recorded = c.execute(sql("SELECT error FROM investigations WHERE id = :i"),
+                                 {"i": investigation_id}).scalar_one_or_none()
         return {"ok": False, "investigation_id": investigation_id,
-                "error": f"{type(exc).__name__}: {exc}"[:500]}
+                "error": str(recorded or "the investigation failed")[:500]}
 
     verdict = _verdict_from(summary)
     # RAN OUT OF TURNS IS NOT FINISHED.

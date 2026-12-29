@@ -13886,6 +13886,14 @@ def execute_discovery_endpoint(run_id: str, payload: open_bodies.DiscoveryExecut
 
     from . import hosted_jobs
 
+    with begin(engine) as connection:
+        found = connection.execute(text("SELECT id FROM discovery_runs WHERE id = :id"),
+                                   {"id": run_id}).scalar_one_or_none()
+    if found is None:
+        return {"status": "failed", "retry": False, "error": "no such discovery run"}
+    # From here on the id is the database's, not the path's.
+    run_id = str(found)
+
     def inline():
         with background():
             return execute_discovery_job(
