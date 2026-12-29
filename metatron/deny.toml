@@ -21,6 +21,13 @@ ignore = [
     # the AVX-512 backend only, which 4.x selects only when built on nightly. Metatron builds on
     # the stable toolchain pinned in rust-toolchain.toml, so the serial/AVX2 backends are used.
     { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend only, which curve25519-dalek 4.x enables only on nightly; Metatron builds on pinned stable" },
+    # zbus 4.4.0 (keyring 3.6.3 -> secret-service 4, Linux Secret Service backend of the vendored
+    # codex keyring-store). Patched zbus is ^5.19.1 / >=6.9.0 only; no keyring 3.x reaches it.
+    # Exposure: a peer on the user's own session bus (which can already read the keyring) can make
+    # one credential load/save/delete fail; keyring opens a connection per operation, no system
+    # bus, macOS/Windows unaffected. Cleared by the keyring 4.x migration (FOLLOWUP-keyring4.md).
+    # expires: 2027-02-28 (scripts/tests/test_deny_waivers_expire.py fails the build after it)
+    { id = "RUSTSEC-2026-0724", reason = "session-bus DoS of one keyring call, Linux only, from a peer that can already read the keyring; waived until 2027-02-28 pending the keyring 4.x migration" },
 ]
 
 [licenses]
