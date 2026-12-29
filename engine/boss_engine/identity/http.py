@@ -314,7 +314,10 @@ def fetch(method: str, url: str, *, headers: Optional[Mapping[str, str]] = None,
             if private and not allowed_private:
                 # ANY private answer refuses the host: a rebinding resolver that mixes a public
                 # and a private address gets nothing.
-                raise OutboundRefused("destination is a private, loopback or link-local address")
+                raise OutboundRefused(
+                    f"destination is a private, loopback or link-local address ({host} resolves "
+                    f"to {private[0]}); an operator can allow the host in "
+                    "BOSS_OUTBOUND_ALLOW_PRIVATE")
             if allowed_private:
                 print(f"[identity] outbound to allow-listed private host {host} ({purpose})",
                       flush=True)

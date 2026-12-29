@@ -210,21 +210,31 @@ DEFAULT_APP = {
 }
 
 
+#: The real provider names this proxy answers for, by fake. host_route() reads them, and the
+#: stack (harness/stack.py) allows exactly these names in BOSS_OUTBOUND_ALLOW_PRIVATE: every call
+#: to them lands on this proxy, so what the machine's own DNS says for the real name must not
+#: decide whether BOSS's SSRF guard lets the call out.
+FAKED_HOSTS = {
+    "github-api": ("api.github.com",),
+    "git": ("github.com", "www.github.com"),
+    "google": ("www.googleapis.com", "youtube.googleapis.com", "oauth2.googleapis.com",
+               "accounts.google.com", "drive.google.com", "content.googleapis.com"),
+}
+#: Names under this suffix are the deployment host the harness registers and its apps.
+APP_SUFFIX = ".e2e.test"
+
+
 def host_route(host: str) -> Optional[str]:
     """Which fake answers this host, or None for a blocked host."""
     host = host.split(":", 1)[0].lower()
-    if host == "api.github.com":
-        return "github-api"
-    if host in ("github.com", "www.github.com"):
-        return "git"
-    if host.endswith(".e2e.test"):
+    for route, names in FAKED_HOSTS.items():
+        if host in names:
+            return route
+    if host.endswith(APP_SUFFIX):
         # The deployment host the harness registers (deploy.e2e.test) and anything served from
         # it: a monitor or a health probe of a deployed app reaches a page that is up.
         return "app"
-    if host in ("www.googleapis.com", "youtube.googleapis.com", "oauth2.googleapis.com",
-                "accounts.google.com", "drive.google.com", "content.googleapis.com"):
-        return "google"
     return None
 
 
-__all__ = ["CertificateAuthority", "GitRemotes", "host_route", "DEFAULT_APP"]
+__all__ = ["CertificateAuthority", "GitRemotes", "host_route", "DEFAULT_APP", "FAKED_HOSTS", "APP_SUFFIX"]
