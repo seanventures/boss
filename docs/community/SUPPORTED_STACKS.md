@@ -51,7 +51,7 @@ Each service runs its own, in its own directory. `—`: not a separate step.
 
 ## Starting a backend and serving a front end
 
-BOSS starts the backend on `$PORT` (the command in the service's `boss.preview.command` wins) and asks `/` — or the path in `boss.preview.health` — for an answer before any e2e test runs. A front end whose Playwright config serves nothing is served built.
+BOSS starts the backend on `$PORT` (the command in the service's `boss.preview.command` wins) and asks `/` — or the path in `boss.preview.health` — for an answer before any e2e test runs. A web app with internal services (an API, a database) follows the [app runtime contract](APP_RUNTIME_CONTRACT.md): internal ports from `$BOSS_SANDBOX_LOOPBACK_PORT_START`, `DATABASE_URL`, and `boss.preview.services` for each service's health and ready routes. A front end whose Playwright config serves nothing is served built.
 
 | Framework | Role | Command |
 |---|---|---|

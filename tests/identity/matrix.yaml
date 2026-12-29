@@ -1778,6 +1778,7 @@
 "GET /v1/previews": ["permit preview:read @ project(query=project_id)|org +writes_on_get", "OAPVU"]
 "POST /v1/previews/fixture": ["permit preview:manage @ project(body=project_id)", "OAP"]
 "POST /v1/previews/load": ["permit preview:read @ project(query=project_id)|org +writes_on_get", "OAPVU"]
+"GET /v1/previews/{preview_id}": ["permit preview:read @ app_preview(path=preview_id)", "OAPVU"]
 "POST /v1/previews/{preview_id}/approve": ["permit preview:approve @ app_preview(path=preview_id)", "OAP"]
 "POST /v1/previews/{preview_id}/feedback": ["public:preview_capability_url", "OAPVU"]
 "GET /v1/previews/{preview_id}/gate": ["permit preview:read @ app_preview(path=preview_id)", "OAPVU"]

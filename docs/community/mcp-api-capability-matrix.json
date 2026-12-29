@@ -31837,6 +31837,24 @@
       "read_only_available": false
     },
     {
+      "method": "GET",
+      "path": "/v1/previews/{preview_id}",
+      "alias": "get_v1_previews_preview_id_5127268e",
+      "domain": "delivery",
+      "summary": "Get Preview Endpoint",
+      "mcp_status": "api_policy_gated",
+      "reason": null,
+      "input_schema_quality": "parameters_only",
+      "mounted_input_schema_quality": "parameters_only",
+      "request_body_type_enforcement": "no_json_body",
+      "curated_input_fields": false,
+      "typed_input_schema": true,
+      "runtime_validated_input_schema": true,
+      "domain_scoped_direct_tool": true,
+      "requires_explicit_bound_api_credential": true,
+      "read_only_available": true
+    },
+    {
       "method": "POST",
       "path": "/v1/previews/{preview_id}/approve",
       "alias": "post_v1_previews_preview_id_approve_a2603b91",

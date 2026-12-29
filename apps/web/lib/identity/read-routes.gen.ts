@@ -642,6 +642,7 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["preview-sandboxes/{}", "preview:read"],
   ["preview-shares", "preview:read"],
   ["previews", "preview:read"],
+  ["previews/{}", "preview:read"],
   ["previews/{}/gate", "preview:read"],
   ["previews/{}/logs", "preview:read"],
   ["process-manager", "autopilot:read"],

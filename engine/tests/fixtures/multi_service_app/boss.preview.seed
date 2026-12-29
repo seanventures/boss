@@ -1,0 +1,1 @@
+python3 -c "import os; open(os.path.join(os.environ[\"HOME\"], \"seeded.txt\"), \"w\").write(\"seeded\")"

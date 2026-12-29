@@ -509,6 +509,7 @@ The rules are a first pass. During the build every route gets a hand-checked `@p
 | `github:merge` | POST | `/v1/github/merge-authorizations/{authorization_id}/authorize` | main.py |
 | `github:merge` | POST | `/v1/github/merge-authorizations/{authorization_id}/enqueue` | main.py |
 | `preview:read` | GET | `/v1/previews` | main.py |
+| `preview:read` | GET | `/v1/previews/{preview_id}` | main.py |
 | `preview:read` | GET | `/v1/previews/{preview_id}/logs` | main.py |
 | `preview:read` | GET | `/v1/previews/{preview_id}/gate` | main.py |
 | `preview:manage` | POST | `/v1/code-tasks/{run_id}/preview` | main.py |

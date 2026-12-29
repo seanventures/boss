@@ -104,6 +104,7 @@ nav:
       - Control surfaces: CONTROL_SURFACES.md
       - Terminal capability matrix: TERMINAL_CAPABILITY_MATRIX.md
       - Supported stacks: SUPPORTED_STACKS.md
+      - App runtime contract: APP_RUNTIME_CONTRACT.md
       - Build toolchains: TOOLCHAINS.md
       - Hearing an agent's voice: AGENT_VOICE_TESTS.md
       - Workflow retries, timeouts and error paths: WORKFLOW_STEP_ERRORS.md

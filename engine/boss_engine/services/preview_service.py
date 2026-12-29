@@ -74,6 +74,63 @@ def preview_log_path(preview_id: str) -> str:
     return str(_preview_root() / f"{preview_id}.log")
 
 
+# ------------------------------------------------------------------------------------------ #
+# ONE ID PER PREVIEW (G27/G28, Marquee Retail 2026-12). start_preview_async hands out an id and
+# its row; each substrate it then tried made an id of its own, and the outcome was copied onto the
+# first row and the substrate's row deleted. Everything else stayed keyed by the substrate's id:
+# the log file (named prev_548c… under a row prev_5f1e…), the sandbox uid, and the preview's own
+# database lease. With that id's row gone, the build-services reaper of another process saw no
+# live preview for the database and dropped it five minutes in ("FATAL 57P01 terminating
+# connection due to administrator command"): the store API died under a preview still marked
+# running. Now the substrate takes the id already handed out (`_attempt_preview_id`) and writes
+# the same row (`_preview_row_sql`): one id for the row, the log, the uid and the database.
+# ------------------------------------------------------------------------------------------ #
+import contextvars as _contextvars
+
+_RESERVED_PREVIEW_ID: _contextvars.ContextVar[Optional[str]] = _contextvars.ContextVar(
+    "boss_reserved_preview_id", default=None)
+
+
+def _attempt_preview_id() -> str:
+    """The id a substrate's preview takes: the one start_preview_async already handed out (and
+    holds a `starting` row for), else a new one."""
+    return _RESERVED_PREVIEW_ID.get() or make_id("prev")
+
+
+@contextlib.contextmanager
+def reserved_preview_id(preview_id: str):
+    """Within this block every substrate attempt writes preview `preview_id`'s row."""
+    token = _RESERVED_PREVIEW_ID.set(preview_id)
+    try:
+        yield preview_id
+    finally:
+        _RESERVED_PREVIEW_ID.reset(token)
+
+
+_INSERT_COLUMNS = re.compile(r"INSERT\s+INTO\s+app_previews\s*\(([^)]*)\)", re.I)
+
+
+def _preview_row_sql(sql: str) -> str:
+    """A preview row insert that also writes an existing row of the same id (the
+    `starting` row start_preview_async made). An attempt that failed while a later substrate may
+    still serve keeps the row `starting` (its error is recorded; the caller writes the outcome),
+    so a poller or a waiting workflow never stops on an intermediate failure."""
+    match = _INSERT_COLUMNS.search(sql)
+    if not match:
+        raise ValueError("not an app_previews insert")
+    cols = [c.strip() for c in match.group(1).split(",") if c.strip()]
+    sets = []
+    for col in cols:
+        if col in ("id", "project_id", "run_id"):
+            continue
+        if col == "status":
+            sets.append("status = CASE WHEN app_previews.status = 'starting' "
+                        "AND EXCLUDED.status = 'failed' THEN 'starting' ELSE EXCLUDED.status END")
+        else:
+            sets.append(f"{col} = EXCLUDED.{col}")
+    return f"{sql.rstrip()} ON CONFLICT (id) DO UPDATE SET {', '.join(sets)}"
+
+
 def _preview_sandbox(preview_id: str):
     """The preview's own sandbox uid, held until `_teardown` (None when isolation is off, or
     `auto` without the helper). Raises SandboxUnavailable when isolation is required and
@@ -243,6 +300,40 @@ def _sandboxed_preview_port(ident) -> int:
                 except OSError:
                     pass
     return app_preview_port()
+
+
+def _unfenced_internal_slice(width: int = 10) -> Optional[tuple[int, int]]:
+    """With no sandbox uid (isolation off) nothing fences loopback, but the app is still told
+    its internal ports (app_runtime_contract): `width` consecutive free ports."""
+    import random
+
+    for _ in range(40):
+        start = 31000 + random.randrange(0, 900) * width
+        try:
+            for port in range(start, start + width):
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                    probe.bind(("127.0.0.1", port))
+        except OSError:
+            continue
+        return start, start + width - 1
+    return None
+
+
+def preview_internal_ports(ident) -> dict[str, str]:
+    """The internal-service ports of this launch (app_runtime_contract): the sandbox uid's own
+    loopback slice, the only loopback ports the fence lets it reach; a free slice unfenced."""
+    from .app_runtime_contract import INTERNAL_PORT_END_ENV, INTERNAL_PORT_START_ENV
+
+    rng = None
+    if ident is not None:
+        if not getattr(ident, "sealed", False):
+            with contextlib.suppress(Exception):
+                rng = ident.loopback_port_range
+    else:
+        rng = _unfenced_internal_slice()
+    if not rng:
+        return {}
+    return {INTERNAL_PORT_START_ENV: str(rng[0]), INTERNAL_PORT_END_ENV: str(rng[1])}
 
 
 def ports_listened_by(uid: int, tables: tuple[str, ...] = ("/proc/net/tcp", "/proc/net/tcp6")
@@ -2770,6 +2861,13 @@ START_FAILURE_ADVICE: dict[str, str] = {
                    "syntax error is a code fix, not a port), fix it, then preview again."),
     "migration_needed": ("The app needs database migrations applied before it can start — "
                          "check its migration files and DATABASE_URL, then preview again."),
+    # The app runtime contract (app_runtime_contract, docs/community/APP_RUNTIME_CONTRACT.md).
+    "port_refused": ("A connect on loopback was refused: bind internal services to a port "
+                     "between $BOSS_SANDBOX_LOOPBACK_PORT_START and _END (the only loopback ports "
+                     "the sandbox allows besides $PORT), then preview again."),
+    "prerender_needs_api": ("`next build` failed prerendering a page that reads the API: make "
+                            "data-driven pages dynamic (force-dynamic / cache: 'no-store') with an "
+                            "'unavailable' state, then preview again."),
 }
 
 #: The checker's own wrapper sentences around a failure, as they appear in a step's error.
@@ -2835,7 +2933,11 @@ def _classify_start_failure(message: str, *, exited: Optional[bool] = None) -> t
     # which matches the word in this message too and labelled it port_timeout — telling the
     # operator to "ensure HOST/PORT are honored" about an app that honoured both and bound
     # exactly as asked. The fix here is a UI, not a port.
-    if "no page at the site root" in lowered:
+    if "prerender_needs_api:" in lowered or "error occurred prerendering page" in lowered:
+        kind = "prerender_needs_api"
+    elif "port_refused:" in lowered:
+        kind = "port_refused"
+    elif "no page at the site root" in lowered:
         kind = "no_page_at_root"
     elif "no health route at the path it declares" in lowered:
         kind = "no_health_route"
@@ -3100,6 +3202,11 @@ def app_environment(workdir: Path, port: int, extra: Optional[dict[str, str]] = 
         "npm_config_update_notifier": "false"})
     env = {k: v for k, v in env.items() if not _is_model_or_credential(k)}
     env.update({"PORT": str(port), "HOST": "0.0.0.0", "HOME": str(workdir)})
+    # THE APP RUNTIME CONTRACT's version (app_runtime_contract): every app BOSS starts is told
+    # it runs under the contract (PORT, the internal slice, DATABASE_URL).
+    from .app_runtime_contract import contract_environment
+
+    env.update(contract_environment())
     # Cross-app links (F5): values BOSS computed for THIS launch (preview_link_environment),
     # added after the filter like PORT, never inherited.
     env.update(extra or {})
@@ -3162,6 +3269,155 @@ def _serve_failure(log_path: str, port_hint: int, health_path: str = "/") -> str
     return "app did not serve HTTP within timeout. " + _why_it_failed(log_path)
 
 
+# ------------------------------------------------------------------------------------------ #
+# THE APP RUNTIME CONTRACT, APPLIED (app_runtime_contract, docs/community/APP_RUNTIME_CONTRACT.md).
+# ------------------------------------------------------------------------------------------ #
+
+def _append_boss_line(log_path: Optional[str], line: str) -> None:
+    """BOSS's own diagnosis, in the preview's log, marked as BOSS's."""
+    if not log_path:
+        return
+    with contextlib.suppress(OSError):
+        fd = os.open(log_path, os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "a") as out:
+            out.write(f"\n[boss] {line}\n")
+
+
+def contract_diagnosis(why: str, own_output: str, env: Optional[dict] = None,
+                       log_path: Optional[str] = None) -> str:
+    """`why` with the contract's own failure named first when the app's output shows it: a
+    refused loopback connect (port_refused) or a `next build` prerender failure
+    (prerender_needs_api). The sentence also goes into the log."""
+    from . import app_runtime_contract as contract
+
+    found = (contract.prerender_failure(own_output)
+             or contract.refused_connect_diagnosis(own_output, env or {}))
+    if not found or found.split(":", 1)[0] in why:
+        return why
+    _append_boss_line(log_path, found)
+    return f"{found} {why}"
+
+
+def seed_preview_database(workdir: Path, app_dir: Optional[Path], *, preview_id: str,
+                          project_id: Optional[str], extra_env: dict) -> Optional[str]:
+    """Run the app's boss.preview.seed (migrate + seed its fresh preview database) before it
+    starts. None when done or not declared, else why it failed."""
+    from . import app_runtime_contract as contract
+
+    cmd = contract.read_seed_command(app_dir)
+    if not cmd:
+        return None
+    env = app_environment(workdir, 0, extra_env)
+    env.pop("PORT", None)
+    ok, out = _run_preview_migration(Path(app_dir or workdir), preview_id=preview_id,
+                                     project_id=project_id, env=env, cmd=cmd)
+    if ok:
+        return None
+    hint = contract.refused_connect_diagnosis(out, extra_env) or ""
+    return (f"migration_needed: the preview database seed `{contract.SEED_FILE}` failed: "
+            f"{(out or '').strip()[-300:] or 'it exited non-zero without output'} {hint}").strip()
+
+
+def preview_services_health(workdir: Path, app_dir: Optional[Path], *, web_port: int,
+                            web_health: str, env: dict, log_path: Optional[str] = None,
+                            within: Optional[float] = None) -> tuple[list[dict], dict]:
+    """The services a running preview is checked on (its web server and every service its
+    boss.preview.services declares, ports resolved), and their first health report: a service
+    still starting gets `within` seconds (BOSS_PREVIEW_SERVICES_WAIT, default 30)."""
+    from . import app_runtime_contract as contract
+
+    declared, refused = contract.read_services(app_dir or workdir)
+    services = contract.resolved_services(
+        web_port, web_health, declared, env,
+        web_ready=_declared_path_in(app_dir or workdir, READY_DECLARATION_FILE))
+    if within is None:
+        try:
+            within = float(os.environ.get("BOSS_PREVIEW_SERVICES_WAIT") or 30)
+        except ValueError:
+            within = 30.0
+    report = contract.wait_until_healthy(
+        services, within=within if declared else 0.0, env=env,
+        log_reader=(lambda: _read_log(log_path)[-16000:]) if log_path else None)
+    if refused:
+        report["state"] = "degraded"
+        report["reasons"] = [refused, *report.get("reasons", [])][:6]
+    if report["state"] != "ok":
+        _append_boss_line(log_path, "preview degraded: " + "; ".join(report.get("reasons") or []))
+    return services, report
+
+
+def record_preview_health(engine, preview_id: str, report: dict, *,
+                          services: Optional[list] = None, project_id: Optional[str] = None,
+                          previous: Optional[str] = None, announce: bool = False) -> None:
+    """Keep a preview's health on its row; a change of state is an event (degraded/recovered)."""
+    try:
+        with begin(engine) as c:
+            if services is not None:
+                c.execute(text("UPDATE app_previews SET services = CAST(:s AS JSONB) WHERE id = :id"),
+                          {"id": preview_id, "s": json.dumps(services)})
+            c.execute(text("UPDATE app_previews SET health = CAST(:h AS JSONB) WHERE id = :id"),
+                      {"id": preview_id, "h": json.dumps(report)})
+            state = report.get("state")
+            if (announce and state != "ok") or (previous is not None and previous != state):
+                kind = "app_preview.degraded" if state != "ok" else "app_preview.recovered"
+                emit_event(c, project_id or "", kind, "boss", "app_preview", preview_id,
+                           {"reasons": report.get("reasons") or []})
+    except Exception as exc:  # noqa: BLE001 — health bookkeeping never fails the preview
+        logger.warning("preview %s: health not recorded (%s)", preview_id, type(exc).__name__)
+
+
+def monitor_preview_health(engine, *, limit: int = 50) -> dict[str, int]:
+    """THE PREVIEW KEEPS BEING CHECKED WHILE IT RUNS (G27): every running preview's declared
+    services are probed again (the reaper's tick) and a refused connect in its log since is
+    named. A dead API under a live storefront reads `degraded` on the preview, with why."""
+    from . import app_runtime_contract as contract
+
+    out = {"checked": 0, "degraded": 0}
+    with begin(engine) as c:
+        rows = [dict(r) for r in c.execute(text(
+            "SELECT id, project_id, log_path, services, health FROM app_previews "
+            "WHERE status = 'running' AND jsonb_array_length(COALESCE(services, '[]'::jsonb)) > 0 "
+            "ORDER BY created_at DESC LIMIT :n"), {"n": int(limit)}).mappings().all()]
+    for row in rows:
+        services = row.get("services") or []
+        if isinstance(services, str):
+            services = json.loads(services or "[]")
+        previous = row.get("health") or {}
+        if isinstance(previous, str):
+            previous = json.loads(previous or "{}")
+        env: dict[str, str] = {}
+        for svc in services:
+            if svc.get("role") == "web" and svc.get("port"):
+                env["PORT"] = str(svc["port"])
+        tail = _read_log(row.get("log_path") or "")[-16000:]
+        report = contract.check_services(services, log_text=tail)
+        out["checked"] += 1
+        out["degraded"] += int(report["state"] != "ok")
+        if report["state"] != "ok" and report["state"] != (previous or {}).get("state"):
+            _append_boss_line(row.get("log_path"),
+                              "preview degraded: " + "; ".join(report.get("reasons") or []))
+        record_preview_health(engine, row["id"], report, project_id=row.get("project_id"),
+                              previous=(previous or {}).get("state") or "ok")
+    return out
+
+
+def get_preview(engine, preview_id: str, settings: Optional[Settings] = None) -> Optional[dict]:
+    """One preview, by the id the start handed out (GET /v1/previews/{id}, G28)."""
+    with begin(engine) as c:
+        row = c.execute(text(
+            "SELECT id,project_id,run_id,repo,branch,url,port,mode,substrate,build_substrate,"
+            "sandbox_task_id,status,error,failure_kind,expires_at,created_at,steps,demo_logins,"
+            "log_path,health,services FROM app_previews WHERE id = :id"),
+            {"id": preview_id}).mappings().first()
+    if row is None:
+        return None
+    out = dict(row)
+    log = out.pop("log_path", None)
+    out["log"] = {"name": Path(log).name if log else None,
+                  "url": f"/v1/previews/{preview_id}/logs"}
+    return publicize_preview(out, settings=settings)
+
+
 # What the implement stage is told to produce. Kept here, beside the reader, so the prompt and
 # find_run_declaration cannot describe two different files.
 RUN_DECLARATION_INSTRUCTION = (
@@ -3181,6 +3437,11 @@ RUN_DECLARATION_INSTRUCTION = (
     "app's own error, if nothing answers HTTP. A library or CLI with no server writes no such "
     "file; its tests are how it is run.\n"
 )
+# The runtime contract travels with the run declaration: every stage that writes an
+# implementation reads both (governed_code_task_service._run_declaration_rule).
+from .app_runtime_contract import CONTRACT_INSTRUCTION as _CONTRACT_INSTRUCTION  # noqa: E402
+
+RUN_DECLARATION_INSTRUCTION = RUN_DECLARATION_INSTRUCTION + _CONTRACT_INSTRUCTION
 
 
 def _proof_tree(workdir: Path) -> Path:
@@ -3803,7 +4064,7 @@ def start_preview(engine, settings: Settings, run_id: str, *, ttl_minutes: int =
         settings.sandbox_provider
     ).value
     project_id = run["project_id"]
-    preview_id = make_id("prev")
+    preview_id = _attempt_preview_id()
 
     log_path = preview_log_path(preview_id)
     workdir = Path(tempfile.gettempdir())     # set below, once the sandbox is held
@@ -3818,10 +4079,10 @@ def start_preview(engine, settings: Settings, run_id: str, *, ttl_minutes: int =
 
         _preview_data.forget(preview_id)   # it never served: its kept data stays as it was
         with begin(engine) as c:
-            c.execute(text(
+            c.execute(text(_preview_row_sql(
                 "INSERT INTO app_previews (id,project_id,run_id,repo,branch,command,substrate,"
                 "build_substrate,status,error,failure_kind,log_path,expires_at) "
-                "VALUES (:id,:p,:r,:repo,:b,:cmd,:sub,:build,'failed',:e,:fk,:lg,now())"),
+                "VALUES (:id,:p,:r,:repo,:b,:cmd,:sub,:build,'failed',:e,:fk,:lg,now())")),
                 {"id": preview_id, "p": project_id, "r": run_id, "repo": f"{owner}/{repo}",
                  "b": branch, "cmd": command, "sub": ExecutionSubstrate.PREVIEW_HOST.value,
                  "build": build_substrate, "e": msg[:500], "fk": failure_kind,
@@ -3914,10 +4175,11 @@ def start_preview(engine, settings: Settings, run_id: str, *, ttl_minutes: int =
         """Library/CLI/module build — there is no web server to serve. 'Run it' means run its
         tests: execute the suite one-shot, capture output, and return the result so the user sees
         it work, instead of a misleading 'add a preview command' error."""
+        internal = preview_internal_ports(ident)      # the runtime contract's internal ports
         try:
             # The app's own tests: its code, so the preview's sandbox uid and the app's
             # environment, never the control plane's.
-            env = app_environment(workdir, 0)
+            env = app_environment(workdir, 0, internal)
             env.pop("PORT", None)
             proc = owned_process.run(["sh", "-lc", cmd_str], cwd=str(workdir), env=env,
                                   owner=owned_process.Owner("preview", preview_id, project_id),
@@ -3928,6 +4190,13 @@ def start_preview(engine, settings: Settings, run_id: str, *, ttl_minutes: int =
             output, exit_code = "test run exceeded 300s and was stopped", 124
         finally:
             _release_preview_sandbox(preview_id)
+        if exit_code != 0:
+            # A refused loopback connect is the fence (or a dead service), said in the test log.
+            from .app_runtime_contract import refused_connect_diagnosis
+
+            refused = refused_connect_diagnosis(output, internal)
+            if refused:
+                output = f"{output}\n[boss] {refused}\n"
         try:
             Path(log_path).write_text(output, encoding="utf-8")
         except OSError:
@@ -3935,10 +4204,10 @@ def start_preview(engine, settings: Settings, run_id: str, *, ttl_minutes: int =
         passed = exit_code == 0
         status = "verified" if passed else "failed"
         with begin(engine) as c:
-            c.execute(text(
+            c.execute(text(_preview_row_sql(
                 "INSERT INTO app_previews (id,project_id,run_id,repo,branch,command,mode,substrate,"
                 "build_substrate,status,failure_kind,error,log_path,expires_at) "
-                "VALUES (:id,:p,:r,:repo,:b,:cmd,'test',:sub,:build,:st,:fk,:err,:lg,now())"),
+                "VALUES (:id,:p,:r,:repo,:b,:cmd,'test',:sub,:build,:st,:fk,:err,:lg,now())")),
                 {"id": preview_id, "p": project_id, "r": run_id, "repo": f"{owner}/{repo}",
                  "b": branch, "cmd": cmd_str, "sub": ExecutionSubstrate.PREVIEW_HOST.value,
                  "build": build_substrate, "st": status,
@@ -3991,10 +4260,18 @@ def start_preview(engine, settings: Settings, run_id: str, *, ttl_minutes: int =
     extra_env = preview_link_environment(engine, project_id=project_id, run_id=run_id,
                                          preview_id=preview_id, expires_at=_expires, rotate=True,
                                          app_env=app_env)
+    # THE RUNTIME CONTRACT (app_runtime_contract): the internal ports the app may bind, named.
+    extra_env = {**extra_env, **preview_internal_ports(ident)}
+    _app_dir = app_dir_of(workdir, _changed)
+    seeded = seed_preview_database(workdir, _app_dir, preview_id=preview_id,
+                                   project_id=project_id, extra_env=extra_env)
+    if seeded:
+        return _fail(seeded, command=" ".join(command))
+    _web_port = _sandboxed_preview_port(ident)
     proc, port_hint = launch_app(
         workdir, command, log_path,
         owner=owned_process.Owner("preview", preview_id, project_id),
-        expires_at=_expires, port=_sandboxed_preview_port(ident),
+        expires_at=_expires, port=_web_port,
         extra_env=extra_env)
 
     # Web builds do `npm install` + `vite build` before the static server binds — well past the
@@ -4056,6 +4333,10 @@ def start_preview(engine, settings: Settings, run_id: str, *, ttl_minutes: int =
             else:
                 why = f"migration_needed: {why}"
     if port is None:
+        # THE CONTRACT'S OWN FAILURES, SAID (app_runtime_contract): a connect the fence refused,
+        # or `next build` prerendering a page against an API that is not up. Written into the
+        # preview's log too, so whoever reads the log reads the cause.
+        why = contract_diagnosis(why, _own, {**extra_env, "PORT": str(port_hint)}, log_path)
         # No value the preview was given survives into its failure (an app may print its env);
         # BOSS's own sentence naming the variable is added after, so its name is not redacted.
         why = _app_start.redactor(list(app_env.values.values()))(why)
@@ -4083,15 +4364,21 @@ def start_preview(engine, settings: Settings, run_id: str, *, ttl_minutes: int =
         return _fail(f"expose: {exc}", command=" ".join(command), exited=False)
 
     url = f"http://127.0.0.1:{port}"
+    # EVERY DECLARED SERVICE, NOT ONLY `/` (G27): the web server answered; its API (and any
+    # other service boss.preview.services declares) is checked on its own health and ready
+    # routes, now and by the monitor while the preview runs (monitor_preview_health).
+    services, health_report = preview_services_health(
+        workdir, _app_dir, web_port=port, web_health=health,
+        env={**extra_env, "PORT": str(port_hint)}, log_path=log_path)
     # SHOWN, BUT SAID (ENT-REC-10): the preview follows the port the app chose so a person sees
     # what it serves; every runner that hands it a port (a deploy, a container) finds nothing.
     port_note = wrong_port_note(port, port_hint)
     expires = datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes)
     with begin(engine) as c:
-        c.execute(text(
+        c.execute(text(_preview_row_sql(
             "INSERT INTO app_previews (id,project_id,run_id,repo,branch,command,port,url,pid,"
             "substrate,build_substrate,status,log_path,expires_at) "
-            "VALUES (:id,:p,:r,:repo,:b,:cmd,:port,:url,:pid,:sub,:build,'running',:lg,:exp)"),
+            "VALUES (:id,:p,:r,:repo,:b,:cmd,:port,:url,:pid,:sub,:build,'running',:lg,:exp)")),
             {"id": preview_id, "p": project_id, "r": run_id, "repo": f"{owner}/{repo}", "b": branch,
              "cmd": " ".join(command), "port": port, "url": url, "pid": proc.pid,
              "sub": ExecutionSubstrate.PREVIEW_HOST.value, "build": build_substrate,
@@ -4099,13 +4386,15 @@ def start_preview(engine, settings: Settings, run_id: str, *, ttl_minutes: int =
         emit_event(c, project_id, "app_preview.started", "operator", "app_preview", preview_id,
                    {"run_id": run_id, "url": url, "repo": f"{owner}/{repo}", "branch": branch,
                     **({"note": port_note} if port_note else {})})
+    record_preview_health(engine, preview_id, health_report, services=services,
+                          project_id=project_id, announce=True)
     demo_logins = record_demo_logins(engine, preview_id, app_env)
     return _with_exposed(engine, preview_id, _exposed, publicize_preview({
         "id": preview_id, "status": "running", "url": url, "port": port, "demo_logins": demo_logins,
         "pid": proc.pid, "expires_at": expires.isoformat(), "run_id": run_id,
         "repo": f"{owner}/{repo}", "branch": branch,
         "substrate": ExecutionSubstrate.PREVIEW_HOST.value,
-        "build_substrate": build_substrate,
+        "build_substrate": build_substrate, "health": health_report,
         **({"note": port_note} if port_note else {}),
     }, settings=settings))
 
@@ -4259,7 +4548,7 @@ def start_container_preview(engine, settings: Settings, run_id: str, *, ttl_minu
         settings.sandbox_provider
     ).value
     project_id = run["project_id"]
-    preview_id = make_id("prev")
+    preview_id = _attempt_preview_id()
     tag = preview_image_tag(preview_id)
     PREVIEW_ROOT.mkdir(parents=True, exist_ok=True)
     workdir = Path(tempfile.mkdtemp(prefix=f"{preview_id}-", dir=str(PREVIEW_ROOT)))
@@ -4267,10 +4556,10 @@ def start_container_preview(engine, settings: Settings, run_id: str, *, ttl_minu
     def _fail(msg: str, *, command: Optional[str] = None) -> dict:
         failure_kind, suggested_action = _classify_start_failure(msg)
         with begin(engine) as c:
-            c.execute(text(
+            c.execute(text(_preview_row_sql(
                 "INSERT INTO app_previews (id,project_id,run_id,repo,branch,command,mode,substrate,"
                 "build_substrate,status,error,failure_kind,expires_at) "
-                "VALUES (:id,:p,:r,:repo,:b,:cmd,'docker',:sub,:build,'failed',:e,:fk,now())"),
+                "VALUES (:id,:p,:r,:repo,:b,:cmd,'docker',:sub,:build,'failed',:e,:fk,now())")),
                 {"id": preview_id, "p": project_id, "r": run_id, "repo": f"{owner}/{repo}",
                  "b": branch, "cmd": command, "sub": ExecutionSubstrate.PREVIEW_DOCKER.value,
                  "build": build_substrate, "e": msg[:500], "fk": failure_kind})
@@ -4377,10 +4666,10 @@ def start_container_preview(engine, settings: Settings, run_id: str, *, ttl_minu
 
     expires = datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes)
     with begin(engine) as c:
-        c.execute(text(
+        c.execute(text(_preview_row_sql(
             "INSERT INTO app_previews (id,project_id,run_id,repo,branch,command,mode,container_id,"
             "port,url,substrate,build_substrate,status,expires_at) "
-            "VALUES (:id,:p,:r,:repo,:b,:cmd,'docker',:cid,:port,:url,:sub,:build,'running',:exp)"),
+            "VALUES (:id,:p,:r,:repo,:b,:cmd,'docker',:cid,:port,:url,:sub,:build,'running',:exp)")),
             {"id": preview_id, "p": project_id, "r": run_id, "repo": f"{owner}/{repo}", "b": branch,
              "cmd": docker_command, "cid": container_id, "port": host_port, "url": url,
              "sub": ExecutionSubstrate.PREVIEW_DOCKER.value, "build": build_substrate,
@@ -4432,7 +4721,7 @@ def start_rootfs_preview(
     remote_url = served.get("url") or served.get("proxy_url")
     if not remote_url:
         raise RuntimeError("sandbox service did not return a rootfs preview URL")
-    preview_id = make_id("prev")
+    preview_id = _attempt_preview_id()
     spec = run.get("spec") or {}
     owner = spec.get("owner") or settings.target_github_owner
     repo = spec.get("repo") or settings.target_github_repo
@@ -4440,10 +4729,10 @@ def start_rootfs_preview(
     expires = datetime.now(timezone.utc) + timedelta(minutes=ttl_minutes)
     with begin(engine) as c:
         c.execute(
-            text(
+            text(_preview_row_sql(
                 "INSERT INTO app_previews (id,project_id,run_id,repo,branch,command,url,mode,"
                 "substrate,build_substrate,sandbox_task_id,status,expires_at) "
-                "VALUES (:id,:p,:r,:repo,:b,:cmd,:url,'rootfs',:sub,:build,:sid,'running',:exp)"
+                "VALUES (:id,:p,:r,:repo,:b,:cmd,:url,'rootfs',:sub,:build,:sid,'running',:exp)")
             ),
             {"id": preview_id, "p": run["project_id"], "r": run_id,
              "repo": f"{owner}/{repo}", "b": branch, "cmd": served.get("command") or command,
@@ -4857,6 +5146,12 @@ def reap_previews(engine, settings: Settings, *, idle_minutes: Optional[int] = N
     # The old counters: what ended idle or past its limit, whatever made room for it.
     out["idle"] += sum(1 for r in candidates if r["id"] in stopped and r["_idle"])
     out["expired"] += sum(1 for r in candidates if r["id"] in stopped and not r["_idle"])
+    # STILL SERVING IS NOT STILL HEALTHY (G27): the declared services of every preview that is
+    # left running are checked again on this tick.
+    try:
+        out["degraded"] = monitor_preview_health(engine).get("degraded", 0)
+    except Exception as exc:  # noqa: BLE001 — the reaper's own work stands
+        logger.debug("preview health monitor skipped (%s)", type(exc).__name__)
     return out
 
 
@@ -5846,8 +6141,10 @@ def start_preview_async(engine, settings: Settings, run_id: str, *,
 
         steps = StepRecorder(engine, preview_id, table="app_previews", set_duration=False)
         try:
-            res = run_preview_attempts(engine, settings, run_id,
-                                       ttl_minutes=ttl_minutes, mode=mode, steps=steps)
+            # Every substrate writes THIS row, under THIS id (log, uid, database: G27/G28).
+            with reserved_preview_id(preview_id):
+                res = run_preview_attempts(engine, settings, run_id,
+                                           ttl_minutes=ttl_minutes, mode=mode, steps=steps)
             child = res.get("id")
             with begin(engine) as c:
                 if child and child != preview_id:
@@ -5957,7 +6254,7 @@ def list_previews(
 
         rows = c.execute(text(
             "SELECT id,run_id,repo,branch,url,port,mode,substrate,build_substrate,sandbox_task_id,"
-            "status,error,failure_kind,expires_at,created_at,steps,demo_logins "
+            "status,error,failure_kind,expires_at,created_at,steps,demo_logins,health "
             "FROM app_previews WHERE project_id=:p ORDER BY created_at DESC LIMIT :l"),
             {"p": project_id, "l": int(limit)}).mappings().all()
     # Publicize at the boundary: DB keeps loopback for the proxy; callers get open_url.
