@@ -99,6 +99,18 @@ jobs:
           git config --global user.email "ci@boss.invalid"
       - name: Pull the stack's Postgres image
         run: docker pull -q postgres:16-alpine
+      - name: What this runner's DNS answers for the faked GitHub names (diagnostic only)
+        # The stack allows these names past the SSRF guard (harness/stack.py), so a private
+        # answer here no longer decides the run; it is printed so a regression is explained.
+        run: |
+          python - <<'PY'
+          import socket
+          for host in ("api.github.com", "github.com"):
+              try:
+                  print(host, sorted({i[4][0] for i in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}))
+              except OSError as exc:
+                  print(host, "does not resolve:", type(exc).__name__)
+          PY
       - name: Core use cases, API level (scripted model, no spend)
         timeout-minutes: 15
         run: |
