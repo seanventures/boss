@@ -384,6 +384,12 @@ def build_infra_router(
             live = [r[0] for r in connection.execute(
                 text("SELECT id FROM app_previews WHERE run_id = :r "
                      "AND status IN ('running', 'starting')"), {"r": row["run_id"]})]
+        from boss_engine.services.preview_service import PreviewRefused, admit_preview_start
+
+        try:
+            admit_preview_start(engine)   # before the live preview is stopped
+        except PreviewRefused as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         stopped = []
         for prior in live:
             try:
@@ -395,6 +401,8 @@ def build_infra_router(
         try:
             started = start_preview_async(engine, settings(), row["run_id"], mode=mode,
                                           actor=actor)
+        except PreviewRefused as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return {"id": started.get("id"), "restarted": preview_id, "stopped": stopped,

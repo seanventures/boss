@@ -842,6 +842,8 @@ class JobLeaseService:
                         continue
                     if verdict is not None:
                         self._note_disk_recovered(connection, candidate, verdict)
+                        if getattr(verdict, "warning", None):
+                            self._note_memory_warning(connection, candidate, verdict)
                 elif admission.light_profile_for_job(candidate["kind"]) is not None:
                     # AN AGENT THAT ONLY THINKS IS ADMITTED TOO (BOSSAPP-1512): a workflow's
                     # parallel agent steps run as many at once as the machine has memory for,
@@ -2801,6 +2803,10 @@ class JobLeaseService:
             # the space usually is.
             message = (f"Queued: {verdict.shortfall}. BOSS resumes on its own once space is "
                        "back; free some (boss prune; old backups) to resume sooner.")
+        elif getattr(verdict, "code", None) in ("memory_critical", "memory_elevated"):
+            # MEMORY PRESSURE (memory_pressure, Phase 0b-C): said as the resources view says
+            # it, and that it starts by itself once memory eases.
+            message = (f"Queued, {verdict.shortfall}. It starts by itself when memory eases.")
         elif getattr(verdict, "code", None) == "max_concurrent_builds":
             # THE BUILD CAP (G18): said as the console shows it, and that it starts by itself.
             message = (f"Queued, {verdict.shortfall}. It starts by itself when a running build "
@@ -2831,6 +2837,8 @@ class JobLeaseService:
                     "message": message, "shortfall": verdict.shortfall,
                     "slots": verdict.slots, "in_flight": verdict.in_flight,
                     "disk_low": disk_low, "admission": what, "deferrals": deferrals,
+                    "pressure": getattr(verdict, "pressure", "ok"),
+                    "hold": getattr(verdict, "code", None),
                     "retry_in_seconds": seconds,
                 }),
             },
@@ -2840,7 +2848,9 @@ class JobLeaseService:
                        "admission", "job", candidate["id"],
                        {"kind": candidate["kind"], "shortfall": verdict.shortfall,
                         "slots": verdict.slots, "in_flight": verdict.in_flight,
-                        "level": verdict.level, "disk_low": disk_low})
+                        "level": verdict.level, "disk_low": disk_low,
+                        "pressure": getattr(verdict, "pressure", "ok"),
+                        "hold": getattr(verdict, "code", None)})
         if disk_low and not (previous or {}).get("disk_low"):
             # Once per episode: the first poll that finds the disk below the floor.
             emit_event(connection, candidate["project_id"], "host.disk_low",
@@ -2849,6 +2859,34 @@ class JobLeaseService:
                         "free_gb": capacity.get("disk_free_gb"),
                         "used_pct": capacity.get("disk_used_pct"),
                         "floor_gb": _disk_floor_gb(), "resumes": "automatically"})
+
+    def _note_memory_warning(self, connection: Connection, candidate, verdict) -> None:
+        """A build admitted alone under elevated memory pressure: the warning goes on its
+        card (the run's state `admission_warning`) and its activity, once per lease."""
+        payload = candidate.get("payload") or {}
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except ValueError:
+                payload = {}
+        run_id = payload.get("run_id") if isinstance(payload, dict) else None
+        try:
+            with connection.begin_nested():
+                if run_id:
+                    connection.execute(text(
+                        "UPDATE code_task_runs SET state = jsonb_set(COALESCE(state, '{}'::jsonb), "
+                        "'{admission_warning}', CAST(:w AS JSONB)), updated_at = now() "
+                        "WHERE id = :id"),
+                        {"id": str(run_id), "w": json.dumps({
+                            "pressure": verdict.pressure, "message": verdict.warning,
+                            "at": now_utc().isoformat()})})
+                emit_event(connection, candidate["project_id"], "job.memory_pressure_warning",
+                           "admission", "code_task_run" if run_id else "job",
+                           str(run_id or candidate["id"]),
+                           {"kind": candidate["kind"], "job_id": candidate["id"],
+                            "pressure": verdict.pressure, "message": verdict.warning})
+        except Exception:  # noqa: BLE001 — a note, never a reason to hold the lease
+            pass
 
     def _note_disk_recovered(self, connection: Connection, candidate, verdict) -> None:
         """A job held for low disk is about to be leased: the disk is back above the floor.

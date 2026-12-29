@@ -487,6 +487,11 @@ def wait_reason(connection: Any, run: Mapping[str, Any], *, job: Any = "load",
         # The builds that hold the heavy slot are what it waits for; the ones thinking with
         # their slot given back are not in its way (heavy_slot).
         holding = [r for r in running if r.get("holding", True)]
+        if err.get("hold") in ("memory_critical", "memory_elevated"):
+            # MEMORY PRESSURE, SAID AS THAT (Phase 0b-C): not a slot, the machine's memory.
+            return out("host", "queue",
+                       f"Waiting: memory {err.get('pressure') or 'pressure'} on this machine",
+                       _clip(err.get("message") or "", 300), job.get("updated_at"), None)
         if holding and len(holding) < len(running):
             in_use = f"{len(holding)} in use by {_names([_short_title(r['title']) for r in holding[:2]])}"
         return out("host", "queue",

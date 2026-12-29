@@ -170,6 +170,95 @@ def verdict(machine: Mapping[str, int], stall: Mapping[str, float],
     return {"level": ("ok", "elevated", "critical")[level], "reasons": reasons}
 
 
+# ------------------------------------------------------------------------------------------ #
+# WHAT BOSS DOES ABOUT IT (Phase 0b-C). The level is not only shown: admission reads it.
+#   ok        builds start as the machine's slots allow;
+#   elevated  BOSS starts one build at a time and says so on the build's card;
+#   critical  new builds and previews wait ("memory critical: N builds/previews running; free
+#             memory or raise Docker memory"), and the queue starts by itself when it eases.
+# Admission reads the MEMORY part of the verdict only (the machine, its stall time, this
+# container), from the same Capacity sample it already takes on every lease poll: idle database
+# sessions or a lingering build process are findings, not a reason to hold a build.
+# ------------------------------------------------------------------------------------------ #
+
+LEVELS = ("ok", "elevated", "critical")
+
+#: What BOSS does at each level, and what a person can do, as the console says it.
+DOES = {
+    "ok": "Builds and previews start as the machine's slots allow.",
+    "elevated": "BOSS starts one build at a time until memory eases.",
+    "critical": "New builds and previews wait, and start by themselves when memory eases.",
+}
+TODO = {
+    "ok": "",
+    "elevated": "Stop a preview you are not using, or raise Docker's memory.",
+    "critical": ("Free memory: stop previews or builds you do not need, or raise Docker's memory "
+                 "(Docker Desktop › Settings › Resources)."),
+}
+
+
+def from_capacity(cap: Any) -> dict[str, Any]:
+    """{"level", "reasons"} from an admission Capacity sample (MB), by the same thresholds as
+    `verdict`. A capped container's limit is already folded into the sample's total."""
+    mb = 2 ** 20
+    total = float(getattr(cap, "total_mb", 0.0) or 0.0)
+    machine: dict[str, int] = {}
+    if total > 0:
+        machine["MemTotal"] = int(total * mb)
+        machine["MemAvailable"] = int(max(0.0, float(cap.available_mb or 0.0)) * mb)
+    swap_total = float(getattr(cap, "swap_total_mb", 0.0) or 0.0)
+    if swap_total > 0:
+        machine["SwapTotal"] = int(swap_total * mb)
+        machine["SwapFree"] = int(max(0.0, swap_total - float(cap.swap_used_mb or 0.0)) * mb)
+    unknown = set(getattr(cap, "unknown", ()) or ())
+    stall = {} if "memory stall" in unknown else {
+        "full_avg60": float(getattr(cap, "psi_full_avg60", 0.0) or 0.0)}
+    return verdict(machine, stall, {})
+
+
+def running_work(connection: Any) -> dict[str, int]:
+    """Builds (engine sessions, thinking or working) and previews (running or starting) live now."""
+    from sqlalchemy import text
+
+    from .admission import engine_sessions
+
+    out = {"builds": 0, "previews": 0}
+    try:
+        with connection.begin_nested():
+            out["builds"] = int(engine_sessions(connection))
+    except Exception:  # noqa: BLE001 — an older schema reads as nothing running
+        pass
+    try:
+        with connection.begin_nested():
+            out["previews"] = int(connection.execute(text(
+                "SELECT count(*) FROM app_previews WHERE status IN ('running', 'starting')"
+            )).scalar() or 0)
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _n(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def critical_words(builds: int, previews: int) -> str:
+    """The refusal a build or preview gets at critical, as the card and the API say it."""
+    return (f"memory critical: {builds + previews} builds/previews running "
+            f"({_n(builds, 'build')}, {_n(previews, 'preview')}); free memory or raise "
+            "Docker memory")
+
+
+def elevated_words(builds: int) -> str:
+    """Why a second build waits at elevated."""
+    return (f"memory elevated: {_n(builds, 'build')} running; BOSS starts one build at a time "
+            "until memory eases (stop a preview you are not using, or raise Docker memory)")
+
+
+ELEVATED_WARNING = ("memory elevated: this build started alone; BOSS runs one build at a time "
+                    "until memory eases")
+
+
 def idle_sessions(connection: Any) -> dict[str, int]:
     """Postgres sessions of this database: total, idle, idle for over IDLE_SESSION_SECONDS."""
     from sqlalchemy import text
@@ -199,6 +288,11 @@ def report(connection: Any = None, *, root: Path = Path("/")) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             sessions = {}
     mb = 2 ** 20
+    judged = verdict(machine, stall, container, sandbox_orphans=orphans,
+                     idle_sessions=sessions.get("idle_long", 0))
+    work = running_work(connection) if connection is not None else {"builds": 0, "previews": 0}
+    # WHAT ADMISSION DOES NOW: the memory part of the verdict (machine, stall, this container).
+    held = verdict(machine, stall, container)["level"]
     return {
         "machine": {k: v // mb for k, v in machine.items()},
         "pressure": stall,
@@ -209,6 +303,10 @@ def report(connection: Any = None, *, root: Path = Path("/")) -> dict[str, Any]:
         "sandbox_orphans": orphans,
         "db_sessions": sessions,
         "units": "MB",
-        **verdict(machine, stall, container, sandbox_orphans=orphans,
-                  idle_sessions=sessions.get("idle_long", 0)),
+        "work": work,
+        "admission": {"level": held, "does": DOES[held],
+                      **({"refusal": critical_words(work["builds"], work["previews"])}
+                         if held == "critical" else {})},
+        "todo": TODO[judged["level"]] or TODO[held],
+        **judged,
     }
