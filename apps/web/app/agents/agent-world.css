@@ -1687,6 +1687,11 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .ag-orgteam-row > dd > button { display: inline-block; text-align: left; }
+/* A row item with a user-written name inside ("2 steps can't use <ability>"): the name is the
+   part that gives way, with its own ellipsis. As an inline span it ran past the card (the card
+   clipped it, with no ellipsis): tests/e2e/selftest/test_org_boxes_never_overflow.py at 1280. */
+.ag-orgteam-row > dd > span:has(> [data-user-text]) { display: flex; gap: 0.25em; }
+.ag-orgteam-row > dd > span > [data-user-text] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ag-orgteam-waits { width: 100%; }
 .ag-zones-lstats { display: flex; flex-wrap: wrap; min-width: 0; }
 /* A stuck item: who · age · state · action on line 1 (the action never shrinks), what on line 2. */
