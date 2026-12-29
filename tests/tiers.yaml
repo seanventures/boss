@@ -179,6 +179,12 @@ P0:
     # "Onboard a config file" end to end (bad file, corrected file, cancel, unsafe file) on the
     # real API, worker and sealed sandbox: every class the eight laptop runs found (#436-#446).
     - scripts/e2e-gate.sh onboarding_chain
+    # A realistic multi-package app (Next.js web, a Node API on Postgres with migrations and seed
+    # data, a root boss.preview.command, Playwright) through a full governed build on the scripted
+    # engine: every platform failure the Marquee Retail builds hit is a row (sandbox DNS and
+    # ports, honest gates, the preview's app/database/health, Playwright, host sleep, context
+    # overflow, orphans). Also in the merge queue and nightly CI (e2e-nightly.yml).
+    - scripts/e2e-gate.sh complex_app
     - scripts/enterprise-lane.sh
 
 P1:
