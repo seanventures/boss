@@ -74,6 +74,9 @@ describe("the reading, guarded", () => {
     expect(chipWords(parseResources(wire())!)).toBe("One build at a time: memory elevated");
     expect(chipWords(parseResources(wire({ level: "critical", admission: { level: "critical" } }))!))
       .toBe("Holding new builds: memory critical");
+    expect(chipWords(parseResources(wire({ level: "critical", admission: { level: "critical", oom: true } }))!))
+      .toBe("Holding every new build: out of memory");
+    expect(parseResources(wire({ admission: { level: "critical", oom: "yes" } }))!.oom).toBe(false);
   });
 });
 

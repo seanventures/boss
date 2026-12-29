@@ -52,9 +52,10 @@ ADMISSION CONTROL (BACK-PRESSURE): MEMORY PRESSURE IS ACTED ON, NOT ONLY SHOWN (
 elevated / critical (memory_pressure.verdict); admission reads the same verdict from the sample
 it takes at lease (memory_pressure.from_capacity). At "elevated" BOSS starts one build at a time:
 a build admitted alone carries a warning to its card, the next one waits "memory elevated: 1
-build running …". At "critical" every new build waits, and a preview start is refused
-(admit_preview), "memory critical: N builds/previews running; free memory or raise Docker
-memory": nothing-running does not waive it, the kernel is already killing processes. Waiting
+build running …". At "critical" a new build or preview waits while anything else runs,
+"memory critical: N builds/previews running; free memory or raise Docker memory"; one may still
+start alone (a small, loaded host makes progress) unless the machine is out of memory (memory
+below the floor with swap nearly full: memory_pressure.verdict's `oom`), which holds even that. Waiting
 builds stay queued (`deferred_reason=host_capacity`) and start by themselves on the first poll
 after pressure drops.
 """
@@ -353,7 +354,8 @@ def decide(cap: Capacity, profile: Profile, *, in_flight: int, slots: int,
            max_builds: Optional[int] = None,
            builds_running: Optional[int] = None,
            pressure: Optional[str] = None,
-           previews_running: int = 0) -> Decision:
+           previews_running: int = 0,
+           oom: Optional[bool] = None) -> Decision:
     """Pure: admit or defer one heavy job. Every refusal says what is short, in GB.
 
     `in_flight` is what counts against the slots (builds holding the heavy slot, and running
@@ -365,25 +367,30 @@ def decide(cap: Capacity, profile: Profile, *, in_flight: int, slots: int,
     working, across all projects (defaults to `running_total`): at the cap the build waits,
     whatever the slots and the memory say (G18).
 
-    `pressure` (memory_pressure level; None reads it from `cap`): "critical" holds every new
-    build, "elevated" admits one only while nothing else runs (see the module's MEMORY PRESSURE)."""
+    `pressure` (memory_pressure level; None reads it, and `oom`, from `cap`): "critical"
+    holds a new build while anything else runs, and even a lone one when the machine is out of
+    memory (`oom`); "elevated" admits one only while nothing else runs (see ADMISSION CONTROL
+    in the module docstring)."""
     from . import memory_pressure
 
     running_builds = (builds_running if builds_running is not None else
                       running_total if running_total is not None else in_flight)
-    if pressure is None:
-        pressure = memory_pressure.from_capacity(cap)["level"]
+    if pressure is None or oom is None:
+        judged = memory_pressure.from_capacity(cap)
+        pressure = judged["level"] if pressure is None else pressure
+        oom = bool(judged["oom"]) if oom is None else oom
     _cap_dict = {k: v for k, v in asdict(cap).items() if k != "notes"}
-    if pressure == "critical":
-        # CRITICAL HOLDS EVERYTHING NEW: one more engine session on a machine already swapping
-        # out is what killed the API's workers. Nothing-running does not waive it.
+    alone = (running_total if running_total is not None else in_flight) == 0 \
+        and running_builds == 0 and previews_running == 0
+    if pressure == "critical" and (oom or not alone):
+        # CRITICAL HOLDS NEW WORK BESIDE RUNNING WORK: one more engine session on a machine
+        # already stalling is what killed the API's workers. A LONE BUILD STILL RUNS (a small,
+        # loaded host makes progress) unless the machine is out of memory.
         words = memory_pressure.critical_words(running_builds, previews_running)
         return Decision(admitted=False, reason=words, code="memory_critical", slots=slots,
                         in_flight=in_flight, level=level, shortfall=words,
                         disk_low=bool(disk_shortfall(cap, disk_floor_gb)),
                         pressure=pressure, capacity=_cap_dict)
-    alone = (running_total if running_total is not None else in_flight) == 0 \
-        and running_builds == 0
     if pressure == "elevated" and not alone:
         words = memory_pressure.elevated_words(max(running_builds, 1))
         return Decision(admitted=False, reason=words, code="memory_elevated", slots=slots,
@@ -438,7 +445,9 @@ def decide(cap: Capacity, profile: Profile, *, in_flight: int, slots: int,
                     shortfall=shortfall, disk_low=bool(disk_low) and not verdict["admitted"],
                     pressure=pressure,
                     warning=(memory_pressure.ELEVATED_WARNING
-                             if admitted and pressure == "elevated" else None),
+                             if admitted and pressure == "elevated" else
+                             memory_pressure.CRITICAL_ALONE_WARNING
+                             if admitted and pressure == "critical" else None),
                     capacity=_cap_dict)
 
 
@@ -852,28 +861,35 @@ def admit_job(connection: Any, kind: str, *, cap: Optional[Capacity] = None) -> 
         builds_running = engine_sessions(connection) if max_builds is not None else None
     from . import memory_pressure
 
-    pressure = memory_pressure.from_capacity(cap)["level"]
+    judged = memory_pressure.from_capacity(cap)
+    pressure = judged["level"]
     if pressure != "ok" and builds_running is None:
         # The pressure words count every live build, whatever the cap says.
         builds_running = engine_sessions(connection)
     return decide(cap, profile, in_flight=counts["holding"] + counts["waiting"], slots=slots,
                   level=current_level(connection, cap), force_one=force_one,
                   running_total=counts["total"], max_builds=max_builds,
-                  builds_running=builds_running, pressure=pressure,
+                  builds_running=builds_running, pressure=pressure, oom=bool(judged["oom"]),
                   previews_running=previews_live(connection) if pressure == "critical" else 0)
 
 
 def admit_preview(connection: Any, *, cap: Optional[Capacity] = None) -> Decision:
-    """A preview start, asked before its row is made (start_preview_async): refused only at
-    critical memory pressure, with the words the person needs ("memory critical: …"). Below
-    that a preview is held by nothing here (it is not a build; the reaper makes room)."""
+    """A preview start, asked before its row is made (start_preview_async), by the builds' rule:
+    refused at critical memory pressure while anything else runs, and even alone when the
+    machine is out of memory, with the words the person needs ("memory critical: …"). Below
+    critical a preview is held by nothing here (it is not a build; the reaper makes room)."""
     from . import memory_pressure
 
     cap = cap or sample()
-    pressure = memory_pressure.from_capacity(cap)["level"]
+    judged = memory_pressure.from_capacity(cap)
+    pressure = judged["level"]
     if pressure != "critical":
         return Decision(admitted=True, reason="room for a preview", pressure=pressure)
-    words = memory_pressure.critical_words(engine_sessions(connection), previews_live(connection))
+    builds, previews = engine_sessions(connection), previews_live(connection)
+    if not judged["oom"] and builds == 0 and previews == 0:
+        return Decision(admitted=True, reason="nothing else runs: one may start",
+                        pressure=pressure, warning=memory_pressure.CRITICAL_ALONE_WARNING)
+    words = memory_pressure.critical_words(builds, previews)
     return Decision(admitted=False, reason=words, code="memory_critical", shortfall=words,
                     pressure=pressure,
                     capacity={k: v for k, v in asdict(cap).items() if k != "notes"})
@@ -918,7 +934,7 @@ def snapshot(connection: Any, *, cap: Optional[Capacity] = None) -> dict[str, An
                    max_builds=build_cap["value"],
                    builds_running=(engine_sessions(connection)
                                    if build_cap["value"] or pressure["level"] != "ok" else None),
-                   pressure=pressure["level"],
+                   pressure=pressure["level"], oom=bool(pressure["oom"]),
                    previews_running=(previews_live(connection)
                                      if pressure["level"] == "critical" else 0))
     label = f"Builds at once: {bao['value']} ({'auto' if bao['auto'] else 'pinned'})"
@@ -949,7 +965,9 @@ def snapshot(connection: Any, *, cap: Optional[Capacity] = None) -> dict[str, An
             "max_job_slots": MAX_JOB_SLOTS,
             "next_build": probe.as_dict(), "label": label + waiting,
             "pressure": {"level": pressure["level"], "reasons": pressure["reasons"],
-                         "does": memory_pressure.DOES[pressure["level"]]},
+                         "oom": bool(pressure["oom"]),
+                         "does": memory_pressure.DOES["oom" if pressure["oom"]
+                                                      else pressure["level"]]},
             "level": current_level(connection, cap)}
 
 
@@ -958,7 +976,7 @@ def respawn_allowed(engine: Any, settings: Any = None) -> bool:
     from . import memory_pressure
 
     cap = sample()
-    if memory_pressure.from_capacity(cap)["level"] == "critical":
+    if memory_pressure.from_capacity(cap)["oom"]:
         return False
     with engine.begin() as c:
         if current_level(c, cap) >= L1:

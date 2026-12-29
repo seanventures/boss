@@ -36,14 +36,25 @@ PROFILE = DEFAULTS["code.task"]
 
 
 def _cap(available_mb: float, *, total_mb: float = 8192, swap_used_mb: float = 0.0,
-         swap_total_mb: float = 0.0, psi60: float = 0.0) -> admission.Capacity:
+         swap_total_mb: float = 0.0, psi60: float = 0.0,
+         psi10: float | None = None) -> admission.Capacity:
     return admission.Capacity(total_mb, available_mb, cores=8, psi_full_avg60=psi60,
+                              psi_full_avg10=psi60 if psi10 is None else psi10,
                               swap_used_mb=swap_used_mb, swap_total_mb=swap_total_mb)
 
 
 OK = _cap(6000)
-ELEVATED = _cap(1000)                               # 12% available
-CRITICAL = _cap(6000, swap_used_mb=980, swap_total_mb=1024)   # swap 96% used
+ELEVATED = _cap(1000)                                  # under the 8 GB profile's 1.2 GB floor
+#: OUT OF MEMORY: under the 400 MB floor with swap 96% used: holds even a lone build.
+OOM = _cap(300, swap_used_mb=980, swap_total_mb=1024)
+#: SUSTAINED STALL: PSI full 25% over 10 s and 60 s, memory otherwise fine: critical, not OOM.
+STALL = _cap(4000, psi60=25, psi10=25)
+#: THE LAPTOP DURING THE GATE (2026-12-29, read in boss-community-api-1): MemAvailable 2.6 GB
+#: of 7.7 GB, SwapFree 204 kB of 1 GB (100% used, for good), PSI full 0.00.
+LAPTOP_IDLE = _cap(2622, total_mb=7836, swap_used_mb=1023.8, swap_total_mb=1024)
+#: ...and loaded: a build and the test database running, 900 MB free, a 6% stall.
+LAPTOP_LOADED = _cap(900, total_mb=7836, swap_used_mb=1023.8, swap_total_mb=1024,
+                     psi60=6, psi10=3)
 
 
 def _free_port() -> int:
@@ -54,11 +65,44 @@ def _free_port() -> int:
 
 # ── the level, from the sample admission already takes ─────────────────────────────────────────
 
-@pytest.mark.parametrize("cap, level", [(OK, "ok"), (ELEVATED, "elevated"), (CRITICAL, "critical"),
-                                        (_cap(6000, psi60=12), "critical"),
-                                        (_cap(300), "critical")])
-def test_the_admission_sample_reads_the_same_levels_as_the_resources_view(cap, level):
-    assert mp.from_capacity(cap)["level"] == level
+@pytest.mark.parametrize("cap, level, oom", [
+    (OK, "ok", False), (ELEVATED, "elevated", False), (OOM, "critical", True),
+    (STALL, "critical", False),
+    # Full swap alone is history, never a level: the laptop idle reads ok, loaded elevated.
+    (LAPTOP_IDLE, "ok", False), (LAPTOP_LOADED, "elevated", False),
+    # A 10% stall (the first cut's critical) is elevated; a spike of 30% over 10 s that the
+    # minute does not share is not sustained.
+    (_cap(6000, psi60=12), "elevated", False), (_cap(6000, psi60=4, psi10=30), "ok", False),
+    # Under the floor with swap to spare is not out of memory yet.
+    (_cap(300, swap_used_mb=100, swap_total_mb=1024), "elevated", False),
+    # No swap at all: under the floor is out of memory.
+    (_cap(300), "critical", True)])
+def test_the_admission_sample_reads_the_same_levels_as_the_resources_view(cap, level, oom):
+    got = mp.from_capacity(cap)
+    assert (got["level"], got["oom"]) == (level, oom), got
+
+
+def test_full_swap_is_said_not_counted():
+    got = mp.from_capacity(LAPTOP_IDLE)
+    assert got["reasons"] == ["swap is 100% used"]
+
+
+@pytest.mark.parametrize("total_mb, profile, floors", [
+    (7836, "8", (391.8, 1175.4)), (16384, "16", (768, 2048)), (32768, "32", (1536, 4096)),
+    (1229, "8", (61.45, 184.35))])                    # a capped 1.2 GB API: its own size
+def test_the_thresholds_follow_the_host_sizing_profiles(total_mb, profile, floors):
+    t = mp.thresholds(total_mb)
+    assert t["profile"] == profile
+    assert (round(t["critical_floor_mb"], 2), round(t["elevated_floor_mb"], 2)) == floors
+
+
+def test_the_thresholds_are_configurable(monkeypatch):
+    monkeypatch.setenv("BOSS_PRESSURE_CRITICAL_FLOOR_MB", "3000")
+    monkeypatch.setenv("BOSS_PRESSURE_PSI_FULL_CRITICAL", "50")
+    assert mp.from_capacity(LAPTOP_IDLE)["oom"] is True
+    assert mp.from_capacity(STALL)["level"] != "critical"
+    monkeypatch.setenv("BOSS_PRESSURE_SWAP_FULL_PCT", "not a number")
+    assert mp.thresholds(8192)["swap_full_pct"] == mp.SWAP_FULL_PCT
 
 
 def test_an_unreadable_machine_is_not_pressure():
@@ -87,16 +131,43 @@ def test_elevated_starts_one_build_and_warns_its_card():
     assert not thinking.admitted
 
 
-def test_critical_holds_every_new_build_even_with_nothing_running():
-    for kw in ({"in_flight": 0, "running_total": 0, "builds_running": 0},
-               {"in_flight": 2, "running_total": 2, "builds_running": 2},
-               {"in_flight": 0, "running_total": 0, "builds_running": 0, "force_one": True}):
-        d = admission.decide(CRITICAL, PROFILE, slots=3, previews_running=1, **kw)
+def test_a_loaded_but_healthy_8gb_host_still_starts_one_build():
+    """The onboarding_chain regression: the laptop under a gate still makes progress."""
+    for cap in (LAPTOP_IDLE, LAPTOP_LOADED, STALL):
+        d = admission.decide(cap, PROFILE, in_flight=0, slots=2, running_total=0,
+                             builds_running=0)
+        assert d.admitted, d
+    lone = admission.decide(STALL, PROFILE, in_flight=0, slots=2, running_total=0,
+                            builds_running=0)
+    assert lone.warning and "started alone" in lone.warning
+
+
+def test_critical_holds_a_build_beside_running_work():
+    for kw in ({"in_flight": 2, "running_total": 2, "builds_running": 2, "previews_running": 1},
+               {"in_flight": 0, "running_total": 0, "builds_running": 0, "previews_running": 1}):
+        d = admission.decide(STALL, PROFILE, slots=3, **kw)
         assert not d.admitted and d.code == "memory_critical" and d.pressure == "critical"
         assert d.shortfall == mp.critical_words(kw["builds_running"], 1)
     words = mp.critical_words(2, 1)
     assert words == ("memory critical: 3 builds/previews running (2 builds, 1 preview); "
                      "free memory or raise Docker memory")
+
+
+def test_a_genuinely_oom_imminent_host_holds_even_a_lone_build():
+    for kw in ({"in_flight": 0, "running_total": 0, "builds_running": 0},
+               {"in_flight": 0, "running_total": 0, "builds_running": 0, "force_one": True}):
+        d = admission.decide(OOM, PROFILE, slots=3, **kw)
+        assert not d.admitted and d.code == "memory_critical", d
+
+
+def test_a_held_build_starts_when_pressure_drops():
+    held = admission.decide(OOM, PROFILE, in_flight=0, slots=3, running_total=0,
+                            builds_running=0)
+    assert not held.admitted
+    eased = _cap(2000, swap_used_mb=980, swap_total_mb=1024)      # memory back, swap still full
+    again = admission.decide(eased, PROFILE, in_flight=0, slots=3, running_total=0,
+                             builds_running=0)
+    assert again.admitted and again.pressure == "ok"
 
 
 class _Conn:
@@ -126,24 +197,30 @@ def _patch_admit(monkeypatch, *, builds: int, previews: int, total: int):
     monkeypatch.setattr(admission, "current_level", lambda *_a: admission.L0)
 
 
-@pytest.mark.parametrize("cap, running, admitted, code", [
-    (OK, 1, True, "ok"), (ELEVATED, 0, True, "ok"), (ELEVATED, 1, False, "memory_elevated"),
-    (CRITICAL, 0, False, "memory_critical"), (CRITICAL, 2, False, "memory_critical")])
-def test_admit_job_reads_pressure_at_lease(monkeypatch, cap, running, admitted, code):
-    _patch_admit(monkeypatch, builds=running, previews=1, total=running)
+@pytest.mark.parametrize("cap, running, previews, admitted, code", [
+    (OK, 1, 1, True, "ok"), (ELEVATED, 0, 0, True, "ok"), (ELEVATED, 1, 0, False, "memory_elevated"),
+    (LAPTOP_IDLE, 0, 1, True, "ok"), (STALL, 0, 0, True, "ok"),
+    (STALL, 0, 1, False, "memory_critical"), (STALL, 2, 1, False, "memory_critical"),
+    (OOM, 0, 0, False, "memory_critical")])
+def test_admit_job_reads_pressure_at_lease(monkeypatch, cap, running, previews, admitted, code):
+    _patch_admit(monkeypatch, builds=running, previews=previews, total=running)
     d = admission.admit_job(_Conn(), "code.task", cap=cap)
-    assert d.admitted is admitted and (d.code == code or admitted)
+    assert d.admitted is admitted and (d.code == code or admitted), d
     if code == "memory_critical":
-        assert d.shortfall == mp.critical_words(running, 1)
+        assert d.shortfall == mp.critical_words(running, previews)
 
 
-def test_a_preview_is_refused_only_at_critical(monkeypatch):
-    monkeypatch.setattr(admission, "engine_sessions", lambda *_a: 2)
-    monkeypatch.setattr(admission, "previews_live", lambda *_a: 1)
-    assert admission.admit_preview(_Conn(), cap=OK).admitted
-    assert admission.admit_preview(_Conn(), cap=ELEVATED).admitted
-    refused = admission.admit_preview(_Conn(), cap=CRITICAL)
+def test_a_preview_follows_the_builds_rule(monkeypatch):
+    work = {"builds": 2, "previews": 1}
+    monkeypatch.setattr(admission, "engine_sessions", lambda *_a: work["builds"])
+    monkeypatch.setattr(admission, "previews_live", lambda *_a: work["previews"])
+    for cap in (OK, ELEVATED, LAPTOP_IDLE, LAPTOP_LOADED):
+        assert admission.admit_preview(_Conn(), cap=cap).admitted
+    refused = admission.admit_preview(_Conn(), cap=STALL)
     assert not refused.admitted and refused.shortfall == mp.critical_words(2, 1)
+    work.update(builds=0, previews=0)
+    assert admission.admit_preview(_Conn(), cap=STALL).admitted, "alone, one may start"
+    assert not admission.admit_preview(_Conn(), cap=OOM).admitted, "out of memory holds it"
 
 
 def test_a_refused_preview_start_makes_no_row(monkeypatch):
@@ -179,7 +256,7 @@ def test_the_queued_build_is_told_why_and_that_it_starts_by_itself(monkeypatch):
             return None
 
     monkeypatch.setattr(jobs, "emit_event", lambda *_a, **_k: None)
-    verdict = admission.decide(CRITICAL, PROFILE, in_flight=1, slots=3, running_total=1,
+    verdict = admission.decide(STALL, PROFILE, in_flight=1, slots=3, running_total=1,
                                builds_running=1)
     jobs.JobLeaseService._defer_for_host_capacity(
         None, _C(), {"id": "job_1", "project_id": "p", "kind": "code.task", "last_error": None},
@@ -208,13 +285,15 @@ def test_an_admitted_build_under_elevated_pressure_is_warned_on_its_run():
 def test_the_resources_view_says_what_admission_does(tmp_path):
     (tmp_path / "proc/pressure").mkdir(parents=True)
     (tmp_path / "proc/meminfo").write_text(
-        "MemTotal: 8000000 kB\nMemAvailable: 6000000 kB\nSwapTotal: 1048576 kB\n"
+        "MemTotal: 8000000 kB\nMemAvailable: 300000 kB\nSwapTotal: 1048576 kB\n"
         "SwapFree: 20000 kB\n")
     (tmp_path / "proc/pressure/memory").write_text(
         "some avg10=0 avg60=0 avg300=0 total=0\nfull avg10=0 avg60=0 avg300=0 total=0\n")
     out = mp.report(None, root=tmp_path)
     assert out["level"] == "critical"
-    assert out["admission"]["level"] == "critical"
+    assert out["admission"]["level"] == "critical" and out["admission"]["oom"] is True
+    assert "out of memory" in out["admission"]["does"]
+    assert out["admission"]["thresholds"]["profile"] == "8"
     assert out["admission"]["refusal"].startswith("memory critical: 0 builds/previews running")
     assert out["work"] == {"builds": 0, "previews": 0}
     assert "raise Docker's memory" in out["todo"]

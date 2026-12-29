@@ -15,6 +15,8 @@ export type ResourcesView = {
   level: PressureLevel;
   /** The level admission acts on (memory only); the overall level can be higher on findings. */
   admission: PressureLevel;
+  /** Out of memory: even a lone build waits (below critical, one may start alone). */
+  oom: boolean;
   reasons: string[];
   /** What admission control does now, in the API's words. */
   does: string | null;
@@ -64,6 +66,7 @@ export function parseResources(wire: unknown): ResourcesView | null {
   return {
     level: lvl,
     admission: level(adm.level) ?? lvl,
+    oom: adm.oom === true,
     reasons: Array.isArray(w.reasons) ? w.reasons.filter((r): r is string => typeof r === "string" && r !== "") : [],
     does: words(adm.does),
     todo: words(w.todo),
@@ -98,6 +101,7 @@ export function workWords(v: ResourcesView): string {
 
 /** The chip's few words: "Memory ok · 2 builds · 1 preview", "Holding new builds: memory critical". */
 export function chipWords(v: ResourcesView): string {
+  if (v.admission === "critical" && v.oom) return "Holding every new build: out of memory";
   if (v.admission === "critical") return "Holding new builds: memory critical";
   if (v.admission === "elevated") return "One build at a time: memory elevated";
   return `Memory ${levelWord(v.level).toLowerCase()} · ${workWords(v)}`;

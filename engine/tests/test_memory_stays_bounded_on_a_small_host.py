@@ -113,7 +113,10 @@ def _fake_root(tmp_path: Path, *, avail_kb: int, swap_free_kb: int, full60: floa
     return tmp_path
 
 
-def test_the_laptops_exhausted_swap_reads_as_critical(tmp_path):
+def test_the_laptops_exhausted_swap_is_said_but_is_not_critical(tmp_path):
+    """Swap 100% used with 2.1 GB available and no stall is history, not an OOM (recalibrated
+    2026-12-29: reading it as critical held every build on the laptop). Under the memory floor
+    with that swap, it is critical."""
     from boss_engine.services import memory_pressure as mp
 
     root = _fake_root(tmp_path, avail_kb=2241804, swap_free_kb=1160, full60=0.3)
@@ -121,9 +124,12 @@ def test_the_laptops_exhausted_swap_reads_as_critical(tmp_path):
     assert machine["SwapFree"] == 1160 * 1024 and stall["full_avg60"] == pytest.approx(0.3)
     assert container == {"current": 2777493504, "max": None, "events_max": 69, "events_oom_kill": 2}
     out = mp.verdict(machine, stall, container, idle_sessions=72)
-    assert out["level"] == "critical"
+    assert out["level"] == "elevated" and out["oom"] is False
     assert any("swap is 100% used" in r for r in out["reasons"]), out
     assert any("72 database session" in r for r in out["reasons"]), out
+    low = _fake_root(tmp_path / "low", avail_kb=300_000, swap_free_kb=1160, full60=0.3)
+    out = mp.verdict(mp.meminfo(low), mp.psi(low), mp.cgroup(low))
+    assert out["level"] == "critical" and out["oom"] is True, out
 
 
 def test_a_healthy_machine_reads_as_ok(tmp_path):
@@ -131,7 +137,7 @@ def test_a_healthy_machine_reads_as_ok(tmp_path):
 
     root = _fake_root(tmp_path, avail_kb=5_000_000, swap_free_kb=1_000_000, full60=0.0)
     assert mp.verdict(mp.meminfo(root), mp.psi(root), mp.cgroup(root)) == \
-        {"level": "ok", "reasons": []}
+        {"level": "ok", "reasons": [], "oom": False}
 
 
 def test_the_route_is_a_read_for_the_system_readers():
