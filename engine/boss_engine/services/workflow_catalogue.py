@@ -285,70 +285,70 @@ def _chain(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return steps
 
 
-#: INCREMENTAL BUILD's most increments. A bounded sequence expanded here, not a loop engine:
-#: increment k > 1 starts with a condition that asks the approved plan whether it HAS an
-#: increment k, and goes straight to the report when it does not.
-MAX_INCREMENTS = 4
+def _from_item(field: str) -> dict[str, Any]:
+    """A for_each body step's binding to its own item (`workflows._is_item_ref`,
+    `workflow_capability_runner.item_context`): the whole item at `field`."""
+    return {"from_item": field}
 
 
-def increment_brief(k: int) -> str:
-    """What the build of increment k is told, on top of the run's brief (the runner adds it
-    for a build step with `increment`)."""
-    if k == 1:
-        return ("INCREMENT 1 of the plan at the end of the PRD: build ONLY what '## Increment 1' "
-                "lists — the core of the brief, working end to end, so it can go live first. "
-                "Later increments add the rest on this branch; do not build them now.")
-    return (f"INCREMENT {k} of the plan at the end of the PRD: build ONLY what '## Increment "
-            f"{k}' lists, on top of the increments already on this branch. Keep everything "
-            "they built working; do not start later increments.")
+def _staged_build_steps() -> list[dict[str, Any]]:
+    """Plan once (`spec_review`, which parses the PRD's plan into `stage_plan` and enforces the
+    stage ceiling) → one `for_each` over `steps.spec_review.output.stage_plan.stages`, one
+    item per stage, body `stage_build → stage_review → stage_tests → stage_release →
+    stage_gate` → report → notify.
 
-
-def _increments(count: int) -> list[dict[str, Any]]:
-    """Plan → approve → for each increment: build (pass 1) → deploy; the two-pass rule adds
-    each increment's preview, More tests and Deploy again (two_pass). Every step of increment k
-    is titled "Increment k · …" and its id starts `inc{k}_`, so a run shows it as one group.
-
-    ONE BRANCH, ONE PULL REQUEST, A COMMIT SET PER INCREMENT. Increment k > 1 builds with
-    `extend` — on this run's branch, from the newest finished pass — so the increments stack.
-    Separate PRs would be stacked PRs, none reviewable or mergeable without the one before it;
-    one PR whose commits arrive increment by increment, each previewed and deployed, keeps the
-    review linear and every increment visible as it lands."""
-    steps: list[dict[str, Any]] = [
+    ONE BRANCH, ONE PULL REQUEST, A COMMIT PER STAGE. Stage k > 1 builds with `extend` — on
+    this run's branch, from the newest finished stage — so the stages stack, the same model
+    the old fixed-increment machinery used (`workflow_capability_runner._perform_capability`,
+    the `extend` branch at the `build` capability). A `stage_gate` declares
+    `retry_from: stage_build`, so re-approving it sends THIS stage back to its own build, never
+    the whole run back to stage 1 (`workflows.retry_failed_step`).
+    """
+    body = _chain([
+        {**_step("stage_build", "build", {
+            **_build_inputs(after_meeting=True),
+            "spec_markdown": _from_item("scope"),
+            "acceptance_criteria": _from_item("acceptance_tests"),
+            # EXTEND EVERY STAGE AFTER THE FIRST: stage 0's item_index is 0 (falsy — a normal
+            # build, new branch), every later stage's is >= 1 (truthy — builds on the same
+            # branch/PR as the stage before it, `workflow_capability_runner`'s `extend` model).
+            "extend": {"from_item_index": True},
+        }), "title": "Build this stage"},
+        {**_step("stage_review", "review"), "title": "Review this stage"},
+        {**_step("stage_tests", "test", {
+            "commands": _from_item("acceptance_tests"),
+        }), "title": "Run this stage's acceptance tests"},
+        {**_step("stage_release", "deploy", {
+            "run_id": _from("stage_build", "code_task_run_id"),
+            # NO DEPLOY TARGET IS NOT A FAILURE, the same rule `deploy` already applies on
+            # Easy Mode (`workflow_capability_runner.NO_HOST_WORDS`, `_somewhere_to_deploy`):
+            # a stage with nowhere to ship is skipped cleanly, visibly, and the run goes on.
+            "skip_without_host": True,
+        }, approver_role="release_manager", follows_policy=True),
+         "title": "Release this stage"},
+        {**_step("stage_gate", "release_approval", approver_role="release_manager"),
+         "title": "Approve this stage", "retry_from": "stage_build"},
+    ])
+    return [
         {**_step("meeting", "meeting", {"directive": _in("directive")}, nxt=["spec_review"]),
-         "title": "Plan the increments"},
-        {**_step("spec_review", "spec_review", nxt=["inc1_build"], approver_role="pm"),
+         "title": "Plan the stages"},
+        # `spec_review` PARSES THE PLAN ONCE (prd_stage_plan.parse_stage_plan) and enforces the
+        # ceiling (prd_stage_plan.enforce_ceiling, settings.staged_build_max_stages) — never
+        # re-parsed per stage. Its output's `stage_plan.stages` is what the for_each below
+        # goes through, one item per stage.
+        {**_step("spec_review", "spec_review", nxt=["each"], approver_role="pm"),
          "title": "Approve the plan"},
+        {
+            "id": "each", "kind": "for_each",
+            "items": "steps.spec_review.output.stage_plan.stages",
+            "concurrency": 1,
+            "body": [member["id"] for member in body],
+            "next": ["report"],
+        },
+        *body,
+        _step("report", "report", nxt=["notify"]),
+        _step("notify", "notify", _notify_inputs()),
     ]
-    for k in range(1, count + 1):
-        build_inputs = {**_build_inputs(after_meeting=True), "increment": k,
-                        **({"extend": True} if k > 1 else {})}
-        after_deploy = f"inc{k + 1}_planned" if k < count else "report"
-        if k > 1:
-            steps.append({
-                "id": f"inc{k}_planned", "kind": "condition",
-                "title": f"Increment {k} · In the plan?",
-                "expression": {"path": "steps.meeting.output.prd_markdown", "op": "contains",
-                               "value": f"## Increment {k}"},
-                "on_true": f"inc{k}_build", "on_false": f"inc{k}_not_planned", "next": [],
-            })
-            # ITS OWN "NO" STEP, not the report itself: the branch a condition does not take is
-            # marked skipped, and the report is where every path ends.
-            steps.append({"id": f"inc{k}_not_planned", "kind": "timer", "wait_seconds": 0,
-                          "binding": {}, "title": f"Increment {k} · Not in the plan",
-                          "next": ["report"]})
-        steps.append({**_step(f"inc{k}_build", "build", build_inputs,
-                              nxt=[f"inc{k}_deploy"]),
-                      "title": f"Increment {k} · Build"})
-        steps.append({**_step(f"inc{k}_deploy", "deploy",
-                              {"run_id": _from(f"inc{k}_build", "code_task_run_id")},
-                              nxt=[after_deploy], approver_role="release_manager",
-                              # "deploys them, then improves in steps": each increment goes
-                              # live as the environment's policy says, and the plan says so.
-                              follows_policy=True),
-                      "title": f"Increment {k} · Deploy"})
-    steps.append(_step("report", "report", nxt=["notify"]))
-    steps.append(_step("notify", "notify", _notify_inputs()))
-    return steps
 
 
 def _reads(*kinds: str) -> list[dict[str, str]]:
@@ -1182,17 +1182,21 @@ CATALOGUE: list[dict[str, Any]] = [
     {
         "key": "incremental_build",
         "name": "Incremental Build",
-        "description": "Builds the basics first, deploys them, then improves in steps.",
+        "description": "Builds the basics first, deploys them, then improves in stages.",
         "objective": (
-            "Ship the app in visible increments: the basics live first, then improved in steps. "
-            "The PRD MUST end with an increment plan, headed exactly '## Increment 1', "
-            "'## Increment 2', … — at most " + str(4) + " increments. Increment 1 is the core "
-            "of the brief (the smallest app a person can use end to end); each later increment "
-            "is a small set of the remaining requirements, in the order they add the most. "
-            "Each build builds only its own increment, on the branch the earlier ones left."
+            "Ship the app in visible stages: the basics live first, then improved in steps. "
+            "The PRD MUST end with a '## Plan' section naming the stages — a fenced JSON list, "
+            "'#### Stage N — title' headings with Scope, Acceptance tests and Dependencies, or "
+            "legacy '## Increment k' headings — up to the install's stage ceiling "
+            "(settings.staged_build_max_stages, 20 by default). Stage 1 is the core of the "
+            "brief (the smallest app a person can use end to end); each later stage is a small "
+            "set of the remaining requirements, in the order they add the most. Each stage "
+            "builds only its own scope, on the branch the earlier stages left, and is reviewed, "
+            "tested against its own acceptance tests, released (or skipped when there is "
+            "nowhere to deploy), and gated before the next stage starts."
         ),
         "work_class": "project.new",
-        "steps": _increments(4),
+        "steps": _staged_build_steps(),
     },
     {
         # SCAN FOR BUSINESS RULES (KNOWLEDGE_GRAPH_PRODUCT_SPEC.md §4.5). Reads code, writes no

@@ -142,6 +142,14 @@ class Settings(BaseSettings):
     # REPO BROWSE (BOSSAPP-1576, routers/repo_browse.py): a project's repository at any ref —
     # tree, file, history, blame, compare. On unless the install turns it off.
     repo_browse_enabled: bool = Field(default=True, alias="BOSS_REPO_BROWSE_ENABLED")
+    # STAGED BUILD (services/prd_stage_plan.py, workflow_catalogue.incremental_build): a PRD
+    # whose plan names 2+ stages starts one `incremental_build` run, staged by the parsed plan,
+    # instead of a single code task. Off: a staged-looking PRD falls through to today's routing
+    # (start_web_app_build / start_decomposed_build) unchanged.
+    staged_build_enabled: bool = Field(default=True, alias="BOSS_STAGED_BUILD_ENABLED")
+    # THE STAGE CEILING (prd_stage_plan.enforce_ceiling): a plan with more stages than this is
+    # refused before anything is spent, naming the ceiling, rather than built partway.
+    staged_build_max_stages: int = Field(default=20, alias="BOSS_STAGED_BUILD_MAX_STAGES", ge=1)
     backup_interval_minutes: int = Field(
         default=60, alias="BOSS_BACKUP_INTERVAL_MINUTES", ge=5, le=7 * 24 * 60
     )

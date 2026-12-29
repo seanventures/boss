@@ -253,10 +253,9 @@ CAPABILITIES: dict[str, Capability] = {
             # directly from a one-line directive has no panel behind it — but when there IS
             # one, this is the whole point of having held it.
             # `extend`: build on THIS run's branch, from its newest finished pass, as more
-            # commits on the same PR (Incremental Build's later increments). `increment`: which
-            # increment of the PRD's plan this build builds (workflow_catalogue.increment_brief).
+            # commits on the same PR (a staged build's later stages).
             optional_inputs=("acceptance_criteria", "test_commands", "task_id", "repository",
-                             "reference_links", "spec_markdown", "extend", "increment",
+                             "reference_links", "spec_markdown", "extend",
                              # `remediate`: {input, output, answer_files, validator} — the
                              # build fixes ONE input file and is held to it (input_fidelity).
                              "remediate",
