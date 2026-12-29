@@ -2,7 +2,7 @@
   "name": "@boss/api-client",
   "private": true,
   "license": "Apache-2.0",
-  "version": "1.4.0",
+  "version": "1.5.5",
   "type": "module",
   "exports": {
     ".": "./src/community.ts",

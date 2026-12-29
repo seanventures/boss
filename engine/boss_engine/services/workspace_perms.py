@@ -37,7 +37,7 @@ import os
 import shutil
 import stat
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 log = logging.getLogger("boss.workspace_perms")
 
@@ -567,6 +567,66 @@ def write_text(path: Any, content: str, *, encoding: str = "utf-8") -> None:
     with contextlib.suppress(OSError):
         if p.stat().st_uid == os.geteuid():
             os.chmod(p, (p.stat().st_mode & 0o7777) | 0o666)
+
+
+def write_bytes(path: Any, content: bytes) -> None:
+    """`write_text`'s byte-exact twin: the same EACCES retry and run-editable mode, no codec."""
+    p = Path(path)
+    try:
+        p.write_bytes(content)
+    except PermissionError:
+        make_writable(p)
+        p.write_bytes(content)
+    with contextlib.suppress(OSError):
+        if p.stat().st_uid == os.geteuid():
+            os.chmod(p, (p.stat().st_mode & 0o7777) | 0o666)
+
+
+# --- SNAPSHOT AND RESTORE ARE BYTE-EXACT ---------------------------------------------------------
+# A build snapshots files (frozen tests, implementation files around the mutation probe) and
+# writes them back. That used to be `read_text(errors="ignore")` + `write_text`: every byte that
+# is not UTF-8 was dropped and every CRLF became LF. A binary under tests/ (the vigil parquet
+# fixtures, 2026-12-28) came back as VALID UTF-8, so the diff no longer saw a binary and the
+# build's commits pushed six corrupted fixtures ("BOSS proposal update: ...parquet").
+
+def snapshot_files(root: Any, paths: Any) -> dict[str, bytes]:
+    """The exact bytes of every regular file of `paths` (relative to `root`) that exists."""
+    base = Path(root)
+    out: dict[str, bytes] = {}
+    for rel in paths or ():
+        f = base / rel
+        if f.is_file():
+            out[str(rel)] = f.read_bytes()
+    return out
+
+
+def snapshot_texts(snapshot: Mapping[str, bytes]) -> dict[str, str]:
+    """The TEXT files of a snapshot (strict UTF-8). A binary is left out: no text logic (a
+    mutation plant, a test count) ever edits one."""
+    out: dict[str, str] = {}
+    for rel, raw in snapshot.items():
+        if b"\x00" in raw:
+            continue
+        try:
+            out[rel] = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+    return out
+
+
+def restore_files(root: Any, snapshot: Mapping[str, bytes]) -> None:
+    """Put every file of `snapshot` back exactly as it was taken."""
+    base = Path(root)
+    for rel, raw in snapshot.items():
+        write_bytes(base / rel, raw)
+
+
+def read_text_or_none(path: Any) -> Optional[str]:
+    """A file's text, or None when it is missing or binary: never a lossy decode."""
+    p = Path(path)
+    if not p.is_file():
+        return None
+    return snapshot_texts({"f": p.read_bytes()}).get("f")
 
 
 def tidies_workspace(fn: Callable[..., Any]) -> Callable[..., Any]:

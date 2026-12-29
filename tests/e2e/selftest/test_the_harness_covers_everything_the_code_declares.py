@@ -15,15 +15,11 @@ import re
 from e2e.harness import discover
 
 
-def test_every_catalogue_template_the_engine_ships_is_driven():
-    """discover reads CATALOGUE from source; it must agree with the engine's own import."""
-    from boss_engine.services.workflow_catalogue import CATALOGUE
-
-    engine_keys = list(CATALOGUE.keys()) if isinstance(CATALOGUE, dict) else [
-        (entry.get("key") if isinstance(entry, dict) else getattr(entry, "key", None))
-        for entry in CATALOGUE]
-    assert discover.catalogue_keys_from_source() == engine_keys
-    assert len(engine_keys) >= 1
+# The catalogue templates are not checked here: the harness drives what the running install's
+# GET /v1/delivery-workflows/catalogue serves (discover.catalogue_from_api), never a list of its
+# own, so it cannot skip a template the engine ships. The old check compared an AST reader of
+# workflow_catalogue.py with the engine's import; the reader saw only the CATALOGUE literal (21 of
+# 28 templates: the rest are appended or extended in code) and nothing but this test used it.
 
 
 def test_every_example_directory_is_driven_and_setup_all_agrees():

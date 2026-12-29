@@ -25,6 +25,16 @@ def client():
         yield client
 
 
+@pytest.fixture(autouse=True)
+def _the_loopback_server_is_allowed(monkeypatch):
+    """These tests run BOSS's MCP client against a server on loopback. The outbound guard refuses
+    a private address unless the operator names it (BOSS_OUTBOUND_ALLOW_PRIVATE), so the test
+    names it as an install would; the guard's own refusal is engine/tests/test_outbound_guard.py."""
+    from boss_engine.services import outbound_guard
+
+    monkeypatch.setattr(outbound_guard, "_allow_entries", lambda: ["127.0.0.1", "localhost"])
+
+
 def test_requires_bridge_key_and_rejects_browser_origin(client):
     assert request(client, headers={}).status_code == 401
     assert request(client, headers={"Authorization": "Bearer wrong"}).status_code == 401

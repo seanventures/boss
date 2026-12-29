@@ -40,7 +40,11 @@ def tls_endpoint(tmp_path):
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            # A length, so a client reads the body to its end and not to the connection's close:
+            # the server closes without a TLS close_notify, which OpenSSL 3 curl (CI's) reports as
+            # "unexpected eof while reading" (exit 56).
             self.send_response(200)
+            self.send_header("Content-Length", "8")
             self.end_headers()
             self.wfile.write(b"verified")
 

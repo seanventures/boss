@@ -83,6 +83,7 @@ Every shipped agent holds the same baseline skills (`agent_baseline.BASELINE_SKI
 4. Agent-to-agent talk, plan and room (`agent_converse.py`, `conversation_spend.py`): **moved** (`answer_stream` for every seat, `decide` for the start card, both inside the conversation's envelope). See "Moved last".
 5. Focused agents (`focused_agents.py`): **moved** (`AgentService.decide` over the validated moves, not `chat`; see the table).
 6. Step recovery and the workflow agent step (`step_recovery.py`, `agent_steps.py`, `agent_loop.py`): the agent step's choice of agent is **moved**, and its loop is a worker. Step recovery is **moved** (a structured decision). See "Moved last".
+7. Metatron's streaming turn (`metatron_turns.py`, MT-10): **not moved**. It calls `create_chat_completion` with tools and runs its own tool loop. It should run through `AgentService.chat` or the kernel. It was added while `test_one_agent_pipeline.py` ran in no tier and is listed as `MIGRATE` there (2026-12-29).
 
 Each step moves its module out of `MIGRATE` in `test_one_agent_pipeline.py` and runs the battle set's scenarios for that surface. A moved module is listed in that test's `MIGRATED`, which checks that it calls `AgentService.decide` and nothing on the decision signs. `SPEAKS_THROUGH_THE_PIPELINE` checks that the conversation's seats call `answer_stream`, and `ENVELOPES` that the envelope makes no model call.
 

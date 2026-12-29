@@ -197,11 +197,20 @@ def test_checkup_treats_private_env_as_data(tmp_path: Path) -> None:
         "BOSS_DEFAULT_PROJECT_ID=boss-dogfood\n"
         f"BOSS_API_KEY=$(touch {marker})\n"
     )
+    # No Docker at all: a `docker` that is not running. With the machine's real one the
+    # checkup's disk budget (`docker system df` over every image and volume) took 107 s on a
+    # busy laptop, past the timeout; this test is about the .env, not Docker.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "docker").write_text("#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\nexit 1\n")
+    (bin_dir / "docker").chmod(0o755)
     result = subprocess.run(
         ["bash", str(ROOT / "scripts/install/checkup.sh")],
         # A stack name no install has: the checkup must never exec into this machine's own
         # running BOSS (its claim-status call there took longer than the timeout).
         env={**os.environ, "BOSS_ENV_FILE": str(env_file),
+             "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+             "HOME": str(tmp_path),
              "COMPOSE_PROJECT_NAME": "boss-checkup-test-no-such-stack"},
         cwd=tmp_path,
         capture_output=True,

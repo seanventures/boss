@@ -490,7 +490,7 @@ class World:
 
     # ── runs ──────────────────────────────────────────────────────────────────────────────────
     def start(self, content: Optional[str], title: str, *, role: str = "owner",
-              sample_input: Optional[str] = None) -> str:
+              sample_input: Optional[str] = None, target: str = TARGET) -> str:
         """Start "Onboard a config file" as a person fills its form by hand: the file, where the
         fixed file goes, a title and a sentence of their own — no example checklist, no
         acceptance criteria, not the form's example directive. A 409
@@ -501,7 +501,7 @@ class World:
             "project_id": PROJECT, "workflow_key": "onboard_config_file",
             "dedupe_key": f"onb-{secrets.token_hex(6)}",
             "input": {"title": title, "directive": DIRECTIVE, "start_from": "lumen-pay.yaml",
-                      "start_from_content": content, "target_path": TARGET}}
+                      "start_from_content": content, "target_path": target}}
         if sample_input:
             # TRY IT (the Done screen's buttons): the partner's shipped file, attached by BOSS.
             body["sample_input"], body["input"] = sample_input, {"title": title}
@@ -580,6 +580,11 @@ class World:
 TITLE = "Lumen Pay tenant onboarding"
 #: A title the rules rate tier 3 ("secret", "auth"): its build waits at its plan card.
 TIER3_TITLE = "Lumen Pay auth secret onboarding"
+#: WHERE THE HELD BUILD WRITES (G19). The person gate's tier comes from what the change touches,
+#: never the title's words: the sample repo's boss.risk.yaml declares `config/tenants/*-payments.yaml`
+#: a payments area, so this build is tier 3 and holds at its plan gate, which step 3 cancels. Still
+#: a tenant file, so the repo's gwlint validator applies exactly as in step 2.
+TIER3_TARGET = "config/tenants/lumen-pay-payments.yaml"
 PARTNER = FIXTURE / "partner"
 #: The P0 rules the partner's bad file breaks (gwlint, .boss/rulesets/northgate.yaml).
 BAD_RULES = ("no-inlined-secrets", "cors-no-wildcard-with-credentials", "no-sensitive-paths-exposed")
@@ -1146,14 +1151,20 @@ class Chain:
         try:
             f["start"] = self.w.one("SELECT now()")
             f["run"] = rid = self.w.start((PARTNER / "lumen-pay.corrected.yaml").read_text(),
-                                          TIER3_TITLE)
+                                          TIER3_TITLE, target=TIER3_TARGET)
             deadline = time.time() + RUN_TIMEOUT_S
             while time.time() < deadline:
                 held = [b for b in self.w.builds(rid) if b["status"] == "blocked"]
                 if held:
                     break
                 status, _ = self.w.steps(rid)
-                need(status not in TERMINAL, f"the run ended {status} before its build was held")
+                if status in TERMINAL:
+                    # Say how its builds ended, so a red row names the cause.
+                    seen = self.w.q("SELECT id, status, phase, "
+                                    "left(coalesce(error, ''), 240) AS error FROM code_task_runs "
+                                    "WHERE finalize_ctx->>'workflow_run_id' = :r", r=rid)
+                    need(False, f"the run ended {status} before its build was held: "
+                         + "; ".join(f"{b['id']} {b['status']}/{b['phase']} {b['error']}" for b in seen))
                 time.sleep(1)
             need(held, "no build of the run was held (blocked) to cancel")
             f["held"] = held
@@ -1167,7 +1178,7 @@ class Chain:
             f["stopped"] = f"step 3 stopped: {exc}"[:400]
 
         def builds_cancelled() -> str:
-            f3 = self.need_facts("3")
+            f3 = self.need_facts("3", "status")
             need(f3["status"] == "cancelled", f"the run reads {f3['status']} after cancel")
             left = [f"{b['id']}={b['status']}" for b in f3["builds"]
                     if b["status"] not in ("cancelled", "failed", "completed")
@@ -1176,7 +1187,7 @@ class Chain:
             return f"{len(f3['builds'])} build(s) cancelled (one was held at {f3['held'][0]['phase']})"
 
         def cards_withdrawn() -> str:
-            f3 = self.need_facts("3")
+            f3 = self.need_facts("3", "cards")
             ids = f3["cards"]
             need(ids, "the held build had no card to withdraw")
             open_ = [r["id"] for r in self.w.q("SELECT id FROM decisions WHERE id = ANY(:i) AND "

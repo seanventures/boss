@@ -419,8 +419,21 @@ def test_a_task_over_the_demo_fleet_runs_end_to_end(pg, org, vigil_store, model_
     by_step = {s["step_id"]: s for s in view["steps"]}
     collect = by_step["collect_region"]
     assert collect["regions_done"] == collect["regions_total"] == len(p.regions), collect
-    assert collect["duration_s"] is not None and collect["duration_s"] <= collect["busy_s"] + 1
-    assert collect["duration_s"] <= run_s + 1, (collect["duration_s"], run_s)
+    # Wall time is first start to last finish, and busy time is the regions' summed time, each
+    # checked against the step rows themselves. `duration_s <= busy_s + 1` was NOT a property:
+    # this driver runs the regions one tick at a time with agent jobs in between, so wall time
+    # is busy time plus the driver's gaps, which grow on a loaded host (40.8 s vs 37.8 s,
+    # 2026-12-29). Only the side-by-side workers make wall < busy, and the test has none.
+    with pg.begin() as c:
+        span = c.execute(text(
+            "SELECT min(started_at), max(completed_at), "
+            "sum(EXTRACT(EPOCH FROM completed_at - started_at)) FROM workflow_step_runs "
+            "WHERE workflow_run_id = :r AND step_id = 'collect_region'"),
+            {"r": started["workflow_run_id"]}).one()
+    assert collect["duration_s"] == pytest.approx((span[1] - span[0]).total_seconds(), abs=0.01)
+    assert collect["busy_s"] == pytest.approx(float(span[2]), abs=0.05)
+    longest = max((lane["seconds"] or 0 for lane in view["lanes"]), default=0)
+    assert longest - 0.01 <= collect["duration_s"] <= run_s + 1, (collect["duration_s"], run_s)
     # A step's spend is the run's per-step cost (every attempt), the weekly review's in render.
     vc = view["counts"]
     for sid in ("validate", "render", "root_cause"):

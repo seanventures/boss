@@ -48,8 +48,36 @@ if [[ -x "$ROOT/.venv/bin/python" ]]; then
   PYTHON_BIN="$ROOT/.venv/bin/python"
 fi
 
-export BOSS_DB_PASSWORD="${BOSS_DB_PASSWORD:-boss_local_test_pw}"
-export BOSS_TEST_PG_URL="${BOSS_TEST_PG_URL:-postgresql://boss:${BOSS_DB_PASSWORD}@127.0.0.1:55700}"
+# The test Postgres: BOSS_TEST_PG_URL when given (CI's service container), else the credentials of
+# the boss-community-db-test-1 container itself, read the way scripts/test-tier.sh reads them. A
+# guessed default password made every test error with "Could not create private schema".
+if [[ -z "${BOSS_TEST_PG_URL:-}" ]]; then
+  DBC="${BOSS_TEST_DB_CONTAINER:-boss-community-db-test-1}"
+  PGU=$(docker exec "$DBC" printenv POSTGRES_USER 2>/dev/null) || {
+    echo "no $DBC container: start the test Postgres with \`boss dev up\` (or set BOSS_TEST_PG_URL)" >&2; exit 2; }
+  PGP=$(docker exec "$DBC" printenv POSTGRES_PASSWORD)
+  PORT=$(docker port "$DBC" 5432 | head -1 | awk -F: '{print $NF}')
+  PW=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$PGP")
+  export BOSS_TEST_PG_URL="postgresql://${PGU}:${PW}@127.0.0.1:${PORT}"
+  unset PGP PW
+fi
+# ITS OWN DATABASE, boss_test_module (created when missing). Advisory locks are database-wide,
+# not per schema: on the shared boss_test a gate running beside this suite held the owner-claim
+# lock and the claim timed out (statement timeout on pg_advisory_xact_lock).
+MODULE_DB="${BOSS_MODULE_TEST_DB:-boss_test_module}"
+case "$MODULE_DB" in boss_test*) ;; *) echo "BOSS_MODULE_TEST_DB must start with boss_test" >&2; exit 2 ;; esac
+BOSS_TEST_PG_URL="$("$PYTHON_BIN" - "$MODULE_DB" <<'PY'
+import os, sys, urllib.parse
+import psycopg
+u = urllib.parse.urlsplit(os.environ["BOSS_TEST_PG_URL"])
+name = sys.argv[1]
+with psycopg.connect(f"{u.scheme}://{u.netloc}/postgres", autocommit=True) as c:
+    if not c.execute("select 1 from pg_database where datname = %s", (name,)).fetchone():
+        c.execute(f'CREATE DATABASE "{name}"')
+print(urllib.parse.urlunsplit(u._replace(path="/" + name)))
+PY
+)" || { echo "cannot reach the test Postgres or create $MODULE_DB" >&2; exit 2; }
+export BOSS_TEST_PG_URL
 export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 export PYTHONPATH="$ROOT:$ROOT/engine:$ROOT/apps/worker${PYTHONPATH:+:$PYTHONPATH}"
 

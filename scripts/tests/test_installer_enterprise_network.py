@@ -62,7 +62,10 @@ def intercepting_server(tmp_path):
 
     class Quiet(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            # An empty body WITH its length: without one the client reads to the close, which this
+            # server makes without a TLS close_notify, and OpenSSL 3 curl (CI's) fails with exit 56.
             self.send_response(200)
+            self.send_header("Content-Length", "0")
             self.end_headers()
 
         def log_message(self, *_):

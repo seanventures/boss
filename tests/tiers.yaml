@@ -18,6 +18,20 @@ P0:
     - engine/tests/test_schema_applies_clean.py
     - engine/tests/test_first_run_setup.py
     - engine/tests/test_a_fresh_install_can_press_build.py
+    # Every built-in template validates and is offered: a test fixture tripping the secret scan
+    # silently dropped transactional-email from the catalog (G13, PR #635); this file was in no
+    # tier, so CI never ran it
+    - engine/tests/templates/test_template_validator.py
+    # Every test file runs somewhere: a tier, P2's suite directories (subdirectories too), a CI
+    # job, or a reasoned line in tests/untiered.yaml (test/no-orphan-tests, 2026-12-29). The files
+    # below ran in NO tier or job before it (suite subdirectories, tools/tests, apps/runner/tests).
+    - engine/tests/test_every_test_file_runs_somewhere.py
+    - engine/tests/oidc/test_oidc_rules.py
+    - engine/tests/docs_connectors/test_redirects_never_carry_the_credential.py
+    - engine/tests/ticket_connectors/test_resolved_addresses_are_judged_and_pinned.py
+    - engine/tests/infra_plugins/test_official_manifests.py
+    - engine/tests/vigil/test_no_real_model_in_tests.py
+    - engine/tests/vigil/test_source_allowlist.py
     # Secrets never leave
     - engine/tests/test_redaction_masks_every_credential.py
     - engine/tests/test_identity_audit_redaction.py
@@ -56,6 +70,13 @@ P0:
     # Build pipeline happy path. test_code_task_service.py was an empty file (pytest
     # "no tests ran"), which the P0 gate treated as a finished run (BOSSAPP-972).
     - engine/tests/test_a_build_proves_its_app_runs.py
+    # Nothing reaches the remote before a gate decides: every push of the governed build waits
+    # for the one hold (_push_held), checked by AST; and a binary file survives a build byte-exact
+    # (the 2026-12-28 parquet fixtures were pushed corrupted through a text snapshot/restore)
+    - engine/tests/templates/test_template_gates_block_the_pr.py
+    - engine/tests/test_a_binary_file_survives_a_build_byte_exact.py
+    # The email connector's tests match the template it ships (signed unsubscribe, #635)
+    - engine/tests/templates/test_email_connector.py
     # Builds survive an api container restart (Phase 0b-A, docs/community/BUILD_RUNNER.md): the
     # restart drills on scripted engines (api restart, runner kill + resume from checkpoint,
     # sleep/lease expiry, a rejoin spends no attempt) and the build-runner service's wiring
@@ -131,6 +152,14 @@ P0:
     # restart, a lost build, an orphan left behind or one critical memory reading each fail it,
     # a reading never taken is NOT MEASURED (never a pass), and no build may reach a paid model
     - tests/soak/test_soak_harness.py
+    # The release is what it says (v1.5.0-v1.5.5 were tagged with every stamp at 1.4.0, so Helm
+    # pulled 1.4.0 images): every stamp equals VERSION, the install pages pin it, and the chart,
+    # packages and engine agree (scripts/version_stamps.py)
+    - scripts/tests/test_every_version_stamp_is_the_release.py
+    - scripts/tests/test_install_pages_name_the_latest_release.py
+    - engine/tests/test_distribution_contract.py
+    # A time-boxed cargo-deny waiver fails the build on its expiry date (metatron/deny.toml)
+    - scripts/tests/test_deny_waivers_expire.py
   api:
     - apps/api/tests/test_api_e2e_smoke.py
     # Sign-in, step-up, CSRF
@@ -167,6 +196,16 @@ P0:
     - apps/web/tests/a-deploy-is-approved-once-and-opens-its-app.test.tsx
   # The worker's lease loop (apps/worker/tests, run by no gate before R3): one lease per poll,
   # a lease outlives a stopping worker, a clean stop hands its job back
+  # The first-party MCP tools: a workstation serves only its owner, BOSS's token never reaches a
+  # search provider, host authorization, web intel and doc render stay confined
+  tools:
+    - tools/tests/test_a_workstation_serves_only_its_owner.py
+    - tools/tests/test_bosss_token_never_reaches_a_search_provider.py
+    - tools/tests/test_mcp_host_authorization.py
+    - tools/tests/test_web_intel_and_doc_render_are_confined.py
+  # boss-runner: outbox ACKs, the command journal, the token checks, the DPoP-signed push
+  runner:
+    - apps/runner/tests/test_runner_unit.py
   worker:
     - apps/worker/tests/test_a_failed_poll_never_leases_twice.py
     - apps/worker/tests/test_a_leased_job_survives_the_worker_that_held_it_stopping.py
@@ -193,6 +232,15 @@ P0:
 
 P1:
   engine:
+    # Ran in no tier before test/no-orphan-tests: templates, connectors, plugins
+    - engine/tests/templates/test_builtin_templates_apply.py
+    - engine/tests/templates/test_template_gate.py
+    - engine/tests/templates/test_template_importer.py
+    - engine/tests/templates/test_one_connector_policy.py
+    - engine/tests/templates/test_a_large_template_reaches_the_build_whole.py
+    - engine/tests/ticket_connectors/test_ticket_conformance.py
+    - engine/tests/docs_connectors/test_confluence_grants.py
+    - engine/tests/infra_plugins/test_platform_harness_on_official_plugins.py
     # What the onboarding-chain journey found (tests/e2e/gate/onboarding_chain.py).
     - engine/tests/test_what_the_onboarding_chain_journey_found.py
     - engine/tests/test_acceptance_runs_sealed_on_an_install.py

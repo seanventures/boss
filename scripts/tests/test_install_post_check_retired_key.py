@@ -93,6 +93,9 @@ def _fakes(tmp_path: Path, *, issued: str, valid: list[str], api_up: bool = True
         "FAKE_ISSUED_KEY": issued,
         "FAKE_API_UP": "1" if api_up else "0",
         "FAKE_DOCKER_CALLS": str(tmp_path / "docker-calls"),
+        # These tests are about the rollback, not the disk: the upgrade's free-space floor read
+        # the developer's real disk and refused before anything ran on a nearly full laptop.
+        "BOSS_DISK_CHECK": "off",
     }
 
 

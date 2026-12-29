@@ -81,7 +81,8 @@
 /* Rail. */
 .lx-rail { display: flex; flex-direction: column; gap: 12px; overflow: auto; min-height: 0; padding-right: 4px; }
 .lx-rail-clear { align-self: flex-start; font-size: 0.8rem; }
-.lx-rail-head { border: 0; background: none; padding: 0; color: var(--faint); font: inherit; font-size: 0.7rem; font-weight: 700; letter-spacing: 0; cursor: pointer; }
+/* A heading that folds its group is a control: at least 24px each way, or a tap misses it. */
+.lx-rail-head { align-self: flex-start; display: inline-flex; align-items: center; min-width: 24px; min-height: 24px; border: 0; background: none; padding: 0; color: var(--faint); font: inherit; font-size: 0.7rem; font-weight: 700; letter-spacing: 0; cursor: pointer; }
 .lx-rail-list { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
 .lx-rail-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .lx-rail-pick {
