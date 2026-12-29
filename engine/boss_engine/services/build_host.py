@@ -36,21 +36,33 @@ SAME lease after an API restart (X-Boss-Rejoin: `rejoin`), which spends nothing 
 Every long job kind uses this (KINDS): code.task, discovery.run, self_fix.build and
 investigation.run. quick.fix's step is only its admission answer (the quick lane's reserved slot),
 so nothing long runs in that request to move.
+
+NOTHING IN A REQUEST IS EVER A COMMAND LINE. The build host's argv is fixed (HOST_ARGV); which
+job it runs and under which lease arrive on its stdin. A request carries identifiers only (the
+job kind, its id, the lease's ids and tokens), each held to a strict pattern, and an HMAC under a
+key only the API and the runner hold (derived from the vault master key, which both containers
+mount and the shared directory never holds). The runner refuses, logs and removes any request
+that fails a check (admit_request), so a writer of the shared directory cannot start any work.
+Everything else a job needs, the build host reads from the database.
 """
 from __future__ import annotations
 
 import contextlib
 import hashlib
+import hmac
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, NamedTuple, Optional, Sequence
+
+from .log_safe import log_safe
 
 log = logging.getLogger("boss.build_host")
 
@@ -74,6 +86,17 @@ KINDS: dict[str, str] = {
 }
 _TAGS = {"code.task": "", "discovery.run": "discovery", "self_fix.build": "selffix",
          "investigation.run": "investigation"}
+
+#: THE BUILD HOST'S COMMAND LINE, fixed: no part of it ever comes from a request.
+HOST_ARGV: tuple[str, ...] = (sys.executable, "-m", "apps.api.build_host")
+
+#: What a request may carry, and nothing else: identifiers held to strict patterns.
+_KEY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,159}")
+_LEASE_VALUE_RE = re.compile(r"[A-Za-z0-9._:@+=/-]{0,256}")
+LEASE_FIELDS = ("job_id", "fencing_token", "lease_token", "worker_id")
+REQUEST_MAX_BYTES = 16 * 1024
+REQUEST_KEY_LABEL = "build-runner/request/v1"
 
 #: The runner rewrites its heartbeat (runner.json) and each live host's (<name>.alive) every
 #: tick; older than stale_seconds() they no longer say "alive". A waiting request gives up only
@@ -101,6 +124,26 @@ class BuildHostCrashed(RuntimeError):
     """The build host crashed: carries what it recorded on the run (stuck_work)."""
 
 
+class BadHostedJob(ValueError):
+    """A job id or lease that is not well formed: it never reaches a build host."""
+
+
+class RequestRefused(Exception):
+    """A request file the runner will not start (bad shape, unknown kind, forged signature)."""
+
+    def __init__(self, why: str):
+        super().__init__(why)
+        self.why = why
+
+
+class HostJob(NamedTuple):
+    """One hosted job, validated: what a build host is told on its stdin."""
+    kind: str
+    key: str
+    name: str
+    lease: dict[str, str]
+
+
 # ── mode ───────────────────────────────────────────────────────────────────────────────────
 
 
@@ -112,7 +155,7 @@ def mode() -> str:
     if raw in (DETACHED, RUNNER):
         return raw
     log.warning("BOSS_BUILD_HOST=%r is not runner, detached or off; builds run in the request",
-                raw)
+                log_safe(raw))
     return ""
 
 
@@ -145,19 +188,55 @@ def state_dir() -> Path:
     raise RuntimeError(f"no writable directory for build hosts ({', '.join(map(str, candidates))})")
 
 
-def _safe(value: str) -> str:
-    cleaned = "".join(ch for ch in str(value) if ch.isalnum() or ch in "_-")
-    if not cleaned:
-        raise ValueError("a build host needs an id")
-    return cleaned
+def _kind(kind: Any) -> str:
+    """The known kind `kind` names (the constant, never the caller's string)."""
+    for known in KINDS:
+        if kind == known:
+            return known
+    raise BadHostedJob("not a job kind that runs in a build host")
+
+
+def _key(key: Any) -> str:
+    if not isinstance(key, str) or not _KEY_RE.fullmatch(key):
+        raise BadHostedJob("a hosted job's id is letters, digits, '_' and '-' only")
+    return key
+
+
+def valid_name(name: Any) -> bool:
+    return isinstance(name, str) and bool(_NAME_RE.fullmatch(name))
 
 
 def name_for(kind: str, key: str) -> str:
     """The file name of one hosted job. A code task keeps #639's (its run id)."""
-    if kind not in KINDS:
-        raise ValueError(f"{kind} does not run in a build host")
-    tag = _TAGS[kind]
-    return f"{tag}__{_safe(key)}" if tag else _safe(key)
+    tag = _TAGS[_kind(kind)]
+    return f"{tag}__{_key(key)}" if tag else _key(key)
+
+
+def clean_lease(lease: Any, *, strict: bool = False) -> dict[str, str]:
+    """The lease's identifiers (LEASE_FIELDS), each a short token of safe characters. Other
+    fields are dropped, or refused when `strict` (a request file never holds them)."""
+    if lease is None:
+        lease = {}
+    if not isinstance(lease, dict):
+        raise BadHostedJob("a lease is an object")
+    if strict and set(lease) - set(LEASE_FIELDS):
+        raise BadHostedJob("a lease carries only " + ", ".join(LEASE_FIELDS))
+    out: dict[str, str] = {}
+    for field in LEASE_FIELDS:
+        value = lease.get(field)
+        if value is None or value == "":
+            continue
+        if not isinstance(value, str) or not _LEASE_VALUE_RE.fullmatch(value):
+            raise BadHostedJob(f"the lease's {field} is not well formed")
+        out[field] = value
+    return out
+
+
+def job_for(kind: str, key: str, lease: Any = None, *, strict: bool = False) -> HostJob:
+    """A hosted job, validated (BadHostedJob otherwise)."""
+    kind = _kind(kind)
+    key = _key(key)
+    return HostJob(kind, key, name_for(kind, key), clean_lease(lease, strict=strict))
 
 
 def parse_name(name: str) -> tuple[str, str]:
@@ -172,7 +251,8 @@ def parse_name(name: str) -> tuple[str, str]:
 
 def paths(name: str) -> dict[str, Path]:
     base = state_dir()
-    name = _safe(name)
+    if not valid_name(name):
+        raise BadHostedJob("not a build host name")
     return {"pid": base / f"{name}.pid", "result": base / f"{name}.result.json",
             "log": base / f"{name}.log", "request": base / "requests" / f"{name}.json",
             "alive": base / f"{name}.alive", "lock": base / f"{name}.lock"}
@@ -214,6 +294,72 @@ def _locked(name: str) -> Iterator[None]:
         with contextlib.suppress(OSError):
             fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
+
+
+# ── the request's signature, and the runner's admission of a request ─────────────────────
+
+
+def _request_key() -> bytes:
+    """The key only the API and the runner hold: derived from the vault master key (both
+    containers mount it; the shared directory never holds it)."""
+    from ..identity import vault
+
+    return vault.derived_key(REQUEST_KEY_LABEL)
+
+
+def _signed_body(job: HostJob) -> bytes:
+    return json.dumps({"v": 1, "kind": job.kind, "key": job.key, "name": job.name,
+                       "lease": job.lease}, sort_keys=True, separators=(",", ":")).encode()
+
+
+def sign_request(job: HostJob) -> str:
+    return hmac.new(_request_key(), _signed_body(job), hashlib.sha256).hexdigest()
+
+
+def _signature(job: HostJob) -> Optional[str]:
+    """The request's signature, or None when this process holds no key (then the job runs in
+    this container instead)."""
+    try:
+        return sign_request(job)
+    except Exception:  # noqa: BLE001 — no master key here: no runner request either
+        log.warning("build_request_unsigned name=%s — no request key in this container; the job "
+                    "runs here", log_safe(job.name), exc_info=True)
+        return None
+
+
+def admit_request(path: Path) -> tuple[HostJob, dict[str, Any]]:
+    """The runner's check of one request file: a well-formed name, a known kind, an id and lease
+    of safe identifiers, and a signature under the request key. RequestRefused otherwise."""
+    if path.is_symlink() or not path.is_file():
+        raise RequestRefused("not a regular file")
+    stem = path.stem
+    if not valid_name(stem):
+        raise RequestRefused("not a build host name")
+    try:
+        if path.stat().st_size > REQUEST_MAX_BYTES:
+            raise RequestRefused("too large")
+        request = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise RequestRefused("not readable JSON") from exc
+    if not isinstance(request, dict):
+        raise RequestRefused("not a request object")
+    try:
+        job = job_for(request.get("kind"), request.get("key"), request.get("lease"),
+                      strict=True)
+    except BadHostedJob as exc:
+        raise RequestRefused(str(exc)) from exc
+    if job.name != stem or request.get("name") != stem:
+        raise RequestRefused("its name is not its job's")
+    starts = request.get("starts", 0)
+    if not isinstance(starts, int) or isinstance(starts, bool) or not 0 <= starts <= 1000:
+        raise RequestRefused("a bad start count")
+    try:
+        want = sign_request(job)
+    except Exception as exc:  # noqa: BLE001 — no key: nothing can be admitted
+        raise RequestRefused("the runner holds no request key") from exc
+    if not hmac.compare_digest(want, str(request.get("sig") or "")):
+        raise RequestRefused("its signature is not the API's")
+    return job, request
 
 
 # ── liveness ───────────────────────────────────────────────────────────────────────────────
@@ -315,45 +461,33 @@ def status(kind: str, key: str) -> dict[str, Any]:
 # ── spawning (the API's own detached host, and the runner's) ───────────────────────────────
 
 
-def default_argv(kind_or_run_id: str, key: Optional[str] = None) -> list[str]:
-    if key is None:
-        return [sys.executable, "-m", "apps.api.build_host", str(kind_or_run_id)]
-    return [sys.executable, "-m", "apps.api.build_host", str(kind_or_run_id), str(key)]
-
-
-def argv_for(name: str) -> list[str]:
-    kind, key = parse_name(name)
-    return default_argv(key) if kind == "code.task" else default_argv(kind, key)
-
-
-def spawn(name: str, lease: Optional[dict[str, Any]] = None, *,
-          argv: Optional[list[str]] = None, boot: Optional[str] = None,
-          job_id: Optional[str] = None, fencing_token: Optional[str] = None,
-          ) -> subprocess.Popen:
-    """Start the build host of `name` in a session of its own. The lease goes on its stdin
-    (never argv or the environment, which other processes can read)."""
-    if lease is None:
-        lease = {"job_id": job_id or "", "fencing_token": fencing_token or ""}
-    files = paths(name)
+def spawn(job: HostJob, *, argv: Optional[Sequence[str]] = None,
+          boot: Optional[str] = None) -> subprocess.Popen:
+    """Start the build host of `job` in a session of its own: the FIXED argv (HOST_ARGV; tests
+    pass a stand-in), no shell, and the job and its lease on stdin (never argv or the
+    environment, which other processes can read)."""
+    files = paths(job.name)
     files["result"].unlink(missing_ok=True)
     env = dict(os.environ)
     env[ENV_CHILD] = "1"
+    command = list(HOST_ARGV if argv is None else argv)
     logf = open(files["log"], "ab")  # noqa: SIM115 — handed to the child
     try:
-        proc = subprocess.Popen(argv or argv_for(name), stdin=subprocess.PIPE, stdout=logf,
+        proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=logf,
                                 stderr=subprocess.STDOUT, start_new_session=True,
-                                close_fds=True, env=env)
+                                close_fds=True, env=env, shell=False)
     finally:
         logf.close()
-    _write_json(files["pid"], {"pid": proc.pid, "start": _start_of(proc.pid), "name": name,
-                               "boot": boot, "token": token_hash(lease), "at": time.time()})
+    _write_json(files["pid"], {"pid": proc.pid, "start": _start_of(proc.pid), "name": job.name,
+                               "boot": boot, "token": token_hash(job.lease), "at": time.time()})
     try:
         assert proc.stdin is not None
-        proc.stdin.write(json.dumps(lease).encode())
+        proc.stdin.write(json.dumps({"kind": job.kind, "key": job.key,
+                                     "lease": job.lease}).encode())
         proc.stdin.close()
     except (BrokenPipeError, OSError):
-        log.warning("build host of %s closed its stdin early", name)
-    log.info("build_host_started name=%s pid=%s", name, proc.pid)
+        log.warning("build host of %s closed its stdin early", log_safe(job.name))
+    log.info("build_host_started name=%s pid=%s", log_safe(job.name), proc.pid)
     return proc
 
 
@@ -374,17 +508,19 @@ def _note_rejoin(name: str, lease: dict[str, Any], held: str,
     if not mine or mine == held:
         return False
     log.warning("build_host_rejoined name=%s — joined under a newer lease; the attempt the "
-                "redelivery took is given back", name)
+                "redelivery took is given back", log_safe(name))
     if on_rejoin is not None:
         try:
             on_rejoin(lease)
         except Exception:  # noqa: BLE001 — a refund never stops the join
-            log.warning("could not give back the rejoined attempt of %s", name, exc_info=True)
+            log.warning("could not give back the rejoined attempt of %s", log_safe(name),
+                        exc_info=True)
     return True
 
 
-def _wait_local(name: str, proc: Optional[subprocess.Popen], lease: dict[str, Any],
-                argv: Optional[list[str]], poll_seconds: float) -> dict[str, Any]:
+def _wait_local(job: HostJob, proc: Optional[subprocess.Popen],
+                argv: Optional[Sequence[str]], poll_seconds: float) -> dict[str, Any]:
+    name = job.name
     replaced = False
     while True:
         answer = _read_result(name)
@@ -405,13 +541,13 @@ def _wait_local(name: str, proc: Optional[subprocess.Popen], lease: dict[str, An
             if replaced:
                 raise BuildHostCrashed(f"the build host of {name} ended without an answer")
             replaced = True
-            proc = spawn(name, lease, argv=argv)
+            proc = spawn(job, argv=argv)
         time.sleep(poll_seconds)
     return _crash_check(answer)
 
 
 def run_detached(run_id: str, *, job_id: Optional[str] = None,
-                 fencing_token: Optional[str] = None, argv: Optional[list[str]] = None,
+                 fencing_token: Optional[str] = None, argv: Optional[Sequence[str]] = None,
                  poll_seconds: float = POLL_SECONDS, kind: str = "code.task",
                  lease: Optional[dict[str, Any]] = None,
                  on_rejoin: Optional[Callable[[dict[str, Any]], Any]] = None) -> dict[str, Any]:
@@ -421,26 +557,29 @@ def run_detached(run_id: str, *, job_id: Optional[str] = None,
     JOINED: this waits for it and returns its answer, and never starts a second one. A joined
     host that vanished without answering is replaced once by a fresh host (the run's own claim
     and resume decide what it repeats)."""
-    lease = dict(lease or {"job_id": job_id or "", "fencing_token": fencing_token or ""})
-    name = name_for(kind, run_id)
+    job = job_for(kind, run_id, lease if lease is not None else
+                  {"job_id": job_id or "", "fencing_token": fencing_token or ""})
+    name = job.name
     proc: Optional[subprocess.Popen] = None
     with _locked(name):
         if host_alive(name) is None:
-            proc = spawn(name, lease, argv=argv)
+            proc = spawn(job, argv=argv)
         else:
             log.warning("build_host_joined name=%s — a build host is already running it; "
-                        "waiting for its answer instead of starting the build again", name)
+                        "waiting for its answer instead of starting the build again",
+                        log_safe(name))
             record = _read_json(paths(name)["pid"]) or {}
-            if _note_rejoin(name, lease, str(record.get("token") or ""), on_rejoin):
-                _write_json(paths(name)["pid"], {**record, "token": token_hash(lease)})
-    return _wait_local(name, proc, lease, argv, poll_seconds)
+            if _note_rejoin(name, job.lease, str(record.get("token") or ""), on_rejoin):
+                _write_json(paths(name)["pid"], {**record, "token": token_hash(job.lease)})
+    return _wait_local(job, proc, argv, poll_seconds)
 
 
-def _submit_to_runner(name: str, kind: str, key: str, lease: dict[str, Any],
+def _submit_to_runner(job: HostJob, sig: str,
                       on_rejoin: Optional[Callable[[dict[str, Any]], Any]],
                       *, only_join: bool) -> Optional[str]:
     """Under the job's lock: join what is there, else (unless only_join) write the request.
     Returns "joined", "submitted", or None (only_join and nothing to join)."""
+    name, lease = job.name, job.lease
     files = paths(name)
     with _locked(name):
         request = _read_json(files["request"])
@@ -449,24 +588,27 @@ def _submit_to_runner(name: str, kind: str, key: str, lease: dict[str, Any],
             if isinstance(request, dict) and _note_rejoin(
                     name, lease, str(request.get("token") or ""), on_rejoin):
                 # A build the runner has to start again runs under the job's live lease.
-                request.update({"lease": lease, "token": token_hash(lease),
-                                "rejoined_at": time.time()})
+                request.update({"kind": job.kind, "key": job.key, "name": name, "lease": lease,
+                                "token": token_hash(lease), "rejoined_at": time.time(),
+                                "sig": sig})
                 _write_json(files["request"], request)
             log.warning("build_host_joined name=%s — the build runner is already running it; "
-                        "waiting for its answer instead of starting the build again", name)
+                        "waiting for its answer instead of starting the build again",
+                        log_safe(name))
             return "joined"
         if only_join:
             return None
         files["result"].unlink(missing_ok=True)
-        _write_json(files["request"], {"kind": kind, "key": key, "name": name, "lease": lease,
-                                       "token": token_hash(lease), "at": time.time(),
-                                       "starts": 0})
-        log.info("build_host_requested name=%s — the build runner starts it", name)
+        _write_json(files["request"], {"kind": job.kind, "key": job.key, "name": name,
+                                       "lease": lease, "token": token_hash(lease),
+                                       "at": time.time(), "starts": 0, "sig": sig})
+        log.info("build_host_requested name=%s — the build runner starts it", log_safe(name))
         return "submitted"
 
 
 def _wait_runner(name: str, poll_seconds: float) -> dict[str, Any]:
     files = paths(name)
+    shown = log_safe(name)
     silent_since: Optional[float] = None
     vanished_since: Optional[float] = None
     while True:
@@ -480,7 +622,7 @@ def _wait_runner(name: str, poll_seconds: float) -> dict[str, Any]:
                 # The runner removes a request only after its answer is written.
                 vanished_since = vanished_since or now
                 if now - vanished_since > max(10.0, 5 * RUNNER_TICK_SECONDS):
-                    raise BuildHostCrashed(f"the build runner dropped {name} without an answer")
+                    raise BuildHostCrashed(f"the build runner dropped {shown} without an answer")
             else:
                 vanished_since = None
         else:
@@ -488,26 +630,30 @@ def _wait_runner(name: str, poll_seconds: float) -> dict[str, Any]:
             if now - silent_since > runner_gone_seconds():
                 raise BuildHostCrashed(
                     f"the build runner has not answered for {int(now - silent_since)} s; "
-                    f"{name} resumes from its checkpoint when the runner is back")
+                    f"{shown} resumes from its checkpoint when the runner is back")
         time.sleep(poll_seconds)
 
 
 def run_hosted(kind: str, key: str, lease: dict[str, Any], *,
-               poll_seconds: float = POLL_SECONDS, argv: Optional[list[str]] = None,
+               poll_seconds: float = POLL_SECONDS, argv: Optional[Sequence[str]] = None,
                on_rejoin: Optional[Callable[[dict[str, Any]], Any]] = None) -> dict[str, Any]:
     """Run one long job in a build host and return its answer: in the build-runner service when
-    BOSS_BUILD_HOST=runner and the runner is beating, else in this container (detached)."""
-    lease = dict(lease or {})
-    name = name_for(kind, key)
+    BOSS_BUILD_HOST=runner and the runner is beating, else in this container (detached).
+    BadHostedJob for an id or lease that is not well formed."""
+    job = job_for(kind, key, lease)
+    name = job.name
     if mode() == RUNNER:
         if runner_alive() or paths(name)["request"].exists():
-            _submit_to_runner(name, kind, key, lease, on_rejoin, only_join=False)
-            return _wait_runner(name, poll_seconds)
-        log.warning("build_runner_absent name=%s — the build-runner service is not running; "
-                    "this job runs in a build host in the api container instead, which an api "
-                    "restart would end", name)
-    return run_detached(key, kind=kind, lease=lease, argv=argv, poll_seconds=poll_seconds,
-                        on_rejoin=on_rejoin)
+            sig = _signature(job)
+            if sig is not None:
+                _submit_to_runner(job, sig, on_rejoin, only_join=False)
+                return _wait_runner(name, poll_seconds)
+        else:
+            log.warning("build_runner_absent name=%s — the build-runner service is not running; "
+                        "this job runs in a build host in the api container instead, which an "
+                        "api restart would end", log_safe(name))
+    return run_detached(job.key, kind=job.kind, lease=job.lease, argv=argv,
+                        poll_seconds=poll_seconds, on_rejoin=on_rejoin)
 
 
 def rejoin(kind: str, key: str, lease: dict[str, Any], *,
@@ -517,36 +663,47 @@ def rejoin(kind: str, key: str, lease: dict[str, Any], *,
     running or has answered, never start it. None: nothing to join (the caller says so)."""
     if not detached():
         return None
-    lease = dict(lease or {})
-    name = name_for(kind, key)
+    job = job_for(kind, key, lease)
+    name = job.name
     if mode() == RUNNER and (runner_alive() or paths(name)["request"].exists()):
-        if _submit_to_runner(name, kind, key, lease, on_rejoin, only_join=True) is None:
-            return None
-        return _wait_runner(name, poll_seconds)
+        sig = _signature(job)
+        if sig is not None:
+            if _submit_to_runner(job, sig, on_rejoin, only_join=True) is None:
+                return None
+            return _wait_runner(name, poll_seconds)
     with _locked(name):
         if host_alive(name) is None:
             answer = _read_result(name)
             return _crash_check(answer) if answer is not None else None
         record = _read_json(paths(name)["pid"]) or {}
-        _note_rejoin(name, lease, str(record.get("token") or ""), on_rejoin)
-    return _wait_local(name, None, lease, None, poll_seconds)
+        _note_rejoin(name, job.lease, str(record.get("token") or ""), on_rejoin)
+    return _wait_local(job, None, None, poll_seconds)
 
 
 # ── the build host itself ──────────────────────────────────────────────────────────────────
 
 
-def child_main(name: str, execute: Callable[..., Any],
-               on_crash: Optional[Callable[[BaseException], str]] = None,
-               stdin: Any = None, *, pass_lease: bool = False) -> int:
-    """The build host's body: read the lease from stdin, run the job, write the answer.
-    `execute(job_id, token)`, or `execute(lease)` with pass_lease."""
-    raw = (stdin or sys.stdin).read()
+def read_job(stdin: Any = None) -> HostJob:
+    """What a build host is told on its stdin ({kind, key, lease}), validated: BadHostedJob for
+    anything else. Its argv says nothing (HOST_ARGV)."""
+    raw = (stdin or sys.stdin).read(REQUEST_MAX_BYTES + 1)
+    if len(raw) > REQUEST_MAX_BYTES:
+        raise BadHostedJob("the build host's job is too large")
     try:
-        lease = json.loads(raw) if raw else {}
-    except ValueError:
-        lease = {}
-    if not isinstance(lease, dict):
-        lease = {}
+        told = json.loads(raw) if raw else None
+    except ValueError as exc:
+        raise BadHostedJob("the build host's job is not JSON") from exc
+    if not isinstance(told, dict):
+        raise BadHostedJob("the build host was not told its job")
+    return job_for(told.get("kind"), told.get("key"), told.get("lease"), strict=True)
+
+
+def child_main(job: HostJob, execute: Callable[..., Any],
+               on_crash: Optional[Callable[[BaseException], str]] = None,
+               *, pass_lease: bool = False) -> int:
+    """The build host's body: run the job (read_job), write the answer.
+    `execute(job_id, token)`, or `execute(lease)` with pass_lease."""
+    name, lease = job.name, dict(job.lease)
     try:
         if pass_lease:
             result = execute(lease)
@@ -556,7 +713,7 @@ def child_main(name: str, execute: Callable[..., Any],
     except BaseException as exc:  # noqa: BLE001 — every ending is answered
         said = on_crash(exc) if on_crash is not None else f"{type(exc).__name__}: {exc}"
         write_result(name, {"crashed": True, "said": said})
-        log.exception("build_host_crashed name=%s", name)
+        log.exception("build_host_crashed name=%s", log_safe(name))
         return 1
     write_result(name, result)
     return 0

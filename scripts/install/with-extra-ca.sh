@@ -80,7 +80,7 @@ if [ -n "${BOSS_UPSTREAM_PROXY:-}" ]; then
     *@*) _wec_warn "BOSS_UPSTREAM_PROXY contains a user name or password; ignored (use a local authenticating proxy)" ;;
     http://?*|https://?*)
       export HTTPS_PROXY="$BOSS_UPSTREAM_PROXY" https_proxy="$BOSS_UPSTREAM_PROXY"
-      _wec_np="localhost,127.0.0.1,::1,api,egress,worker,runner,db,model-gateway,kg-mcp,mcp-tools,infisical,build-services,web,registry,prometheus,grafana,mailpit,host.docker.internal"
+      _wec_np="localhost,127.0.0.1,::1,api,egress,worker,runner,db,model-gateway,kg-mcp,mcp-tools,infisical,build-services,build-runner,web,registry,prometheus,grafana,mailpit,host.docker.internal"
       [ -z "${BOSS_UPSTREAM_NO_PROXY:-}" ] || _wec_np="$_wec_np,$BOSS_UPSTREAM_NO_PROXY"
       export NO_PROXY="$_wec_np" no_proxy="$_wec_np" ;;
     *) _wec_warn "BOSS_UPSTREAM_PROXY must start with http:// or https://; ignored" ;;

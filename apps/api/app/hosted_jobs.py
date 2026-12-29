@@ -15,6 +15,7 @@ from typing import Any, Callable, Optional
 from fastapi import HTTPException
 
 from boss_engine.services import build_host
+from boss_engine.services.log_safe import log_safe
 
 LOGGER = logging.getLogger("boss.api.hosted_jobs")
 
@@ -56,8 +57,14 @@ def run(kind: str, key: str, lease: dict[str, Any], *, request: Any, engine: Any
             return inline()
         return _after(kind, key, build_host.run_hosted(kind, key, lease, on_rejoin=on_rejoin),
                       engine, settings)
+    except build_host.BadHostedJob as exc:
+        LOGGER.warning("hosted_job_refused kind=%s key=%s — %s", log_safe(kind), log_safe(key),
+                       log_safe(exc))
+        raise HTTPException(status_code=400, detail="the job's id or lease is not well formed"
+                            ) from exc
     except build_host.BuildHostCrashed as exc:
-        LOGGER.error("build_host_crashed kind=%s key=%s — %s", kind, key, exc)
+        LOGGER.error("build_host_crashed kind=%s key=%s — %s", log_safe(kind), log_safe(key),
+                     log_safe(exc))
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
@@ -70,7 +77,7 @@ def _after(kind: str, key: str, answer: Any, engine: Any, settings: Any) -> Any:
 
             start_handed_off_preview(engine, settings, key)
         except Exception:  # noqa: BLE001 — a preview never changes the build's answer
-            LOGGER.warning("handed-off preview of %s not started", key, exc_info=True)
+            LOGGER.warning("handed-off preview of %s not started", log_safe(key), exc_info=True)
     return answer
 
 

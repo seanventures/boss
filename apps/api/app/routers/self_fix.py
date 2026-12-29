@@ -424,11 +424,12 @@ def build_self_fix_router(
                                                   lease_token=payload.lease_token,
                                                   note=payload.note or "")
 
-        # A self-fix is a build: it runs in the build runner (build_host, Phase 0b-A).
+        # A self-fix is a build: it runs in the build runner (build_host, Phase 0b-A). The
+        # request carries identifiers only; the build host reads the note from the job.
         return hosted_jobs.run(
             "self_fix.build", self_fix_id,
             {"job_id": payload.job_id, "worker_id": payload.worker_id,
-             "lease_token": payload.lease_token, "note": payload.note or ""},
+             "lease_token": payload.lease_token},
             request=request, engine=engine, settings=settings(), inline=inline)
 
     return router

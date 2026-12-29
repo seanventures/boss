@@ -9080,12 +9080,14 @@ def run_investigation_endpoint(investigation_id: str, request: Request,
 
     with background():
         with begin(engine) as connection:
-            project_id = connection.execute(
-                text("SELECT project_id FROM investigations WHERE id = :investigation_id"),
+            found = connection.execute(
+                text("SELECT id, project_id FROM investigations WHERE id = :investigation_id"),
                 {"investigation_id": investigation_id},
-            ).scalar_one_or_none()
-            if project_id is None:
-                return {"ok": False, "error": f"no such investigation: {investigation_id}"}
+            ).mappings().first()
+            if found is None:
+                return {"ok": False, "error": "no such investigation"}
+            # From here on the id is the database's, not the path's.
+            investigation_id, project_id = str(found["id"]), found["project_id"]
             actor = current_api_principal.get() or "system"
             require_project_actor(connection, project_id, actor, "workflow_execute")
             lease = ({"job_id": payload.job_id, "worker_id": payload.worker_id,

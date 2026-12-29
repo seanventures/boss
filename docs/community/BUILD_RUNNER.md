@@ -16,6 +16,15 @@ the same image but a different command (`python -m apps.api.build_runner`).
   host is alive.
 - The build host writes its answer into the shared folder, and the api returns it to the worker.
 
+A request holds identifiers only: the job kind, the job's id, and the lease's ids and tokens. The
+api signs each request with a key derived from the vault master key, which both containers mount
+and the shared folder never holds. The runner checks every request before it starts anything:
+the name, the kind, the patterns of the id and lease, and the signature. It refuses, logs and
+removes any request that fails a check (`build_request_refused` in its log), so whoever can write
+to the folder still can't start work. The build host's command line is fixed
+(`python -m apps.api.build_host`). The job reaches it on stdin, and anything else the job needs,
+such as a self-fix's note, comes from the database.
+
 The api is still the control plane. Admission and leases work as before, and so do the stage
 protocol and the run's claim.
 

@@ -63,6 +63,7 @@ from sqlalchemy import text as sql
 
 from ..config import Settings
 from .core import create_blocking_decision, emit_event
+from .log_safe import log_safe
 
 _log = logging.getLogger(__name__)
 
@@ -1016,8 +1017,12 @@ def run_investigation(engine, settings: Settings, *, investigation_id: str,
             try:
                 JobLeaseService(settings).require_active_lease(
                     c, str(lease["worker_id"]), str(lease["job_id"]), str(lease["lease_token"]))
-            except LeaseNotFoundError as error:
-                return {"ok": False, "status": "stopped", "error": f"lease: {error}"}
+            except LeaseNotFoundError:
+                # Fixed words: the exception's text is not handed to the caller.
+                _log.info("investigation %s: the worker no longer holds its lease",
+                          log_safe(investigation_id))
+                return {"ok": False, "status": "stopped",
+                        "error": "lease: this worker no longer holds the investigation's job"}
         c.execute(sql("UPDATE investigations SET status = 'running', started_at = now(), "
                       "updated_at = now() WHERE id = :i"), {"i": investigation_id})
 

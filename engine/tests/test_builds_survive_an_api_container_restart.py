@@ -21,6 +21,7 @@ process running build_host.run_hosted. No model, no database, no Docker: seconds
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import signal
@@ -42,7 +43,7 @@ import json, os, sys, time
 sys.path.insert(0, {engine!r})
 from boss_engine.services import build_host
 
-name = sys.argv[1]
+job = build_host.read_job()   # the job arrives on stdin; argv says nothing
 base = os.environ["BOSS_BUILD_HOST_DIR"]
 with open(os.path.join(base, "starts"), "a") as fh:
     fh.write("started\\n")
@@ -63,7 +64,7 @@ def execute(lease):
             fh.write(f"{{step}} {{lease.get('fencing_token')}}\\n")
     return {{"status": "completed", "done": True, "job_id": lease.get("job_id")}}
 
-raise SystemExit(build_host.child_main(name, execute, pass_lease=True))
+raise SystemExit(build_host.child_main(job, execute, pass_lease=True))
 """
 
 RUNNER = """
@@ -71,7 +72,7 @@ import signal, sys
 sys.path.insert(0, {engine!r})
 from boss_engine.services import build_runner
 fake = {fake!r}
-runner = build_runner.Runner(argv_for=lambda name: [sys.executable, fake, name], tick=0.1)
+runner = build_runner.Runner(argv=[sys.executable, fake], tick=0.1)
 signal.signal(signal.SIGTERM, lambda *_: runner.stop.set())
 runner.serve()
 """
@@ -88,8 +89,23 @@ print(json.dumps({{"answer": answer, "refunds": refunds}}))
 """
 
 
+TEST_MASTER_KEY = base64.b64encode(b"k" * 32).decode()
+
+
 @pytest.fixture
-def drill(tmp_path, monkeypatch):
+def request_key(monkeypatch):
+    """The vault master key the API and the runner both hold (the request key derives from it)."""
+    from boss_engine.identity import vault
+
+    monkeypatch.delenv("BOSS_MASTER_KEY_FILE", raising=False)
+    monkeypatch.setenv("BOSS_MASTER_KEY", TEST_MASTER_KEY)
+    vault.reset_master_key_cache()
+    yield
+    vault.reset_master_key_cache()
+
+
+@pytest.fixture
+def drill(tmp_path, monkeypatch, request_key):
     monkeypatch.setenv("BOSS_BUILD_HOST_DIR", str(tmp_path))
     monkeypatch.setenv("BOSS_BUILD_HOST", "runner")
     monkeypatch.setenv("BOSS_BUILD_RUNNER_STALE_SECONDS", "1")
@@ -282,7 +298,7 @@ def test_without_a_running_runner_the_build_runs_in_the_api_container(drill, mon
     fake = drill.base / "fake_build.py"
     answer = build_host.run_hosted("code.task", "crun_drill_fallback", LEASE_1,
                                    poll_seconds=0.05,
-                                   argv=[sys.executable, str(fake), "crun_drill_fallback"])
+                                   argv=[sys.executable, str(fake)])
     assert answer["status"] == "completed"
     record = json.loads(build_host.paths("crun_drill_fallback")["pid"].read_text())
     assert record.get("boot") is None          # started here, not by a runner

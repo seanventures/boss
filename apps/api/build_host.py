@@ -1,9 +1,11 @@
 """The build host of one long job (boss_engine.services.build_host, G18 / Phase 0b-A).
 
-    python -m apps.api.build_host <run_id>              a code task (#639's form)
-    python -m apps.api.build_host <kind> <id>           code.task, discovery.run,
-                                                        self_fix.build, investigation.run
-    (the lease arrives as JSON on stdin)
+    python -m apps.api.build_host       (a FIXED command line: no argument at all)
+
+The job arrives as JSON on stdin, {kind, key, lease}: one of code.task, discovery.run,
+self_fix.build or investigation.run, its id and the lease's identifiers, each validated
+(build_host.read_job). Nothing else comes from the caller: what the job needs beyond that (a
+self-fix's note) is read from the database.
 
 Started by the build-runner service (BOSS_BUILD_HOST=runner) or by the API itself
 (BOSS_BUILD_HOST=detached), in a session of its own, so neither an API worker kill nor an api
@@ -42,12 +44,13 @@ def _executor(kind: str, key: str, engine: Any, settings: Any):
     def self_fix(lease: dict) -> Any:
         from boss_engine.services import self_fix_build
 
+        note = _self_fix_note(engine, str(lease.get("job_id") or ""))
         with background():
             return self_fix_build.execute_job(engine, settings, self_fix_id=key,
                                               job_id=lease.get("job_id"),
                                               worker_id=lease.get("worker_id"),
                                               lease_token=lease.get("lease_token"),
-                                              note=lease.get("note") or "")
+                                              note=note)
 
     def investigation(lease: dict) -> Any:
         from boss_engine.services.debug_session import run_investigation
@@ -62,17 +65,34 @@ def _executor(kind: str, key: str, engine: Any, settings: Any):
             "investigation.run": investigation}[kind]
 
 
+def _self_fix_note(engine: Any, job_id: str) -> str:
+    """The operator's note of a self-fix build, from its job (never from the request)."""
+    if not job_id:
+        return ""
+    from sqlalchemy import text
+
+    from boss_engine.db import begin
+
+    with begin(engine) as connection:
+        note = connection.execute(
+            text("SELECT payload->>'note' FROM jobs WHERE id = :id AND kind = 'self_fix.build'"),
+            {"id": job_id}).scalar_one_or_none()
+    return str(note or "")
+
+
 def main(argv: list[str] | None = None) -> int:
     from boss_engine.services import build_host
 
-    args = [a.strip() for a in (sys.argv[1:] if argv is None else argv)]
-    if len(args) == 1 and args[0]:
-        kind, key = "code.task", args[0]
-    elif len(args) == 2 and args[0] in build_host.KINDS and args[1]:
-        kind, key = args
-    else:
-        print("usage: python -m apps.api.build_host <run_id> | <kind> <id>", file=sys.stderr)
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args:
+        print("usage: python -m apps.api.build_host  (the job arrives on stdin)", file=sys.stderr)
         return 2
+    try:
+        job = build_host.read_job(sys.stdin)
+    except build_host.BadHostedJob as exc:
+        print(f"build host refused its job: {exc}", file=sys.stderr)
+        return 2
+    kind, key = job.kind, job.key
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -99,9 +119,8 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # noqa: BLE001 — the crash is still answered
             return f"{type(exc).__name__}: {exc}"
 
-    return build_host.child_main(build_host.name_for(kind, key),
-                                 _executor(kind, key, engine, settings), on_crash=on_crash,
-                                 pass_lease=True)
+    return build_host.child_main(job, _executor(kind, key, engine, settings),
+                                 on_crash=on_crash, pass_lease=True)
 
 
 if __name__ == "__main__":

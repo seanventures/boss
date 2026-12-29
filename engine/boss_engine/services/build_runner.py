@@ -6,7 +6,11 @@ port: it watches the directory it shares with the API (build_host.state_dir()) a
 
   * beats `runner.json` ({boot, pid, at, draining, running}), which is how the API knows it is
     there (build_host.runner_alive);
-  * starts a build host (`python -m apps.api.build_host <kind> <id>`, in a session of its own)
+  * ADMITS each request first (build_host.admit_request): a well-formed name, a known kind,
+    identifiers only, and the API's signature. Anything else is refused, logged and removed:
+    a writer of the shared directory cannot start any work;
+  * starts a build host (`python -m apps.api.build_host`, a FIXED argv: the job and its lease go
+    on its stdin; no shell, no request field on the command line) in a session of its own
     for every REQUEST that has no live host and no answer yet, including the requests a
     previous boot of the runner left unfinished: a killed runner RESUMES its builds on restart,
     from the run's checkpoints (run_code_task's claim and resume decide what is repeated);
@@ -30,9 +34,10 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Optional, Sequence
 
 from . import build_host
+from .log_safe import log_safe
 
 log = logging.getLogger("boss.build_runner")
 
@@ -40,11 +45,12 @@ MAX_STARTS = 3
 
 
 class Runner:
-    def __init__(self, *, argv_for: Optional[Callable[[str], list[str]]] = None,
+    def __init__(self, *, argv: Optional[Sequence[str]] = None,
                  tick: float = build_host.RUNNER_TICK_SECONDS):
         self.boot = uuid.uuid4().hex[:12]
         self.tick = tick
-        self.argv_for = argv_for or build_host.argv_for
+        # The build host's command line: fixed (tests pass a stand-in), never from a request.
+        self.argv = list(build_host.HOST_ARGV if argv is None else argv)
         self.children: dict[str, subprocess.Popen] = {}
         self.stop = threading.Event()
         self.base = build_host.state_dir()
@@ -99,10 +105,20 @@ class Runner:
                     "said": (f"the build host of {name} exited ({code}) without an answer "
                              f"(killed or out of memory?); its log is "
                              f"{build_host.paths(name)['log']}")})
-            log.info("build_host_ended name=%s code=%s", name, code)
+            log.info("build_host_ended name=%s code=%s", log_safe(name), code)
             self._finish(name)
 
-    def start(self, name: str, request: dict[str, Any]) -> None:
+    def refuse(self, path: Path, refused: build_host.RequestRefused) -> None:
+        """A request that failed admission: logged and removed, never started."""
+        log.warning("build_request_refused file=%s — %s; it is removed, nothing is started",
+                    log_safe(path.name), log_safe(refused.why))
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            log.warning("could not remove the refused request %s", log_safe(path.name))
+
+    def start(self, job: build_host.HostJob, request: dict[str, Any]) -> None:
+        name = job.name
         starts = int(request.get("starts") or 0) + 1
         if starts > MAX_STARTS:
             build_host.write_result(name, {
@@ -116,33 +132,35 @@ class Runner:
         build_host._write_json(build_host.paths(name)["request"], request)
         if starts > 1:
             log.warning("build_host_resumed name=%s start=%d — a previous runner ended before "
-                        "it answered; it resumes from its checkpoint", name, starts)
-        proc = build_host.spawn(name, dict(request.get("lease") or {}),
-                                argv=self.argv_for(name), boot=self.boot)
+                        "it answered; it resumes from its checkpoint", log_safe(name), starts)
+        proc = build_host.spawn(job, argv=self.argv, boot=self.boot)
         self.children[name] = proc
 
     def step(self) -> None:
         self.reap()
         draining = self.draining()
         for path in self.requests():
-            name = path.stem
-            files = build_host.paths(name)
-            if name in self.children:
-                build_host._write_json(files["alive"], {"boot": self.boot, "at": time.time(),
-                                                        "pid": self.children[name].pid})
+            if path.stem in self.children:
+                name = path.stem
+                build_host._write_json(build_host.paths(name)["alive"], {
+                    "boot": self.boot, "at": time.time(), "pid": self.children[name].pid})
                 continue
+            try:
+                job, request = build_host.admit_request(path)
+            except build_host.RequestRefused as refused:
+                self.refuse(path, refused)
+                continue
+            name = job.name
+            files = build_host.paths(name)
             if files["result"].exists():
                 self._finish(name)       # answered (by a host a previous runner started)
                 continue
             if draining:
                 continue
-            request = build_host._read_json(path)
-            if not isinstance(request, dict):
-                continue
             try:
-                self.start(name, request)
+                self.start(job, request)
             except Exception:  # noqa: BLE001 — one bad request never stops the others
-                log.exception("build_host_start_failed name=%s", name)
+                log.exception("build_host_start_failed name=%s", log_safe(name))
                 build_host.write_result(name, {"crashed": True,
                                                "said": f"the build runner could not start {name}"})
                 self._finish(name)
@@ -166,7 +184,8 @@ class Runner:
 
 def state() -> dict[str, Any]:
     beat = build_host.runner_state()
-    pending = sorted(p.stem for p in (build_host.state_dir() / "requests").glob("*.json")) \
+    pending = sorted(p.stem for p in (build_host.state_dir() / "requests").glob("*.json")
+                     if build_host.valid_name(p.stem)) \
         if (build_host.state_dir() / "requests").exists() else []
     running = [n for n in pending if build_host.remote_alive(n)]
     return {"alive": build_host.runner_alive(), "boot": beat.get("boot"),
