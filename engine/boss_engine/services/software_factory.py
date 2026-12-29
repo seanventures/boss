@@ -137,6 +137,15 @@ def commit_change(github: Any, branch: str, files: list[tuple[str, Any]], messag
     files = [(str(p), c) for p, c in files]
     if not files:
         return []
+    # A BINARY IS NEVER COMMITTED AS TEXT (2026-12-28: six parquet fixtures pushed as
+    # "BOSS proposal update" with every non-UTF-8 byte dropped). Text content with a NUL byte
+    # is a binary that went through a text codec: refused before ANY file of the change lands.
+    _binary = [p for p, c in files if isinstance(c, str) and "\x00" in c]
+    if _binary:
+        raise RuntimeError(
+            f"Refused to commit {', '.join(_binary[:5])}: binary content (a NUL byte) arrived as "
+            "text, so writing it would corrupt the file. BOSS carries text files only; the "
+            "file stays as it is on the branch.")
     # LESSON IDS NEVER LAND IN CODE (remediation_guards): an id a builder copied from "Learned
     # so far" into a comment is removed from the lines this commit adds.
     files = [(p, _without_lesson_ids(github, branch, p, c)) for p, c in files]

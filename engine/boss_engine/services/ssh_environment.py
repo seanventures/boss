@@ -566,7 +566,10 @@ echo BOSS_PROVISIONED
                     if handle is None:
                         continue
                     try:
-                        contents[name] = handle.read().decode("utf-8", errors="strict")
+                        raw = handle.read()
+                        if b"\x00" in raw:
+                            continue  # a NUL byte: binary, even when it is valid UTF-8
+                        contents[name] = raw.decode("utf-8", errors="strict")
                     except UnicodeDecodeError:
                         continue  # binary — same local-sandbox rule
         changes: list[FileChange] = []

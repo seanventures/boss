@@ -69,12 +69,20 @@ def test_a_boss_side_write_retries_after_eacces(ws):
     assert f.read_text() == "restored\n"
 
 
+def test_a_byte_exact_restore_retries_after_eacces(ws):
+    f = _read_only_copy(ws)
+    workspace_perms.restore_files(ws, {str(f.relative_to(ws)): b"restored\r\n\x00"})
+    assert f.read_bytes() == b"restored\r\n\x00"
+
+
 def test_the_mutation_restore_goes_through_the_retrying_write():
     from boss_engine.services import governed_code_task_service as g
 
     src = inspect.getsource(g)
     assert "(root / p).write_text(" not in src
-    assert "_ws_write(root / p, content)" in src
+    # Byte-exact since 2026-12-29 (test_a_binary_file_survives_a_build_byte_exact): the restore
+    # is workspace_perms.restore_files, whose write_bytes retries after EACCES like write_text.
+    assert "_bytes_restore(root, orig_raw)" in src
 
 
 def test_every_agent_tidies_the_workspace_after_its_turn():
