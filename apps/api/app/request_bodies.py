@@ -7,9 +7,10 @@ adding OpenAPI field types does not move those rules or drop existing inputs.
 
 from __future__ import annotations
 
-from typing import Any
+import difflib
+from typing import Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field, SkipValidation
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation, model_validator
 
 
 class OpenRequestBody(BaseModel):
@@ -17,6 +18,46 @@ class OpenRequestBody(BaseModel):
 
     def payload(self) -> dict[str, Any]:
         return self.model_dump(by_alias=True, exclude_unset=True, warnings=False)
+
+
+class StrictRequestBody(OpenRequestBody):
+    """A body whose unknown fields are REFUSED, naming the field the caller meant (422).
+
+    G28 (marquee-retail 2026-12-27): `POST /v1/code-tasks/{id}/retry` took a free dict and read
+    `fix_note`; a caller's `note` was silently ignored on two retries (crun_75eba294,
+    crun_37d160e3), so the operator's fix never reached the build. A guidance field that is
+    misspelt is a dropped instruction, so these bodies refuse it out loud."""
+
+    model_config = ConfigDict(extra="forbid")
+    #: A field callers send by mistake -> the field this endpoint takes.
+    FIELD_HINTS: ClassVar[dict[str, str]] = {}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_unknown_fields(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        known: set[str] = set()
+        for name, field in cls.model_fields.items():
+            known.add(name)
+            if field.alias:
+                known.add(field.alias)
+        unknown = [str(k) for k in data if k not in known]
+        if unknown:
+            raise ValueError("; ".join(unknown_field_words(cls, k, known) for k in unknown))
+        return data
+
+
+def unknown_field_words(cls: type, key: str, known: set[str]) -> str:
+    """"unknown field 'note': this endpoint takes 'fix_note'" — the expected name, always."""
+    meant = getattr(cls, "FIELD_HINTS", {}).get(key)
+    if not meant:
+        close = difflib.get_close_matches(key, sorted(known), n=1, cutoff=0.6)
+        meant = close[0] if close else None
+    if meant:
+        return f"unknown field '{key}': this endpoint takes '{meant}' (nothing was done)"
+    return (f"unknown field '{key}': this endpoint takes only "
+            + ", ".join(f"'{k}'" for k in sorted(known)) + " (nothing was done)")
 
 
 class ProjectBody(OpenRequestBody):
@@ -64,11 +105,32 @@ class CodeTaskFollowUpBody(OpenRequestBody):
     replaces: list[str] | None = None
 
 
-class CodeTaskSteerBody(OpenRequestBody):
-    model_config = ConfigDict(json_schema_extra={"required": ["guidance", "actor"]})
+class CodeTaskSteerBody(StrictRequestBody):
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"required": ["guidance", "actor"]})
+    FIELD_HINTS: ClassVar[dict[str, str]] = {
+        "message": "guidance", "note": "guidance", "fix_note": "guidance", "text": "guidance",
+        "steer": "guidance", "instructions": "guidance"}
 
     guidance: str | None = None
     actor: str | None = None
+
+
+class CodeTaskRetryBody(StrictRequestBody):
+    """POST /v1/code-tasks/{id}/retry. `continue_as_new` continues a lineage that reached its
+    retry ceiling as a new build on the same branch, its history carried over."""
+
+    model_config = ConfigDict(extra="forbid", json_schema_extra={"required": ["actor"]})
+    FIELD_HINTS: ClassVar[dict[str, str]] = {
+        "note": "fix_note", "guidance": "fix_note", "message": "fix_note", "steer": "fix_note",
+        "instructions": "fix_note", "fixnote": "fix_note", "ceiling": "attempt_ceiling",
+        "continue": "continue_as_new"}
+
+    actor: str | None = None
+    fix_note: str | None = None
+    profile: str | None = None
+    repair_retries: int | None = None
+    attempt_ceiling: int | None = None
+    continue_as_new: bool | None = None
 
 
 class CodeTaskFeedbackBody(OpenRequestBody):

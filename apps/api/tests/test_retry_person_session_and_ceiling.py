@@ -100,8 +100,10 @@ def test_retry_by_person_requires_direct_human_session_and_bounds_attempt_ceilin
             f"/v1/code-tasks/{r4}/retry",
             json={"actor": alice.id, "fix_note": "retry anyway", "attempt_ceiling": 99},
         )
-    assert capped.status_code == 404, capped.text
+    # The ceiling is a next step, not a dead end: 409 naming "continue as a new build".
+    assert capped.status_code == 409, capped.text
     assert "retry ceiling reached" in capped.text
+    assert capped.json()["detail"]["continue"]["action"] == "continue_as_new"
 
     # 5. Direct human session CAN retry attempt 3 with explicit attempt_ceiling <= 20.
     with world.acting_as(world.ctx(alice)):

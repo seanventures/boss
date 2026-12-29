@@ -576,6 +576,59 @@ def _delivery_workflow_needs(connection: Any, project_id: str, task_id: Optional
         return [], frozenset(), []
 
 
+def _carry_plan_scope(connection, run_finalize: dict, instructions: Any = "") -> None:
+    """Set finalize_ctx.planned_components / instructed_removals from the parent run (its own
+    carried list, its design's work packages and plan) and the person's brief. Never raises."""
+    from . import build_coverage
+
+    try:
+        parent_id = str(run_finalize.get("parent_run_id") or run_finalize.get("deferred_from_run")
+                        or "").strip()
+        parent = None
+        if parent_id and connection is not None and hasattr(connection, "execute") \
+                and not hasattr(connection, "get_run"):
+            with connection.begin_nested():
+                parent = connection.execute(sql(
+                    "SELECT finalize_ctx, state FROM code_task_runs WHERE id = :r"),
+                    {"r": parent_id}).mappings().first()
+        pf = _json_obj((parent or {}).get("finalize_ctx")) if parent else {}
+        ps = _json_obj((parent or {}).get("state")) if parent else {}
+        design = ps.get("design") if isinstance(ps.get("design"), dict) else None
+        pd = pf.get("parent_design") if isinstance(pf.get("parent_design"), dict) else {}
+        planned = build_coverage.planned_components(
+            design, carried=list(run_finalize.get(build_coverage.KEY) or [])
+            + list(pf.get(build_coverage.KEY) or []),
+            extra_text=str((pd or {}).get("plan") or ""))
+        if planned:
+            run_finalize[build_coverage.KEY] = planned
+        removals = list(run_finalize.get(build_coverage.REMOVALS_KEY) or [])
+        for r in list(pf.get(build_coverage.REMOVALS_KEY) or []):
+            if r not in removals:
+                removals.append(r)
+        if not run_finalize.get("instructions_are_findings"):
+            from .input_fidelity import person_brief
+
+            # The PERSON'S brief only: never the findings an iteration appends to it (an
+            # operator's retry note adds its removals in retry_code_task).
+            brief = str(instructions or "").split("\n\n=== ITERATION FEEDBACK")[0]
+            for r in build_coverage.removal_targets(person_brief(brief)):
+                if r not in removals:
+                    removals.append(r)
+        if removals:
+            run_finalize[build_coverage.REMOVALS_KEY] = removals[:20]
+    except Exception:  # noqa: BLE001 — a scope that cannot be carried never blocks the start
+        logger.debug("plan scope not carried", exc_info=True)
+
+
+def _json_obj(value: Any) -> dict:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value or "{}")
+        except ValueError:
+            return {}
+    return dict(value) if isinstance(value, dict) else {}
+
+
 def start_code_task(
     connection, *, project_id: str, task_id: Optional[str], title: str,
     instructions: str, acceptance_criteria: list[str], test_commands: list[str],
@@ -902,6 +955,11 @@ def start_code_task(
     if simulated:
         run_finalize["simulated"] = True
         run_finalize["fixture"] = True
+    if not simulated:
+        # THE APPROVED PLAN FOLLOWS THE WORK (build_coverage, G20): every retry, follow-up and
+        # extend of a lineage is held to the packages its plan listed, and to the files a person
+        # said to remove — a follow-up "scoped to the findings" never drops a planned package.
+        _carry_plan_scope(connection, run_finalize, instructions)
     if identity_acting is None and authority_gap:
         # Read back by the refusal (authority_refusal_words): the blocked follow-up or BOSS's
         # retry (an agent under the install key) names the grant that is missing rather than
@@ -1996,6 +2054,29 @@ class RetryRefused(ValueError):
     """A retry that would spend a governed attempt for nothing. The message says what to do."""
 
 
+#: finalize_ctx key: the attempt number the lineage's retry ceiling counts from.
+CEILING_BASE_KEY = "ceiling_base"
+
+
+class RetryCeilingReached(RetryRefused):
+    """The lineage made as many attempts as its caller allows. NOT a dead end: `offer` is the
+    next step — continue it as a new build on the same branch, its history carried over."""
+
+    def __init__(self, message: str, *, run_id: str = "", root: str = "", attempts: int = 0):
+        super().__init__(message)
+        self.run_id, self.root, self.attempts = run_id, root, attempts
+
+    @property
+    def offer(self) -> dict:
+        return {"action": "continue_as_new",
+                "label": "Continue as a new build on this branch",
+                "method": "POST", "href": f"/v1/code-tasks/{self.run_id}/retry",
+                "body": {"continue_as_new": True, "fix_note": "<what to change, optional>"},
+                "branch": f"boss/code/{self.root}" if self.root else None,
+                "attempts_so_far": self.attempts,
+                "keeps": "the branch, its pull request and the lineage's history"}
+
+
 def refuse_finished_retry(prev: dict, fix_note: str = "") -> None:
     """Refuse a blind retry of a build that finished cleanly.
 
@@ -2020,10 +2101,16 @@ def refuse_finished_retry(prev: dict, fix_note: str = "") -> None:
         )
     if str(prev.get("status") or "") != "completed" or note:
         return
-    if fctx.get("advisory_failing_gates") or fctx.get("failing_gates"):
+    # ONE SOURCE FOR THE VERDICT (gate_truth, G22): a completed build with ANY recorded failing
+    # gate — its checks-failing PR, its dissent, its advisory findings — is a repair to retry,
+    # never "passed its gates".
+    from . import gate_truth
+
+    said = gate_truth.passed_words(prev)
+    if said is None:
         return
     raise RetryRefused(
-        "This build already completed and passed its gates, so a retry would spend a new "
+        f"This build already completed and {said}, so a retry would spend a new "
         "governed attempt re-doing finished work. To change the app, use 'Change this app' "
         "(extend_code_task); to rebuild anyway, retry with a note saying why."
     )
@@ -2300,9 +2387,12 @@ def redeliver_code_task(engine, settings: Settings, run_id: str, *, automatic: b
             reason=f"deliver {run_id[:12]}: push and pull request only", expires_in_minutes=15)
         _build_budget.bind(c, run_id, None)
         _set_phase(c, run_id, "opening_pr")
+        from . import gate_truth as _gate_truth
+
         emit_event(c, project_id, "code_task.delivery_retried", "boss", "code_task_run", run_id,
                    {"files": len(files), "automatic": automatic,
-                    "why": "the build passed its gates; only the push and the pull request run"})
+                    "why": ("the build " + (_gate_truth.passed_words(run) or "finished its gates")
+                            + "; only the push and the pull request run")})
         pr_base = _build_base.pr_base_for_run(c, run, getattr(sf, "github", None))
     proposal = sf.propose_pull_request(
         None, project_id, run.get("task_id"), reservation_id=reservation.get("reservation_id"),
@@ -2394,6 +2484,9 @@ def retry_code_task(
     after_update: bool = False,
     auto_retry_attempt: Optional[int] = None,
     run_after_seconds: int = 0,
+    continue_as_new: bool = False,
+    fix_queue: Optional[dict] = None,
+    stage_budget_minutes: Optional[float] = None,
 ) -> dict:
     """Resume a failed/blocked code task as a NEW attempt in the same lineage — carrying the prior
     attempt's findings forward as explicit feedback so the agent fixes the identified issues instead
@@ -2493,14 +2586,19 @@ def retry_code_task(
     #
     # `attempt` is carried in finalize_ctx across the whole lineage and cannot be reset by
     # minting a new run, which is exactly why the bound belongs on it.
-    if attempt_ceiling is not None and attempt > attempt_ceiling:
-        raise ValueError(
+    # CONTINUE AS A NEW BUILD ON THIS BRANCH: the ceiling counts attempts since the lineage's
+    # last continuation (`ceiling_base`), so a PERSON who reads the history and continues gets a
+    # fresh window on the same branch, PR and history — BOSS's own retries never can.
+    _ceiling_base = (attempt - 1) if (continue_as_new and not automatic) \
+        else int(fctx_prev.get(CEILING_BASE_KEY) or 0)
+    if attempt_ceiling is not None and attempt - _ceiling_base > attempt_ceiling:
+        raise RetryCeilingReached(
             f"retry ceiling reached: this lineage (root {root}) has already made "
             f"{attempt - 1} attempts and the caller's ceiling is {attempt_ceiling}. "
             f"Last error: {str(prev.get('error') or 'none recorded')[:200]!r}. "
-            "Repeating it will not change the outcome — diagnose the cause, or retry "
-            "explicitly with a higher ceiling."
-        )
+            "Repeating it will not change the outcome — diagnose the cause, or continue it "
+            "as a new build on this branch (its history carried over).",
+            run_id=run_id, root=root, attempts=attempt - 1)
 
     prev_infra = (fctx_prev.get("failure_class") == "infra")
     prev_substrate = (fctx_prev.get("execution_substrate") or "").lower()
@@ -2561,8 +2659,67 @@ def retry_code_task(
         + ". DO NOT rebuild from scratch — modify the existing code to address the feedback below "
         "and preserve everything that already works."
     ]
+    # A LONG FIX LIST IS SPLIT INTO ROUNDS (fix_rounds): this attempt gets round 1's items,
+    # the queue rides on it, and the pipeline starts the next round when it finishes.
+    from . import build_coverage as _build_coverage
+    from . import fix_rounds as _fix_rounds
+    from . import guidance_carry as _guidance
+    from . import test_streak as _test_streak
+
+    _queue = dict(fix_queue) if isinstance(fix_queue, dict) else None
+    _prev_queue = fctx_prev.get(_fix_rounds.KEY)
+    if (_queue is None and isinstance(_prev_queue, dict) and not _prev_queue.get("finished")
+            and not recheck and not (fix_note and not automatic)):
+        # A ROUND THAT DID NOT FINISH IS RETRIED AS THAT ROUND: its items, not "agent timed out".
+        _queue = dict(_prev_queue)
+        fix_note = (_fix_rounds.note_for(_queue)
+                    + (f"\n\n{fix_note}" if str(fix_note or "").strip() else ""))
+    if _queue is None and fix_note and not automatic and not recheck:
+        _queue = _fix_rounds.plan(fix_note, stage_budget_minutes
+                                  or getattr(settings, "build_implement_budget_minutes", None))
+        if _queue is not None:
+            fix_note = _fix_rounds.note_for(_queue)
+    # THE OPERATOR'S GUIDANCE FOLLOWS THE LINEAGE (guidance_carry, G28): an automatic attempt
+    # (a timeout retry, a repair, a CI repair) carries what a person asked for, never only its
+    # own error; a person's new note joins it as the latest entry.
+    _in_force = _guidance.in_force(fctx_prev, parent_run_id=run_id)
+    _carried_block = _guidance.block(_in_force, exclude_text=fix_note) if (
+        automatic or _queue is not None) else ""
+    if fix_note and not automatic:
+        _in_force = _guidance.add(_in_force, _guidance.entry(
+            fix_note if _queue is None else (_queue.get("preamble") or "") + "\n"
+            + "\n".join(f"{i['n']}. {i['text']}" for i in _queue.get("items") or []),
+            source="fix_note", run_id=run_id))
+    # A TEST GATE RED ROUND AFTER ROUND GETS A DIAGNOSIS (test_streak), not another blind retry.
+    def _load_for_streak(rid: str):
+        with _transaction(engine) as c:
+            return load_code_task_run(c, rid)
+
+    try:
+        _streak_gate, _streak_n = _test_streak.streak(_load_for_streak, run_id, prev)
+    except Exception:  # noqa: BLE001 — a streak that cannot be read never blocks a retry
+        logger.debug("test streak unreadable", exc_info=True)
+        _streak_gate, _streak_n = None, 0
+    if automatic and not recheck and _streak_gate and _streak_n >= _test_streak.STOP_AT:
+        raise RetryNeedsPerson(
+            f"`{_streak_gate}` has failed {_streak_n} attempts in a row, a diagnosis round "
+            "included, so BOSS stops retrying it by itself. Read the diagnosis on the last "
+            "attempt, then retry with a note saying which side is wrong (the test or the code).")
+    _diagnose = bool(_streak_gate and _streak_n >= _test_streak.DIAGNOSE_AT and not recheck)
+    if _diagnose:
+        fb.append(_test_streak.diagnosis_brief(_streak_gate, _streak_n))
+    # FILES A PERSON SAID TO REMOVE ARE REMOVED, AS STATED (build_coverage, G27).
+    _removals = list(fctx_prev.get(_build_coverage.REMOVALS_KEY) or [])
+    if fix_note and not automatic:
+        for _r in _build_coverage.removal_targets(fix_note):
+            if _r not in _removals:
+                _removals.append(_r)
+    if _carried_block:
+        fb.append(_carried_block)
     if fix_note:
         fb.append(f"## Feedback to address (from the operator)\n{fix_note}")
+    if _removals:
+        fb.append(_build_coverage.removal_rule(_removals))
     if findings:
         fb.append("\n\n".join(findings))
     if not fix_note and not findings:
@@ -2641,11 +2798,14 @@ def retry_code_task(
                      f"work to continue from (its outcome: {why[:300]}), so none of its code "
                      "exists in your tree. Build it as the brief says, in the place the brief "
                      "names, and avoid what stopped the previous attempt."
-                     + (f"\n\n## Note from the operator\n{fix_note}" if fix_note else ""))
+                     + (f"\n\n{_carried_block}" if _carried_block else "")
+                     + (f"\n\n## Note from the operator\n{fix_note}" if fix_note else "")
+                     + (f"\n\n{_build_coverage.removal_rule(_removals)}" if _removals else ""))
     history = list(fctx_prev.get("feedback_history") or [])
     history.append({
         "attempt": attempt, "parent_run_id": run_id, "prev_status": prev.get("status"),
         "fix_note": fix_note or "", "at": datetime.now(timezone.utc).isoformat(),
+        "by": "boss" if automatic else "operator",
         **({"substrate_fallback": substrate_fallback_note} if substrate_fallback_note else {}),
     })
 
@@ -2717,6 +2877,19 @@ def retry_code_task(
                              if fctx_prev.get("workflow_run_id") and not workflow_version_id
                              else {}),
                           "feedback_history": history,
+                          # What a person asked this lineage for (guidance_carry, G28).
+                          **({_guidance.KEY: _in_force} if _in_force else {}),
+                          # The fix list's rounds and each item's status (fix_rounds).
+                          **({_fix_rounds.KEY: _queue} if _queue is not None else {}),
+                          # A diagnosis round of a test gate red N times (test_streak).
+                          **({_test_streak.KEY: {"gate": _streak_gate, "streak": _streak_n}}
+                             if _diagnose else {}),
+                          # Files a person said to remove (build_coverage, G27).
+                          **({_build_coverage.REMOVALS_KEY: _removals[:20]} if _removals else {}),
+                          # Where the retry ceiling counts from (continue as a new build).
+                          **({CEILING_BASE_KEY: _ceiling_base} if _ceiling_base else {}),
+                          **({"continued_as_new_from": run_id}
+                             if continue_as_new and not automatic else {}),
                           **({"seed_workspace_from": seed_from} if seed_files else {}),
                           # The parent's implement session, for the child's repair pass to
                           # resume (BOSSAPP-1001); re-validated at run time, never a promise.

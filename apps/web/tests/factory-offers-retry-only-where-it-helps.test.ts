@@ -44,9 +44,20 @@ describe("Retry build", () => {
     expect(isRetryable({ status: "completed",
                          finalize_ctx: { advisory_failing_gates: [], failing_gates: [] } }))
       .toBe(false);
+    // ONE SOURCE (gate_truth, G22): the engine's refusal asks gate_truth, which reads the same
+    // keys as failingGatesOf — a checks-failing PR's gates included.
     const engine = readFileSync("../../engine/boss_engine/services/code_task_service.py", "utf8");
-    expect(engine).toContain(
-      'fctx.get("advisory_failing_gates") or fctx.get("failing_gates")');
+    expect(engine).toContain("gate_truth.passed_words(prev)");
+    const truth = readFileSync("../../engine/boss_engine/services/gate_truth.py", "utf8");
+    for (const key of ["failing_gates", "advisory_failing_gates", "checks_failing", "unresolved_gates"]) {
+      expect(truth).toContain(key);
+    }
+    expect(isRetryable({ status: "completed",
+                         finalize_ctx: { checks_failing: { gates: [{ gate: "written_tests_pass" }] } } }))
+      .toBe(true);
+    expect(isRetryable({ status: "completed",
+                         finalize_ctx: { unresolved_dissent: { unresolved_gates: ["app_serves"] } } }))
+      .toBe(true);
     expect(codeOnly("app/factory/legacy-build-parts.tsx")).not.toMatch(/advisory_failing_gates\s*\?\?/);
   });
 

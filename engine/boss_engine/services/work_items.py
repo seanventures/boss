@@ -937,9 +937,23 @@ def is_primary(item: Mapping[str, Any], kind: str, run_id: str) -> bool:
     return state.get("primary_run") == f"{kind}:{run_id}"
 
 
+def _checks_red(connection: Connection, run_id: str) -> bool:
+    """Does the build `run_id` have any recorded failing gate (gate_truth)? False if unreadable."""
+    try:
+        from . import gate_truth
+
+        with connection.begin_nested():
+            run = connection.execute(text(
+                "SELECT id, status, finalize_ctx, state FROM code_task_runs WHERE id = :r"),
+                {"r": run_id}).mappings().first()
+        return bool(run) and bool(gate_truth.failing_gates(dict(run), connection))
+    except Exception:  # noqa: BLE001 — an unreadable run keeps today's behaviour
+        return False
+
+
 def on_run_completed(connection: Connection, settings: Any = None, *, kind: str, run_id: str,
                      actor: str = "boss") -> Optional[dict[str, Any]]:
-    """A run reached its done (a workflow completed, a build passed its gates and completed, a
+    """A run reached its done (a workflow completed, a build completed with no failing gate, a
     panel wrote its PRD). If it is its item's primary run, the item completes through the
     policy. NEVER raises: the run's own completion is already written and must stand."""
     if not _is_postgres(connection):
@@ -961,6 +975,10 @@ def on_run_completed(connection: Connection, settings: Any = None, *, kind: str,
             if row is None or row["status"] in CLOSED or row["status"] == "in_review":
                 return None
             if row.get("ambient") or not is_primary(row, kind, run_id):
+                return None
+            if kind == "code_task" and _checks_red(connection, run_id):
+                # A BUILD WHOSE CHECKS ARE RED IS NOT ITS ITEM'S DONE (gate_truth, G22): its PR
+                # opened with its checks failing, so the item stays open on that PR.
                 return None
             return complete_item(connection, settings, project_id=row["project_id"],
                                  item_id=item_id, actor=actor, origin=f"{kind}:{run_id}")
