@@ -580,7 +580,7 @@ def test_ci_workflow_template_and_docs_exist_and_are_valid() -> None:
     steps_text = "\n".join(str(s.get("run", "")) + " " + str(s.get("with", "")) for s in job["steps"])
     assert "3.11" in steps_text
     assert "9.15.0" in steps_text
-    assert "20" in steps_text
+    assert "22" in steps_text    # Node 22 (4a14b4705)
     assert "./scripts/boss-merge-gate.sh" in steps_text
     assert "GITHUB_STEP_SUMMARY" in steps_text
 

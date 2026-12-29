@@ -1,0 +1,99 @@
+# Test files that no tier collects (scripts/tier_coverage.py; the P0 guard
+# engine/tests/test_every_test_file_runs_somewhere.py fails on any file not covered).
+#
+# A test file is covered when tests/tiers.yaml names it, when scripts/test-tier.sh P2 collects it
+# (every test file under a suite directory of scripts/known_failures.SUITES, subdirectories too),
+# or when it is named here:
+#   elsewhere:  another CI job runs it. `job` is the workflow file and `runs` a string that file
+#               must still contain (the guard checks it), so an entry cannot outlive its job.
+#   excluded:   no CI job runs it, on purpose. `why` says why, and who runs it, if anyone; an
+#               optional `job`/`runs` names the script someone runs it with, checked the same way.
+# A `path` ending in "/" covers every test file under it. An entry that matches no file fails the
+# guard: delete it. Add an entry only with a reason a reviewer can check.
+
+elsewhere:
+  - path: apps/web/
+    job: .github/workflows/ci.yml
+    runs: python scripts/web-unit-ci.py
+    why: "the web job runs vitest over all of apps/web (no vitest config, so the default include)"
+  - path: packages/api-client/
+    job: .github/workflows/ci.yml
+    runs: pnpm --filter @boss/api-client test
+    why: "the typed API client's vitest suite, in the web job"
+  - path: packages/create-boss/
+    job: .github/workflows/ci.yml
+    runs: cd packages/create-boss && node --test
+    why: "the create-boss installer's node:test suite, in the web job"
+  - path: services/sandbox-service/
+    job: .github/workflows/ci.yml
+    runs: make go-test
+    why: "the Go sandbox service (go test ./...), its own CI job"
+
+excluded:
+  # Run by hand with a script (`job`/`runs` are checked the same way as above); no CI job yet.
+  - path: tests/e2e/local_change_review/test_local_change_review.py
+    job: scripts/e2e/local-change-review.sh
+    runs: tests/e2e/local_change_review/test_local_change_review.py
+    why: "browser journey on a disposable stack; run by hand with scripts/e2e/local-change-review.sh (no CI job yet)"
+  - path: tests/e2e/local_change_review/test_git_review.py
+    job: scripts/e2e/local-change-review.sh
+    runs: tests/e2e/local_change_review/test_git_review.py
+    why: "browser journey on a disposable stack; run by hand with scripts/e2e/local-change-review.sh (no CI job yet)"
+  - path: tests/e2e/selftest/
+    job: scripts/e2e.sh
+    runs: tests/e2e/selftest
+    why: "the e2e harness's own tests (scripts/e2e.sh selftest); 8 failed + 7 errors on main 2026-12-29 (needs apps/web deps and Docker; stale console-walk and template declarations), so not in CI until fixed"
+  - path: tests/e2e/test_nav_budget_project_jobs.py
+    why: "pins the nav-budget journey's presses (no stack); passes, runs with the selftest by hand (scripts/e2e.sh selftest tests/e2e/test_nav_budget_project_jobs.py)"
+  - path: tests/e2e/module_suite/
+    job: scripts/run-module-e2e.sh
+    runs: tests/e2e/module_suite/
+    why: "the module opaque-box suite (profiles m2-m7) against the test Postgres, run by hand with scripts/run-module-e2e.sh; m7 on main 2026-12-29 is 20 failed + 16 errors (stale expectations: separation of duties 409, per-host SSH keys, 401s; needs next build), so not in CI until fixed"
+  - path: tests/soak/
+    job: scripts/soak_concurrent_builds.sh
+    runs: tests/soak/test_concurrent_builds_leave_nothing.py
+    why: "a soak run (concurrent builds, minutes to hours); run by hand with scripts/soak_concurrent_builds.sh"
+  # Browser journeys: a real Chromium against a running console + dev API (BOSS_E2E_CONSOLE,
+  # BOSS_E2E_API, scripts/e2e/devapi.py). Each skips without that stack; no CI job boots one yet.
+  - path: tests/e2e/add_a_server/
+    why: "browser journey, needs a running console + dev API; run by hand"
+  - path: tests/e2e/add_github_account/
+    why: "browser journey against a fake GitHub, needs a running console + dev API; run by hand"
+  - path: tests/e2e/add_project/
+    why: "browser journey, needs a running console + dev API; run by hand"
+  - path: tests/e2e/delete_project/
+    why: "browser journey, needs a running console + dev API; run by hand"
+  - path: tests/e2e/local_first/
+    why: "browser journey, needs a running console + dev API; run by hand"
+  - path: tests/e2e/watch_this_app/
+    why: "browser journey, needs a running console + dev API; run by hand"
+  - path: tests/e2e/where_people_decide/
+    why: "browser journey, needs a running console + dev API; run by hand"
+  - path: tests/e2e/local_change_review/test_git_in_console.py
+    why: "browser journey on the same stack as local-change-review.sh, not in its default suites; run by hand with BOSS_E2E_SUITES"
+  # Payload, not BOSS tests: the test files of apps that a test, the benchmark or a template copies
+  # into a workspace and builds. Their own build runs them, inside that app.
+  - path: tests/e2e/fixtures/
+    why: "fixture apps the e2e harness builds; their tests are the fixture's own"
+  - path: engine/tests/fixtures/
+    why: "fixture repositories and trees engine tests read (app maps, acceptance trees)"
+  - path: bench/harness/
+    why: "the harness benchmark's tasks, solutions and held acceptance tests; the bench-scripted job runs them inside each task's workspace"
+  - path: templates/apps/
+    why: "the built-in templates' own app tests; each template's build runs them in the app it makes (template gate)"
+  - path: templates/samples/
+    why: "sample apps' own tests; they run inside the app built from the sample"
+  # Product modules whose names start with test_ (they are about tests): pytest never collects
+  # them, no tier lists them.
+  - path: engine/boss_engine/services/test_evidence.py
+    why: "product module (structured test evidence for PRs), not a test"
+  - path: engine/boss_engine/services/test_streak.py
+    why: "product module (a failing test gate's streak), not a test"
+  - path: engine/boss_engine/services/project_experience/test_runs.py
+    why: "product module (a project's test baseline), not a test"
+  - path: engine/boss_engine/dev/test_databases.py
+    why: "product module (test database naming and cleanup rules), not a test"
+  - path: engine/boss_engine/dev/test_home.py
+    why: "product module (the temporary-HOME guard every suite loads), not a test"
+  - path: engine/boss_engine/cli/console_test.py
+    why: "product module (the console test agent's CLI), not a test"
