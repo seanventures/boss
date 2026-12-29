@@ -48,8 +48,19 @@ if [[ -x "$ROOT/.venv/bin/python" ]]; then
   PYTHON_BIN="$ROOT/.venv/bin/python"
 fi
 
-export BOSS_DB_PASSWORD="${BOSS_DB_PASSWORD:-boss_local_test_pw}"
-export BOSS_TEST_PG_URL="${BOSS_TEST_PG_URL:-postgresql://boss:${BOSS_DB_PASSWORD}@127.0.0.1:55700}"
+# The test Postgres: BOSS_TEST_PG_URL when given (CI's service container), else the credentials of
+# the boss-community-db-test-1 container itself, read the way scripts/test-tier.sh reads them. A
+# guessed default password made every test error with "Could not create private schema".
+if [[ -z "${BOSS_TEST_PG_URL:-}" ]]; then
+  DBC="${BOSS_TEST_DB_CONTAINER:-boss-community-db-test-1}"
+  PGU=$(docker exec "$DBC" printenv POSTGRES_USER 2>/dev/null) || {
+    echo "no $DBC container: start the test Postgres with \`boss dev up\` (or set BOSS_TEST_PG_URL)" >&2; exit 2; }
+  PGP=$(docker exec "$DBC" printenv POSTGRES_PASSWORD)
+  PORT=$(docker port "$DBC" 5432 | head -1 | awk -F: '{print $NF}')
+  PW=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$PGP")
+  export BOSS_TEST_PG_URL="postgresql://${PGU}:${PW}@127.0.0.1:${PORT}"
+  unset PGP PW
+fi
 export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 export PYTHONPATH="$ROOT:$ROOT/engine:$ROOT/apps/worker${PYTHONPATH:+:$PYTHONPATH}"
 
