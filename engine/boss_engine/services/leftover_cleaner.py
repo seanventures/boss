@@ -367,7 +367,9 @@ def _count(report: dict[str, Any]) -> None:
             m.inc("boss_cleanup_bytes_total", int(got["bytes"]), category=category, mode=mode)
 
 
-_last_run = 0.0
+#: The first pass waits a while after start, so it never competes with a boot's own work.
+FIRST_PASS_AFTER_SECONDS = 600.0
+_last_run = time.time() - EVERY_SECONDS + FIRST_PASS_AFTER_SECONDS
 
 
 def tick(engine: Any) -> Optional[dict[str, Any]]:
