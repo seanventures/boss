@@ -29,7 +29,10 @@ const WEB = join(__dirname, "..");
 // turn, step, meeting and output); its other two timers were folded into one loop and the shared
 // mounted clock (useNow). + the console shell's soft-move watchdog (app/ConsoleShell.tsx,
 // f9e1aac44): an interval only while a navigation is pending, and it reads no data.
-const CEILING = 129;
+// 130: + admission control's resources reading (app/system-resources-ui.tsx, one interval shared
+// by the System Doctor zone and the Command Center chip, Phase 0b-C): a machine reading
+// (memory, swap, PSI) has no live-stream event; it reads only while on screen.
+const CEILING = 130;
 
 const SITE = /setInterval\(|(?<!function )\busePolled\(|(?<!function )\busePolledRead\(|(?<!function )\buseLiveRefresh\(|setTimeout\([^\n]*(?:\btick\b|POLL)/g;
 
