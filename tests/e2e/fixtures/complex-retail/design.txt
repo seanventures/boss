@@ -1,0 +1,23 @@
+=== STANDARDS ===
+- npm workspaces monorepo; Node >= 20, ESM; tests under node --test, browser tests under Playwright.
+- PostgreSQL for all state (database: postgres); schema changes are numbered migrations in db/migrations.
+=== SPEC ===
+- apps/api serves GET /api/products from PostgreSQL, plus /healthz and /readyz (the database answers).
+- apps/web (Next.js) renders the seeded catalogue at / and reports its own health at /healthz,
+  which is healthy only when the API can answer from its database.
+- packages/shared holds formatPrice, used by both.
+- A root boss.preview.command migrates, seeds, starts the API and then the storefront on $PORT.
+=== PLAN ===
+1. tests in packages/shared/test, apps/api/test and e2e/tests
+2. packages/shared/src/index.mjs
+3. db/migrations, db/seed and apps/api (migrate, seed, handler, server)
+4. apps/web (layout, page, healthz route)
+5. boss.preview.command, boss.preview.app and boss.preview.health at the root
+database: postgres
+=== PLAN REVIEW ===
+The plan covers the spec, names every package and the tests come first.
+PLAN: OK
+=== WORK PACKAGES ===
+- packages/shared: the price helper both apps use
+- apps/api: the catalogue API on PostgreSQL, its migrations and seed
+- apps/web: the Next.js storefront

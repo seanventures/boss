@@ -36,7 +36,7 @@ import os, sys, time
 sys.path.insert(0, {engine!r})
 from boss_engine.services import build_host
 
-run_id = sys.argv[1]
+job = build_host.read_job()   # the job arrives on stdin; argv says nothing
 with open(os.path.join(os.environ["BOSS_BUILD_HOST_DIR"], "starts"), "a") as fh:
     fh.write("started\\n")
 
@@ -46,7 +46,7 @@ def execute(job_id, token):
     time.sleep(float(os.environ.get("FAKE_BUILD_SECONDS", "3")))
     return {{"status": "completed", "done": True, "job_id": job_id, "had_token": bool(token)}}
 
-raise SystemExit(build_host.child_main(run_id, execute))
+raise SystemExit(build_host.child_main(job, execute))
 """
 
 API_WORKER = """
@@ -82,7 +82,7 @@ def _wait_for(predicate, timeout=15.0):
 def test_a_build_continues_through_an_api_worker_restart(hosts):
     tmp, script, worker = hosts
     run_id = "crun_restart01"
-    argv = [sys.executable, str(script), run_id]
+    argv = [sys.executable, str(script)]
     api = subprocess.Popen([sys.executable, str(worker), run_id, json.dumps(argv)],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     host_pid = _wait_for(lambda: build_host.host_alive(run_id))
@@ -101,14 +101,15 @@ def test_a_build_continues_through_an_api_worker_restart(hosts):
     assert answer == {"status": "completed", "done": True, "job_id": "job_first",
                       "had_token": True}
     assert (tmp / "starts").read_text().count("started") == 1, "the build was started twice"
-    assert build_host.host_alive(run_id) is None
+    # The host exits right after its answer (a joined request does not wait for the exit).
+    _wait_for(lambda: build_host.host_alive(run_id) is None)
 
 
 def test_a_request_that_is_not_killed_returns_the_build_hosts_answer(hosts, monkeypatch):
     _tmp, script, _worker = hosts
     monkeypatch.setenv("FAKE_BUILD_SECONDS", "0.2")
     answer = build_host.run_detached("crun_plain01", job_id="job_p", fencing_token="t",
-                                     argv=[sys.executable, str(script), "crun_plain01"],
+                                     argv=[sys.executable, str(script)],
                                      poll_seconds=0.05)
     assert answer["status"] == "completed" and answer["job_id"] == "job_p"
 
@@ -117,7 +118,7 @@ def test_a_crashed_build_host_is_answered_as_a_crash(hosts, monkeypatch):
     _tmp, script, _worker = hosts
     monkeypatch.setenv("FAKE_BUILD_CRASH", "1")
     with pytest.raises(build_host.BuildHostCrashed, match="crashed at design"):
-        build_host.run_detached("crun_crash01", argv=[sys.executable, str(script), "crun_crash01"],
+        build_host.run_detached("crun_crash01", argv=[sys.executable, str(script)],
                                 poll_seconds=0.05)
 
 
@@ -129,9 +130,18 @@ def test_the_setting_and_the_step_endpoint_route_builds_through_the_build_host(m
     main = (ROOT / "apps/api/app/main.py").read_text()
     endpoint = main[main.index("def run_code_task_step_endpoint"):]
     endpoint = endpoint[:endpoint.index("\n@app.")]
-    assert "if build_host.detached():" in endpoint and "build_host.run_detached(" in endpoint
+    assert "build_host.detached()" in endpoint and 'hosted_jobs.run(\n                "code.task"' in endpoint
+    # Every long job kind goes through the same door (Phase 0b-A).
+    for source, kind in ((main, '"investigation.run"'), (main, '"discovery.run"'),
+                         ((ROOT / "apps/api/app/routers/self_fix.py").read_text(),
+                          '"self_fix.build"')):
+        assert "hosted_jobs.run(\n" in source and kind in source
+    door = (ROOT / "apps/api/app/hosted_jobs.py").read_text()
+    assert "build_host.run_hosted(" in door and "build_host.rejoin(" in door
     entry = (ROOT / "apps/api/build_host.py").read_text()
     assert "run_code_task(" in entry and "api_processes.start(engine)" in entry
+    for runs in ("execute_discovery_job(", "self_fix_build.execute_job(", "run_investigation("):
+        assert runs in entry
     assert "build_host.child_main(" in entry
-    # The lease token travels on stdin, never argv (other processes can read argv).
-    assert "fencing_token" not in " ".join(build_host.default_argv("crun_x"))
+    # The command line is fixed: the job and its lease travel on stdin, never argv.
+    assert build_host.HOST_ARGV == (sys.executable, "-m", "apps.api.build_host")

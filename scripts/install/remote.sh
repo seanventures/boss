@@ -473,7 +473,7 @@ ensure_dedicated_mark() {
 # command preflight resolved). An operator's value is kept; .env is appended to, never rewritten.
 ensure_worker_mem_limit() {
   local env_file="$1" out
-  out="$(rsh "cd '$DIR' && if [ -f scripts/install/worker_mem_limit.sh ]; then BOSS_DOCKER_CMD='$REMOTE_DOCKER' bash scripts/install/worker_mem_limit.sh '$env_file' 2>&1; else echo 'no-helper'; fi")" \
+  out="$(rsh "cd '$DIR' && if [ -f scripts/install/worker_mem_limit.sh ]; then BOSS_DOCKER_CMD='$REMOTE_DOCKER' bash scripts/install/worker_mem_limit.sh '$env_file' 2>&1; if [ -f scripts/install/host_mem_limits.sh ]; then BOSS_DOCKER_CMD='$REMOTE_DOCKER' bash scripts/install/host_mem_limits.sh '$env_file' 2>&1; fi; else echo 'no-helper'; fi")" \
     || { warn "BOSS_WORKER_MEM_LIMIT was not checked on $HOST; the worker may keep compose's 512m (one agent at a time)"; return 0; }
   if [[ "$out" == no-helper ]]; then
     warn "this BOSS tree has no worker_mem_limit.sh; BOSS_WORKER_MEM_LIMIT on $HOST is left as it is"
@@ -644,13 +644,17 @@ cmd_update() {
   ssh "${SSH_OPTS[@]}" ${TTY_OPT[@]+"${TTY_OPT[@]}"} "$HOST" \
     "cd '$DIR' && $compose up -d --no-deps --force-recreate $services" \
     || die "could not recreate containers on $HOST; previous source remains at $DIR.prev"
+  # The build runner hosts the running builds: started, or swapped to the new image once they are
+  # done, never recreated mid-build (scripts/install/build_runner.sh).
+  ssh "${SSH_OPTS[@]}" "$HOST" "cd '$DIR' && bash scripts/install/build_runner.sh swap -- $compose" \
+    || warn "the build runner on $HOST was not started; builds run inside the api until it is"
   # PROVE IT, rather than trusting the build's exit code: every running BOSS container must have
   # been created by this update. A service the update skipped is a stale build still serving.
   if [[ "$ALL_SERVICES" -eq 1 ]]; then
     local stale
     stale=$(rshq "$REMOTE_DOCKER ps --filter name=boss-community- --format '{{.Names}}' | while read -r c; do \
       t=\$($REMOTE_DOCKER inspect -f '{{.Created}}' \"\$c\" | xargs -I{} date -u -d {} +%s); \
-      [ \"\$t\" -lt '$update_started' ] && echo \"\$c\"; done | grep -v infisical || true")
+      [ \"\$t\" -lt '$update_started' ] && echo \"\$c\"; done | grep -v -e infisical -e build-runner || true")
     [[ -z "$stale" ]] || die "these services were not rebuilt and still run the old build: $stale"
   fi
   check_toolchain_drift "$compose"

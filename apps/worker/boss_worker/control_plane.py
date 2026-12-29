@@ -77,6 +77,12 @@ class _RotatingBearerAuth(httpx.Auth):
         yield request
 
 
+def _rejoin_headers(rejoin: bool) -> Optional[dict[str, str]]:
+    """X-Boss-Rejoin: the API only JOINS the job's live build (or returns its answer), never
+    starts one (apps/api/app/hosted_jobs.py)."""
+    return {"X-Boss-Rejoin": "1"} if rejoin else None
+
+
 class ControlPlaneClient:
     def __init__(
         self,
@@ -240,12 +246,13 @@ class ControlPlaneClient:
         response.raise_for_status()
         return response.json()
 
-    def run_investigation(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def run_investigation(self, payload: dict[str, Any], *, rejoin: bool = False) -> dict[str, Any]:
         """Ask the API container to run one investigation — that is where the CLI lives."""
         response = self._client.post(
             f"/v1/investigations/{payload['investigation_id']}/run",
             # Its lease: the API spends for the investigation only under it (governed work).
-            json={key: payload.get(key) for key in ("job_id", "worker_id", "lease_token")})
+            json={key: payload.get(key) for key in ("job_id", "worker_id", "lease_token")},
+            headers=_rejoin_headers(rejoin))
         response.raise_for_status()
         return response.json()
 
@@ -325,11 +332,12 @@ class ControlPlaneClient:
         response.raise_for_status()
         return response.json()
 
-    def run_discovery(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def run_discovery(self, payload: dict[str, Any], *, rejoin: bool = False) -> dict[str, Any]:
         """Ask the API container to run one leased Discovery job — that is where the CLI lives."""
         response = self._client.post(
             f"/v1/discoveries/{payload['run_id']}/execute",
-            json={key: payload[key] for key in ("job_id", "worker_id", "lease_token")})
+            json={key: payload[key] for key in ("job_id", "worker_id", "lease_token")},
+            headers=_rejoin_headers(rejoin))
         response.raise_for_status()
         return response.json()
 
@@ -341,12 +349,13 @@ class ControlPlaneClient:
         response.raise_for_status()
         return response.json()
 
-    def run_self_fix_build(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def run_self_fix_build(self, payload: dict[str, Any], *, rejoin: bool = False) -> dict[str, Any]:
         """Ask the API to run one leased BOSS self-fix build (BOSS's own source lives there)."""
         response = self._client.post(
             f"/v1/self-fixes/{payload['self_fix_id']}/build",
             json={key: payload.get(key) for key in ("job_id", "worker_id", "lease_token",
-                                                    "note")})
+                                                    "note")},
+            headers=_rejoin_headers(rejoin))
         response.raise_for_status()
         return response.json()
 
@@ -370,8 +379,17 @@ class ControlPlaneClient:
         response.raise_for_status()
         return response.json()
 
-    def run_code_task(self, payload: dict[str, Any]) -> dict[str, Any]:
-        response = self._client.post("/v1/code-tasks/step", json=payload)
+    def api_up(self) -> bool:
+        """Does the API answer /health now (after it went away mid-request)?"""
+        try:
+            response = self._client.get("/health", timeout=self._lease_timeout)
+            return response.status_code < 500
+        except Exception:  # noqa: BLE001
+            return False
+
+    def run_code_task(self, payload: dict[str, Any], *, rejoin: bool = False) -> dict[str, Any]:
+        response = self._client.post("/v1/code-tasks/step", json=payload,
+                                     headers=_rejoin_headers(rejoin))
         # Operator/host 422 (claims frozen, missing sandbox task) is fail-closed:
         # return a terminal payload so execute_job can complete instead of DLQ.
         if response.status_code == 422:

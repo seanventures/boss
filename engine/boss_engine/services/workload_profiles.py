@@ -45,6 +45,12 @@ HEAVY_JOB_KINDS = {
     "governed.code_task": "code.task",
     "discovery.run": "discovery",
     "preview.start": "preview_node",
+    # The rest of the long work (Phase 0b-A): a self-fix is a build of BOSS itself; an
+    # investigation runs a coding CLI over the code and the host. Both run in the build runner
+    # and wait here for room like a build. quick.fix keeps the quick lane's own reserved slot
+    # (quick_lane.queue.admit_quick_job), which is the point of the quick lane.
+    "self_fix.build": "code.task",
+    "investigation.run": "discovery",
 }
 
 #: AGENT WORK THAT ONLY THINKS (BOSSAPP-1512): a workflow's agent steps (and their resumes) run

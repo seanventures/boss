@@ -91,8 +91,8 @@ SETTINGS: tuple[str, ...] = (
 #: Where every BOSS container (and so every sandboxed run) always reaches without a proxy.
 BOSS_NO_PROXY: tuple[str, ...] = (
     "localhost", "127.0.0.1", "::1", "api", "egress", "worker", "runner", "db", "model-gateway",
-    "kg-mcp", "mcp-tools", "infisical", "build-services", "web", "registry", "prometheus",
-    "grafana", "mailpit", "host.docker.internal",
+    "kg-mcp", "mcp-tools", "infisical", "build-services", "build-runner", "web", "registry",
+    "prometheus", "grafana", "mailpit", "host.docker.internal",
 )
 #: The largest CA bundle BOSS takes: BuildKit's limit for one build secret (500 KiB). At run time
 #: the file is mounted read-only (CA_CONTAINER_PATH), never passed in the environment, where one

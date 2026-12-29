@@ -63,6 +63,46 @@ def api_process_lost(error: BaseException) -> bool:
                               httpx.ConnectError))
 
 
+#: A WORKER RE-ASKS, IT DOES NOT SPEND AN ATTEMPT (build_host, Phase 0b-A). When the API went
+#: away mid-request (a restart, an upgrade) the build itself keeps running in the build runner;
+#: the worker waits up to this long for the API to answer again and re-asks under the SAME
+#: lease with X-Boss-Rejoin, which only joins the live build.
+REJOIN_WAIT_SECONDS = 600.0
+REJOIN_ATTEMPTS = 3
+
+
+def call_rejoining(client: Any, call: Callable[..., Any], payload: dict[str, Any], *,
+                   wait_seconds: float = REJOIN_WAIT_SECONDS,
+                   sleep: Callable[[float], None] = time.sleep) -> Any:
+    """`call(payload)`; if the API process serving it went away, wait for the API and re-ask
+    to JOIN the same job's build. Nothing to join (the API ran it inline, or it is gone): the
+    original error, handled exactly as before."""
+    try:
+        return call(payload)
+    except Exception as error:  # noqa: BLE001
+        if not api_process_lost(error) or not hasattr(client, "api_up"):
+            raise
+        first = error
+    for attempt in range(1, REJOIN_ATTEMPTS + 1):
+        deadline = time.monotonic() + wait_seconds
+        while not client.api_up():
+            if time.monotonic() > deadline:
+                raise first
+            sleep(5.0)
+        try:
+            result = call(payload, rejoin=True)
+        except Exception as error:  # noqa: BLE001
+            if api_process_lost(error):
+                continue
+            raise
+        if isinstance(result, dict) and result.get("rejoined") is False:
+            raise first
+        LOGGER.warning("job_rejoined_after_api_restart attempt=%d — the API went away "
+                       "mid-request; the build kept running and this lease joined it", attempt)
+        return result
+    raise first
+
+
 # Claims frozen / missing host task: the code-task run is already terminal.
 # Raising here would fail() the job into the DLQ. Complete instead.
 SANDBOX_FAIL_CLOSED_REASON_CODES = frozenset(
@@ -949,9 +989,9 @@ def execute_job(job: LeasedJob, client: ControlPlaneClient) -> dict[str, Any]:
         # was reclaimed must not be able to mutate the run any more. Without this the
         # pipeline has no way to know which execution it is.
         try:
-            result = client.run_code_task({"run_id": job.payload["run_id"],
-                                           "fencing_token": job.lease_token,
-                                           "job_id": job.id})
+            result = call_rejoining(client, client.run_code_task,
+                                    {"run_id": job.payload["run_id"],
+                                     "fencing_token": job.lease_token, "job_id": job.id})
         except Exception as error:  # noqa: BLE001
             if api_process_lost(error):
                 # The API process running this build went away mid-request (a worker replaced,
@@ -988,7 +1028,7 @@ def execute_job(job: LeasedJob, client: ControlPlaneClient) -> dict[str, Any]:
         # stage's model lease is bound to this job's lease, so a reclaimed job cannot spend.
         from boss_engine.services.jobs import job_run_id
 
-        result = client.run_discovery({
+        result = call_rejoining(client, client.run_discovery, {
             "run_id": job_run_id(job.kind, job.payload), "job_id": job.id,
             "worker_id": client.worker_id, "lease_token": job.lease_token,
         })
@@ -1009,7 +1049,7 @@ def execute_job(job: LeasedJob, client: ControlPlaneClient) -> dict[str, Any]:
     if job.kind == "self_fix.build":
         # A BOSS self-fix build: diagnosis, red test, fix, gates, reviewers. The API owns it
         # under the lease; it ends at the approval card (or a refusal), never retried blind.
-        return client.run_self_fix_build({
+        return call_rejoining(client, client.run_self_fix_build, {
             "self_fix_id": job.payload["self_fix_id"], "job_id": job.id,
             "worker_id": client.worker_id, "lease_token": job.lease_token,
             "note": job.payload.get("note") or ""})
@@ -1032,9 +1072,10 @@ def execute_job(job: LeasedJob, client: ControlPlaneClient) -> dict[str, Any]:
         # A long one by design: a real debugging session reads the code, the database and the
         # host, and forms more than one hypothesis. The API endpoint owns the timeout.
         # Its model call is governed under this lease (debug_session.InvestigationSpend).
-        return client.run_investigation({"investigation_id": job.payload["investigation_id"],
-                                         "job_id": job.id, "worker_id": client.worker_id,
-                                         "lease_token": job.lease_token})
+        return call_rejoining(client, client.run_investigation,
+                              {"investigation_id": job.payload["investigation_id"],
+                               "job_id": job.id, "worker_id": client.worker_id,
+                               "lease_token": job.lease_token})
     if job.kind == "pull_request.review_again":
         # The reviewer and the GitHub connection live in the API container.
         return client.run_pr_review_again({"job_id": job.id, **(job.payload or {})})

@@ -1,0 +1,5 @@
+[
+  {"sku": "LMN-001", "name": "Lumen Desk Lamp", "price_cents": 4999, "stock": 12},
+  {"sku": "LMN-002", "name": "Lumen Floor Lamp", "price_cents": 12900, "stock": 4},
+  {"sku": "LMN-003", "name": "Lumen Bulb Pack", "price_cents": 1299, "stock": 80}
+]
