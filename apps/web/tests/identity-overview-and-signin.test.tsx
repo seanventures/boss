@@ -192,8 +192,8 @@ describe("the sheets and the denied page", () => {
     await mount(<ConsentSheet onClose={() => undefined} request={request} />);
     const sheet = document.querySelector("[data-testid='consent-sheet']")!;
     expect(sheet.textContent).toContain("Let Forge and Vera act for you?");
-    expect(sheet.textContent).toContain("For this build only");
-    expect(sheet.textContent).toContain("For 30 days");
+    expect(sheet.textContent).toContain("Allow for this build");
+    expect(sheet.textContent).toContain("Allow for 30 days");
     expect(sheet.textContent).toContain("acme/web, push to boss/* · open PRs");
   });
 

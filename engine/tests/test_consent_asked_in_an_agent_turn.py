@@ -57,6 +57,7 @@ def test_a_tool_refused_for_consent_returns_the_request_not_its_text():
     assert out["ok"] is False and out["error"] == "consent_required"
     assert out["consent"]["agents"][0]["name"] == "Software Engineer"
     assert out["grant_url"].endswith("?consent=pcn_abc") and out["consent_id"] == "pcn_abc"
+    assert out["consent_url"] == out["grant_url"]          # the one link a client hands on (G11)
     assert out["args"] == {"title": "Loan ledger"}                 # never BOSS's own _keys
     assert "Software Engineer" in out["message"] and "pcn_abc" in out["message"]
     assert "ConsentRequired" not in str(out) and "409:" not in out["message"]
@@ -77,7 +78,8 @@ def test_the_agent_turn_offers_the_exact_call_as_give_consent():
     assert offered["ok"] is True and "error" not in offered and offered["status"] == "needs_consent"
     assert "Loan ledger" in offered["label"] and "Never paste" in offered["note"]
     assert consent_link(offered) == {"consent": {"consent_id": "pcn_abc", "grant_href": "/account/agents?consent=pcn_abc",
-                                                 "grant_url": "https://boss.example/account/agents?consent=pcn_abc"}}
+                                                 "grant_url": "https://boss.example/account/agents?consent=pcn_abc",
+                                                 "consent_url": "https://boss.example/account/agents?consent=pcn_abc"}}
     # Any other result passes through untouched, and makes no offer.
     other = {"ok": False, "error": "boom"}
     assert _consent_offer("create_code_task", {}, other, pending) is other and len(pending) == 1
@@ -150,7 +152,13 @@ def test_every_consent_request_links_to_the_same_sheet_for_its_person_only(env, 
     assert got["grant_href"] == body["grant_href"]
     with env.db() as c:
         add_person(c, env.bob)
-    assert api.get(f"/v1/identity/me/consent-requests/{cid}", headers={"x-test-as": env.bob}).status_code == 404
+    # BOUND TO THE PERSON ASKED (G11): another person of the org is told it is not theirs, and
+    # nothing of the request is shown.
+    other = api.get(f"/v1/identity/me/consent-requests/{cid}", headers={"x-test-as": env.bob})
+    assert other.status_code == 403 and other.json()["error"] == "for_someone_else"
+    assert "Interview Scorecard" not in other.text
+    assert body["consent_url"] == body.get("grant_url", body["grant_href"])
+    assert body["max_days"] and body["durations"]
     assert api.get("/v1/identity/me/consent-requests/pcn_nope").status_code == 404
     with env.db() as c:
         c.execute(text("UPDATE identity_pending_consents SET expires_at = now() - interval '1 second' WHERE id = :i"), {"i": cid})
@@ -164,3 +172,4 @@ def test_the_link_is_absolute_when_boss_knows_its_public_address(env, monkeypatc
     with env.db() as c:
         out = consent.offer_link(c, session_ctx(env.alice), {"error": "consent_required", "task": "t"})
     assert out["grant_url"] == "https://boss.example" + out["grant_href"]
+    assert out["consent_url"] == out["grant_url"]

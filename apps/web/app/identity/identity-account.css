@@ -34,3 +34,9 @@
 @media (max-width: 560px) {
   .idn-sacols .idn-dh2 { flex-wrap: wrap; }
 }
+/* The agent picker, grouped by project then role (G11): a scrollable list, one group per project. */
+.idn-agent-picker-list { display: flex; flex-direction: column; gap: 10px; max-height: 340px; overflow-y: auto; padding: 6px 0; }
+.idn-agent-group { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-top: 1px solid var(--border-strong); }
+.idn-agent-group:first-child { border-top: 0; }
+.idn-agent-group [data-testid="agent-role"] { min-width: 120px; }
+@media (max-width: 640px) { .idn-agent-group [data-testid="agent-role"] { min-width: 0; flex-basis: 100%; } }

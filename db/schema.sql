@@ -3739,6 +3739,10 @@ CREATE TABLE IF NOT EXISTS code_task_runs (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_code_task_runs_project ON code_task_runs(project_id, status, updated_at DESC);
+-- A project's last activity (the Agents page hides quiet projects' agents, G11): newest build,
+-- workflow run or meeting per project, read for a page of projects at once.
+CREATE INDEX IF NOT EXISTS idx_code_task_runs_project_updated ON code_task_runs(project_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_meetings_project_updated ON meetings(project_id, updated_at DESC);
 
 -- Append-only human usefulness reviews of a recorded delivery. No execution authority.
 CREATE TABLE IF NOT EXISTS deliverable_reviews (

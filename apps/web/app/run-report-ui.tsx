@@ -9,6 +9,7 @@ import { createPortal } from "react-dom";
 import { ArrowBendDownRight, ArrowsOut, FilePdf, Hammer, Warning, X } from "@phosphor-icons/react";
 import { apiWrite } from "../lib/api-write";
 import { askConsent, consentFromBody } from "../lib/identity/consent";
+import { GrantAccessLink } from "../components/identity/consent-sheet";
 import { StartRefusal, asReadiness, type PendingRefusal } from "./workflow-readiness-ui";
 import { AcceptanceReport, VerdictPill } from "./acceptance-report";
 import { parseBanner } from "../lib/acceptance";
@@ -254,6 +255,7 @@ export function RunReportPanel(
   const [pdfHref, setPdfHref] = useState<string>("");
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState("");
+  const [consentUrl, setConsentUrl] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<PendingRefusal | null>(null);
   const [building, setBuilding] = useState(false);
   const [builtRunId, setBuiltRunId] = useState("");
@@ -357,7 +359,15 @@ export function RunReportPanel(
       let body = await res.json();
       // Needs the person's consent first (409 consent_required): ask, then re-send the same start.
       const asked = !res.ok ? consentFromBody(body) : null;
-      if (asked && await askConsent(asked)) { res = await send(); body = await res.json(); }
+      if (asked) {
+        if (await askConsent(asked)) { res = await send(); body = await res.json(); }
+        else {
+          // Not granted: the run card keeps "Grant access" to this request's page (G11).
+          setConsentUrl(asked.consent_url ?? null);
+          setProblem("the agents need your consent first");
+          return;
+        }
+      }
       const started = body?.run_id || body?.id || body?.run?.id;
       if (!started) {
         // CANNOT RUN HERE YET: the checklist and "Fix anyway", like every other start door.
@@ -487,7 +497,7 @@ export function RunReportPanel(
         </p>
       ) : null}
 
-      {problem ? <p className="rr-problem">{problem}</p> : null}
+      {problem ? <p className="rr-problem">{problem}{consentUrl ? <> <GrantAccessLink href={consentUrl} testId="rr-grant-access" /></> : null}</p> : null}
       {refusal ? (
         <StartRefusal refusal={refusal} projectId={projectId} busy={building}
                       onDismiss={() => setRefusal(null)} />

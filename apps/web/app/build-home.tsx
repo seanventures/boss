@@ -38,6 +38,7 @@ import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "reac
 import { apiWrite, stepUpNotConfirmedSentence } from "../lib/api-write";
 import { useGate } from "../components/gated";
 import { askConsent, consentFromBody } from "../lib/identity/consent";
+import { GrantAccessLink } from "../components/identity/consent-sheet";
 import { SETUP_MODEL_READY_EVENT } from "../lib/setup-stepper";
 import { consoleHref } from "./console-href";
 import { openStartSheet } from "./start-project/start-host";
@@ -520,6 +521,8 @@ export function BuildHome({ modelReady, projects = [] }: { modelReady?: boolean;
           setPhase("error");
           setLaunch(null);
           setLaunchError(CONSENT_DECLINED);
+          // The request's own page (G11): "Grant access" stays one click away.
+          setLaunchFix(asked.consent_url ?? null);
           return;
         }
         ({ res, data } = await send());
@@ -819,7 +822,8 @@ export function BuildHome({ modelReady, projects = [] }: { modelReady?: boolean;
         {launchError ? (
           <p className="bh-error" role="alert" data-testid="build-launch-error">
             {launchError}
-            {launchFix ? <> <a href={launchFix} data-testid="build-launch-fix">{/models/.test(launchFix) ? "Add a model" : "Fix it"}</a></> : null}
+            {launchFix && /[?&]consent=pcn_/.test(launchFix) ? <> <GrantAccessLink href={launchFix} testId="build-launch-grant" /></>
+              : launchFix ? <> <a href={launchFix} data-testid="build-launch-fix">{/models/.test(launchFix) ? "Add a model" : "Fix it"}</a></> : null}
           </p>
         ) : null}
         {driveNote ? <p className="bh-note" role="status" data-testid="build-drive-note">Drive is not connected</p> : null}

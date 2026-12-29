@@ -970,6 +970,12 @@ export function AgentChat({ projectId, actor, initialTaskId, initialMessage, rol
         const asked = r !== stalled && !r.ok && !(r.data as Record<string, unknown> | undefined)?.consentAsked
           ? consentFromBody((r.data as Record<string, unknown> | undefined)?.consent) : null;
         if (asked && await askConsent(asked)) r = await turn();
+        else if (asked && asked.consent_url) {
+          // NOT GRANTED: the chat says where to grant it later (G11), one link to this request.
+          setMessages((m) => [...m, { role: "assistant", content:
+            `Not started: the agents need your consent. [Grant access](${asked.consent_url}) when you are ready.` }]);
+          return;
+        }
       } catch (e) {
         setMessages((m) => [...m, { role: "assistant", content:
           "That message did not reach BOSS, " + String((e as Error)?.message ?? e)
@@ -1191,7 +1197,8 @@ export function AgentChat({ projectId, actor, initialTaskId, initialMessage, rol
       const stillAsking = !r.ok ? consentFromBody((r.data as Record<string, unknown> | undefined)?.consent) : null;
       if (stillAsking) {
         setMessages((m) => [...m, { role: "assistant", content:
-          `Not run: “${action.label}” needs your consent first. Press it again to give it.` }]);
+          `Not run: “${action.label}” needs your consent first. Press it again to give it`
+          + (stillAsking.consent_url ? `, or [grant access](${stillAsking.consent_url}).` : ".") }]);
         return;
       }
       const payload = (r.data ?? {}) as Record<string, unknown>;

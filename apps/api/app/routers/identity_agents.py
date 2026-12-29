@@ -270,6 +270,7 @@ def _rows_json(db, org_id: str, rows) -> list[dict[str, Any]]:
             f"SELECT DISTINCT s.ident, s.project_id, pr.name FROM ({_SEATS}) s JOIN projects pr ON pr.id = s.project_id "
             "WHERE s.ident = ANY(:i) ORDER BY pr.name, s.project_id"), {"i": ids}).all():
         projects[ident].append({"id": pid, "name": name})
+    facts = _project_facts(db, sorted({p["id"] for ps in projects.values() for p in ps}))
     out = []
     for r in rows:
         mine = projects[r["id"]]
@@ -291,8 +292,29 @@ def _rows_json(db, org_id: str, rows) -> list[dict[str, Any]]:
             "lineage": [], "version": r["version"], "reissued_from": r["reissued_from"],
             "projects": {"count": len(mine), "first": mine[:3]},
             "project": mine[0] if len(mine) == 1 else None,
+            # EVERY project it works in, archived or not and when it last saw work (G11): the
+            # Agents page groups by project and hides archived and quiet ones behind a toggle.
+            "project_list": [{**p, **facts.get(p["id"], {})} for p in mine],
         })
     return out
+
+
+def _project_facts(db, project_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """{project id: {archived, last_activity_at}} in one statement: archived when `archived_at`
+    is set; last activity is the newest build, workflow run or meeting (else its creation)."""
+    from sqlalchemy import text
+
+    if not project_ids:
+        return {}
+    rows = db.execute(text(
+        "SELECT pr.id, pr.archived_at IS NOT NULL AS archived, GREATEST(pr.created_at, "
+        "(SELECT max(c.updated_at) FROM code_task_runs c WHERE c.project_id = pr.id), "
+        "(SELECT max(w.updated_at) FROM workflow_runs w WHERE w.project_id = pr.id), "
+        "(SELECT max(m.updated_at) FROM meetings m WHERE m.project_id = pr.id)) AS last_activity_at "
+        "FROM projects pr WHERE pr.id = ANY(:p)"), {"p": project_ids}).mappings().all()
+    return {r["id"]: {"archived": bool(r["archived"]),
+                      "last_activity_at": r["last_activity_at"].isoformat() if r["last_activity_at"] else None}
+            for r in rows}
 
 
 def list_page(db, org_id: str, *, limit: int = LIST_LIMIT, cursor: Optional[str] = None, q: Optional[str] = None,
@@ -813,10 +835,16 @@ def build_identity_agents_router() -> APIRouter:
     def my_consent_request(request: Request, consent_id: str):
         """A consent request raised where no sheet could open (an agent turn, Metatron, an MCP
         call, a key): the console's link /account/agents?consent=<id> opens the same sheet from it.
-        Only the person it was raised for reads it; another's, an expired or an unknown id is 404."""
+        Only the person it was raised for reads it: another person's of this org is 403
+        for_someone_else (nothing of it shown); an expired or unknown id is 404."""
         ctx = _ctx(request)
         with _engine().begin() as db:
             body = consent.pending_consent(db, consent_id, principal_id=ctx.principal.id)
+            other = body is None and consent.for_someone_else(
+                db, consent_id, principal_id=ctx.principal.id, org_id=ctx.principal.org_id)
+        if other:
+            # Bound to the person asked (G11): the link names nothing of the request.
+            return _err("for_someone_else", 403)
         if body is None:
             return _err("not_found", 404)
         return body

@@ -16,11 +16,11 @@
  * "Remember for <app>" picks the standing grant; unticked, the grant ends with the run.
  */
 import React, { useEffect, useState } from "react";
-import { FileCode, GithubLogo, Laptop, LockKey, ShieldCheck, X } from "@phosphor-icons/react";
+import { Copy, FileCode, GithubLogo, Key, Laptop, LockKey, ShieldCheck, X } from "@phosphor-icons/react";
 
 import { AgentAvatar } from "../../app/agent-avatar";
 import { idPost, refusalSentence } from "../../lib/identity/api";
-import { CONSENT_EVENT, grantBodyFor, localName, type ConsentDuration, type ConsentRequest } from "../../lib/identity/consent";
+import { CONSENT_EVENT, allowLabel, grantBodyFor, localName, type ConsentDuration, type ConsentRequest } from "../../lib/identity/consent";
 import { isLocalRepo } from "../../lib/repo-links";
 import { isPermission, type Permission } from "../../lib/identity/permissions.gen";
 import { useGuardedCall } from "./identity-provider";
@@ -47,6 +47,21 @@ function names(list: { name: string }[]): string {
  */
 export function consentRefusal(e: unknown): string {
   return refusalSentence(e);
+}
+
+/**
+ * "GRANT ACCESS" WHERE A START WAS REFUSED (G11): the request's own page (`consent_url`), which
+ * shows only that build's agents, repositories and scopes. The run card, the chat and the Factory
+ * start show it when the person closed the sheet, so the consent is one click away later.
+ */
+export function GrantAccessLink({ href, testId = "grant-access" }: { href: string | null | undefined; testId?: string }) {
+  if (!href) return null;
+  return (
+    <a className="idn-btn sm primary" href={href} data-testid={testId}
+       title="Opens this build's consent: only its agents, repositories and scopes">
+      <Key size={14} aria-hidden /> Grant access
+    </a>
+  );
 }
 
 export function ConsentSheet({ request, onClose }: { request: ConsentRequest; onClose: () => void }) {
@@ -119,8 +134,8 @@ function PlainConsentSheet({ request, onClose }: { request: ConsentRequest; onCl
       <div className="idn-opts" data-testid="consent-durations">
         {durations.map((d, i) => (
           <button key={d.kind} type="button" className={i === 0 ? "idn-btn primary" : "idn-btn"} onClick={() => decide(d)} disabled={!!busy}
-            data-autofocus={i === 0 || undefined} data-testid={`consent-${d.kind}`}>
-            {busy === d.kind ? "Granting…" : d.label}
+            data-autofocus={i === 0 || undefined} data-testid={`consent-${d.kind}`} title={d.label}>
+            {busy === d.kind ? "Granting…" : allowLabel(d, request.scope)}
           </button>
         ))}
         {/* A WAY TO DECLINE (walk A-3): only the backdrop dismissed the sheet. Nothing is
@@ -132,6 +147,7 @@ function PlainConsentSheet({ request, onClose }: { request: ConsentRequest; onCl
       </div>
       <ErrorLine error={error} />
       <p className="idn-fine" data-copy="prose">They can't merge, approve or deploy to production. Revoke any time in My account › Agents.</p>
+      {request.consent_url ? <CopyConsentLink href={request.consent_url} /> : null}
     </Sheet>
   );
 }
@@ -281,5 +297,21 @@ function RepoChip({ icon, text, testId }: { icon: React.ReactNode; text: string;
     <span className="idn-chip idn-chip-repo" data-testid={testId} title={text}>
       {icon}<span className="idn-chip-text">{text}</span>
     </span>
+  );
+}
+
+
+/** The request's link, to grant later or from another device (only the person asked can open it). */
+function CopyConsentLink({ href }: { href: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    const full = /^https?:/i.test(href) || typeof window === "undefined" ? href : window.location.origin + href;
+    void navigator.clipboard?.writeText(full).then(() => setCopied(true)).catch(() => undefined);
+  };
+  return (
+    <button type="button" className="idn-btn sm ghost" onClick={copy} data-testid="consent-copy-link"
+            title="Only you can open this link; it expires in an hour">
+      <Copy size={13} aria-hidden /> {copied ? "Link copied" : "Copy link"}
+    </button>
   );
 }

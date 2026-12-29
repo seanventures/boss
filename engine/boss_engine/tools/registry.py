@@ -631,11 +631,13 @@ def consent_result(name: str, args: dict, exc: BaseException) -> Optional[dict]:
     body = dict(getattr(exc, "body", None) or {})
     agents = [str(a.get("name") or a.get("id")) for a in body.get("agents") or [] if isinstance(a, dict)]
     who = ", ".join(agents) or "The agents"
-    where = body.get("grant_url") or body.get("grant_href")
+    where = body.get("consent_url") or body.get("grant_url") or body.get("grant_href")
     return {
         "ok": False, "tool": name, "error": "consent_required",
         "consent": body,
         "consent_id": body.get("consent_id"),
+        # THE ONE LINK (G11): what an MCP or agent client hands the person.
+        **({"consent_url": where} if where else {}),
         "grant_href": body.get("grant_href"),
         **({"grant_url": body["grant_url"]} if body.get("grant_url") else {}),
         "args": {k: v for k, v in (args or {}).items() if not str(k).startswith("_")},
