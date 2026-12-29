@@ -204,3 +204,27 @@ def test_the_file_a_build_declares_it_writes_counts_even_when_the_plan_omits_it(
     plain = {**held, "remediate": {"input": "config/tenants/lumen-pay.yaml",
                                    "output": "config/tenants/lumen-pay.yaml"}}
     assert change_risk.for_plan(plain, {"plan": "Fix it."}, rigor_tier=2, root=sample).tier <= 2
+
+
+def test_the_plan_gate_never_shadows_its_tier_with_the_interrupt():
+    # The e2e onboarding chain (step 3): every tier-3 plan gate crashed with "'Interrupt' object
+    # has no attribute 'tier'" — the parameter `gate` was rebound to the plan's interrupt — and
+    # the build was retried past the gate it never passed.
+    src = inspect.getsource(gov._block_for_plan_approval)
+    assert "tier_gate=None" in src
+    tree = ast.parse(src.lstrip())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "gate":
+            assert node.attr not in ("tier", "reason", "record", "sensitive", "needs_person"), node.attr
+
+
+def test_a_reused_design_no_person_approved_still_meets_the_person_gate():
+    # A retry after a crash, a re-entry or a parent's plan reuses the saved design; it skips the
+    # design chain, never the person gate, unless a person approved a plan in the lineage.
+    src = inspect.getsource(gov)
+    i = src.index("        if do_design and resume_design:")
+    branch = src[i:i + 2200]
+    assert "if not _plan_released:" in branch
+    assert "_plan_gate_tier(" in branch and "_block_for_plan_approval(" in branch
+    assert "_lineage_plan_approved(" in branch
+    assert "_plan_released = resume_design is not None" in src

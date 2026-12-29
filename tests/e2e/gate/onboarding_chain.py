@@ -1158,7 +1158,13 @@ class Chain:
                 if held:
                     break
                 status, _ = self.w.steps(rid)
-                need(status not in TERMINAL, f"the run ended {status} before its build was held")
+                if status in TERMINAL:
+                    # Say how its builds ended, so a red row names the cause.
+                    seen = self.w.q("SELECT id, status, phase, "
+                                    "left(coalesce(error, ''), 240) AS error FROM code_task_runs "
+                                    "WHERE finalize_ctx->>'workflow_run_id' = :r", r=rid)
+                    need(False, f"the run ended {status} before its build was held: "
+                         + "; ".join(f"{b['id']} {b['status']}/{b['phase']} {b['error']}" for b in seen))
                 time.sleep(1)
             need(held, "no build of the run was held (blocked) to cancel")
             f["held"] = held
@@ -1172,7 +1178,7 @@ class Chain:
             f["stopped"] = f"step 3 stopped: {exc}"[:400]
 
         def builds_cancelled() -> str:
-            f3 = self.need_facts("3")
+            f3 = self.need_facts("3", "status")
             need(f3["status"] == "cancelled", f"the run reads {f3['status']} after cancel")
             left = [f"{b['id']}={b['status']}" for b in f3["builds"]
                     if b["status"] not in ("cancelled", "failed", "completed")
@@ -1181,7 +1187,7 @@ class Chain:
             return f"{len(f3['builds'])} build(s) cancelled (one was held at {f3['held'][0]['phase']})"
 
         def cards_withdrawn() -> str:
-            f3 = self.need_facts("3")
+            f3 = self.need_facts("3", "cards")
             ids = f3["cards"]
             need(ids, "the held build had no card to withdraw")
             open_ = [r["id"] for r in self.w.q("SELECT id FROM decisions WHERE id = ANY(:i) AND "

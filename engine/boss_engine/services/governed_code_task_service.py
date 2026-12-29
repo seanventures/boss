@@ -5997,6 +5997,23 @@ def _plan_gate_tier(engine, *, project_id, run_id, spec, design, rigor_tier,
     return gate
 
 
+def _lineage_plan_approved(engine, project_id, run_ids) -> bool:
+    """Did a person approve a plan of this build or its lineage (a plan gate's decision,
+    action resume_code_task, approved)? A read that fails answers no: the gate asks again."""
+    ids = [str(r) for r in run_ids if r]
+    if not ids:
+        return False
+    try:
+        with _transaction(engine) as c:
+            return bool(c.execute(sql(
+                "SELECT 1 FROM decisions WHERE project_id = :p AND status = 'approved' "
+                "AND recommendation->>'action' = 'resume_code_task' "
+                "AND recommendation->>'run_id' = ANY(:r) LIMIT 1"), {"p": project_id, "r": ids}).scalar())
+    except Exception:  # noqa: BLE001
+        _log_caught(logger)
+        return False
+
+
 def _diff_gate_tier(engine, *, project_id, run_id, spec, changed, rigor_tier, root=None,
                     plan_gate=None) -> Optional[dict]:
     """THE FINAL DIFF CAN STILL RAISE (G19): a sensitive path the change touches that the plan
@@ -6015,7 +6032,7 @@ def _diff_gate_tier(engine, *, project_id, run_id, spec, changed, rigor_tier, ro
 
 
 def _block_for_plan_approval(engine, budget, *, run_id, project_id, task_id, reservation_id,
-                             design, risk_tier, title="", gate=None, fence_token=None):
+                             design, risk_tier, title="", tier_gate=None, fence_token=None):
     """Wire-Phase 2b: pause the run after the design phase, persist the design so the resumed run
     reuses it, release budget + sandbox during the wait, and raise a Decision whose approval
     re-enqueues the code.task job (decisions._handle_approved_follow_on → resume_code_task).
@@ -6024,10 +6041,13 @@ def _block_for_plan_approval(engine, budget, *, run_id, project_id, task_id, res
     surfaces the actual plan + automated plan review, so the operator decides with real context —
     not a naked 'approve the plan?' with nothing to look at."""
     # WHAT THE PLAN CHANGES, BY PATH (G19), never "it mentions ...".
-    markers = sorted((gate.sensitive if gate is not None and gate.needs_person else {}) or {})
+    # `tier_gate`, never `gate`: the plan's interrupt below is `gate`, and the shadowed name
+    # crashed every tier-3 plan gate ("'Interrupt' object has no attribute 'tier'").
+    markers = sorted((tier_gate.sensitive if tier_gate is not None and tier_gate.needs_person
+                      else {}) or {})
     plan_ok = bool(design.get("plan_ok", True))
     why = plan_gate_explanation(markers, plan_ok=plan_ok,
-                                reason=gate.reason if gate is not None else "")
+                                reason=tier_gate.reason if tier_gate is not None else "")
     coverage = design.get("coverage") if isinstance(design.get("coverage"), dict) else {}
     gap = _plan_coverage.gap_words(coverage)
     if gap:
@@ -6076,9 +6096,9 @@ def _block_for_plan_approval(engine, budget, *, run_id, project_id, task_id, res
                 **_plan_card.extras(run_id=run_id, title=title, question=question,
                                     design=design, connection=c),
                 # The card's tier and reason are the plan's gate tier (G19).
-                **({"risk": {"tier": gate.tier, "reason": gate.reason[:400],
-                             "rule_tier": risk_tier}} if gate is not None else {}),
-                **({"gate_tier": gate.record()} if gate is not None else {}),
+                **({"risk": {"tier": tier_gate.tier, "reason": tier_gate.reason[:400],
+                             "rule_tier": risk_tier}} if tier_gate is not None else {}),
+                **({"gate_tier": tier_gate.record()} if tier_gate is not None else {}),
                 "action": "resume_code_task",
                 "run_id": run_id,
                 "why": why,
@@ -6606,6 +6626,11 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         if refused:
             logger.warning("plan gate of %s not released: %s", run_id, refused)
             resume_design = None
+    # A PERSON RELEASED THIS PLAN (the approval resume above). Any other reused design (a retry
+    # after a crash, a re-entry, a parent's plan) still meets the person gate below unless a
+    # person approved the plan somewhere in the lineage (G19 review: an attempt that crashed at
+    # its plan gate was retried with its saved design and skipped the gate it never passed).
+    _plan_released = resume_design is not None
     # REQUEST CHANGES ON THE PLAN (AR-24, plan_coverage.on_plan_sent_back): the person's note
     # is the reason this run designs again, so neither its own sent-back design (removed with
     # the answer) nor a parent's inherited one is reused, and the note joins the brief.
@@ -9477,6 +9502,19 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             design = resume_design
             instructions = (f"{instructions}\n\nREFINED SPEC:\n{design.get('spec', '')}"
                             f"\n\nTECHNICAL PLAN:\n{design.get('plan', '')}")
+            if not _plan_released:
+                _gate = _plan_gate_tier(engine, project_id=project_id, run_id=run_id,
+                                        spec={**spec, "title": title}, design=design,
+                                        rigor_tier=risk_tier, root=root)
+                if (_requires_plan_approval(_gate)
+                        and _quality_bar.plan_signoff_required(_qbar, _gate.tier, _gate.needs_person)
+                        and not _lineage_plan_approved(engine, project_id, [
+                            run_id, fctx.get("parent_run_id"), fctx.get("root_run_id")])):
+                    return _block_for_plan_approval(
+                        engine, budget, run_id=run_id, project_id=project_id, task_id=task_id,
+                        reservation_id=reservation_id, design=design,
+                        risk_tier=max(_gate.tier, 2), title=title, tier_gate=_gate,
+                        fence_token=_fence)
         elif do_design:
             with _transaction(engine) as c:
                 _phase(c, "design")
@@ -9691,7 +9729,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 return _block_for_plan_approval(
                     engine, budget, run_id=run_id, project_id=project_id, task_id=task_id,
                     reservation_id=reservation_id, design=design, risk_tier=max(_gate.tier, 2),
-                    title=title, gate=_gate, fence_token=_fence)
+                    title=title, tier_gate=_gate, fence_token=_fence)
 
         r1 = {"cost_usd_micros": 0, "summary": "", "usage": {}, "model": None}
         test_files: list[str] = []
