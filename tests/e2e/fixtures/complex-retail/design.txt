@@ -12,7 +12,7 @@
 2. packages/shared/src/index.mjs
 3. db/migrations, db/seed and apps/api (migrate, seed, handler, server)
 4. apps/web (layout, page, healthz route)
-5. boss.preview.command, boss.preview.app and boss.preview.health at the root
+5. boss.preview.command, boss.preview.services, boss.preview.app and boss.preview.health at the root
 database: postgres
 === PLAN REVIEW ===
 The plan covers the spec, names every package and the tests come first.
