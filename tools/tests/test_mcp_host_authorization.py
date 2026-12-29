@@ -53,6 +53,16 @@ def call(client, token, name="read_ticket"):
         "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name}})
 
 
+@pytest.fixture(autouse=True)
+def _the_loopback_server_is_allowed(monkeypatch):
+    """These tests run BOSS's MCP client against a server on loopback. The outbound guard refuses
+    a private address unless the operator names it (BOSS_OUTBOUND_ALLOW_PRIVATE), so the test
+    names it as an install would; the guard's own refusal is engine/tests/test_outbound_guard.py."""
+    from boss_engine.services import outbound_guard
+
+    monkeypatch.setattr(outbound_guard, "_allow_entries", lambda: ["127.0.0.1", "localhost"])
+
+
 def test_consent_allows_only_configured_callback_navigation(companion):
     client, authorization = companion
     page = begin(client)

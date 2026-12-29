@@ -1,11 +1,19 @@
 # CI that runs tests (BOSSAPP-959, phase 0 of BOSSAPP-958).
 #
 #   p0              ruff's real-bug subset (E9,F63,F7,F82) over engine/ and apps/, then
-#                   the P0 tier of tests/tiers.yaml (engine + API) on Postgres with pgvector,
-#                   through scripts/test-tier.sh; only NEW failures fail (tests/known-failures.txt)
+#                   the P0 tier of tests/tiers.yaml on Postgres with pgvector, through
+#                   scripts/test-tier.sh: engine, API, worker, scripts, tools and runner (worker
+#                   and scripts were dropped here until test/no-orphan-tests, so their P0 files and
+#                   a security guard never ran in CI); only NEW failures fail
+#                   (tests/known-failures/)
 #   web             pnpm install --frozen-lockfile, the type check, and the whole web unit suite;
 #                   a file that fails and is not in tests/web-quarantine.txt fails the job, and so
-#                   does a quarantined file that now passes (the list only shrinks)
+#                   does a quarantined file that now passes (the list only shrinks); then the
+#                   packages' own suites (@boss/api-client, create-boss)
+#   go              the Go sandbox service's tests (make go-test)
+#
+# Every test file runs somewhere: tests/tiers.yaml, P2's suite directories, or a job named in
+# tests/untiered.yaml (the P0 guard engine/tests/test_every_test_file_runs_somewhere.py).
 #   bench-scripted  the harness benchmark on the scripted engine (no model, no cost), compared
 #                   with the committed baseline bench/harness/baselines/scripted.json; a failed
 #                   guard fails the job (docs/architecture/HARNESS_BENCHMARK.md). The same job
@@ -47,7 +55,7 @@ jobs:
           --health-retries 20
     env:
       BOSS_TEST_PG_URL: postgresql://boss:boss@localhost:5432
-      TEST_TIER_SUITES: engine,api
+      TEST_TIER_SUITES: engine,api,worker,scripts,tools,runner
       TEST_TIER_RUN_TIMEOUT: "900"
       # Three API shards, not the runner's cores/2 = 2: the two-shard split ran one shard at
       # 803-817 s of the 900 s budget on main, and it crossed the budget (killed, "did not
@@ -70,7 +78,7 @@ jobs:
         with:
           node-version: "22"
       - name: Install the Python dependencies
-        run: python -m pip install -r apps/api/requirements.txt -r engine/requirements.txt
+        run: python -m pip install -r apps/api/requirements.txt -r engine/requirements.txt -r apps/worker/requirements.txt
       - name: A git identity for the tests that commit
         run: |
           git config --global user.name "BOSS CI"
@@ -126,6 +134,22 @@ jobs:
         run: pnpm --filter boss-web lint
       - name: Web unit suite (quarantine in tests/web-quarantine.txt)
         run: python scripts/web-unit-ci.py
+      - name: The packages' own suites (they ran in no job before test/no-orphan-tests)
+        if: always()
+        run: |
+          pnpm --filter @boss/api-client test
+          (cd packages/create-boss && node --test)
+
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # The runner image's Go; go.mod's `go` line fetches a newer toolchain when it needs one.
+      - name: The Go sandbox service (go test ./...)
+        run: go version && make go-test
 
   bench-scripted:
     # Pinned: Playwright 1.60's Chromium does not install on ubuntu-latest (26.04).

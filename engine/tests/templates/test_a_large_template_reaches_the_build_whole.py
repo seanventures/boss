@@ -70,7 +70,8 @@ def test_the_build_gets_every_file_read_only_and_only_inside_its_own_scope(tmp_p
 
     with owned_process.owner_scope("code_run", "crun_big"):
         with run_ref.for_run(_Engine(), {"id": "crun_big"}, Ident()) as root:
-            assert root == tmp_path / "template"
+            # a random name in the run's directory (sandbox_identity.make_run_dir, #338)
+            assert root.parent == tmp_path and root.name.startswith("template-")
             for rel, content in files.items():
                 assert (root / rel).read_bytes() == content
             env = agent_env.agent_environment(os.environ)
@@ -78,7 +79,7 @@ def test_the_build_gets_every_file_read_only_and_only_inside_its_own_scope(tmp_p
             assert env["BOSS_TEMPLATE_STACK_DIR"] == str(root / "stacks" / "python")
             mode = stat.S_IMODE(os.stat(root / "stacks/python/tests/big/test_big.py").st_mode)
             assert mode == 0o444 and stat.S_IMODE(os.stat(root / "stacks/python").st_mode) == 0o555
-        assert not (tmp_path / "template").exists()              # removed with the build
+        assert not root.exists()                                  # removed with the build
     assert "BOSS_TEMPLATE_DIR" not in agent_env.agent_environment(os.environ)
 
 

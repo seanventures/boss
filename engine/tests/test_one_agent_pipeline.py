@@ -157,6 +157,38 @@ ALLOWED: dict[str, tuple[str, str]] = {
         WORKER, "traces a regulation to the code that implements it"),
     "engine/boss_engine/services/knowledge/banking_regulatory_pipeline.py": (
         WORKER, "the banking regulatory pipeline's sessions on the coding contract"),
+    # ── added while this test ran in no tier (test/e2e-suites-green, 2026-12-29) ────────────
+    # Each was read: the decision callers hand their choice to AgentService.decide and import
+    # only its Candidate / SpendEnvelope shapes; the rest produce an artifact or run the kernel.
+    "engine/boss_engine/services/step_staffing.py": (
+        PIPELINE, "ask_model: one AgentService.decide per staffing pass; imports Candidate only"),
+    "engine/boss_engine/services/metatron_server.py": (
+        PIPELINE, "a tool-approval card is one AgentService.decide; imports Candidate, "
+                  "SpendEnvelope only"),
+    "engine/boss_engine/services/agent_templates.py": (
+        TRANSPORT, "reads agent_decision.threshold (the confidence bar); decides nothing"),
+    "engine/boss_engine/services/engine_policy.py": (
+        TRANSPORT, "Setup's write probe: one PROBE_PROMPT on the engine make_code_agent built"),
+    "engine/boss_engine/services/acceptance/session.py": (
+        WORKER, "the acceptance session: a read-only coding engine checks the tree, a verdict"),
+    "engine/boss_engine/services/acceptance_gate.py": (
+        WORKER, "run_verdict: a two-turn verdict on the done contract"),
+    "engine/boss_engine/services/done_contracts.py": (WORKER, "drafts a done contract"),
+    "engine/boss_engine/services/study_record.py": (WORKER, "writes the Principal Engineer's "
+                                                     "study record"),
+    "engine/boss_engine/services/workflow_design.py": (WORKER, "drafts a workflow design for "
+                                                        "review"),
+    "engine/boss_engine/services/online_evaluators.py": (
+        WORKER, "an online evaluator scores a run with the decision model; picks no action"),
+    "engine/boss_engine/services/knowledge/procedural_priors.py": (
+        WORKER, "an optional Jev grade of a prior's evidence; deterministic without it"),
+    "engine/boss_engine/services/evals.py": (
+        WORKER, "replays battle examples through kernel.run on the scripted engine; an eval"),
+    "engine/boss_engine/services/multiagent_eval.py": (
+        WORKER, "the multi-agent eval: its lead and sub-agents run through kernel.run"),
+    "engine/boss_engine/services/metatron_turns.py": (
+        MIGRATE, "MT-10's streaming turn calls create_chat_completion with tools itself (its own "
+                 "tool loop); it should run through AgentService.chat / the kernel"),
     # ── the kernel (BOSSAPP-961 K1) ─────────────────────────────────────────────────────────
     "engine/boss_engine/kernel/engine.py": (
         KERNEL, "the kernel's engine seam: the ONE place a kernel run calls a model"),
@@ -235,7 +267,8 @@ def test_the_allow_list_only_shrinks():
 
 
 def test_the_engine_cli_turn_is_an_ask_boss_turn(monkeypatch, capsys):
-    """`boss-engine ask` with a database goes through AgentService.chat, the one turn."""
+    """`boss-engine ask` with a database goes through AgentService.chat_durably (chat on a durable
+    thread, the console's own entry since AP-P2), the one turn."""
     import types
 
     from boss_engine import __main__ as cli
@@ -246,20 +279,22 @@ def test_the_engine_cli_turn_is_an_ask_boss_turn(monkeypatch, capsys):
     class Ctx:
         durable_workspace_configured = True
         settings = object()
+        engine = "engine"
 
         def begin(self):
             import contextlib
 
             return contextlib.nullcontext("conn")
 
-    def chat(self, connection, **kwargs):
+    def chat_durably(self, engine, *, background, **kwargs):
+        assert engine == "engine" and background is False
         seen.append(kwargs)
         return {"thread_id": "athr_cli", "reply": "I can't create projects from here.",
                 "proposed_actions": [{"id": "pa", "tool": "watch", "args": {}, "label": "Watch"}]}
 
     monkeypatch.setattr(cli, "_ctx", lambda: Ctx())
     monkeypatch.setattr(agent_service.AgentService, "__init__", lambda self, settings: None)
-    monkeypatch.setattr(agent_service.AgentService, "chat", chat)
+    monkeypatch.setattr(agent_service.AgentService, "chat_durably", chat_durably)
     assert cli._cmd_ask(types.SimpleNamespace(project="boss-dogfood", message="set up projects",
                                               allow_writes=False)) == 0
     out = capsys.readouterr()
