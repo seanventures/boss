@@ -18,6 +18,10 @@ P0:
     - engine/tests/test_schema_applies_clean.py
     - engine/tests/test_first_run_setup.py
     - engine/tests/test_a_fresh_install_can_press_build.py
+    # Every built-in template validates and is offered: a test fixture tripping the secret scan
+    # silently dropped transactional-email from the catalog (G13, PR #635); this file was in no
+    # tier, so CI never ran it
+    - engine/tests/templates/test_template_validator.py
     # Secrets never leave
     - engine/tests/test_redaction_masks_every_credential.py
     - engine/tests/test_identity_audit_redaction.py
