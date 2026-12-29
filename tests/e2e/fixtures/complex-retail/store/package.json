@@ -13,7 +13,7 @@
     "e2e": "playwright test --config e2e/playwright.config.mjs"
   },
   "devDependencies": {
-    "@playwright/test": "1.48.2"
+    "@playwright/test": "1.66.1"
   },
   "engines": {
     "node": ">=20"
