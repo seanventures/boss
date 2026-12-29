@@ -48,7 +48,7 @@ asked at lease, so it covers every way a build starts: a first start, a person's
 own automatic retry and repair, and a workflow step (all of them queue a code.task job). Swap
 is read too: with swap nearly gone a new build waits (nothing running still lets one run).
 
-MEMORY PRESSURE IS ACTED ON, NOT ONLY SHOWN (Phase 0b-C). GET /v1/system/resources says ok /
+ADMISSION CONTROL (BACK-PRESSURE): MEMORY PRESSURE IS ACTED ON, NOT ONLY SHOWN (Phase 0b-C). GET /v1/system/resources says ok /
 elevated / critical (memory_pressure.verdict); admission reads the same verdict from the sample
 it takes at lease (memory_pressure.from_capacity). At "elevated" BOSS starts one build at a time:
 a build admitted alone carries a warning to its card, the next one waits "memory elevated: 1

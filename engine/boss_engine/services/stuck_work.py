@@ -490,7 +490,7 @@ def wait_reason(connection: Any, run: Mapping[str, Any], *, job: Any = "load",
         if err.get("hold") in ("memory_critical", "memory_elevated"):
             # MEMORY PRESSURE, SAID AS THAT (Phase 0b-C): not a slot, the machine's memory.
             return out("host", "queue",
-                       f"Waiting: memory {err.get('pressure') or 'pressure'} on this machine",
+                       f"Admission control: holding while memory is {err.get('pressure') or 'under pressure'}",
                        _clip(err.get("message") or "", 300), job.get("updated_at"), None)
         if holding and len(holding) < len(running):
             in_use = f"{len(holding)} in use by {_names([_short_title(r['title']) for r in holding[:2]])}"

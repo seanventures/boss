@@ -2806,7 +2806,8 @@ class JobLeaseService:
         elif getattr(verdict, "code", None) in ("memory_critical", "memory_elevated"):
             # MEMORY PRESSURE (memory_pressure, Phase 0b-C): said as the resources view says
             # it, and that it starts by itself once memory eases.
-            message = (f"Queued, {verdict.shortfall}. It starts by itself when memory eases.")
+            message = (f"Queued by admission control (back-pressure): {verdict.shortfall}. It "
+                       "starts by itself when memory eases.")
         elif getattr(verdict, "code", None) == "max_concurrent_builds":
             # THE BUILD CAP (G18): said as the console shows it, and that it starts by itself.
             message = (f"Queued, {verdict.shortfall}. It starts by itself when a running build "

@@ -1,4 +1,4 @@
-"""Memory pressure is acted on, and every preview is health-checked (Phase 0b-C, 2026-12-28).
+"""Admission control (back-pressure): memory pressure is acted on, and every preview is health-checked (Phase 0b-C, 2026-12-28).
 
 GET /v1/system/resources (#637) said ok / elevated / critical and nothing read it: the laptop's
 8 GB Docker VM ran three builds and two previews into exhausted swap while admission's own
@@ -76,7 +76,7 @@ def test_elevated_starts_one_build_and_warns_its_card():
     alone = admission.decide(ELEVATED, PROFILE, in_flight=0, slots=3, running_total=0,
                              builds_running=0)
     assert alone.admitted and alone.pressure == "elevated"
-    assert alone.warning and "memory elevated" in alone.warning
+    assert alone.warning and alone.warning.startswith("Admission control (back-pressure)")
     second = admission.decide(ELEVATED, PROFILE, in_flight=1, slots=3, running_total=1,
                               builds_running=1)
     assert not second.admitted and second.code == "memory_elevated"
@@ -186,14 +186,15 @@ def test_the_queued_build_is_told_why_and_that_it_starts_by_itself(monkeypatch):
         verdict)
     assert seen["code"] == "host_capacity", "left queued: the next poll admits it"
     assert seen["hold"] == "memory_critical" and seen["pressure"] == "critical"
-    assert seen["message"].startswith("Queued, memory critical: 1 builds/previews running")
+    assert seen["message"].startswith(
+        "Queued by admission control (back-pressure): memory critical: 1 builds/previews running")
     assert "starts by itself when memory eases" in seen["message"]
 
 
 def test_the_wait_reads_as_memory_on_the_card():
     src = inspect.getsource(__import__("boss_engine.services.stuck_work", fromlist=["x"]))
     assert 'err.get("hold") in ("memory_critical", "memory_elevated")' in src
-    assert "Waiting: memory" in src
+    assert "Admission control: holding while memory is" in src
 
 
 def test_an_admitted_build_under_elevated_pressure_is_warned_on_its_run():

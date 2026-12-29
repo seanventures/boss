@@ -69,6 +69,10 @@ P0:
     # connect said, every declared service checked at start and while running, GET one preview,
     # the failure owner's retry always has a job service, Next.js prerender failures named
     - engine/tests/test_a_preview_runs_under_the_app_runtime_contract.py
+    # Admission control (back-pressure): elevated memory starts one build at a time, critical
+    # holds new builds and previews and the queue resumes by itself; container and rootfs
+    # previews are health-checked; port_refused reaches the serve proof and the test command
+    - engine/tests/test_memory_pressure_is_acted_on.py
     # Workflow runner core: gates, retry/skip, one approval per deploy
     - engine/tests/test_an_approved_gate_releases_the_work.py
     - engine/tests/test_one_approval_per_deploy.py

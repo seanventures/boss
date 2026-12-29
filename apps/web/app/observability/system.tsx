@@ -26,6 +26,7 @@ import type { ObsTabProps } from "./obs-home";
 import { leaveTo } from "./obs-util";
 import { Empty, Skeleton, TableToggle, ZoneHead } from "../infra/kit";
 import { useLocalTime } from "../../lib/local-time";
+import { ResourcesZone, useSystemResources } from "../system-resources-ui";
 
 // ── a gauge ─────────────────────────────────────────────────────────────────────────────────
 
@@ -154,6 +155,8 @@ export function SystemTab({ projectId, actor, orgId, system }: ObsTabProps) {
   const now = useNow(30_000);
   const shepherd = useOnRail("shepherd");
   const sandboxes = useOnRail("sandboxes");
+  // ADMISSION CONTROL (back-pressure): memory, swap, disk, what runs and what BOSS does about it.
+  const resources = useSystemResources();
   // A finding enters with motion once, when its id is new since the last poll (§5.2).
   const seen = useRef<Set<string> | null>(null);
   const [fresh, setFresh] = useState<Set<string>>(new Set());
@@ -201,6 +204,8 @@ export function SystemTab({ projectId, actor, orgId, system }: ObsTabProps) {
           </span>
         ) : null}
       </section>
+
+      <ResourcesZone view={resources} />
 
       <section className="obs-zone" aria-labelledby="obs-services-head" data-testid="obs-compose-services"
                data-stale={s.compose?.stale ? "true" : undefined}>

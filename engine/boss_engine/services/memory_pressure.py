@@ -171,7 +171,7 @@ def verdict(machine: Mapping[str, int], stall: Mapping[str, float],
 
 
 # ------------------------------------------------------------------------------------------ #
-# WHAT BOSS DOES ABOUT IT (Phase 0b-C). The level is not only shown: admission reads it.
+# ADMISSION CONTROL (BACK-PRESSURE), Phase 0b-C. The level is not only shown: admission reads it.
 #   ok        builds start as the machine's slots allow;
 #   elevated  BOSS starts one build at a time and says so on the build's card;
 #   critical  new builds and previews wait ("memory critical: N builds/previews running; free
@@ -185,9 +185,11 @@ LEVELS = ("ok", "elevated", "critical")
 
 #: What BOSS does at each level, and what a person can do, as the console says it.
 DOES = {
-    "ok": "Builds and previews start as the machine's slots allow.",
-    "elevated": "BOSS starts one build at a time until memory eases.",
-    "critical": "New builds and previews wait, and start by themselves when memory eases.",
+    "ok": "Admission control: builds and previews start as the machine's slots allow.",
+    "elevated": ("Admission control (back-pressure): one build at a time while memory is "
+                 "elevated."),
+    "critical": ("Admission control (back-pressure): holding new builds and previews while memory "
+                 "is critical; they start by themselves when it eases."),
 }
 TODO = {
     "ok": "",
@@ -255,8 +257,8 @@ def elevated_words(builds: int) -> str:
             "until memory eases (stop a preview you are not using, or raise Docker memory)")
 
 
-ELEVATED_WARNING = ("memory elevated: this build started alone; BOSS runs one build at a time "
-                    "until memory eases")
+ELEVATED_WARNING = ("Admission control (back-pressure): memory elevated, so this build started "
+                    "alone; BOSS runs one build at a time until memory eases")
 
 
 def idle_sessions(connection: Any) -> dict[str, int]:
