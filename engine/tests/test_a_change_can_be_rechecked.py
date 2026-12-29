@@ -135,7 +135,7 @@ def test_the_pipeline_runs_every_gate_and_writes_nothing():
     """Wiring, at the source (the pipeline is too large to drive here)."""
     src = inspect.getsource(g)
     routed = src[src.index("    def _routed_agent(step: str, decision):"):]
-    routed = routed[:routed.index("    def _route(step: str):")]
+    routed = routed[:routed.index("    def _route(step: str")]   # it takes **kw now
     assert "if _recheck and step in _change_recheck.WRITING_STAGES:" in routed
     assert "return _change_recheck.NoWriteAgent(step), None" in routed
     assert "and not _seeded and not _recheck" in src                     # no design
