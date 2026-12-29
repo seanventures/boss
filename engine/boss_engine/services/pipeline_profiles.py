@@ -53,12 +53,33 @@ _BOSS_BOILERPLATE_STARTS = (
 )
 
 
+#: TEMPLATE-SUPPLIED TEXT (G19). A template apply's brief is BOSS's own words about the template
+#: ("Never commit a secret: the template's secrets arrive at run time from the vault", PKCE for
+#: sign-in, webhooks for payments) and its inlined reference code. It is not the operator's
+#: request, so it never feeds the sensitivity words: every template apply was tier 3 on it. The
+#: template builders wrap it (`template_text`); the operator's note stays outside.
+TEMPLATE_TEXT_BEGIN = "<!-- boss:template-text -->"
+TEMPLATE_TEXT_END = "<!-- /boss:template-text -->"
+_TEMPLATE_SPAN = re.compile(re.escape(TEMPLATE_TEXT_BEGIN) + r".*?(?:" + re.escape(TEMPLATE_TEXT_END)
+                            + r"|\Z)", re.S)
+
+
+def template_text(body: str) -> str:
+    """`body` marked as template-supplied: kept for the agents, excluded from the risk words."""
+    return f"{TEMPLATE_TEXT_BEGIN}\n{body}\n{TEMPLATE_TEXT_END}"
+
+
+def without_template_text(text: str) -> str:
+    return _TEMPLATE_SPAN.sub(" ", str(text or ""))
+
+
 def _task_haystack(spec: dict) -> str:
-    """The task's OWN words, lowercased, with BOSS-appended boilerplate removed."""
+    """The task's OWN words, lowercased, with BOSS-appended boilerplate and template-supplied
+    text removed."""
     text = " ".join(
         [
             str(spec.get("title", "")),
-            str(spec.get("instructions", "")),
+            without_template_text(str(spec.get("instructions", ""))),
             " ".join(spec.get("acceptance_criteria", []) or []),
             str(spec.get("repo", "")),
         ]
@@ -144,12 +165,16 @@ def _is_incremental_change(haystack: str, spec: dict) -> bool:
     return any(m in haystack for m in _INCREMENTAL_MARKERS)
 
 
-def plan_gate_explanation(markers: list[str], *, plan_ok: bool) -> str:
+def plan_gate_explanation(markers: list[str], *, plan_ok: bool, reason: str = "") -> str:
     """A specific, plain-language explanation of WHY a plan needs human sign-off and WHAT to
-    check — so the operator approves with a reason, not blind. Uses the actual matched markers
-    + whether the automated plan review flagged concerns."""
+    check — so the operator approves with a reason, not blind. `reason` is the gate tier's own
+    (change_risk.gate_tier: the sensitive PATHS the plan changes); `markers` are the areas it
+    names. Plus whether the automated plan review flagged concerns."""
     named = sorted({_MARKER_HUMAN.get(m, m) for m in markers})
-    if named:
+    if reason and markers:
+        why = (reason.rstrip(".") + ". A wrong approach there is costly to unwind once the code "
+               "ships, so BOSS wants your sign-off on the approach before it writes any code.")
+    elif named:
         why = (
             "This task touches " + ", ".join(named) + " — sensitive areas where a wrong "
             "approach can expose user data, accounts, or money, and is costly to unwind once "
