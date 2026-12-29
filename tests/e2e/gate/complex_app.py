@@ -95,25 +95,12 @@ RESULTS: list[dict[str, Any]] = []
 
 #: ROWS WHOSE FIX IS IN FLIGHT: check name -> the gap and the workstream that fixes it. Take a row
 #: off the day its fix merges (its row then says "expected to fail but PASSED").
-XFAIL: dict[str, str] = {
-    "sandbox: a test's own ephemeral listener answers":
-        "G22 (sandbox loopback ports) — workstream 2, feat/build-resilience",
-    "build: the app-start proof serves the declared web app":
-        "G25 (a declared command's internal API probed before $PORT) — workstream 3, "
-        "feat/preview-isolation-and-contract",
-    "build: the known-good monorepo passes every gate and opens its pull request":
-        "G25 (its app-start proof fails on the internal API's port) — workstream 3, "
-        "feat/preview-isolation-and-contract",
-    "gates: a planned package with no files is never a clean pass":
-        "G20 (package coverage at PR time) — workstream 4, feat/honest-gates",
-    "preview: serves / with the seeded catalogue from the declared web app":
-        "G25 (preview discovery probes the first listener) — workstream 3, "
-        "feat/preview-isolation-and-contract",
-    "preview: keeps serving when the build's database is dropped":
-        "G27 (the preview's database lifetime) — workstream 3, feat/preview-isolation-and-contract",
-    "preview: its health check catches a dead API":
-        "G27 (the preview probe reads / only) — workstream 3, feat/preview-isolation-and-contract",
-}
+#: EMPTY, AND THE PHASE 0 EXIT GATE KEEPS IT SO: every row is a live guard. G22 (a test's own
+#: ephemeral listener: the fence's owner-matched ephemeral range), G25 (the app-start proof and
+#: the preview probe the declared web service, never its API: launch_internal_ports), G20
+#: (plan_complete, #638) and G27 (the preview's own database and its service health, #640)
+#: came off when their fixes merged.
+XFAIL: dict[str, str] = {}
 
 
 def say(*parts: Any) -> None:

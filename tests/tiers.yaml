@@ -41,6 +41,9 @@ P0:
     # to a high port hid the dport-53 allowance: EAI_AGAIN build-services) and 5432 stays refused
     - engine/tests/test_sandbox_dns_through_docker_embedded_dns.py
     - engine/tests/test_sandbox_loopback_isolation_1537.py
+    # ... and a test's own ephemeral listener (listen(0), supertest) answers its own uid on
+    # 127.0.0.1 while every other uid's, the control plane's and 5432 stay refused (G22)
+    - engine/tests/test_sandbox_ephemeral_loopback_on_a_real_kernel.py
     - engine/tests/test_a_build_fans_out_inside_its_sandbox.py
     # The enterprise install lane, tier 1 (docs/community/ENTERPRISE_NETWORK.md): the one settings
     # block and every consumer of it, no credential in a build argument, the extra CA trusted at
@@ -61,6 +64,8 @@ P0:
     # connect said, every declared service checked at start and while running, GET one preview,
     # the failure owner's retry always has a job service, Next.js prerender failures named
     - engine/tests/test_a_preview_runs_under_the_app_runtime_contract.py
+    # A multi-service app is proven and previewed on its web port, never its API's (G25)
+    - engine/tests/test_a_multi_service_app_is_proven_on_its_web_port.py
     # Workflow runner core: gates, retry/skip, one approval per deploy
     - engine/tests/test_an_approved_gate_releases_the_work.py
     - engine/tests/test_one_approval_per_deploy.py
