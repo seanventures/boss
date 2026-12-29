@@ -518,6 +518,8 @@ ENV PATH=$PATH:/opt/toolchains/bin
 # sandboxed run's uid can read another project's code (services/private_dirs.py, BOSSAPP-1325).
 RUN mkdir -p /var/lib/boss/toolchain-cache && chown boss:boss /var/lib/boss/toolchain-cache \
     && chmod 700 /var/lib/boss/toolchain-cache \
+    && mkdir -p /var/lib/boss/build-hosts && chown boss:boss /var/lib/boss/build-hosts \
+    && chmod 700 /var/lib/boss/build-hosts \
     && mkdir -p /var/lib/boss/repos && chown boss:boss /var/lib/boss/repos \
     && chmod 700 /var/lib/boss/repos \
     && mkdir -p /var/lib/boss/private/import /var/lib/boss/private/selfsrc \

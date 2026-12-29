@@ -5,8 +5,7 @@ templates" or "the thirty-six areas" would go stale the day one was added, and s
 direction: the new template or screen is exactly the one nobody has proven yet, and it would be
 silently skipped. So every list comes from where the product defines it:
 
-  catalogue templates   GET /v1/delivery-workflows/catalogue (the running install), and
-                        workflow_catalogue.CATALOGUE (the source) for the self-test
+  catalogue templates   GET /v1/delivery-workflows/catalogue (the running install)
   opt-in examples       every examples/<dir>/setup.py, its NAME read from the file
   console areas         the AREAS array in apps/web/app/ConsoleShell.tsx
   console routes        every apps/web/app/**/page.tsx that is not an API route
@@ -34,46 +33,6 @@ def catalogue_from_api(api) -> list[dict[str, Any]]:
     """The catalogue as the running install serves it — what the console's Catalogue tab shows."""
     body = api.get("/v1/delivery-workflows/catalogue")
     return [item for item in (body or {}).get("items") or [] if item.get("key")]
-
-
-def catalogue_keys_from_source() -> list[str]:
-    """CATALOGUE keys, read from workflow_catalogue.py without importing the engine."""
-    path = REPO_ROOT / "engine" / "boss_engine" / "services" / "workflow_catalogue.py"
-    tree = ast.parse(path.read_text())
-    for node in ast.walk(tree):
-        targets = []
-        if isinstance(node, ast.Assign):
-            targets = [t for t in node.targets if isinstance(t, ast.Name)]
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            targets = [node.target]
-        if not any(t.id == "CATALOGUE" for t in targets):
-            continue
-        keys: list[str] = []
-        value = node.value
-        if isinstance(value, ast.Dict):
-            keys = [k.value for k in value.keys if isinstance(k, ast.Constant)]
-        elif isinstance(value, (ast.List, ast.Tuple)):
-            for element in value.elts:
-                keys.extend(_key_of(element))
-        if keys:
-            return keys
-    raise LookupError("workflow_catalogue.py no longer assigns CATALOGUE as a literal; "
-                      "teach tests/e2e/harness/discover.py how it is declared now")
-
-
-def _key_of(node: ast.AST) -> list[str]:
-    """`{"key": "x", ...}`, `dict(key="x")` or a helper call whose first argument is the key."""
-    if isinstance(node, ast.Dict):
-        for k, v in zip(node.keys, node.values):
-            if isinstance(k, ast.Constant) and k.value == "key" and isinstance(v, ast.Constant):
-                return [v.value]
-    if isinstance(node, ast.Call):
-        for kw in node.keywords:
-            if kw.arg == "key" and isinstance(kw.value, ast.Constant):
-                return [kw.value.value]
-        if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
-            return [node.args[0].value]
-    return []
 
 
 # ----------------------------------------------------------------------------- examples

@@ -353,8 +353,19 @@ The BOSS source URL the installer uses is not an operator repository binding. Fr
 | | Need | Why |
 |---|---|---|
 | **Disk** | **About 100 GB recommended working capacity** | Images, build cache and agent repositories need space; the amount varies by selected services and workload. The installer reports the install filesystem separately from an accessible local Linux Docker image store, with an advisory below about 80 GB free. This is not a hard minimum. The api/worker image carries Java and Go by default, about 0.75 GB of it ([toolchains](../../docs/community/TOOLCHAINS.md); `boss toolchains disable java` / `go` drops them). |
-| **RAM** | **8 GB minimum, 16 GB comfortable** | The six containers idle at about 1.6 GB. Coding work runs inside the API container and adds whatever that task installs. Less than 8 GB will swap. |
+| **Memory: run packs** | **8 GB of Docker memory** | The console, packs and apps run. Builds with agents do not fit: the API's share (where builds run) is about 1.2 GB on a 7.7 GB Docker VM, so a build that outgrows it is stopped inside the API's cap instead of swapping the machine. The installer and the System Doctor say so. |
+| **Memory: build with agents** | **10 GB minimum, 16 GB recommended** | One build (measured up to 2.3 GB: ts-node, next-server, Playwright, Chromium) beside the control plane needs the API's share to be at least 3 GB. From 16 GB the worker holds about ten thinking agents at once. |
 | **CPU** | 4 cores | Reviewers run in parallel. |
+
+**Every container's memory cap comes from the host.** `scripts/install/host_mem_limits.sh` (run by the installer, `boss up`, `boss update`, `remote.sh update`, rollback and `boss doctor --repair`) appends to `.env` the cap of each container that has none, from [`host_sizing.py`](../../engine/boss_engine/services/host_sizing.py). The API gets what is left after the others and a headroom of 10% (at least 768 MB), so the caps never add up to more than the machine:
+
+| Docker memory | db | worker | build-services | egress | model-gateway | mcp-tools | kg-mcp | web | db-test (dev only) | API |
+|---|---|---|---|---|---|---|---|---|---|---|
+| below 15 GB (8 GB profile) | 2g | 768m | 512m | 512m | 256m | 256m | 128m | 512m | 1g | the rest (~1.2 GB on 7.7 GB) |
+| 15–28 GB (16 GB profile) | 2.5g | 3g | 1g | 512m | 384m | 512m | 256m | 768m | 2g | the rest (~4.7 GB on 16 GB) |
+| 28 GB and more (32 GB profile) | 6g | 8g | 2g | 768m | 512m | 768m | 384m | 1g | 3g | the rest (~8.7 GB on 32 GB) |
+
+Prometheus and Grafana (512m and 384m), and Infisical (1g) when it is the secret store, are counted too. Each cap is a ceiling, not a reservation. Keys: `BOSS_DB_MEM_LIMIT`, `BOSS_WORKER_MEM_LIMIT`, `BOSS_BUILD_SERVICES_MEM_LIMIT`, `BOSS_EGRESS_MEM_LIMIT`, `BOSS_MODEL_GATEWAY_MEM_LIMIT`, `BOSS_MCP_TOOLS_MEM_LIMIT`, `BOSS_KG_MCP_MEM_LIMIT`, `BOSS_WEB_MEM_LIMIT`, `BOSS_TEST_DB_MEM_LIMIT`, `BOSS_API_MEM_LIMIT`. A value already in `.env` (or exported when the installer runs) is kept, and `0` means no cap. When caps already in `.env` leave the API too little for builds (an older install's worker cap, say), the API is left uncapped and the helper names the cap to lower.
 
 If the host starts swapping, runs stall and BOSS records `host.stalled` on that machine. Add memory or free disk, then retry; retrying on a swapping host does not fix the stall.
 

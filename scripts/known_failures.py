@@ -10,6 +10,8 @@ happens on main today, with its ticket, an owner, the date it was listed and why
     tests/known-failures/worker.txt    apps/worker/tests/...
     tests/known-failures/scripts.txt   scripts/tests/...
     tests/known-failures/web.txt       apps/web/tests/...
+    tests/known-failures/tools.txt     tools/tests/...
+    tests/known-failures/runner.txt    apps/runner/tests/...
 
     Format: <test id or test file> | <ticket> | <owner> | <since YYYY-MM-DD> | <why it fails today>
 
@@ -44,7 +46,37 @@ SUITES: dict[str, str] = {
     "worker": "apps/worker/tests/",
     "scripts": "scripts/tests/",
     "web": "apps/web/tests/",
+    # tools/tests (the first-party MCP tools) and apps/runner/tests (boss-runner) ran in no tier
+    # and no CI job until test/no-orphan-tests (tests/untiered.yaml, 2026-12-29).
+    "tools": "tools/tests/",
+    "runner": "apps/runner/tests/",
 }
+
+#: A directory with one of these names holds data a test reads (fixture apps, recorded trees),
+#: never a suite's own tests: their test files are the fixture's, and no tier collects them.
+NOT_A_SUITE_DIR = {"fixtures", "node_modules", "__pycache__"}
+
+
+def suite_files(suite: str, root: Path = ROOT) -> list[str]:
+    """Every test file of one suite, repository-relative and sorted: what P2 runs and `changed`
+    may pick. It walks the WHOLE directory: a suite's subdirectories (engine/tests/templates,
+    engine/tests/vigil, ...) used to be skipped, so their tests ran in no tier at all
+    (test_every_built_in_template_validates_and_is_complete, 2026-12-29)."""
+    import os
+
+    base = root / SUITES[suite]
+    if not base.is_dir():
+        return []
+    web = suite == "web"
+    out = []
+    for d, dirs, files in os.walk(base):
+        dirs[:] = sorted(x for x in dirs if x not in NOT_A_SUITE_DIR)
+        for f in files:
+            ok = (".test." in f and f.endswith((".ts", ".tsx"))) if web else (
+                f.startswith("test_") and f.endswith(".py"))
+            if ok:
+                out.append(Path(d, f).relative_to(root).as_posix())
+    return sorted(out)
 
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _TICKET = re.compile(r"^[A-Z][A-Z0-9]+-\d+$")

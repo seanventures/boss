@@ -180,10 +180,11 @@ def test_e2e_t3_02_decision_step_up_and_workflow_gate(db_engine, tenant_factory,
     assert blocked.status_code == 401 and "step_up" in blocked.text
 
     claimed_owner_session.step_up()
-    approved = tenant.session_client.post(
+    # Separation of duties: the owner asked for the prod promotion, a second Owner approves.
+    approved = tenant.approver_client.post(
         f"/v1/decisions/{dec_id}/approve",
-        json={"actor": tenant.owner.principal.id, "note": "T3-02 verified"},
-        headers=tenant.csrf_headers,
+        json={"actor": tenant.approver.principal.id, "note": "T3-02 verified"},
+        headers=tenant.approver_csrf_headers,
     )
     assert approved.status_code == 200, approved.text
     assert approved.json()["status"] == "approved"
@@ -404,8 +405,11 @@ def test_e2e_t3_06_inspect_host_ssh_stub_plus_metatron_watch_receipt(
     with db_engine.begin() as conn:
         conn.execute(
             text(
-                "INSERT INTO deployment_hosts (id, project_id, name, address, ssh_user, ssh_port, status) "
-                "VALUES (:id, :p, :name, '203.0.113.30', 'ops', 22, 'verified')"
+                # The host opts in to the global key (BOSS_SSH_HOST_PRIVATE_KEY_FILE, set above): since
+                # BOSSAPP-1529 a host without its own key is refused unless it opts in explicitly.
+                "INSERT INTO deployment_hosts (id, project_id, name, address, ssh_user, ssh_port, status, "
+                " allow_global_ssh_key_fallback) "
+                "VALUES (:id, :p, :name, '203.0.113.30', 'ops', 22, 'verified', true)"
             ),
             {"id": f"dh_{uuid.uuid4().hex[:8]}", "p": tenant.project_id, "name": host_name},
         )
@@ -561,10 +565,11 @@ def test_e2e_t4_01_p1_command_budget_worker_stepup_decision_and_audit(
 
     claimed_owner_session.step_up()
     _key, dec_id = _make_agent_and_promote_to_prod_decision(tenant)
-    approved = tenant.session_client.post(
+    # Separation of duties: the owner asked for the prod promotion, a second Owner approves.
+    approved = tenant.approver_client.post(
         f"/v1/decisions/{dec_id}/approve",
-        json={"actor": tenant.owner.principal.id, "note": "T4-01 ship"},
-        headers=tenant.csrf_headers,
+        json={"actor": tenant.approver.principal.id, "note": "T4-01 ship"},
+        headers=tenant.approver_csrf_headers,
     )
     assert approved.status_code == 200 and approved.json()["status"] == "approved"
 
@@ -689,8 +694,11 @@ def test_e2e_t4_03_metatron_m6_slice_cli_captain_and_inspect_host(
     with db_engine.begin() as conn:
         conn.execute(
             text(
-                "INSERT INTO deployment_hosts (id, project_id, name, address, ssh_user, ssh_port, status) "
-                "VALUES (:id, :p, :name, '203.0.113.40', 'ops', 22, 'verified')"
+                # The host opts in to the global key (BOSS_SSH_HOST_PRIVATE_KEY_FILE, set above): since
+                # BOSSAPP-1529 a host without its own key is refused unless it opts in explicitly.
+                "INSERT INTO deployment_hosts (id, project_id, name, address, ssh_user, ssh_port, status, "
+                " allow_global_ssh_key_fallback) "
+                "VALUES (:id, :p, :name, '203.0.113.40', 'ops', 22, 'verified', true)"
             ),
             {"id": f"dh_{uuid.uuid4().hex[:8]}", "p": tenant.project_id, "name": host_name},
         )

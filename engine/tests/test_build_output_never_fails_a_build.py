@@ -242,7 +242,9 @@ def test_the_run_records_what_was_left_out():
     from boss_engine.services import governed_code_task_service as governed
 
     src = inspect.getsource(governed)
-    at = src.index("            files = sandbox.diff()\n        except Exception:")
+    # The checkpoint's diff. Since 23a6f3c96 (builds delete files) it also reads the sandbox's
+    # deletions, so the `except` no longer follows the diff line directly.
+    at = src.index("            files = sandbox.diff()\n")
     assert "_note_left_out(sandbox)" in src[at:at + 400]
     note = src[src.index("    def _note_left_out(box)"):]
     assert "'left_out'" in note[:1500] and "code_task.files_left_out" in note[:1500]

@@ -35,6 +35,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Optional, Sequence
 
 from . import build_budget as _build_budget
+from . import change_risk as _change_risk
 from . import lineage_cap as _lineage_cap
 from . import brief_items as _brief_items
 from . import stage_prompt_budget as _prompt_budget
@@ -105,7 +106,6 @@ from .pipeline_profiles import (
     materialize_route,
     plan_gate_explanation,
     route_for_step,
-    sensitive_markers_in,
 )
 # LocalSubprocessProvider stays importable here: the factory's default answer is
 # that provider, and tests patch its acquire through this module. The PIPELINE
@@ -118,6 +118,10 @@ from .sandbox_provider import (
 )
 from .software_factory import SoftwareFactoryService, commit_change, with_deletions
 from .workspace_perms import write_text as _ws_write
+from .workspace_perms import (read_text_or_none as _bytes_read_text,
+                              restore_files as _bytes_restore,
+                              snapshot_files as _bytes_snapshot,
+                              snapshot_texts as _bytes_texts)
 
 _DEFAULT_TEST_CMD = "python3 -m unittest discover -v"
 
@@ -185,6 +189,24 @@ def auto_preview_after_pr(engine, settings: Settings, *, project_id: str, run_id
     """
     if not getattr(settings, "auto_preview_apps", True):
         return None
+    from . import build_host as _build_host
+
+    if _build_host.in_child():
+        # A BUILD HOST ENDS WITH ITS BUILD (build_host, Phase 0b-A): a preview started on its
+        # thread died with it, and one in the build runner's container is not where the preview
+        # origin serves from. The control plane starts it once the build answers
+        # (start_handed_off_preview, called by the step endpoint).
+        try:
+            with _transaction(engine) as c:
+                c.execute(sql(
+                    "UPDATE code_task_runs SET finalize_ctx = COALESCE(finalize_ctx, '{}'::jsonb)"
+                    " || jsonb_build_object('auto_preview_handoff', CAST(:a AS jsonb)) "
+                    "WHERE id = :id"),
+                    {"a": json.dumps({"accumulated": list(accumulated or [])}), "id": run_id})
+        except Exception as exc:  # noqa: BLE001 — never let a preview affect the PR
+            _log_caught(logger)
+            _record_auto_preview_failure(engine, project_id, run_id, exc)
+        return None
     try:
         # Ask the SAME source the preview resolver uses, not a different one. This first read
         # `accumulated`, which on the local substrate holds only what _checkpoint pushed — test
@@ -242,6 +264,24 @@ def auto_preview_after_pr(engine, settings: Settings, *, project_id: str, run_id
                               name=f"boss-auto-preview-{run_id[-12:]}", daemon=True)
     thread.start()
     return thread
+
+
+def start_handed_off_preview(engine, settings: Settings, run_id: str) -> Optional[threading.Thread]:
+    """The auto-preview a build host handed back (auto_preview_after_pr): taken once, atomically,
+    and started HERE, in the control plane's container, where previews are served."""
+    with _transaction(engine) as c:
+        row = c.execute(sql(
+            "WITH taken AS (SELECT id, finalize_ctx->'auto_preview_handoff' AS handoff "
+            "FROM code_task_runs WHERE id = :id AND finalize_ctx ? 'auto_preview_handoff' "
+            "FOR UPDATE) "
+            "UPDATE code_task_runs r SET finalize_ctx = r.finalize_ctx - 'auto_preview_handoff' "
+            "FROM taken WHERE r.id = taken.id RETURNING r.project_id, taken.handoff"),
+            {"id": run_id}).mappings().first()
+    if row is None:
+        return None
+    handoff = row["handoff"] if isinstance(row["handoff"], dict) else {}
+    return auto_preview_after_pr(engine, settings, project_id=row["project_id"], run_id=run_id,
+                                 accumulated=list(handoff.get("accumulated") or []))
 
 
 def _record_auto_preview_failure(engine, project_id: str, run_id: str, exc: BaseException) -> None:
@@ -5981,14 +6021,65 @@ def _plan_covers_brief(engine, settings, project_id, run_id, design, *, title, i
         return design, spent[0]
 
 
-def _requires_plan_approval(risk_tier: int) -> bool:
-    # Top-risk changes pause for a human to sign off the plan BEFORE any code is written.
-    return risk_tier >= 3
+def _requires_plan_approval(gate: "_change_risk.GateTier") -> bool:
+    # Top-risk changes pause for a human to sign off the plan BEFORE any code is written. The
+    # tier is change_risk.gate_tier's (G19): what the plan changes, never the brief's words.
+    return gate.needs_person
+
+
+def _plan_gate_tier(engine, *, project_id, run_id, spec, design, rigor_tier,
+                    root=None) -> "_change_risk.GateTier":
+    """The plan's gate tier (change_risk.for_plan), recorded on the build as
+    `code_task.gate_tier_decided` and in its state (the final diff compares against it)."""
+    gate = _change_risk.for_plan(spec, design, rigor_tier=int(rigor_tier or 0), root=root)
+    try:
+        with _transaction(engine) as c:
+            c.execute(sql("UPDATE code_task_runs SET state = COALESCE(state, '{}'::jsonb) "
+                          "|| jsonb_build_object('gate_tier', CAST(:g AS JSONB)) WHERE id = :id"),
+                      {"g": json.dumps(gate.record()), "id": run_id})
+            emit_event(c, project_id, "code_task.gate_tier_decided", "boss", "code_task_run",
+                       run_id, {**gate.record(), "rigor_tier": int(rigor_tier or 0)})
+    except Exception:  # noqa: BLE001 — a lost record never changes the tier decided
+        _log_caught(logger)
+    return gate
+
+
+def _lineage_plan_approved(engine, project_id, run_ids) -> bool:
+    """Did a person approve a plan of this build or its lineage (a plan gate's decision,
+    action resume_code_task, approved)? A read that fails answers no: the gate asks again."""
+    ids = [str(r) for r in run_ids if r]
+    if not ids:
+        return False
+    try:
+        with _transaction(engine) as c:
+            return bool(c.execute(sql(
+                "SELECT 1 FROM decisions WHERE project_id = :p AND status = 'approved' "
+                "AND recommendation->>'action' = 'resume_code_task' "
+                "AND recommendation->>'run_id' = ANY(:r) LIMIT 1"), {"p": project_id, "r": ids}).scalar())
+    except Exception:  # noqa: BLE001
+        _log_caught(logger)
+        return False
+
+
+def _diff_gate_tier(engine, *, project_id, run_id, spec, changed, rigor_tier, root=None,
+                    plan_gate=None) -> Optional[dict]:
+    """THE FINAL DIFF CAN STILL RAISE (G19): a sensitive path the change touches that the plan
+    did not name makes it tier 3 at the merge gate, with the paths. Returns the raise, or None."""
+    try:
+        diff = _change_risk.for_diff(spec, changed, rigor_tier=int(rigor_tier or 0), root=root)
+        raised = _change_risk.raised_by_diff(plan_gate, diff)
+        if raised:
+            with _transaction(engine) as c:
+                emit_event(c, project_id, "code_task.gate_tier_raised", "boss", "code_task_run",
+                           run_id, raised)
+        return raised
+    except Exception:  # noqa: BLE001 — the record of a raise never fails a build
+        _log_caught(logger)
+        return None
 
 
 def _block_for_plan_approval(engine, budget, *, run_id, project_id, task_id, reservation_id,
-                             design, risk_tier, title="", sensitive_markers=None,
-                             fence_token=None):
+                             design, risk_tier, title="", tier_gate=None, fence_token=None):
     """Wire-Phase 2b: pause the run after the design phase, persist the design so the resumed run
     reuses it, release budget + sandbox during the wait, and raise a Decision whose approval
     re-enqueues the code.task job (decisions._handle_approved_follow_on → resume_code_task).
@@ -5996,9 +6087,14 @@ def _block_for_plan_approval(engine, budget, *, run_id, project_id, task_id, res
     The decision explains WHY a human is needed (the concrete sensitive surfaces it touches) and
     surfaces the actual plan + automated plan review, so the operator decides with real context —
     not a naked 'approve the plan?' with nothing to look at."""
-    markers = sensitive_markers or []
+    # WHAT THE PLAN CHANGES, BY PATH (G19), never "it mentions ...".
+    # `tier_gate`, never `gate`: the plan's interrupt below is `gate`, and the shadowed name
+    # crashed every tier-3 plan gate ("'Interrupt' object has no attribute 'tier'").
+    markers = sorted((tier_gate.sensitive if tier_gate is not None and tier_gate.needs_person
+                      else {}) or {})
     plan_ok = bool(design.get("plan_ok", True))
-    why = plan_gate_explanation(markers, plan_ok=plan_ok)
+    why = plan_gate_explanation(markers, plan_ok=plan_ok,
+                                reason=tier_gate.reason if tier_gate is not None else "")
     coverage = design.get("coverage") if isinstance(design.get("coverage"), dict) else {}
     gap = _plan_coverage.gap_words(coverage)
     if gap:
@@ -6046,6 +6142,10 @@ def _block_for_plan_approval(engine, budget, *, run_id, project_id, task_id, res
                 # First, so nothing it carries can replace the card's own action.
                 **_plan_card.extras(run_id=run_id, title=title, question=question,
                                     design=design, connection=c),
+                # The card's tier and reason are the plan's gate tier (G19).
+                **({"risk": {"tier": tier_gate.tier, "reason": tier_gate.reason[:400],
+                             "rule_tier": risk_tier}} if tier_gate is not None else {}),
+                **({"gate_tier": tier_gate.record()} if tier_gate is not None else {}),
                 "action": "resume_code_task",
                 "run_id": run_id,
                 "why": why,
@@ -6573,6 +6673,11 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         if refused:
             logger.warning("plan gate of %s not released: %s", run_id, refused)
             resume_design = None
+    # A PERSON RELEASED THIS PLAN (the approval resume above). Any other reused design (a retry
+    # after a crash, a re-entry, a parent's plan) still meets the person gate below unless a
+    # person approved the plan somewhere in the lineage (G19 review: an attempt that crashed at
+    # its plan gate was retried with its saved design and skipped the gate it never passed).
+    _plan_released = resume_design is not None
     # REQUEST CHANGES ON THE PLAN (AR-24, plan_coverage.on_plan_sent_back): the person's note
     # is the reason this run designs again, so neither its own sent-back design (removed with
     # the answer) nor a parent's inherited one is reused, and the note joins the brief.
@@ -6687,6 +6792,29 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
     # the clone) is a FRESH build of the same brief: its tree holds no work of this app, so the
     # repair paths (augment the existing suite, cross-run repair prompts) have nothing to act on.
     _is_repair = root_run != run_id and not fctx.get("fresh_build")
+    # THE TEMPLATE HOLD (template_push_hold): every push below asks _push_held first —
+    # defined before the first one (the follow-up branch cut), so no write reaches the remote
+    # before the gates decide (test_every_push_of_the_build_waits_for_the_hold).
+    _tpl_applies = _applies_template(engine, run)
+    _tpl_gates: Optional[dict] = None     # the template gates' verdicts, once they ran
+
+    def _push_held(where: str) -> bool:
+        # THE ONE CHOKE POINT FOR EVERY COMMIT OR UPSERT (#168 review R2): a re-check commits
+        # nothing — no checkpoint, rescue, partial PR, preview declaration or PRD record —
+        # whatever gate preparation left in the checkout (change_recheck.push_hold_reason).
+        reason = _change_recheck.push_hold_reason(
+            _recheck, template_push_hold(_tpl_applies, _tpl_gates),
+            submitted_review=bool(fctx.get("local_review_of_push")), where=where)
+        if reason is None:
+            return False
+        try:
+            with _transaction(engine) as c:
+                emit_event(c, project_id, "code_task.push_held", "boss", "code_task_run", run_id,
+                           {"where": where, "reason": reason})
+        except Exception:  # noqa: BLE001 — the hold holds whether or not it was recorded
+            _log_caught(logger)
+            pass
+        return True
     # A FIX THAT TARGETS A RELEASE IS BUILT ON ITS OWN BRANCH, cut from the serving commit —
     # never on the lineage branch, whose open PR may carry other runs' unreleased (even
     # rejected) commits (release_scope, the D2 case). Its PR is opened against a base at the
@@ -6726,10 +6854,14 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 parent_branch = str(fctx.get("parent_branch") or work_branch)
                 work_branch = _existing_wb or f"boss/code/{run_id}"
                 _cut_sha = (_parent_card or {}).get("head_sha")
-                try:
-                    sf.github.ensure_branch(work_branch, parent_branch, base_sha=_cut_sha)
-                except TypeError:
-                    sf.github.ensure_branch(work_branch, parent_branch)
+                # A held build (applied template, re-check, review of a pushed change) cuts no
+                # branch on the remote: it builds on the parent, and its first allowed push
+                # creates the branch from there.
+                if not _push_held("followup_branch"):
+                    try:
+                        sf.github.ensure_branch(work_branch, parent_branch, base_sha=_cut_sha)
+                    except TypeError:
+                        sf.github.ensure_branch(work_branch, parent_branch)
                 if sf.github.branch_exists(work_branch):
                     base_branch = work_branch
                 elif sf.github.branch_exists(parent_branch):
@@ -7155,9 +7287,6 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         return sorted(deleted_acc) if use_microvm else _sandbox_deleted()
     _impl_ran = [False]                   # implement started (or the tree was seeded): save on failure
     guest_base = base_branch              # advances to work_branch once commits exist
-    # THE TEMPLATE HOLD (template_push_hold): every push below asks _push_held first.
-    _tpl_applies = _applies_template(engine, run)
-    _tpl_gates: Optional[dict] = None     # the template gates' verdicts, once they ran
     _template_record: Optional[dict] = None   # their receipt (the secret scan's findings)
     # A MULTI-SERVICE APP (services.stacks): the layout the brief asks for, so the test author
     # and the coder are told the per-service layout and commands, and the gate checks for it.
@@ -7175,23 +7304,6 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
     _last_gate_plan: list = [None]       # the newest verify's GatePlan (local or microvm host re-plan)
     _stack_record: dict = {}
 
-    def _push_held(where: str) -> bool:
-        # THE ONE CHOKE POINT FOR EVERY COMMIT OR UPSERT (#168 review R2): a re-check commits
-        # nothing — no checkpoint, rescue, partial PR, preview declaration or PRD record —
-        # whatever gate preparation left in the checkout (change_recheck.push_hold_reason).
-        reason = _change_recheck.push_hold_reason(
-            _recheck, template_push_hold(_tpl_applies, _tpl_gates),
-            submitted_review=bool(fctx.get("local_review_of_push")), where=where)
-        if reason is None:
-            return False
-        try:
-            with _transaction(engine) as c:
-                emit_event(c, project_id, "code_task.push_held", "boss", "code_task_run", run_id,
-                           {"where": where, "reason": reason})
-        except Exception:  # noqa: BLE001 — the hold holds whether or not it was recorded
-            _log_caught(logger)
-            pass
-        return True
     _app_id = verification_target.official_app_id(spec, fctx)
     # THE APP'S OWN DIRECTORY (the pinned app, else the folder the brief names: `helpdesk-ai/`).
     # A build's tests are its app's tests: the budget counts only those, and a repair's
@@ -9449,6 +9561,19 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             design = resume_design
             instructions = (f"{instructions}\n\nREFINED SPEC:\n{design.get('spec', '')}"
                             f"\n\nTECHNICAL PLAN:\n{design.get('plan', '')}")
+            if not _plan_released:
+                _gate = _plan_gate_tier(engine, project_id=project_id, run_id=run_id,
+                                        spec={**spec, "title": title}, design=design,
+                                        rigor_tier=risk_tier, root=root)
+                if (_requires_plan_approval(_gate)
+                        and _quality_bar.plan_signoff_required(_qbar, _gate.tier, _gate.needs_person)
+                        and not _lineage_plan_approved(engine, project_id, [
+                            run_id, fctx.get("parent_run_id"), fctx.get("root_run_id")])):
+                    return _block_for_plan_approval(
+                        engine, budget, run_id=run_id, project_id=project_id, task_id=task_id,
+                        reservation_id=reservation_id, design=design,
+                        risk_tier=max(_gate.tier, 2), title=title, tier_gate=_gate,
+                        fence_token=_fence)
         elif do_design:
             with _transaction(engine) as c:
                 _phase(c, "design")
@@ -9650,17 +9775,20 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             _asked_again = bool(prior_state.get("plan_change_request"))
             # THE QUALITY BAR: a prototype needs no plan sign-off (a plan a person sent back
             # still goes back to them). Standard and production keep it.
+            # THE GATE TIER COMES FROM THE PLAN (G19): the paths it names, the declared sensitive
+            # areas they fall in, the grants and egress it asks for. The brief's words chose the
+            # rigor above; here they are only a "review this" hint, never a person gate.
+            _gate = _plan_gate_tier(engine, project_id=project_id, run_id=run_id,
+                                    spec={**spec, "title": title}, design=design,
+                                    rigor_tier=risk_tier, root=root)
             _plan_signoff = _quality_bar.plan_signoff_required(
-                _qbar, risk_tier,
-                bool(sensitive_markers_in({**spec, "title": title})))
-            if _requires_plan_approval(risk_tier) or _gaps or _asked_again:
+                _qbar, _gate.tier, _gate.needs_person)
+            if _requires_plan_approval(_gate) or _gaps or _asked_again:
               if _plan_signoff or _asked_again:
                 return _block_for_plan_approval(
                     engine, budget, run_id=run_id, project_id=project_id, task_id=task_id,
-                    reservation_id=reservation_id, design=design, risk_tier=max(risk_tier, 2),
-                    title=title,
-                    sensitive_markers=sensitive_markers_in({**spec, "title": title}),
-                    fence_token=_fence)
+                    reservation_id=reservation_id, design=design, risk_tier=max(_gate.tier, 2),
+                    title=title, tier_gate=_gate, fence_token=_fence)
 
         r1 = {"cost_usd_micros": 0, "summary": "", "usage": {}, "model": None}
         test_files: list[str] = []
@@ -10194,8 +10322,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 tests_before = _hash_files(root, test_files)
                 # Snapshot the frozen tests so a tamper-then-retry starts from clean tests
                 # (the repair loop restores them before re-invoking the implementer).
-                tests_orig = {p: (root / p).read_text(errors="ignore") for p in test_files
-                              if (root / p).exists()}
+                tests_orig = _bytes_snapshot(root, test_files)   # byte-exact (binary fixtures)
                 # RED FIRST (red_first): the tree is the faulty code plus QA's new tests, and
                 # nothing of the fix exists yet. A brief that says the regression test FAILS
                 # on the faulty release is proven here, never taken on trust.
@@ -10946,8 +11073,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 # Local substrate keeps one working tree across retries — restore the tests
                 # to their authored content so the next attempt starts from the real spec.
                 if not use_microvm:
-                    for p, content in tests_orig.items():
-                        _ws_write(root / p, content)
+                    _bytes_restore(root, tests_orig)
             elif gate_tests_passed and _fidelity is not None and not _fidelity.get("ok"):
                 # The tests pass; only the input fidelity failed. Its evidence is set below.
                 evidence_text = ""
@@ -10989,8 +11115,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                         if _arbitrate_tests(fail_output[-6000:], f"implement-{attempt}") == "test_wrong":
                             # The oracle was amended by its author: it is the frozen spec now.
                             tests_before = _hash_files(root, test_files)
-                            tests_orig = {p: (root / p).read_text(errors="ignore")
-                                          for p in test_files if (root / p).exists()}
+                            tests_orig = _bytes_snapshot(root, test_files)
                             evidence_text = (
                                 "The test author amended the tests the arbiter ruled wrong. Run "
                                 "the tests again and fix what still fails, in the "
@@ -11166,14 +11291,10 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         if _ui_pass_applies and should_run_quality_pass(
             workspace_evidence, tests_passed=bool(tests_passed and impl_files),
         ):
-            snapshot = {}
-            for _qp in impl_files:
-                _qf = root / _qp
-                if _qf.is_file():
-                    try:
-                        snapshot[_qp] = _qf.read_text(encoding="utf-8")
-                    except OSError:
-                        pass
+            try:
+                snapshot = _bytes_snapshot(root, impl_files)   # restored byte-exact
+            except OSError:
+                snapshot = {}
             q_prompt = quality_improve_prompt(workspace_evidence, title=title)
             with _transaction(engine) as c:
                 emit_event(
@@ -11238,11 +11359,10 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                 (root / fc.path).unlink(missing_ok=True)
                             except OSError:
                                 pass
-                for _qp, _qc in snapshot.items():
-                    try:
-                        _ws_write(root / _qp, _qc)
-                    except OSError:
-                        pass
+                try:
+                    _bytes_restore(root, snapshot)
+                except OSError:
+                    pass
                 reverted = True
                 if not use_microvm:
                     _q_recheck = _run_verify()
@@ -11773,8 +11893,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 with _transaction(engine) as c:
                     _phase(c, "check_tests")
                 _mu_read = ((lambda p: accumulated.get(p)) if use_microvm
-                            else (lambda p: (root / p).read_text(errors="ignore")
-                                  if (root / p).exists() else None))
+                            else (lambda p: _bytes_read_text(root / p)))
                 # ONLY FILES THE CRITERIA COVER, NEVER A CONNECTOR'S (mutation_probe.targets).
                 _mu_targets = mutation_probe.targets(
                     impl_files, criteria, connector_files=_connector_files(engine, run),
@@ -11804,8 +11923,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 else:
                     # serial: it edits the workdir, then restores it so the PR diff is
                     # unchanged. Every implementation file is snapshotted (and restored).
-                    orig = {p: (root / p).read_text(errors="ignore")
-                            for p in impl_files if (root / p).exists()}
+                    orig_raw = _bytes_snapshot(root, impl_files)   # restored byte-exact
+                    orig = _bytes_texts(orig_raw)
                     if orig and _planted.path in orig:
                         r5 = {"cost_usd_micros": 0, "summary": _planted.description,
                               "model": None}
@@ -11814,10 +11933,9 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                             orig, {**orig, _planted.path: _planted.mutated})
                         mut = _run_verify(record=False)
                         mutation_caught = not bool(mut.ok)
-                        for p, content in orig.items():
-                            # The mutation probe's restore: crun_966aa44e died HERE on a
-                            # file the coder had copied in read-only (workspace_perms).
-                            _ws_write(root / p, content)
+                        # The mutation probe's restore: crun_966aa44e died HERE on a
+                        # file the coder had copied in read-only (workspace_perms).
+                        _bytes_restore(root, orig_raw)
                         last_verify_output = implement_verify_output
                         tests_passed = implement_tests_passed
                         test_exit_code = implement_test_exit
@@ -12714,6 +12832,26 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             "security_summary": r4.get("summary", "")[:4000],
             "consistency_summary": r6.get("summary", "")[:1500],
         }
+        # THE FINAL DIFF CAN STILL RAISE (G19): a sensitive path the plan did not name lifts the
+        # merge gate to tier 3, with the paths, whatever the plan's tier was.
+        try:
+            with _transaction(engine) as c:
+                _plan_gate_rec = c.execute(sql(
+                    "SELECT state->'gate_tier' FROM code_task_runs WHERE id = :id"),
+                    {"id": run_id}).scalar()
+            if isinstance(_plan_gate_rec, str):
+                _plan_gate_rec = json.loads(_plan_gate_rec)
+        except Exception:  # noqa: BLE001 — no plan record: the diff is judged on its own
+            _log_caught(logger)
+            _plan_gate_rec = None
+        _diff_raise = _diff_gate_tier(
+            engine, project_id=project_id, run_id=run_id, spec={**spec, "title": title},
+            changed=list(changed_files or {}), rigor_tier=risk_tier,
+            root=None if use_microvm else root,
+            plan_gate=_plan_gate_rec if isinstance(_plan_gate_rec, dict) else None)
+        if _diff_raise:
+            evidence["risk_tier"] = 3
+            evidence["gate_tier_raised"] = _diff_raise
         if getattr(gates, "not_applicable", None):
             evidence["gates_skipped"] = {**dict(evidence.get("gates_skipped") or {}),
                                          **gates.not_applicable}
@@ -13272,8 +13410,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                         with _transaction(engine) as c:
                             _phase(c, "check_tests")
                         _keep = (last_verify_output, tests_passed, test_exit_code, last_verify_cwd)
-                        _orig = {p: (root / p).read_text(errors="ignore")
-                                 for p in impl_files if (root / p).exists()}
+                        _orig_raw = _bytes_snapshot(root, impl_files)   # restored byte-exact
+                        _orig = _bytes_texts(_orig_raw)
                         _caught = None
                         # THE SAME MUTANT the suite was strengthened against, planted again
                         # without a model call; a new one only when the code moved under it.
@@ -13304,8 +13442,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                         _orig, {**_orig, _newplant.path: _newplant.mutated})
                                 _caught = not bool(_run_verify(record=False).ok)
                             finally:
-                                for _mp, _mc in _orig.items():
-                                    _ws_write(root / _mp, _mc)
+                                _bytes_restore(root, _orig_raw)
                         last_verify_output, tests_passed, test_exit_code, last_verify_cwd = _keep
                         mutation_caught = _caught
                         evidence["mutation_caught"] = _caught

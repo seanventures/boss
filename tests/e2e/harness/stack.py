@@ -187,6 +187,19 @@ class StackState:
         return found
 
 
+def faked_hosts_allowance() -> str:
+    """BOSS_OUTBOUND_ALLOW_PRIVATE for the stack: exactly the real provider names the fakes'
+    proxy answers for (stubs/egress.py FAKED_HOSTS). The harness's own *.e2e.test names never
+    resolve, so the guard lets them through to the proxy without an allowance."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_e2e_egress_hosts", STUBS / "egress.py")
+    egress = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(egress)
+    return ",".join(n for names in egress.FAKED_HOSTS.values() for n in names)
+
+
 def service_env(state: StackState, *, extra: Optional[dict[str, str]] = None) -> dict[str, str]:
     """The API's and worker's environment: the community-compose contract, pointed at stubs."""
     home = Path(state.run_dir) / "home"
@@ -289,6 +302,15 @@ def service_env(state: StackState, *, extra: Optional[dict[str, str]] = None) ->
         # (stubs/egress.py), so a scripted run cannot reach a real provider by accident.
         "HTTPS_PROXY": fakes, "https_proxy": fakes, "HTTP_PROXY": fakes, "http_proxy": fakes,
         "NO_PROXY": "127.0.0.1,localhost,::1", "no_proxy": "127.0.0.1,localhost,::1",
+        # THE FAKED NAMES ARE ALLOWED PAST THE SSRF GUARD, BY NAME. The identity client
+        # (identity/http.fetch) tunnels api.github.com through the proxy above, but first judges
+        # what THIS machine's DNS answers for the real name and refuses any private answer. On a
+        # CI runner that answer is the runner's, not ours: some resolve a GitHub name to a
+        # private address, so POST /v1/identity/github/token failed 500 OutboundRefused on some
+        # runs and passed on a re-run. The call always lands on the fakes, so the allowance names
+        # exactly the hosts they answer for, as tests/e2e/compose/build-override.yml does for
+        # the compose stack. The guard itself is unchanged; cloud metadata is never allowed.
+        "BOSS_OUTBOUND_ALLOW_PRIVATE": faked_hosts_allowance(),
         "SSL_CERT_FILE": ca, "REQUESTS_CA_BUNDLE": ca, "CURL_CA_BUNDLE": ca,
         "GIT_SSL_CAINFO": ca, "NODE_EXTRA_CA_CERTS": ca,
         "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1",

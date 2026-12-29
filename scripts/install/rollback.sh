@@ -243,6 +243,10 @@ done
 if [[ -f "$INSTALL_DIR/scripts/install/worker_mem_limit.sh" ]]; then
   BOSS_DOCKER_CMD="${DOCKER[*]}" bash "$INSTALL_DIR/scripts/install/worker_mem_limit.sh" "$ENV_FILE" </dev/null || true
 fi
+# Every other container's cap (host_mem_limits.sh, Phase 0b-B), after the worker's.
+if [[ -f "$INSTALL_DIR/scripts/install/host_mem_limits.sh" ]]; then
+  BOSS_DOCKER_CMD="${DOCKER[*]}" bash "$INSTALL_DIR/scripts/install/host_mem_limits.sh" "$ENV_FILE" </dev/null || true
+fi
 "${COMPOSE[@]}" up -d --no-build --pull never --no-deps --force-recreate "${SERVICES[@]}" </dev/null >&2
 
 # 4. The install record follows the release that runs.

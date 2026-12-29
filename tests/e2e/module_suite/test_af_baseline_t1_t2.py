@@ -1168,10 +1168,11 @@ def _setup_a2a_agent(client, tenant) -> tuple[str, str]:
     assert prom_prod.status_code == 200, prom_prod.text
     dec_id = prom_prod.json().get("decision_id")
     if dec_id:
-        app_res = tenant.session_client.post(
+        # Separation of duties: the owner asked for the prod promotion, a second Owner approves.
+        app_res = tenant.approver_client.post(
             f"/v1/decisions/{dec_id}/approve",
-            json={"actor": tenant.owner.principal.id, "note": "Approve prod A2A"},
-            headers=tenant.csrf_headers,
+            json={"actor": tenant.approver.principal.id, "note": "Approve prod A2A"},
+            headers=tenant.approver_csrf_headers,
         )
         assert app_res.status_code == 200, app_res.text
 

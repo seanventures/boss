@@ -18,7 +18,10 @@ BRANCH = "boss/code/crun_root"
 
 class FakeGitHub(GitHubAdapter):
     def __init__(self, *, open_prs=(), closed_prs=(), compare=None, files=None):
-        super().__init__(Settings(), owner="acme", repo="hello", token="t")
+        # api_base_url is required since BOSSAPP-1286 (a token is never paired with a host by
+        # omission); every call here is answered in memory.
+        super().__init__(Settings(), owner="acme", repo="hello", token="t",
+                         api_base_url="https://api.github.com")
         self.refs = {"main": "main_sha", BRANCH: "head_sha"}
         self.open_prs, self.closed_prs = list(open_prs), list(closed_prs)
         self.compare = compare or {}
@@ -166,7 +169,9 @@ def test_propose_checks_the_merged_work_before_it_writes_or_opens_a_pull_request
     src = inspect.getsource(SoftwareFactoryService.propose_pull_request)
     gate = src.index("same_as_merged(")
     assert gate < src.index("commit_change(")
-    assert gate < src.index("create_pull_request(")
+    # The pull request is opened through self._open_pull_request (it wraps the host's
+    # create_pull_request); the gate still comes first.
+    assert gate < src.index("self._open_pull_request(")
 
 
 def test_merging_a_pr_github_already_merged_is_a_no_op_with_its_sha():

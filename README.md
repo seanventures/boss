@@ -49,6 +49,15 @@ The copy at [boss.sean.network/install.sh](https://boss.sean.network/install.sh)
 
 The installer targets Ubuntu 22.04/24.04 and Debian 12/13, and it can set up Docker. The [BOSS Community 1.5.5 release notes](docs/community/RELEASE_NOTES_v1.5.5.md) say what it adds. Release gate 2026-12-20: plumbing 20/20, engines 21/21, onboarding_chain 30/30 on main 4d81dfdb6; CI, core-smoke and CodeQL green on main; security re-scan of the release. Read the notes, and what they say was not checked, before you rely on a path.
 
+Memory, measured as what Docker is given (Docker Desktop: Settings › Resources):
+
+| | Docker memory | What you get |
+|---|---|---|
+| **Run packs** | 8 GB minimum | The console, packs and apps (previews, deploys). Builds with agents do not fit: a build that outgrows the API's share is stopped instead of slowing the machine down, and install and the System Doctor say so. |
+| **Build with agents** | 10 GB minimum, 16 GB recommended | Everything above, plus building and changing apps with agents (one build and its tests beside the control plane at 10 GB; several at once from 16 GB). |
+
+The installer sizes every container's memory cap from what Docker has (8, 16 and 32 GB profiles), so the caps add up to the machine with headroom. A cap you set in `.env` is kept. See [Sizing](scripts/install/README.md#sizing).
+
 Disk: a first install needs about 21 GB free, and the installer checks this before it starts. A running install uses about 20–30 GB and cleans up after itself; `boss doctor` shows where the space goes. See [the disk budget](docs/operations/DISK_BUDGET.md).
 
 ## What you get

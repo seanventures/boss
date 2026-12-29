@@ -326,7 +326,7 @@ Environment overrides:
   An exported provider key is saved to the private .env (never printed).
 
 Examples:
-  ./install.sh --dir "\$PWD" --ref v1.4.0        (BOSS Community 1.4.0, the latest release)
+  ./install.sh --dir "\$PWD" --ref v1.5.5        (BOSS Community 1.5.5, the latest release)
   ./install.sh --dir "\$PWD" --yes --skip-model-key
   ./install.sh --dir "\$PWD" --ref REVIEWED_COMMIT --backup-dir "\$HOME/boss-backups"
 EOF
@@ -1406,7 +1406,7 @@ BOSS_DOCKER_CONTEXT="${BOSS_DOCKER_CONTEXT:-${DOCKER_CONTEXT:-}}"
 # THE WORKER'S MEMORY FOLLOWS "AGENTS AT ONCE" (BOSSAPP-1512). A workflow's parallel agent steps
 # run in the worker container, and a CLI brain is ~300 MB there, so a fixed 512m held about one.
 # The one derivation (scripts/install/worker_mem_limit.sh, shared with every path that recreates
-# the worker): 35% of the Docker engine's memory, between 512 MiB and 8 GiB, measured on the
+# the worker): its profile in host_sizing.py (768m / 3g / 8g on 8 / 16 / 32 GB), measured on the
 # Docker this run resolved. An operator's value, exported or already in .env, is kept. Docker's
 # memory unreadable: the line is left empty (compose's 512m); the next update fills it.
 # The LAST line, as compose reads it (the helper appends; an operator's later edit wins).
@@ -1609,6 +1609,20 @@ if [ "$OS" = Windows ]; then
     die "$ENV_FILE is not private (owner-only NTFS permissions); the reason is above."
 fi
 ui_ok "Wrote $ENV_FILE (mode 600)"
+
+# EVERY CONTAINER'S MEMORY CAP (Phase 0b-B): scripts/install/host_mem_limits.sh appends the cap
+# of each container .env does not cap yet (host_sizing.py: 8 / 16 / 32 GB profiles, the API gets
+# what is left), keeping an operator's value. A machine too small to build on is said here, in
+# the same words as the System Doctor, and BOSS still installs: packs and apps run.
+if [ -f scripts/install/host_mem_limits.sh ]; then
+  BOSS_DOCKER_CMD="${DOCKER[*]}" bash scripts/install/host_mem_limits.sh "$ENV_FILE" </dev/null 2>/dev/null || true
+  # shellcheck source=scripts/install/host_mem_limits.sh
+  _mem_verdict="$( . scripts/install/host_mem_limits.sh && BOSS_DOCKER_CMD="${DOCKER[*]}" boss_host_mem_verdict "$ENV_FILE" 2>/dev/null || true)"
+  case "${_mem_verdict%%$'\t'*}" in
+    ok) ui_info "${_mem_verdict#*$'\t'}" ;;
+    run-only|too-small) ui_warn "${_mem_verdict#*$'\t'}" ;;
+  esac
+fi
 
 # The preserved .env may hold ports from a previous run. Keep probes and printed URLs on
 # the same ports Compose will use; never source a credential file as shell code.
@@ -2072,6 +2086,14 @@ if [[ "$WITH_WEB" -eq 0 ]]; then
     --profile web stop web </dev/null
 fi
 ui_ok "Containers started"
+# THE BUILD RUNNER (docs/community/BUILD_RUNNER.md): builds run there, apart from the api, so this
+# install or upgrade never ends one. Started here, or swapped to the new image once its builds are
+# done (scripts/install/build_runner.sh); a failure only means builds run in the api meanwhile.
+# shellcheck disable=SC2086
+if ! bash scripts/install/build_runner.sh swap -- ${COMPOSE[@]} ${COMPOSE_FILES:--f scripts/install/community-compose.yml} \
+    --env-file "$ENV_FILE" $COMPOSE_PROFILES; then
+  ui_warn "The build runner did not start; builds run inside the api until it does (docs/community/BUILD_RUNNER.md)."
+fi
 
 # ---- post checks -----------------------------------------------------------
 ui_step "Verifying Community independence"

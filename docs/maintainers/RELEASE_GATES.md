@@ -14,6 +14,10 @@ focus on the **Large-Repo Release Gate (`BOSSAPP-778`)** and the **Daily Golden 
 | `scripts/e2e-gate.sh agent` | Tier B single real model-driven greenfield build | ≤ 25 min |
 | `scripts/e2e-gate.sh large-repo` | **BOSSAPP-778**: tiny feature build on an existing large repo (non-main branch, second project, subscription CLI login) | ≤ 20 min |
 
+## The version is the release
+
+`VERSION` at the root is the one source of truth. Before tagging `vX.Y.Z`: `python3 scripts/version_stamps.py set X.Y.Z`, write `docs/community/RELEASE_NOTES_vX.Y.Z.md`, commit, merge, then `scripts/release-tag.sh vX.Y.Z --push`. The script refuses a tag that is not `v` + `VERSION` or a tree with a stale stamp, and `.github/workflows/release-version-guard.yml` fails on such a tag push (Metatron publishes nothing to it). v1.5.0 through v1.5.5 were tagged with every stamp at 1.4.0; see the CHANGELOG.
+
 ## Existing Large-Repo Release Gate (`BOSSAPP-778`)
 
 ### Why this gate exists

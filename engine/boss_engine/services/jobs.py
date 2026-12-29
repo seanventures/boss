@@ -2136,6 +2136,37 @@ class JobLeaseService:
         )
         return {"job_id": job_id, "status": "queued", "run_after": run_after.isoformat()}
 
+    def refund_rejoined_attempt(
+        self,
+        connection: Connection,
+        job_id: str,
+        lease_token: str,
+    ) -> bool:
+        """A REJOIN IS NOT AN ATTEMPT (build_host, Phase 0b-A). This lease's request joined a
+        build still running in a build host: the attempt was spent only because the API that
+        started the build went away (a restart, an upgrade), not because the build failed. Give
+        it back, once for this lease; the job keeps its lease. True when one was given back."""
+        if not job_id or not lease_token:
+            return False
+        row = connection.execute(
+            text(
+                """
+                UPDATE jobs SET attempt = GREATEST(jobs.attempt - 1, 0), updated_at = now()
+                WHERE id = :job_id AND lease_token_hash = :h
+                  AND status IN ('leased', 'running') AND jobs.attempt > 0
+                RETURNING project_id, kind, attempt
+                """
+            ),
+            {"job_id": job_id, "h": self._hash_token(lease_token)},
+        ).mappings().first()
+        if row is None:
+            return False
+        emit_event(connection, row["project_id"], "job.rejoined", "boss", "job", job_id,
+                   {"kind": row["kind"], "attempt": int(row["attempt"]),
+                    "reason": "joined a build still running in its build host; the "
+                              "attempt the redelivery took is given back"})
+        return True
+
     def _finalize_success(
         self,
         connection: Connection,

@@ -47,8 +47,12 @@ def test_test_mode_needs_no_pasted_secret_and_the_catcher_stands_in():
     report, files = _load()
     m = report.manifest
     secrets = {s.name: s for s in m.secrets}
-    assert set(secrets) == {"RESEND_API_KEY", "SMTP_PASSWORD"}
-    assert all(s.test_default == "stub" and not s.required for s in secrets.values())
+    # The retail set (#635) signs one-click unsubscribe links: its key is GENERATED in test mode
+    # (an ephemeral value), so test mode still needs nothing pasted.
+    assert set(secrets) == {"RESEND_API_KEY", "SMTP_PASSWORD", "EMAIL_UNSUBSCRIBE_SECRET"}
+    assert not any(s.required for s in secrets.values())
+    assert {n: s.test_default for n, s in secrets.items()} == {
+        "RESEND_API_KEY": "stub", "SMTP_PASSWORD": "stub", "EMAIL_UNSUBSCRIBE_SECRET": "generated"}
     assert "SMTP_PASSWORD" not in {e.name for e in m.env}
     config = files["stacks/node/email/config.mjs"].decode()
     assert '"catcher"' in config and "production" in config
@@ -73,15 +77,24 @@ def test_it_declares_the_hosts_it_talks_to_and_its_base_url():
 def test_the_wiring_smoke_check_probes_its_public_routes():
     report, _ = _load()
     paths = gate.probe_paths(report.manifest)
-    assert paths == ["/api/email/status", "/dev/mail", "/dev/mail/messages"]
+    # GET /api/email/unsubscribe answers 200 without a token ({ok: false, error: invalid_token}),
+    # so it is probed as it is, like the status route.
+    assert paths == ["/api/email/status", "/api/email/unsubscribe", "/dev/mail",
+                     "/dev/mail/messages"]
     assert not any(gate.route_needs_auth(p) for p in paths)
 
 
 @pytest.mark.parametrize("probes,ok", [
-    ({"/api/email/status": 200, "/dev/mail": 200, "/dev/mail/messages": 200}, True),
+    ({"/api/email/status": 200, "/api/email/unsubscribe": 200, "/dev/mail": 200,
+      "/dev/mail/messages": 200}, True),
     # A public route that does not answer is broken wiring.
-    ({"/api/email/status": 404, "/dev/mail": 200, "/dev/mail/messages": 200}, False),
-    ({"/api/email/status": 200, "/dev/mail": 401, "/dev/mail/messages": 200}, False),
+    ({"/api/email/status": 404, "/api/email/unsubscribe": 200, "/dev/mail": 200,
+      "/dev/mail/messages": 200}, False),
+    ({"/api/email/status": 200, "/api/email/unsubscribe": 200, "/dev/mail": 401,
+      "/dev/mail/messages": 200}, False),
+    # The one-click unsubscribe link every marketing mail carries must answer too.
+    ({"/api/email/status": 200, "/api/email/unsubscribe": 404, "/dev/mail": 200,
+      "/dev/mail/messages": 200}, False),
 ])
 def test_a_build_that_adds_it_is_judged_on_its_wiring(probes, ok):
     report, files = _load()

@@ -20,7 +20,7 @@ The `Product docs` workflow in `.github/workflows/pages.yml` verifies the manual
 
 The release-pinned GitHub command in the installer guide selects one release tag. The installer resolves and records its commit. Update the tag when a new release is cut; use the recorded full SHA when comparing an installed checkout with validation evidence.
 
-The README, the quickstart, this manual's front page and the installer guide each pin the release tag. `scripts/tests/test_install_pages_name_the_latest_release.py` fails when any of them names a tag other than the Helm chart's `appVersion`, so a release that bumps the chart must bump those pages in the same change.
+The README, the quickstart, this manual's front page and the installer guide each pin the release tag. The release this tree is lives in one place, the `VERSION` file at the root. `python3 scripts/version_stamps.py set X.Y.Z` rewrites every stamp derived from it (packages, the engine, the OpenAPI document, the Helm chart's `version` and `appVersion`, the installer and CLI help, these pages and the manual's navigation), and `scripts/tests/test_every_version_stamp_is_the_release.py` (P0) fails when any of them differs. Tag with `scripts/release-tag.sh vX.Y.Z`: it refuses a tag that is not `v` + `VERSION`, and so does the release version guard workflow on every `v*` tag push.
 
 ## Changes pushed to `main`
 

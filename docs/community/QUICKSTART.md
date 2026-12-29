@@ -1,10 +1,10 @@
 # The path
 
-Install the latest release, [v1.4.0](https://github.com/seanventures/boss/releases/tag/v1.4.0), claim the install, connect one repository, connect one model, and open one pull request.
+Install the latest release, [v1.5.5](https://github.com/seanventures/boss/releases/tag/v1.5.5), claim the install, connect one repository, connect one model, and open one pull request.
 
 This is the short path on a machine you administer. [Your hostname](hostname.md) covers HTTPS. [Sign in](CONSOLE_AUTH.md) covers passkeys, passwords, and an SSH tunnel. The [first change](FIRST_USEFUL_CHANGE.md) is what you do with the pull request after it exists.
 
-This is BOSS Community 1.4.0. The [release notes](RELEASE_NOTES_v1.4.0.md) say what it adds and what was not checked. What the release gate passed on 2026-12-09, on a laptop install upgraded to main `2e98d08d9` (the code in this release): plumbing 20/20, engines 21/21, journeys 2/2, onboarding_chain 30/30.
+This is BOSS Community 1.5.5. The [release notes](RELEASE_NOTES_v1.5.5.md) say what it adds and what was not checked. Release gate 2026-12-20: plumbing 20/20, engines 21/21, onboarding_chain 30/30 on main `4d81dfdb6`; CI, core-smoke and CodeQL green on main; security re-scan of the release.
 
 You need about 30 minutes, and for the last step a GitHub account (or code kept on the install machine) and one model: a Claude, ChatGPT or Grok subscription, an API key (OpenRouter, OpenAI, Anthropic, Gemini or xAI), or a local model.
 
@@ -20,7 +20,7 @@ A model key is optional. The control plane starts without one.
 
 On a company network (an outbound proxy, TLS inspection, or package registries that must come from an internal mirror), read [Enterprise network](ENTERPRISE_NETWORK.md) before you install. The installer checks for TLS inspection and tells you what to set.
 
-The installer warns when free disk is under 80 GB. The images include Java and Go by default (about 0.75 GB; [Toolchains](TOOLCHAINS.md) says how to turn them off). Docker Desktop keeps images on its own disk, which can fill while the host still looks fine. If Postgres fails to initialize, the installer prints the database log. Free space in Docker and run the installer again. A rerun keeps credentials it has already written. Sizing is in the [installer guide](https://github.com/seanventures/boss/blob/v1.4.0/scripts/install/README.md).
+The installer warns when free disk is under 80 GB. The images include Java and Go by default (about 0.75 GB; [Toolchains](TOOLCHAINS.md) says how to turn them off). Docker Desktop keeps images on its own disk, which can fill while the host still looks fine. If Postgres fails to initialize, the installer prints the database log. Free space in Docker and run the installer again. A rerun keeps credentials it has already written. Sizing is in the [installer guide](https://github.com/seanventures/boss/blob/v1.5.5/scripts/install/README.md).
 
 ## Install
 
@@ -29,7 +29,7 @@ Install this tag from its checkout. You need Git. If GitHub asks you to sign in,
 ```bash
 (
   set -e
-  git clone --branch v1.4.0 https://github.com/seanventures/boss.git boss-release
+  git clone --branch v1.5.5 https://github.com/seanventures/boss.git boss-release
   cd boss-release
   BOSS_RELEASE_COMMIT="$(git rev-parse HEAD)"
   ./install.sh --dir "$PWD" --ref "$BOSS_RELEASE_COMMIT"
@@ -116,13 +116,13 @@ The first time, BOSS asks **Let … act for you?** and lists the agents, the per
 
 The pull request appears on GitHub (or, for code on this machine, in BOSS) for you to review. This can spend model credit, and it can write a branch. It is not a merge, and it is not evidence that the result is useful. Follow the run before you treat it as finished. The [first change](FIRST_USEFUL_CHANGE.md) is how to read the plan, the revision, and the receipt.
 
-Installing an agent definition, or one of the [fifteen example workflows](https://github.com/seanventures/boss/blob/v1.4.0/examples/README.md), does not start work.
+Installing an agent definition, or one of the [fifteen example workflows](https://github.com/seanventures/boss/blob/v1.5.5/examples/README.md), does not start work.
 
 ## If you get stuck
 
-Run `boss status` and `boss doctor`. Keep the release and the error. Leave credentials and private task data out of the report. The [feedback page](FEEDBACK_LOOP.md#stuck-during-your-first-run) is the next step. Security reports go by email, as [SECURITY.md](https://github.com/seanventures/boss/blob/v1.4.0/SECURITY.md) says.
+Run `boss status` and `boss doctor`. Keep the release and the error. Leave credentials and private task data out of the report. The [feedback page](FEEDBACK_LOOP.md#stuck-during-your-first-run) is the next step. Security reports go by email, as [SECURITY.md](https://github.com/seanventures/boss/blob/v1.5.5/SECURITY.md) says.
 
-`boss upgrade` backs up, then moves release. `boss uninstall` stops BOSS and keeps the data. Deleting data is a separate confirmation. `boss stop` and `boss start` stop and start this install. See the [installer guide](https://github.com/seanventures/boss/blob/v1.4.0/scripts/install/README.md#upgrade--recover).
+`boss upgrade` backs up, then moves release. `boss uninstall` stops BOSS and keeps the data. Deleting data is a separate confirmation. `boss stop` and `boss start` stop and start this install. See the [installer guide](https://github.com/seanventures/boss/blob/v1.5.5/scripts/install/README.md#upgrade--recover).
 
 ## Optional: store one task without a model
 

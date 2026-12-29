@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
@@ -409,16 +409,28 @@ def build_self_fix_router(
     # ── the worker ──────────────────────────────────────────────────────────────────────────
     @router.post("/v1/self-fixes/{self_fix_id}/build")
     @permit(P.WORKER_LEASE)
-    def run_build(self_fix_id: str, payload: BuildBody) -> dict:
+    def run_build(self_fix_id: str, payload: BuildBody, request: Request) -> dict:
         require_worker()
         from boss_engine.db import background
         from boss_engine.services import self_fix_build
 
-        with background():
-            return self_fix_build.execute_job(engine, settings(), self_fix_id=self_fix_id,
-                                              job_id=payload.job_id, worker_id=payload.worker_id,
-                                              lease_token=payload.lease_token,
-                                              note=payload.note or "")
+        from .. import hosted_jobs
+
+        if not hosted_jobs.hosts(request):
+            with background():
+                return self_fix_build.execute_job(engine, settings(), self_fix_id=self_fix_id,
+                                                  job_id=payload.job_id,
+                                                  worker_id=payload.worker_id,
+                                                  lease_token=payload.lease_token,
+                                                  note=payload.note or "")
+
+        # A self-fix is a build: it runs in the build runner (build_host, Phase 0b-A). The
+        # request carries identifiers only; the build host reads the note from the job.
+        return hosted_jobs.run(
+            "self_fix.build", self_fix_id,
+            {"job_id": payload.job_id, "worker_id": payload.worker_id,
+             "lease_token": payload.lease_token},
+            request=request, engine=engine, settings=settings())
 
     return router
 

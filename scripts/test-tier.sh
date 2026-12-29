@@ -55,16 +55,19 @@ tiers = yaml.safe_load(open("tests/tiers.yaml"))
 # by any gate until R3 (BOSSAPP-1431): a 4-core / 8 GiB host's one-slot bug lived there.
 SUITES = {"engine": ("engine/tests", ".py"), "api": ("apps/api/tests", ".py"),
           "worker": ("apps/worker/tests", ".py"), "scripts": ("scripts/tests", ".py"),
-          "web": ("apps/web/tests", (".ts", ".tsx"))}
+          "web": ("apps/web/tests", (".ts", ".tsx")),
+          "tools": ("tools/tests", ".py"), "runner": ("apps/runner/tests", ".py")}
 
 def listed(t):
     return {s: list(tiers.get(t, {}).get(s) or []) for s in SUITES}
 
+sys.path.insert(0, "scripts")
+import known_failures as kf
+
 def every(s):
-    d, ext = SUITES[s]
-    return sorted(os.path.join(d, f) for f in os.listdir(d)
-                  if f.endswith(ext) and (s == "web" or f.startswith("test_"))
-                  and (s != "web" or ".test." in f))
+    # The whole suite directory, subdirectories too (scripts/known_failures.suite_files): a file
+    # under engine/tests/templates/ used to be in no tier at all, P2 included.
+    return kf.suite_files(s)
 
 if tier in ("P0", "P1"):
     pick = listed(tier)
@@ -102,8 +105,6 @@ else:  # changed: P0 + tests that touch what changed since `since`
             if any(re.search(rf"\b{re.escape(st)}\b", text) for st in stems):
                 pick[s].append(f)
 # A file runs in the suite its PATH names (tiers.yaml lists scripts/tests under engine:).
-sys.path.insert(0, "scripts")
-import known_failures as kf
 
 every_file = [f for s in SUITES for f in pick[s]]
 by_path = {s: [] for s in SUITES}
@@ -136,8 +137,8 @@ PY
 
 # Only some suites (CI's p0 job runs the ones ci.yml's TEST_TIER_SUITES names; its web job
 # runs the whole web suite through scripts/web-unit-ci.py).
-SUITES_ON="${TEST_TIER_SUITES:-engine,api,worker,scripts,web}"
-for s in engine api worker scripts web; do
+SUITES_ON="${TEST_TIER_SUITES:-engine,api,worker,scripts,tools,runner,web}"
+for s in engine api worker scripts tools runner web; do
   case ",$SUITES_ON," in *",$s,"*) ;; *) : > "$OUT/$s.files" ;; esac
 done
 
@@ -198,7 +199,7 @@ fi
 # ---- worker and scripts (no database of their own; each its own run) --------------------------
 # worker: its tests fake the control plane; the one real-Postgres test opts in with
 # BOSS_RUN_WORKER_ACK_TEST=1. `boss_worker` is importable both ways.
-for s in worker scripts; do
+for s in worker scripts tools runner; do
   [ -s "$OUT/$s.files" ] || continue
   t0=$(secs)
   BOSS_TEST_DATABASE_URL="postgresql+psycopg://$PGU:$PW@$PGHOSTNAME:$PORT/$DBP" PYTHONPATH=.:engine:apps/worker \
@@ -232,15 +233,17 @@ fi
 
 # ---- the baselines judge the run (scripts/known_failures.py) ----------------------------------
 # Only real test ids (a log line such as "ERROR boss.api:main.py:1728" is not a failed test).
-PYLOGS=$(ls "$OUT"/engine.log "$OUT"/worker.log "$OUT"/scripts.log "$OUT"/api[0-9]*.log 2>/dev/null)
+PYLOGS=$(ls "$OUT"/engine.log "$OUT"/worker.log "$OUT"/scripts.log "$OUT"/tools.log "$OUT"/runner.log \
+  "$OUT"/api[0-9]*.log 2>/dev/null)
 cat $PYLOGS /dev/null | grep -E "^(FAILED|ERROR) " | sed 's/ - .*//' | awk '{print $2}' \
-  | grep -E '^(engine|apps|scripts)/' > "$OUT/failed.txt"
+  | grep -E '^(engine|apps|scripts|tools)/' > "$OUT/failed.txt"
 grep -E "^ FAIL " "$OUT/web.log" 2>/dev/null | sed -E 's/^ FAIL  *//; s/ (>|\[).*//' | sed 's#^#apps/web/#' >> "$OUT/failed.txt"
 # What ran: every file of every suite that ran. A run that never printed its summary ("N passed
 # in 12.3s") crashed or was killed: that is a failure too, never a silent pass, and its files are
 # "unfinished" (their baseline lines cannot be judged stale). "no tests ran" IS a summary, and it
 # is a failure: an empty file on the tier must not pass the gate (BOSSAPP-972).
-cat "$OUT"/engine.files "$OUT"/worker.files "$OUT"/scripts.files "$OUT"/api.files "$OUT"/web.files 2>/dev/null \
+cat "$OUT"/engine.files "$OUT"/worker.files "$OUT"/scripts.files "$OUT"/tools.files \
+  "$OUT"/runner.files "$OUT"/api.files "$OUT"/web.files 2>/dev/null \
   | sort -u > "$OUT/ran.txt"
 : > "$OUT/unfinished.txt"
 for log in $PYLOGS; do

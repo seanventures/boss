@@ -26,6 +26,8 @@ from boss_engine.services.ha_control_plane import (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HELM_DIR = REPO_ROOT / "deploy" / "helm" / "boss"
+# The chart is the release this tree is: the VERSION file (scripts/version_stamps.py).
+RELEASE = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
 TEMPLATES_DIR = HELM_DIR / "templates"
 
 REQUIRED_CHART_FILES = (
@@ -75,8 +77,8 @@ class TestHelmChart1524:
         chart = yaml.safe_load(_read_chart("Chart.yaml"))
         assert chart["apiVersion"] == "v2"
         assert chart["name"] == "boss"
-        assert str(chart["version"]) == "1.4.0"
-        assert str(chart["appVersion"]) == "1.4.0"
+        assert str(chart["version"]) == RELEASE
+        assert str(chart["appVersion"]) == RELEASE
         assert chart["type"] == "application"
         assert chart["annotations"]["boss.ai/ticket"] == "BOSSAPP-1524"
         assert chart["annotations"]["boss.ai/code-version-pinning"] == "BOSSAPP-1518"
@@ -109,7 +111,7 @@ class TestHelmChart1524:
         assert ha["deploymentProfile"] == "ha"
         assert ha["api"]["replicaCount"] == 3
         assert ha["worker"]["replicaCount"] == 4
-        assert ha["worker"]["codeVersion"] == "1.4.0"
+        assert ha["worker"]["codeVersion"] == RELEASE
         assert ha["worker"]["terminationGracePeriodSeconds"] == 120
         assert ha["api"]["strategy"]["rollingUpdate"]["maxUnavailable"] == 0
         assert ha["api"]["affinity"]["podAntiAffinity"] == "hard"
@@ -127,8 +129,8 @@ class TestHelmChart1524:
         assert ha["autoscaling"]["budgetGovernor"]["overrideAutoscaler"] is True
         assert ha["autoscaling"]["budgetGovernor"]["redStateMaxReplicas"] == 0
         assert len(ha["workerVersionPools"]) >= 1
-        assert ha["workerVersionPools"][0]["version"] == "1.4.0"
-        assert ha["workerVersionPools"][0]["imageTag"] == "1.4.0"
+        assert ha["workerVersionPools"][0]["version"] == RELEASE
+        assert ha["workerVersionPools"][0]["imageTag"] == RELEASE
 
     def test_all_templates_have_balanced_go_template_delimiters_and_blocks(self) -> None:
         opener_re = re.compile(r"\{\{-?\s*(?:if|range|with|define)\b")
@@ -242,7 +244,7 @@ class TestHelmChart1524:
 
     def test_readme_covers_install_external_deps_sizing_upgrade_and_failover(self) -> None:
         readme = _read_chart("README.md")
-        assert "1.4.0" in readme
+        assert f"(`v{RELEASE}`)" in readme
         assert "2.0.0" not in readme
         assert "helm upgrade --install" in readme
         assert "values-ha.yaml" in readme
