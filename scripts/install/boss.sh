@@ -328,6 +328,10 @@ compose() {
   if [[ "$_verb" == up && -f "$INSTALL_DIR/scripts/install/worker_mem_limit.sh" ]]; then
     BOSS_DOCKER_CMD="${DOCKER[*]}" bash "$INSTALL_DIR/scripts/install/worker_mem_limit.sh" "$ENV_FILE" || true
   fi
+  # Every other container's cap too (host_mem_limits.sh, Phase 0b-B), after the worker's.
+  if [[ "$_verb" == up && -f "$INSTALL_DIR/scripts/install/host_mem_limits.sh" ]]; then
+    BOSS_DOCKER_CMD="${DOCKER[*]}" bash "$INSTALL_DIR/scripts/install/host_mem_limits.sh" "$ENV_FILE" || true
+  fi
   [[ "$(env_value BOSS_COMMUNITY_WEB_ENABLED)" == 0 ]] || profiles+=(--profile web)
   [[ "$(env_value BOSS_COMMUNITY_SECRET_STORE)" != infisical ]] || profiles+=(--profile secrets)
   # The local test inbox runs only on an install that opted in (install.sh --with-mailpit).

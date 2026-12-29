@@ -7,8 +7,10 @@
 # to derive the value, so an install upgraded with `remote.sh update` (which never runs
 # install.sh) kept 512m — boss-1, 2026-11-29: one agent at once instead of ~16.
 #
-# The derivation lives here, once: 35% of the Docker engine's memory (16 GB → room for 16
-# CLI-sized agents), between 512 MiB and 8 GiB. It is called by name from the paths that create
+# The derivation lives here, once: the worker's share in host_sizing.py's profiles (Phase 0b-B:
+# every container's cap sums to the machine), 768m below 15 GB of Docker memory, 3g from 15 GB
+# (~10 CLI-sized agents), 8g from 28 GB. test_host_memory_is_sized_for_every_container checks
+# these numbers against host_sizing.py. It is called by name from the paths that create
 # or recreate the worker: install.sh (and so upgrade.sh and `boss update`), `boss` when it runs
 # `compose up`, rollback.sh, checkup.sh --repair, self_fix_installer.py's `up`, and remote.sh
 # update (on the remote host). Read-only commands (`boss status`, logs, the resolver
@@ -33,9 +35,8 @@
 # Run:     worker_mem_limit.sh ENV_FILE               the same as ensure; says what it did.
 # Messages go to stderr only.
 
-BOSS_WORKER_MEM_SHARE_PCT=35
-BOSS_WORKER_MEM_MIN_MB=512
-BOSS_WORKER_MEM_MAX_MB=8192
+# host_sizing.PROFILE_FROM_MB / PROFILES["*"]["worker"], as (from MB, worker MB) pairs.
+BOSS_WORKER_MEM_PROFILES="0:768 15360:3072 28672:8192"
 _BOSS_WML_KEY='^[[:space:]]*(export[[:space:]]+)?BOSS_WORKER_MEM_LIMIT='
 
 _boss_wml_info() {  # MemTotal bytes from `<docker words...> info`, or nothing
@@ -72,9 +73,10 @@ boss_worker_mem_limit_derive() {
   local mb="${1:-}" worker
   [[ -n "$mb" ]] || mb="$(boss_docker_mem_mb)"
   [[ "$mb" =~ ^[0-9]+$ ]] && [[ "$mb" -gt 0 ]] || return 0
-  worker=$(( mb * BOSS_WORKER_MEM_SHARE_PCT / 100 ))
-  [[ "$worker" -lt "$BOSS_WORKER_MEM_MIN_MB" ]] && worker=$BOSS_WORKER_MEM_MIN_MB
-  [[ "$worker" -gt "$BOSS_WORKER_MEM_MAX_MB" ]] && worker=$BOSS_WORKER_MEM_MAX_MB
+  local pair worker=768
+  for pair in $BOSS_WORKER_MEM_PROFILES; do
+    [[ "$mb" -ge "${pair%%:*}" ]] && worker="${pair#*:}"
+  done
   echo "${worker}m"
 }
 
@@ -151,7 +153,7 @@ boss_ensure_worker_mem_limit() {
       echo "BOSS_WORKER_MEM_LIMIT: Docker's memory could not be read, so the worker keeps compose's 512m (one agent at a time); set BOSS_WORKER_MEM_LIMIT in $(basename "$env_file") (e.g. 4g) and run boss update." >&2
       return 0
     fi
-    how="${BOSS_WORKER_MEM_SHARE_PCT}% of Docker's $(awk -v m="$mb" 'BEGIN { printf "%.1f", m / 1024 }') GB"
+    how="the host profile for Docker's $(awk -v m="$mb" 'BEGIN { printf "%.1f", m / 1024 }') GB"
   fi
   name="$(basename "$env_file")"
   if [[ ! -w "$env_file" ]]; then

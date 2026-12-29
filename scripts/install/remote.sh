@@ -473,7 +473,7 @@ ensure_dedicated_mark() {
 # command preflight resolved). An operator's value is kept; .env is appended to, never rewritten.
 ensure_worker_mem_limit() {
   local env_file="$1" out
-  out="$(rsh "cd '$DIR' && if [ -f scripts/install/worker_mem_limit.sh ]; then BOSS_DOCKER_CMD='$REMOTE_DOCKER' bash scripts/install/worker_mem_limit.sh '$env_file' 2>&1; else echo 'no-helper'; fi")" \
+  out="$(rsh "cd '$DIR' && if [ -f scripts/install/worker_mem_limit.sh ]; then BOSS_DOCKER_CMD='$REMOTE_DOCKER' bash scripts/install/worker_mem_limit.sh '$env_file' 2>&1; if [ -f scripts/install/host_mem_limits.sh ]; then BOSS_DOCKER_CMD='$REMOTE_DOCKER' bash scripts/install/host_mem_limits.sh '$env_file' 2>&1; fi; else echo 'no-helper'; fi")" \
     || { warn "BOSS_WORKER_MEM_LIMIT was not checked on $HOST; the worker may keep compose's 512m (one agent at a time)"; return 0; }
   if [[ "$out" == no-helper ]]; then
     warn "this BOSS tree has no worker_mem_limit.sh; BOSS_WORKER_MEM_LIMIT on $HOST is left as it is"

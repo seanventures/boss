@@ -332,6 +332,8 @@ class Metrics:
             "boss_tool_calls_total": "MCP tool calls through the receipt door, by outcome.",
             "boss_agent_runs_total": "Kernel runs finished, by agent and status (AP-P4 spans).",
             "boss_agent_run_duration_ms_total": "Wall time of finished kernel runs, by agent.",
+            "boss_cleanup_items_total": "Leftovers the cleaner found, by category and mode.",
+            "boss_cleanup_bytes_total": "Bytes of leftovers the cleaner found, by category and mode.",
         }
         lines = ["# HELP boss_process_start_time_seconds Start time of this BOSS process.",
                  "# TYPE boss_process_start_time_seconds gauge",

@@ -205,9 +205,11 @@ def plan(total_mb: float, *, kept: Optional[Mapping[str, object]] = None, dev: b
                          "sum cannot promise it fits")
     others = sum(counted.values())
     free = total - head - others
+    # Caps in .env larger than the profile's (or uncapped) are what squeeze the API: an upgrade.
+    squeezed = any(c != "api" and (v == 0 or v > base.get(c, 0)) for c, v in operator.items())
     if "api" in operator:
         api = operator["api"]
-    elif free >= API_BUILD_MIN_MB or (not operator and free >= API_RUN_MIN_MB):
+    elif free >= API_BUILD_MIN_MB or (not squeezed and free >= API_RUN_MIN_MB):
         # The API gets what is left. On a fresh small host that is a cap too: a build that
         # outgrows it is stopped inside the API's envelope instead of swapping the machine.
         api = free

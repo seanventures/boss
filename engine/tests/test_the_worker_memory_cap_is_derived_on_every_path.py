@@ -94,7 +94,8 @@ def _lines(env_file: Path) -> list[str]:
 
 # ---- the one helper -------------------------------------------------------------------------
 
-@pytest.mark.parametrize("gib, want", [(16, "5734m"), (8, "2867m"), (1, "512m"), (64, "8192m")])
+@pytest.mark.parametrize("gib, want", [(16, "3072m"), (8, "768m"), (1, "768m"), (64, "8192m"),
+                                       (14, "768m"), (30, "8192m")])
 def test_an_absent_cap_is_derived_from_dockers_memory_within_bounds(
         tmp_path: Path, gib: float, want: str) -> None:
     done, env_file = _helper(tmp_path, "BOSS_API_KEY=x", gib)   # no trailing newline
@@ -103,7 +104,7 @@ def test_an_absent_cap_is_derived_from_dockers_memory_within_bounds(
     assert "BOSS_API_KEY=x" in env_file.read_text().splitlines()   # appended, not glued on
     assert stat.S_IMODE(env_file.stat().st_mode) == 0o600          # .env stays private
     assert done.stdout == ""                                         # stdout is compose's -f args
-    assert want in done.stderr and "35% of Docker's" in done.stderr
+    assert want in done.stderr and "host profile for Docker's" in done.stderr
 
 
 def test_an_empty_line_counts_as_absent_and_the_appended_one_wins(tmp_path: Path) -> None:
@@ -111,7 +112,7 @@ def test_an_empty_line_counts_as_absent_and_the_appended_one_wins(tmp_path: Path
     done, env_file = _helper(tmp_path, text, 16)
     assert done.returncode == 0, done.stderr
     # Appended, never rewritten: the empty line stays; compose reads the last one.
-    assert env_file.read_text() == text + "BOSS_WORKER_MEM_LIMIT=5734m\n"
+    assert env_file.read_text() == text + "BOSS_WORKER_MEM_LIMIT=3072m\n"
 
 
 @pytest.mark.parametrize("value", ["2g", "1536m", '"6g"'])
@@ -213,7 +214,7 @@ def test_eight_runs_racing_to_clear_a_stale_lock_write_exactly_one_line(tmp_path
         assert all(r.wait(timeout=60) == 0 for r in runs)
         lines = env_file.read_text().splitlines()
         assert lines[:500] == secrets.splitlines(), f"round {round_}: a line was lost"
-        assert lines[500:] == ["BOSS_WORKER_MEM_LIMIT=5734m"], f"round {round_}: {lines[500:]}"
+        assert lines[500:] == ["BOSS_WORKER_MEM_LIMIT=3072m"], f"round {round_}: {lines[500:]}"
         assert sorted(p.name for p in tmp_path.iterdir()) == [".env", "bin"], round_
 
 
@@ -234,7 +235,7 @@ def test_a_lock_held_by_a_live_run_is_never_cleared(tmp_path: Path) -> None:
 
 
 def test_the_last_line_is_the_value_as_compose_reads_it(tmp_path: Path) -> None:
-    text = "BOSS_WORKER_MEM_LIMIT=5734m\nBOSS_API_KEY=x\nBOSS_WORKER_MEM_LIMIT=2g\n"
+    text = "BOSS_WORKER_MEM_LIMIT=3072m\nBOSS_API_KEY=x\nBOSS_WORKER_MEM_LIMIT=2g\n"
     env_file = tmp_path / ".env"
     env_file.write_text(text)
     done = subprocess.run(["bash", "-c", f'source "{HELPER}"; boss_worker_mem_limit_in "$1"',
@@ -271,7 +272,7 @@ def test_four_concurrent_runs_on_a_big_env_never_lose_a_line(tmp_path: Path) -> 
         assert all(r.wait(timeout=60) == 0 for r in runs)
         lines = env_file.read_text().splitlines()
         assert lines[:3000] == secrets.splitlines(), f"round {round_}: a line was lost"
-        assert lines[3000:] == ["BOSS_WORKER_MEM_LIMIT=5734m"], f"round {round_}: {lines[3000:]}"
+        assert lines[3000:] == ["BOSS_WORKER_MEM_LIMIT=3072m"], f"round {round_}: {lines[3000:]}"
         assert not (tmp_path / ".env.workermem.lock").exists()
 
 
@@ -321,7 +322,7 @@ def test_boss_status_never_measures_or_writes_env(tmp_path: Path) -> None:
 def test_boss_start_writes_it_before_compose_up(tmp_path: Path) -> None:
     done, env_file, log = _boss(tmp_path, "start")
     assert done.returncode == 0, done.stdout + done.stderr
-    assert _lines(env_file) == ["BOSS_WORKER_MEM_LIMIT=5734m"]
+    assert _lines(env_file) == ["BOSS_WORKER_MEM_LIMIT=3072m"]
     assert log.index("MemTotal") < log.index(" up -d")
 
 
@@ -329,23 +330,30 @@ def test_every_path_that_recreates_the_worker_calls_the_helper() -> None:
     install = ROOT / "scripts" / "install"
     for name in ("boss.sh", "rollback.sh", "checkup.sh", "remote.sh", "self_fix_installer.py"):
         assert "worker_mem_limit.sh" in (install / name).read_text(), name
+        assert "host_mem_limits.sh" in (install / name).read_text(), name
     # install.sh derives through the helper: one formula, not a copy. upgrade.sh and
     # `boss update` run install.sh.
     text = (ROOT / "install.sh").read_text()
     assert "boss_worker_mem_limit_derive" in text and "* 35 / 100" not in text
+    assert "host_mem_limits.sh" in text
     assert "install.sh" in (install / "upgrade.sh").read_text()
 
 
 def test_the_doctor_uses_the_helpers_numbers() -> None:
     import re
 
+    from boss_engine.services import host_sizing
+
     text = HELPER.read_text()
-    pct = int(re.search(r"^BOSS_WORKER_MEM_SHARE_PCT=(\d+)$", text, re.M).group(1))
-    low = int(re.search(r"^BOSS_WORKER_MEM_MIN_MB=(\d+)$", text, re.M).group(1))
-    high = int(re.search(r"^BOSS_WORKER_MEM_MAX_MB=(\d+)$", text, re.M).group(1))
-    assert system_doctor.WORKER_MEM_SHARE == pytest.approx(pct / 100)
-    assert system_doctor.COMPOSE_DEFAULT_WORKER_MB == low
-    assert system_doctor.WORKER_MEM_MAX_MB == high
+    pairs = re.search(r'^BOSS_WORKER_MEM_PROFILES="([^"]+)"$', text, re.M).group(1).split()
+    shell = {int(a): int(b) for a, b in (p.split(":") for p in pairs)}
+    python = {host_sizing.PROFILE_FROM_MB[n]: host_sizing.PROFILES[n]["worker"]
+              for n in host_sizing.PROFILES}
+    assert shell == python
+    for mb in (1024, 7836, 15359, 15360, 28671, 28672, 65536):
+        assert system_doctor.worker_cap_finding is not None
+        assert host_sizing.worker_mb(mb) == max(v for k, v in shell.items() if mb >= k)
+    low = int(system_doctor.COMPOSE_DEFAULT_WORKER_MB)
     compose = (ROOT / "scripts" / "install" / "community-compose.yml").read_text()
     assert f"${{BOSS_WORKER_MEM_LIMIT:-{low}m}}" in compose
 
@@ -422,11 +430,11 @@ def test_remote_update_derives_the_cap_on_the_host_before_the_build(tmp_path: Pa
     # Over the ssh session, in the shipped tree, against the .env the build reads.
     assert "bash scripts/install/worker_mem_limit.sh '.env.worker-next." in ssh_log
     assert "BOSS_DOCKER_CMD='docker'" in ssh_log
-    assert _lines(env_file) == ["BOSS_WORKER_MEM_LIMIT=5734m"]
+    assert _lines(env_file) == ["BOSS_WORKER_MEM_LIMIT=3072m"]
     build_env = log.split("--- build env\n", 1)[1]
-    assert "BOSS_WORKER_MEM_LIMIT=5734m" in build_env.splitlines()
+    assert "BOSS_WORKER_MEM_LIMIT=3072m" in build_env.splitlines()
     assert "--force-recreate api worker" in log   # the worker is recreated with it
-    assert "BOSS_WORKER_MEM_LIMIT=5734m written" in done.stdout
+    assert "BOSS_WORKER_MEM_LIMIT=3072m written" in done.stdout
 
 
 def test_remote_update_keeps_an_operator_cap(tmp_path: Path) -> None:
@@ -461,15 +469,15 @@ def test_a_bare_512m_worker_on_a_big_machine_is_a_finding_with_the_fix() -> None
     assert found is not None
     assert found["kind"] == "worker_memory_cap_default"
     assert "BOSS_WORKER_MEM_LIMIT" in found["detail"] and "boss update" in found["detail"]
-    assert "5734m" in found["detail"]
-    assert found["evidence"]["agents_now"] == 1 and found["evidence"]["agents_with_suggested"] >= 15
+    assert "3072m" in found["detail"]
+    assert found["evidence"]["agents_now"] == 1 and found["evidence"]["agents_with_suggested"] >= 8
     keys = {o["key"] for o in found["options"]}
     assert keys <= system_doctor.OFFERED_OPTIONS and keys <= set(system_doctor._CHOICES)
     assert not keys & system_doctor.DESTRUCTIVE
 
 
 @pytest.mark.parametrize("report, cap", [
-    (_report(5734.0), _cap(16 * 1024)),                     # derived: fine
+    (_report(3072.0), _cap(16 * 1024)),                     # derived: fine
     (_report(2048.0), _cap(16 * 1024)),                     # an operator's own small value
     (_report(512.0), _cap(2 * 1024)),                       # a small machine: 512m is right
     (_report(512.0), _cap(16 * 1024, scope="container")),   # the API sees only its own cap
@@ -484,5 +492,5 @@ def test_no_finding_when_the_cap_is_not_the_bare_default_on_a_big_machine(report
 def test_diagnose_raises_it_from_the_signals() -> None:
     sig = system_doctor.Signals(cap=_cap(16 * 1024), worker_memory=_report(512.0))
     assert "worker_memory_cap_default" in {f["kind"] for f in system_doctor.diagnose(sig)}
-    sig.worker_memory = _report(5734.0)
+    sig.worker_memory = _report(3072.0)
     assert "worker_memory_cap_default" not in {f["kind"] for f in system_doctor.diagnose(sig)}
