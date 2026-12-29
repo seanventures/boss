@@ -27,7 +27,8 @@ engine's telemetry is):
 The app is a known-good fixture (tests/e2e/fixtures/plain-node by default; BOSS_SCRIPTED_FIXTURE
 names another directory). Its files are split into tests (written by write_tests) and the app
 (written by implement); `BOSS_SCRIPTED_APP_DIR` (default: the directory the prompt names, else
-"plain") is where they go.
+"plain") is where they go. The planning stages answer the slug fixture's design, or the text of
+the file `BOSS_SCRIPTED_DESIGN` names (a fixture whose plan names its own packages).
 
 FAULTS (BOSS_SCRIPTED_FAULTS, comma-separated), each injected once and fixed on the next writing
 turn, to exercise the fix rounds:
@@ -91,6 +92,21 @@ _DESIGN = (
     "=== WORK PACKAGES ===\n- one package: the whole app\n"
 )
 
+
+
+def _design() -> str:
+    """The design sections the planning stages answer: the slug fixture's, or the text of the
+    file BOSS_SCRIPTED_DESIGN names (a fixture whose plan must name its own packages, e.g. the
+    complex-app gate's monorepo: tests/e2e/fixtures/complex-retail/design.txt)."""
+    path = (os.environ.get("BOSS_SCRIPTED_DESIGN") or "").strip()
+    if path:
+        try:
+            return Path(path).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ScriptedFault(f"the scripted engine's design {path} is unreadable: {exc}") from exc
+    return _DESIGN
+
+
 _BROKEN_SLUG = ("// scripted fault: failing_test\nexport function slug(text) {\n"
                 "  return String(text ?? \"\");\n}\n")
 _CRASHING_SERVER = ("// scripted fault: crash_on_start\n"
@@ -103,6 +119,30 @@ _GENERIC_BREAK = {
     ".mjs": "\nthrow new Error(\"scripted fault: failing_test\");\n",
     ".py": "\nraise RuntimeError(\"scripted fault: failing_test\")\n",
 }
+
+
+def _open_to_run(root: Path, rel: str) -> None:
+    """What this engine writes stays editable by the run's sandbox uid, as a real engine's files
+    are (the agent runs AS that uid) and as BOSS's own writes into a workspace are
+    (workspace_perms.write_text): this engine writes in BOSS's process, so without this the run's
+    `npm install` could not rewrite a package-lock.json it wrote, nor create node_modules in a
+    folder it made (the complex-app gate's monorepo: EACCES on package-lock.json)."""
+    from .workspace_perms import usable_mode
+
+    me = os.geteuid()
+    path = Path(root) / rel
+    chain = [path] + [p for p in path.parents if p != Path(root) and Path(root) in p.parents]
+    for p in chain:
+        try:
+            st = os.lstat(p)
+            if st.st_uid != me or os.path.islink(p):
+                continue
+            mode = st.st_mode & 0o7777
+            want = usable_mode(mode, is_dir=os.path.isdir(p))
+            if want != mode:
+                os.chmod(p, want)
+        except OSError:
+            continue
 
 
 class ScriptedFault(RuntimeError):
@@ -300,6 +340,7 @@ class ScriptedEngine:
 
         with RepoFiles(root) as files:
             files.write_text(rel, content)
+        _open_to_run(root, rel)
         turns.append({"direction": "tool_call", "tool_name": "write_file",   # a non-Claude name:
                       "content": {"path": rel, "content": content[:200]}})   # BOSS normalises it
         turns.append({"direction": "tool_result", "tool_name": "write_file",
@@ -332,7 +373,7 @@ class ScriptedEngine:
         if "ROUTING: NOT_A_CODE_TASK" in text or stage == "review_plan":
             return "The plan covers the spec and the tests come first.\nPLAN: OK", written
         if stage in ("standards", "spec", "plan", "design"):
-            return _DESIGN, written
+            return _design(), written
         if "ARBITER:" in text:
             return ("The failing test encodes the criteria; the code is wrong.\n"
                     "ARBITER: CODE_WRONG — the implementation, not the test"), written

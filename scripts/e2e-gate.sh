@@ -36,6 +36,20 @@
 #       names: the package mirrors, the outbound proxy and the extra CA (docs/community/
 #       ENTERPRISE_NETWORK.md). Only those settings are read; nothing else in FILE is used. Without
 #       it, a box whose only way out is a proxy fails the gate's dependency installs.
+#   scripts/e2e-gate.sh complex_app [--boss-root DIR] [--image IMAGE] [--keep] [--only CHECK]
+#       Tier A, no model calls, ~5-10 min: a full governed build of a REALISTIC multi-package app
+#       (tests/e2e/fixtures/complex-retail: Next.js web, a Node API on Postgres with migrations and
+#       seed data, a root boss.preview.command, Playwright tests) on the scripted engine, in the
+#       api image through this checkout's sandbox entrypoint (NET_ADMIN: the build uids really
+#       fenced, Docker's embedded DNS really there), with a separate build-services Postgres as
+#       an install has. Every platform failure the Marquee Retail builds hit is one row: sandbox
+#       DNS and refused ports, honest gates (an injected red test is never "passed"), the preview
+#       of the declared web app on its own database with health that catches a dead API,
+#       Playwright in the sandbox, a host sleep that keeps the live build, an oversized context
+#       compacted, and no orphan processes. A row whose fix is still in flight is KNOWN-FAIL
+#       (expected-fail, named with its workstream in tests/e2e/gate/complex_app.py) until it
+#       lands. The npm and Playwright downloads go to a gate-owned cache volume
+#       (BOSS_E2E_GATE_TOOLCHAIN_VOLUME, default boss-e2egate-complex-toolchain) kept between runs.
 #   scripts/e2e-gate.sh core [--boss-root DIR] [--api-only] [--known CHECK]
 #       Tier A, no model calls, < 6 min of checks: the core use cases on a disposable stack (the
 #       e2e harness's real API, worker and console; scripts/core-smoke.sh): schema applied with
@@ -63,11 +77,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TIER="${1:-}"; shift || true
 
 case "$TIER" in
-  plumbing|engines|journeys|onboarding_chain) ;;
+  plumbing|engines|journeys|onboarding_chain|complex_app) ;;
   agent) exec python3 "$ROOT/scripts/e2e_gate_agent.py" "$@" ;;
   large-repo) exec python3 "$ROOT/scripts/e2e_gate_large_repo.py" "$@" ;;
   core) exec "$ROOT/scripts/core-smoke.sh" "$@" ;;
-  *) echo "usage: scripts/e2e-gate.sh plumbing|engines|journeys|onboarding_chain|core [--boss-root DIR] [--image IMAGE] [--keep] [--inner-sandbox MODE]" >&2
+  *) echo "usage: scripts/e2e-gate.sh plumbing|engines|journeys|onboarding_chain|complex_app|core [--boss-root DIR] [--image IMAGE] [--keep] [--inner-sandbox MODE]" >&2
      echo "       scripts/e2e-gate.sh agent [--brief <name>] [--with-connector] [--budget-min N] [--keep]" >&2
      echo "       scripts/e2e-gate.sh large-repo [--project ID] [--binding-branch BRANCH] [--budget-min 20] [--self-check]" >&2; exit 2 ;;
 esac
@@ -80,10 +94,12 @@ KEEP=0
 INNER=off
 ENT_ENV=""
 ONB_STEPS=""
+ONLY=""
 ONB_KNOWN="${BOSS_ONBOARDING_KNOWN:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --steps) ONB_STEPS="${2:?--steps needs a list, e.g. 1,2,3}"; shift 2 ;;
+    --only) ONLY="${ONLY:+$ONLY,}${2:?--only needs a check group, e.g. sandbox}"; shift 2 ;;
     --known) ONB_KNOWN="${ONB_KNOWN:+$ONB_KNOWN,}${2:?--known needs a check name}"; shift 2 ;;
     --boss-root) BOSS_ROOT="$(cd "${2:?--boss-root needs a directory}" && pwd)"; GIVEN_ROOT=1; shift 2 ;;
     --under-test) UNDER_TEST="$(cd "${2:?--under-test needs a directory}" && pwd)"; shift 2 ;;
@@ -118,7 +134,7 @@ started=$(date +%s)
 command -v docker >/dev/null || { echo "e2e-gate: docker is not available" >&2; exit 2; }
 docker info >/dev/null 2>&1 || { echo "e2e-gate: the Docker daemon is not answering" >&2; exit 2; }
 if [ -z "$IMAGE" ]; then
-  if [ "$TIER" = onboarding_chain ]; then
+  if [ "$TIER" = onboarding_chain ] || [ "$TIER" = complex_app ]; then
     # The API image: its own sandbox entrypoint seals the Acceptance sandbox (NET_ADMIN below).
     IMAGE="$(docker inspect -f '{{.Config.Image}}' boss-community-api-1 2>/dev/null || true)"
     [ -n "$IMAGE" ] || IMAGE="boss-community-api:boss-community"
@@ -167,6 +183,7 @@ cleanup() {
   docker rm -f -v "$GATE-worker" >/dev/null 2>&1 || true
   docker volume rm "$GATE-work" >/dev/null 2>&1 || true
   docker rm -f -v "$PG" >/dev/null 2>&1 || true
+  docker rm -f -v "$PG-bsvc" >/dev/null 2>&1 || true
   docker volume ls -q --filter label=boss-e2egate=1 --filter dangling=true 2>/dev/null |
     xargs docker volume rm >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
@@ -196,6 +213,25 @@ for _ in $(seq 1 60); do
   docker exec "$PG" pg_isready -U postgres -q >/dev/null 2>&1 && break
   sleep 0.5
 done
+if [ "$TIER" = complex_app ]; then
+  # BUILD SERVICES AS AN INSTALL HAS THEM (scripts/install/community-compose.yml `build-services`):
+  # a SEPARATE Postgres on port 5433, named build-services on the network, pg_hba `sameuser`, so a
+  # build's or a preview's throwaway database is reached the way it is on a laptop install (the
+  # fence allows 5433 to the sandbox uids and refuses the BOSS database's 5432).
+  docker run -d --name "$PG-bsvc" --network "$NET" --network-alias build-services \
+    --env-file "$WORK/pg.env" --label boss-e2egate=1 \
+    --tmpfs "/var/lib/postgresql/data:rw,size=${BOSS_E2E_GATE_PG_TMPFS:-2g}" \
+    postgres:16-alpine sh -c "printf 'local all postgres trust\nhost sameuser all all scram-sha-256\nhost all postgres all scram-sha-256\n' > /tmp/boss_pg_hba.conf && exec docker-entrypoint.sh postgres -p 5433 -c hba_file=/tmp/boss_pg_hba.conf -c password_encryption=scram-sha-256 -c max_connections=200 -c fsync=off -c synchronous_commit=off -c full_page_writes=off" \
+    >/dev/null || { echo "e2e-gate: could not start the build-services Postgres" >&2; exit 2; }
+  for _ in $(seq 1 60); do
+    docker exec "$PG-bsvc" pg_isready -h 127.0.0.1 -p 5433 -U postgres -q >/dev/null 2>&1 && break
+    sleep 0.5
+  done
+  umask 077
+  sed -n 's/^POSTGRES_PASSWORD=//p' "$WORK/pg.env" |
+    awk '{printf "BOSS_BUILD_SERVICES_PG_URL=postgresql://postgres:%s@build-services:5433/postgres\n", $0}' >> "$WORK/gate.env"
+  umask 022
+fi
 
 # The company network (an install's enterprise block), when asked: URLs only, never a credential
 # (the installer refuses a URL carrying one), and the CA certificate, mounted read-only.
@@ -234,6 +270,21 @@ echo "== e2e-gate $TIER: BOSS $(git -C "$BOSS_ROOT" rev-parse --short HEAD 2>/de
 # enough to fence the build uids and SEAL the Acceptance sandbox, then as `boss`. Every other
 # tier starts the gate directly, its builds' network unfenced.
 RUNMODE=(--entrypoint "" -e BOSS_SANDBOX_NETWORK=off)
+INNER_ENTRY=()
+if [ "$TIER" = complex_app ]; then
+  # AS AN INSTALL'S API RUNS: THIS CHECKOUT'S sandbox entrypoint (scripts/sandbox/entrypoint.sh)
+  # starts as root with NET_ADMIN, fences the build uid pool (Docker's embedded DNS on this
+  # private network, the build-services port 5433 allowed, 5432 refused), seals the Acceptance
+  # range, then becomes `boss` for the gate's driver. BOSS_SANDBOX_NETWORK=required: a fence that
+  # cannot be installed fails the run instead of testing an unfenced sandbox.
+  TOOLCHAIN_VOLUME="${BOSS_E2E_GATE_TOOLCHAIN_VOLUME:-boss-e2egate-complex-toolchain}"
+  docker volume create "$TOOLCHAIN_VOLUME" >/dev/null
+  docker run --rm --entrypoint "" -u 0:0 -v "$TOOLCHAIN_VOLUME":/c "$IMAGE" chown boss:boss /c
+  RUNMODE=(--entrypoint "" --cap-add NET_ADMIN -u 0:0 --init -e BOSS_SANDBOX_NETWORK=required
+           -e BOSS_BUILD_SERVICES_SANDBOX_PORT=5433 -e "BOSS_COMPLEX_APP_ONLY=$ONLY"
+           -v "$TOOLCHAIN_VOLUME":/var/lib/boss/toolchain-cache)
+  INNER_ENTRY=(sh /boss/scripts/sandbox/entrypoint.sh)
+fi
 if [ "$TIER" = onboarding_chain ]; then
   # AS THE INSTALLER'S COMPOSE LAYS IT OUT (scripts/install/community-compose.yml): the API in
   # the api image through its sandbox entrypoint (root + NET_ADMIN, then boss); the WORKER in its
@@ -263,8 +314,8 @@ docker run --name "$GATE" --network "$NET" --label boss-e2egate=1 ${SECURITY[@]+
   -e BOSS_BUILD_SERVICES_PREFIX=boss_e2egate_ -e BOSS_ARTIFACTS_DIR=/tmp/boss-e2egate-artifacts \
   -e PYTHONPATH=/boss:/boss/engine -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONUNBUFFERED=1 \
   -v "$BOSS_ROOT":/boss:ro ${MASK_ENV[@]+"${MASK_ENV[@]}"} -v "$ROOT":/gate-src:ro \
-  "$IMAGE" sh -c 'mkdir -p /tmp/boss-gate-output && exec "$@"' sh \
-  ${ENTRY[@]+"${ENTRY[@]}"} python3 "/gate-src/tests/e2e/gate/$TIER.py" \
+  "$IMAGE" sh -c 'mkdir -p /tmp/boss-gate-output && { [ "$(id -u)" != 0 ] || chown boss /tmp/boss-gate-output; } && exec "$@"' sh \
+  ${INNER_ENTRY[@]+"${INNER_ENTRY[@]}"} ${ENTRY[@]+"${ENTRY[@]}"} python3 "/gate-src/tests/e2e/gate/$TIER.py" \
   --out /tmp/boss-gate-output/results.json > "$WORK/out/gate.log" 2>&1
 status=$?
 [ "$TIER" = onboarding_chain ] && docker logs "$GATE-worker" > "$WORK/out/worker.log" 2>&1

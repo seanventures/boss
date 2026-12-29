@@ -1,0 +1,15 @@
+{
+  "name": "@lumen/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/server.mjs",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test --test-concurrency=1 \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "@lumen/shared": "0.1.0",
+    "pg": "8.13.1"
+  }
+}
