@@ -80,7 +80,7 @@ Commands:
   upgrade [--to REF]  Back up, then move to the newest release (or REF). Never jumps to
                       main unless you installed from main or pass --to main. If the new
                       release cannot start, the previous one is put back (--no-rollback: don't).
-                      Example: boss upgrade --to v1.4.0 (BOSS Community 1.4.0).
+                      Example: boss upgrade --to v1.5.5 (BOSS Community 1.5.5).
                       Also: --dry-run, --backup-dir PATH, --web, --no-web,
                       --channel stable|rc (follow final releases only, or release
                       candidates too; remembered in .boss-release)
@@ -327,6 +327,10 @@ compose() {
   # measured on the Docker resolved above. Read-only commands never get here with `up`.
   if [[ "$_verb" == up && -f "$INSTALL_DIR/scripts/install/worker_mem_limit.sh" ]]; then
     BOSS_DOCKER_CMD="${DOCKER[*]}" bash "$INSTALL_DIR/scripts/install/worker_mem_limit.sh" "$ENV_FILE" || true
+  fi
+  # Every other container's cap too (host_mem_limits.sh, Phase 0b-B), after the worker's.
+  if [[ "$_verb" == up && -f "$INSTALL_DIR/scripts/install/host_mem_limits.sh" ]]; then
+    BOSS_DOCKER_CMD="${DOCKER[*]}" bash "$INSTALL_DIR/scripts/install/host_mem_limits.sh" "$ENV_FILE" || true
   fi
   [[ "$(env_value BOSS_COMMUNITY_WEB_ENABLED)" == 0 ]] || profiles+=(--profile web)
   [[ "$(env_value BOSS_COMMUNITY_SECRET_STORE)" != infisical ]] || profiles+=(--profile secrets)

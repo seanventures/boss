@@ -493,7 +493,11 @@ def test_a_build_held_for_memory_is_not_called_a_disk_problem(monkeypatch):
     conn = _Conn()
     service._defer_for_host_capacity(None, conn, _candidate(), verdict)
     held = json.loads(conn.updates[0]["last_error"])
-    assert held["disk_low"] is False and held["message"].startswith("Queued: waiting for room")
+    # Memory elevated (PSI full avg60 6%): admission control holds the second build, in memory's
+    # words, never the disk's.
+    assert held["disk_low"] is False
+    assert held["message"].startswith("Queued by admission control (back-pressure): memory")
+    assert "disk" not in held["message"].lower()
     assert [t for t, _ in events] == ["job.capacity_deferred"]
 
 

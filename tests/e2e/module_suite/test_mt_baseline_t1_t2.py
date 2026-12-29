@@ -37,8 +37,11 @@ def _host_ctx(db_engine, project_id: str, host_name: str, key_file: Path,
         hid = f"dh_{uuid.uuid4().hex[:10]}"
         conn.execute(
             text(
-                "INSERT INTO deployment_hosts (id, project_id, name, address, ssh_user, ssh_port, status) "
-                "VALUES (:id, :p, :name, '203.0.113.20', 'ops', 22, 'verified')"
+                # The host opts in to the global key (BOSS_SSH_HOST_PRIVATE_KEY_FILE, set above): since
+                # BOSSAPP-1529 a host without its own key is refused unless it opts in explicitly.
+                "INSERT INTO deployment_hosts (id, project_id, name, address, ssh_user, ssh_port, status, "
+                " allow_global_ssh_key_fallback) "
+                "VALUES (:id, :p, :name, '203.0.113.20', 'ops', 22, 'verified', true)"
             ),
             {"id": hid, "p": project_id, "name": host_name},
         )

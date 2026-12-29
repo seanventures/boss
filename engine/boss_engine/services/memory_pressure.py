@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 # ------------------------------------------------------------------------------------------ #
 # THE THRESHOLDS (recalibrated 2026-12-29). The first cut read "critical" from swap >= 90% used
@@ -89,6 +89,16 @@ def thresholds(total_mb: float) -> dict[str, Any]:
 
 #: A Postgres session idle longer than this counts as long-idle (pool_shape renews them at 15 min).
 IDLE_SESSION_SECONDS = 1800
+#: Disk used (share of the filesystem) from which it is elevated / critical, and free space (GB)
+#: below which it is, whichever says so first (Phase 0b-B). The reaper prunes BOSS's own Docker
+#: artefacts from 75%; builds fail with ENOSPC well before 100%.
+DISK_USED_ELEVATED = 0.85
+DISK_USED_CRITICAL = 0.95
+DISK_FREE_ELEVATED_GB = 10.0
+DISK_FREE_CRITICAL_GB = 3.0
+#: The filesystems BOSS writes to: the container's own (images, /tmp: the Docker VM's disk on
+#: Docker Desktop) and its volumes (repos, sandboxes, backups).
+DISK_PATHS = ("/", "/tmp", "/var/lib/boss", "/var/lib/boss/sandboxes", "/var/lib/boss/repos")
 
 
 def _read(root: Path, rel: str) -> Optional[str]:
@@ -339,6 +349,43 @@ ELEVATED_WARNING = ("Admission control (back-pressure): memory elevated, so this
                     "alone; BOSS runs one build at a time until memory eases")
 
 
+def disk(paths: Sequence[str] = DISK_PATHS) -> list[dict[str, Any]]:
+    """Each distinct filesystem under `paths` (one entry per device): total, free, used share."""
+    out: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for path in paths:
+        try:
+            dev = os.stat(path).st_dev
+            st = os.statvfs(path)
+        except OSError:
+            continue
+        if dev in seen or not st.f_blocks:
+            continue
+        seen.add(dev)
+        total = st.f_blocks * st.f_frsize
+        free = st.f_bavail * st.f_frsize
+        out.append({"path": path, "total_gb": round(total / 1e9, 1),
+                    "free_gb": round(free / 1e9, 1),
+                    "used_fraction": round((total - free) / total, 3)})
+    return out
+
+
+def disk_verdict(filesystems: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Pure: {"level": ok|elevated|critical, "reasons": [...]} for the disks BOSS writes to."""
+    level, reasons = 0, []
+    for fs in filesystems:
+        used, free = float(fs.get("used_fraction") or 0), float(fs.get("free_gb") or 0)
+        where = fs.get("path") or "?"
+        if used >= DISK_USED_CRITICAL or free < DISK_FREE_CRITICAL_GB:
+            level = max(level, 2)
+            reasons.append(f"the disk under {where} is {used:.0%} full ({free:.1f} GB free): "
+                           "builds and backups fail when it fills")
+        elif used >= DISK_USED_ELEVATED or free < DISK_FREE_ELEVATED_GB:
+            level = max(level, 1)
+            reasons.append(f"the disk under {where} is {used:.0%} full ({free:.1f} GB free)")
+    return {"level": ("ok", "elevated", "critical")[level], "reasons": reasons}
+
+
 def idle_sessions(connection: Any) -> dict[str, int]:
     """Postgres sessions of this database: total, idle, idle for over IDLE_SESSION_SECONDS."""
     from sqlalchemy import text
@@ -374,6 +421,11 @@ def report(connection: Any = None, *, root: Path = Path("/")) -> dict[str, Any]:
     # WHAT ADMISSION DOES NOW: the memory part of the verdict (machine, stall, this container).
     memory = verdict(machine, stall, container)
     held = memory["level"]
+    filesystems = disk()
+    disk_state = disk_verdict(filesystems)
+    from . import leftover_cleaner
+
+    cleanup = leftover_cleaner.last_report()
     return {
         "machine": {k: v // mb for k, v in machine.items()},
         "pressure": stall,
@@ -392,4 +444,12 @@ def report(connection: Any = None, *, root: Path = Path("/")) -> dict[str, Any]:
                          if held == "critical" else {})},
         "todo": TODO[judged["level"]] or TODO[held],
         **judged,
+        # Disk pressure beside memory pressure (Phase 0b-B): its own level and reasons, and the
+        # overall `level` is the worse of the two.
+        "memory_level": judged["level"],
+        "disk": {"filesystems": filesystems, **disk_state},
+        "cleanup": ({"at": cleanup.get("at"), "dry_run": cleanup.get("dry_run"),
+                     **(cleanup.get("totals") or {})} if cleanup else None),
+        "level": max(judged["level"], disk_state["level"], key=LEVELS.index),
+        "reasons": [*judged["reasons"], *disk_state["reasons"]],
     }

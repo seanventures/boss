@@ -9,6 +9,8 @@ connection goes to the address that was judged. No network: resolution and the s
 """
 from __future__ import annotations
 
+import ssl
+
 import pytest
 
 from boss_engine.connectors.tickets import http as ticket_http
@@ -105,6 +107,11 @@ def test_https_is_pinned_too_and_keeps_the_name_for_tls(net, monkeypatch):
     wrapped = {}
 
     class _Ctx:
+        # Python 3.11's HTTPSConnection reads these off the context in __init__ (3.13 does not):
+        # without them the fake raised AttributeError before any connect, on CI and the images.
+        verify_mode = ssl.CERT_REQUIRED
+        check_hostname = True
+
         def wrap_socket(self, sock, server_hostname=None):
             wrapped["sni"] = server_hostname
             raise _Refused("tls")

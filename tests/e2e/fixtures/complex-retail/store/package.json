@@ -1,0 +1,21 @@
+{
+  "name": "lumen-mini",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "npm run test --workspaces --if-present",
+    "db:migrate": "node apps/api/scripts/migrate.mjs",
+    "db:seed": "node apps/api/scripts/seed.mjs",
+    "e2e": "playwright test --config e2e/playwright.config.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.48.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

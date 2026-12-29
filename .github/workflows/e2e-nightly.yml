@@ -1,0 +1,78 @@
+# The heavy end-to-end tiers, nightly (docs/operations/TEST_TIERS.md).
+#
+#   complex-app   scripts/e2e-gate.sh complex_app: a full governed build of a realistic
+#                 multi-package app (tests/e2e/fixtures/complex-retail) on the scripted engine (no
+#                 model, no spend), in the api image built from this commit and started through its
+#                 own sandbox entrypoint (NET_ADMIN: the build uids really fenced), with a separate
+#                 build-services Postgres. Rows whose fix is still in flight are KNOWN-FAIL
+#                 (expected-fail, named with their workstream in tests/e2e/gate/complex_app.py) and
+#                 do not fail the job; every other row must pass.
+#
+# Also on a pull request that changes the tier itself, so a change to the gate is proven before it
+# merges. The image is built without the optional Java and Go toolchains (BOSS_TOOLCHAINS=none):
+# the fixture is Node, and the build is the slow part of this job.
+name: e2e-nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - tests/e2e/gate/complex_app.py
+      - tests/e2e/gate/engines.py
+      - tests/e2e/fixtures/complex-retail/**
+      - scripts/e2e-gate.sh
+      - scripts/sandbox/entrypoint.sh
+      - engine/boss_engine/services/scripted_engine.py
+      - .github/workflows/e2e-nightly.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  complex-app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Build the api image from this commit (no Java or Go toolchains)
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          file: Dockerfile.community
+          target: api
+          build-args: |
+            BOSS_TOOLCHAINS=none
+          tags: boss-ci-api:ci
+          load: true
+          cache-from: type=gha,scope=boss-api-none
+          cache-to: type=gha,mode=max,scope=boss-api-none
+      - name: A git identity for the gate's commits
+        run: |
+          git config --global user.name "BOSS CI"
+          git config --global user.email "ci@boss.invalid"
+      - name: The complex-app tier
+        timeout-minutes: 30
+        run: scripts/e2e-gate.sh complex_app --image boss-ci-api:ci --keep 2>&1 | tee complex-app.log
+        shell: bash
+      - name: Keep the gate's output
+        if: always()
+        run: |
+          mkdir -p complex-app-out
+          kept=$(sed -n 's/^e2e-gate: kept //p' complex-app.log | tail -1)
+          [ -n "$kept" ] && cp -r "$kept/." complex-app-out/ 2>/dev/null || true
+          cp complex-app.log complex-app-out/ 2>/dev/null || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: complex-app
+          path: complex-app-out
+          if-no-files-found: ignore

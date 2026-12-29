@@ -124,6 +124,8 @@ services:
     # never the data every other service stands on. The reservation keeps its working set
     # in memory when the host is short.
     mem_reservation: 256m
+    # Its cap (0: none) is host_sizing.py's, written by scripts/install/host_mem_limits.sh.
+    mem_limit: ${BOSS_DB_MEM_LIMIT:-0}
     oom_score_adj: -900
     environment:
       POSTGRES_DB: boss
@@ -1005,8 +1007,8 @@ services:
     init: true
     # The worker leases jobs and waits on HTTP; it runs no builds itself — but a workflow's
     # agent steps think HERE (agent.run), a CLI brain ~300 MB each, so its cap follows "Agents
-    # at once": scripts/install/worker_mem_limit.sh writes BOSS_WORKER_MEM_LIMIT (35% of Docker's
-    # memory) into .env on every path that (re)creates the worker (BOSSAPP-1540), and light
+    # at once": scripts/install/worker_mem_limit.sh writes BOSS_WORKER_MEM_LIMIT (its host_sizing.py profile:
+    # 768m / 3g / 8g on 8 / 16 / 32 GB) into .env on every path that (re)creates the worker (BOSSAPP-1540), and light
     # admission counts agents against the cap the worker reports (BOSSAPP-1512).
     mem_limit: ${BOSS_WORKER_MEM_LIMIT:-512m}
     oom_score_adj: -200
@@ -1362,7 +1364,7 @@ services:
     # leave, so each one becomes a zombie holding a pid until the container restarts. `init`
     # runs Docker's tini, which reaps them and forwards SIGTERM.
     init: true
-    mem_limit: 512m
+    mem_limit: ${BOSS_MCP_TOOLS_MEM_LIMIT:-512m}
     oom_score_adj: -100
     environment:
       <<: *boss-enterprise-env
@@ -1426,7 +1428,7 @@ services:
     restart: unless-stopped
     logging: *boss-logging
     init: true
-    mem_limit: 256m
+    mem_limit: ${BOSS_KG_MCP_MEM_LIMIT:-256m}
     oom_score_adj: -100
     # After the API: its entrypoint's migration creates the boss_app role this connects as.
     depends_on:
@@ -1587,7 +1589,7 @@ services:
     entrypoint: ["python3", "/usr/local/libexec/boss/recovery_guard.py"]
     restart: unless-stopped
     init: true
-    mem_limit: 384m
+    mem_limit: ${BOSS_MODEL_GATEWAY_MEM_LIMIT:-384m}
     oom_score_adj: -300
     depends_on:
       api:
@@ -1741,7 +1743,7 @@ services:
     restart: unless-stopped
     logging: *boss-logging
     # The console server (measured ~240 MiB). Bounded so it cannot crowd the API.
-    mem_limit: 768m
+    mem_limit: ${BOSS_WEB_MEM_LIMIT:-768m}
     oom_score_adj: -100
     depends_on:
       api:

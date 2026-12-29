@@ -1,0 +1,7 @@
+# Northgate's sensitive areas (G19, engine/boss_engine/services/change_risk.py). A build whose
+# plan or diff changes one of these is tier 3: a person signs its plan, two people its merge.
+version: 1
+sensitive_areas:
+  payments:
+    # A tenant whose file carries payment data (the PCI tenants).
+    - config/tenants/*-payments.yaml

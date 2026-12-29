@@ -1,0 +1,57 @@
+# Which paths of THIS repository are sensitive areas (G19). A build whose plan or final diff
+# changes one of them is tier 3 (a person signs the plan; two people at the merge); a plan whose
+# files are all outside them is tier 2 or lower, whatever its brief says.
+#
+# Read by engine/boss_engine/services/change_risk.py, merged over its generic defaults (it can
+# only add). A change to this file is itself a governance change.
+#
+# `roots`: every Python module under these directories must be covered by a glob below; the
+# guard test (engine/tests/test_risk_tier_comes_from_the_plan.py) fails when one is not.
+version: 1
+roots:
+  - engine/boss_engine/identity
+sensitive_areas:
+  identity:
+    - engine/boss_engine/identity/**
+    - engine/boss_engine/oidc_provider/**
+  secrets:
+    - engine/boss_engine/services/secrets_service.py
+    - engine/boss_engine/services/secret_*.py
+    - engine/boss_engine/services/run_secret_redaction.py
+    - engine/boss_engine/services/fixture_secret_repair.py
+  github_credentials:
+    - engine/boss_engine/services/github_connections.py
+    - engine/boss_engine/services/github_app_adapter.py
+    - engine/boss_engine/services/credential_resolve.py
+    - engine/boss_engine/services/connection_credentials.py
+    - engine/boss_engine/services/claude_credential.py
+    - engine/boss_engine/services/worker_credentials.py
+  release:
+    - engine/boss_engine/services/release_*.py
+    - engine/boss_engine/services/deployment_rollout_engine.py
+    - engine/boss_engine/services/deploy_policy.py
+    - install.sh
+    - install.ps1
+    - .github/workflows/**
+  budget:
+    - engine/boss_engine/services/budget.py
+    - engine/boss_engine/services/build_budget.py
+    - engine/boss_engine/services/scoped_budgets.py
+    - engine/boss_engine/services/spend_*.py
+    - engine/boss_engine/services/resource_ledger.py
+  migrations:
+    - db/schema.sql
+    - db/*.sql
+  governance:
+    - engine/boss_engine/services/change_risk.py
+    - engine/boss_engine/services/pipeline_profiles.py
+    - engine/boss_engine/services/risk_decision.py
+    - engine/boss_engine/services/quality_bar.py
+    - engine/boss_engine/services/separation_of_duties.py
+    - engine/boss_engine/services/seat_policy.py
+    - engine/boss_engine/services/interrupts.py
+    - engine/boss_engine/services/autonomy_gate.py
+    - engine/boss_engine/services/autonomy_policy.py
+    - engine/boss_engine/services/change_consent.py
+    - engine/boss_engine/services/tier_reason.py
+    - engine/boss_engine/defaults/**

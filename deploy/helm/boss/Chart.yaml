@@ -2,8 +2,8 @@ apiVersion: v2
 name: boss
 description: BOSS (Business Operating System Sentinel) — High-Availability Control Plane & Governed Autonomous Software Factory
 type: application
-version: 1.4.0
-appVersion: "1.4.0"
+version: 1.5.5
+appVersion: "1.5.5"
 kubeVersion: ">=1.26.0-0"
 home: https://github.com/sean/boss
 keywords:

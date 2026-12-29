@@ -4,6 +4,10 @@ All notable changes to BOSS Community. The format follows [Keep a Changelog](htt
 
 ## [Unreleased]
 
+### Fixed
+
+- **Releases v1.5.0 through v1.5.5 carry 1.4.0 version stamps.** Those tags were cut with every version stamp still at 1.4.0: the Helm chart's `version` and `appVersion`, the engine and package versions, the OpenAPI document, the console's "BOSS Community" label and most install pages. **The Helm chart's `appVersion` is its default image tag, so a Helm install of any of these releases that does not set an image tag pulls 1.4.0 images.** If you install with Helm from v1.5.0–v1.5.5, set the tag explicitly (for v1.5.5: `--set image.api.tag=1.5.5 --set image.worker.tag=1.5.5`, and `worker.codeVersion` the same; with `values-ha.yaml`, whose `worker.codeVersion` and `workerVersionPools` entry are hard-set to 1.4.0 on those tags, override those too), and expect the console and `X-Boss-Version` to say 1.4.0 on those releases. Compose installs build their images from the checkout, so their code is the tag's; only the label is wrong. The published tags are not changed. From now on the release lives in one `VERSION` file, every stamp is checked against it in P0 (`scripts/version_stamps.py`), and a `v*` tag that is not `v` + `VERSION` fails the release version guard.
+
 ### Changed
 
 - A build holds its heavy-build slot only while it works the machine (writing sessions, installs, tests, the app). While it designs and plans, the slot goes to the next build, and it takes it back in order. Waits for the slot count as queue time on every repair clock, and the build says what it waits for.

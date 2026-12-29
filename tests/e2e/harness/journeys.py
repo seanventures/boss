@@ -62,11 +62,12 @@ from typing import Any, Callable, Optional
 # (journey, file under apps/web, testid) — the console's promise to each journey.
 JOURNEY_SELECTORS: tuple[tuple[str, str, str], ...] = (
     # Skills & MCP is the one home for skills and MCP servers ("kit links", skills-mcp spec
-    # §5.1): the old Skills screen (skills-ui.tsx) and the shared MCP panel (mcp-servers-ui.tsx)
-    # were deleted. A skill is written in Library › New skill; its key is made from its name.
-    ("skill_create", "app/skills/kit-home.tsx", "kit-tab-${t}"),
+    # §5.1). Since BOSSAPP-1477 the page head carries Add skill and Add MCP server; Add skill ›
+    # Write one opens the skill drawer over All skills. A skill's key is made from its name.
+    ("skill_create", "app/skills/kit-home.tsx", "kit-add-skill-btn"),
+    ("skill_create", "app/skills/add-skill-sheet.tsx", "kit-add-skill-${w.way}"),
+    ("skill_create", "app/skills/kit-home.tsx", "kit-skills-all"),
     ("skill_create", "app/skills/library.tsx", "kit-library"),
-    ("skill_create", "app/skills/library.tsx", "kit-lib-new-skill"),
     ("skill_create", "app/skills/skill-drawer.tsx", "kit-skill-drawer"),
     ("skill_create", "app/skills/skill-drawer.tsx", "skill-label"),
     ("skill_create", "app/skills/skill-drawer.tsx", "skill-summary"),
@@ -76,18 +77,21 @@ JOURNEY_SELECTORS: tuple[tuple[str, str, str], ...] = (
     ("skill_create", "app/skills/skill-drawer.tsx", "skill-save"),
     ("skill_create", "app/skills/library.tsx", "kit-skill-list"),
     ("skill_create", "app/skills/library.tsx", "kit-skill-${r.id}"),
-    # Library › MCP › Add MCP › Custom: the sheet tests the server before it registers it.
-    ("mcp_register", "app/skills/kit-home.tsx", "kit-tab-${t}"),
-    ("mcp_register", "app/skills/library.tsx", "kit-lib-mcp"),
-    ("mcp_register", "app/skills/library.tsx", "kit-lib-add-mcp"),
+    # Add MCP server is one screen (BOSSAPP-1477): URL, name, Test connection (a loopback server,
+    # like the fakes', is allowed explicitly), then Add server; the MCP servers section lists it.
+    ("mcp_register", "app/skills/kit-home.tsx", "kit-add-mcp-btn"),
     ("mcp_register", "app/skills/add-mcp-sheet.tsx", "kit-add-mcp"),
-    ("mcp_register", "app/skills/add-mcp-sheet.tsx", "kit-add-custom"),
-    ("mcp_register", "app/skills/add-mcp-sheet.tsx", "kit-custom-name"),
     ("mcp_register", "app/skills/add-mcp-sheet.tsx", "kit-custom-url"),
-    ("mcp_register", "app/skills/add-mcp-sheet.tsx", "kit-custom-save"),
-    ("mcp_register", "app/skills/library.tsx", "kit-mcp-list"),
-    ("mcp_register", "app/skills/library.tsx", "kit-mcp-${s.name}"),
-    ("mcp_register", "app/skills/library.tsx", "kit-lib-error"),
+    ("mcp_register", "app/skills/add-mcp-sheet.tsx", "kit-custom-name"),
+    ("mcp_register", "app/skills/add-mcp-sheet.tsx", "kit-add-test"),
+    ("mcp_register", "app/skills/add-mcp-sheet.tsx", "kit-add-allow-private"),
+    ("mcp_register", "app/skills/add-mcp-sheet.tsx", "kit-add-ok"),
+    ("mcp_register", "app/skills/add-mcp-sheet.tsx", "kit-add-error"),
+    ("mcp_register", "app/skills/add-mcp-sheet.tsx", "kit-add-save"),
+    ("mcp_register", "app/skills/add-mcp-sheet.tsx", "kit-add-not-added"),
+    ("mcp_register", "app/skills/mcp-servers.tsx", "kit-mcp-list"),
+    ("mcp_register", "app/skills/mcp-servers.tsx", "kit-mcp-${s.name}"),
+    ("mcp_register", "app/skills/mcp-servers.tsx", "kit-mcp-error"),
     # One + New agent dialog (Workflow Studio S4) replaced the creation wizard: Blank names the
     # agent and grants skills and MCP servers on create; the Passport opens once it is born.
     ("agent_with_skill", "app/workforce-ui.tsx", "wf-new-agent"),
@@ -221,7 +225,8 @@ JOURNEY_SELECTORS: tuple[tuple[str, str, str], ...] = (
     ("setup_first_run", "app/setup/add-model-drawer.tsx", "su-model-key"),
     ("setup_first_run", "app/setup/add-model-drawer.tsx", "su-model-name"),
     ("setup_first_run", "app/setup/add-model-drawer.tsx", "su-model-connect"),
-    ("setup_first_run", "app/setup/models-row.tsx", "su-model-pill"),
+    # Models is one list (0af3ac64b): its summary counts the rows that answered their check.
+    ("setup_first_run", "app/setup/models-row.tsx", "su-models-summary"),
     ("setup_first_run", "app/setup/try-row.tsx", "su-try-input"),
     ("setup_first_run", "app/setup/try-row.tsx", "su-try-open"),
     ("setup_first_run", "app/setup/try-row.tsx", "su-try-progress"),
@@ -252,7 +257,7 @@ PENDING_SELECTORS: tuple[tuple[str, str, str, str], ...] = (
 # every one of these (in JOURNEY_SELECTORS or PENDING_SELECTORS) AND press it in its own code —
 # both enforced by the self-test, so a table row alone cannot turn a smoke check into proof.
 REQUIRES: dict[str, tuple[str, ...]] = {
-    "R1": ("skill-save", "kit-custom-save"),
+    "R1": ("skill-save", "kit-add-save"),
     "R2": ("aq-skill-${s.skill_id}", "aq-mcp-${m.mcp_server_id}", "loadout-skill-pick-${s.skill_id}",
            "loadout-mcp-add", "loadout-mcp-pick-${m.mcp_server_id}"),
     "R3": ("dw-define-binding", "wf-pal-custom:${c.step_key}", "wf-save"),
@@ -569,19 +574,19 @@ def _save_and_reopen(page, goto: Callable[[str], None], name: str, steps: int) -
 
 
 # ----------------------------------------------------------------------------- R1
-def _library(page, goto: Callable[[str], None], segment: str) -> None:
-    """Skills & MCP › Library, on its Skills or MCP segment."""
+def _all_skills(page, goto: Callable[[str], None]) -> None:
+    """Skills & MCP › All skills (the Library list)."""
     goto("skills")
-    _visible(page, "kit-tab-library").click()
+    _visible(page, "kit-skills-all").click()
     _visible(page, "kit-library")
-    _visible(page, f"kit-lib-{segment}").click()
 
 
 def skill_create(page, ctx: Context, goto: Callable[[str], None]) -> str:
     label = f"E2E skill {ctx.stamp}"
     key = _skill_key_of(label)
-    _library(page, goto, "skills")
-    _visible(page, "kit-lib-new-skill").click()
+    goto("skills")
+    _visible(page, "kit-add-skill-btn").click()
+    _visible(page, "kit-add-skill-write").click()
     _visible(page, "kit-skill-drawer")
     _visible(page, "skill-label").fill(label)
     _visible(page, "skill-summary").fill("Answers from the knowledge below; made by the e2e "
@@ -598,20 +603,20 @@ def skill_create(page, ctx: Context, goto: Callable[[str], None]) -> str:
             break
         failed = _toast(page, "error")
         if failed:
-            raise JourneyFailed(f"saving skill {label!r} from Library › New skill said: {failed}")
+            raise JourneyFailed(f"saving skill {label!r} from Add skill › Write one said: {failed}")
         page.wait_for_timeout(500)
     else:
-        raise JourneyFailed(f"saved skill {label!r}; within 60s the Library neither listed "
+        raise JourneyFailed(f"saved skill {label!r}; within 60s All skills neither listed "
                             f"{key} nor said why")
     # From a fresh load: the list now came from the server.
-    _library(page, goto, "skills")
+    _all_skills(page, goto)
     try:
         _visible(page, f"kit-skill-{key}", timeout=30_000)
     except Exception:  # noqa: BLE001
-        raise JourneyFailed(f"created skill {key}; after a reload Library › Skills does not list "
+        raise JourneyFailed(f"created skill {key}; after a reload All skills does not list "
                             f"it") from None
     ctx.skill_key = key
-    return f"created skill {key}; listed in Skills & MCP › Library after a reload"
+    return f"created skill {key}; listed in Skills & MCP › All skills after a reload"
 
 
 def mcp_register(page, ctx: Context, goto: Callable[[str], None]) -> str:
@@ -620,39 +625,56 @@ def mcp_register(page, ctx: Context, goto: Callable[[str], None]) -> str:
     # R3 can bind that tool to a step and prove the step called it.
     url = f"{(ctx.fakes_url or 'http://127.0.0.1:9').rstrip('/')}/mcp"
     # Capabilities and the old Skills screen each had a register form; both are links to
-    # Skills & MCP › Library › MCP now, the one place a server is added.
-    _library(page, goto, "mcp")
-    _visible(page, "kit-lib-add-mcp").click()
+    # Skills & MCP now, whose head's Add MCP server is the one place a server is added.
+    goto("skills")
+    _visible(page, "kit-add-mcp-btn").click()
     _visible(page, "kit-add-mcp")
-    _visible(page, "kit-add-custom").click()
-    _visible(page, "kit-custom-name").fill(name)
     _visible(page, "kit-custom-url").fill(url)
-    _visible(page, "kit-custom-save").click()
+    _visible(page, "kit-custom-name").fill(name)
+    # Add server waits for a passing Test connection. The fakes listen on loopback, which BOSS
+    # refuses until the operator allows that address (the allowance is saved with the server).
+    _visible(page, "kit-add-test").click()
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        if _present(page, "kit-add-ok"):
+            break
+        if _present(page, "kit-add-allow-private"):
+            _visible(page, "kit-add-allow-private").click()
+            page.wait_for_timeout(500)
+            continue
+        failed = _text(page, "kit-add-error")
+        if failed and not _present(page, "kit-add-allow-private"):
+            raise JourneyFailed(f"testing MCP server {name} ({url}) said: {failed}")
+        page.wait_for_timeout(500)
+    else:
+        raise JourneyFailed(f"Test connection on MCP server {name} ({url}) neither connected nor "
+                            f"said why within 60s")
+    _visible(page, "kit-add-save").click()
     deadline = time.time() + 60
     while time.time() < deadline:
         if _present(page, f"kit-mcp-{name}"):
             break
-        failed = _toast(page, "error")
+        failed = _text(page, "kit-add-not-added") or _toast(page, "error")
         if failed:
             raise JourneyFailed(f"registering MCP server {name} ({url}) said: {failed}")
         page.wait_for_timeout(500)
     else:
-        listed = _text(page, "kit-lib-error") or _text(page, "kit-mcp-list")
-        raise JourneyFailed(f"registered MCP server {name}; within 60s Library › MCP neither "
+        listed = _text(page, "kit-mcp-error") or _text(page, "kit-mcp-list")
+        raise JourneyFailed(f"registered MCP server {name}; within 60s MCP servers neither "
                             f"listed it nor said why ({listed[:200] or 'no list shown'})")
-    _library(page, goto, "mcp")
+    goto("skills")
     try:
         _visible(page, f"kit-mcp-{name}", timeout=30_000)
     except Exception:  # noqa: BLE001
-        raise JourneyFailed(f"MCP server {name} was added, and after a reload Library › MCP "
-                            f"does not list it ({_text(page, 'kit-lib-error')[:200] or 'no error shown'})"
+        raise JourneyFailed(f"MCP server {name} was added, and after a reload MCP servers "
+                            f"does not list it ({_text(page, 'kit-mcp-error')[:200] or 'no error shown'})"
                             ) from None
     ctx.mcp_name = name
     if ctx.target is not None:
         items = (_api(ctx).get("/v1/mcp/servers", project_id=ctx.target.project_id)
                  or {}).get("items") or []
         ctx.mcp_server_id = next((str(i.get("id")) for i in items if i.get("name") == name), "")
-    return f"registered MCP server {name} in Skills & MCP › Library › MCP; listed after a reload"
+    return f"registered MCP server {name} in Skills & MCP › Add MCP server; listed after a reload"
 
 
 # ----------------------------------------------------------------------------- R2
@@ -1610,7 +1632,7 @@ def setup_first_run(page, ctx: Context, goto: Callable[[str], None]) -> str:
     _visible(page, "su-model-key").fill("sk-stub-ok")
     _visible(page, "su-model-name").fill("e2e-stub")
     _visible(page, "su-model-connect").click()
-    model = _setup_pill(page, "su-model-pill", r"working")
+    model = _setup_pill(page, "su-models-summary", r"\b[1-9]\d* working")
     _setup_pill(page, "su-verdict", r"ready")
     _visible(page, "su-try-input").fill(f"Fix the typo in README ({ctx.stamp})")
     _visible(page, "su-try-open").click()

@@ -76,7 +76,8 @@ def test_unknown_counts_as_a_template_build(monkeypatch):
     assert gov._applies_template(object(), {"id": "crun_x"}) is True   # noqa: SLF001
 
 
-_PUSHES = {"upsert_file", "ensure_branch", "propose_pull_request", "create_pull_request"}
+_PUSHES = {"upsert_file", "ensure_branch", "propose_pull_request", "create_pull_request",
+           "commit_files", "delete_file"}
 
 
 def _guarded(node: ast.AST, parents: dict) -> bool:
@@ -103,10 +104,9 @@ def _calls_hold(tree: ast.AST) -> bool:
                for n in ast.walk(tree))
 
 
-def test_every_push_of_the_build_waits_for_the_hold():
-    """THE CLASS: every place the governed build writes to the remote (stage commits,
-    checkpoints, the repair hand-off, the partial-PR rescue, the declared app, the PR) is
-    preceded by `_push_held`. A new push site added without it fails here."""
+def unguarded_pushes() -> list[str]:
+    """Every push of `_run_governed_code_task` not behind `_push_held`, or that comes before the
+    hold is defined (shared with test_a_change_can_be_rechecked: ONE structural guard)."""
     source = textwrap.dedent(inspect.getsource(gov._run_governed_code_task))  # noqa: SLF001
     tree = ast.parse(source)
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
@@ -116,8 +116,23 @@ def test_every_push_of_the_build_waits_for_the_hold():
         or (isinstance(n.func, ast.Name) and n.func.id == "commit_change"))]
     assert len(pushes) >= 8, "the scan no longer sees the build's pushes"
     assert any(isinstance(n.func, ast.Name) for n in pushes), "stage commits are scanned too"
-    unguarded = [f"line {n.lineno}: {getattr(n.func, 'attr', None) or n.func.id}"
-                 for n in pushes if not _guarded(n, parents)]
+    out = [f"line {n.lineno}: {getattr(n.func, 'attr', None) or n.func.id}"
+           for n in pushes if not _guarded(n, parents)]
+    # ... and the hold exists before the FIRST push: a push "guarded" by a `_push_held` defined
+    # further down is a NameError at run time (the follow-up branch cut sat ~450 lines above
+    # the hold's definition until 2026-12-29).
+    hold_def = next(n for n in ast.walk(tree)
+                    if isinstance(n, ast.FunctionDef) and n.name == "_push_held")
+    out += [f"line {n.lineno}: before _push_held is defined" for n in pushes
+            if n.lineno < hold_def.lineno]
+    return out
+
+
+def test_every_push_of_the_build_waits_for_the_hold():
+    """THE CLASS: every place the governed build writes to the remote (the follow-up branch cut,
+    stage commits, checkpoints, the repair hand-off, the partial-PR rescue, the declared app,
+    the PR) is preceded by `_push_held`. A new push site added without it fails here."""
+    unguarded = unguarded_pushes()
     assert not unguarded, unguarded
 
 

@@ -404,13 +404,43 @@ def _opt(key: str, label: str, tip: str) -> dict[str, Any]:
     return {"key": key, "label": label, "tip": tip, "confirm": key in CONFIRM_OPTIONS}
 
 
-#: compose's fallback when .env has no BOSS_WORKER_MEM_LIMIT (`${BOSS_WORKER_MEM_LIMIT:-512m}`)
-#: and scripts/install/worker_mem_limit.sh's derivation: 35% of Docker's memory, 512 MiB-8 GiB.
+#: compose's fallback when .env has no BOSS_WORKER_MEM_LIMIT (`${BOSS_WORKER_MEM_LIMIT:-512m}`).
+#: The derivation is host_sizing.worker_mb (scripts/install/worker_mem_limit.sh's profiles).
 COMPOSE_DEFAULT_WORKER_MB = 512.0
-WORKER_MEM_SHARE = 0.35
-WORKER_MEM_MAX_MB = 8192.0
 #: A worker report older than this is a worker that is gone, not a cap to talk about.
 WORKER_REPORT_FRESH = timedelta(minutes=15)
+
+
+def host_size_finding(cap: admission.Capacity, *,
+                      host_total_mb: Optional[float] = None) -> Optional[dict[str, Any]]:
+    """The machine is too small to build with agents (or to run at all), in host_sizing.py's
+    words, the same sentence install.sh printed. Packs and apps still run, so it is a warning,
+    never a stop. `host_total_mb`: the host's memory when the API only sees its own cap."""
+    from . import host_sizing
+
+    total = cap.total_mb if cap.scope != "container" else (host_total_mb or 0.0)
+    if total <= 0:
+        return None
+    got = host_sizing.plan(total)
+    if got.fits_builds:
+        return None
+    small = not got.fits_run
+    return {
+        "kind": "host_too_small" if small else "host_too_small_for_builds",
+        "severity": "warn",
+        "title": ("This machine is too small for BOSS" if small
+                  else "This machine runs packs and apps, but is too small to build on"),
+        "detail": got.verdict() + (" Builds with agents need 10 GB of Docker memory (16 GB "
+                                   "recommended); in Docker Desktop: Settings › Resources."),
+        "evidence": {"docker_total_mb": round(total), "profile": got.profile,
+                     "api_room_mb": got.room_mb,
+                     "run_min_mb": host_sizing.API_RUN_MIN_MB,
+                     "build_min_mb": host_sizing.API_BUILD_MIN_MB},
+        "options": [_opt("docker_memory_guide", "Give Docker more memory: how",
+                         "Opens a guide to Docker Desktop's memory setting."),
+                    _opt("dismiss_today", "OK", "Hide this notice for today.")],
+        "needs_choice": True, "auto": [],
+    }
 
 
 def worker_cap_finding(report: Mapping[str, Any], cap: admission.Capacity, *,
@@ -432,7 +462,9 @@ def worker_cap_finding(report: Mapping[str, Any], cap: admission.Capacity, *,
             pass
     if abs(room.limit_mb - COMPOSE_DEFAULT_WORKER_MB) > 8:
         return None
-    derived = min(WORKER_MEM_MAX_MB, max(COMPOSE_DEFAULT_WORKER_MB, cap.total_mb * WORKER_MEM_SHARE))
+    from .host_sizing import worker_mb
+
+    derived = float(worker_mb(cap.total_mb))
     if derived < 2 * COMPOSE_DEFAULT_WORKER_MB:
         return None
     from .workload_profiles import DEFAULTS
@@ -686,6 +718,15 @@ def diagnose(sig: Signals) -> list[dict[str, Any]]:
     worker_cap = worker_cap_finding(sig.worker_memory or {}, cap)
     if worker_cap:
         out.append(worker_cap)
+
+    host_total: Optional[float] = None
+    if cap.scope == "container":
+        from .memory_pressure import meminfo
+
+        host_total = (meminfo().get("MemTotal") or 0) / 2 ** 20
+    host_size = host_size_finding(cap, host_total_mb=host_total)
+    if host_size:
+        out.append(host_size)
 
     capacity = sig.capacity or {}
     if capacity.get("action") == "pinned":

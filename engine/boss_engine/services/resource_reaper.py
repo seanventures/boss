@@ -780,6 +780,14 @@ def tick(engine: Any, settings: Any = None, *, lead: Optional[bool] = None) -> d
             # work (db.background): its transactions get the tick's lock and idle limits.
             report["sandbox_dirs"] = _safe(lambda: reap_sandbox_dirs(engine))
             report["test_databases"] = _safe(lambda: reap_test_databases(engine))
+        # Phase 0b-B: review copies, preview logs, dangling volumes, worktree records and the
+        # build cache, hourly, with a dry run and metrics (leftover_cleaner).
+        if engine is not None:
+            from . import leftover_cleaner
+
+            cleaned = _safe(lambda: leftover_cleaner.tick(engine))
+            if cleaned:
+                report["leftovers"] = cleaned
     _LAST.clear()
     _LAST.update(report)
     return report

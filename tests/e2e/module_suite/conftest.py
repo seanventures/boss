@@ -55,6 +55,13 @@ os.environ["BOSS_WORKER_PRINCIPAL"] = "system"
 os.environ["BOSS_PUBLIC_URL"] = ORIGIN
 os.environ.setdefault("BOSS_SECRET_REF_ENV_ALLOW", "BOSS_TEST_*,BOSS_E2E_*")
 os.environ.setdefault("PGOPTIONS", "-c statement_timeout=60000")
+# The suite drives the API with the static console and worker keys above, and one fixture
+# (claimed_owner_session) claims the first Owner part-way through the session. Since BOSSAPP-1536
+# a FRESH install's claim cuts both keys off at once, so every later test using them was refused
+# (legacy_credential_retired) and the outcome depended on test order. The suite runs as an
+# upgraded install whose operator kept the documented grace window for both keys.
+os.environ["BOSS_ALLOW_LEGACY_CONSOLE_KEY_GRACE"] = "true"
+os.environ["BOSS_LEGACY_WORKER_KEY_GRACE_DAYS"] = "30"
 
 
 def _resolve_base_db_url() -> str:
@@ -182,6 +189,10 @@ class IsolatedTenant:
     session_client: Any = None
     csrf_headers: dict[str, str] = None  # type: ignore[assignment]
     session_auth: Any = None
+    # A second Owner, signed in, who approves what the owner asked for (separation of duties).
+    approver: Optional[MintedUser] = None
+    approver_client: Any = None
+    approver_csrf_headers: dict[str, str] = None  # type: ignore[assignment]
 
     def mint_pat(self, principal: Principal, *, scopes: Optional[tuple[str, ...]] = None,
                  project_ids: Optional[tuple[str, ...]] = None,
@@ -257,6 +268,38 @@ class IsolatedTenant:
 @pytest.fixture
 def tenant_factory(db_engine) -> Callable[..., IsolatedTenant]:
     """Create isolated org/workspace/projects + real identity_api_credentials (zero auth mocking)."""
+    def _signed_in(person: Principal) -> tuple[Any, dict[str, str], Any]:
+        """A real browser session for `person` (password + TOTP, fresh MFA): a TestClient
+        carrying the cookie, the CSRF headers a console write sends, and the session's auth."""
+        with db_engine.begin() as conn:
+            issued = sessions.issue(
+                conn,
+                principal_id=person.id,
+                org_id=person.org_id,
+                methods=["pwd", "totp"],
+                mfa_at=utcnow(),
+                ip="127.0.0.1",
+                user_agent="m6-e2e",
+                device_id_hash=None,
+            )
+            auth = authn.authenticate(
+                authn.RequestCredentials(
+                    method="GET",
+                    path="/v1/identity/me",
+                    headers={},
+                    cookies={authn.SESSION_COOKIE: issued.token},
+                ),
+                db=conn,
+            )
+        browser = TestClient(app, base_url=ORIGIN, raise_server_exceptions=False)
+        browser.cookies.set(authn.SESSION_COOKIE, issued.token)
+        csrf = {
+            "Origin": ORIGIN,
+            "Sec-Fetch-Site": "same-origin",
+            "X-Boss-CSRF": sessions.csrf_token(issued.session_id),
+        }
+        return browser, csrf, auth
+
     def _create(*, seed_defaults: bool = True) -> IsolatedTenant:
         world = IdentityWorld.create(db_engine)
         owner_p = world.person("m6-owner")
@@ -307,35 +350,14 @@ def tenant_factory(db_engine) -> Callable[..., IsolatedTenant]:
                     ),
                     db=conn,
                 )
-        with db_engine.begin() as conn:
-            issued = sessions.issue(
-                conn,
-                principal_id=owner_p.id,
-                org_id=owner_p.org_id,
-                methods=["pwd", "totp"],
-                mfa_at=utcnow(),
-                ip="127.0.0.1",
-                user_agent="m6-e2e",
-                device_id_hash=None,
-            )
-            sess_auth = authn.authenticate(
-                authn.RequestCredentials(
-                    method="GET",
-                    path="/v1/identity/me",
-                    headers={},
-                    cookies={authn.SESSION_COOKIE: issued.token},
-                ),
-                db=conn,
-            )
-        sess_client = TestClient(app, base_url=ORIGIN, raise_server_exceptions=False)
-        sess_client.cookies.set(authn.SESSION_COOKIE, issued.token)
-        tenant.session_client = sess_client
-        tenant.csrf_headers = {
-            "Origin": ORIGIN,
-            "Sec-Fetch-Site": "same-origin",
-            "X-Boss-CSRF": sessions.csrf_token(issued.session_id),
-        }
-        tenant.session_auth = sess_auth
+        tenant.session_client, tenant.csrf_headers, tenant.session_auth = _signed_in(owner_p)
+        # SEPARATION OF DUTIES (services/separation_of_duties.py): whoever asked for a production
+        # change never also approves it. A second Owner, signed in, approves the owner's cards.
+        appr_p = world.person("m6-approver")
+        world.bind(appr_p, "owner")
+        tenant.approver = MintedUser(appr_p, "owner", "", {})
+        (tenant.approver_client, tenant.approver_csrf_headers,
+         tenant.approver.auth) = _signed_in(appr_p)
         if seed_defaults:
             tenant.seed_project_defaults(world.project_a)
         return tenant
