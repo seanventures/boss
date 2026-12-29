@@ -133,6 +133,8 @@ P0:
     - scripts/tests/test_every_version_stamp_is_the_release.py
     - scripts/tests/test_install_pages_name_the_latest_release.py
     - engine/tests/test_distribution_contract.py
+    # A time-boxed cargo-deny waiver fails the build on its expiry date (metatron/deny.toml)
+    - scripts/tests/test_deny_waivers_expire.py
   api:
     - apps/api/tests/test_api_e2e_smoke.py
     # Sign-in, step-up, CSRF
