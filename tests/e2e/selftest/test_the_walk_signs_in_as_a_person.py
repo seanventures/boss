@@ -144,7 +144,7 @@ def test_the_seeded_file_is_private(tmp_path):
         assert argv[0] == "-c" and "seed_test_accounts(" in argv[1]
         assert argv[2:4] == ["org_boss", "e2e-owner@example.test"]
         Path(argv[4]).write_text("{}")
-        os.chmod(argv[4], 0o640)  # looser than 0600, so the tightening is proven
+        os.chmod(argv[4], 0o700)  # not 0600, so the reset is proven (no group/world bits: CodeQL)
 
         class Done:
             returncode, stdout, stderr = 0, "", ""
