@@ -416,7 +416,7 @@ def build_self_fix_router(
 
         from .. import hosted_jobs
 
-        def inline() -> dict:
+        if not hosted_jobs.hosts(request):
             with background():
                 return self_fix_build.execute_job(engine, settings(), self_fix_id=self_fix_id,
                                                   job_id=payload.job_id,
@@ -430,7 +430,7 @@ def build_self_fix_router(
             "self_fix.build", self_fix_id,
             {"job_id": payload.job_id, "worker_id": payload.worker_id,
              "lease_token": payload.lease_token},
-            request=request, engine=engine, settings=settings(), inline=inline)
+            request=request, engine=engine, settings=settings())
 
     return router
 

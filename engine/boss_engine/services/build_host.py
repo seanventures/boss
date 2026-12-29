@@ -199,7 +199,8 @@ def _kind(kind: Any) -> str:
 def _key(key: Any) -> str:
     if not isinstance(key, str) or not _KEY_RE.fullmatch(key):
         raise BadHostedJob("a hosted job's id is letters, digits, '_' and '-' only")
-    return key
+    # Matched above, so it holds no line break; said again in a form log analysis can read.
+    return key.replace("\r\n", "").replace("\n", "")
 
 
 def valid_name(name: Any) -> bool:

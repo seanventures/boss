@@ -9032,9 +9032,7 @@ def run_code_task_step_endpoint(payload: open_bodies.CodeTaskStepBody, request: 
                 "code.task", run_id,
                 {"job_id": str(payload.get("job_id") or ""),
                  "fencing_token": payload.get("fencing_token") or ""},
-                request=request, engine=engine, settings=settings,
-                inline=lambda: run_code_task(engine, settings, jobs, run_id,
-                                             fencing_token=payload.get("fencing_token")))
+                request=request, engine=engine, settings=settings)
         try:
             job_id = str(payload.get("job_id") or "")
             return run_code_task(engine, settings, jobs, run_id,
@@ -9101,12 +9099,13 @@ def run_investigation_endpoint(investigation_id: str, request: Request,
 
         from . import hosted_jobs
 
+        if not hosted_jobs.hosts(request):
+            return run_investigation(engine, settings, investigation_id=investigation_id,
+                                     lease=lease)
         # A long one, so it runs in the build runner like a build (build_host, Phase 0b-A).
         return hosted_jobs.run(
             "investigation.run", investigation_id, dict(lease or {}), request=request,
-            engine=engine, settings=settings,
-            inline=lambda: run_investigation(engine, settings, investigation_id=investigation_id,
-                                             lease=lease))
+            engine=engine, settings=settings)
 
 
 def _investigation_caller(investigation_id: str, request: Request) -> dict:
@@ -13894,19 +13893,18 @@ def execute_discovery_endpoint(run_id: str, payload: open_bodies.DiscoveryExecut
     # From here on the id is the database's, not the path's.
     run_id = str(found)
 
-    def inline():
+    if not hosted_jobs.hosts(request):
         with background():
             return execute_discovery_job(
                 settings, run_id=run_id, job_id=payload.job_id,
                 worker_id=payload.worker_id, lease_token=payload.lease_token,
             )
-
     # The research agent runs in the build runner like a build (build_host, Phase 0b-A).
     return hosted_jobs.run(
         "discovery.run", run_id,
         {"job_id": payload.job_id, "worker_id": payload.worker_id,
          "lease_token": payload.lease_token},
-        request=request, engine=engine, settings=settings, inline=inline)
+        request=request, engine=engine, settings=settings)
 
 
 @app.get("/v1/discoveries")
