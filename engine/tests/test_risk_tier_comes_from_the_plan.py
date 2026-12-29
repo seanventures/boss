@@ -187,3 +187,20 @@ def test_every_tier_person_gate_uses_the_one_function():
     # The plan gate's tier is decided by change_risk, in one place.
     assert "_change_risk.for_plan(" in inspect.getsource(gov._plan_gate_tier)
     assert "sensitive_markers_in" not in inspect.getsource(gov._block_for_plan_approval)
+
+
+def test_the_file_a_build_declares_it_writes_counts_even_when_the_plan_omits_it():
+    # The e2e onboarding chain's held build (step 3, cancel): a "Start from a file" build writes
+    # its remediate output. Under a payments path it is tier 3 and its plan gate opens; the same
+    # file under config/tenants/ is not, whatever the title says ("auth secret").
+    sample = REPO / "templates" / "samples" / "northgate-gateway" / "repo"
+    held = {"title": "Lumen Pay auth secret onboarding",
+            "remediate": {"input": "config/tenants/lumen-pay-payments.yaml",
+                          "output": "config/tenants/lumen-pay-payments.yaml"}}
+    gate = change_risk.for_plan(held, {"plan": "Fix the tenant file's checks."}, rigor_tier=2,
+                                root=sample)
+    assert gate.tier == 3 and gov._requires_plan_approval(gate)
+    assert "`config/tenants/lumen-pay-payments.yaml`" in gate.reason
+    plain = {**held, "remediate": {"input": "config/tenants/lumen-pay.yaml",
+                                   "output": "config/tenants/lumen-pay.yaml"}}
+    assert change_risk.for_plan(plain, {"plan": "Fix it."}, rigor_tier=2, root=sample).tier <= 2

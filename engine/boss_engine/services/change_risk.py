@@ -202,6 +202,19 @@ def plan_paths(design: Mapping[str, Any]) -> list[str]:
     return out
 
 
+def spec_paths(spec: Mapping[str, Any]) -> list[str]:
+    """The paths the build DECLARES it changes, whatever its plan's prose names: the remediate
+    contract's input and output (a "Start from a file" build writes exactly that file) and a
+    `target_path`. A planner that does not repeat the file in its plan cannot hide it."""
+    out: list[str] = []
+    rem = spec.get("remediate") if isinstance(spec.get("remediate"), Mapping) else {}
+    for v in (rem.get("output"), rem.get("input"), spec.get("target_path")):
+        p = _norm(v) if isinstance(v, str) else ""
+        if p and p not in out:
+            out.append(p)
+    return out
+
+
 @dataclass(frozen=True)
 class GateTier:
     """The person-gate tier and why, in words that name paths, never "it mentions ..."."""
@@ -284,7 +297,8 @@ def for_plan(spec: Mapping[str, Any], design: Mapping[str, Any], *, rigor_tier: 
     from .pipeline_profiles import sensitive_markers_in
 
     return gate_tier(
-        rigor_tier=rigor_tier, paths=plan_paths(design),
+        rigor_tier=rigor_tier, paths=spec_paths(spec) + [p for p in plan_paths(design)
+                                                          if p not in spec_paths(spec)],
         area_map=load(root) if root is not None else None,
         grants=_list(spec.get("requested_grants")), egress=_list(spec.get("new_egress_hosts")),
         explicit=spec.get("risk_tier"), explicit_reason=str(spec.get("risk_tier_reason") or ""),
@@ -323,5 +337,5 @@ def _list(value: Any) -> list[str]:
 
 
 __all__ = ["AreaMap", "CONFIG_FILE", "DEFAULT_AREAS", "GOVERNANCE", "GateTier", "for_diff",
-           "for_plan", "gate_tier", "load", "parse_config", "paths_named", "plan_paths",
+           "for_plan", "gate_tier", "load", "parse_config", "paths_named", "plan_paths", "spec_paths",
            "raised_by_diff", "unmapped"]
