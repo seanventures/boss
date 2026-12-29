@@ -61,6 +61,23 @@ if [[ -z "${BOSS_TEST_PG_URL:-}" ]]; then
   export BOSS_TEST_PG_URL="postgresql://${PGU}:${PW}@127.0.0.1:${PORT}"
   unset PGP PW
 fi
+# ITS OWN DATABASE, boss_test_module (created when missing). Advisory locks are database-wide,
+# not per schema: on the shared boss_test a gate running beside this suite held the owner-claim
+# lock and the claim timed out (statement timeout on pg_advisory_xact_lock).
+MODULE_DB="${BOSS_MODULE_TEST_DB:-boss_test_module}"
+case "$MODULE_DB" in boss_test*) ;; *) echo "BOSS_MODULE_TEST_DB must start with boss_test" >&2; exit 2 ;; esac
+BOSS_TEST_PG_URL="$("$PYTHON_BIN" - "$MODULE_DB" <<'PY'
+import os, sys, urllib.parse
+import psycopg
+u = urllib.parse.urlsplit(os.environ["BOSS_TEST_PG_URL"])
+name = sys.argv[1]
+with psycopg.connect(f"{u.scheme}://{u.netloc}/postgres", autocommit=True) as c:
+    if not c.execute("select 1 from pg_database where datname = %s", (name,)).fetchone():
+        c.execute(f'CREATE DATABASE "{name}"')
+print(urllib.parse.urlunsplit(u._replace(path="/" + name)))
+PY
+)" || { echo "cannot reach the test Postgres or create $MODULE_DB" >&2; exit 2; }
+export BOSS_TEST_PG_URL
 export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 export PYTHONPATH="$ROOT:$ROOT/engine:$ROOT/apps/worker${PYTHONPATH:+:$PYTHONPATH}"
 
