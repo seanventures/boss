@@ -89,6 +89,8 @@ SUPPORTED = ("postgres",)
 SETTING_KEY = "build_services"
 CONNECTION_LIMIT = 32
 REAP_MIN_AGE_SECONDS = 300
+#: A ledger row with no run owner (owner_kind `api`) is reconciled only past this age.
+UNOWNED_STALE_SECONDS = 6 * 3600
 RESOURCE_KIND = "build_database"
 _NAME_OK = re.compile(r"^[a-z_][a-z0-9_]{0,40}$")
 #: The variables a run is given. Kept here so the brief, the docs and the tests name the same set.
@@ -783,14 +785,21 @@ def _reconcile_absent_ledger_entries(conn: Any, srv: _Server, *, live: set[str],
                 or meta.get("service") != "postgres"
                 or (install and meta.get("install") and meta["install"] != install)
                 or not row["owner_id"] or not isinstance(owners, (list, tuple))
-                or any(not isinstance(owner, str) or not owner for owner in owners)
-                or not (row["owner_kind"] == "code_run" or
-                        (row["owner_kind"] in ("sandbox", "review_seat") and owners))):
+                or any(not isinstance(owner, str) or not owner for owner in owners)):
             kept += 1
             continue
         try:
             age = now - row["created_at"].timestamp()
         except (AttributeError, TypeError, ValueError, OverflowError):
+            kept += 1
+            continue
+        # A row with no run owner (recorded as the API itself, before runs were owners) names no
+        # liveness to check, so only age stands in for it: past UNOWNED_STALE_SECONDS a database
+        # it named would long have been created, and both it and its role being absent from the
+        # server (build-services recreated, tmpfs) is the evidence (Phase 0b-B: 40 such rows).
+        owned = (row["owner_kind"] == "code_run" or
+                 (row["owner_kind"] in ("sandbox", "review_seat") and owners))
+        if not owned and not (row["owner_kind"] == "api" and age >= UNOWNED_STALE_SECONDS):
             kept += 1
             continue
         if age < min_age or name in mine or live.intersection([row["owner_id"], *owners]):
@@ -915,11 +924,24 @@ def reap(live_run_ids: Iterable[str], *, install: str = "", server_url: Optional
                              "the reaper will retry", name, type(exc).__name__)
                 continue
             dropped.append(name)
-        reconciliation = _reconcile_absent_ledger_entries(
-            conn, srv, live=live, mine=mine, install=install, pre=pre,
-            min_age=min_age, skip=set(dropped + failed),
-        )
-        failed.extend(reconciliation.pop("ledger_pending", []))
+        # Every prefix this server was ever used with (Phase 0b-B: rows of the legacy
+        # `boss_run_` prefix were never scanned, so they stayed open forever).
+        reconciliation: dict[str, Any] = {}
+        for scan in scan_prefixes:
+            got = _reconcile_absent_ledger_entries(
+                conn, srv, live=live, mine=mine, install=install, pre=scan,
+                min_age=min_age, skip=set(dropped + failed),
+            )
+            failed.extend(got.pop("ledger_pending", []))
+            if scan == pre:
+                reconciliation.update(got)
+            else:
+                for key in ("reconciled",):
+                    if got.get(key):
+                        reconciliation[key] = [*reconciliation.get(key, []), *got[key]]
+                if got.get("ledger_kept"):
+                    reconciliation["ledger_kept"] = (reconciliation.get("ledger_kept", 0)
+                                                     + got["ledger_kept"])
     if dropped:
         _log.info("build-services reaped %d orphaned database(s): %s", len(dropped), dropped)
     return {"dropped": dropped, "pending": failed, **reconciliation}

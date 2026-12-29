@@ -123,6 +123,10 @@ P0:
     # streams through egress, and memory pressure is reported
     - engine/tests/test_no_build_process_outlives_its_command.py
     - engine/tests/test_memory_stays_bounded_on_a_small_host.py
+    # Small-host sizing and cleanup (Phase 0b-B): every container's cap from the host's memory,
+    # summing with headroom; leftovers cleaned with a dry run, never a live one; disk pressure
+    - engine/tests/test_host_memory_is_sized_for_every_container.py
+    - engine/tests/test_leftovers_are_cleaned_never_a_live_one.py
   api:
     - apps/api/tests/test_api_e2e_smoke.py
     # Sign-in, step-up, CSRF
