@@ -154,8 +154,10 @@ def test_down_removes_labelled_containers_images_and_stray_processes(tmp_path, f
         assert unrelated.poll() is None, "another run's processes are not touched"
         assert left == []
         calls = read()["calls"]
-        assert ["rm", "-f", "prev1", "prev2"] in calls
-        assert ["rm", "-f", "boss-e2e-pg-x"] in calls
+        # `-v` (BOSSAPP-1459, disk budget): a container's anonymous volumes go with it, or every
+        # run's throwaway Postgres left its data volume behind.
+        assert ["rm", "-f", "-v", "prev1", "prev2"] in calls
+        assert ["rm", "-f", "-v", "boss-e2e-pg-x"] in calls
         assert ["rmi", "-f", "img1"] in calls
         assert all(f"label=boss-e2e.run={state.run_id}" in c for c in calls
                    if c[:1] in (["ps"], ["images"]))

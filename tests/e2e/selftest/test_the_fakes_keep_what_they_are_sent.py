@@ -147,10 +147,14 @@ def test_the_fake_ssh_answers_the_host_probe_and_the_health_poll(world, tmp_path
 def test_the_mcp_fake_answers_the_engines_own_mcp_client_and_keeps_every_call(world):
     """Round-two review: the R1 journey registered an MCP server at the fakes' /mcp and nothing
     answered there, so no journey could bind its tool to a step and show the step called it.
-    The engine's own client lists the tool and calls it; the call is kept at /mcp/_calls."""
+    The engine's own client lists the tool and calls it; the call is kept at /mcp/_calls.
+
+    The fakes listen on loopback, which the client's SSRF guard (outbound_guard, audit C-03)
+    refuses unless the operator allows it; the journey presses "Allow this private address", which
+    saves the server's URL in the MCP allowlist. The client is given the same allowance here."""
     from boss_engine.services.mcp_client import MCPClient
 
-    client = MCPClient(settings=None)
+    client = MCPClient(settings=None, allow_patterns=[f"{world['url']}/mcp"])
     tools = client.list_tools(f"{world['url']}/mcp")
     assert [t["name"] for t in tools] == [fakes.MCP_ECHO_TOOL["name"]]
     answer = client.call_tool(f"{world['url']}/mcp", "e2e_echo", {"note": "E2E journey 101500"})

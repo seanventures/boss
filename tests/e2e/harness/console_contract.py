@@ -145,6 +145,46 @@ PRIMARY_ACTIONS: dict[str, tuple[Entry, ...]] = {
         Journey("agent_update"),
         Journey("live_gate"),
     ),
+    # Projects (BOSSAPP-914): the list and one project's page.
+    "projects": (
+        Press("px-filter-working", "app/projects/projects-home.tsx",
+              expect='[data-testid="px-filter-working"][aria-pressed="true"]',
+              why="the filter chips narrow the project cards; the chosen one says so"),
+    ),
+    "project": (
+        # Findings is a tab in both the v2 and the legacy tab sets (lib/project-experience.ts).
+        Press("px-tab-findings", "app/projects/project-page.tsx", expect=_tid("px-panel-findings")),
+    ),
+    # Agents at work (AUTONOMOUS_AGENTS_SPEC.md §7.1): Stalled work is the Shepherd's board.
+    "agent_ops": (
+        Press("aa-view-stalled", "app/agent-ops/agent-ops-home.tsx",
+              expect=f'{_tid("sw-stalled")}, {_tid("sw-stalled-loading")}',
+              expect_source="app/agent-ops/stalled-work.tsx"),
+    ),
+    # Operation Vigil: Tasks opens New task on its own page; Health & Reports is tabs.
+    "tasks": (
+        Press("vg-new-task", "app/vigil/tasks-home.tsx", expect=_tid("vg-new-close"),
+              expect_source="app/vigil/new-task.tsx",
+              why="New task opens the task wizard (its Back control shows it opened)"),
+    ),
+    "health": (
+        Press("vg-tab-reports", "app/vigil/health-home.tsx",
+              expect='[data-testid="vg-tab-reports"][aria-selected="true"]'),
+    ),
+    "knowledge": (
+        Press("kg-tab-rules", "app/knowledge/graph-area.tsx",
+              expect='[data-testid="kg-tab-rules"][aria-selected="true"]'),
+    ),
+    "self_fixes": (
+        NothingToPress("A list of the fixes BOSS made to itself; each row opens one, and rows "
+                       "exist only once a self-fix has run."),
+    ),
+    # Get started (the Welcome, its own area): Setup opens the full Setup board.
+    "welcome": (
+        Press("su-welcome-setup", "app/setup/welcome.tsx",
+              expect='[data-testid="su-board"][data-layout="setup"]',
+              expect_source="app/setup/setup-board.tsx"),
+    ),
     "decisions": (
         Press("decision-filter-all", "app/decision-inbox-ui.tsx",
               expect='[data-testid="decision-filter-all"].active'),
@@ -202,22 +242,19 @@ PRIMARY_ACTIONS: dict[str, tuple[Entry, ...]] = {
         Press("shepherd-sweep", "app/shepherd-ui.tsx", write=True,
               why="'Re-examine failures' must say what it found, even when it is nothing"),
     ),
-    "reliability": (
-        Press("kg-seed", "app/knowledge-graph-ui.tsx", write=True, expect=_tid("kg-seed-note")),
-    ),
-    "ai-sre": (
-        NothingToPress("A read-only capability ledger: category, status and the remaining gap."),
-    ),
+    # `reliability` and `ai-sre` folded into Health & Reports as its Incidents and AI SRE tabs
+    # (Operation Vigil, operator 2026-12-11); their old links redirect (app/legacy-areas.ts).
     "reports": (
         Press("rep-tab-*", "app/reports-ui.tsx", expect=".rep-tab.active"),
     ),
-    # Skills & MCP is the one home for skills and MCP servers ("kit links"): the Kit, Who can
-    # and the Library. The old screen's "ask the agent to write a skill" is Library › Describe.
+    # Skills & MCP is the one home for skills and MCP servers ("kit links"): skills by outcome
+    # or All skills, and the MCP servers section (BOSSAPP-1477). The old screen's "ask the agent
+    # to write a skill" is Add skill › Describe.
     "skills": (
-        Press("kit-tab-library", "app/skills/kit-home.tsx", expect=_tid("kit-library"),
+        Press("kit-skills-all", "app/skills/kit-home.tsx", expect=_tid("kit-library"),
               expect_source="app/skills/library.tsx"),
-        Press("kit-tab-library", "app/skills/kit-home.tsx", then=("kit-lib-describe",),
-              then_source="app/skills/library.tsx", expect=_tid("agent-send"),
+        Press("kit-add-skill-btn", "app/skills/kit-home.tsx", then=("kit-add-skill-describe",),
+              then_source="app/skills/add-skill-sheet.tsx", expect=_tid("agent-send"),
               expect_source="app/agent-ui.tsx",
               why="Describe asks BOSS to draft a skill: the dock must open on that question"),
         Journey("skill_create"),
@@ -261,10 +298,10 @@ PRIMARY_ACTIONS: dict[str, tuple[Entry, ...]] = {
         Press("ghx-setup", "app/github-operations-ui.tsx", opens=True,
               expect='[data-testid="ghx-setup"] form'),
     ),
-    # ?area=capabilities lands on Skills & MCP › Library › MCP (app/legacy-areas.ts): servers
-    # are registered there. Its press is that screen's Add MCP; mcp_register runs from Skills.
+    # ?area=capabilities lands on Skills & MCP (app/legacy-areas.ts): servers are registered
+    # there. Its press is the page head's Add MCP server; mcp_register runs from Skills.
     "capabilities": (
-        Press("kit-lib-add-mcp", "app/skills/library.tsx", expect=_tid("kit-add-mcp"),
+        Press("kit-add-mcp-btn", "app/skills/kit-home.tsx", expect=_tid("kit-add-mcp"),
               expect_source="app/skills/add-mcp-sheet.tsx"),
     ),
     "sandboxes": (
@@ -311,8 +348,21 @@ def declared_in_source(source_text: str, testid: str) -> bool:
         return True   # a testId prop or menu-item field forwarded to data-testid (infra/kit's Sheet, Menu)
     if f'testid: "{testid}"' in source_text:
         return True   # a tab list's field rendered as data-testid={t.testid} (Agents' view tabs)
+    if testid in _area_head_tabs(source_text):
+        return True   # infra/kit's AreaHead draws `${area}-tab-${t.key}` for each tab declared here
     return any(prefix and testid.startswith(prefix)
                for prefix in _TEMPLATE_PREFIX.findall(source_text))
+
+
+_AREA_HEAD = re.compile(r'<AreaHead\s+area="([\w-]+)"')
+_TAB_KEY = re.compile(r'\bkey:\s*"([\w-]+)"')
+
+
+def _area_head_tabs(source_text: str) -> set[str]:
+    """`<AreaHead area="kg" tabs={TABS}>` with `{ key: "rules", … }` in the same file renders
+    `kg-tab-rules` (app/infra/kit.tsx); its template starts with `${area}`, so no fixed prefix."""
+    areas = _AREA_HEAD.findall(source_text)
+    return {f"{a}-tab-{k}" for a in areas for k in _TAB_KEY.findall(source_text)} if areas else set()
 
 
 def fixed_start(testid: str) -> str:

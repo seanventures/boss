@@ -253,9 +253,12 @@ def test_only_a_run_marker_can_be_named_as_a_runs_own_words():
 def test_every_template_and_example_gets_a_marker_attribution_recognises():
     """A key or example directory RUN_MARKER cannot match would make every one of that run's
     prompts look unmarked — enumerated from the code, not from a list."""
-    from e2e.harness.discover import catalogue_keys_from_source, examples
+    from boss_engine.services.workflow_catalogue import CATALOGUE
+    from e2e.harness.discover import examples
 
-    names = [*catalogue_keys_from_source(), *(e.directory for e in examples())]
+    # The engine's own catalogue: a source reader saw only the CATALOGUE literal and missed the
+    # templates appended in code (dq_*, vigil_*, onboard_config_file, easy_mode_mvp).
+    names = [*(entry["key"] for entry in CATALOGUE), *(e.directory for e in examples())]
     assert names
     bad = [n for n in names if not drive.RUN_MARKER.fullmatch(drive.run_marker(n, "101500"))]
     assert not bad, bad
