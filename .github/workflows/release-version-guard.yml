@@ -1,0 +1,27 @@
+# A release tag is the release the tree says it is (scripts/version_stamps.py).
+#
+# v1.5.0 through v1.5.5 were tagged with every version stamp still at 1.4.0, so a Helm install of
+# "v1.5.5" pulled 1.4.0 images. On every v* tag push this job fails unless the tag is exactly
+# `v` + VERSION and every stamp equals VERSION. Metatron's publish job runs the same check before
+# it attaches binaries. Cut a release with scripts/release-tag.sh, which refuses locally first.
+name: Release version guard
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The tag is v + VERSION, and every stamp is VERSION
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 scripts/version_stamps.py check-tag "$TAG"

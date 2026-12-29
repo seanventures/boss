@@ -9,8 +9,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 ENGINE = ROOT / "engine"
-RELEASE_VERSION = "1.4.0"
-PYTHON_RELEASE_VERSION = "1.4.0"
+# The release this tree is comes from the VERSION file (scripts/version_stamps.py lists every
+# stamp; scripts/tests/test_every_version_stamp_is_the_release.py checks them all, in P0).
+RELEASE_VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+PYTHON_RELEASE_VERSION = RELEASE_VERSION
 
 
 def _json(path: Path) -> dict[str, object]:
