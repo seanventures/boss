@@ -36,6 +36,20 @@ def test_work_packages_name_their_components():
     assert build_coverage.components_in_packages(pk) == ["apps/web", "apps/api"]
 
 
+def test_a_list_form_work_packages_section_names_its_packages():
+    """G20, the complex-app gate: WORK PACKAGES written as a list, not a JSON partition. Each
+    package it names is planned; a line that leaves one alone is not."""
+    pk = ("- packages/shared: the price helper both apps use\n"
+          "- apps/api: the catalogue API on PostgreSQL, its migrations and seed\n"
+          "- apps/web: the Next.js storefront\n"
+          "- apps/admin: existing, untouched\n")
+    assert build_coverage.components_in_packages(pk) == ["packages/shared", "apps/api", "apps/web"]
+    fixture = (Path(__file__).resolve().parents[2] / "tests" / "e2e" / "fixtures"
+               / "complex-retail" / "design.txt").read_text()
+    section = fixture.split("=== WORK PACKAGES ===", 1)[1]
+    assert "apps/web" in build_coverage.planned_components({"packages": section})
+
+
 def test_a_missing_planned_package_fails_with_its_name(tmp_path: Path):
     (tmp_path / "apps/api/src").mkdir(parents=True)
     (tmp_path / "apps/api/src/index.ts").write_text("x")
