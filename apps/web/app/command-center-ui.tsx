@@ -30,6 +30,7 @@ import { useInfraIncident, withInfraStatus } from "../lib/infra-storage";
 import { OnboardingHelpRows } from "./onboarding-help-card";
 import { HelpPopover } from "./command-center/help-popover";
 import { HeadroomChip } from "./command-center/headroom-chip";
+import { ResourcesChip, useSystemResources } from "./system-resources-ui";
 import { nextAction } from "./command-center/next-action";
 import { announcePainted } from "../lib/area-painted";
 import { ReturningBrief } from "./command-center/returning-brief";
@@ -205,6 +206,8 @@ export function CommandCenter({ projectId, orgId, actor, initial: given, initial
   const infraIncident = open && open.status !== "resolved" ? open : null;
   const motion = motionOf({ paused: !live, hidden: !visible, reachable, hostCritical, reduced, infraIncident: !!infraIncident });
   const host = useHostAdvice(projectId, 60_000, view?.host ?? { show: false });
+  // ADMISSION CONTROL (back-pressure): the machine's memory level and what BOSS holds for it.
+  const resources = useSystemResources(60_000);
   // WHAT PARKED WORK WAITS ON (BOSSAPP-1561): one banner per blocker, with since and the fix.
   const blockers = useEnvironmentBlockers(projectId);
   const now = useNow(30_000);
@@ -324,6 +327,7 @@ export function CommandCenter({ projectId, orgId, actor, initial: given, initial
             ) : null}
             {lastWorkWord && reachable ? <><span aria-hidden>·</span><span data-testid="cc-last-work">{lastWorkWord}</span></> : null}
             {reachable ? <HeadroomChip view={view?.subscriptions} orgId={orgId} /> : null}
+            {reachable ? <ResourcesChip view={resources} orgId={orgId} /> : null}
             {status.paused ? (
               <span className="cc-chip" data-testid="cc-paused" title="Live updates are paused. Press Live in the top bar.">Paused</span>
             ) : null}

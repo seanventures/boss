@@ -253,6 +253,16 @@ def refused_connect_diagnosis(text: str, env: Optional[Mapping[str, str]] = None
             f"loopback; any other port is refused (see {DOC_PATH}).")
 
 
+def with_refused_diagnosis(output: str, env: Optional[Mapping[str, str]] = None) -> str:
+    """A failed command's output with BOSS's port_refused sentence appended when the output
+    shows a refused loopback connect (the build's own test command, Phase 0b-C): the repair
+    round reads the cause, not only the stack trace. Unchanged otherwise."""
+    found = refused_connect_diagnosis(output or "", env)
+    if not found or found in (output or ""):
+        return output
+    return f"{output or ''}\n[boss] {found}\n"
+
+
 # ------------------------------------------------------------------------- Next.js prerender
 _PRERENDER_MARKERS = (
     "error occurred prerendering page",
@@ -293,6 +303,50 @@ def probe(port: int, path: str, *, timeout: float = 3.0) -> tuple[Optional[int],
         return None, f"{type(exc).__name__}"
     except http.client.HTTPException as exc:
         return None, f"bad HTTP answer ({type(exc).__name__})"
+
+
+def probe_url(url: str, path: str, *, timeout: float = 3.0) -> tuple[Optional[int], str]:
+    """(HTTP status, '') or (None, why) for GET path on an absolute base URL: a preview served
+    from somewhere BOSS reaches over the network (a micro-VM's rootfs preview), not loopback."""
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url or "")
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None, "no URL to check"
+    cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    base = parts.path.rstrip("/")
+    target = f"{base}{path or '/'}" if base else (path or "/")
+    try:
+        conn = cls(parts.hostname, parts.port, timeout=timeout)
+        try:
+            conn.request("GET", target)
+            resp = conn.getresponse()
+            resp.read(4096)
+            return int(resp.status), ""
+        finally:
+            conn.close()
+    except ConnectionRefusedError:
+        return None, "connection refused (nothing listening)"
+    except OSError as exc:
+        return None, f"{type(exc).__name__}"
+    except http.client.HTTPException as exc:
+        return None, f"bad HTTP answer ({type(exc).__name__})"
+
+
+def _probe_service(svc: Mapping[str, Any], path: str, timeout: float) -> tuple[Optional[int], str]:
+    """Where a service is probed: its `url` (a remote preview), else `probe_port` (the host port
+    a container publishes it on), else its own `port` on loopback."""
+    if svc.get("url"):
+        return probe_url(str(svc["url"]), path, timeout=timeout)
+    return probe(int(svc.get("probe_port") or svc["port"]), path, timeout=timeout)
+
+
+def _healthy(svc: Mapping[str, Any], status: int) -> bool:
+    """A 2xx; a service marked `answers_ok` (a proxied preview whose front door may ask for a
+    sign-in) is up on any answer below 500."""
+    if svc.get("answers_ok"):
+        return 200 <= status < 500
+    return 200 <= status < 300
 
 
 @dataclass
@@ -338,7 +392,7 @@ def check_services(services: Iterable[Mapping[str, Any]], *, log_text: str = "",
     for svc in services:
         sh = ServiceHealth(name=str(svc.get("name") or "service"), port=svc.get("port"),
                            health=svc.get("health"), ready=svc.get("ready"))
-        if not sh.port:
+        if not sh.port and not svc.get("url"):
             env_name = svc.get("port_env") or INTERNAL_PORT_START_ENV
             sh.detail = f"its port is not set (${env_name} is empty in this launch)"
         elif svc.get("reachable_by_app") is False:
@@ -350,12 +404,13 @@ def check_services(services: Iterable[Mapping[str, Any]], *, log_text: str = "",
                 path = svc.get(kind)
                 if not path:
                     continue
-                status, why = probe(int(sh.port), str(path), timeout=timeout)
+                status, why = _probe_service(svc, str(path), timeout)
                 sh.checks[kind] = status if status is not None else why
-                if status is None or not (200 <= status < 300):
+                if status is None or not _healthy(svc, status):
                     sh.ok = False
-                    sh.detail = (f"GET {path} on {sh.port} answered {status}" if status is not None
-                                 else f"GET {path} on {sh.port}: {why}")
+                    where = sh.port or svc.get("url")
+                    sh.detail = (f"GET {path} on {where} answered {status}" if status is not None
+                                 else f"GET {path} on {where}: {why}")
                     break
         if not sh.ok:
             reasons.append(f"{sh.name}: {sh.detail}")

@@ -326,6 +326,17 @@ def _all_test_paths(root: Path) -> list[str]:
     return out
 
 
+
+def _contract_refused(output: str) -> str:
+    """The build's failed test output with the runtime contract's port_refused sentence added
+    when it shows a refused loopback connect (app_runtime_contract.with_refused_diagnosis)."""
+    try:
+        from .app_runtime_contract import with_refused_diagnosis
+
+        return with_refused_diagnosis(output)
+    except Exception:  # noqa: BLE001 — a diagnosis never fails the build
+        return output
+
 def _is_test_path(path: str) -> bool:
     # Recognize test files across languages — NOT just Python. Previously a JS/TS/Go/…
     # project's tests (e.g. foo.test.ts, foo.spec.tsx, __tests__/…) were not matched, so
@@ -10708,6 +10719,9 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 tests_passed = bool(res2.tests_passed)
                 test_exit_code = res2.tests[0].exit_code if res2.tests else None
                 fail_output = (res2.tests[0].stdout if res2.tests else "") or ""
+                if not tests_passed:
+                    # A refused loopback connect, named (app_runtime_contract, Phase 0b-C).
+                    fail_output = _contract_refused(fail_output)
             else:
                 set_llm_context(stage="implement" if do_separate_tests else "solo")
                 _prev_route = dict(stage_routes.get("implement") or {})
@@ -10897,6 +10911,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 tests_passed = bool(test_result.ok)
                 test_exit_code = test_result.exit_code
                 fail_output = ((test_result.stdout or "") + (test_result.stderr or ""))
+                if not tests_passed:
+                    fail_output = _contract_refused(fail_output)
 
             # Executable gate for handing this attempt to the frontier panel: an
             # implementation exists, the tests were untouched, and they pass. Anything else

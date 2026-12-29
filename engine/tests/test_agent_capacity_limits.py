@@ -13,12 +13,14 @@ def test_pinned_builds_cannot_exceed_host_capacity(monkeypatch):
 
 def test_an_idle_queue_still_runs_one_build_under_load_until_the_doctor_pauses():
     """Nothing running means one build may run, even on a loaded host (never none forever);
-    the system doctor's L2 still holds it, and a person's "build anyway" passes L2."""
+    the system doctor's L2 still holds it, and a person's "build anyway" passes L2. (A memory
+    stall of 10% of the minute is CRITICAL memory pressure, which holds even an idle queue:
+    test_memory_pressure_is_acted_on; 6% is above the stall hold and below critical.)"""
     from boss_engine.services.workload_profiles import DEFAULTS
 
     profile = DEFAULTS["code.task"]
     for capacity in (admission.Capacity(8192, 4096, cores=4, load_per_core=2),
-                     admission.Capacity(8192, 4096, cores=4, psi_full_avg60=10)):
+                     admission.Capacity(8192, 4096, cores=4, psi_full_avg60=6)):
         assert admission.decide(capacity, profile, in_flight=0, slots=3).admitted
         assert not admission.decide(capacity, profile, in_flight=0, slots=3,
                                     level=admission.L2).admitted
