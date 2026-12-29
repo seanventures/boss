@@ -19,7 +19,7 @@ case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*|Windows)
 #
 # When it is on, the overlay is written to <install>/.boss/engine-sandbox.compose.yml with the
 # seccomp file's absolute path (Compose does not resolve a relative seccomp= path). It applies to
-# api, worker and runner, the services that run coding engines, and adds only security_opt and
+# api, worker, runner and build-runner, the services that run coding engines, and adds only security_opt and
 # one environment variable: never a capability, privileged, or an unconfined profile.
 #
 # Sourced: boss_compose_files INSTALL_DIR [ENV_FILE] sets the array BOSS_COMPOSE_FILES.
@@ -100,6 +100,7 @@ boss_compose_files() {
     echo "  api: *boss-engine-sandbox"
     echo "  worker: *boss-engine-sandbox"
     echo "  runner: *boss-engine-sandbox"
+    echo "  build-runner: *boss-engine-sandbox"
   } > "$tmp" && mv -f "$tmp" "$abs/.boss/engine-sandbox.compose.yml" || { rm -f "$tmp"; return 1; }
   BOSS_COMPOSE_FILES+=(-f "$overlay")
 }

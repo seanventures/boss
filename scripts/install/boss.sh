@@ -1013,6 +1013,11 @@ apply_env() {
     printf '  ✗ api and worker were not restarted. The change is saved in .env; apply it with: '"$(hint_command)"' update\n'
     return 1
   fi
+  # The build runner reads the same .env; it is recreated once its builds are done, never mid-build.
+  if [[ -f "$INSTALL_DIR/scripts/install/build_runner.sh" ]]; then
+    # shellcheck source=build_runner.sh
+    source "$INSTALL_DIR/scripts/install/build_runner.sh" && boss_build_runner_swap compose >/dev/null || true
+  fi
   url="$(api_url)"
   for i in $(seq 1 40); do
     if curl -fsS --max-time 5 "$url/health" >/dev/null 2>&1; then

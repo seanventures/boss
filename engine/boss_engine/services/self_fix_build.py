@@ -2169,8 +2169,10 @@ def execute_job(engine: Any, settings: Any, *, self_fix_id: str, job_id: str, wo
         try:
             JobLeaseService(settings).require_active_lease(connection, worker_id, job_id,
                                                            lease_token)
-        except LeaseNotFoundError as error:
-            return {"status": "failed", "retry": False, "error": f"lease: {error}"}
+        except LeaseNotFoundError:
+            # Fixed words: the exception's text is not handed to the caller.
+            return {"status": "failed", "retry": False,
+                    "error": "lease: this worker no longer holds the self-fix's job"}
         sfx = sf.get(connection, self_fix_id)
     if sfx is None:
         return {"status": "failed", "retry": False, "error": "no such self-fix"}

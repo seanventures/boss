@@ -465,7 +465,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    environment:
+    environment: &boss-api-env
       <<: *boss-enterprise-env
       # THE APP ROLE (BOSSAPP-1535, threat model R26): the API connects as boss_app, which may
       # read and write rows and nothing else — no DDL, no trigger changes, no DROP or TRUNCATE.
@@ -629,7 +629,14 @@ services:
       # memory BOSS can use (1 under 12 GB, 2 under 24 GB). BOSS_BUILD_HOST=detached runs each build
       # in a build host of its own, so an API worker restart never ends it (build_host).
       BOSS_MAX_CONCURRENT_BUILDS: ${BOSS_MAX_CONCURRENT_BUILDS:-}
-      BOSS_BUILD_HOST: ${BOSS_BUILD_HOST:-}
+      # THE BUILD RUNNER (Phase 0b-A, docs/community/BUILD_RUNNER.md): `runner` (the default) runs
+      # every long job (code.task, discovery.run, self_fix.build, investigation.run) in the
+      # build-runner service below, so restarting, upgrading or redeploying this container never
+      # ends a build. `detached`: a build host inside this container (survives a worker kill
+      # only); `off`: inside the request. Without a running build-runner, `runner` falls back to
+      # `detached` and says so.
+      BOSS_BUILD_HOST: ${BOSS_BUILD_HOST:-runner}
+      BOSS_BUILD_HOST_DIR: /var/lib/boss/build-hosts
       BOSS_PREVIEW_IDLE_MINUTES: ${BOSS_PREVIEW_IDLE_MINUTES:-20}
       # PREVIEWS ON THEIR OWN ORIGIN (apps/api/app/preview_origin.py): a preview-only listener on
       # this port, never the console's origin. BOSS_PREVIEW_ORIGIN is the address a browser opens
@@ -853,7 +860,7 @@ services:
       - "${BOSS_API_BIND:-127.0.0.1}:${BOSS_API_PORT:-8000}:8000"
       # The preview origin: preview capability paths only, every cookie and credential stripped.
       - "${BOSS_PREVIEW_BIND:-127.0.0.1}:${BOSS_PREVIEW_PORT:-3001}:${BOSS_PREVIEW_PORT:-3001}"
-    volumes:
+    volumes: &boss-api-volumes
       # The company CA (installer's copy of BOSS_EXTRA_CA_FILE; empty when none). Never created
       # by Docker: a missing file fails `up` loudly instead of becoming a directory that breaks
       # this container's next restart. Every lifecycle path writes it (enterprise_network finalize).
@@ -864,6 +871,8 @@ services:
         bind:
           create_host_path: false
       - boss_community_recovery:/var/lib/boss/recovery:ro
+      # Build requests, answers and liveness, shared with the build-runner (build_host.py).
+      - boss_community_build_hosts:/var/lib/boss/build-hosts
       - boss_community_artifacts:/var/lib/boss/artifacts
       # Operation Vigil's run folders (BOSSAPP-1675), shared by the api and the worker.
       - boss_community_vigil:/var/lib/boss/vigil
@@ -913,6 +922,57 @@ services:
       timeout: 10s
       retries: 18
       start_period: 120s
+
+  # THE BUILD RUNNER (Phase 0b-A, docs/community/BUILD_RUNNER.md). Every long job's build host
+  # runs HERE, not in the api container: the api writes a request into the shared
+  # boss_community_build_hosts volume and waits for the answer, so restarting, upgrading or
+  # redeploying the api never ends a build. The same image, entrypoint and sandbox fence as the
+  # api (root with NET_ADMIN only to fence the sandbox uids, then `boss` for good); no port, no
+  # database migration (BOSS_DB_OWNER_URL is empty here). A killed runner resumes its builds from
+  # their checkpoints when it starts again. In its own profile so a plain `compose up -d` of an
+  # upgrade never recreates it mid-build: install.sh and `boss update` start it and swap it to a
+  # new image only once its builds are done (scripts/install/build_runner.sh).
+  build-runner:
+    profiles: ["build-runner"]
+    image: ${BOSS_RECOVERY_API_IMAGE_ID:-boss-community-api:${BOSS_COMMUNITY_IMAGE_TAG:-boss-community}}
+    pull_policy: never
+    command: ["python", "-m", "apps.api.build_runner"]
+    restart: unless-stopped
+    logging: *boss-logging
+    user: "0:0"
+    cap_add:
+      - NET_ADMIN
+    init: true
+    # Builds are what the kernel ends first when memory runs out, never the control plane.
+    mem_limit: ${BOSS_BUILD_RUNNER_MEM_LIMIT:-0}
+    oom_score_adj: 300
+    pids_limit: ${BOSS_API_PIDS_LIMIT:-4096}
+    # Stopping takes its builds with it; their requests stay and the next start resumes them.
+    stop_grace_period: 20s
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *boss-api-env
+      # The api migrates the schema; this container never holds the owner's credential.
+      BOSS_DB_OWNER_URL: ""
+      BOSS_BUILD_HOST: runner
+      BOSS_BUILD_HOST_DIR: /var/lib/boss/build-hosts
+      BOSS_DB_POOL_SIZE: ${BOSS_BUILD_RUNNER_DB_POOL_SIZE:-5}
+      BOSS_DB_MAX_OVERFLOW: ${BOSS_BUILD_RUNNER_DB_MAX_OVERFLOW:-5}
+    volumes: *boss-api-volumes
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys; sys.path.insert(0, '/app/engine'); from boss_engine.services import build_host; sys.exit(0 if build_host.runner_alive() else 1)"
+      interval: 15s
+      timeout: 10s
+      retries: 8
+      start_period: 30s
 
   worker:
     build:
@@ -1738,6 +1798,7 @@ secrets:
     file: ${BOSS_BUILD_PIP_CONF_FILE:-${BOSS_EMPTY_FILE:-/dev/null}}
 
 volumes:
+  boss_community_build_hosts:
   boss_community_cli_home:
   boss_community_build_services_secret:
   boss_community_claude_home:
