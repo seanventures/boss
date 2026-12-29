@@ -32,7 +32,7 @@ test("EMAIL_PROFILE=mailpit is refused in production (NODE_ENV)", () => {
   assert.throws(
     () => loadEmailConfig({
       EMAIL_PROFILE: "mailpit", APP_BASE_URL: "https://shop.example.test",
-      NODE_ENV: "production", EMAIL_UNSUBSCRIBE_SECRET: "a-real-secret",
+      NODE_ENV: "production", EMAIL_UNSUBSCRIBE_SECRET: "test-unsubscribe-secret-for-production-boot",
     }),
     EmailConfigError,
   );
@@ -42,7 +42,7 @@ test("EMAIL_PROFILE=mailpit is refused in production (APP_ENV)", () => {
   assert.throws(
     () => loadEmailConfig({
       EMAIL_PROFILE: "mailpit", APP_BASE_URL: "https://shop.example.test",
-      APP_ENV: "production", EMAIL_UNSUBSCRIBE_SECRET: "a-real-secret",
+      APP_ENV: "production", EMAIL_UNSUBSCRIBE_SECRET: "test-unsubscribe-secret-for-production-boot",
     }),
     EmailConfigError,
   );
