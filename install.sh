@@ -2072,6 +2072,14 @@ if [[ "$WITH_WEB" -eq 0 ]]; then
     --profile web stop web </dev/null
 fi
 ui_ok "Containers started"
+# THE BUILD RUNNER (docs/community/BUILD_RUNNER.md): builds run there, apart from the api, so this
+# install or upgrade never ends one. Started here, or swapped to the new image once its builds are
+# done (scripts/install/build_runner.sh); a failure only means builds run in the api meanwhile.
+# shellcheck disable=SC2086
+if ! bash scripts/install/build_runner.sh swap -- ${COMPOSE[@]} ${COMPOSE_FILES:--f scripts/install/community-compose.yml} \
+    --env-file "$ENV_FILE" $COMPOSE_PROFILES; then
+  ui_warn "The build runner did not start; builds run inside the api until it does (docs/community/BUILD_RUNNER.md)."
+fi
 
 # ---- post checks -----------------------------------------------------------
 ui_step "Verifying Community independence"

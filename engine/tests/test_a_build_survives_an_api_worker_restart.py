@@ -101,7 +101,8 @@ def test_a_build_continues_through_an_api_worker_restart(hosts):
     assert answer == {"status": "completed", "done": True, "job_id": "job_first",
                       "had_token": True}
     assert (tmp / "starts").read_text().count("started") == 1, "the build was started twice"
-    assert build_host.host_alive(run_id) is None
+    # The host exits right after its answer (a joined request does not wait for the exit).
+    _wait_for(lambda: build_host.host_alive(run_id) is None)
 
 
 def test_a_request_that_is_not_killed_returns_the_build_hosts_answer(hosts, monkeypatch):
@@ -129,9 +130,18 @@ def test_the_setting_and_the_step_endpoint_route_builds_through_the_build_host(m
     main = (ROOT / "apps/api/app/main.py").read_text()
     endpoint = main[main.index("def run_code_task_step_endpoint"):]
     endpoint = endpoint[:endpoint.index("\n@app.")]
-    assert "if build_host.detached():" in endpoint and "build_host.run_detached(" in endpoint
+    assert "build_host.detached()" in endpoint and 'hosted_jobs.run(\n                "code.task"' in endpoint
+    # Every long job kind goes through the same door (Phase 0b-A).
+    for source, kind in ((main, '"investigation.run"'), (main, '"discovery.run"'),
+                         ((ROOT / "apps/api/app/routers/self_fix.py").read_text(),
+                          '"self_fix.build"')):
+        assert f"hosted_jobs.run(\n" in source and kind in source
+    door = (ROOT / "apps/api/app/hosted_jobs.py").read_text()
+    assert "build_host.run_hosted(" in door and "build_host.rejoin(" in door
     entry = (ROOT / "apps/api/build_host.py").read_text()
     assert "run_code_task(" in entry and "api_processes.start(engine)" in entry
+    for runs in ("execute_discovery_job(", "self_fix_build.execute_job(", "run_investigation("):
+        assert runs in entry
     assert "build_host.child_main(" in entry
     # The lease token travels on stdin, never argv (other processes can read argv).
     assert "fencing_token" not in " ".join(build_host.default_argv("crun_x"))

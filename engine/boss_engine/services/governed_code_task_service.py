@@ -183,6 +183,24 @@ def auto_preview_after_pr(engine, settings: Settings, *, project_id: str, run_id
     """
     if not getattr(settings, "auto_preview_apps", True):
         return None
+    from . import build_host as _build_host
+
+    if _build_host.in_child():
+        # A BUILD HOST ENDS WITH ITS BUILD (build_host, Phase 0b-A): a preview started on its
+        # thread died with it, and one in the build runner's container is not where the preview
+        # origin serves from. The control plane starts it once the build answers
+        # (start_handed_off_preview, called by the step endpoint).
+        try:
+            with _transaction(engine) as c:
+                c.execute(sql(
+                    "UPDATE code_task_runs SET finalize_ctx = COALESCE(finalize_ctx, '{}'::jsonb)"
+                    " || jsonb_build_object('auto_preview_handoff', CAST(:a AS jsonb)) "
+                    "WHERE id = :id"),
+                    {"a": json.dumps({"accumulated": list(accumulated or [])}), "id": run_id})
+        except Exception as exc:  # noqa: BLE001 — never let a preview affect the PR
+            _log_caught(logger)
+            _record_auto_preview_failure(engine, project_id, run_id, exc)
+        return None
     try:
         # Ask the SAME source the preview resolver uses, not a different one. This first read
         # `accumulated`, which on the local substrate holds only what _checkpoint pushed — test
@@ -240,6 +258,24 @@ def auto_preview_after_pr(engine, settings: Settings, *, project_id: str, run_id
                               name=f"boss-auto-preview-{run_id[-12:]}", daemon=True)
     thread.start()
     return thread
+
+
+def start_handed_off_preview(engine, settings: Settings, run_id: str) -> Optional[threading.Thread]:
+    """The auto-preview a build host handed back (auto_preview_after_pr): taken once, atomically,
+    and started HERE, in the control plane's container, where previews are served."""
+    with _transaction(engine) as c:
+        row = c.execute(sql(
+            "WITH taken AS (SELECT id, finalize_ctx->'auto_preview_handoff' AS handoff "
+            "FROM code_task_runs WHERE id = :id AND finalize_ctx ? 'auto_preview_handoff' "
+            "FOR UPDATE) "
+            "UPDATE code_task_runs r SET finalize_ctx = r.finalize_ctx - 'auto_preview_handoff' "
+            "FROM taken WHERE r.id = taken.id RETURNING r.project_id, taken.handoff"),
+            {"id": run_id}).mappings().first()
+    if row is None:
+        return None
+    handoff = row["handoff"] if isinstance(row["handoff"], dict) else {}
+    return auto_preview_after_pr(engine, settings, project_id=row["project_id"], run_id=run_id,
+                                 accumulated=list(handoff.get("accumulated") or []))
 
 
 def _record_auto_preview_failure(engine, project_id: str, run_id: str, exc: BaseException) -> None:

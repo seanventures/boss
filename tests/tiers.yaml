@@ -51,6 +51,12 @@ P0:
     # Build pipeline happy path. test_code_task_service.py was an empty file (pytest
     # "no tests ran"), which the P0 gate treated as a finished run (BOSSAPP-972).
     - engine/tests/test_a_build_proves_its_app_runs.py
+    # Builds survive an api container restart (Phase 0b-A, docs/community/BUILD_RUNNER.md): the
+    # restart drills on scripted engines (api restart, runner kill + resume from checkpoint,
+    # sleep/lease expiry, a rejoin spends no attempt) and the build-runner service's wiring
+    - engine/tests/test_builds_survive_an_api_container_restart.py
+    - engine/tests/test_a_build_survives_an_api_worker_restart.py
+    - engine/tests/test_the_build_runner_service_is_wired.py
     # The app runtime contract (docs/community/APP_RUNTIME_CONTRACT.md): one id per preview (its
     # row, log, sandbox and database), ports/DATABASE_URL told to every app and agent, a refused
     # connect said, every declared service checked at start and while running, GET one preview,

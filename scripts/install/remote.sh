@@ -644,13 +644,17 @@ cmd_update() {
   ssh "${SSH_OPTS[@]}" ${TTY_OPT[@]+"${TTY_OPT[@]}"} "$HOST" \
     "cd '$DIR' && $compose up -d --no-deps --force-recreate $services" \
     || die "could not recreate containers on $HOST; previous source remains at $DIR.prev"
+  # The build runner hosts the running builds: started, or swapped to the new image once they are
+  # done, never recreated mid-build (scripts/install/build_runner.sh).
+  ssh "${SSH_OPTS[@]}" "$HOST" "cd '$DIR' && bash scripts/install/build_runner.sh swap -- $compose" \
+    || warn "the build runner on $HOST was not started; builds run inside the api until it is"
   # PROVE IT, rather than trusting the build's exit code: every running BOSS container must have
   # been created by this update. A service the update skipped is a stale build still serving.
   if [[ "$ALL_SERVICES" -eq 1 ]]; then
     local stale
     stale=$(rshq "$REMOTE_DOCKER ps --filter name=boss-community- --format '{{.Names}}' | while read -r c; do \
       t=\$($REMOTE_DOCKER inspect -f '{{.Created}}' \"\$c\" | xargs -I{} date -u -d {} +%s); \
-      [ \"\$t\" -lt '$update_started' ] && echo \"\$c\"; done | grep -v infisical || true")
+      [ \"\$t\" -lt '$update_started' ] && echo \"\$c\"; done | grep -v -e infisical -e build-runner || true")
     [[ -z "$stale" ]] || die "these services were not rebuilt and still run the old build: $stale"
   fi
   check_toolchain_drift "$compose"

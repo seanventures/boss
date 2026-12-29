@@ -86,7 +86,7 @@ LIGHT_DEFER_SECONDS = 5
 #: cap is "Builds at once" alone.
 BUILD_CAP_BANDS_GB: tuple[tuple[float, int], ...] = ((12.0, 1), (24.0, 2))
 #: The job kinds that run an engine session (a build): what max_concurrent_builds counts.
-ENGINE_SESSION_KINDS = ("code.task", "governed.code_task", "discovery.run")
+ENGINE_SESSION_KINDS = ("code.task", "governed.code_task", "discovery.run", "self_fix.build")
 #: Swap nearly gone holds a new build: free swap below this many MB, or below this share of it.
 SWAP_FREE_FLOOR_MB = 256.0
 SWAP_FREE_FLOOR_FRACTION = 0.10

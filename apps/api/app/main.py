@@ -8999,7 +8999,7 @@ def set_pipeline_profile_default_endpoint(payload: open_bodies.PipelineProfileDe
 
 @app.post("/v1/code-tasks/step")
 @permit(P.WORKER_LEASE)
-def run_code_task_step_endpoint(payload: open_bodies.CodeTaskStepBody):
+def run_code_task_step_endpoint(payload: open_bodies.CodeTaskStepBody, request: Request):
     """Worker-invoked: run one full code-task attempt. Safe to re-run after a
     crash — the PR receipt dedupe makes re-opening the PR a no-op."""
     payload = payload.payload()
@@ -9022,17 +9022,19 @@ def run_code_task_step_endpoint(payload: open_bodies.CodeTaskStepBody):
                 )
         from .services.code_task_service import run_code_task
         from boss_engine.services import build_host
+        from . import hosted_jobs
 
-        if build_host.detached():
-            # THE BUILD OUTLIVES THIS API WORKER (G18): it runs in a build host of its own and
-            # this request only waits for it; a redelivery joins a live one (build_host).
-            try:
-                return build_host.run_detached(
-                    run_id, job_id=str(payload.get("job_id") or "") or None,
-                    fencing_token=payload.get("fencing_token"))
-            except build_host.BuildHostCrashed as exc:
-                LOGGER.error("code_task_build_host_crashed run_id=%s — %s", run_id, exc)
-                raise HTTPException(status_code=500, detail=str(exc)) from exc
+        if build_host.detached() or hosted_jobs.wants_rejoin(request):
+            # THE BUILD OUTLIVES THIS API (G18, Phase 0b-A): it runs in the build-runner
+            # service (or a build host of this container) and this request only waits for it;
+            # a redelivery or the worker's re-ask joins a live one (build_host).
+            return hosted_jobs.run(
+                "code.task", run_id,
+                {"job_id": str(payload.get("job_id") or ""),
+                 "fencing_token": payload.get("fencing_token") or ""},
+                request=request, engine=engine, settings=settings,
+                inline=lambda: run_code_task(engine, settings, jobs, run_id,
+                                             fencing_token=payload.get("fencing_token")))
         try:
             job_id = str(payload.get("job_id") or "")
             return run_code_task(engine, settings, jobs, run_id,
@@ -9061,7 +9063,7 @@ class InvestigationRunBody(BaseModel):
 
 @app.post("/v1/investigations/{investigation_id}/run")
 @permit(P.WORKER_LEASE)
-def run_investigation_endpoint(investigation_id: str,
+def run_investigation_endpoint(investigation_id: str, request: Request,
                                payload: Optional[InvestigationRunBody] = None):
     """Worker-invoked: perform one investigation, under the worker's lease of its job.
 
@@ -9095,7 +9097,14 @@ def run_investigation_endpoint(investigation_id: str,
             if blocked is not None:
                 return blocked
 
-        return run_investigation(engine, settings, investigation_id=investigation_id, lease=lease)
+        from . import hosted_jobs
+
+        # A long one, so it runs in the build runner like a build (build_host, Phase 0b-A).
+        return hosted_jobs.run(
+            "investigation.run", investigation_id, dict(lease or {}), request=request,
+            engine=engine, settings=settings,
+            inline=lambda: run_investigation(engine, settings, investigation_id=investigation_id,
+                                             lease=lease))
 
 
 def _investigation_caller(investigation_id: str, request: Request) -> dict:
@@ -13863,7 +13872,8 @@ def start_discovery_endpoint(payload: open_bodies.DiscoveryStartBody):
 
 @app.post("/v1/discoveries/{run_id}/execute")
 @permit(P.WORKER_LEASE)
-def execute_discovery_endpoint(run_id: str, payload: open_bodies.DiscoveryExecuteBody):
+def execute_discovery_endpoint(run_id: str, payload: open_bodies.DiscoveryExecuteBody,
+                               request: Request):
     """The worker hands a leased `discovery.run` job here: the research agent (the Claude CLI)
     lives in this container. Each stage spends under the job's lease, with its own
     reservation and receipt; stages already paid for replay. Fenced by the lease token."""
@@ -13872,11 +13882,21 @@ def execute_discovery_endpoint(run_id: str, payload: open_bodies.DiscoveryExecut
         raise HTTPException(status_code=503, detail="Postgres is not reachable.")
     from .services.discovery_service import execute_discovery_job
 
-    with background():
-        return execute_discovery_job(
-            settings, run_id=run_id, job_id=payload.job_id,
-            worker_id=payload.worker_id, lease_token=payload.lease_token,
-        )
+    from . import hosted_jobs
+
+    def inline():
+        with background():
+            return execute_discovery_job(
+                settings, run_id=run_id, job_id=payload.job_id,
+                worker_id=payload.worker_id, lease_token=payload.lease_token,
+            )
+
+    # The research agent runs in the build runner like a build (build_host, Phase 0b-A).
+    return hosted_jobs.run(
+        "discovery.run", run_id,
+        {"job_id": payload.job_id, "worker_id": payload.worker_id,
+         "lease_token": payload.lease_token},
+        request=request, engine=engine, settings=settings, inline=inline)
 
 
 @app.get("/v1/discoveries")
