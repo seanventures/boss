@@ -9,6 +9,11 @@
 
 P0:
   engine:
+    # Honest gates (G22): a red build is never "passed its gates", one source for the verdict;
+    # build discipline (G20/G27/G28): planned packages, removals, carried guidance, fix rounds
+    - engine/tests/test_honest_gates_one_source.py
+    - engine/tests/test_build_discipline_ws4.py
+    - scripts/tests/test_typed_request_bodies.py
     # First run and install
     - engine/tests/test_schema_applies_clean.py
     - engine/tests/test_first_run_setup.py

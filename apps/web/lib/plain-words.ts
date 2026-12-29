@@ -29,6 +29,7 @@ export const GATE_LABELS: Record<string, string> = {
   template_tests: "Template tests",
   no_committed_secrets: "No secrets",
   stayed_in_app: "Stayed in app",
+  plan_complete: "Plan complete",
 };
 
 /** A failed gate as what went wrong. THE SAME TABLE as engine plain_words.FAILED_WORDS. */
@@ -51,6 +52,7 @@ export const FAILED_WORDS: Record<string, string> = {
   template_tests: "Template tests fail",
   no_committed_secrets: "A secret was committed",
   stayed_in_app: "Changed another app",
+  plan_complete: "Planned parts missing",
 };
 
 /** "Review asked for changes", never "Review passed" beside a ✗. */

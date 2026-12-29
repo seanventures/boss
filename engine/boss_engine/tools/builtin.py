@@ -1804,6 +1804,11 @@ def _register_write_tools(reg: ToolRegistry) -> None:
                                    "merely gated: the agent cannot satisfy contradictory "
                                    "tests and will fail repeatedly.",
                 },
+                "continue_as_new": {
+                    "type": "boolean",
+                    "description": "The lineage reached its retry ceiling: continue it as a new "
+                                   "build on the same branch, its history carried over.",
+                },
             },
             ["run_id"],
         ),
@@ -1817,13 +1822,20 @@ def _register_write_tools(reg: ToolRegistry) -> None:
                 return {"ok": False, "error": f"no code task run {run_id}"}
         cts = services_module("code_task_service")
         rr = args.get("repair_retries")
-        result = cts.retry_code_task(
-            ctx.engine, ctx.settings, ctx.jobs, run_id,
-            fix_note=(args.get("fix_note") or ""),
-            profile=(args.get("profile") or None),
-            # The schema's bound, held here too: a caller's figure is never past 5.
-            repair_retries=(min(5, max(0, int(rr))) if isinstance(rr, int) else None),
-        )
+        try:
+            result = cts.retry_code_task(
+                ctx.engine, ctx.settings, ctx.jobs, run_id,
+                fix_note=(args.get("fix_note") or ""),
+                profile=(args.get("profile") or None),
+                # The schema's bound, held here too: a caller's figure is never past 5.
+                repair_retries=(min(5, max(0, int(rr))) if isinstance(rr, int) else None),
+                # Declared on the tool, so never dropped on the way in.
+                allow_test_retirement=bool(args.get("allow_test_retirement")),
+                continue_as_new=bool(args.get("continue_as_new")),
+            )
+        except cts.RetryCeilingReached as exc:
+            return {"ok": False, "error": str(exc), "error_kind": "retry_ceiling",
+                    "continue": exc.offer}
         return {"status": "retried", "result": _json_safe(result)}
 
     @reg.tool(
