@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "@lumen/shared": "0.1.0",
-    "next": "14.2.25",
+    "next": "15.5.29",
     "react": "18.3.1",
     "react-dom": "18.3.1"
   }
