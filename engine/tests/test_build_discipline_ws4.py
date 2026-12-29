@@ -113,6 +113,58 @@ def test_a_follow_up_scoped_to_findings_still_carries_the_planned_packages():
     assert fin[build_coverage.KEY] == ["apps/api", "apps/web", "packages/shared-types"]
 
 
+
+#: The complex_app tier's brief, word for word (tests/e2e/gate/complex_app.py).
+COMPLEX_APP_BRIEF = (
+    "Build Lumen Market, an npm-workspaces monorepo with three packages: apps/api (a Node "
+    "API on PostgreSQL with numbered migrations in db/migrations and seed data in "
+    "db/seed), apps/web (a Next.js storefront that renders the catalogue at /) and "
+    "packages/shared (formatPrice, used by both). Unit tests under node --test against "
+    "the build's PostgreSQL; browser tests under Playwright in e2e/. A root "
+    "boss.preview.command migrates, seeds, starts the API and then the storefront on $PORT.")
+
+
+def test_a_brief_with_no_design_stage_is_the_plan(tmp_path: Path):
+    """G20, the complex-app gate: a risk-tier-1 build has no design stage and, on a one-stream
+    host, no light plan, so the brief's own package list is the only plan. Built without
+    apps/web, plan_complete fails with "missing: apps/web"."""
+    fin: dict = {}
+    code_task_service._carry_plan_scope(None, fin, COMPLEX_APP_BRIEF)
+    assert fin[build_coverage.KEY] == ["apps/api", "apps/web", "packages/shared"]
+    for pkg in ("apps/api/src", "packages/shared/src"):
+        (tmp_path / pkg).mkdir(parents=True)
+        (tmp_path / pkg / "index.mjs").write_text("x")
+    rec = build_coverage.check(tmp_path, fin[build_coverage.KEY], [])
+    assert rec["ok"] is False and rec["missing"] == ["apps/web"]
+    assert "missing: apps/web" in json.dumps(rec)
+
+
+def test_a_brief_that_removes_or_leaves_a_package_does_not_plan_it():
+    fin: dict = {}
+    code_task_service._carry_plan_scope(
+        None, fin, "Remove apps/legacy.\nAdd a route to apps/api.\nLeave apps/admin alone.")
+    assert fin[build_coverage.KEY] == ["apps/api"]
+
+
+def test_findings_are_not_a_brief_that_plans_packages():
+    fin = {"instructions_are_findings": True}
+    code_task_service._carry_plan_scope(None, fin, "Create apps/web/page.tsx (R-3)")
+    assert build_coverage.KEY not in fin
+
+
+def test_the_light_plan_keeps_a_list_form_partition_as_the_plan_scope():
+    """The scripted engine answers the light-plan stage with the fixture's design, whose WORK
+    PACKAGES are a list: parse_packages reads nothing from it, and the light plan used to drop
+    it, so plan_complete had no plan."""
+    from boss_engine.services import governed_code_task_service as g
+
+    fixture = (Path(__file__).resolve().parents[2] / "tests" / "e2e" / "fixtures"
+               / "complex-retail" / "design.txt").read_text()
+    parts = g._split_design(fixture)
+    assert "apps/web" in build_coverage.components_in_packages(parts["packages"])
+    src = inspect.getsource(g)
+    assert "_build_coverage.components_in_packages(\n" in src
+
 # ── G27: a removal is executed as stated, never read as a dependency fix ────────────────────
 
 @pytest.mark.parametrize("text,want", [

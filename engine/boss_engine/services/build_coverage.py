@@ -66,7 +66,9 @@ def _clean(path: Any) -> str:
 _BUILD_WORDS = re.compile(r"\b(?:create|creates|add|adds|build|builds|scaffold|implement|new|"
                          r"set\s+up|package|packages|app|workspace|owns|contains)\b", re.I)
 _NOT_BUILT = re.compile(r"\b(?:don'?t|do\s+not|never|leave|leaves|untouched|unchanged|"
-                        r"existing|already|out\s+of\s+scope|later|future|optional)\b", re.I)
+                        r"existing|already|out\s+of\s+scope|later|future|optional|"
+                        r"remove|removes|delete|deletes|drop|drops|retire|retires|rename|"
+                        r"renames|untrack)\b", re.I)
 
 
 def components_in_text(text: Any) -> list[str]:
