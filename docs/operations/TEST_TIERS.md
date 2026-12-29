@@ -10,6 +10,7 @@ matter for it.
 | **P0** | What a user hits first and must never break: install and first run, sign-in, step-up/CSRF, the authz matrix, secrets never leaving, the sandbox and network fence, the build pipeline happy path, governed deploy and health, the workflow runner core, the API smoke | ≤ 10 min (measured 8 min) | Every release |
 | **P1** | The main features of each area (Workflows, Approvals, Infra/Deploys, Activity log, Factory, agents, templates, previews) and a regression test for every bug an operator reported | ≤ 30 min (estimated 5–7 min) | Major releases |
 | **P2** | Everything else: source-text contract checks, copy budgets, rare edge cases | — | On demand, or nightly |
+| **Nightly** | `.github/workflows/nightly.yml`: the e2e harness selftest (`scripts/e2e.sh selftest`, ~1 min, Chromium for the layout checks) and the module opaque-box suite (`scripts/run-module-e2e.sh --profile m7`, ~8 min, Postgres + a `next dev` console) | ≤ 20 min | Every night, and by hand (workflow_dispatch) |
 
 ## Release gates
 

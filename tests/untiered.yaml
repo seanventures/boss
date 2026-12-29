@@ -28,6 +28,18 @@ elsewhere:
     job: .github/workflows/ci.yml
     runs: make go-test
     why: "the Go sandbox service (go test ./...), its own CI job"
+  - path: tests/e2e/selftest/
+    job: .github/workflows/nightly.yml
+    runs: scripts/e2e.sh selftest
+    why: "the e2e harness's own tests (no database; Chromium for the layout checks), about a minute; the nightly e2e-selftest job"
+  - path: tests/e2e/test_nav_budget_project_jobs.py
+    job: .github/workflows/nightly.yml
+    runs: scripts/e2e.sh selftest tests/e2e/test_nav_budget_project_jobs.py
+    why: "pins the nav-budget journey's presses (no stack); runs with the selftest in the nightly e2e-selftest job"
+  - path: tests/e2e/module_suite/
+    job: .github/workflows/nightly.yml
+    runs: scripts/run-module-e2e.sh --profile m7
+    why: "the module opaque-box suite (profile m7: real Postgres, API, a next dev console, SSH/HTTP fakes), about eight minutes; the nightly module-suite job"
 
 excluded:
   # Run by hand with a script (`job`/`runs` are checked the same way as above); no CI job yet.
@@ -39,16 +51,6 @@ excluded:
     job: scripts/e2e/local-change-review.sh
     runs: tests/e2e/local_change_review/test_git_review.py
     why: "browser journey on a disposable stack; run by hand with scripts/e2e/local-change-review.sh (no CI job yet)"
-  - path: tests/e2e/selftest/
-    job: scripts/e2e.sh
-    runs: tests/e2e/selftest
-    why: "the e2e harness's own tests (scripts/e2e.sh selftest); 8 failed + 7 errors on main 2026-12-29 (needs apps/web deps and Docker; stale console-walk and template declarations), so not in CI until fixed"
-  - path: tests/e2e/test_nav_budget_project_jobs.py
-    why: "pins the nav-budget journey's presses (no stack); passes, runs with the selftest by hand (scripts/e2e.sh selftest tests/e2e/test_nav_budget_project_jobs.py)"
-  - path: tests/e2e/module_suite/
-    job: scripts/run-module-e2e.sh
-    runs: tests/e2e/module_suite/
-    why: "the module opaque-box suite (profiles m2-m7) against the test Postgres, run by hand with scripts/run-module-e2e.sh; m7 on main 2026-12-29 is 20 failed + 16 errors (stale expectations: separation of duties 409, per-host SSH keys, 401s; needs next build), so not in CI until fixed"
   - path: tests/soak/
     job: scripts/soak_concurrent_builds.sh
     runs: tests/soak/test_concurrent_builds_leave_nothing.py
