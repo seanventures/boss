@@ -118,6 +118,10 @@ from .sandbox_provider import (
 )
 from .software_factory import SoftwareFactoryService, commit_change, with_deletions
 from .workspace_perms import write_text as _ws_write
+from .workspace_perms import (read_text_or_none as _bytes_read_text,
+                              restore_files as _bytes_restore,
+                              snapshot_files as _bytes_snapshot,
+                              snapshot_texts as _bytes_texts)
 
 _DEFAULT_TEST_CMD = "python3 -m unittest discover -v"
 
@@ -6723,6 +6727,29 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
     # the clone) is a FRESH build of the same brief: its tree holds no work of this app, so the
     # repair paths (augment the existing suite, cross-run repair prompts) have nothing to act on.
     _is_repair = root_run != run_id and not fctx.get("fresh_build")
+    # THE TEMPLATE HOLD (template_push_hold): every push below asks _push_held first —
+    # defined before the first one (the follow-up branch cut), so no write reaches the remote
+    # before the gates decide (test_every_push_of_the_build_waits_for_the_hold).
+    _tpl_applies = _applies_template(engine, run)
+    _tpl_gates: Optional[dict] = None     # the template gates' verdicts, once they ran
+
+    def _push_held(where: str) -> bool:
+        # THE ONE CHOKE POINT FOR EVERY COMMIT OR UPSERT (#168 review R2): a re-check commits
+        # nothing — no checkpoint, rescue, partial PR, preview declaration or PRD record —
+        # whatever gate preparation left in the checkout (change_recheck.push_hold_reason).
+        reason = _change_recheck.push_hold_reason(
+            _recheck, template_push_hold(_tpl_applies, _tpl_gates),
+            submitted_review=bool(fctx.get("local_review_of_push")), where=where)
+        if reason is None:
+            return False
+        try:
+            with _transaction(engine) as c:
+                emit_event(c, project_id, "code_task.push_held", "boss", "code_task_run", run_id,
+                           {"where": where, "reason": reason})
+        except Exception:  # noqa: BLE001 — the hold holds whether or not it was recorded
+            _log_caught(logger)
+            pass
+        return True
     # A FIX THAT TARGETS A RELEASE IS BUILT ON ITS OWN BRANCH, cut from the serving commit —
     # never on the lineage branch, whose open PR may carry other runs' unreleased (even
     # rejected) commits (release_scope, the D2 case). Its PR is opened against a base at the
@@ -6762,10 +6789,14 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 parent_branch = str(fctx.get("parent_branch") or work_branch)
                 work_branch = _existing_wb or f"boss/code/{run_id}"
                 _cut_sha = (_parent_card or {}).get("head_sha")
-                try:
-                    sf.github.ensure_branch(work_branch, parent_branch, base_sha=_cut_sha)
-                except TypeError:
-                    sf.github.ensure_branch(work_branch, parent_branch)
+                # A held build (applied template, re-check, review of a pushed change) cuts no
+                # branch on the remote: it builds on the parent, and its first allowed push
+                # creates the branch from there.
+                if not _push_held("followup_branch"):
+                    try:
+                        sf.github.ensure_branch(work_branch, parent_branch, base_sha=_cut_sha)
+                    except TypeError:
+                        sf.github.ensure_branch(work_branch, parent_branch)
                 if sf.github.branch_exists(work_branch):
                     base_branch = work_branch
                 elif sf.github.branch_exists(parent_branch):
@@ -7191,9 +7222,6 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         return sorted(deleted_acc) if use_microvm else _sandbox_deleted()
     _impl_ran = [False]                   # implement started (or the tree was seeded): save on failure
     guest_base = base_branch              # advances to work_branch once commits exist
-    # THE TEMPLATE HOLD (template_push_hold): every push below asks _push_held first.
-    _tpl_applies = _applies_template(engine, run)
-    _tpl_gates: Optional[dict] = None     # the template gates' verdicts, once they ran
     _template_record: Optional[dict] = None   # their receipt (the secret scan's findings)
     # A MULTI-SERVICE APP (services.stacks): the layout the brief asks for, so the test author
     # and the coder are told the per-service layout and commands, and the gate checks for it.
@@ -7211,23 +7239,6 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
     _last_gate_plan: list = [None]       # the newest verify's GatePlan (local or microvm host re-plan)
     _stack_record: dict = {}
 
-    def _push_held(where: str) -> bool:
-        # THE ONE CHOKE POINT FOR EVERY COMMIT OR UPSERT (#168 review R2): a re-check commits
-        # nothing — no checkpoint, rescue, partial PR, preview declaration or PRD record —
-        # whatever gate preparation left in the checkout (change_recheck.push_hold_reason).
-        reason = _change_recheck.push_hold_reason(
-            _recheck, template_push_hold(_tpl_applies, _tpl_gates),
-            submitted_review=bool(fctx.get("local_review_of_push")), where=where)
-        if reason is None:
-            return False
-        try:
-            with _transaction(engine) as c:
-                emit_event(c, project_id, "code_task.push_held", "boss", "code_task_run", run_id,
-                           {"where": where, "reason": reason})
-        except Exception:  # noqa: BLE001 — the hold holds whether or not it was recorded
-            _log_caught(logger)
-            pass
-        return True
     _app_id = verification_target.official_app_id(spec, fctx)
     # THE APP'S OWN DIRECTORY (the pinned app, else the folder the brief names: `helpdesk-ai/`).
     # A build's tests are its app's tests: the budget counts only those, and a repair's
@@ -10227,8 +10238,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 tests_before = _hash_files(root, test_files)
                 # Snapshot the frozen tests so a tamper-then-retry starts from clean tests
                 # (the repair loop restores them before re-invoking the implementer).
-                tests_orig = {p: (root / p).read_text(errors="ignore") for p in test_files
-                              if (root / p).exists()}
+                tests_orig = _bytes_snapshot(root, test_files)   # byte-exact (binary fixtures)
                 # RED FIRST (red_first): the tree is the faulty code plus QA's new tests, and
                 # nothing of the fix exists yet. A brief that says the regression test FAILS
                 # on the faulty release is proven here, never taken on trust.
@@ -10979,8 +10989,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 # Local substrate keeps one working tree across retries — restore the tests
                 # to their authored content so the next attempt starts from the real spec.
                 if not use_microvm:
-                    for p, content in tests_orig.items():
-                        _ws_write(root / p, content)
+                    _bytes_restore(root, tests_orig)
             elif gate_tests_passed and _fidelity is not None and not _fidelity.get("ok"):
                 # The tests pass; only the input fidelity failed. Its evidence is set below.
                 evidence_text = ""
@@ -11022,8 +11031,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                         if _arbitrate_tests(fail_output[-6000:], f"implement-{attempt}") == "test_wrong":
                             # The oracle was amended by its author: it is the frozen spec now.
                             tests_before = _hash_files(root, test_files)
-                            tests_orig = {p: (root / p).read_text(errors="ignore")
-                                          for p in test_files if (root / p).exists()}
+                            tests_orig = _bytes_snapshot(root, test_files)
                             evidence_text = (
                                 "The test author amended the tests the arbiter ruled wrong. Run "
                                 "the tests again and fix what still fails, in the "
@@ -11199,14 +11207,10 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         if _ui_pass_applies and should_run_quality_pass(
             workspace_evidence, tests_passed=bool(tests_passed and impl_files),
         ):
-            snapshot = {}
-            for _qp in impl_files:
-                _qf = root / _qp
-                if _qf.is_file():
-                    try:
-                        snapshot[_qp] = _qf.read_text(encoding="utf-8")
-                    except OSError:
-                        pass
+            try:
+                snapshot = _bytes_snapshot(root, impl_files)   # restored byte-exact
+            except OSError:
+                snapshot = {}
             q_prompt = quality_improve_prompt(workspace_evidence, title=title)
             with _transaction(engine) as c:
                 emit_event(
@@ -11271,11 +11275,10 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                 (root / fc.path).unlink(missing_ok=True)
                             except OSError:
                                 pass
-                for _qp, _qc in snapshot.items():
-                    try:
-                        _ws_write(root / _qp, _qc)
-                    except OSError:
-                        pass
+                try:
+                    _bytes_restore(root, snapshot)
+                except OSError:
+                    pass
                 reverted = True
                 if not use_microvm:
                     _q_recheck = _run_verify()
@@ -11806,8 +11809,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 with _transaction(engine) as c:
                     _phase(c, "check_tests")
                 _mu_read = ((lambda p: accumulated.get(p)) if use_microvm
-                            else (lambda p: (root / p).read_text(errors="ignore")
-                                  if (root / p).exists() else None))
+                            else (lambda p: _bytes_read_text(root / p)))
                 # ONLY FILES THE CRITERIA COVER, NEVER A CONNECTOR'S (mutation_probe.targets).
                 _mu_targets = mutation_probe.targets(
                     impl_files, criteria, connector_files=_connector_files(engine, run),
@@ -11837,8 +11839,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 else:
                     # serial: it edits the workdir, then restores it so the PR diff is
                     # unchanged. Every implementation file is snapshotted (and restored).
-                    orig = {p: (root / p).read_text(errors="ignore")
-                            for p in impl_files if (root / p).exists()}
+                    orig_raw = _bytes_snapshot(root, impl_files)   # restored byte-exact
+                    orig = _bytes_texts(orig_raw)
                     if orig and _planted.path in orig:
                         r5 = {"cost_usd_micros": 0, "summary": _planted.description,
                               "model": None}
@@ -11847,10 +11849,9 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                             orig, {**orig, _planted.path: _planted.mutated})
                         mut = _run_verify(record=False)
                         mutation_caught = not bool(mut.ok)
-                        for p, content in orig.items():
-                            # The mutation probe's restore: crun_966aa44e died HERE on a
-                            # file the coder had copied in read-only (workspace_perms).
-                            _ws_write(root / p, content)
+                        # The mutation probe's restore: crun_966aa44e died HERE on a
+                        # file the coder had copied in read-only (workspace_perms).
+                        _bytes_restore(root, orig_raw)
                         last_verify_output = implement_verify_output
                         tests_passed = implement_tests_passed
                         test_exit_code = implement_test_exit
@@ -13305,8 +13306,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                         with _transaction(engine) as c:
                             _phase(c, "check_tests")
                         _keep = (last_verify_output, tests_passed, test_exit_code, last_verify_cwd)
-                        _orig = {p: (root / p).read_text(errors="ignore")
-                                 for p in impl_files if (root / p).exists()}
+                        _orig_raw = _bytes_snapshot(root, impl_files)   # restored byte-exact
+                        _orig = _bytes_texts(_orig_raw)
                         _caught = None
                         # THE SAME MUTANT the suite was strengthened against, planted again
                         # without a model call; a new one only when the code moved under it.
@@ -13337,8 +13338,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                         _orig, {**_orig, _newplant.path: _newplant.mutated})
                                 _caught = not bool(_run_verify(record=False).ok)
                             finally:
-                                for _mp, _mc in _orig.items():
-                                    _ws_write(root / _mp, _mc)
+                                _bytes_restore(root, _orig_raw)
                         last_verify_output, tests_passed, test_exit_code, last_verify_cwd = _keep
                         mutation_caught = _caught
                         evidence["mutation_caught"] = _caught

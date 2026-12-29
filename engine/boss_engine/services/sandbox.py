@@ -1043,6 +1043,10 @@ class EphemeralSandbox:
                     continue
                 try:
                     content = reader.read_text(path, errors="strict")
+                    if "\x00" in content:
+                        # Valid UTF-8 with a NUL is still binary (git's own test): a binary that
+                        # a lossy round-trip turned into UTF-8 must never ship as text.
+                        raise UnicodeDecodeError("utf-8", b"", 0, 1, "NUL byte: binary file")
                 except FileNotFoundError:
                     continue  # absent/deleted
                 except UnicodeDecodeError:

@@ -238,10 +238,11 @@ def test_web_qa_prompt_does_not_ask_for_python_unittest():
 def test_governed_pipeline_restores_impl_when_quality_pass_fails():
     src = _governed_pipeline_source()
     assert "if not q_ok and snapshot:" in src
-    # The restore goes through workspace_perms.write_text (chmod-and-retry on EACCES, 9f7c5fb7),
-    # never a bare Path.write_text: a read-only file the coder copied in must not kill the build.
-    assert "from .workspace_perms import write_text as _ws_write" in src
-    assert "_ws_write(root / _qp, _qc)" in src
+    # The restore goes through workspace_perms (chmod-and-retry on EACCES, 9f7c5fb7), never a
+    # bare Path.write_text: a read-only file the coder copied in must not kill the build. It is
+    # byte-exact (restore_files), so a binary or CRLF file comes back as it was.
+    assert "restore_files as _bytes_restore" in src
+    assert "_bytes_restore(root, snapshot)" in src
     assert ".write_text(_qc" not in src
     assert "reverted = True" in src
 

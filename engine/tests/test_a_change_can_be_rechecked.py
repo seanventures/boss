@@ -316,11 +316,11 @@ def test_every_commit_goes_through_the_one_hold_and_a_recheck_holds_them_all():
 
     src = inspect.getsource(g)
     body = src[src.index("def _run_governed_code_task("):]
-    lines = body.splitlines()
-    for i, line in enumerate(lines):
-        if re.search(r"\b(commit_change|upsert_file|commit_files)\(", line) and "def " not in line:
-            window = "\n".join(lines[max(0, i - 14):i])
-            assert "_push_held(" in window, f"a commit not behind _push_held: {line.strip()}"
+    # Structural, not a 14-line text window (which went stale when a checkpoint grew a line):
+    # the one AST guard every push of the build is checked by.
+    from tests.templates.test_template_gates_block_the_pr import unguarded_pushes
+
+    assert not unguarded_pushes()
     labels = set(re.findall(r'_push_held\(f?"([^"{]+)', body))
     assert {"stage_commit", "declare_preview_app", "prd_record", "partial_pr",
             "checkpoint:", "repair_handoff"} <= labels | {"checkpoint:"}
