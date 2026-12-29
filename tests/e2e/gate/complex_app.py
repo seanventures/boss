@@ -850,12 +850,20 @@ print(json.dumps(out))
             need(status >= 500, f"the app's own /healthz still says {status} with its API dead")
             preview_service._RESPAWN_ON_BOOT_LIMIT = 0   # judge the probe, not the respawn
             preview_service.reconcile_previews(self.engine, Settings())
+            # The reaper's tick re-checks every running preview's declared services (G27).
+            monitor = getattr(preview_service, "monitor_preview_health", None)
+            if monitor is not None:
+                monitor(self.engine)
             with self.engine.begin() as c:
-                now = c.execute(self.text("SELECT status, error FROM app_previews WHERE id = :i"),
-                                {"i": prep["row"]["id"]}).mappings().one()
-            need(now["status"] != "running",
-                 "BOSS still shows the preview running with its API dead (its probe read / only)")
-            return f"BOSS marked it {now['status']}: {now['error']}"
+                now = dict(c.execute(self.text("SELECT * FROM app_previews WHERE id = :i"),
+                                     {"i": prep["row"]["id"]}).mappings().one())
+            health = now.get("health") or {}
+            if isinstance(health, str):
+                health = json.loads(health or "{}")
+            need(now["status"] != "running" or (health.get("state") not in (None, "ok")),
+                 "BOSS still shows the preview running and healthy with its API dead")
+            return (f"BOSS marked it {now['status']}, health {health.get('state')}: "
+                    f"{'; '.join(health.get('reasons') or [])[:200] or now.get('error')}")
 
         row("preview: its health check catches a dead API", dead_api)
         self.stop_previews()
