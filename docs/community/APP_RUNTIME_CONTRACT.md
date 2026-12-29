@@ -12,13 +12,13 @@ Every app BOSS builds, previews or tests runs under the same contract: which por
 | `DATABASE_URL` (plus `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`) | The app's own Postgres, set when the app needs one. A build gets a throwaway database for its own run. A preview gets a database of its own, made when the preview starts and dropped when it stops. A preview never uses the build's database. |
 | `BOSS_APP_RUNTIME_CONTRACT` | The contract's version, currently `1`. |
 
-**Every other loopback port is refused.** The sandbox's network fence lets an app reach only its own `$PORT` and its internal slice. A hard-coded `4100`, `5000` or `8080` fails with `ECONNREFUSED`, and so does `listen(0)` (for example supertest's random port). Read the port from the environment and keep a fallback for runs outside BOSS:
+**Every other fixed loopback port is refused.** The sandbox's network fence lets an app reach its own `$PORT` and its internal slice. A hard-coded `4100`, `5000` or `8080` fails with `ECONNREFUSED`. Read the port from the environment and keep a fallback for runs outside BOSS:
 
 ```sh
 API_PORT="${BOSS_SANDBOX_LOOPBACK_PORT_START:-4100}"
 ```
 
-Tests use the same range.
+**A test's own random port works.** A test that binds an ephemeral port on `127.0.0.1` and connects to it (`listen(0)`, supertest, Playwright's `webServer`) is allowed. The fence lets a run open loopback connections to the kernel's ephemeral range (`net.ipv4.ip_local_port_range`) on `127.0.0.1` and `::1` only. It refuses any answer from a listener that another run or BOSS itself owns, and that connect is refused at once, without hanging. Bind such listeners to `127.0.0.1`, not `0.0.0.0`: the container's own address stays refused. An operator can turn this off with `BOSS_SANDBOX_EPHEMERAL_PORTS=off`, or set the range with `LOW-HIGH`.
 
 When BOSS sees a refused connect in an app's output, it names the cause in the preview's log and in its failure (`port_refused`). It says whether the port was outside the allowed set (the fence refused it) or inside it (nothing was listening). It does the same for a preview's test run.
 

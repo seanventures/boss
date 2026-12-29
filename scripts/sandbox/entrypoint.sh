@@ -140,6 +140,8 @@ fence_ipv6() {
   # A missing or failed ip6tables-restore must not be skipped: IPv4 success is not a fence.
   preview_self_rules | ip6tables-restore --noflush || return 1
   sandbox_loopback_rules ipv6 | ip6tables-restore --noflush || return 1
+  ip6tables -A BOSS_SANDBOX -o lo -p tcp -m connmark --mark 0x5B400000/0xFFC00000 -j REJECT --reject-with tcp-reset || return 1
+  ip6tables -A BOSS_SANDBOX -o lo -p tcp --syn -m conntrack --ctstate INVALID -j REJECT --reject-with tcp-reset || return 1
   ip6tables -A BOSS_SANDBOX -p tcp --dport "$PREVIEW_PORTS" -j BOSS_PREVIEW_SELF || return 1
   ip6tables -A BOSS_SANDBOX -p tcp --dport "$PREVIEW_PORTS" -j REJECT || return 1
   ip6tables -A BOSS_SANDBOX -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || return 1
@@ -165,6 +167,26 @@ fence_network() {
   case "$lo_ports" in *-*) lo_ports="${lo_ports%%-*}:${lo_ports#*-}" ;; esac
   lo_stride="${LOOPBACK_PORT_STRIDE:-${BOSS_SANDBOX_LOOPBACK_PORT_STRIDE:-10}}"
   lo_extra_ports="${LOOPBACK_ALLOWED_PORTS:-${BOSS_SANDBOX_LOOPBACK_ALLOWED_PORTS:-}}"
+  # A TEST'S OWN EPHEMERAL LISTENER (G22): `listen(0)`, supertest and Playwright's webServer bind
+  # a kernel-chosen port (net.ipv4.ip_local_port_range) on loopback and connect to it from the
+  # same process tree. Each pool uid may open loopback connections to that range on 127.0.0.1 /
+  # ::1 only (never the container's own address), marked with its uid like its slice, and the
+  # reply rule below refuses any answer from a socket another uid owns: the control plane's and
+  # other runs' ephemeral listeners stay unreachable, and the client is reset (refused), never
+  # left hanging. BOSS_SANDBOX_EPHEMERAL_PORTS=off turns it off; LOW-HIGH overrides the range.
+  lo_ephemeral="${EPHEMERAL_PORTS:-${BOSS_SANDBOX_EPHEMERAL_PORTS:-}}"
+  if [ -z "$lo_ephemeral" ] && [ -r /proc/sys/net/ipv4/ip_local_port_range ]; then
+    # cat, not `read`: a sysctl file answers only a whole read (dash reads byte by byte and
+    # gets the first digit).
+    e_range="$(cat /proc/sys/net/ipv4/ip_local_port_range 2>/dev/null)" || e_range=""
+    set -- $e_range
+    if [ "$#" -eq 2 ]; then lo_ephemeral="$1-$2"; fi
+  fi
+  case "$lo_ephemeral" in
+    off|'') lo_ephemeral="" ;;
+    *[!0-9:-]*|*[-:]*[-:]*) echo "boss: BOSS_SANDBOX_EPHEMERAL_PORTS must be LOW-HIGH or off; ignored" >&2; lo_ephemeral="" ;;
+    *-*) lo_ephemeral="${lo_ephemeral%%-*}:${lo_ephemeral#*-}" ;;
+  esac
   # Loopback isolation (BOSSAPP-1537): concurrent builds share the api/worker container, so a
   # blanket `-o lo -d 127.0.0.0/8 -j ACCEPT` would expose other runs' loopback listeners and
   # control-plane loopback services (DB, Redis, API, admin ports). Previews first: no build or
@@ -198,6 +220,15 @@ fence_network() {
     echo "*filter"
     echo ":BOSS_SANDBOX_LO - [0:0]"
     echo ":BOSS_SANDBOX_LO_REPLY - [0:0]"
+    echo ":BOSS_SANDBOX_LO_DENY - [0:0]"
+    # A reply from a socket another uid owns, on a connection a pool uid opened: dropped, and
+    # the connection marked DENIED (0x00400000 over the pool's 0x5B000000+i), so the client's
+    # next packet (its SYN retransmit) is reset by BOSS_SANDBOX: refused, not a hang.
+    # A reset passes (no payload; the kernel's own RST for a closed port has no owner): a
+    # connect to a port nothing listens on is refused at once.
+    echo "-A BOSS_SANDBOX_LO_DENY -p tcp --tcp-flags RST RST -j RETURN"
+    echo "-A BOSS_SANDBOX_LO_DENY -j CONNMARK --or-mark 0x00400000"
+    echo "-A BOSS_SANDBOX_LO_DENY -j DROP"
     if [ "$family" = "ipv4" ]; then
       # Docker's embedded DNS: its nat OUTPUT rules (DOCKER_OUTPUT) DNAT 127.0.0.11:53 to a random
       # high port BEFORE this filter chain sees the packet, so `--dport 53` never matches and every
@@ -221,9 +252,13 @@ fence_network() {
       [ "$p_start" -gt "$port_high" ] && break
       [ "$p_end" -gt "$port_high" ] && p_end="$port_high"
       mark=$((0x5B000000 + i))
-      echo "-A BOSS_SANDBOX_LO -o lo -d $lo_dst -p tcp -m owner --uid-owner $u --dport $p_start:$p_end -m conntrack --ctstate NEW -j CONNMARK --set-xmark $mark/0xffffffff"
-      echo "-A BOSS_SANDBOX_LO -o lo -d $lo_dst -p tcp -m owner --uid-owner $u --dport $p_start:$p_end -j ACCEPT"
-      echo "-A BOSS_SANDBOX_LO_REPLY -m connmark --mark $mark/0xffffffff -m owner ! --uid-owner $u -j REJECT"
+      dports="$p_start:$p_end${lo_ephemeral:+,$lo_ephemeral}"
+      echo "-A BOSS_SANDBOX_LO -o lo -d $lo_dst -p tcp -m owner --uid-owner $u -m multiport --dports $dports -m conntrack --ctstate NEW -j CONNMARK --set-xmark $mark/0xffffffff"
+      echo "-A BOSS_SANDBOX_LO -o lo -d $lo_dst -p tcp -m owner --uid-owner $u -m multiport --dports $dports -j ACCEPT"
+      # Socketless packets (the kernel's own RST for a port nothing listens on, a TIME_WAIT
+      # ACK) carry no payload and pass, so a connect to a closed port is refused at once.
+      # Masked past the DENIED bit, so the listener's retransmitted SYN-ACK is refused too.
+      echo "-A BOSS_SANDBOX_LO_REPLY -m connmark --mark $mark/0xffbfffff -m owner --socket-exists ! --uid-owner $u -j BOSS_SANDBOX_LO_DENY"
       i=$((i + 1))
     done
     echo "-A BOSS_SANDBOX_LO -j REJECT"
@@ -231,6 +266,8 @@ fence_network() {
   }
   preview_self_rules | iptables-restore --noflush || return 1
   sandbox_loopback_rules ipv4 | iptables-restore --noflush || return 1
+  iptables -A BOSS_SANDBOX -o lo -p tcp -m connmark --mark 0x5B400000/0xFFC00000 -j REJECT --reject-with tcp-reset || return 1
+  iptables -A BOSS_SANDBOX -o lo -p tcp --syn -m conntrack --ctstate INVALID -j REJECT --reject-with tcp-reset || return 1
   iptables -A BOSS_SANDBOX -p tcp --dport "$PREVIEW_PORTS" -j BOSS_PREVIEW_SELF || return 1
   iptables -A BOSS_SANDBOX -p tcp --dport "$PREVIEW_PORTS" -j REJECT || return 1
   iptables -A BOSS_SANDBOX -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT || return 1
