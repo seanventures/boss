@@ -161,6 +161,10 @@ P0:
     # restart, a lost build, an orphan left behind or one critical memory reading each fail it,
     # a reading never taken is NOT MEASURED (never a pass), and no build may reach a paid model
     - tests/soak/test_soak_harness.py
+    # ...and its rails: the scripted-engine overlay covers EVERY compose service that runs
+    # builds (derived, so a new one cannot be missed), enable/disable refuse during a heavy run,
+    # and the local owner signs in once per process
+    - tests/soak/test_soak_overlay_and_auth.py
     # The release is what it says (v1.5.0-v1.5.5 were tagged with every stamp at 1.4.0, so Helm
     # pulled 1.4.0 images): every stamp equals VERSION, the install pages pin it, and the chart,
     # packages and engine agree (scripts/version_stamps.py)

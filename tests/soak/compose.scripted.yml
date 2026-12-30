@@ -1,33 +1,122 @@
 # THE SCRIPTED ENGINE ON AN INSTALL, for the soak and the restart drills (tests/soak/soak.py).
 #
-# Layered over the install's own compose file; never part of an install:
+# GENERATED from scripts/install/community-compose.yml by tests/soak/soak_harness/overlay.py;
+# never edit by hand (test_soak_harness.py fails when it falls behind the compose file). Apply
+# and remove it with one command each, from any directory (refused while a heavy run holds
+# ~/boss-ops/heavy.lock):
 #
-#   BOSS_SOAK_FIXTURE=$PWD/tests/e2e/fixtures/complex-retail \
-#     docker compose -f <install>/scripts/install/community-compose.yml \
-#                    -f tests/soak/compose.scripted.yml up -d api worker
+#   python3 tests/soak/soak.py enable  [--install ~/boss]
+#   python3 tests/soak/soak.py disable [--install ~/boss]
 #
-# and to put the install back afterwards, the same command without the second -f.
-#
-# BOSS_SCRIPTED_ENGINE=1 makes the scripted conformance engine (services/scripted_engine.py)
-# available; a build asks for it with model_config {"default": "scripted"}, so builds nobody
-# started with that still run on the install's own engine. The fixture is the complex-app gate's
-# monorepo (store/ and its plan, design.txt), mounted read-only.
+# EVERY service that can run a build or an agent turn (api, build-runner, worker, runner) gets
+# BOSS_SCRIPTED_ENGINE=1 with the complex-retail fixture mounted read-only, BOSS_PROVIDER_LOCK
+# scripted, every model credential blanked and an empty tmpfs over each coding CLI's home, so no
+# key and no subscription login is reachable; every other holder of a model key (model-gateway) has
+# its keys blanked. Builds the soak starts also ask for model_config {"default": "scripted"}.
 services:
   api:
     environment:
-      BOSS_SCRIPTED_ENGINE: "1"
+      BOSS_SCRIPTED_ENGINE: '1'
       BOSS_SCRIPTED_FIXTURE: /opt/boss-soak/fixture/store
       BOSS_SCRIPTED_DESIGN: /opt/boss-soak/fixture/design.txt
-      BOSS_SCRIPTED_APP_DIR: ""
-      BOSS_SCRIPTED_FAULTS: ""
+      BOSS_SCRIPTED_APP_DIR: ''
+      BOSS_SCRIPTED_FAULTS: ''
+      BOSS_PROVIDER_LOCK: scripted
+      ANTHROPIC_API_KEY: ''
+      AZURE_OPENAI_API_KEY: ''
+      AZURE_OPENAI_ENDPOINT: ''
+      CLAUDE_CODE_OAUTH_TOKEN: ''
+      CODEX_AUTH_JSON: ''
+      GOOGLE_API_KEY: ''
+      OPENAI_API_KEY: ''
+      OPENROUTER_API_KEY: ''
+      XAI_API_KEY: ''
     volumes:
-      - ${BOSS_SOAK_FIXTURE:?set BOSS_SOAK_FIXTURE to tests/e2e/fixtures/complex-retail}:/opt/boss-soak/fixture:ro
+    - ${BOSS_SOAK_FIXTURE:?set BOSS_SOAK_FIXTURE to tests/e2e/fixtures/complex-retail}:/opt/boss-soak/fixture:ro
+    - type: tmpfs
+      target: /home/boss/.claude
+    - type: tmpfs
+      target: /home/boss/.codex
+    - type: tmpfs
+      target: /home/boss/.grok
+  build-runner:
+    environment:
+      BOSS_SCRIPTED_ENGINE: '1'
+      BOSS_SCRIPTED_FIXTURE: /opt/boss-soak/fixture/store
+      BOSS_SCRIPTED_DESIGN: /opt/boss-soak/fixture/design.txt
+      BOSS_SCRIPTED_APP_DIR: ''
+      BOSS_SCRIPTED_FAULTS: ''
+      BOSS_PROVIDER_LOCK: scripted
+      ANTHROPIC_API_KEY: ''
+      AZURE_OPENAI_API_KEY: ''
+      AZURE_OPENAI_ENDPOINT: ''
+      CLAUDE_CODE_OAUTH_TOKEN: ''
+      CODEX_AUTH_JSON: ''
+      GOOGLE_API_KEY: ''
+      OPENAI_API_KEY: ''
+      OPENROUTER_API_KEY: ''
+      XAI_API_KEY: ''
+    volumes:
+    - ${BOSS_SOAK_FIXTURE:?set BOSS_SOAK_FIXTURE to tests/e2e/fixtures/complex-retail}:/opt/boss-soak/fixture:ro
+    - type: tmpfs
+      target: /home/boss/.claude
+    - type: tmpfs
+      target: /home/boss/.codex
+    - type: tmpfs
+      target: /home/boss/.grok
   worker:
     environment:
-      BOSS_SCRIPTED_ENGINE: "1"
+      BOSS_SCRIPTED_ENGINE: '1'
       BOSS_SCRIPTED_FIXTURE: /opt/boss-soak/fixture/store
       BOSS_SCRIPTED_DESIGN: /opt/boss-soak/fixture/design.txt
-      BOSS_SCRIPTED_APP_DIR: ""
-      BOSS_SCRIPTED_FAULTS: ""
+      BOSS_SCRIPTED_APP_DIR: ''
+      BOSS_SCRIPTED_FAULTS: ''
+      BOSS_PROVIDER_LOCK: scripted
+      ANTHROPIC_API_KEY: ''
+      AZURE_OPENAI_API_KEY: ''
+      AZURE_OPENAI_ENDPOINT: ''
+      CLAUDE_CODE_OAUTH_TOKEN: ''
+      CODEX_AUTH_JSON: ''
+      GOOGLE_API_KEY: ''
+      OPENAI_API_KEY: ''
+      OPENROUTER_API_KEY: ''
+      XAI_API_KEY: ''
     volumes:
-      - ${BOSS_SOAK_FIXTURE:?set BOSS_SOAK_FIXTURE to tests/e2e/fixtures/complex-retail}:/opt/boss-soak/fixture:ro
+    - ${BOSS_SOAK_FIXTURE:?set BOSS_SOAK_FIXTURE to tests/e2e/fixtures/complex-retail}:/opt/boss-soak/fixture:ro
+    - type: tmpfs
+      target: /home/boss/.claude
+    - type: tmpfs
+      target: /home/boss/.codex
+    - type: tmpfs
+      target: /home/boss/.grok
+  runner:
+    environment:
+      BOSS_SCRIPTED_ENGINE: '1'
+      BOSS_SCRIPTED_FIXTURE: /opt/boss-soak/fixture/store
+      BOSS_SCRIPTED_DESIGN: /opt/boss-soak/fixture/design.txt
+      BOSS_SCRIPTED_APP_DIR: ''
+      BOSS_SCRIPTED_FAULTS: ''
+      BOSS_PROVIDER_LOCK: scripted
+      ANTHROPIC_API_KEY: ''
+      AZURE_OPENAI_API_KEY: ''
+      AZURE_OPENAI_ENDPOINT: ''
+      CLAUDE_CODE_OAUTH_TOKEN: ''
+      CODEX_AUTH_JSON: ''
+      GOOGLE_API_KEY: ''
+      OPENAI_API_KEY: ''
+      OPENROUTER_API_KEY: ''
+      XAI_API_KEY: ''
+    volumes:
+    - ${BOSS_SOAK_FIXTURE:?set BOSS_SOAK_FIXTURE to tests/e2e/fixtures/complex-retail}:/opt/boss-soak/fixture:ro
+    - type: tmpfs
+      target: /home/boss/.claude
+    - type: tmpfs
+      target: /home/boss/.codex
+    - type: tmpfs
+      target: /home/boss/.grok
+  model-gateway:
+    environment:
+      ANTHROPIC_API_KEY: ''
+      AZURE_OPENAI_API_KEY: ''
+      AZURE_OPENAI_ENDPOINT: ''
+      OPENAI_API_KEY: ''
