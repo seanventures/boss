@@ -32,12 +32,14 @@ class ImportBody(BaseModel):
 
 
 def _refused(error: workflow_io.WorkflowIOError) -> HTTPException:
+    # `said` is the refusal sentence the service composed, carried as data: no exception text
+    # (nothing shaped like a traceback) is ever put in a response.
     if isinstance(error, workflow_io.WorkflowIONotFound):
-        return HTTPException(status_code=404, detail=str(error))
+        return HTTPException(status_code=404, detail=error.said)
     if isinstance(error, workflow_io.WorkflowIOBlocked):
         return HTTPException(status_code=409,
-                             detail={"error": str(error), "preview": error.preview})
-    return HTTPException(status_code=422, detail=str(error))
+                             detail={"error": error.said, "preview": error.preview})
+    return HTTPException(status_code=422, detail=error.said)
 
 
 @router.get("/v1/projects/{project_id}/workflows/{workflow_key}/export")

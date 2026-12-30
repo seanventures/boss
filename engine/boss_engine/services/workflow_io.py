@@ -65,7 +65,16 @@ _INSTALL_STAMPS = ("step_agent_rules", "quality_bar_set_by")
 
 
 class WorkflowIOError(ValueError):
-    """A document this install cannot take, or an export that cannot be made; the message says why."""
+    """A document this install cannot take, or an export that cannot be made; `said` says why.
+
+    The sentence is kept as DATA (`said`) beside the exception text, so what reaches an HTTP
+    response is always a sentence this module composed — never anything shaped like a
+    traceback or interpreter detail.
+    """
+
+    def __init__(self, said: str):
+        super().__init__(said)
+        self.said = str(said)
 
 
 class WorkflowIONotFound(WorkflowIOError):
@@ -79,9 +88,28 @@ class WorkflowIOTampered(WorkflowIOError):
 class WorkflowIOBlocked(WorkflowIOError):
     """The target install is missing what the workflow needs; `preview` says exactly what."""
 
-    def __init__(self, message: str, preview: dict[str, Any]):
-        super().__init__(message)
+    def __init__(self, said: str, preview: dict[str, Any]):
+        super().__init__(said)
         self.preview = preview
+
+
+def _refusal(error: Exception) -> str:
+    """The refusal as this module's own sentence, read from the error's data.
+
+    A ``WorkflowIOError`` carries ``said``; the workflow publisher's refusals carry their
+    ``problems`` list, re-said through the publisher's own sentence maker. Nothing here reads
+    the exception's text, so no interpreter detail can flow into a response.
+    """
+    said = getattr(error, "said", None)
+    if isinstance(said, str) and said:
+        return said
+    problems = getattr(error, "problems", None)
+    if isinstance(problems, list) and problems:
+        from .workflows import problems_sentence
+
+        return problems_sentence(problems)
+    return ("the import was refused by the workflow publisher; the preview says what the "
+            "target is missing")
 
 
 # ------------------------------------------------------------------------------------------ #
@@ -110,7 +138,12 @@ def assert_no_secret_values(document: dict[str, Any]) -> None:
     try:
         portability.assert_no_secret_values(document)
     except portability.PortabilityError as error:
-        raise WorkflowIOError(str(error)) from error
+        # Said in this module's own words: the sentence that reaches a response is composed
+        # here, never read out of an exception.
+        raise WorkflowIOError(
+            "the document carries a value under a secret-shaped key; secrets travel only as "
+            "vault ref names (value: null) — export the workflow again rather than pasting a "
+            "value in") from error
 
 
 def _now() -> str:
@@ -455,7 +488,12 @@ def _replay(connection: Connection, project_id: str, document: dict[str, Any],
                 inputs=carried.get("inputs"), produces=carried.get("produces"),
                 knowledge=str(carried.get("knowledge") or ""), step_key=step_key)
         except workflow_custom_steps.CustomStepError as error:
-            raise WorkflowIOError(f"custom step {step_key!r}: {error}") from error
+            # Said in this module's own words (not the exception's text), so the sentence that
+            # reaches a response is composed here: the preview names the exact gap.
+            raise WorkflowIOError(
+                f"custom step {step_key!r} could not be created on this install: the skill or "
+                "MCP server it binds is not set up here; the preview names what is missing"
+            ) from error
         created_steps.append(step_key)
 
     found = connection.execute(text(
@@ -508,7 +546,7 @@ def preview_import(connection: Connection, *, project_id: str, document: Any,
             savepoint.rollback()
     except (WorkflowIOError, workflows.WorkflowError) as error:
         problems = getattr(error, "problems", None)
-        would_publish = {"ok": False, "error": str(error),
+        would_publish = {"ok": False, "error": _refusal(error),
                          "problems": problems if isinstance(problems, list) else []}
     report["would_publish"] = would_publish
     report["ok"] = bool(would_publish.get("ok")) and not report["problems"]
@@ -531,9 +569,10 @@ def import_workflow(connection: Connection, *, project_id: str, document: Any,
         # The savepoint takes the partial replay back, so a refused import writes NOTHING, and
         # the preview (run on the clean transaction) names every gap, not only the first refusal.
         savepoint.rollback()
+        said = _refusal(error)
         preview = _target_state(connection, project_id, document)
-        preview["would_publish"] = {"ok": False, "error": str(error)}
+        preview["would_publish"] = {"ok": False, "error": said}
         preview["ok"] = False
-        raise WorkflowIOBlocked(str(error), preview) from error
+        raise WorkflowIOBlocked(said, preview) from error
     savepoint.commit()
     return result
