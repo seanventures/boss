@@ -358,6 +358,11 @@ def mount_platform_routers(app: FastAPI) -> None:
     from .portability import router as portability_router
 
     app.include_router(portability_router)
+    # G2 — one workflow as a portable boss-workflow.v1 document (roles by key, secrets as
+    # vault ref names, checksum; import preview, idempotent import)
+    from .workflow_io import router as workflow_io_router
+
+    app.include_router(workflow_io_router)
     # Validation and review (SPEC docs/design/validation-review §3): overrides + re-runs
     from .validation_review import router as validation_review_router
 
