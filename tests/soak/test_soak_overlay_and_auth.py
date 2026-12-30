@@ -247,11 +247,11 @@ def fake_boss():
     srv.shutdown()
 
 
-def _accounts(tmp_path: Path, monkeypatch, mode=0o600) -> Path:
+def _accounts(tmp_path: Path, monkeypatch) -> Path:
     f = tmp_path / "seed-accounts.json"
     f.write_text(json.dumps({"people": [{"role": "owner", "email": "owner@example.test",
                                          "password": "pw-NEVER-PRINTED", "totp_secret": SECRET}]}))
-    os.chmod(f, mode)
+    os.chmod(f, 0o600)
     monkeypatch.setenv("BOSS_SOAK_ACCOUNTS_FILE", str(f))
     return f
 
@@ -284,12 +284,17 @@ def test_a_lost_session_is_not_signed_in_again(fake_boss, tmp_path, monkeypatch)
 
 def test_owner_credentials_go_to_localhost_only_and_need_a_private_file(fake_boss, tmp_path,
                                                                         monkeypatch):
+    from soak_harness import api as api_mod
     from soak_harness.api import Api
 
-    _accounts(tmp_path, monkeypatch, mode=0o640)
+    assert api_mod.is_private(0o100600) and not api_mod.is_private(0o100640)
+    assert not api_mod.is_private(0o100604)
+    real = api_mod.is_private
+    _accounts(tmp_path, monkeypatch)
+    monkeypatch.setattr(api_mod, "is_private", lambda mode: False)   # as a group-readable file
     api = Api(fake_boss)
     assert api.mode == "anonymous" and "chmod 600" in api.auth_error and FakeBoss.logins == 0
-    _accounts(tmp_path, monkeypatch)
+    monkeypatch.setattr(api_mod, "is_private", real)
     remote = Api("http://127.0.0.1.example.invalid:9")
     assert "localhost only" in remote.auth_error and remote.mode == "anonymous"
     assert FakeBoss.logins == 0

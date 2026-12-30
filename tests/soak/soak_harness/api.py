@@ -207,6 +207,11 @@ def totp(secret_b32: str, step: int) -> str:
     return f"{(struct.unpack('>I', digest[o:o + 4])[0] & 0x7FFFFFFF) % 1_000_000:06d}"
 
 
+def is_private(mode: int) -> bool:
+    """Only its owner can read or write it (0600 or tighter)."""
+    return not mode & 0o077
+
+
 def _localhost(url: str) -> bool:
     host = (urlparse.urlparse(url).hostname or "").lower()
     return host in ("localhost", "127.0.0.1", "::1")
@@ -226,7 +231,7 @@ class OwnerSession:
 
     # the account, read when needed and never kept in a field a repr could show
     def _owner(self) -> dict[str, Any]:
-        if self.accounts.stat().st_mode & 0o077:
+        if not is_private(self.accounts.stat().st_mode):
             raise AuthError(f"{self.accounts} is readable by others; chmod 600 it first")
         text = self.accounts.read_text()
         doc = json.loads(text[text.index("{"):])
