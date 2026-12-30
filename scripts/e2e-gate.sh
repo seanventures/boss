@@ -32,7 +32,7 @@
 #       (scripts/install/compose_files.sh): BOSS's seccomp profile, plus AppArmor `boss-engine`
 #       (loaded on the host first: scripts/sandbox/load_apparmor.sh). The enterprise lane
 #       (scripts/enterprise-lane.sh) runs both tiers this way. Default: Docker's own profiles.
-#   --enterprise-env FILE  (plumbing, engines) give the gate the company network an install's .env
+#   --enterprise-env FILE  give the gate containers the company network an install's .env
 #       names: the package mirrors, the outbound proxy and the extra CA (docs/community/
 #       ENTERPRISE_NETWORK.md). Only those settings are read; nothing else in FILE is used. Without
 #       it, a box whose only way out is a proxy fails the gate's dependency installs.
@@ -295,11 +295,15 @@ if [ "$TIER" = onboarding_chain ]; then
   [ -n "$WORKER_IMAGE" ] || WORKER_IMAGE="boss-community-worker:boss-community"
   docker volume create --label boss-e2egate=1 "$GATE-work" >/dev/null
   docker run --rm --entrypoint "" -u 0:0 -v "$GATE-work":/w "$IMAGE" chown boss:boss /w
+  # The worker runs the jobs that fetch dependencies (a sandboxed build's npm, pip, git), so on
+  # a box whose only way out is the enterprise proxy it needs the same network block and CA the
+  # gate container gets; with-extra-ca is a no-op when none is given.
   docker run -d --name "$GATE-worker" --network "$NET" --label boss-e2egate=1 --init \
+    ${ENTERPRISE[@]+"${ENTERPRISE[@]}"} \
     -e PYTHONPATH=/boss:/boss/engine -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONUNBUFFERED=1 \
     -e BOSS_SANDBOX_ISOLATION=required \
     -v "$BOSS_ROOT":/boss:ro ${MASK_ENV[@]+"${MASK_ENV[@]}"} -v "$GATE-work":/tmp/boss-onboarding \
-    "$WORKER_IMAGE" sh -c 'until [ -f /tmp/boss-onboarding/worker.env.ready ]; do sleep 1; done
+    "$WORKER_IMAGE" ${ENTRY[@]+"${ENTRY[@]}"} sh -c 'until [ -f /tmp/boss-onboarding/worker.env.ready ]; do sleep 1; done
       . /tmp/boss-onboarding/worker.env.ready; cd /boss; exec python -m apps.worker.boss_worker.main' \
     >/dev/null || { echo "e2e-gate: could not start the worker container" >&2; exit 2; }
   RUNMODE=(--cap-add NET_ADMIN -u 0:0 --init -e BOSS_SANDBOX_NETWORK=enforce

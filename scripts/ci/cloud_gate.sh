@@ -9,8 +9,11 @@
 #     jobs run: engine, api, worker, scripts, tools, runner, and web — the PR's OWN tiers.yaml
 #     and known-failures baselines judge it, as CI's would);
 #   * the end-to-end gate tiers (scripts/e2e-gate.sh): plumbing, engines, onboarding_chain and
-#     complex_app — the PR's checkout under test, in a throwaway container of the local
-#     install's images, on the scripted engine (no model, no spend).
+#     complex_app — the PR's checkout under test (--boss-root / --under-test), in a throwaway
+#     container of the local install's images, on the scripted engine (no model, no spend).
+#     The HARNESS (e2e-gate.sh and tests/e2e/gate) is THIS checkout's, like the operator's
+#     merge gate running from the operator's own checkout: the gate's machinery is pinned,
+#     the PR's BOSS is what it judges.
 #
 # Last line on stdout, always:
 #   PASS <pr> <sha>
@@ -26,8 +29,9 @@
 #   TEST_TIER_DB_PREFIX   test databases for this gate run (default boss_test_gate)
 #   BOSS_GATE_OUT         where run logs go (default: a fresh mktemp -d)
 #   BOSS_GATE_ENTERPRISE_ENV  an install .env whose enterprise-network block (proxy, extra CA,
-#                         mirrors) the e2e gate containers need on this machine; passed to the
-#                         tiers that take --enterprise-env (plumbing, engines)
+#                         mirrors) the e2e gate containers need on this machine; passed to
+#                         every e2e tier as --enterprise-env (a sandboxed build's npm install
+#                         inside onboarding_chain and complex_app needs the way out too)
 #   BOSS_GATE_ENV_BASELINE  tests THIS MACHINE cannot run (file prefixes, # comments), judged
 #                         against test-tier's failed.txt; default: cloud_gate_env_baseline.txt
 #                         next to this script. A failure matching the baseline is reported as
@@ -135,15 +139,22 @@ PY
 fi
 
 # ---- the end-to-end gate tiers, on the scripted engine ------------------------------------------
+# THIS checkout's harness, the PR's BOSS: e2e-gate.sh and the gate tests come from $ROOT (so the
+# gate's machinery — including the enterprise plumbing for the onboarding worker container — is
+# the gate's own, as the operator's merge gate runs from the operator's checkout), while the BOSS
+# under test is the PR worktree: --boss-root for the tiers that take it, --under-test for
+# onboarding_chain (which deliberately ignores --boss-root and tests the named checkout).
 for TIER in plumbing engines onboarding_chain complex_app; do
   wants "$TIER" || continue
-  EXTRA=()
-  case "$TIER" in plumbing|engines)
-    # On a machine behind a proxy / TLS inspection, the gate containers need the install's
-    # enterprise-network block (e2e-gate.sh --enterprise-env reads only that block).
-    [ -z "${BOSS_GATE_ENTERPRISE_ENV:-}" ] || EXTRA=(--enterprise-env "$BOSS_GATE_ENTERPRISE_ENV") ;;
-  esac
-  run_check "e2e $TIER" "$OUT/e2e-$TIER.log" scripts/e2e-gate.sh "$TIER" "${EXTRA[@]}" || true
+  if [ "$TIER" = onboarding_chain ]; then
+    EXTRA=(--under-test "$WT")
+  else
+    EXTRA=(--boss-root "$WT")
+  fi
+  # On a machine behind a proxy / TLS inspection, the gate containers need the install's
+  # enterprise-network block (e2e-gate.sh --enterprise-env reads only that block).
+  [ -z "${BOSS_GATE_ENTERPRISE_ENV:-}" ] || EXTRA+=(--enterprise-env "$BOSS_GATE_ENTERPRISE_ENV")
+  run_check "e2e $TIER" "$OUT/e2e-$TIER.log" "$ROOT/scripts/e2e-gate.sh" "$TIER" "${EXTRA[@]}" || true
 done
 
 if [ ${#REASONS[@]} -eq 0 ]; then
