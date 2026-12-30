@@ -736,6 +736,7 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["projects/{}/work", "project:read"],
   ["projects/{}/work/plan", "project:read"],
   ["projects/{}/work/{}/story", "project:read"],
+  ["projects/{}/workflows/{}/export", "workflow:read"],
   ["prompts", "agent:read"],
   ["provider-conformance", "infra:read"],
   ["provider-definitions", "model_provider:read"],
