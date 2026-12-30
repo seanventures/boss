@@ -157,6 +157,17 @@ boss_apt_diagnose() {
   [ -n "$via" ] || how=" directly"
   code="$(boss_http_status "$url" "$via")"
   case "$code" in 2??|3??) return 0 ;; esac
+  # No plain-http way out, but an https proxy that reaches the same mirror over https: the image
+  # build moves its Debian apt sources to https (scripts/install/build-network.sh), so the build
+  # gets its packages. Only without a plain-http proxy: with one set, the operator chose it.
+  if [ -z "$http_proxy_setting" ] && [ -z "$(boss_docker_client_http_proxy)" ] && [ -n "$https_proxy_setting" ]; then
+    local url_https="https://${url#*://}"
+    case "$(boss_http_status "$url_https" "$https_proxy_setting")" in
+      2??|3??)
+        printf '  • Plain http cannot reach %s from here; the image build fetches Debian packages over https through BOSS_UPSTREAM_PROXY instead.\n' "$host"
+        return 0 ;;
+    esac
+  fi
   if [ "$code" = 000 ]; then
     printf '\n  ✗ The image build installs Debian packages (gcc, git, curl) over plain http from %s, and this machine cannot reach it%s.\n' \
       "$host" "$how"

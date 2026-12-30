@@ -343,10 +343,12 @@ def forward_proxy():
 NO_ROUTE = "http://127.0.0.1:9/debian/dists/bookworm/InRelease"
 
 
-def _apt(tmp_path, http_proxy, https_proxy, url=NO_ROUTE):
+def _apt(tmp_path, http_proxy, https_proxy, url=NO_ROUTE, ca=None):
     env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
     env["DOCKER_CONFIG"] = str(tmp_path / "docker")          # no client proxies from this machine
     env["http_proxy"] = "http://127.0.0.1:9"                 # a shell proxy must not be used
+    if ca is not None:
+        env["CURL_CA_BUNDLE"] = str(ca)                      # the probe verifies TLS as always
     script = f'set -euo pipefail; . "{PREFLIGHT}"; boss_apt_diagnose "$1" "$2" "$3"'
     return subprocess.run(["bash", "-c", script, "-", http_proxy, https_proxy, url], env=env,
                           capture_output=True, text=True, timeout=60)
@@ -387,6 +389,142 @@ def test_the_docker_clients_own_http_proxy_counts(tmp_path, forward_proxy):
     (tmp_path / "docker").mkdir()
     (tmp_path / "docker" / "config.json").write_text(json.dumps({"proxies": {"default": {"httpProxy": proxy}}}))
     assert _apt(tmp_path, "", "").returncode == 0
+
+
+@pytest.fixture
+def connect_proxy():
+    """An https-only (CONNECT) proxy: it tunnels CONNECT and refuses a plain-http absolute-URI
+    request with 405 — the egress of a locked-down network or a cloud dev box."""
+    import socket
+
+    def pump(src, dst):
+        try:
+            while True:
+                data = src.recv(65536)
+                if not data:
+                    break
+                dst.sendall(data)
+        except OSError:
+            pass
+        finally:
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+    def handle(client):
+        try:
+            head = b""
+            while b"\r\n\r\n" not in head:
+                chunk = client.recv(65536)
+                if not chunk:
+                    return
+                head += chunk
+            line = head.split(b"\r\n", 1)[0].decode("latin-1")
+            if not line.startswith("CONNECT "):
+                client.sendall(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n")
+                return
+            host, _, port = line.split()[1].rpartition(":")
+            try:
+                upstream = socket.create_connection((host, int(port)), timeout=10)
+            except OSError:
+                client.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                return
+            client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            t = threading.Thread(target=pump, args=(client, upstream), daemon=True)
+            t.start()
+            pump(upstream, client)
+            t.join(timeout=10)
+            upstream.close()
+        except OSError:
+            pass
+        finally:
+            try:
+                client.close()
+            except OSError:
+                pass
+
+    server = socket.socket()
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(("127.0.0.1", 0))
+    server.listen(32)
+
+    def loop():
+        while True:
+            try:
+                client, _ = server.accept()
+            except OSError:
+                return
+            threading.Thread(target=handle, args=(client,), daemon=True).start()
+
+    threading.Thread(target=loop, daemon=True).start()
+    yield f"http://127.0.0.1:{server.getsockname()[1]}"
+    server.close()
+
+
+@pytest.fixture
+def tls_mirror(tmp_path):
+    """A mirror that answers only https, with its own CA — plain http to its port fails."""
+    if not shutil.which("openssl") or not shutil.which("curl"):
+        pytest.skip("openssl and curl are required")
+    run = lambda *a: subprocess.run(a, check=True, capture_output=True, timeout=60, cwd=tmp_path)  # noqa: E731
+    run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "mca.key",
+        "-out", "mca.pem", "-days", "1", "-subj", "/CN=Mirror Test Root",
+        "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+    run("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-keyout", "m.key", "-out", "m.csr",
+        "-subj", "/CN=localhost")
+    (tmp_path / "m.cnf").write_text("subjectAltName=DNS:localhost\n")
+    run("openssl", "x509", "-req", "-in", "m.csr", "-CA", "mca.pem", "-CAkey", "mca.key",
+        "-CAcreateserial", "-out", "m.pem", "-days", "1", "-extfile", "m.cnf")
+
+    class Mirror(http.server.BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_HEAD
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mirror)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(tmp_path / "m.pem", tmp_path / "m.key")
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield tmp_path / "mca.pem", server.server_port
+    server.shutdown()
+    server.server_close()
+
+
+def test_an_https_only_proxy_that_reaches_the_mirror_over_https_passes(tmp_path, connect_proxy, tls_mirror):
+    """A cloud box whose only way out is an https CONNECT proxy: plain http fails everywhere, the
+    same mirror answers over https through the proxy, so the check passes and says the build will
+    fetch Debian packages over https (which scripts/install/build-network.sh then does)."""
+    ca, port = tls_mirror
+    result = _apt(tmp_path, "", connect_proxy,
+                  url=f"http://localhost:{port}/debian/dists/bookworm/InRelease", ca=ca)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "over https" in result.stdout
+
+
+def test_an_https_only_proxy_that_reaches_nothing_still_refuses(tmp_path, connect_proxy):
+    result = _apt(tmp_path, "", connect_proxy)
+    assert result.returncode == 1
+    assert "Set BOSS_UPSTREAM_HTTP_PROXY" in result.stdout
+
+
+def test_a_docker_client_http_proxy_disables_the_https_fallback_pass(tmp_path, connect_proxy, tls_mirror):
+    """With a plain-http proxy configured anywhere (here Docker's own config.json), the operator
+    chose how plain http leaves the machine: a broken one is a finding, never silently bypassed."""
+    ca, port = tls_mirror
+    (tmp_path / "docker").mkdir()
+    (tmp_path / "docker" / "config.json").write_text(
+        json.dumps({"proxies": {"default": {"httpProxy": "http://127.0.0.1:9"}}}))
+    result = _apt(tmp_path, "", connect_proxy,
+                  url=f"http://localhost:{port}/debian/dists/bookworm/InRelease", ca=ca)
+    assert result.returncode == 1
 
 
 def test_the_installer_checks_the_mirror_before_the_build():

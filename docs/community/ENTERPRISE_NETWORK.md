@@ -169,6 +169,14 @@ way the build will reach it. If it does not, it stops and names the setting (whe
 `BOSS_UPSTREAM_PROXY` would reach it, it says to set `BOSS_UPSTREAM_HTTP_PROXY` to the same
 value). `BOSS_APT_PREFLIGHT=warn` lets the install go on anyway.
 
+On a network whose only way out is an https (CONNECT) proxy — many cloud dev boxes and
+locked-down egresses forward no plain http at all — nothing needs setting: when plain http
+cannot reach the mirror but `https://deb.debian.org` answers through `BOSS_UPSTREAM_PROXY`, the
+check passes and the image build fetches Debian packages from the same mirror over https
+(`scripts/install/build-network.sh` points apt there; signature checks are unchanged). This
+happens only when no plain-http proxy is set anywhere: with `BOSS_UPSTREAM_HTTP_PROXY` or a
+proxy in Docker's own `config.json`, the build uses what you chose.
+
 * Image builds get `HTTPS_PROXY`, `HTTP_PROXY` (when set) and `NO_PROXY` for every download step.
   The build command itself (the `docker` client, which fetches registry tokens for BuildKit) gets
   `HTTPS_PROXY` and `NO_PROXY` too: the Docker daemon's own proxy settings below do not cover it.
