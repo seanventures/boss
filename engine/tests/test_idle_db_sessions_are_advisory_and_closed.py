@@ -82,3 +82,28 @@ def test_the_idle_limit_can_be_turned_off(tmp_path, monkeypatch):
         c.execute(text("SELECT 1"))
     assert engine.pool.close_idle(time.monotonic() + 10 ** 6) == 0
     engine.dispose()
+
+
+def test_a_connection_held_across_a_slow_step_is_never_closed(tmp_path, monkeypatch):
+    """A build step, the gwlint or review stage, a session lock or a LISTEN waiter holds its
+    connection checked out for as long as it likes: sweeps far past the idle limit never close it,
+    and it works when the step ends. Only what was handed back to the pool is closed."""
+    monkeypatch.setenv("BOSS_DB_POOL_IDLE_SECONDS", "1")
+    engine = create_engine(f"sqlite:///{tmp_path / 'p.db'}", **db.pool_shape(3, 2))
+    step = engine.connect()                              # the slow step's own connection
+    step.execute(text("SELECT 1"))
+    raw = engine.raw_connection()                        # a LISTEN-style waiter (egress feeds)
+    later = time.monotonic() + 10 ** 6                   # every sweep from now on is "late"
+    for _ in range(5):
+        db.sweep_idle_pools(later)
+        assert engine.pool.close_idle(later) == 0
+    assert engine.pool.checkedout() == 2
+    assert step.execute(text("SELECT 2")).scalar() == 2, "the step's connection still works"
+    cur = raw.cursor()
+    cur.execute("SELECT 3")
+    assert cur.fetchone()[0] == 3
+    cur.close()
+    raw.close()
+    step.close()
+    assert engine.pool.close_idle(later) == 2, "handed back and idle: now closed"
+    engine.dispose()
