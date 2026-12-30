@@ -34772,6 +34772,7 @@ from .routers.identity_people import build_identity_people_router  # noqa: E402 
 from .routers.identity_sso import build_identity_sso_router  # noqa: E402  (identity S1)
 from .routers.identity_scim import build_identity_scim_router  # noqa: E402  (identity S1)
 from .routers.identity_admin import build_identity_admin_router  # noqa: E402  (identity S5)
+from .routers.identity_enterprise import build_identity_enterprise_router  # noqa: E402  (enterprise P1)
 from .routers.identity_agents import build_identity_agents_router  # noqa: E402  (identity S3)
 from .routers.identity_agents import install_consent_handler  # noqa: E402  (identity S3)
 from .routers.identity_github import build_identity_github_router  # noqa: E402  (Setup › Repo: GitHub)
@@ -34786,6 +34787,8 @@ app.include_router(build_identity_scim_router())
 # S5's audit log, policy, posture, legacy paths and shadow report; building it starts the shadow
 # ledger's flusher (not under pytest).
 app.include_router(build_identity_admin_router())
+# Enterprise basics (P1): audit CSV/evidence exports and the org data-residency setting.
+app.include_router(build_identity_enterprise_router())
 app.include_router(build_identity_agents_router())
 app.include_router(build_identity_github_router())
 # A covering grant is missing: a flat 409 {"error": "consent_required", ...} the console's consent
