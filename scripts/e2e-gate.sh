@@ -245,10 +245,15 @@ if [ -n "$ENT_ENV" ]; then
   done
   proxy="$(grep -m 1 '^BOSS_UPSTREAM_PROXY=' "$ENT_ENV" | cut -d= -f2- || true)"
   if [ -n "$proxy" ]; then
-    no_proxy="localhost,127.0.0.1,$PG"
+    no_proxy="localhost,127.0.0.1,$PG,$GATE"
     extra="$(grep -m 1 '^BOSS_UPSTREAM_NO_PROXY=' "$ENT_ENV" | cut -d= -f2- || true)"
     [ -z "$extra" ] || no_proxy="$no_proxy,$extra"
-    ENTERPRISE+=(-e "HTTPS_PROXY=$proxy" -e "https_proxy=$proxy" -e "NO_PROXY=$no_proxy" -e "no_proxy=$no_proxy")
+    # with-extra-ca REBUILDS NO_PROXY from its own service list + BOSS_UPSTREAM_NO_PROXY when
+    # BOSS_UPSTREAM_PROXY is set, clobbering a plain -e NO_PROXY. The gate's throwaway names
+    # ($GATE is the worker's control plane, $PG its Postgres) must survive that rebuild, or the
+    # worker's own polls leave through the company proxy and die (first proxy-only-box run).
+    ENTERPRISE+=(-e "HTTPS_PROXY=$proxy" -e "https_proxy=$proxy" -e "NO_PROXY=$no_proxy" -e "no_proxy=$no_proxy"
+                 -e "BOSS_UPSTREAM_NO_PROXY=${extra:+$extra,}$PG,$GATE")
   fi
   ca="$(grep -m 1 '^BOSS_EXTRA_CA_FILE=' "$ENT_ENV" | cut -d= -f2- || true)"
   if [ -n "$ca" ] && [ -s "$ca" ]; then
@@ -311,6 +316,10 @@ if [ "$TIER" = onboarding_chain ]; then
            -e BOSS_ONBOARDING_WORKER=container -e "BOSS_ONBOARDING_API_HOST=$GATE"
            -e "BOSS_ONBOARDING_IMAGE=$IMAGE" -e "BOSS_ONBOARDING_WORKER_IMAGE=$WORKER_IMAGE"
            -e "BOSS_ONBOARDING_STEPS=${ONB_STEPS:-1,2,3,4,5}" -e "BOSS_ONBOARDING_KNOWN=$ONB_KNOWN")
+  # A slower box finishes the same work later, not differently: the caller may give each
+  # workflow run more time than the default 180 s before the harness calls it stuck.
+  [ -z "${BOSS_ONBOARDING_RUN_TIMEOUT_S:-}" ] ||
+    RUNMODE+=(-e "BOSS_ONBOARDING_RUN_TIMEOUT_S=$BOSS_ONBOARDING_RUN_TIMEOUT_S")
 fi
 docker run --name "$GATE" --network "$NET" --label boss-e2egate=1 ${SECURITY[@]+"${SECURITY[@]}"} ${ENTERPRISE[@]+"${ENTERPRISE[@]}"} \
   "${RUNMODE[@]}" -w /tmp --env-file "$WORK/gate.env" \

@@ -154,7 +154,10 @@ for TIER in plumbing engines onboarding_chain complex_app; do
   # On a machine behind a proxy / TLS inspection, the gate containers need the install's
   # enterprise-network block (e2e-gate.sh --enterprise-env reads only that block).
   [ -z "${BOSS_GATE_ENTERPRISE_ENV:-}" ] || EXTRA+=(--enterprise-env "$BOSS_GATE_ENTERPRISE_ENV")
-  run_check "e2e $TIER" "$OUT/e2e-$TIER.log" "$ROOT/scripts/e2e-gate.sh" "$TIER" "${EXTRA[@]}" || true
+  # A cloud box is slower than the operator's machine, not different: give each onboarding
+  # workflow run more time than the harness default before it is called stuck (overridable).
+  BOSS_ONBOARDING_RUN_TIMEOUT_S="${BOSS_ONBOARDING_RUN_TIMEOUT_S:-420}" \
+    run_check "e2e $TIER" "$OUT/e2e-$TIER.log" "$ROOT/scripts/e2e-gate.sh" "$TIER" "${EXTRA[@]}" || true
 done
 
 if [ ${#REASONS[@]} -eq 0 ]; then
