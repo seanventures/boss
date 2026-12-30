@@ -169,17 +169,39 @@ def _install(tmp_path: Path) -> Path:
     return inst
 
 
+def _compose_config(args: list[str], ignore_overlay: bool = False) -> str:
+    """What `docker compose config --format json` answers for these -f files: services' volumes
+    merged by target, the later file winning (long syntax throughout)."""
+    files = [args[i + 1] for i, a in enumerate(args) if a == "-f"]
+    if ignore_overlay:
+        files = files[:1]
+    merged: dict = {}
+    for f in files:
+        doc = yaml.safe_load(Path(f).read_text()) or {}
+        for name, svc in (doc.get("services") or {}).items():
+            by = merged.setdefault(name, {})
+            for v in (svc or {}).get("volumes") or []:
+                if isinstance(v, str):
+                    src, tgt = v.split(":")[:2]
+                    v = {"type": "bind" if src.startswith(("/", ".", "$")) else "volume",
+                         "source": src, "target": tgt}
+                by[v["target"]] = v
+    return json.dumps({"services": {n: {"volumes": list(v.values())} for n, v in merged.items()}})
+
+
 class Recorder:
-    def __init__(self, idle=True):
+    def __init__(self, idle=True, ignore_overlay=False):
         self.calls: list[dict] = []
         self.idle = idle
+        self.ignore_overlay = ignore_overlay
 
     def __call__(self, args, **kw):
         self.calls.append({"args": list(args), "env": dict(kw.get("env") or {})})
+        out = _compose_config(list(args), self.ignore_overlay) if "config" in args else ""
 
         class Done:
             returncode = 0 if (self.idle or "status" not in args) else 1
-            stdout = stderr = ""
+            stdout, stderr = out, ""
         return Done()
 
 
@@ -198,9 +220,10 @@ def test_enable_runs_compose_the_install_way_from_any_directory(tmp_path, monkey
     monkeypatch.setattr(overlay.subprocess, "run", rec)
     printed: list[str] = []
     assert soak.toggle(True, inst, dry_run=True, out=printed.append) == 0
-    config = rec.calls[-1]
+    config = next(c for c in rec.calls if "config" in c["args"])
     args = config["args"]
-    assert args[:2] == ["docker", "compose"] and args[-2:] == ["config", "--quiet"]
+    assert args[:2] == ["docker", "compose"] and args[-3:] == ["config", "--format", "json"]
+    assert "[soak enable] compose config: every credential location is a read-only tmpfs" in printed
     assert args[args.index("--project-name") + 1] == "boss-community"
     assert args[args.index("--project-directory") + 1] == str(inst.resolve() / "scripts" / "install")
     assert args[args.index("--env-file") + 1] == str(inst.resolve() / ".env")
@@ -212,11 +235,46 @@ def test_enable_runs_compose_the_install_way_from_any_directory(tmp_path, monkey
     env = config["env"]
     assert "ANTHROPIC_API_KEY" not in env, "a shell key never reaches compose interpolation"
     assert env["BOSS_SOAK_FIXTURE"].endswith("tests/e2e/fixtures/complex-retail")
-    up = next(line for line in printed if " up -d " in line)
+    rm_at = next(i for i, line in enumerate(printed) if " rm --stop --force " in line)
+    up_at = next(i for i, line in enumerate(printed) if " up -d " in line)
+    assert rm_at < up_at, "containers are removed before they are created (no inherited volumes)"
+    assert " -v" not in printed[rm_at], "named volumes are kept"
+    assert not any(" up " in " ".join(c["args"]) or "rm" in c["args"] for c in rec.calls), \
+        "a dry run changes nothing"
+    up = printed[up_at]
     for svc in ("api", "worker", "build-runner", "model-gateway"):
         assert up.endswith(svc) or f" {svc} " in up, svc
     assert "runner (" in " ".join(printed) or "left alone: runner" in " ".join(printed)
     assert "NEVER-PRINTED" not in "\n".join(printed) and "from-the-shell" not in "\n".join(printed)
+
+
+def test_enable_refuses_when_composes_merged_config_does_not_mask(tmp_path, monkeypatch):
+    """The dry run asserts from compose's own answer, not from the overlay's text."""
+    import soak
+
+    inst = _install(tmp_path)
+    monkeypatch.setattr(docker, "services", lambda p: {"api": ["a"], "worker": ["w"]})
+    rec = Recorder(ignore_overlay=True)
+    monkeypatch.setattr(soak.subprocess, "run", rec)
+    monkeypatch.setattr(overlay.subprocess, "run", rec)
+    printed: list[str] = []
+    assert soak.toggle(True, inst, dry_run=True, out=printed.append) == 2
+    assert "api: /home/boss/.codex is a volume mount, not the masking tmpfs" in printed[-1]
+
+
+def test_enable_removes_then_creates_the_containers(tmp_path, monkeypatch):
+    import soak
+
+    inst = _install(tmp_path)
+    monkeypatch.setattr(docker, "services", lambda p: {"api": ["a"], "worker": ["w"]})
+    rec = Recorder()
+    monkeypatch.setattr(soak.subprocess, "run", rec)
+    monkeypatch.setattr(overlay.subprocess, "run", rec)
+    monkeypatch.setattr(soak, "wait_healthy", lambda c, t: [])
+    monkeypatch.setattr(soak.guard_mod, "check", lambda p, plan: {"ok": True, "problems": []})
+    assert soak.toggle(True, inst, out=lambda line: None) == 0
+    verbs = [c["args"][c["args"].index("--env-file") + 2] for c in rec.calls if "--env-file" in c["args"]]
+    assert verbs == ["config", "rm", "up"]
 
 
 def test_enable_and_disable_refuse_while_a_heavy_run_holds_the_lock(tmp_path, monkeypatch):

@@ -47,6 +47,14 @@ def check(project: str, p: dict[str, Any]) -> dict[str, Any]:
         for c in running.get(svc, []):
             st = docker.scripted_status(c)
             svc_def = (p.get("services") or {}).get(svc) or {}
+            if p.get("services"):
+                live = docker.mounts(c)
+                if live is None:
+                    problems.append(f"{c}: its mounts could not be read")
+                else:
+                    doc = {"services": {svc: svc_def}}
+                    problems += [f"{c}: " + m.split(": ", 1)[1] for m in
+                                 overlay.mask_problems({}, doc, [svc], root, live={svc: live})]
             acc = docker.model_access(c, p["names"], [overlay.user_home(svc_def, root)], logins)
             rows[c] = {"service": svc, "scripted_engine": st["engine"],
                        "fixture": st["fixture"], "design": st["design"], "model_access": acc}

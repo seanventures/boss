@@ -240,6 +240,25 @@ def scripted_status(container: str) -> dict[str, bool]:
             "fixture": fixture == "yes", "design": design == "yes"}
 
 
+def mounts(container: str) -> Optional[dict[str, dict[str, Any]]]:
+    """{target: {"type", "mode"}} of a container's ACTUAL mounts (tmpfs mode from HostConfig)."""
+    out = run(["docker", "inspect", container], timeout=20)
+    if not out:
+        return None
+    try:
+        c = json.loads(out)[0]
+    except (ValueError, IndexError):
+        return None
+    rows: dict[str, dict[str, Any]] = {}
+    for m in c.get("Mounts") or []:
+        rows[str(m.get("Destination"))] = {"type": m.get("Type"), "mode": None}
+    for m in (c.get("HostConfig") or {}).get("Mounts") or []:
+        row = rows.setdefault(str(m.get("Target")), {"type": m.get("Type"), "mode": None})
+        if m.get("Type") == "tmpfs":
+            row["mode"] = (m.get("TmpfsOptions") or {}).get("Mode")
+    return rows
+
+
 def services(project: str) -> dict[str, list[str]]:
     """{compose service: [its RUNNING container names]} for one compose project, by the labels
     compose sets (not by name, so a scaled or renamed container is not missed)."""
