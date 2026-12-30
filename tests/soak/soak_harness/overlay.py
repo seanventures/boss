@@ -9,14 +9,29 @@ service is classed from what it IS:
   EXECUTOR      it can run a build or an agent turn: its command is one of BOSS's build-host /
                 engine entrypoints, it runs on the api / worker / runner image, it mounts a coding
                 CLI's home, or it sets an engine selector. It gets the scripted engine, the
-                read-only fixture, the provider lock `scripted`, every model credential blanked
-                and an empty tmpfs over each CLI home (no subscription login is reachable).
+                read-only fixture, the provider lock `scripted`, every model credential blanked,
+                and its user's HOME masked by an empty tmpfs with every coding-CLI credential
+                location under it an empty READ-ONLY tmpfs (credential_dirs).
   KEY HOLDER    it holds a model credential (the model gateway): every one is blanked.
   OTHER         nothing.
 
 A service on an executor image that is NOT an executor must be named in NOT_EXECUTORS with the
 reason, so a new service is an executor until somebody says otherwise (and the self-test fails
 until the checked-in tests/soak/compose.scripted.yml covers it).
+
+WHY READ-ONLY. An empty, writable mask was not enough (2026-12-30, laptop): BOSS itself writes a
+connected CLI's login back from the secret store (cli_harness._authorise_from_file, the
+subscription keepalive's codex_login.refresh_if_due), so /home/boss/.codex/auth.json reappeared
+inside the fresh tmpfs. A root-owned 0555 tmpfs cannot be written by the uid BOSS runs as, so
+nothing restores a login into it, and the guard's check after `enable` proves the result.
+
+WHERE THE CREDENTIALS LIVE is derived, never kept by hand: the image's HOME (Dockerfile
+`HOME=`, or the service's own HOME), every compose mount under it, every *_HOME / *_CONFIG_DIR
+variable pointing under it, every coding CLI's `default_home` in the engine's CLI specs
+(engine/boss_engine/services/cli_harness.py). Everything else under HOME (~/.config/*, ~/.local/
+share/*, a new CLI's dot-dir) starts empty under the HOME tmpfs, which stays writable for caches
+and tools, and the guard searches ALL of HOME for a login file after `enable` and before every
+build, so a login that appears anywhere there still refuses the soak.
 
 Nothing here reads a credential's value: the compose file names variables, never their values.
 """
@@ -42,8 +57,7 @@ EXECUTOR_IMAGE = re.compile(r"boss-community-(api|worker|runner)\b")
 #: Environment a service sets only when it chooses or hosts an engine.
 ENGINE_ENV = frozenset({"BOSS_CODE_AGENT_ENGINE", "BOSS_LLM_ENGINE", "BOSS_CHAT_LLM_ENGINE",
                         "BOSS_BUILD_HOST", "CLAUDE_CONFIG_DIR", "BOSS_PROVIDER_LOCK"})
-#: The coding CLIs' homes, where a subscription login lives (subscription_shield._LOGIN_FILES).
-CLI_HOMES = ("/home/boss/.claude", "/home/boss/.codex", "/home/boss/.grok")
+#: A coding CLI's login file names (subscription_shield._LOGIN_FILES), searched for under HOME.
 LOGIN_FILES = ("auth.json", "credentials.json", ".credentials.json", "mcp_credentials.json")
 #: Services on an executor image that run no build and no agent turn, and why.
 NOT_EXECUTORS = {
@@ -53,6 +67,14 @@ NOT_EXECUTORS = {
 MODEL_ENV_EXTRA = frozenset({"AZURE_OPENAI_ENDPOINT"})
 #: A model credential: a provider's key or a CLI's login (never BOSS's own keys, BOSS_*).
 MODEL_ENV = re.compile(r"^(?!BOSS_)[A-Z0-9_]*(API_KEY|AUTH_JSON|OAUTH_TOKEN)$")
+
+#: Variables that name a CLI's home or config directory.
+HOME_VAR = re.compile(r"^[A-Z0-9_]*(_HOME|_CONFIG_DIR|_CONFIG_HOME|_DATA_HOME)$")
+FALLBACK_HOME = "/home/boss"
+#: tmpfs modes, as compose takes them (decimal): HOME stays usable (01777), a credential location
+#: is root-owned 0555, so the uid BOSS runs as cannot put a login back.
+HOME_MODE, LOCKED_MODE = 0o1777, 0o555
+ROOT = Path(__file__).resolve().parents[3]
 
 FIXTURE_TARGET = "/opt/boss-soak/fixture"
 FIXTURE_SOURCE = "${BOSS_SOAK_FIXTURE:?set BOSS_SOAK_FIXTURE to tests/e2e/fixtures/complex-retail}"
@@ -80,8 +102,9 @@ HEADER = """\
 #
 # EVERY service that can run a build or an agent turn ({executors}) gets
 # BOSS_SCRIPTED_ENGINE=1 with the complex-retail fixture mounted read-only, BOSS_PROVIDER_LOCK
-# scripted, every model credential blanked and an empty tmpfs over each coding CLI's home, so no
-# key and no subscription login is reachable; every other holder of a model key ({holders}) has
+# scripted, every model credential blanked, HOME masked by an empty tmpfs and every coding-CLI
+# credential location under it an empty READ-ONLY tmpfs (BOSS cannot restore a login into it), so
+# no key and no subscription login is reachable; every other holder of a model key ({holders}) has
 # its keys blanked. Builds the soak starts also ask for model_config {{"default": "scripted"}}.
 """
 
@@ -130,8 +153,8 @@ def executor_reasons(name: str, svc: dict[str, Any]) -> list[str]:
         reasons.append(f"runs {_module(svc)}")
     if EXECUTOR_IMAGE.search(str(svc.get("image") or "")) and name not in NOT_EXECUTORS:
         reasons.append("runs on an engine image")
-    if any(t in CLI_HOMES for t in _mount_targets(svc)):
-        reasons.append("mounts a coding CLI's home")
+    if any(t.startswith("/home/") for t in _mount_targets(svc)):
+        reasons.append("mounts into a user's home (a coding CLI's login)")
     sel = sorted(set(_env_names(svc)) & ENGINE_ENV)
     if sel:
         reasons.append("sets " + ", ".join(sel))
@@ -157,8 +180,63 @@ def classify(doc: dict[str, Any]) -> dict[str, Any]:
     return {"executors": executors, "key_holders": holders, "model_env": env}
 
 
-def generate(doc: dict[str, Any]) -> str:
-    """The overlay for this compose file, as YAML text (deterministic)."""
+def _env_map(svc: dict[str, Any]) -> dict[str, str]:
+    env = svc.get("environment") or {}
+    if isinstance(env, list):
+        return dict(str(e).split("=", 1) if "=" in str(e) else (str(e), "") for e in env)
+    return {str(k): "" if v is None else str(v) for k, v in env.items()}
+
+
+def image_home(root: Path = ROOT) -> str:
+    """The engine image's HOME, from its Dockerfile (`HOME=/home/boss`)."""
+    try:
+        m = re.search(r"\bHOME=(/[^\s\\]+)", (Path(root) / "Dockerfile.community").read_text())
+    except OSError:
+        m = None
+    return m.group(1) if m else FALLBACK_HOME
+
+
+def spec_homes(root: Path = ROOT) -> tuple[list[str], list[str]]:
+    """Every coding CLI's declared home (`default_home="~/.codex"`) and home variable
+    (`home_env="CODEX_HOME"`), from the engine's CLI specs."""
+    try:
+        text = (Path(root) / "engine" / "boss_engine" / "services" / "cli_harness.py").read_text()
+    except OSError:
+        return [], []
+    homes = sorted(set(re.findall(r'default_home="~/([^"]+)"', text)))
+    envs = sorted(set(re.findall(r'home_env="([A-Z0-9_]+)"', text)))
+    return homes, envs
+
+
+def user_home(svc: dict[str, Any], root: Path = ROOT) -> str:
+    home = _env_map(svc).get("HOME", "")
+    return home if home.startswith("/") and "$" not in home else image_home(root)
+
+
+def credential_dirs(svc: dict[str, Any], root: Path = ROOT) -> list[str]:
+    """Every place under this service's HOME a coding CLI keeps (or BOSS writes) a login."""
+    home = user_home(svc, root).rstrip("/")
+    under = lambda p: p.startswith(home + "/") and p != home  # noqa: E731
+    found = {t.rstrip("/") for t in _mount_targets(svc) if under(t.rstrip("/"))}
+    homes, home_vars = spec_homes(root)
+    env = _env_map(svc)
+    for name, value in env.items():
+        if (HOME_VAR.match(name) or name in home_vars) and value.startswith("/") and under(value):
+            found.add(value.rstrip("/"))
+    found |= {f"{home}/{h.strip('/')}" for h in homes}
+    return sorted(found)
+
+
+def masks(svc: dict[str, Any], root: Path = ROOT) -> list[dict[str, Any]]:
+    home = user_home(svc, root).rstrip("/")
+    return ([{"type": "tmpfs", "target": home, "tmpfs": {"mode": HOME_MODE}}]
+            + [{"type": "tmpfs", "target": d, "tmpfs": {"mode": LOCKED_MODE}}
+               for d in credential_dirs(svc, root)])
+
+
+def generate(doc: dict[str, Any], root: Path = ROOT) -> str:
+    """The overlay for this compose file, as YAML text (deterministic). `root` is the source tree
+    (this checkout, or the install) whose Dockerfile and CLI specs say where logins live."""
     cls = classify(doc)
     services: dict[str, Any] = {}
     every_key = sorted({k for keys in cls["model_env"].values() for k in keys} | MODEL_ENV_EXTRA)
@@ -166,7 +244,7 @@ def generate(doc: dict[str, Any]) -> str:
         environment = dict(SCRIPTED_ENV)
         environment.update({k: "" for k in every_key})
         volumes: list[Any] = [f"{FIXTURE_SOURCE}:{FIXTURE_TARGET}:ro"]
-        volumes += [{"type": "tmpfs", "target": h} for h in CLI_HOMES]
+        volumes += masks(doc["services"][name] or {}, root)
         services[name] = {"environment": environment, "volumes": volumes}
     for name in cls["key_holders"]:
         services[name] = {"environment": {k: "" for k in cls["model_env"][name]}}
@@ -175,7 +253,7 @@ def generate(doc: dict[str, Any]) -> str:
     return head + yaml.safe_dump({"services": services}, sort_keys=False, width=200)
 
 
-def covered(doc: dict[str, Any], overlay: dict[str, Any]) -> list[str]:
+def covered(doc: dict[str, Any], overlay: dict[str, Any], root: Path = ROOT) -> list[str]:
     """What the overlay misses for this compose file (empty: nothing)."""
     cls = classify(doc)
     services = (overlay or {}).get("services") or {}
@@ -189,9 +267,17 @@ def covered(doc: dict[str, Any], overlay: dict[str, Any]) -> list[str]:
             gaps.append(f"{name}: no BOSS_PROVIDER_LOCK=scripted")
         if not any(FIXTURE_TARGET in str(v) and str(v).endswith(":ro") for v in svc.get("volumes") or []):
             gaps.append(f"{name}: no read-only fixture mount")
-        tmpfs = {v.get("target") for v in svc.get("volumes") or [] if isinstance(v, dict)
-                 and v.get("type") == "tmpfs"}
-        gaps += [f"{name}: {h} not masked" for h in CLI_HOMES if h not in tmpfs]
+        tmpfs = {v.get("target"): (v.get("tmpfs") or {}).get("mode")
+                 for v in svc.get("volumes") or [] if isinstance(v, dict) and v.get("type") == "tmpfs"}
+        base = doc["services"][name] or {}
+        home = user_home(base, root).rstrip("/")
+        if home not in tmpfs:
+            gaps.append(f"{name}: HOME {home} not masked")
+        for d in credential_dirs(base, root):
+            if d not in tmpfs:
+                gaps.append(f"{name}: {d} not masked")
+            elif tmpfs[d] is None or int(tmpfs[d]) & 0o222:
+                gaps.append(f"{name}: {d} masked but writable (BOSS would restore a login into it)")
     for name, keys in cls["model_env"].items():
         env = (services.get(name) or {}).get("environment") or {}
         gaps += [f"{name}: {k} not blanked" for k in keys if env.get(k, None) != ""]

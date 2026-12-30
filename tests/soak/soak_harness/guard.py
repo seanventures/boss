@@ -26,23 +26,28 @@ def plan(install: Optional[Path]) -> dict[str, Any]:
     path = overlay.install_compose(install) if install else None
     if not (path and path.is_file()):
         path = REPO_COMPOSE
-    cls = overlay.classify(overlay.load(path))
+    doc = overlay.load(path)
+    cls = overlay.classify(doc)
     names = sorted({k for keys in cls["model_env"].values() for k in keys} | overlay.MODEL_ENV_EXTRA)
-    return {**cls, "compose": str(path), "names": names}
+    root = Path(install) if install and (Path(install) / "Dockerfile.community").is_file() else overlay.ROOT
+    return {**cls, "compose": str(path), "names": names, "root": str(root),
+            "services": {s: doc["services"][s] or {} for s in cls["executors"]}}
 
 
 def check(project: str, p: dict[str, Any]) -> dict[str, Any]:
     running = docker.services(project)
     problems: list[str] = []
     rows: dict[str, Any] = {}
-    homes, logins = list(overlay.CLI_HOMES), list(overlay.LOGIN_FILES)
+    logins = list(overlay.LOGIN_FILES)
+    root = Path(p.get("root") or overlay.ROOT)
     for svc in REQUIRED:
         if not running.get(svc):
             problems.append(f"{svc}: not running")
     for svc in p["executors"]:
         for c in running.get(svc, []):
             st = docker.scripted_status(c)
-            acc = docker.model_access(c, p["names"], homes, logins)
+            svc_def = (p.get("services") or {}).get(svc) or {}
+            acc = docker.model_access(c, p["names"], [overlay.user_home(svc_def, root)], logins)
             rows[c] = {"service": svc, "scripted_engine": st["engine"],
                        "fixture": st["fixture"], "design": st["design"], "model_access": acc}
             for k, label in (("engine", "BOSS_SCRIPTED_ENGINE"), ("fixture", "the fixture"),

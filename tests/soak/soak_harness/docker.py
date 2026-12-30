@@ -261,11 +261,15 @@ def model_probe(names: list[str], homes: list[str], login_files: list[str]) -> s
     """A shell script that prints, for a container, ONLY the names of the model variables that are
     set (never a value), the CLI login files that exist, and the provider lock (a harness name)."""
     names = [n for n in names if _NAME.match(n)]
-    paths = [f"{h}/{f}" for h in homes for f in login_files if _PATH.match(f"{h}/{f}")]
+    roots = [h for h in homes if _PATH.match(h)]
+    files = [f for f in login_files if re.match(r"^[A-Za-z0-9_.-]+$", f)]
     env = " ".join(names)
-    files = " ".join(paths)
+    # ANYWHERE under each root (HOME), not a list of CLI dirs: a login in a place nobody named
+    # is still found. Existence and non-empty only; never opened.
+    named = " -o ".join(f"-name {f}" for f in files) or "-name __none__"
     return (f'for n in {env}; do eval "v=\\${{$n:-}}"; [ -n "$v" ] && printf "env:%s\\n" "$n"; done; '
-            f'unset v; for f in {files}; do [ -s "$f" ] && printf "login:%s\\n" "$f"; done; '
+            f'unset v; for r in {" ".join(roots)}; do [ -d "$r" ] && find "$r" -maxdepth 6 '
+            f'-type f \\( {named} \\) -size +0 2>/dev/null | sed "s/^/login:/"; done; '
             'printf "lock:%s\\n" "${BOSS_PROVIDER_LOCK:-}"')
 
 

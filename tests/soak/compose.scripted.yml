@@ -10,8 +10,9 @@
 #
 # EVERY service that can run a build or an agent turn (api, build-runner, worker, runner) gets
 # BOSS_SCRIPTED_ENGINE=1 with the complex-retail fixture mounted read-only, BOSS_PROVIDER_LOCK
-# scripted, every model credential blanked and an empty tmpfs over each coding CLI's home, so no
-# key and no subscription login is reachable; every other holder of a model key (model-gateway) has
+# scripted, every model credential blanked, HOME masked by an empty tmpfs and every coding-CLI
+# credential location under it an empty READ-ONLY tmpfs (BOSS cannot restore a login into it), so
+# no key and no subscription login is reachable; every other holder of a model key (model-gateway) has
 # its keys blanked. Builds the soak starts also ask for model_config {"default": "scripted"}.
 services:
   api:
@@ -34,11 +35,21 @@ services:
     volumes:
     - ${BOSS_SOAK_FIXTURE:?set BOSS_SOAK_FIXTURE to tests/e2e/fixtures/complex-retail}:/opt/boss-soak/fixture:ro
     - type: tmpfs
+      target: /home/boss
+      tmpfs:
+        mode: 1023
+    - type: tmpfs
       target: /home/boss/.claude
+      tmpfs:
+        mode: 365
     - type: tmpfs
       target: /home/boss/.codex
+      tmpfs:
+        mode: 365
     - type: tmpfs
       target: /home/boss/.grok
+      tmpfs:
+        mode: 365
   build-runner:
     environment:
       BOSS_SCRIPTED_ENGINE: '1'
@@ -59,11 +70,21 @@ services:
     volumes:
     - ${BOSS_SOAK_FIXTURE:?set BOSS_SOAK_FIXTURE to tests/e2e/fixtures/complex-retail}:/opt/boss-soak/fixture:ro
     - type: tmpfs
+      target: /home/boss
+      tmpfs:
+        mode: 1023
+    - type: tmpfs
       target: /home/boss/.claude
+      tmpfs:
+        mode: 365
     - type: tmpfs
       target: /home/boss/.codex
+      tmpfs:
+        mode: 365
     - type: tmpfs
       target: /home/boss/.grok
+      tmpfs:
+        mode: 365
   worker:
     environment:
       BOSS_SCRIPTED_ENGINE: '1'
@@ -84,11 +105,21 @@ services:
     volumes:
     - ${BOSS_SOAK_FIXTURE:?set BOSS_SOAK_FIXTURE to tests/e2e/fixtures/complex-retail}:/opt/boss-soak/fixture:ro
     - type: tmpfs
+      target: /home/boss
+      tmpfs:
+        mode: 1023
+    - type: tmpfs
       target: /home/boss/.claude
+      tmpfs:
+        mode: 365
     - type: tmpfs
       target: /home/boss/.codex
+      tmpfs:
+        mode: 365
     - type: tmpfs
       target: /home/boss/.grok
+      tmpfs:
+        mode: 365
   runner:
     environment:
       BOSS_SCRIPTED_ENGINE: '1'
@@ -109,11 +140,21 @@ services:
     volumes:
     - ${BOSS_SOAK_FIXTURE:?set BOSS_SOAK_FIXTURE to tests/e2e/fixtures/complex-retail}:/opt/boss-soak/fixture:ro
     - type: tmpfs
+      target: /home/boss
+      tmpfs:
+        mode: 1023
+    - type: tmpfs
       target: /home/boss/.claude
+      tmpfs:
+        mode: 365
     - type: tmpfs
       target: /home/boss/.codex
+      tmpfs:
+        mode: 365
     - type: tmpfs
       target: /home/boss/.grok
+      tmpfs:
+        mode: 365
   model-gateway:
     environment:
       ANTHROPIC_API_KEY: ''
