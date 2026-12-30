@@ -1371,6 +1371,12 @@ def sync_rotated_credential(spec: CliHarnessSpec, settings,
       store_version / store_updated_at — what the backend reports, when it can
     """
     out: dict = {"synced": False, "state": "no_file_route", "detail": "", "key": None}
+    from . import soak_mode
+
+    if soak_mode.paused("cli_harness.sync_rotated_credential"):
+        out.update(state="soak_mode", detail="soak mode: CLI logins are paused; the store is "
+                                             "left as it is")
+        return out
     if not (spec.auth_file_secret and spec.auth_file_name):
         out["detail"] = f"{spec.name} has no credential file that travels"
         return out
@@ -1894,7 +1900,15 @@ class GenericCliCodeAgent:
         With nothing stored, the file is all there is — that is an install where the operator
         signed the CLI in themselves, and overwriting it would be taking away the only
         credential they have.
+
+        SOAK MODE writes nothing (soak_mode.py): the CLI's home is masked for the soak, and a
+        failed restore must not be recorded against the operator's real login.
         """
+        from . import soak_mode
+
+        if soak_mode.paused("cli_harness._authorise_from_file"):
+            return {"authorised": None,
+                    "reason": "soak mode: CLI logins are paused; nothing was restored"}
         content = self._resolve_secret(self.spec.auth_file_secret)
         if not content:
             if cli_reports_signed_in:

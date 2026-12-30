@@ -77,10 +77,86 @@ def test_the_overlay_masks_logins_and_locks_the_provider():
     svc = yaml.safe_load(overlay.generate(overlay.load(COMPOSE)))["services"]["build-runner"]
     env = svc["environment"]
     assert env["BOSS_SCRIPTED_ENGINE"] == "1" and env["BOSS_PROVIDER_LOCK"] == "scripted"
+    assert env["BOSS_SOAK_PAUSE_CLI_LOGINS"] == "1", "the operator's real logins are left alone"
     assert env["ANTHROPIC_API_KEY"] == "" and env["CLAUDE_CODE_OAUTH_TOKEN"] == ""
     assert any(str(v).endswith("/opt/boss-soak/fixture:ro") for v in svc["volumes"])
-    assert {v["target"] for v in svc["volumes"] if isinstance(v, dict)} == set(overlay.CLI_HOMES)
+    tmpfs = {v["target"]: v["tmpfs"]["mode"] for v in svc["volumes"] if isinstance(v, dict)}
+    assert tmpfs["/home/boss"] == 0o1777
+    for d in ("/home/boss/.claude", "/home/boss/.codex", "/home/boss/.grok"):
+        assert tmpfs[d] == 0o555, d
     assert not any(k.startswith("BOSS_") and k.endswith("API_KEY") for k in env), "BOSS's own keys stay"
+
+
+# -- the CLI logins (2026-12-30: auth.json reappeared under a writable mask) ------------------- #
+
+def _merged(base: dict, over: dict) -> dict:
+    """Compose's merge of one service's volumes: by mount target, the later file wins."""
+    by_target = {}
+    for v in (base.get("volumes") or []) + (over.get("volumes") or []):
+        target = v["target"] if isinstance(v, dict) else str(v).split(":")[1]
+        by_target[target] = v
+    return by_target
+
+
+def test_a_codex_volume_is_replaced_by_a_read_only_mask():
+    """REPRODUCES THE LAPTOP REFUSAL. The compose file mounts ~/.codex as a named volume, and
+    BOSS writes a connected CLI's auth.json back into ~/.codex from the secret store. #657's mask
+    was an empty WRITABLE tmpfs, so the login came back; the mask must be read-only."""
+    doc = overlay.load(COMPOSE)
+    for name in ("api", "build-runner", "worker", "runner"):
+        base = doc["services"][name]
+        assert any(str(v).endswith(":/home/boss/.codex") for v in base["volumes"]), \
+            f"{name} mounts ~/.codex as a volume (the reproduction's premise)"
+        over = yaml.safe_load(overlay.generate(doc))["services"][name]
+        codex = _merged(base, over)["/home/boss/.codex"]
+        assert isinstance(codex, dict) and codex["type"] == "tmpfs", "the volume is not mounted"
+        assert not codex["tmpfs"]["mode"] & 0o222, "nothing can write auth.json into it"
+    old = yaml.safe_load(overlay.generate(doc))
+    for svc in old["services"].values():
+        for v in svc.get("volumes", []):
+            if isinstance(v, dict) and v["target"] == "/home/boss/.codex":
+                v.pop("tmpfs")                       # #657's mask: a writable tmpfs
+    gaps = overlay.covered(doc, old)
+    assert "build-runner: /home/boss/.codex masked but writable (BOSS would restore a login into it)" in gaps
+
+
+def test_every_engine_cli_home_and_compose_mount_is_masked_read_only():
+    """Derived, not listed: every coding CLI the engine declares (cli_harness default_home), every
+    compose mount under HOME and every *_HOME / *_CONFIG_DIR variable is a read-only mask."""
+    homes, _ = overlay.spec_homes()
+    assert {".claude", ".codex", ".grok"} <= set(homes)
+    doc = overlay.load(COMPOSE)
+    dirs = overlay.credential_dirs(doc["services"]["api"])
+    assert {f"/home/boss/{h}" for h in homes} <= set(dirs)
+    assert overlay.user_home(doc["services"]["api"]) == "/home/boss", "the Dockerfile's HOME"
+
+
+def test_a_new_cli_is_masked_without_editing_the_harness(tmp_path):
+    root = tmp_path / "src"
+    (root / "engine" / "boss_engine" / "services").mkdir(parents=True)
+    (root / "engine" / "boss_engine" / "services" / "cli_harness.py").write_text(
+        'X = Spec(home_env="NEWCLI_HOME", default_home="~/.newcli")\n')
+    (root / "Dockerfile.community").write_text("ENV HOME=/home/agent \\\n")
+    svc = {"environment": {"OTHER_CONFIG_DIR": "/home/agent/.other", "HOME": None},
+           "volumes": ["vol:/home/agent/.mounted", "x:/var/lib/boss/x"]}
+    assert overlay.credential_dirs(svc, root) == ["/home/agent/.mounted", "/home/agent/.newcli",
+                                                  "/home/agent/.other"]
+    assert overlay.masks(svc, root)[0] == {"type": "tmpfs", "target": "/home/agent",
+                                           "tmpfs": {"mode": 0o1777}}
+
+
+def test_the_guard_finds_a_login_anywhere_under_home(tmp_path):
+    import subprocess
+
+    home = tmp_path / "home"
+    (home / ".config" / "somecli").mkdir(parents=True)
+    (home / ".config" / "somecli" / "auth.json").write_text("{}")
+    (home / ".codex").mkdir()
+    (home / ".codex" / "auth.json").write_text("")        # empty: not a login
+    script = docker.model_probe([], [str(home)], list(overlay.LOGIN_FILES))
+    out = subprocess.run(["sh", "-c", script], capture_output=True, text=True,
+                         env={"PATH": os.environ["PATH"]}).stdout
+    assert docker.parse_model_probe(out)["logins"] == [str(home / ".config" / "somecli" / "auth.json")]
 
 
 # -- enable / disable ------------------------------------------------------------------------- #

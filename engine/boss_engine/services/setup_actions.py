@@ -982,8 +982,12 @@ def check_reason(result: dict[str, Any]) -> Optional[str]:
 def _record_model_check(connection: Connection, project_id: str, source_id: str,
                         result: dict[str, Any], actor: str, settings: Any = None) -> None:
     """Write a model check onto its source (or, for an install key, as an event)."""
+    from . import soak_mode
     from .core import emit_event
 
+    if soak_mode.paused("setup_actions._record_model_check"):
+        # A soak masks every CLI login; what a check sees then is not the operator's login.
+        return
     if result.get("state") == "paused_budget" or result.get("capacity_refused"):
         # Not a check: the budget refused to spend on it. Nothing is recorded, so the row keeps
         # what it last knew and reads "Paused · budget" exactly while the budget says so.

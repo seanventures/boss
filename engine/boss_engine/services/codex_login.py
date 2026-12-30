@@ -325,8 +325,12 @@ def refresh_if_due(min_valid: float = REFRESH_WINDOW_SECONDS, *, post: Optional[
     minus REFRESH_AGE_MARGIN_SECONDS: some codex builds refresh on last_refresh age alone, and a
     seeded copy must never cross that line looking "due" to the run itself.
 
-    Returns {"result": ...}: fresh, refreshed, failed, busy, absent, no_refresh_token.
-    Never raises for a refusal."""
+    Returns {"result": ...}: fresh, refreshed, failed, busy, absent, no_refresh_token,
+    soak_mode (paused while a soak runs: soak_mode.py). Never raises for a refusal."""
+    from . import soak_mode
+
+    if soak_mode.paused("codex_login.refresh_if_due"):
+        return {"result": "soak_mode"}
     clock = now or time.time
     if read_tokens(home) is None:
         return {"result": "absent"}

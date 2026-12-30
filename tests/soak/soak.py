@@ -355,8 +355,9 @@ def toggle(on: bool, install: Path, *, project: Optional[str] = None, fixture: O
         where = Path(tempfile.mkdtemp(prefix="boss-soak-")) if dry_run else install / ".boss"
         overlay_path = where / "soak-scripted.compose.yml"
         overlay_path.parent.mkdir(parents=True, exist_ok=True)
-        overlay_path.write_text(overlay.generate(doc))
-        gaps = overlay.covered(doc, overlay.load(overlay_path))
+        src = install if (install / "Dockerfile.community").is_file() else overlay.ROOT
+        overlay_path.write_text(overlay.generate(doc, src))
+        gaps = overlay.covered(doc, overlay.load(overlay_path), src)
         if gaps:
             out(f"[soak {verb}] REFUSED: the overlay misses {'; '.join(gaps)}")
             return 2
@@ -390,8 +391,7 @@ def toggle(on: bool, install: Path, *, project: Optional[str] = None, fixture: O
     if bad:
         out(f"[soak {verb}] FAILED: not healthy after {wait:.0f}s: {', '.join(bad)}")
         return 1
-    plan = {**cls, "compose": str(compose_file),
-            "names": sorted({k for keys in cls["model_env"].values() for k in keys} | overlay.MODEL_ENV_EXTRA)}
+    plan = guard_mod.plan(install)
     if on:
         verdict = guard_mod.check(project, plan)
         if not verdict["ok"]:
