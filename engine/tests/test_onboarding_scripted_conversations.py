@@ -86,6 +86,16 @@ class TestTheOverlayInterfaceFailsClosed:
                          "auditor": "Auditor"}
         assert [f["key"] for f in edited["fields"]] == ["amount"]
 
+    def test_a_non_mapping_entry_in_a_list_section_is_refused_by_name(self):
+        """A bare string in a list section used to merge, validate silent, and persist —
+        the fail-closed gap the review found. Every list section refuses it now."""
+        for section in ("roles", "teams", "fields", "forms", "integrations", "rules"):
+            merged = oa.merge_overlay(oa.empty_overlay(), {section: ["admin"]})
+            problems = oa.validate_overlay(merged)
+            assert any("must be a mapping with a 'key'" in p for p in problems), section
+        # And the valid setup still carries no such complaint.
+        assert oa.validate_overlay(oa.merge_overlay(oa.empty_overlay(), SETUP)) == []
+
     def test_dangling_references_are_refused(self):
         merged = oa.merge_overlay(oa.empty_overlay(), {
             "forms": [{"key": "intake", "title": "Intake", "fields": ["no_such_field"]}],
@@ -271,6 +281,28 @@ class TestGuidedSetup:
         assert overlay_artifacts(db) == []
         [record] = invocations(adapter, "onboarding.overlay.apply")
         assert "was not previewed" in record["result"]["problems"][0]
+
+
+@needs_db
+def test_a_non_mapping_entry_is_refused_at_preview_and_at_apply(db):
+    """The junk never lands however it arrives: preview says no, and an apply that skips the
+    preview and vouches for itself is still refused — nothing is written either way."""
+    from boss_engine.config import get_settings
+
+    bad = {"roles": ["admin"]}
+    preview = oa.preview_overlay_change(db, PROJECT, actor="test", changes=bad)
+    assert preview["ok"] is False and preview["preview_id"] is None
+    assert any("must be a mapping with a 'key'" in p for p in preview["problems"])
+    applied = oa.apply_overlay_change(db, get_settings(), PROJECT, actor="test", changes=bad,
+                                      preview_id=oa._preview_id(oa.current_overlay(db, PROJECT),
+                                                                bad), confirmed=True)
+    assert applied["ok"] is False and applied["applied"] is False
+    assert any("must be a mapping with a 'key'" in p for p in applied["problems"])
+    assert overlay_artifacts(db) == []
+    assert oa.current_overlay(db, PROJECT)["version"] == 0
+    # The same roads still accept a valid diff.
+    good = oa.preview_overlay_change(db, PROJECT, actor="test", changes=SETUP)
+    assert good["ok"] is True
 
 
 @needs_db

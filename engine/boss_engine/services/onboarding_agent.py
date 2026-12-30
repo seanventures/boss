@@ -133,6 +133,12 @@ def validate_overlay(overlay: Any) -> list[str]:
         if section in overlay and not isinstance(value, list):
             problems.append(f"'{section}' must be a list of entries with a 'key'.")
             continue
+        # FAIL CLOSED ON THE ENTRIES TOO: _entries/_keys skip a non-mapping, so without this
+        # line a bare string (e.g. roles: ["admin"]) would merge, validate silent, and persist.
+        for i, entry in enumerate(value or []):
+            if not isinstance(entry, Mapping):
+                problems.append(f"{section}: entry [{i}] must be a mapping with a 'key', not "
+                                f"{type(entry).__name__}.")
         keys = _keys(overlay, section)
         for key in keys:
             if not _KEY_RE.match(key):
