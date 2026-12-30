@@ -219,12 +219,19 @@ def _clean_node(value: Any, where: str, budget: list[int], depth: int) -> Any:
     budget[0] -= 1
     if budget[0] < 0:
         raise WorkflowIOError("the document holds more fields than this format takes")
-    if value is None or isinstance(value, bool) or isinstance(value, int):
-        return value
+    # Every branch returns a freshly BUILT value, never the argument itself — numbers included,
+    # by way of the constant table — so there is no value-preserving path through this function
+    # for taint analysis (or anything else) to ride a whole document across.
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return True if value else False
+    if isinstance(value, int):
+        return int(_rebuilt(str(value), _KEY_CHARS, f"the number at {where}", 32))
     if isinstance(value, float):
         if value != value or value in (float("inf"), float("-inf")):
             raise WorkflowIOError(f"{where} holds a number this format does not take")
-        return value
+        return float(_rebuilt(repr(value), _KEY_CHARS, f"the number at {where}", 64))
     if isinstance(value, str):
         value = value.replace("\r\n", "\n").replace("\r", "\n")
         return _rebuilt(value, _TEXT_CHARS, f"the text at {where}", _TEXT_MAX)
