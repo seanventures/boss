@@ -1,0 +1,33 @@
+# THE SCRIPTED ENGINE ON AN INSTALL, for the soak and the restart drills (tests/soak/soak.py).
+#
+# Layered over the install's own compose file; never part of an install:
+#
+#   BOSS_SOAK_FIXTURE=$PWD/tests/e2e/fixtures/complex-retail \
+#     docker compose -f <install>/scripts/install/community-compose.yml \
+#                    -f tests/soak/compose.scripted.yml up -d api worker
+#
+# and to put the install back afterwards, the same command without the second -f.
+#
+# BOSS_SCRIPTED_ENGINE=1 makes the scripted conformance engine (services/scripted_engine.py)
+# available; a build asks for it with model_config {"default": "scripted"}, so builds nobody
+# started with that still run on the install's own engine. The fixture is the complex-app gate's
+# monorepo (store/ and its plan, design.txt), mounted read-only.
+services:
+  api:
+    environment:
+      BOSS_SCRIPTED_ENGINE: "1"
+      BOSS_SCRIPTED_FIXTURE: /opt/boss-soak/fixture/store
+      BOSS_SCRIPTED_DESIGN: /opt/boss-soak/fixture/design.txt
+      BOSS_SCRIPTED_APP_DIR: ""
+      BOSS_SCRIPTED_FAULTS: ""
+    volumes:
+      - ${BOSS_SOAK_FIXTURE:?set BOSS_SOAK_FIXTURE to tests/e2e/fixtures/complex-retail}:/opt/boss-soak/fixture:ro
+  worker:
+    environment:
+      BOSS_SCRIPTED_ENGINE: "1"
+      BOSS_SCRIPTED_FIXTURE: /opt/boss-soak/fixture/store
+      BOSS_SCRIPTED_DESIGN: /opt/boss-soak/fixture/design.txt
+      BOSS_SCRIPTED_APP_DIR: ""
+      BOSS_SCRIPTED_FAULTS: ""
+    volumes:
+      - ${BOSS_SOAK_FIXTURE:?set BOSS_SOAK_FIXTURE to tests/e2e/fixtures/complex-retail}:/opt/boss-soak/fixture:ro

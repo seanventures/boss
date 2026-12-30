@@ -152,6 +152,10 @@ P0:
     # summing with headroom; leftovers cleaned with a dry run, never a live one; disk pressure
     - engine/tests/test_host_memory_is_sized_for_every_container.py
     - engine/tests/test_leftovers_are_cleaned_never_a_live_one.py
+    # The Phase 0 soak gate's own judge (tests/soak/soak.py): an OOM kill, an API worker
+    # restart, a lost build, an orphan left behind or one critical memory reading each fail it,
+    # a reading never taken is NOT MEASURED (never a pass), and no build may reach a paid model
+    - tests/soak/test_soak_harness.py
     # The release is what it says (v1.5.0-v1.5.5 were tagged with every stamp at 1.4.0, so Helm
     # pulled 1.4.0 images): every stamp equals VERSION, the install pages pin it, and the chart,
     # packages and engine agree (scripts/version_stamps.py)
