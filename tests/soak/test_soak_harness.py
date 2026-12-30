@@ -30,6 +30,12 @@ def _no_real_install(monkeypatch, tmp_path):
     monkeypatch.setenv("BOSS_SOAK_SESSION_FILE", str(tmp_path / "session.json"))
     monkeypatch.delenv("BOSS_SOAK_API_KEY", raising=False)
     monkeypatch.delenv("BOSS_SOAK_OWNER_CLIENT", raising=False)
+    # Every executor container's ACTUAL mounts: the masks in place (a test overrides this).
+    monkeypatch.setattr(docker, "mounts", lambda c: dict(MASKED))
+
+
+MASKED = {"/home/boss": {"type": "tmpfs", "mode": 0o1777},
+          **{f"/home/boss/{d}": {"type": "tmpfs", "mode": 0o555} for d in (".claude", ".codex", ".grok")}}
 
 
 # -- parsing --------------------------------------------------------------------------------- #
@@ -305,6 +311,24 @@ def test_a_reachable_key_or_login_or_lock_refuses_and_names_only_the_variable(mo
     monkeypatch.setattr(docker, "services", lambda project: {"api": ["boss-community-api-1"]})
     monkeypatch.setattr(docker, "model_access", _access())
     assert "worker: not running" in guard.check("boss-community", plan)["problems"]
+
+
+def test_a_container_still_on_the_codex_volume_refuses_the_soak(monkeypatch):
+    """THE LAPTOP, 2026-12-30: compose's merged config said tmpfs, the recreated container still
+    had `volume /home/boss/.codex`. The guard reads the container's real mounts."""
+    from soak_harness import guard
+
+    plan = guard.plan(None)
+    monkeypatch.setattr(docker, "services", lambda project: RUNNING)
+    monkeypatch.setattr(docker, "scripted_status", _fine())
+    monkeypatch.setattr(docker, "model_access", _access())
+    live = dict(MASKED, **{"/home/boss/.codex": {"type": "volume", "mode": None}})
+    monkeypatch.setattr(docker, "mounts", lambda c: live if "build-runner" in c else dict(MASKED))
+    v = guard.check("boss-community", plan)
+    assert not v["ok"]
+    assert ("boss-community-build-runner-1: /home/boss/.codex is a volume mount, not the masking "
+            "tmpfs") in v["problems"]
+    assert not any("api-1" in p for p in v["problems"])
 
 
 def test_the_model_probe_prints_names_never_values(tmp_path):

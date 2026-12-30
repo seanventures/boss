@@ -369,6 +369,49 @@ def compose_base(install: Path, project: str, files: list[str], env_file: Path,
     return cmd + ["--env-file", str(env_file)]
 
 
+def rm_command(base: list[str], services: list[str], profiles: Iterable[str]) -> list[str]:
+    """Stop and remove the containers first. COMPOSE KEEPS A RECREATED CONTAINER'S VOLUMES: on
+    `up --force-recreate` it carries the old container's volume mounts over to the new one at the
+    same target, so the overlay's tmpfs over ~/.codex lost to the old named volume (2026-12-30,
+    laptop: `docker inspect` showed `volume /home/boss/.codex` under a correct `compose config`).
+    A container created from nothing takes the merged mounts as written. Named volumes are kept
+    (no -v): only the containers go."""
+    prof = [a for p in sorted(set(profiles)) for a in ("--profile", p)]
+    return base[:2] + prof + base[2:] + ["rm", "--stop", "--force", *services]
+
+
+def config_command(base: list[str], profiles: Iterable[str]) -> list[str]:
+    prof = [a for p in sorted(set(profiles)) for a in ("--profile", p)]
+    return base[:2] + prof + base[2:] + ["config", "--format", "json"]
+
+
+def mask_problems(merged: dict[str, Any], doc: dict[str, Any], services: Iterable[str],
+                  root: Path = ROOT, *, live: Optional[dict[str, dict[str, Any]]] = None) -> list[str]:
+    """What is NOT masked, read from compose's own merged config (`config --format json`) or,
+    with `live`, from a container's actual mounts ({target: {"type", "mode"}}). Every credential
+    location must be a tmpfs nobody but root can write, and HOME a tmpfs."""
+    out = []
+    for name in services:
+        base = doc["services"].get(name) or {}
+        if live is not None:
+            mounts = live.get(name) or {}
+        else:
+            mounts = {}
+            for v in ((merged.get("services") or {}).get(name) or {}).get("volumes") or []:
+                mounts[str(v.get("target"))] = {"type": v.get("type"),
+                                               "mode": (v.get("tmpfs") or {}).get("mode")}
+        home = user_home(base, root).rstrip("/")
+        if (mounts.get(home) or {}).get("type") != "tmpfs":
+            out.append(f"{name}: HOME {home} is not a tmpfs")
+        for d in credential_dirs(base, root):
+            m = mounts.get(d) or {}
+            if m.get("type") != "tmpfs":
+                out.append(f"{name}: {d} is a {m.get('type') or 'missing'} mount, not the masking tmpfs")
+            elif m.get("mode") is None or int(m["mode"]) & 0o222:
+                out.append(f"{name}: {d} is a writable tmpfs")
+    return out
+
+
 def up_command(base: list[str], services: list[str], profiles: Iterable[str]) -> list[str]:
     prof = [a for p in sorted(set(profiles)) for a in ("--profile", p)]
     return base[:2] + prof + base[2:] + ["up", "-d", "--no-deps", "--no-build", "--force-recreate",

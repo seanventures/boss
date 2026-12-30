@@ -165,6 +165,9 @@ P0:
     # builds (derived, so a new one cannot be missed), enable/disable refuse during a heavy run,
     # and the local owner signs in once per process
     - tests/soak/test_soak_overlay_and_auth.py
+    # ...on a REAL docker compose up: enable removes, then creates, so a recreate cannot keep the
+    # old CLI-home volume under the mask (skipped without Docker)
+    - tests/soak/test_soak_masks_survive_a_real_recreate.py
     # ...and a soak never marks the operator's real CLI login lost (soak_mode.py)
     - engine/tests/test_soak_mode_leaves_cli_logins_untouched.py
     # The release is what it says (v1.5.0-v1.5.5 were tagged with every stamp at 1.4.0, so Helm

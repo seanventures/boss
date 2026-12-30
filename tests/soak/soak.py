@@ -372,15 +372,35 @@ def toggle(on: bool, install: Path, *, project: Optional[str] = None, fixture: O
     profiles = overlay.profiles_of(doc, targets)
     env = compose_env(install, project, fixture if on else None)
     cmd = overlay.up_command(base, targets, profiles)
-    out(f"[soak {verb}] {' '.join(cmd)}")
+    rm = overlay.rm_command(base, targets, profiles)
+    # Compose's merged config, read in-process and never printed (it holds the .env's values).
+    done = subprocess.run(overlay.config_command(base, profiles), env=env, capture_output=True,
+                          text=True, timeout=120)
+    if done.returncode != 0:
+        out(f"[soak {verb}] FAILED: compose config is INVALID: {(done.stderr or '').strip()[-400:]}")
+        return 1
+    if on:
+        # Every credential location of every executor must come out as the read-only tmpfs.
+        try:
+            merged = json.loads(done.stdout)
+        except json.JSONDecodeError:
+            out(f"[soak {verb}] FAILED: compose config did not answer JSON")
+            return 1
+        gaps = overlay.mask_problems(merged, doc, [s for s in targets if s in cls["executors"]], src)
+        if gaps:
+            out(f"[soak {verb}] REFUSED: compose's merged config does not mask: {'; '.join(gaps)}")
+            return 2
+        out(f"[soak {verb}] compose config: every credential location is a read-only tmpfs")
+    out(f"[soak {verb}] first {' '.join(rm)}")
+    out(f"[soak {verb}] then  {' '.join(cmd)}")
     if dry_run:
-        check = base[:2] + [a for p in profiles for a in ("--profile", p)] + base[2:] + ["config", "--quiet"]
-        done = subprocess.run(check, env=env, capture_output=True, text=True, timeout=120)
-        out(f"[soak {verb}] dry run: compose config {'valid' if done.returncode == 0 else 'INVALID'}; "
-            "nothing was changed")
-        if done.returncode != 0:
-            out(done.stderr.strip()[-800:])
-        return 0 if done.returncode == 0 else 1
+        out(f"[soak {verb}] dry run: compose config valid; nothing was changed")
+        return 0
+    # Remove, then create: a recreated container keeps its old volume mounts (overlay.rm_command).
+    done = subprocess.run(rm, env=env, stdin=subprocess.DEVNULL, timeout=300)
+    if done.returncode != 0:
+        out(f"[soak {verb}] FAILED: docker compose rm exited {done.returncode}")
+        return 1
     done = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, timeout=900)
     if done.returncode != 0:
         out(f"[soak {verb}] FAILED: docker compose up exited {done.returncode}")
