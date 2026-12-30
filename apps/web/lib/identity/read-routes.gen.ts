@@ -325,6 +325,7 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["entitlements/sources", "entitlement:read"],
   ["environments", "host:read"],
   ["environments/", "host:read"],
+  ["estimates/variance", "budget:read"],
   ["eval-inbox", "observability:read"],
   ["evals", "observability:read"],
   ["event-subscriptions", "integration:read"],
