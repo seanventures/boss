@@ -374,17 +374,18 @@ def test_an_https_only_proxy_moves_debian_apt_to_https_and_touches_nothing_else(
     over https — never a third party's repository — and doing it twice changes nothing."""
     apt = _apt_dir(tmp_path)
     env = _env(tmp_path, tmp_path / "none", BOSS_UPSTREAM_PROXY="http://proxy.example.com:8080")
+    expected_classic = """deb https://deb.debian.org/debian bookworm main
+deb https://security.debian.org/debian-security bookworm-security main
+deb http://third-party.example.com/apt stable main
+"""
     for _ in range(2):  # idempotent
         result = subprocess.run(["sh", str(WRAPPER), "true"], env=env, text=True,
                                 capture_output=True, timeout=10)
         assert result.returncode == 0, result.stderr
-        classic = (apt / "sources.list").read_text()
-        deb822 = (apt / "sources.list.d" / "debian.sources").read_text()
-        assert "https://deb.debian.org/debian" in classic
-        assert "https://security.debian.org/debian-security" in classic
-        assert "http://third-party.example.com/apt" in classic      # not ours to change
-        assert "http://deb.debian.org" not in deb822
-        assert deb822.count("https://deb.debian.org") == 2
+        # Byte-for-byte: the two Debian hosts move to https, the third party is not ours to change.
+        assert (apt / "sources.list").read_text() == expected_classic
+        assert (apt / "sources.list.d" / "debian.sources").read_text() == \
+            DEB822.replace("http://deb", "https://deb")
 
 
 @pytest.mark.parametrize("extra", [
@@ -408,7 +409,7 @@ def test_the_apt_rewrite_never_reaches_the_machines_own_etc(tmp_path):
     sources directory from BOSS_BUILD_APT_SOURCES_DIR; the test harness always sets it."""
     text = WRAPPER.read_text()
     assert 'BOSS_BUILD_APT_SOURCES_DIR:-/etc/apt' in text
-    assert "https://deb.debian.org" in text
+    assert "s|http://deb\\.debian\\.org|https://deb.debian.org|g" in text
 
 
 def test_apt_gets_the_extra_ca_even_without_a_system_store(tmp_path):
