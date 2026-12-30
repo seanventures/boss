@@ -409,3 +409,36 @@ def test_the_apt_rewrite_never_reaches_the_machines_own_etc(tmp_path):
     text = WRAPPER.read_text()
     assert 'BOSS_BUILD_APT_SOURCES_DIR:-/etc/apt' in text
     assert "https://deb.debian.org" in text
+
+
+def test_apt_gets_the_extra_ca_even_without_a_system_store(tmp_path):
+    """node-slim ships no trust store at all (ca-certificates is not installed): once its apt
+    sources moved to https, apt must still verify. The extra CA alone becomes apt's CAInfo —
+    behind a TLS-inspecting proxy that is what every connection presents — while the other
+    tools keep their own defaults exactly as before."""
+    ca = tmp_path / "ca.pem"
+    ca.write_text("-----BEGIN CERTIFICATE-----\nMIIFixtureOnly\n-----END CERTIFICATE-----\n")
+    script = f'. "{WRAPPER}" && echo "${{APT_CONFIG-unset}}|${{SSL_CERT_FILE-unset}}|${{CURL_CA_BUNDLE-unset}}"'
+    env = _env(tmp_path, ca, BOSS_BUILD_SYSTEM_CA_FILE=str(tmp_path / "no-such-store"))
+    result = subprocess.run(["sh", "-c", script], env=env, text=True, capture_output=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    apt_config, ssl_file, curl_bundle = result.stdout.strip().split("|")
+    assert apt_config != "unset"
+    assert ssl_file == "unset" and curl_bundle == "unset"    # tools keep their defaults
+    bundle = Path(re.search(r'"(.+)"', Path(apt_config).read_text()).group(1))
+    assert bundle.read_text().strip() == ca.read_text().strip()
+
+
+def test_with_a_system_store_apt_and_every_tool_get_system_plus_extra(tmp_path):
+    ca = tmp_path / "ca.pem"
+    ca.write_text("-----BEGIN CERTIFICATE-----\nMIIFixtureOnly\n-----END CERTIFICATE-----\n")
+    system = tmp_path / "system.pem"
+    system.write_text("-----BEGIN CERTIFICATE-----\nMIISystemRoots\n-----END CERTIFICATE-----\n")
+    script = f'. "{WRAPPER}" && echo "${{APT_CONFIG-unset}}|${{SSL_CERT_FILE-unset}}"'
+    env = _env(tmp_path, ca, BOSS_BUILD_SYSTEM_CA_FILE=str(system))
+    result = subprocess.run(["sh", "-c", script], env=env, text=True, capture_output=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    apt_config, ssl_file = result.stdout.strip().split("|")
+    assert apt_config != "unset" and ssl_file != "unset"
+    text = Path(ssl_file).read_text()
+    assert "MIISystemRoots" in text and "MIIFixtureOnly" in text

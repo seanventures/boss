@@ -175,7 +175,16 @@ cannot reach the mirror but `https://deb.debian.org` answers through `BOSS_UPSTR
 check passes and the image build fetches Debian packages from the same mirror over https
 (`scripts/install/build-network.sh` points apt there; signature checks are unchanged). This
 happens only when no plain-http proxy is set anywhere: with `BOSS_UPSTREAM_HTTP_PROXY` or a
-proxy in Docker's own `config.json`, the build uses what you chose.
+proxy in Docker's own `config.json`, the build uses what you chose. A base image with no trust
+store at all (node slim) gives its apt the extra CA alone — behind a TLS-inspecting gateway that
+is exactly what every connection presents; behind a non-inspecting proxy, set
+`BOSS_UPSTREAM_HTTP_PROXY`, or point `BOSS_EXTRA_CA_FILE` at a public-root bundle.
+
+Such a machine (nested Docker, rootless and hardened runtimes) often also cannot LOWER a
+container's OOM score. The installer detects that refusal at first start, records
+`BOSS_NO_NEGATIVE_OOM=1` in `.env`, overrides the negative `oom_score_adj` values to 0 on every
+lifecycle command, warns once, and continues: BOSS's own services lose some OOM protection
+there; builds (positive scores) still die first.
 
 * Image builds get `HTTPS_PROXY`, `HTTP_PROXY` (when set) and `NO_PROXY` for every download step.
   The build command itself (the `docker` client, which fetches registry tokens for BuildKit) gets
