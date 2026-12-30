@@ -270,13 +270,14 @@ def model_probe(names: list[str], homes: list[str], login_files: list[str]) -> s
     return (f'for n in {env}; do eval "v=\\${{$n:-}}"; [ -n "$v" ] && printf "env:%s\\n" "$n"; done; '
             f'unset v; for r in {" ".join(roots)}; do [ -d "$r" ] && find "$r" -maxdepth 6 '
             f'-type f \\( {named} \\) -size +0 2>/dev/null | sed "s/^/login:/"; done; '
-            'printf "lock:%s\\n" "${BOSS_PROVIDER_LOCK:-}"')
+            'printf "lock:%s\\n" "${BOSS_PROVIDER_LOCK:-}"; '
+            'printf "pause:%s\\n" "${BOSS_SOAK_PAUSE_CLI_LOGINS:-}"')
 
 
 def parse_model_probe(out: Optional[str]) -> Optional[dict[str, Any]]:
     if out is None:
         return None
-    row: dict[str, Any] = {"env": [], "logins": [], "provider_lock": ""}
+    row: dict[str, Any] = {"env": [], "logins": [], "provider_lock": "", "logins_paused": False}
     for line in out.splitlines():
         kind, _, val = line.partition(":")
         if kind == "env":
@@ -285,6 +286,8 @@ def parse_model_probe(out: Optional[str]) -> Optional[dict[str, Any]]:
             row["logins"].append(val.strip())
         elif kind == "lock":
             row["provider_lock"] = val.strip()
+        elif kind == "pause":
+            row["logins_paused"] = val.strip().lower() in ("1", "true", "yes", "on")
     return row
 
 

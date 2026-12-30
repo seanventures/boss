@@ -87,6 +87,10 @@ SCRIPTED_ENV = {
     # Every surface on the scripted engine (config._apply_provider_lock): the coding lanes, the
     # reviewers, the strong/low-cost routes, agent chat, meetings and discovery.
     "BOSS_PROVIDER_LOCK": "scripted",
+    # The operator's real CLI logins are left exactly as they are (engine soak_mode.py): with
+    # every CLI home masked, the keep-alive would otherwise mark them signed out, a restore would
+    # fail and be recorded, and the operator would have to sign in again after the soak.
+    "BOSS_SOAK_PAUSE_CLI_LOGINS": "1",
 }
 
 HEADER = """\
@@ -265,6 +269,9 @@ def covered(doc: dict[str, Any], overlay: dict[str, Any], root: Path = ROOT) -> 
             gaps.append(f"{name}: no BOSS_SCRIPTED_ENGINE=1")
         if env.get("BOSS_PROVIDER_LOCK") != "scripted":
             gaps.append(f"{name}: no BOSS_PROVIDER_LOCK=scripted")
+        if str(env.get("BOSS_SOAK_PAUSE_CLI_LOGINS")) != "1":
+            gaps.append(f"{name}: no BOSS_SOAK_PAUSE_CLI_LOGINS=1 (the keep-alive would mark "
+                        "the operator's login lost)")
         if not any(FIXTURE_TARGET in str(v) and str(v).endswith(":ro") for v in svc.get("volumes") or []):
             gaps.append(f"{name}: no read-only fixture mount")
         tmpfs = {v.get("target"): (v.get("tmpfs") or {}).get("mode")

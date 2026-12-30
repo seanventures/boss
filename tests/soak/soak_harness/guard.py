@@ -59,6 +59,9 @@ def check(project: str, p: dict[str, Any]) -> dict[str, Any]:
                 continue
             if acc["provider_lock"] != "scripted":
                 problems.append(f"{c}: provider lock is {acc['provider_lock'] or 'unset'}, not scripted")
+            if not acc.get("logins_paused"):
+                problems.append(f"{c}: BOSS_SOAK_PAUSE_CLI_LOGINS is not 1 (the keep-alive would "
+                                "mark the operator's real login lost)")
             if acc["env"]:
                 problems.append(f"{c}: model credential set: {', '.join(acc['env'])}")
             if acc["logins"]:

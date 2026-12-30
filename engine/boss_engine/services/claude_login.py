@@ -288,9 +288,13 @@ def refresh_if_due(min_valid: float = REFRESH_WINDOW_SECONDS, *, post: Optional[
 
     Returns {"result": ...}: fresh (nothing to do, or another process just did it), refreshed,
     failed (the file is untouched and the failure recorded), busy (the lock was not free in
-    time), absent (no CLI login here), no_refresh_token, off. Never raises for a refusal."""
+    time), absent (no CLI login here), no_refresh_token, off, soak_mode (paused while a soak
+    runs: soak_mode.py). Never raises for a refusal."""
+    from . import soak_mode
     from .claude_credential import cli_login_present
 
+    if soak_mode.paused("claude_login.refresh_if_due"):
+        return {"result": "soak_mode"}
     clock = now or time.time
     if not enabled():
         return {"result": "off"}

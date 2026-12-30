@@ -197,6 +197,10 @@ def record_cli_sign_out_check(
         never `"Working"`) within one check;
       - triggers a SINGLE immediate operator escalation (idempotent while already signed out).
     """
+    from . import soak_mode
+
+    if soak_mode.paused("subscription_keepalive.record_cli_sign_out_check"):
+        return {"signed_out": False, "escalated": False, "status": "soak_mode"}
     if _connection_status(conn, project_id, source_id) != "connected":
         return {"signed_out": False, "escalated": False, "status": "not_connected"}
     if not _cli_reports_signed_out(output):
@@ -326,6 +330,10 @@ def _sweep_one(engine, settings: Any, project_id: str, source_id: str, provider:
 
 def recheck(engine, entry: Any, settings: Any = None) -> None:
     """The environment-blocker watcher's second look at a suspected login (its tick)."""
+    from . import soak_mode
+
+    if soak_mode.paused("subscription_keepalive.recheck"):
+        return
     if settings is None:
         from ..config import get_settings
 
@@ -373,6 +381,10 @@ def _reprove(engine, settings: Any, project_id: str, *, now: Optional[datetime] 
 
 def sweep(engine, settings: Any, project_id: str) -> dict[str, Any]:
     """Keep every connected subscription login alive, and its badge true."""
+    from . import soak_mode
+
+    if soak_mode.paused("subscription_keepalive.sweep"):
+        return {"checked": 0, "reproved": 0, "paused": "soak_mode"}
     sources = subscription_sign_in.sign_in_sources(settings)
     checked = 0
     for source_id, provider in sources.items():

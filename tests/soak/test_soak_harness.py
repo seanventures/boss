@@ -226,9 +226,9 @@ def _fine(engine=True, fixture=True, design=True):
     return lambda c: {"engine": engine, "fixture": fixture, "design": design}
 
 
-def _access(env=(), logins=(), lock="scripted"):
+def _access(env=(), logins=(), lock="scripted", paused=True):
     return lambda c, names, homes, files: {"env": list(env), "logins": list(logins),
-                                           "provider_lock": lock}
+                                           "provider_lock": lock, "logins_paused": paused}
 
 
 RUNNING = {"api": ["boss-community-api-1"], "worker": ["boss-community-worker-1"],
@@ -299,6 +299,9 @@ def test_a_reachable_key_or_login_or_lock_refuses_and_names_only_the_variable(mo
     assert any("CLI login present" in p for p in guard.check("boss-community", plan)["problems"])
     monkeypatch.setattr(docker, "model_access", _access(lock=""))
     assert any("provider lock is unset" in p for p in guard.check("boss-community", plan)["problems"])
+    monkeypatch.setattr(docker, "model_access", _access(paused=False))
+    assert any("BOSS_SOAK_PAUSE_CLI_LOGINS is not 1" in p
+               for p in guard.check("boss-community", plan)["problems"])
     monkeypatch.setattr(docker, "services", lambda project: {"api": ["boss-community-api-1"]})
     monkeypatch.setattr(docker, "model_access", _access())
     assert "worker: not running" in guard.check("boss-community", plan)["problems"]
@@ -316,12 +319,12 @@ def test_the_model_probe_prints_names_never_values(tmp_path):
     script = docker.model_probe(["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "bad;name"],
                                 [str(home), str(tmp_path / ".codex")], list(overlay.LOGIN_FILES))
     env = {"PATH": os.environ["PATH"], "ANTHROPIC_API_KEY": "sk-ant-NEVER-PRINTED",
-           "OPENAI_API_KEY": "", "BOSS_PROVIDER_LOCK": "scripted"}
+           "OPENAI_API_KEY": "", "BOSS_PROVIDER_LOCK": "scripted", "BOSS_SOAK_PAUSE_CLI_LOGINS": "1"}
     out = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True).stdout
     assert "NEVER-PRINTED" not in out
     row = docker.parse_model_probe(out)
     assert row == {"env": ["ANTHROPIC_API_KEY"], "logins": [str(home / ".credentials.json")],
-                   "provider_lock": "scripted"}
+                   "provider_lock": "scripted", "logins_paused": True}
 
 
 def test_the_driver_refuses_a_build_once_the_scripted_engine_is_gone(monkeypatch):

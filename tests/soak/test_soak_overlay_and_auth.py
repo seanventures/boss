@@ -77,6 +77,7 @@ def test_the_overlay_masks_logins_and_locks_the_provider():
     svc = yaml.safe_load(overlay.generate(overlay.load(COMPOSE)))["services"]["build-runner"]
     env = svc["environment"]
     assert env["BOSS_SCRIPTED_ENGINE"] == "1" and env["BOSS_PROVIDER_LOCK"] == "scripted"
+    assert env["BOSS_SOAK_PAUSE_CLI_LOGINS"] == "1", "the operator's real logins are left alone"
     assert env["ANTHROPIC_API_KEY"] == "" and env["CLAUDE_CODE_OAUTH_TOKEN"] == ""
     assert any(str(v).endswith("/opt/boss-soak/fixture:ro") for v in svc["volumes"])
     tmpfs = {v["target"]: v["tmpfs"]["mode"] for v in svc["volumes"] if isinstance(v, dict)}
