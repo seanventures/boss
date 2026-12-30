@@ -5,8 +5,8 @@
 # and remove it with one command each, from any directory (refused while a heavy run holds
 # ~/boss-ops/heavy.lock):
 #
-#   python3 tests/soak/soak.py enable  [--install /Users/param/boss]
-#   python3 tests/soak/soak.py disable [--install /Users/param/boss]
+#   python3 tests/soak/soak.py enable  [--install ~/boss]
+#   python3 tests/soak/soak.py disable [--install ~/boss]
 #
 # EVERY service that can run a build or an agent turn (api, build-runner, worker, runner) gets
 # BOSS_SCRIPTED_ENGINE=1 with the complex-retail fixture mounted read-only, BOSS_PROVIDER_LOCK

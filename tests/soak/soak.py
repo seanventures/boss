@@ -2,12 +2,12 @@
 """THE PHASE 0 EXIT GATE: a soak and the restart drills, against an INSTALLED BOSS, through its
 real API, on the scripted engine (no model, no spend).
 
-    python3 tests/soak/soak.py enable  [--install /Users/param/boss] [--dry-run]
+    python3 tests/soak/soak.py enable  [--install ~/boss] [--dry-run]
     python3 tests/soak/soak.py preflight
     python3 tests/soak/soak.py run --mode smoke|short|full [--concurrency 2] [--no-previews]
     python3 tests/soak/soak.py drill api-restart|lease-expiry|runner-kill|all
     python3 tests/soak/soak.py report artifacts/soak/<run>
-    python3 tests/soak/soak.py disable [--install /Users/param/boss] [--dry-run]
+    python3 tests/soak/soak.py disable [--install ~/boss] [--dry-run]
 
 THE GATE (24 h, two concurrent builds + one preview cycled): no OOM kill, no API worker kill, no
 lost or infra-failed build, no orphaned process, memory never `critical` by GET
@@ -27,7 +27,7 @@ Auth (never on the command line): the install's local OWNER from the seeded test
 in once and the session reused (soak_harness/api.py); or BOSS_SOAK_OWNER_CLIENT (your own owner
 client module) or BOSS_SOAK_API_KEY. BOSS_SOAK_API (default http://localhost:8000),
 BOSS_SOAK_PREFIX (the compose project, default boss-community) and BOSS_SOAK_INSTALL (default
-/Users/param/boss) name the install.
+~/boss) name the install.
 
 Output, per run, in artifacts/soak/<UTC time>-<mode>/: timeline.jsonl (one row per sample, build,
 preview and drill; flushed as written) and summary.md (rewritten every 10 minutes, and at the end).
@@ -61,7 +61,7 @@ from soak_harness.sampler import Sampler, now  # noqa: E402
 ENABLE_HELP = """\
 Enable the scripted engine (no model, no spend) on the install, after an upgrade and never while
 a gate runs, with one command from any directory:
-  python3 tests/soak/soak.py enable [--install /Users/param/boss]
+  python3 tests/soak/soak.py enable [--install ~/boss]
 It recreates EVERY service that can run a build or an agent turn (api, worker, build-runner and
 runner when it runs) with BOSS_SCRIPTED_ENGINE=1, the complex-retail fixture mounted read-only,
 BOSS_PROVIDER_LOCK=scripted, every model credential blanked and the coding CLIs' homes masked,
@@ -429,7 +429,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("enable", "disable"):
         t = sub.add_parser(name, help=f"{name} the scripted-engine overlay on an install")
         t.add_argument("--install", default=str(_install()),
-                       help="the install directory (default $BOSS_SOAK_INSTALL or /Users/param/boss)")
+                       help="the install directory (default $BOSS_SOAK_INSTALL or ~/boss)")
         t.add_argument("--project-name", default=None,
                        help="compose project (default COMPOSE_PROJECT_NAME in .env, else boss-community)")
         if name == "enable":

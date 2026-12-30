@@ -75,8 +75,8 @@ HEADER = """\
 # and remove it with one command each, from any directory (refused while a heavy run holds
 # ~/boss-ops/heavy.lock):
 #
-#   python3 tests/soak/soak.py enable  [--install /Users/param/boss]
-#   python3 tests/soak/soak.py disable [--install /Users/param/boss]
+#   python3 tests/soak/soak.py enable  [--install ~/boss]
+#   python3 tests/soak/soak.py disable [--install ~/boss]
 #
 # EVERY service that can run a build or an agent turn ({executors}) gets
 # BOSS_SCRIPTED_ENGINE=1 with the complex-retail fixture mounted read-only, BOSS_PROVIDER_LOCK
@@ -200,7 +200,7 @@ def covered(doc: dict[str, Any], overlay: dict[str, Any]) -> list[str]:
 
 # -- the install -------------------------------------------------------------------------------
 
-DEFAULT_INSTALL = Path("/Users/param/boss")
+DEFAULT_INSTALL = Path.home() / "boss"   # the installer's default location
 HEAVY_LOCKS = ("heavy.lock", "heavy.lock2")
 
 
