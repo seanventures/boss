@@ -286,7 +286,7 @@ def test_owner_credentials_go_to_localhost_only_and_need_a_private_file(fake_bos
                                                                         monkeypatch):
     from soak_harness.api import Api
 
-    _accounts(tmp_path, monkeypatch, mode=0o644)
+    _accounts(tmp_path, monkeypatch, mode=0o640)
     api = Api(fake_boss)
     assert api.mode == "anonymous" and "chmod 600" in api.auth_error and FakeBoss.logins == 0
     _accounts(tmp_path, monkeypatch)
