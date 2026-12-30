@@ -71,7 +71,11 @@ installs:
   # can talk to its agents.
   # `acceptance` is the Acceptance Agent's (epic BOSSAPP-1213): its method and findings
   # playbooks, and the sandbox it exercises the work in.
+  # `onboarding` is the onboarding agent's (onboarding-agent stream): guided setup into the
+  # configuration overlay (preview, confirm, apply), the pack's acceptance run, and routing a
+  # customization to the overlay or a governed build at its risk tier. In COMMUNITY so every
+  # edition onboards the same way.
   skills: [model_gateway, github, software_factory, model_providers, work_tracker,
            mattermost, youtube, video, meeting_ops, email, agent_code, mobile,
-           kit, slack, deployment, agent_conversation, agent_voice, acceptance]
+           kit, slack, deployment, agent_conversation, agent_voice, acceptance, onboarding]
 status: active  # Independent product; Cloud is opt-in via Easy Connect
