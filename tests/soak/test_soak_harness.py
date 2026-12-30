@@ -13,8 +13,23 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import pytest  # noqa: E402
+
 from soak_harness import docker, gate  # noqa: E402
 from soak_harness.driver import Driver, PreviewCycler, classify  # noqa: E402
+
+REPO = HERE.parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _no_real_install(monkeypatch, tmp_path):
+    """No test reads the real install, its heavy lock or a saved session."""
+    monkeypatch.setenv("BOSS_SOAK_INSTALL", str(tmp_path / "no-install"))
+    monkeypatch.setenv("BOSS_SOAK_OPS_DIR", str(tmp_path / "boss-ops"))
+    monkeypatch.setenv("BOSS_SOAK_ACCOUNTS_FILE", str(tmp_path / "no-accounts.json"))
+    monkeypatch.setenv("BOSS_SOAK_SESSION_FILE", str(tmp_path / "session.json"))
+    monkeypatch.delenv("BOSS_SOAK_API_KEY", raising=False)
+    monkeypatch.delenv("BOSS_SOAK_OWNER_CLIENT", raising=False)
 
 
 # -- parsing --------------------------------------------------------------------------------- #
@@ -207,32 +222,116 @@ def test_drills_are_judged_and_summarised(tmp_path):
 
 # -- never a paid model ---------------------------------------------------------------------- #
 
+def _fine(engine=True, fixture=True, design=True):
+    return lambda c: {"engine": engine, "fixture": fixture, "design": design}
+
+
+def _access(env=(), logins=(), lock="scripted"):
+    return lambda c, names, homes, files: {"env": list(env), "logins": list(logins),
+                                           "provider_lock": lock}
+
+
+RUNNING = {"api": ["boss-community-api-1"], "worker": ["boss-community-worker-1"],
+           "build-runner": ["boss-community-build-runner-1"],
+           "model-gateway": ["boss-community-model-gateway-1"], "kg-mcp": ["boss-community-kg-mcp-1"]}
+
+
 def test_preflight_refuses_and_says_how_to_enable_when_the_scripted_engine_is_off(monkeypatch):
     import soak
 
     class Up(FakeApi):
-        base_url, mode = "http://api.test", "api-key"
+        base_url, mode, auth_error = "http://api.test", "api-key", ""
 
         def healthy(self):
             return True
 
     monkeypatch.setattr(docker, "containers", lambda prefix: [f"{prefix}-api-1"])
-    monkeypatch.setattr(docker, "scripted_status",
-                        lambda c: {"engine": False, "fixture": False, "design": False})
+    monkeypatch.setattr(docker, "services", lambda project: RUNNING)
+    monkeypatch.setattr(docker, "model_access", _access())
+    monkeypatch.setattr(docker, "scripted_status", _fine(False, False, False))
     out = soak.preflight(Up(), "boss-community")
     assert not out["ready"] and "paid model" in out["refusal"]
     help_text = "\n".join(out["how_to_enable"])
-    assert "BOSS_SCRIPTED_ENGINE=1" in help_text and "tests/soak/compose.scripted.yml" in help_text
+    assert "BOSS_SCRIPTED_ENGINE=1" in help_text and "soak.py enable" in help_text
+    monkeypatch.setattr(docker, "scripted_status", _fine())
+    ready = soak.preflight(Up(), "boss-community")
+    assert ready["ready"], ready["safety_problems"]
+    assert {"api", "worker", "build-runner", "runner"} <= set(ready["build_executors"])
+    assert "build-runner-1" in ready["per_container"], "the runner is checked, not only the api"
+
+
+def test_preflight_refuses_when_only_the_build_runner_is_off_the_scripted_engine(monkeypatch):
+    """THE GAP THIS FIXES: builds run in the build-runner (#645); api and worker on the scripted
+    engine prove nothing about where the build actually runs."""
+    import soak
+
+    class Up(FakeApi):
+        base_url, mode, auth_error = "http://api.test", "owner-session", ""
+
+        def healthy(self):
+            return True
+
+    monkeypatch.setattr(docker, "containers", lambda prefix: [])
+    monkeypatch.setattr(docker, "services", lambda project: RUNNING)
+    monkeypatch.setattr(docker, "model_access", _access())
     monkeypatch.setattr(docker, "scripted_status",
-                        lambda c: {"engine": True, "fixture": True, "design": True})
-    assert soak.preflight(Up(), "boss-community")["ready"]
+                        lambda c: {"engine": "build-runner" not in c, "fixture": True, "design": True})
+    out = soak.preflight(Up(), "boss-community")
+    assert not out["ready"]
+    assert any("build-runner-1: BOSS_SCRIPTED_ENGINE missing" in p for p in out["safety_problems"])
+
+
+def test_a_reachable_key_or_login_or_lock_refuses_and_names_only_the_variable(monkeypatch):
+    from soak_harness import guard
+
+    plan = guard.plan(None)
+    monkeypatch.setattr(docker, "services", lambda project: RUNNING)
+    monkeypatch.setattr(docker, "scripted_status", _fine())
+    monkeypatch.setattr(docker, "model_access", _access())
+    assert guard.check("boss-community", plan)["ok"]
+    monkeypatch.setattr(docker, "model_access", _access(env=["ANTHROPIC_API_KEY"]))
+    v = guard.check("boss-community", plan)
+    assert not v["ok"] and any("build-runner-1: model credential set: ANTHROPIC_API_KEY" in p
+                               for p in v["problems"])
+    assert any("model-gateway-1: model credential set" in p for p in v["problems"])
+    monkeypatch.setattr(docker, "model_access",
+                        _access(logins=["/home/boss/.claude/.credentials.json"]))
+    assert any("CLI login present" in p for p in guard.check("boss-community", plan)["problems"])
+    monkeypatch.setattr(docker, "model_access", _access(lock=""))
+    assert any("provider lock is unset" in p for p in guard.check("boss-community", plan)["problems"])
+    monkeypatch.setattr(docker, "services", lambda project: {"api": ["boss-community-api-1"]})
+    monkeypatch.setattr(docker, "model_access", _access())
+    assert "worker: not running" in guard.check("boss-community", plan)["problems"]
+
+
+def test_the_model_probe_prints_names_never_values(tmp_path):
+    import os
+    import subprocess
+
+    from soak_harness import overlay
+
+    home = tmp_path / ".claude"
+    home.mkdir()
+    (home / ".credentials.json").write_text("{\"t\": \"x\"}")
+    script = docker.model_probe(["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "bad;name"],
+                                [str(home), str(tmp_path / ".codex")], list(overlay.LOGIN_FILES))
+    env = {"PATH": os.environ["PATH"], "ANTHROPIC_API_KEY": "sk-ant-NEVER-PRINTED",
+           "OPENAI_API_KEY": "", "BOSS_PROVIDER_LOCK": "scripted"}
+    out = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True).stdout
+    assert "NEVER-PRINTED" not in out
+    row = docker.parse_model_probe(out)
+    assert row == {"env": ["ANTHROPIC_API_KEY"], "logins": [str(home / ".credentials.json")],
+                   "provider_lock": "scripted"}
 
 
 def test_the_driver_refuses_a_build_once_the_scripted_engine_is_gone(monkeypatch):
     rows: list[dict] = []
     api = FakeApi()
+    monkeypatch.setattr(docker, "services", lambda project: RUNNING)
+    monkeypatch.setattr(docker, "model_access", _access())
     monkeypatch.setattr(docker, "scripted_status",
-                        lambda c: {"engine": False, "fixture": True, "design": True})
+                        lambda c: {"engine": "build-runner" not in c, "fixture": True, "design": True})
     d = Driver(api, rows.append, prefix="boss-community")
     assert d.start_build() is None and api.n == 0, "nothing was sent to the API"
     assert rows[-1]["class"] == "harness" and d.stop.is_set()
+    assert "build-runner" in rows[-1]["detail"]

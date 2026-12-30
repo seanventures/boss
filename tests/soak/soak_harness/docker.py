@@ -238,3 +238,54 @@ def scripted_status(container: str) -> dict[str, bool]:
     flag, fixture, design = ((out or "||").split("|") + ["", "", ""])[:3]
     return {"engine": flag.strip().lower() in ("1", "true", "yes"),
             "fixture": fixture == "yes", "design": design == "yes"}
+
+
+def services(project: str) -> dict[str, list[str]]:
+    """{compose service: [its RUNNING container names]} for one compose project, by the labels
+    compose sets (not by name, so a scaled or renamed container is not missed)."""
+    out = run(["docker", "ps", "--filter", f"label=com.docker.compose.project={project}",
+               "--format", '{{.Names}}\t{{.Label "com.docker.compose.service"}}']) or ""
+    rows: dict[str, list[str]] = {}
+    for line in out.splitlines():
+        name, _, svc = line.partition("\t")
+        if name.strip() and svc.strip():
+            rows.setdefault(svc.strip(), []).append(name.strip())
+    return {k: sorted(v) for k, v in sorted(rows.items())}
+
+
+_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+_PATH = re.compile(r"^/[A-Za-z0-9_./-]+$")
+
+
+def model_probe(names: list[str], homes: list[str], login_files: list[str]) -> str:
+    """A shell script that prints, for a container, ONLY the names of the model variables that are
+    set (never a value), the CLI login files that exist, and the provider lock (a harness name)."""
+    names = [n for n in names if _NAME.match(n)]
+    paths = [f"{h}/{f}" for h in homes for f in login_files if _PATH.match(f"{h}/{f}")]
+    env = " ".join(names)
+    files = " ".join(paths)
+    return (f'for n in {env}; do eval "v=\\${{$n:-}}"; [ -n "$v" ] && printf "env:%s\\n" "$n"; done; '
+            f'unset v; for f in {files}; do [ -s "$f" ] && printf "login:%s\\n" "$f"; done; '
+            'printf "lock:%s\\n" "${BOSS_PROVIDER_LOCK:-}"')
+
+
+def parse_model_probe(out: Optional[str]) -> Optional[dict[str, Any]]:
+    if out is None:
+        return None
+    row: dict[str, Any] = {"env": [], "logins": [], "provider_lock": ""}
+    for line in out.splitlines():
+        kind, _, val = line.partition(":")
+        if kind == "env":
+            row["env"].append(val.strip())
+        elif kind == "login":
+            row["logins"].append(val.strip())
+        elif kind == "lock":
+            row["provider_lock"] = val.strip()
+    return row
+
+
+def model_access(container: str, names: list[str], homes: list[str],
+                 login_files: list[str]) -> Optional[dict[str, Any]]:
+    """Which model credentials this container can reach: variable NAMES that are set, login files
+    that exist, and its provider lock. None when the container could not be read."""
+    return parse_model_probe(exec_(container, model_probe(names, homes, login_files), timeout=10))

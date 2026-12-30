@@ -5,7 +5,8 @@ THE PROJECT. One project (`--project`, default `soak-harness`) whose code is kep
 change set never reach GitHub. Created once, reused by every later run.
 
 A BUILD. POST /v1/code-tasks with `model_config {"default": "scripted"}`: the install's scripted
-conformance engine (BOSS_SCRIPTED_ENGINE=1 on the api and worker; tests/soak/compose.scripted.yml)
+conformance engine (BOSS_SCRIPTED_ENGINE=1 on every service that runs builds or agent turns:
+api, worker, build-runner, runner; tests/soak/compose.scripted.yml, `soak.py enable`)
 plays the fixture BOSS_SCRIPTED_FIXTURE names — the complex-retail monorepo of
 tests/e2e/fixtures/complex-retail (the complex-app gate's app) — with no model call and no spend.
 Profile `balanced` at risk tier 1, as the complex-app gate builds it: every reviewer seat, no
@@ -29,7 +30,7 @@ import threading
 import time
 from typing import Any, Callable, Optional
 
-from . import docker
+from . import guard as guard_mod
 from .api import Api, ApiDown
 from .sampler import now
 
@@ -92,12 +93,18 @@ def classify(run: Optional[dict[str, Any]], *, timed_out: bool = False,
 class Driver:
     def __init__(self, api: Api, record: Callable[[dict[str, Any]], None], *,
                  prefix: Optional[str] = None, project: str = "soak-harness", concurrency: int = 2,
-                 build_timeout: float = 45 * 60, poll: float = 15.0, open_pr: bool = True):
+                 build_timeout: float = 45 * 60, poll: float = 15.0, open_pr: bool = True,
+                 guard: Optional[Callable[[], dict[str, Any]]] = None):
         self.api, self.record = api, record
-        #: The install whose api container must run the scripted engine before EVERY build
+        #: The install whose build-executing containers (api, worker, build-runner, runner) must
+        #: all run the scripted engine, with no model credential reachable, before EVERY build
         #: (None: the caller vouches, as the self-tests do). A container recreated without the
         #: overlay mid-soak would otherwise send the next build to the install's paid engine.
         self.prefix = prefix
+        if guard is None and prefix is not None:
+            plan = guard_mod.plan(None)
+            guard = lambda: guard_mod.check(prefix, plan)  # noqa: E731
+        self.guard = guard
         self.project, self.concurrency = project, concurrency
         self.build_timeout, self.poll, self.open_pr = build_timeout, poll, open_pr
         self.repo_owner = self.repo_name = ""
@@ -131,12 +138,13 @@ class Driver:
 
     # -- one build ------------------------------------------------------------------------------
     def start_build(self, tag: str = "soak") -> Optional[str]:
-        if self.prefix is not None:
-            st = docker.scripted_status(f"{self.prefix}-api-1")
-            if not (st["engine"] and st["fixture"]):
+        if self.guard is not None:
+            verdict = self.guard()
+            if not verdict["ok"]:
                 self.record({"kind": "build", "at": now(), "tag": tag, "class": "harness",
-                             "detail": "refused: the api container no longer runs the scripted "
-                                       "engine (no build may reach a paid model)"})
+                             "detail": "refused: a build-executing container is off the scripted "
+                                       "engine or can reach a model (no build may reach a paid "
+                                       "model): " + "; ".join(verdict["problems"])[:600]})
                 self.stop.set()
                 return None
         body = {"project_id": self.project, "title": f"Lumen Market store ({tag})",
