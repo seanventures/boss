@@ -141,7 +141,7 @@ def test_a_tampered_pack_is_refused_with_a_clear_error_and_audited(client, engin
                       params={"project_id": project}).json()["items"] == []
     refusals = _events(engine, project, "solution_pack.refused")
     assert len(refusals) == 1 and refusals[0]["data"]["operation"] == "install"
-    assert "checksum mismatch" in refusals[0]["data"]["reason"]
+    assert refusals[0]["data"]["reason_code"] == "pack_integrity_refused"
 
 
 def test_an_invalid_manifest_reports_every_finding(client, engine):

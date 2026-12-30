@@ -20,7 +20,12 @@ from typing import Any, Optional
 
 
 class PackIntegrityError(Exception):
-    """The pack's content does not match its integrity block; it is refused."""
+    """The pack's content does not match its integrity block; it is refused. `reason` carries
+    the user-facing refusal text (routers answer with the attribute, not the exception)."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(reason)
 
 
 def canonical_bytes(manifest: dict[str, Any]) -> bytes:

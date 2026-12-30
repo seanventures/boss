@@ -23,7 +23,6 @@ from __future__ import annotations
 import os
 from typing import Any, Literal, Optional
 
-import yaml
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -89,32 +88,24 @@ def _project_exists(connection: Any, project_id: str) -> bool:
                               {"p": project_id}).first() is not None
 
 
-def _pack_id_of(manifest_yaml: str) -> str:
-    """Best-effort pack id for the refusal audit; never raises."""
-    try:
-        payload = yaml.safe_load(manifest_yaml)
-        return str((payload or {}).get("pack", {}).get("id") or "unknown")
-    except Exception:  # noqa: BLE001 — unparseable YAML is exactly a refusal case
-        return "unknown"
-
-
-def _audit_refusal(project_id: str, actor: str, pack_id: str, operation: str,
-                   reason: str) -> None:
-    """Refusals are audited in their own transaction (the refused operation wrote nothing)."""
+def _audit_refusal(project_id: str, actor: str, operation: str, reason_code: str) -> None:
+    """Refusals are audited in their own transaction (the refused operation wrote nothing).
+    The event carries the stable reason CODE only; the human reason goes back to the caller."""
     from boss_engine.db import begin
     from boss_engine.packs import service as packs_service
 
     try:
         with begin(_engine()) as connection:
-            if _project_exists(connection, project_id):
-                packs_service.audit_refusal(connection, project_id, actor, pack_id,
-                                            operation, reason)
+            packs_service.audit_refusal(connection, project_id, actor,
+                                        operation=operation, reason_code=reason_code)
     except Exception:  # noqa: BLE001 — the refusal answer must still reach the caller
         pass
 
 
-def _refused(operation: str, project_id: str, actor: str, pack_id: str,
-             error: Exception) -> JSONResponse:
+def _refused(operation: str, project_id: str, actor: str, error: Exception) -> JSONResponse:
+    """Map a typed refusal to its HTTP answer and audit it. The answer carries the refusal's
+    own user-facing text (`errors` / `reason` attributes, written at raise time), never the
+    exception rendered."""
     from boss_engine.packs import (
         OverlayError,
         PackAlreadyInstalledError,
@@ -123,18 +114,22 @@ def _refused(operation: str, project_id: str, actor: str, pack_id: str,
         PackValidationError,
     )
 
-    _audit_refusal(project_id, actor, pack_id, operation, str(error))
+    status, code = 422, "pack_refused"
+    detail: Any = getattr(error, "reason", None)
     if isinstance(error, PackValidationError):
-        return _refuse(422, "pack_invalid", error.errors)
-    if isinstance(error, OverlayError):
-        return _refuse(422, "overlay_invalid", error.errors)
-    if isinstance(error, PackIntegrityError):
-        return _refuse(422, "pack_integrity_refused", str(error))
-    if isinstance(error, PackAlreadyInstalledError):
-        return _refuse(409, "pack_already_installed", str(error))
-    if isinstance(error, PackNotInstalledError):
-        return _refuse(404, "pack_not_installed", str(error))
-    return _refuse(422, "pack_refused", str(error))
+        code, detail = "pack_invalid", error.errors
+    elif isinstance(error, OverlayError):
+        code, detail = "overlay_invalid", error.errors
+    elif isinstance(error, PackIntegrityError):
+        code = "pack_integrity_refused"
+    elif isinstance(error, PackAlreadyInstalledError):
+        status, code = 409, "pack_already_installed"
+    elif isinstance(error, PackNotInstalledError):
+        status, code = 404, "pack_not_installed"
+    elif isinstance(error, ValueError):
+        detail = "retention must be 'keep' or 'purge'"
+    _audit_refusal(project_id, actor, operation, code)
+    return _refuse(status, code, detail)
 
 
 @router.get("/v1/solution-packs")
@@ -170,7 +165,7 @@ def inspect_solution_pack(body: InspectBody) -> Any:
     try:
         verify(manifest, verify_key=_verify_key())
     except PackIntegrityError as error:
-        integrity = str(error)
+        integrity = error.reason
     summary = {}
     if not errors:
         summary = {
@@ -200,7 +195,6 @@ def install_solution_pack(request: Request, body: InstallBody) -> Any:
     )
 
     actor = _actor(request)
-    pack_id = _pack_id_of(body.manifest_yaml)
     try:
         manifest = load_manifest_yaml(body.manifest_yaml)
         with begin(_engine()) as connection:
@@ -210,7 +204,7 @@ def install_solution_pack(request: Request, body: InstallBody) -> Any:
                            overlay=body.overlay, actor=actor, verify_key=_verify_key())
     except (PackValidationError, OverlayError, PackIntegrityError,
             PackAlreadyInstalledError) as error:
-        return _refused("install", body.project_id, actor, pack_id, error)
+        return _refused("install", body.project_id, actor, error)
 
 
 @router.post("/v1/solution-packs/{pack_id}/upgrade")
@@ -236,7 +230,7 @@ def upgrade_solution_pack(pack_id: str, request: Request, body: UpgradeBody) -> 
                            overlay=body.overlay, actor=actor, verify_key=_verify_key())
     except (PackValidationError, OverlayError, PackIntegrityError,
             PackNotInstalledError) as error:
-        return _refused("upgrade", body.project_id, actor, pack_id, error)
+        return _refused("upgrade", body.project_id, actor, error)
 
 
 @router.post("/v1/solution-packs/{pack_id}/uninstall")
@@ -253,7 +247,7 @@ def uninstall_solution_pack(pack_id: str, request: Request, body: UninstallBody)
             return uninstall(connection, body.project_id, pack_id,
                              retention=body.retention, actor=actor)
     except (PackNotInstalledError, ValueError) as error:
-        return _refused("uninstall", body.project_id, actor, pack_id, error)
+        return _refused("uninstall", body.project_id, actor, error)
 
 
 @router.get("/v1/solution-packs/{pack_id}/status")
@@ -268,4 +262,4 @@ def solution_pack_status(pack_id: str, project_id: str) -> Any:
                 return _refuse(404, "project_not_found")
             return get_status(connection, project_id, pack_id)
     except PackNotInstalledError as error:
-        return _refuse(404, "pack_not_installed", str(error))
+        return _refuse(404, "pack_not_installed", error.reason)

@@ -28,11 +28,15 @@ RETENTION_CHOICES = ("keep", "purge")
 
 
 class PackAlreadyInstalledError(Exception):
-    pass
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(reason)
 
 
 class PackNotInstalledError(Exception):
-    pass
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(reason)
 
 
 def _row_to_dict(row: Any) -> dict[str, Any]:
@@ -57,6 +61,9 @@ def _load(connection: Any, project_id: str, pack_id: str) -> Optional[dict[str, 
 
 def _audit(connection: Any, project_id: str, event_type: str, actor: str,
            pack_id: str, data: dict[str, Any]) -> None:
+    """Audit through the event log. Callers pass values READ BACK FROM THE DATABASE (the stored
+    row), never the request's own strings: the event fan-out reaches log lines and connectors
+    across the engine, and audit rows should say what was stored, not what was claimed."""
     from ..services.core import emit_event
 
     emit_event(connection, project_id, event_type, actor, "solution_pack", pack_id, data)
@@ -95,11 +102,11 @@ def install(connection: Any, project_id: str, manifest: dict[str, Any], *,
         raise PackAlreadyInstalledError(
             f"Solution Pack '{pack_id}' is already installed in project '{project_id}' "
             f"(version {existing['pack_version']}); upgrade it instead")
-    checksum = manifest["integrity"]["checksum"]
     params = {
         "id": existing["id"] if existing else f"spk_{uuid4().hex[:16]}",
         "p": project_id, "k": pack_id, "v": manifest["pack"]["version"],
-        "m": json.dumps(manifest), "o": json.dumps(overlay), "c": checksum, "a": actor,
+        "m": json.dumps(manifest), "o": json.dumps(overlay),
+        "c": manifest["integrity"]["checksum"], "a": actor,
     }
     if existing:  # a 'keep' uninstall left the row: reinstalling revives it
         connection.execute(text(
@@ -113,9 +120,11 @@ def install(connection: Any, project_id: str, manifest: dict[str, Any], *,
             "manifest, overlay, checksum, status, conflicts, installed_by) VALUES "
             "(:id, :p, :k, :v, CAST(:m AS jsonb), CAST(:o AS jsonb), :c, 'installed', "
             "'[]'::jsonb, :a)"), params)
-    _audit(connection, project_id, "solution_pack.installed", actor, pack_id,
-           {"pack_id": pack_id, "version": manifest["pack"]["version"],
-            "checksum": checksum, "overlay_sections": sorted(overlay)})
+    stored = _load(connection, project_id, pack_id)  # the audit says what was STORED
+    _audit(connection, stored["project_id"], "solution_pack.installed", actor,
+           stored["pack_id"],
+           {"pack_id": stored["pack_id"], "version": stored["pack_version"],
+            "checksum": stored["checksum"], "overlay_sections": sorted(stored["overlay"])})
     return get_status(connection, project_id, pack_id)
 
 
@@ -145,10 +154,12 @@ def upgrade(connection: Any, project_id: str, pack_id: str, new_manifest: dict[s
         {"id": row["id"], "v": new_manifest["pack"]["version"],
          "m": json.dumps(new_manifest), "o": json.dumps(merged_overlay),
          "c": new_manifest["integrity"]["checksum"], "cf": json.dumps(conflicts)})
-    _audit(connection, project_id, "solution_pack.upgraded", actor, pack_id,
-           {"pack_id": pack_id, "from_version": row["pack_version"],
-            "to_version": new_manifest["pack"]["version"],
-            "checksum": new_manifest["integrity"]["checksum"], "conflicts": conflicts})
+    stored = _load(connection, project_id, pack_id)  # the audit says what was STORED
+    _audit(connection, stored["project_id"], "solution_pack.upgraded", actor,
+           stored["pack_id"],
+           {"pack_id": stored["pack_id"], "from_version": row["pack_version"],
+            "to_version": stored["pack_version"], "checksum": stored["checksum"],
+            "conflicts": stored["conflicts"]})
     return get_status(connection, project_id, pack_id)
 
 
@@ -161,6 +172,7 @@ def uninstall(connection: Any, project_id: str, pack_id: str, *, retention: str,
     if row is None or row["status"] == "uninstalled":
         raise PackNotInstalledError(
             f"Solution Pack '{pack_id}' is not installed in project '{project_id}'")
+    retention = "purge" if retention == "purge" else "keep"  # one of two constants from here
     if retention == "purge":
         connection.execute(text("DELETE FROM solution_pack_installs WHERE id = :id"),
                            {"id": row["id"]})
@@ -168,15 +180,23 @@ def uninstall(connection: Any, project_id: str, pack_id: str, *, retention: str,
         connection.execute(text(
             "UPDATE solution_pack_installs SET status = 'uninstalled', updated_at = now() "
             "WHERE id = :id"), {"id": row["id"]})
-    _audit(connection, project_id, "solution_pack.uninstalled", actor, pack_id,
-           {"pack_id": pack_id, "version": row["pack_version"], "retention": retention})
-    return {"pack_id": pack_id, "version": row["pack_version"], "retention": retention,
+    _audit(connection, row["project_id"], "solution_pack.uninstalled", actor, row["pack_id"],
+           {"pack_id": row["pack_id"], "version": row["pack_version"],
+            "retention": retention})
+    return {"pack_id": row["pack_id"], "version": row["pack_version"],
+            "retention": retention,
             "status": "purged" if retention == "purge" else "uninstalled"}
 
 
-def audit_refusal(connection: Any, project_id: str, actor: str, pack_id: str,
-                  operation: str, reason: str) -> None:
-    """A refused operation is audited too (its transaction rolled back, so the caller writes
-    this in a fresh one)."""
-    _audit(connection, project_id, "solution_pack.refused", actor, pack_id or "unknown",
-           {"operation": operation, "reason": reason[:2000]})
+def audit_refusal(connection: Any, project_id: str, actor: str, *, operation: str,
+                  reason_code: str) -> None:
+    """A refused operation is audited too (it wrote nothing, so the caller writes this in a
+    fresh transaction). The event carries a stable reason CODE, never the refusal's free text:
+    the full human reason goes back to the caller in the HTTP answer, and the event fan-out
+    (logs, connectors) never carries text an outsider wrote. The project id is the stored one."""
+    stored_project = connection.execute(text("SELECT id FROM projects WHERE id = :p"),
+                                        {"p": project_id}).scalar()
+    if stored_project is None:
+        return
+    _audit(connection, stored_project, "solution_pack.refused", actor, "manifest",
+           {"operation": operation, "reason_code": reason_code})

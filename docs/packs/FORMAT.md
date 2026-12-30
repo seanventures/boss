@@ -95,7 +95,10 @@ audit event, and `GET .../status` keeps showing it until the next upgrade.
 
 All under `/v1/solution-packs`; reads are `pack:read`, writes are `pack:install` (owner/admin
 only, step-up). Every operation — refusals included — is audited through the event log
-(`solution_pack.installed` / `.upgraded` / `.uninstalled` / `.refused` in `events`).
+(`solution_pack.installed` / `.upgraded` / `.uninstalled` / `.refused` in `events`). Audit
+payloads carry what was **stored** (read back from the install row), and a refusal event
+carries a stable `reason_code` — the full human reason goes back to the caller in the HTTP
+answer, and the event fan-out never carries text an outsider wrote.
 
 | Operation | Route |
 | --- | --- |
