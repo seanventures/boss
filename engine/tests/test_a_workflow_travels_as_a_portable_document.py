@@ -266,6 +266,86 @@ def test_a_preview_reports_a_missing_skill_and_a_server_granted_to_nobody(
 
 
 # --------------------------------------------------------------------------- #
+# Hostile identifiers are refused at the boundary, before anything runs
+# --------------------------------------------------------------------------- #
+
+def _signed(document: dict) -> dict:
+    """A copy with its checksum recomputed, so the CONTENT rules are what refuse it."""
+    copy = json.loads(json.dumps(document))
+    copy["checksum"] = workflow_io.document_checksum(copy)
+    return copy
+
+
+HOSTILE = [
+    # a path shape in a role key (would otherwise ride into lookups and logs)
+    lambda d: d["requires"].__setitem__("roles", ["../../etc/passwd"]),
+    # a URL shape in an MCP server name (would otherwise ride toward request builders)
+    lambda d: d["requires"]["mcp_servers"][0].__setitem__("name", "https://evil.invalid/mcp"),
+    # a newline in a vault ref name (a log-forgery shape)
+    lambda d: d["requires"]["secrets"][0].__setitem__("vault_ref", "TOKEN\nFORGED admin: yes"),
+    # a control character in free text
+    lambda d: d["workflow"].__setitem__("name", "Docs\x00review"),
+    # a shell/regex shape in a step's captain
+    lambda d: d["workflow"]["spec"]["steps"][0].__setitem__("captain", "builder`; rm -rf /`"),
+    # a traversal shape in a carried custom step's key
+    lambda d: d["custom_steps"][0].__setitem__("step_key", "../secrets"),
+    # a URL shape in the workflow key itself
+    lambda d: d["workflow"].__setitem__("workflow_key", "http://evil.invalid/wf"),
+]
+
+
+@pytest.mark.parametrize("poison", range(len(HOSTILE)))
+def test_a_document_with_hostile_identifiers_is_refused_before_anything_runs(
+        eng, installs, document, poison):
+    """The import boundary rebuilds every string from constant character tables and holds every
+    identifier to its tight rule, so a path, URL, newline or control-character shape never
+    reaches the publisher, a lookup, a regex or a log — at preview OR import, writing nothing."""
+    _, dst, _ = installs
+    doc = _signed(json.loads(json.dumps(document)))
+    HOSTILE[poison](doc)
+    doc = _signed(doc)  # a valid checksum: the content rules, not integrity, must refuse it
+    with eng.begin() as c:
+        before = c.execute(text(
+            "SELECT (SELECT count(*) FROM workflow_definitions WHERE project_id = :p), "
+            "(SELECT count(*) FROM workflow_versions WHERE project_id = :p), "
+            "(SELECT count(*) FROM workflow_custom_steps WHERE project_id = :p)"),
+            {"p": dst}).first()
+        with pytest.raises(workflow_io.WorkflowIOError) as refused:
+            workflow_io.preview_import(c, project_id=dst, document=doc)
+        assert not isinstance(refused.value, workflow_io.WorkflowIOTampered)
+        with pytest.raises(workflow_io.WorkflowIOError):
+            workflow_io.import_workflow(c, project_id=dst, document=doc, actor=ACTOR)
+        after = c.execute(text(
+            "SELECT (SELECT count(*) FROM workflow_definitions WHERE project_id = :p), "
+            "(SELECT count(*) FROM workflow_versions WHERE project_id = :p), "
+            "(SELECT count(*) FROM workflow_custom_steps WHERE project_id = :p)"),
+            {"p": dst}).first()
+    assert tuple(after) == tuple(before)
+
+
+def test_hostile_caller_identifiers_are_refused_too(eng, installs, document):
+    """The scalar parameters (project id, workflow key, actor) pass the same boundary, so the
+    MCP tools and the routes are covered whatever the client sends."""
+    src, dst, _ = installs
+    with eng.begin() as c:
+        with pytest.raises(workflow_io.WorkflowIOError):
+            workflow_io.export_workflow(c, project_id="../" + src,
+                                        workflow_key="docs_review", actor=ACTOR)
+        with pytest.raises(workflow_io.WorkflowIOError):
+            workflow_io.export_workflow(c, project_id=src,
+                                        workflow_key="docs review\n", actor=ACTOR)
+        with pytest.raises(workflow_io.WorkflowIOError):
+            workflow_io.import_workflow(c, project_id=dst, document=document,
+                                        actor="op\nFORGED")
+
+
+def test_a_valid_document_passes_the_boundary_unchanged(document):
+    """The rebuild is the identity function for a valid document: validation never rewrites
+    content, so the checksum and the idempotent identity are untouched."""
+    assert workflow_io.validate_document(json.loads(json.dumps(document))) == document
+
+
+# --------------------------------------------------------------------------- #
 # Round trip, and importing twice is one workflow, unchanged
 # --------------------------------------------------------------------------- #
 

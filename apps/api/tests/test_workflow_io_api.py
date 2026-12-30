@@ -121,3 +121,18 @@ def test_a_tampered_document_is_422_and_a_blocked_import_is_409_with_the_preview
                               "project_id = :p AND workflow_key = :k"),
                          {"p": PROJECT,
                           "k": blocked_doc["workflow"]["workflow_key"]}).scalar() == 0
+
+
+def test_a_hostile_document_is_refused_at_the_door(client, workflow_key):
+    """A request body whose identifiers carry path, URL or newline shapes is 422 at preview
+    and at import, before the publish machinery ever sees a string of it."""
+    from boss_engine.services import workflow_io
+    document = _export(client, workflow_key)
+    hostile = dict(document)
+    hostile["requires"] = {**document["requires"], "roles": ["../../etc/passwd"]}
+    hostile["workflow"] = {**document["workflow"], "name": "ok\r\nFORGED entry"}
+    hostile["checksum"] = workflow_io.document_checksum(hostile)
+    for route in ("import/preview", "import"):
+        refused = client.post(f"/v1/projects/{PROJECT}/workflows/{route}",
+                              json={"actor": "ceo", "document": hostile})
+        assert refused.status_code == 422, refused.text

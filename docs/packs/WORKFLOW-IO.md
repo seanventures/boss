@@ -67,6 +67,26 @@ import: a document whose content was edited, cut or corrupted is refused
 (`WorkflowIOTampered`, HTTP 422) — export it again rather than repairing it by hand. A
 `schema_version` newer than the install reads is refused with what is supported.
 
+## The boundary: what a v1 document's strings may be
+
+An imported document is remote input, and an import hands its content to the same machinery a
+console save uses (the publisher, the custom-step service, events). So `validate_document`
+severs that flow as a class, before anything downstream runs:
+
+- **Identifiers** (`workflow_key`, step ids, role keys, custom step keys, skill keys, MCP
+  server and tool names, vault ref names — and the caller's `project_id` and `actor`) must
+  match the runtime's own tight key rules (letters, digits, `_` `.` `-`, with the same shapes
+  `workflows` and `workflow_custom_steps` enforce). A path shape (`../`), a URL shape
+  (`https://…`), a newline or a control character in any of them refuses the whole document.
+- **Text** (names, descriptions, questions, knowledge) is printable ASCII plus newline and
+  tab; `\r\n` is normalised to `\n`; any other control character refuses the document.
+- Every string that passes is **rebuilt character by character from constant tables** — the
+  identity function for a valid document — so downstream code never handles the request's own
+  bytes. Size is bounded too (field lengths, node count, nesting depth).
+
+The refusal is a plain `WorkflowIOError` (HTTP 422) naming the field, never echoing the
+hostile value, and it lands at preview and at import alike, before anything is written.
+
 ## Preview semantics
 
 `POST /v1/projects/{project_id}/workflows/import/preview` (or `preview_import`,
