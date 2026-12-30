@@ -196,6 +196,14 @@
       "palette": "teal",
       "visor": "scope"
     },
+    "onboarding_guide": {
+      "kit": "boss-v1",
+      "seed": "onboarding_guide",
+      "hat": "cap",
+      "emblem": "compass",
+      "palette": "mint",
+      "visor": "band"
+    },
     "release_manager": {
       "kit": "boss-v1",
       "seed": "release_manager",
