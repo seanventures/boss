@@ -174,7 +174,8 @@ def _eval_lo_reply(restore_lines: list[str], *, reply_uid: int, connmark: Option
     for line in restore_lines:
         if not line.startswith("-A BOSS_SANDBOX_LO_REPLY "):
             continue
-        m = re.search(r"--mark (\d+|0x[0-9a-fA-F]+)/\S+ -m owner ! --uid-owner (\d+) -j REJECT", line)
+        m = re.search(r"--mark (\d+|0x[0-9a-fA-F]+)/\S+ -m owner (?:--socket-exists )?"
+                      r"! --uid-owner (\d+) -j (?:REJECT|BOSS_SANDBOX_LO_DENY)", line)
         if m:
             rule_mark = int(m.group(1), 0)
             rule_uid = int(m.group(2))
@@ -383,3 +384,42 @@ def test_model_proxy_binds_inside_allowed_loopback_port_range(monkeypatch):
         if mp._PROXY is not None:
             mp._PROXY.stop()
         mp.set_proxy(None)
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX shell")
+def test_a_runs_own_ephemeral_listener_is_reachable_and_owner_matched_g22(tmp_path):
+    """G22: a test's `listen(0)` port (the kernel's ephemeral range) is reachable by its own uid
+    on loopback only, marked like its slice, so a listener another uid owns cannot answer. The
+    real-kernel half is test_sandbox_ephemeral_loopback_on_a_real_kernel.py."""
+    res = _run_fence_capture(tmp_path, extra_env={"EPHEMERAL_PORTS": "32768-60999"})
+    assert res["proc"].returncode == 0, res["proc"].stderr
+    uid_a, uid_b = 61005, 61042
+    for family_name, rules, lo_ip in (("ipv4", res["v4_restore"], "127.0.0.1"),
+                                      ("ipv6", res["v6_restore"], "::1")):
+        for port in (32768, 45000, 60999):
+            verdict, mark = _eval_lo_chain(rules, uid=uid_a, dst_ip=lo_ip, proto="tcp", dport=port)
+            assert verdict == "ACCEPT" and mark is not None, (family_name, port)
+            assert _eval_lo_reply(rules, reply_uid=uid_a, connmark=mark) == "PASS"
+            # Another run's listener, or the control plane's (uid 0 / boss), never answers.
+            for other in (uid_b, 0, 100):
+                assert _eval_lo_reply(rules, reply_uid=other, connmark=mark) == "REJECT"
+        for port in (32767, 61000, 5432):
+            verdict, _ = _eval_lo_chain(rules, uid=uid_a, dst_ip=lo_ip, proto="tcp", dport=port)
+            assert verdict == "REJECT", (family_name, port)
+        # UDP stays refused.
+        assert _eval_lo_chain(rules, uid=uid_a, dst_ip=lo_ip, proto="udp", dport=45000)[0] == "REJECT"
+    # Never another loopback address (Docker's DNS high port lives on 127.0.0.11).
+    assert _eval_lo_chain(res["v4_restore"], uid=uid_a, dst_ip="127.0.0.11", proto="tcp",
+                          dport=45000)[0] == "REJECT"
+    # A denied connection is reset (refused), on both families.
+    for calls in (res["v4_calls"], res["v6_calls"]):
+        assert any("--mark 0x5B400000/0xFFC00000 -j REJECT --reject-with tcp-reset" in c
+                   for c in calls), calls
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX shell")
+def test_the_ephemeral_allowance_can_be_turned_off(tmp_path):
+    res = _run_fence_capture(tmp_path, extra_env={"EPHEMERAL_PORTS": "off"})
+    assert res["proc"].returncode == 0, res["proc"].stderr
+    assert _eval_lo_chain(res["v4_restore"], uid=61005, dst_ip="127.0.0.1", proto="tcp",
+                          dport=45000)[0] == "REJECT"

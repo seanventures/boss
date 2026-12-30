@@ -9887,7 +9887,10 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 cost += int(lp.get("cost_usd_micros") or 0)
                 _lp_parts = _split_design(lp.get("summary", ""))
                 _pk = _lp_parts.get("packages") or lp.get("summary", "")
-                if _parallel_build.parse_packages(_pk):
+                # A LIST-FORM PARTITION ("- apps/web: the storefront") splits nothing, but it is
+                # still the plan's scope: kept, so plan_complete judges it (build_coverage, G20).
+                if _parallel_build.parse_packages(_pk) or _build_coverage.components_in_packages(
+                        _lp_parts.get("packages") or ""):
                     design = {**(design or {}), "packages": _pk, "packages_source": "light_plan"}
                 with _transaction(engine) as c:
                     emit_event(c, project_id, "code_task.light_plan", "boss", "code_task_run",

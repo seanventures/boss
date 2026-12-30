@@ -66,7 +66,9 @@ def _clean(path: Any) -> str:
 _BUILD_WORDS = re.compile(r"\b(?:create|creates|add|adds|build|builds|scaffold|implement|new|"
                          r"set\s+up|package|packages|app|workspace|owns|contains)\b", re.I)
 _NOT_BUILT = re.compile(r"\b(?:don'?t|do\s+not|never|leave|leaves|untouched|unchanged|"
-                        r"existing|already|out\s+of\s+scope|later|future|optional)\b", re.I)
+                        r"existing|already|out\s+of\s+scope|later|future|optional|"
+                        r"remove|removes|delete|deletes|drop|drops|retire|retires|rename|"
+                        r"renames|untrack)\b", re.I)
 
 
 def components_in_text(text: Any) -> list[str]:
@@ -89,7 +91,14 @@ def components_in_text(text: Any) -> list[str]:
 
 
 def components_in_packages(packages_text: Any) -> list[str]:
-    """The components the design's WORK PACKAGES own (`apps/web/**` -> `apps/web`)."""
+    """The components the design's WORK PACKAGES own (`apps/web/**` -> `apps/web`).
+
+    A partition in JSON (parallel_build.parse_packages) names them by its `owns` globs. A
+    WORK PACKAGES section written as a list ("- apps/web: the Next.js storefront") is the same
+    scope in prose: every package it names is one the build makes, so no build word is needed
+    there (components_in_text needs one for the plan's free prose). Missing this shape, the
+    complex-app gate's plan named apps/web, nothing was built there, and plan_complete never
+    ran (G20)."""
     if not packages_text:
         return []
     try:
@@ -97,7 +106,9 @@ def components_in_packages(packages_text: Any) -> list[str]:
 
         packages = parse_packages(str(packages_text))
     except Exception:  # noqa: BLE001 — an unreadable partition names nothing
-        return []
+        packages = []
+    if not packages:
+        return _components_in_package_lines(packages_text)
     out: list[str] = []
     for pkg in packages:
         for g in list(pkg.owns):
@@ -107,6 +118,22 @@ def components_in_packages(packages_text: Any) -> list[str]:
                 c = f"{parts[0]}/{parts[1]}"
                 if c not in out:
                     out.append(c)
+    return out
+
+
+def _components_in_package_lines(text: Any) -> list[str]:
+    """The packages a list-form WORK PACKAGES section names, one per line it leads with."""
+    out: list[str] = []
+    for line in str(text or "").splitlines():
+        if _NOT_BUILT.search(line):
+            continue
+        for m in _COMPONENT_RE.finditer(line):
+            parts = _clean(m.group(1)).split("/")
+            if len(parts) < 2 or parts[1].lower() in _PLACEHOLDERS:
+                continue
+            c = "/".join(parts[:2])
+            if c not in out:
+                out.append(c)
     return out
 
 

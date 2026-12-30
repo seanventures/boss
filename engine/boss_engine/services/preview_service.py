@@ -2775,7 +2775,8 @@ def _route_absent(port: int, path: str = "/") -> Optional[int]:
 
 
 def _diagnose_listening_port(log_path: str, port_hint: int,
-                             health_path: str = "/") -> Optional[str]:
+                             health_path: str = "/",
+                             internal_ports: Optional[Iterable[int]] = None) -> Optional[str]:
     """Why a port that IS listening still failed the health check.
 
     "app did not serve HTTP within timeout" describes two opposite situations and distinguishes
@@ -2792,7 +2793,7 @@ def _diagnose_listening_port(log_path: str, port_hint: int,
     "GET / returned 404", a path nobody had asked about.
     """
     path = health_path if (health_path or "").startswith("/") else "/"
-    for port in _candidate_ports(log_path, port_hint):
+    for port in _candidate_ports(log_path, port_hint, internal_ports):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             probe.settimeout(1.0)
             if probe.connect_ex(("127.0.0.1", port)) != 0:
@@ -3023,14 +3024,22 @@ def _run_preview_migration(workdir: Path, *, preview_id: str, project_id: Option
         return False, f"{type(exc).__name__}: {exc}"
 
 
-def _candidate_ports(log_path: str, port_hint: int) -> list[int]:
+def _candidate_ports(log_path: str, port_hint: int,
+                     internal_ports: Optional[Iterable[int]] = None) -> list[int]:
     """Ordered candidates that unambiguously belong to THIS app:
     1) the URL/port the framework printed in its own log, then
     2) the PORT we injected via env (apps that honour it).
     Deliberately NOT process-tree lsof — on a dev box that picks up unrelated local services
-    (Docker, Neo4j, IDEs) that also answer HTTP."""
+    (Docker, Neo4j, IDEs) that also answer HTTP.
+
+    NEVER AN INTERNAL SERVICE'S PORT (`internal_ports`, launch_internal_ports): the app runtime
+    contract puts an API behind the web app on the loopback slice, and it logs "listening on
+    http://127.0.0.1:24050" seconds before `next build` lets the storefront bind $PORT. Taken as
+    the web port, the preview answered 404 at `/` and the serve proof failed the build as
+    "listening on 24050, expected $PORT" (G25, the Marquee Retail builds). The assigned $PORT is
+    always a candidate, even inside the slice."""
     ordered: list[int] = []
-    seen: set[int] = set()
+    seen: set[int] = set(int(p) for p in (internal_ports or ()) if int(p) != int(port_hint))
 
     def add(p: int):
         if p not in seen:
@@ -3098,7 +3107,8 @@ def _discover_working_port(log_path: str, port_hint: int, timeout: float = 20.0,
                            health_path: str = "/", listener_uid: Optional[int] = None,
                            absent_grace: float = ABSENT_ROUTE_GRACE_SECONDS,
                            service: bool = False,
-                           assigned_first: bool = False) -> Optional[int]:
+                           assigned_first: bool = False,
+                           internal_ports: Optional[Iterable[int]] = None) -> Optional[int]:
     """Return the port the app actually serves HTTP on — its log-announced port first, then the
     injected PORT — each health-checked, so a neighboring local service is never mistaken for it.
 
@@ -3113,11 +3123,16 @@ def _discover_working_port(log_path: str, port_hint: int, timeout: float = 20.0,
     `assigned_first` (the build's serve proof): THE PORT BOSS ASSIGNED is asked first, and a
     logged port that serves is returned only once the assigned one has stayed silent for
     WRONG_PORT_GRACE_SECONDS — so the caller can tell "serves on $PORT" from "serves, but on a
-    port of its own" (ENT-REC-10), and a log line naming some other URL never outruns $PORT."""
+    port of its own" (ENT-REC-10), and a log line naming some other URL never outruns $PORT.
+
+    `internal_ports` (launch_internal_ports): the ports of the app's INTERNAL services (its
+    declared boss.preview.services, the contract's loopback slice). They are never the web port:
+    the root page is asked of the web service only (G25)."""
     elsewhere_since: Optional[float] = None
+    internal = frozenset(int(p) for p in (internal_ports or ()))
 
     def candidates() -> list[int]:
-        ports = _candidate_ports(log_path, port_hint)
+        ports = _candidate_ports(log_path, port_hint, internal)
         if assigned_first:
             ports = [port_hint] + [p for p in ports if p != port_hint]
         if listener_uid is None:
@@ -3260,10 +3275,11 @@ def wrong_port_note(port: Optional[int], assigned: Optional[int]) -> Optional[st
             f"from the PORT environment variable.")
 
 
-def _serve_failure(log_path: str, port_hint: int, health_path: str = "/") -> str:
+def _serve_failure(log_path: str, port_hint: int, health_path: str = "/",
+                   internal_ports: Optional[Iterable[int]] = None) -> str:
     """Why an app did not serve, in the words the preview has always used. Call BEFORE killing
     it: once it is dead, "never bound" and "bound and served the wrong thing" look the same."""
-    listening = _diagnose_listening_port(log_path, port_hint, health_path)
+    listening = _diagnose_listening_port(log_path, port_hint, health_path, internal_ports)
     if listening:
         return listening + " " + _why_it_failed(log_path)
     return "app did not serve HTTP within timeout. " + _why_it_failed(log_path)
@@ -3318,6 +3334,40 @@ def seed_preview_database(workdir: Path, app_dir: Optional[Path], *, preview_id:
             f"{(out or '').strip()[-300:] or 'it exited non-zero without output'} {hint}").strip()
 
 
+def declared_services(workdir: Path, app_dir: Optional[Path]):
+    """(services, refusal) a launch declares in boss.preview.services: beside the app's own
+    directory, else at the tree's root, where a monorepo's root boss.preview.command declares
+    every service it starts (the complex-app fixture)."""
+    from . import app_runtime_contract as contract
+
+    for where in [d for d in (app_dir, workdir) if d is not None]:
+        if (Path(where) / contract.SERVICES_FILE).is_file():
+            return contract.read_services(where)
+    return [], None
+
+
+def launch_internal_ports(workdir: Path, app_dir: Optional[Path],
+                          env: dict[str, str]) -> frozenset[int]:
+    """THE PORTS THAT ARE NEVER THE WEB PORT of one launch (G25): every port its declared
+    internal services resolve to (boss.preview.services) and the contract's loopback slice
+    ($BOSS_SANDBOX_LOOPBACK_PORT_START.._END) it was handed. The web server binds $PORT; an API
+    on the slice answers /healthz first and is not the app's root page. One answer for the
+    serve proof, the preview and its respawn (_discover_working_port `internal_ports`)."""
+    from . import app_runtime_contract as contract
+
+    ports: set[int] = set()
+    allowed = contract.AllowedPorts.from_env(env)
+    if allowed.internal and 0 <= allowed.internal[1] - allowed.internal[0] < 1000:
+        ports.update(range(allowed.internal[0], allowed.internal[1] + 1))
+    declared, _refused = declared_services(workdir, app_dir)
+    for svc in declared:
+        port = svc.resolve_port(env)
+        if port:
+            ports.add(int(port))
+    web = allowed.web
+    return frozenset(p for p in ports if p != web)
+
+
 def preview_services_health(workdir: Path, app_dir: Optional[Path], *, web_port: int,
                             web_health: str, env: dict, log_path: Optional[str] = None,
                             within: Optional[float] = None) -> tuple[list[dict], dict]:
@@ -3326,7 +3376,7 @@ def preview_services_health(workdir: Path, app_dir: Optional[Path], *, web_port:
     still starting gets `within` seconds (BOSS_PREVIEW_SERVICES_WAIT, default 30)."""
     from . import app_runtime_contract as contract
 
-    declared, refused = contract.read_services(app_dir or workdir)
+    declared, refused = declared_services(workdir, app_dir)
     services = contract.resolved_services(
         web_port, web_health, declared, env,
         web_ready=_declared_path_in(app_dir or workdir, READY_DECLARATION_FILE))
@@ -3787,7 +3837,16 @@ def prove_app_serves(workdir: Path, changed: Optional[list[str]], *,
                 "BOSS did not start it."))
             return record
         log_path = str(tree / ".boss-serve-proof.log")
-        proc, port_hint = launch_app(tree, plan.command, log_path, extra_env=run_env.values)
+        # THE PREVIEW'S CONTRACT, IN THE PROOF (app_runtime_contract): the internal ports the app
+        # may bind are named the same way, so its API lands where the preview's will, and is
+        # known not to be the web port (G25).
+        from . import sandbox_identity as _sandbox_identity
+
+        slice_env = preview_internal_ports(_sandbox_identity.current())
+        proc, port_hint = launch_app(tree, plan.command, log_path,
+                                     extra_env={**run_env.values, **slice_env})
+        launch_env = {**slice_env, "PORT": str(port_hint)}
+        internal = launch_internal_ports(tree, app_dir, launch_env)
         from . import app_start as _app_start
 
         def _app_text() -> str:
@@ -3806,7 +3865,8 @@ def prove_app_serves(workdir: Path, changed: Optional[list[str]], *,
                                           health_path=health,
                                           service=app_tree_kind(
                                               _app_dir_of_plan(tree, plan))[0] == "service",
-                                          assigned_first=True)
+                                          assigned_first=True,
+                                          internal_ports=internal)
             exit_code = proc.poll()
             if port is not None and port != port_hint:
                 # THE PORT BOSS ASSIGNED, NOT THE ONE THE APP CHOSE (ENT-REC-10). The proof
@@ -3819,6 +3879,24 @@ def prove_app_serves(workdir: Path, changed: Optional[list[str]], *,
                     f"environment variable (and bind 0.0.0.0) instead of a fixed {port}."))
             elif port is not None:
                 record.update(proven=True, port=port)
+                # EVERY DECLARED SERVICE ON ITS OWN HEALTH ROUTE (G25/G27), as the preview checks
+                # it: the web page answered; an API it declares in boss.preview.services that
+                # never comes up is a build that does not serve, not a pass.
+                services, report = preview_services_health(
+                    tree, app_dir, web_port=port, web_health=health, env=launch_env,
+                    log_path=log_path)
+                record["services"] = report
+                # Judged on the DECLARED services only: the web server already passed
+                # discovery's own rule (_serving), which a bare `/` probe would second-guess.
+                internal_names = {str(svc.get("name")) for svc in services
+                                  if svc.get("role") == "internal"}
+                down = [f"{r.get('name')}: {r.get('detail')}"
+                        for r in report.get("services") or []
+                        if str(r.get("name")) in internal_names and not r.get("ok")]
+                if down:
+                    record.update(ok=False, proven=False, error=(
+                        "the web app answered on $PORT, but a service it declares is not "
+                        "healthy: " + "; ".join(down)[:600]))
                 if probe_paths:
                     # A CONNECTOR'S WIRING SMOKE CHECK (templates.gate.connector_smoke): its
                     # routes answer on the app that just started.
@@ -3849,7 +3927,7 @@ def prove_app_serves(workdir: Path, changed: Optional[list[str]], *,
                     else:
                         record["optional_unset"] = [named]
             else:
-                listening = _diagnose_listening_port(log_path, port_hint, health)
+                listening = _diagnose_listening_port(log_path, port_hint, health, internal)
                 # ONE STORY. "did not answer HTTP" followed by "GET / returned 200" contradicted
                 # itself (crun_33379dfc): an app that is listening DID answer, so say what it
                 # answered instead of claiming it never did.
@@ -4290,10 +4368,14 @@ def start_preview(engine, settings: Settings, run_id: str, *, ttl_minutes: int =
     # ImportError never binds, and waiting out three minutes only delayed the real error.
     health = preview_health_path(workdir)
     window = preview_start_timeout(workdir, changed=_changed, limit=ready_timeout, command=command)
+    # THE WEB SERVICE'S PORT, NEVER ITS API'S (G25): an internal service declared in
+    # boss.preview.services, or bound on the contract's loopback slice, is not the page at `/`.
+    _internal = launch_internal_ports(workdir, _app_dir, {**extra_env, "PORT": str(port_hint)})
     port = _discover_working_port(log_path, port_hint, timeout=window, proc=proc,
                                   health_path=health,
                                   service=_tree_kind == "service",
-                                  listener_uid=ident.uid if ident is not None else None)
+                                  listener_uid=ident.uid if ident is not None else None,
+                                  internal_ports=_internal)
     if port is None:
         # NAME WHICH FAILURE THIS IS before killing the process — once it is dead, the
         # difference between "never bound" and "bound and served the wrong thing" is gone.
@@ -4303,7 +4385,7 @@ def start_preview(engine, settings: Settings, run_id: str, *, ttl_minutes: int =
         _own = _app_start.split_output(_read_log(log_path))[1]
         why = (
             f"the app exited (code {exit_code}) before serving HTTP: " + why_it_failed_text(_own)
-            if exit_code is not None else _serve_failure(log_path, port_hint, health)
+            if exit_code is not None else _serve_failure(log_path, port_hint, health, _internal)
         )
         if _classify_start_failure(why + "\n" + _own, exited=exit_code is not None)[0] == "migration_needed":
             _kill(proc.pid)
@@ -4323,17 +4405,21 @@ def start_preview(engine, settings: Settings, run_id: str, *, ttl_minutes: int =
                         owner=owned_process.Owner("preview", preview_id, project_id),
                         expires_at=_expires, port=_sandboxed_preview_port(ident),
                         extra_env=extra_env)
+                    _internal = launch_internal_ports(workdir, _app_dir,
+                                                      {**extra_env, "PORT": str(port_hint)})
                     port = _discover_working_port(
                         log_path, port_hint, timeout=window, proc=proc,
                         health_path=health, service=_tree_kind == "service",
-                        listener_uid=ident.uid if ident is not None else None)
+                        listener_uid=ident.uid if ident is not None else None,
+                        internal_ports=_internal)
                     if port is None:
                         exit_code = proc.poll()
                         _own = _app_start.split_output(_read_log(log_path))[1]
                         why = (
                             f"the app exited (code {exit_code}) before serving HTTP: "
                             + why_it_failed_text(_own)
-                            if exit_code is not None else _serve_failure(log_path, port_hint, health)
+                            if exit_code is not None else _serve_failure(log_path, port_hint,
+                                                                         health, _internal)
                         )
                 else:
                     why = (f"migration_needed: database migration `{migrate_cmd}` failed: "
@@ -4969,6 +5055,10 @@ def _respawn_process_preview(engine, settings: Settings, preview_id: str) -> Non
         extra_env = preview_link_environment(engine, project_id=project_id, run_id=row.get("run_id"),
                                              preview_id=preview_id, expires_at=row.get("expires_at"),
                                              rotate=False, app_env=app_env)
+        # The same internal ports as the first start (app_runtime_contract), so the respawned
+        # app's API lands where its declaration and the web port's discovery expect it.
+        extra_env = {**extra_env, **preview_internal_ports(ident)}
+        _respawn_app_dir = app_dir_of(workdir, _changed)
         proc, port_hint = launch_app(
             workdir, command, log_path,
             owner=owned_process.Owner("preview", preview_id, row.get("project_id")),
@@ -4981,7 +5071,10 @@ def _respawn_process_preview(engine, settings: Settings, preview_id: str) -> Non
                                       timeout=respawn_timeout,
                                       health_path=respawn_health,
                                       service=respawn_service,
-                                      listener_uid=ident.uid if ident is not None else None)
+                                      listener_uid=ident.uid if ident is not None else None,
+                                      internal_ports=launch_internal_ports(
+                                          workdir, _respawn_app_dir,
+                                          {**extra_env, "PORT": str(port_hint)}))
         if port is None:
             from . import app_start as _app_start
 
@@ -5002,7 +5095,10 @@ def _respawn_process_preview(engine, settings: Settings, preview_id: str) -> Non
                         port = _discover_working_port(
                             log_path, port_hint, timeout=respawn_timeout,
                             health_path=respawn_health, service=respawn_service,
-                            listener_uid=ident.uid if ident is not None else None)
+                            listener_uid=ident.uid if ident is not None else None,
+                            internal_ports=launch_internal_ports(
+                                workdir, _respawn_app_dir,
+                                {**extra_env, "PORT": str(port_hint)}))
             if port is None:
                 _kill(proc.pid)
                 _release_preview_sandbox(preview_id)

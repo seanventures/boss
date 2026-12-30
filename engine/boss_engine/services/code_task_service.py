@@ -599,8 +599,6 @@ def _carry_plan_scope(connection, run_finalize: dict, instructions: Any = "") ->
             design, carried=list(run_finalize.get(build_coverage.KEY) or [])
             + list(pf.get(build_coverage.KEY) or []),
             extra_text=str((pd or {}).get("plan") or ""))
-        if planned:
-            run_finalize[build_coverage.KEY] = planned
         removals = list(run_finalize.get(build_coverage.REMOVALS_KEY) or [])
         for r in list(pf.get(build_coverage.REMOVALS_KEY) or []):
             if r not in removals:
@@ -611,9 +609,18 @@ def _carry_plan_scope(connection, run_finalize: dict, instructions: Any = "") ->
             # The PERSON'S brief only: never the findings an iteration appends to it (an
             # operator's retry note adds its removals in retry_code_task).
             brief = str(instructions or "").split("\n\n=== ITERATION FEEDBACK")[0]
+            # A BRIEF THAT NAMES THE PACKAGES IT BUILDS IS THE PLAN where no design stage runs
+            # (risk tier < 2, no light plan): "an npm-workspaces monorepo with apps/api, apps/web
+            # and packages/shared" built with apps/api alone reached its PR with no plan_complete
+            # judgement at all (complex_app, G20).
+            for c in build_coverage.components_in_text(person_brief(brief)):
+                if c not in planned:
+                    planned.append(c)
             for r in build_coverage.removal_targets(person_brief(brief)):
                 if r not in removals:
                     removals.append(r)
+        if planned:
+            run_finalize[build_coverage.KEY] = planned[:20]
         if removals:
             run_finalize[build_coverage.REMOVALS_KEY] = removals[:20]
     except Exception:  # noqa: BLE001 — a scope that cannot be carried never blocks the start
