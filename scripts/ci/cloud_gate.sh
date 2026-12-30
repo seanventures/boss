@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# The cloud merge gate: one PR's head, judged the way the operator's merge gate judges main.
+#
+#   scripts/ci/cloud_gate.sh PR_NUMBER [--repo OWNER/NAME] [--keep] [--only LIST]
+#
+# Fetches the PR's head, checks it out into a throwaway git worktree, and runs there:
+#
+#   * the P0 and web tiers of tests/tiers.yaml (scripts/test-tier.sh P0, every suite CI's two
+#     jobs run: engine, api, worker, scripts, tools, runner, and web — the PR's OWN tiers.yaml
+#     and known-failures baselines judge it, as CI's would);
+#   * the end-to-end gate tiers (scripts/e2e-gate.sh): plumbing, engines, onboarding_chain and
+#     complex_app — the PR's checkout under test, in a throwaway container of the local
+#     install's images, on the scripted engine (no model, no spend).
+#
+# Last line on stdout, always:
+#   PASS <pr> <sha>
+#   FAIL <pr>: <reason>; <reason>; ...
+# Exit 0 only on PASS; 1 on FAIL; 2 when the gate could not run at all.
+#
+# Needs: a BOSS checkout (run it from one), docker with the install's images built
+# (boss-community-api:…; `install.sh` builds them), a test Postgres named by BOSS_TEST_PG_URL
+# (postgresql://user:pass@host:port — the same one CI's p0 job uses), gh authenticated for the
+# repository, pnpm and a Python 3.11 venv with apps/api + engine + apps/worker requirements.
+# The gate never prints an env value or a credential; logs stay under the run directory it names.
+#
+#   TEST_TIER_DB_PREFIX   test databases for this gate run (default boss_test_gate)
+#   BOSS_GATE_OUT         where run logs go (default: a fresh mktemp -d)
+#   --only LIST           comma-separated subset of: tiers,plumbing,engines,onboarding_chain,
+#                         complex_app (default: all of them)
+set -uo pipefail
+
+PR="${1:-}"; shift || true
+case "$PR" in ''|*[!0-9]*) echo "usage: scripts/ci/cloud_gate.sh PR_NUMBER [--repo OWNER/NAME] [--keep] [--only LIST]" >&2; exit 2 ;; esac
+REPO="seanventures/boss"
+KEEP=0
+ONLY="tiers,plumbing,engines,onboarding_chain,complex_app"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --repo) REPO="${2:?--repo needs OWNER/NAME}"; shift 2 ;;
+    --keep) KEEP=1; shift ;;
+    --only) ONLY="${2:?--only needs a list}"; shift 2 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$ROOT"
+command -v gh >/dev/null 2>&1 || { echo "FAIL $PR: gh is not installed"; exit 2; }
+[ -n "${BOSS_TEST_PG_URL:-}" ] || { echo "FAIL $PR: set BOSS_TEST_PG_URL to the test Postgres (postgresql://user:pass@host:port)"; exit 2; }
+
+SHA="$(gh api "repos/$REPO/pulls/$PR" -q .head.sha 2>/dev/null)" || SHA=""
+[ -n "$SHA" ] || { echo "FAIL $PR: could not read the PR's head from $REPO"; exit 2; }
+STATE="$(gh api "repos/$REPO/pulls/$PR" -q .state 2>/dev/null || echo unknown)"
+[ "$STATE" = open ] || echo "note: PR #$PR is $STATE" >&2
+
+OUT="${BOSS_GATE_OUT:-$(mktemp -d -t boss-cloud-gate-XXXX)}"
+mkdir -p "$OUT"
+WT="$OUT/head"
+echo "cloud gate: PR #$PR head $SHA → $WT (logs in $OUT)" >&2
+
+git fetch --quiet origin "pull/$PR/head" || { echo "FAIL $PR: git fetch of the PR head failed"; exit 2; }
+git rev-parse --verify --quiet "$SHA^{commit}" >/dev/null || { echo "FAIL $PR: fetched head does not contain $SHA (force-push mid-gate?)"; exit 2; }
+git worktree add --detach "$WT" "$SHA" >/dev/null 2>&1 || { echo "FAIL $PR: could not create a worktree at $SHA"; exit 2; }
+
+cleanup() {
+  if [ "$KEEP" != 1 ]; then
+    git -C "$ROOT" worktree remove --force "$WT" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
+REASONS=()
+run_check() {  # NAME LOG CMD...
+  local name="$1" log="$2"; shift 2
+  local started rc
+  started=$(date +%s)
+  echo "── $name (log: $log)" >&2
+  if ( cd "$WT" && "$@" ) >"$log" 2>&1; then
+    rc=0
+  else
+    rc=$?
+  fi
+  echo "── $name: $([ $rc -eq 0 ] && echo PASS || echo "FAIL (rc=$rc)") in $(( $(date +%s) - started ))s" >&2
+  if [ $rc -ne 0 ]; then
+    REASONS+=("$name failed (rc=$rc, log $log)")
+    tail -n 25 "$log" >&2 || true
+  fi
+  return $rc
+}
+
+wants() { case ",$ONLY," in *,"$1",*) return 0 ;; *) return 1 ;; esac; }
+
+# ---- the tiers: P0 + web of the PR's own tests/tiers.yaml ---------------------------------------
+if wants tiers; then
+  (
+    cd "$WT"
+    # The PR's web suite needs its node modules; a lockfile mismatch is a finding, not a crash.
+    pnpm install --frozen-lockfile >"$OUT/pnpm-install.log" 2>&1
+  ) || REASONS+=("web dependencies: pnpm install --frozen-lockfile failed (log $OUT/pnpm-install.log)")
+  DBP="${TEST_TIER_DB_PREFIX:-boss_test_gate}"
+  ( cd "$WT" && python3 scripts/ci_apply_schema.py "$DBP" ) >"$OUT/schema.log" 2>&1 \
+    || REASONS+=("schema: ci_apply_schema failed (log $OUT/schema.log)")
+  TEST_TIER_SUITES="engine,api,worker,scripts,tools,runner,web" \
+  TEST_TIER_DB_PREFIX="$DBP" \
+  TEST_TIER_OUT="$OUT/tier-out" \
+    run_check "tiers P0+web" "$OUT/tier-p0.log" scripts/test-tier.sh P0 || true
+fi
+
+# ---- the end-to-end gate tiers, on the scripted engine ------------------------------------------
+for TIER in plumbing engines onboarding_chain complex_app; do
+  wants "$TIER" || continue
+  run_check "e2e $TIER" "$OUT/e2e-$TIER.log" scripts/e2e-gate.sh "$TIER" || true
+done
+
+if [ ${#REASONS[@]} -eq 0 ]; then
+  echo "PASS $PR $SHA"
+  exit 0
+fi
+printf 'FAIL %s: ' "$PR"
+( IFS='; '; printf '%s\n' "${REASONS[*]}" )
+exit 1
