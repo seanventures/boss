@@ -97,6 +97,7 @@ if wants tiers; then
     # The PR's web suite needs its node modules; a lockfile mismatch is a finding, not a crash.
     pnpm install --frozen-lockfile >"$OUT/pnpm-install.log" 2>&1
   ) || REASONS+=("web dependencies: pnpm install --frozen-lockfile failed (log $OUT/pnpm-install.log)")
+  mkdir -p "$OUT/tier-out"
   DBP="${TEST_TIER_DB_PREFIX:-boss_test_gate}"
   ( cd "$WT" && python3 scripts/ci_apply_schema.py "$DBP" ) >"$OUT/schema.log" 2>&1 \
     || REASONS+=("schema: ci_apply_schema failed (log $OUT/schema.log)")
