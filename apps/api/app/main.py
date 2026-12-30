@@ -34844,6 +34844,9 @@ app.include_router(build_instance_router())
 from .routes_scoped_budgets import build_scoped_budgets_router  # noqa: E402  (BOSSAPP-863)
 
 app.include_router(build_scoped_budgets_router())
+from .routes_cost_estimates import build_cost_estimates_router  # noqa: E402  (G10 estimates)
+
+app.include_router(build_cost_estimates_router())
 from .routes_golden_journeys import build_golden_journeys_router  # noqa: E402  (BOSSAPP-1284/1285)
 
 app.include_router(build_golden_journeys_router())
