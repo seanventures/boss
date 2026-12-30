@@ -12946,7 +12946,13 @@ def start_preview_endpoint(run_id: str, payload: Optional[dict] = None):
         )
     mode = str(p.get("mode", "auto")).lower()
     ttl = int(p.get("ttl_minutes", 60))
-    from .services.preview_service import start_preview_async, stop_preview
+    from .services.preview_service import (PreviewRefused, admit_preview_start,
+                                           start_preview_async, stop_preview)
+    # Asked BEFORE the running preview is stopped: a refusal leaves it as it was.
+    try:
+        admit_preview_start(engine)
+    except PreviewRefused as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     # Replace (don't accumulate): stop any prior running preview for this run so there's one live
     # preview per task — a fresh "Run preview" regenerates it.
     with begin(engine) as _c:
@@ -12981,6 +12987,9 @@ def start_preview_endpoint(run_id: str, payload: Optional[dict] = None):
     try:
         return start_preview_async(
             engine, settings, run_id, ttl_minutes=ttl, mode=mode, actor=actor)
+    except PreviewRefused as exc:
+        # Memory critical (Phase 0b-C): said, with what to do; nothing was started.
+        raise HTTPException(status_code=503, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 

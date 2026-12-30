@@ -3425,7 +3425,7 @@ def monitor_preview_health(engine, *, limit: int = 50) -> dict[str, int]:
     out = {"checked": 0, "degraded": 0}
     with begin(engine) as c:
         rows = [dict(r) for r in c.execute(text(
-            "SELECT id, project_id, log_path, services, health FROM app_previews "
+            "SELECT id, project_id, log_path, container_id, services, health FROM app_previews "
             "WHERE status = 'running' AND jsonb_array_length(COALESCE(services, '[]'::jsonb)) > 0 "
             "ORDER BY created_at DESC LIMIT :n"), {"n": int(limit)}).mappings().all()]
     for row in rows:
@@ -3439,7 +3439,9 @@ def monitor_preview_health(engine, *, limit: int = 50) -> dict[str, int]:
         for svc in services:
             if svc.get("role") == "web" and svc.get("port"):
                 env["PORT"] = str(svc["port"])
-        tail = _read_log(row.get("log_path") or "")[-16000:]
+        # A container preview's log is `docker logs` (Phase 0b-C); a local one's, its file.
+        tail = (_read_log(row["log_path"])[-16000:] if row.get("log_path")
+                else _docker_log_tail(row.get("container_id")))
         report = contract.check_services(services, log_text=tail)
         out["checked"] += 1
         out["degraded"] += int(report["state"] != "ok")
@@ -3941,6 +3943,13 @@ def prove_app_serves(workdir: Path, changed: Optional[list[str]], *,
             # app_logs and as a code_task.app_start event.
             try:
                 if record.get("error"):
+                    # THE CONTRACT'S OWN FAILURE NAMED FIRST (Phase 0b-C): a refused loopback
+                    # connect in the app's output says port_refused, as a preview's does.
+                    record["error"] = contract_diagnosis(
+                        record["error"], _app_text(),
+                        {**run_env.values, "PORT": str(port_hint)}, log_path)
+                    if str(record["error"]).startswith("port_refused:"):
+                        record["failure_kind"] = "port_refused"
                     # The error quotes the app's log, and an app may print what it was given: no
                     # value BOSS handed it (a generated key, the run's database password) is kept
                     # on the record, the app_serve_checked event or the repair prompt.
@@ -4613,6 +4622,91 @@ def _generate_dockerfile(workdir: Path, changed: Optional[list[str]] = None) -> 
     raise RuntimeError("no Dockerfile and could not infer a stack (server.py/app.py/package.json)")
 
 
+# ------------------------------------------------------------------------------------------ #
+# PREVIEW HEALTH ON EVERY SUBSTRATE (Phase 0b-C). PR #640 checked a local preview's declared
+# services and called it DEGRADED when one failed; a container or rootfs preview was "running"
+# as soon as its front door answered, with a dead API behind it. Now:
+#   * a CONTAINER preview gets the contract's internal port slice inside the container
+#     (CONTAINER_INTERNAL_PORTS), each declared service is published on a loopback host port,
+#     and the same checks run against those ports, at start and on every reaper tick;
+#   * a ROOTFS preview (served from a micro-VM) is checked at its URL: its tree is not on this
+#     host, so its web front door is what BOSS can see, and a dead one reads degraded.
+# The refused-port diagnosis reads `docker logs` for a container, as it reads the log file of a
+# local preview.
+# ------------------------------------------------------------------------------------------ #
+
+#: The internal slice inside a preview container. No sandbox fence runs there, so every port is
+#: reachable; the slice is named so the app binds where its declaration says.
+CONTAINER_INTERNAL_PORTS = (4100, 4199)
+
+
+def container_preview_services(app_dir: Optional[Path], *, container_port: int, host_port: int,
+                               web_health: str) -> tuple[list[dict], Optional[str], list[str],
+                                                         dict[str, str]]:
+    """(services, refused, publish argv, env) for a container preview: the web server and every
+    service boss.preview.services declares, each with the host port it is probed on
+    (`probe_port`), the `-p 127.0.0.1:host:container` flags that publish the internal ones, and
+    the contract's environment (no secret: ports and the contract version only)."""
+    from . import app_runtime_contract as contract
+
+    env = {contract.INTERNAL_PORT_START_ENV: str(CONTAINER_INTERNAL_PORTS[0]),
+           contract.INTERNAL_PORT_END_ENV: str(CONTAINER_INTERNAL_PORTS[1]),
+           **contract.contract_environment()}
+    declared, refused = contract.read_services(app_dir)
+    services = contract.resolved_services(
+        container_port, web_health, declared, {**env, "PORT": str(container_port)},
+        web_ready=_declared_path_in(app_dir, READY_DECLARATION_FILE) if app_dir else None)
+    publish: list[str] = []
+    for svc in services:
+        svc["reachable_by_app"] = None          # no fence inside the container
+        if svc.get("role") == "web":
+            svc["probe_port"] = host_port
+        elif svc.get("port"):
+            hp = _free_port()
+            svc["probe_port"] = hp
+            publish += ["-p", f"127.0.0.1:{hp}:{int(svc['port'])}"]
+    return services, refused, publish, env
+
+
+def _docker_log_tail(container: Optional[str], lines: int = 200) -> str:
+    if not container or shutil.which("docker") is None:
+        return ""
+    try:
+        out = owned_process.boss_run(["docker", "logs", "--tail", str(lines), container],
+                                     capture_output=True, text=True, timeout=20)
+        return ((out.stdout or "") + (out.stderr or ""))[-16000:]
+    except Exception:  # noqa: BLE001 — a log that cannot be read names nothing
+        return ""
+
+
+def container_preview_health(services: list[dict], refused: Optional[str], *, container: str,
+                             env: dict, within: Optional[float] = None) -> dict:
+    """The first health report of a container preview (as preview_services_health is for a
+    local one): declared services get `within` seconds to come up."""
+    from . import app_runtime_contract as contract
+
+    if within is None:
+        try:
+            within = float(os.environ.get("BOSS_PREVIEW_SERVICES_WAIT") or 30)
+        except ValueError:
+            within = 30.0
+    declared = any(s.get("role") != "web" for s in services)
+    report = contract.wait_until_healthy(
+        services, within=within if declared else 0.0, env=env,
+        log_reader=lambda: _docker_log_tail(container))
+    if refused:
+        report["state"] = "degraded"
+        report["reasons"] = [refused, *report.get("reasons", [])][:6]
+    return report
+
+
+def rootfs_preview_services(url: str) -> list[dict]:
+    """What a rootfs preview is checked on: its front door, at the URL the sandbox service gave
+    (any answer below 500 is up: the proxy may ask for a sign-in first)."""
+    return [{"name": "web", "role": "web", "port": None, "url": url, "health": "/",
+             "ready": None, "answers_ok": True}]
+
+
 def start_container_preview(engine, settings: Settings, run_id: str, *, ttl_minutes: int = 60) -> dict:
     """Tier-2 dev-container preview: build a Docker image from the run's branch and run it with a
     mapped port — isolated, reproducible, the same image that later ships to remote compute."""
@@ -4709,9 +4803,18 @@ def start_container_preview(engine, settings: Settings, run_id: str, *, ttl_minu
                              if "\n" not in v and "\r" not in v))
         env_file_args = ["--env-file", env_file_path]
     host_port = _free_port()
+    _health = preview_health_path(workdir)
+    # EVERY DECLARED SERVICE, IN THE CONTAINER TOO (Phase 0b-C): published on loopback so BOSS
+    # checks its health and ready routes as it does a local preview's.
+    services, services_refused, publish_args, contract_env = container_preview_services(
+        app_dir_of(workdir, _changed_ep), container_port=container_port, host_port=host_port,
+        web_health=_health)
+    contract_args = [a for name in sorted(contract_env)
+                     for a in ("-e", name + "=" + contract_env[name])]
     docker_argv = ["docker", "run", "-d", "--init", *container_limits("preview_node"), *labels,
-                   "--name", tag, "-p", f"{host_port}:{container_port}",
-                   "-e", f"PORT={container_port}", "-e", "HOST=0.0.0.0", *env_file_args, tag]
+                   "--name", tag, "-p", f"{host_port}:{container_port}", *publish_args,
+                   "-e", f"PORT={container_port}", "-e", "HOST=0.0.0.0", *contract_args,
+                   *env_file_args, tag]
     docker_command = " ".join(docker_argv)
     try:
         run_cmd = owned_process.boss_run(docker_argv, capture_output=True, text=True, timeout=60)
@@ -4727,7 +4830,6 @@ def start_container_preview(engine, settings: Settings, run_id: str, *, ttl_minu
 
     url = f"http://127.0.0.1:{host_port}"
     ok = False
-    _health = preview_health_path(workdir)
     _service = app_tree_kind(workdir)[0] == "service"
     for _ in range(20):
         if _serving(host_port, _health, service=_service):
@@ -4737,9 +4839,22 @@ def start_container_preview(engine, settings: Settings, run_id: str, *, ttl_minu
     if not ok:
         logs = owned_process.boss_run(["docker", "logs", "--tail", "20", tag], capture_output=True,
                                  text=True, timeout=30).stdout
+        # The contract's own failure named first (a refused loopback connect), as for a local
+        # preview (contract_diagnosis).
+        _all_logs = _docker_log_tail(tag)
         _docker_rm(tag)
         _docker_rmi(tag)
-        return _fail(f"container did not serve HTTP. logs: {logs[-300:]}", command=docker_command)
+        why = contract_diagnosis(f"container did not serve HTTP. logs: {logs[-300:]}",
+                                 _all_logs or logs,
+                                 # No fence in a container: the slice is not a limit there.
+                                 {"PORT": str(container_port)})
+        from . import app_start as _app_start
+
+        why = _app_start.redactor(list(app_env.values.values()))(why)
+        return _fail(why, command=docker_command)
+
+    health_report = container_preview_health(services, services_refused, container=tag,
+                                              env={"PORT": str(container_port)})
 
     from . import preview_expose
 
@@ -4762,6 +4877,8 @@ def start_container_preview(engine, settings: Settings, run_id: str, *, ttl_minu
              "exp": expires})
         emit_event(c, project_id, "app_preview.started", "operator", "app_preview", preview_id,
                    {"run_id": run_id, "url": url, "mode": "docker", "image": tag})
+    record_preview_health(engine, preview_id, health_report, services=services,
+                          project_id=project_id, announce=True)
     demo_logins = record_demo_logins(engine, preview_id, app_env)
     return _with_exposed(engine, preview_id, _exposed, publicize_preview({
         "id": preview_id, "status": "running", "url": url, "port": host_port, "mode": "docker",
@@ -4769,7 +4886,7 @@ def start_container_preview(engine, settings: Settings, run_id: str, *, ttl_minu
         "container_id": container_id, "image": tag, "expires_at": expires.isoformat(),
         "run_id": run_id, "repo": f"{owner}/{repo}", "branch": branch,
         "substrate": ExecutionSubstrate.PREVIEW_DOCKER.value,
-        "build_substrate": build_substrate,
+        "build_substrate": build_substrate, "health": health_report,
     }, settings=settings))
 
 
@@ -4830,10 +4947,19 @@ def start_rootfs_preview(
             {"run_id": run_id, "mode": "rootfs", "sandbox_task_id": sandbox_id,
              "substrate": ExecutionSubstrate.PREVIEW_ROOTFS.value},
         )
+    # ITS FRONT DOOR, CHECKED (Phase 0b-C): once now, then on every reaper tick
+    # (monitor_preview_health); a micro-VM whose app died reads degraded, not running.
+    from . import app_runtime_contract as _contract
+
+    services = rootfs_preview_services(remote_url)
+    health_report = _contract.check_services(services)
+    record_preview_health(engine, preview_id, health_report, services=services,
+                          project_id=run["project_id"], announce=True)
     return publicize_preview({
         "id": preview_id, "status": "running", "mode": "rootfs", "url": remote_url,
         "substrate": ExecutionSubstrate.PREVIEW_ROOTFS.value,
         "build_substrate": build_substrate, "sandbox_task_id": sandbox_id,
+        "health": health_report,
         "expires_at": expires.isoformat(), "run_id": run_id,
         "repo": f"{owner}/{repo}", "branch": branch,
     }, settings=settings)
@@ -6197,6 +6323,28 @@ def run_preview_attempts(engine, settings: Settings, run_id: str, *,
     return last or {"status": "failed", "error": "preview could not start"}
 
 
+class PreviewRefused(RuntimeError):
+    """A preview start refused before it began (memory critical, Phase 0b-C). The message is
+    the person's: what is running and what to do. The API answers 503 with it."""
+
+    def __init__(self, message: str, *, code: str = "memory_critical"):
+        super().__init__(message)
+        self.code = code
+
+
+def admit_preview_start(engine) -> None:
+    """Raise PreviewRefused when memory is critical; anything unreadable admits."""
+    from . import admission
+
+    try:
+        with begin(engine) as c:
+            verdict = admission.admit_preview(c)
+    except Exception:  # noqa: BLE001 — an unreadable host never blocks a preview
+        return
+    if not verdict.admitted:
+        raise PreviewRefused(str(verdict.shortfall or verdict.reason), code=verdict.code)
+
+
 def start_preview_async(engine, settings: Settings, run_id: str, *,
                         ttl_minutes: int = 60, mode: str = "auto",
                         actor: str = "operator") -> dict:
@@ -6220,6 +6368,9 @@ def start_preview_async(engine, settings: Settings, run_id: str, *,
             {"r": run_id}).mappings().first()
     if not run:
         raise ValueError(f"code task run not found: {run_id}")
+    # MEMORY CRITICAL REFUSES A NEW PREVIEW (Phase 0b-C), before any row or work: a preview's
+    # install and build on a machine already swapping out is what took the API down with it.
+    admit_preview_start(engine)
 
     preview_id = make_id("prev")
     project_id = run["project_id"]

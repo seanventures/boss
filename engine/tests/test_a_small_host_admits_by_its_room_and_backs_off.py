@@ -75,7 +75,13 @@ def test_heavy_builds_back_off_under_memory_pressure_and_say_why():
     level = admission.level_of(SMALL_HOST_PRESSURED)
     assert level == admission.L2
     # One build already running: the second waits, in the operator's words.
+    # Memory elevated (PSI full avg60 9%, Phase 0b-C admission control): one build at a time.
     second = admission.decide(SMALL_HOST_PRESSURED, CODE, in_flight=1, slots=2, level=level)
+    assert not second.admitted and second.code == "memory_elevated"
+    assert "one build at a time" in second.shortfall
+    # Below the memory verdict, the capacity check still names everything that is short.
+    second = admission.decide(SMALL_HOST_PRESSURED, CODE, in_flight=1, slots=2, level=level,
+                              pressure="ok", oom=False)
     assert not second.admitted and second.code == "backpressure_reject"
     assert "needs 1.2 GB" in second.shortfall
     assert "waited on memory 9% of the last minute" in second.shortfall

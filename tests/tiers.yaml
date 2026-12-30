@@ -95,6 +95,10 @@ P0:
     - engine/tests/test_a_preview_runs_under_the_app_runtime_contract.py
     # A multi-service app is proven and previewed on its web port, never its API's (G25)
     - engine/tests/test_a_multi_service_app_is_proven_on_its_web_port.py
+    # Admission control (back-pressure): elevated memory starts one build at a time, critical
+    # holds new builds and previews and the queue resumes by itself; container and rootfs
+    # previews are health-checked; port_refused reaches the serve proof and the test command
+    - engine/tests/test_memory_pressure_is_acted_on.py
     # Workflow runner core: gates, retry/skip, one approval per deploy
     - engine/tests/test_an_approved_gate_releases_the_work.py
     - engine/tests/test_one_approval_per_deploy.py
@@ -153,6 +157,10 @@ P0:
     # summing with headroom; leftovers cleaned with a dry run, never a live one; disk pressure
     - engine/tests/test_host_memory_is_sized_for_every_container.py
     - engine/tests/test_leftovers_are_cleaned_never_a_live_one.py
+    # The Phase 0 soak gate's own judge (tests/soak/soak.py): an OOM kill, an API worker
+    # restart, a lost build, an orphan left behind or one critical memory reading each fail it,
+    # a reading never taken is NOT MEASURED (never a pass), and no build may reach a paid model
+    - tests/soak/test_soak_harness.py
     # The release is what it says (v1.5.0-v1.5.5 were tagged with every stamp at 1.4.0, so Helm
     # pulled 1.4.0 images): every stamp equals VERSION, the install pages pin it, and the chart,
     # packages and engine agree (scripts/version_stamps.py)
