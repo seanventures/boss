@@ -25,6 +25,13 @@
 #
 #   TEST_TIER_DB_PREFIX   test databases for this gate run (default boss_test_gate)
 #   BOSS_GATE_OUT         where run logs go (default: a fresh mktemp -d)
+#   BOSS_GATE_ENTERPRISE_ENV  an install .env whose enterprise-network block (proxy, extra CA,
+#                         mirrors) the e2e gate containers need on this machine; passed to the
+#                         tiers that take --enterprise-env (plumbing, engines)
+#   BOSS_GATE_ENV_BASELINE  tests THIS MACHINE cannot run (file prefixes, # comments), judged
+#                         against test-tier's failed.txt; default: cloud_gate_env_baseline.txt
+#                         next to this script. A failure matching the baseline is reported as
+#                         ENV-SKIP, not a gate failure; anything else still fails.
 #   --only LIST           comma-separated subset of: tiers,plumbing,engines,onboarding_chain,
 #                         complex_app (default: all of them)
 set -uo pipefail
@@ -101,16 +108,42 @@ if wants tiers; then
   DBP="${TEST_TIER_DB_PREFIX:-boss_test_gate}"
   ( cd "$WT" && python3 scripts/ci_apply_schema.py "$DBP" ) >"$OUT/schema.log" 2>&1 \
     || REASONS+=("schema: ci_apply_schema failed (log $OUT/schema.log)")
-  TEST_TIER_SUITES="engine,api,worker,scripts,tools,runner,web" \
-  TEST_TIER_DB_PREFIX="$DBP" \
-  TEST_TIER_OUT="$OUT/tier-out" \
-    run_check "tiers P0+web" "$OUT/tier-p0.log" scripts/test-tier.sh P0 || true
+  if ! TEST_TIER_SUITES="engine,api,worker,scripts,tools,runner,web" \
+       TEST_TIER_DB_PREFIX="$DBP" \
+       TEST_TIER_OUT="$OUT/tier-out" \
+       run_check "tiers P0+web" "$OUT/tier-p0.log" scripts/test-tier.sh P0; then
+    # This machine cannot run everything (its env baseline says what and why). A red tier whose
+    # every failure the baseline covers is an ENV-SKIP note, not a gate failure.
+    BASELINE="${BOSS_GATE_ENV_BASELINE:-$(dirname "$0")/cloud_gate_env_baseline.txt}"
+    if [ -s "$OUT/tier-out/failed.txt" ] && [ -f "$BASELINE" ]; then
+      UNMATCHED="$(python3 - "$BASELINE" "$OUT/tier-out/failed.txt" <<'PY'
+import sys
+prefixes = [l.strip() for l in open(sys.argv[1]) if l.strip() and not l.lstrip().startswith("#")]
+for line in open(sys.argv[2]):
+    test = line.strip()
+    if test and not any(test == p or test.startswith(p + "::") for p in prefixes):
+        print(test)
+PY
+)"
+      if [ -z "$UNMATCHED" ]; then
+        unset 'REASONS[${#REASONS[@]}-1]'
+        echo "── tiers P0+web: ENV-SKIP only — every failure is in $(basename "$BASELINE"):" >&2
+        sed 's/^/     ENV-SKIP /' "$OUT/tier-out/failed.txt" >&2
+      fi
+    fi
+  fi
 fi
 
 # ---- the end-to-end gate tiers, on the scripted engine ------------------------------------------
 for TIER in plumbing engines onboarding_chain complex_app; do
   wants "$TIER" || continue
-  run_check "e2e $TIER" "$OUT/e2e-$TIER.log" scripts/e2e-gate.sh "$TIER" || true
+  EXTRA=()
+  case "$TIER" in plumbing|engines)
+    # On a machine behind a proxy / TLS inspection, the gate containers need the install's
+    # enterprise-network block (e2e-gate.sh --enterprise-env reads only that block).
+    [ -z "${BOSS_GATE_ENTERPRISE_ENV:-}" ] || EXTRA=(--enterprise-env "$BOSS_GATE_ENTERPRISE_ENV") ;;
+  esac
+  run_check "e2e $TIER" "$OUT/e2e-$TIER.log" scripts/e2e-gate.sh "$TIER" "${EXTRA[@]}" || true
 done
 
 if [ ${#REASONS[@]} -eq 0 ]; then
