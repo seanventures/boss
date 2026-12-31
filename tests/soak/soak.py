@@ -214,6 +214,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     try:
         while time.monotonic() < deadline or any(t.is_alive() for t in threads[:1]):
             tl(sampler.sample())
+            if driver is not None and driver.aborted:
+                print(f"[soak] stopping early: {driver.aborted}", flush=True)
+                break
             if time.monotonic() - last_summary > 600:
                 tl.summarize(f"BOSS soak ({args.mode}, in progress)")
                 last_summary = time.monotonic()

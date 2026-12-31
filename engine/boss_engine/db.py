@@ -4,6 +4,7 @@ import contextvars
 import os
 import re
 import threading
+import time as _time
 import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -13,6 +14,7 @@ from typing import Any, Callable, Iterable, Optional
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.pool import QueuePool
 
 from .config import Settings, get_settings
 
@@ -376,12 +378,100 @@ POOL_KEEP = 4
 #: A pooled connection older than this is replaced at its next checkout
 #: (BOSS_DB_POOL_RECYCLE_SECONDS; 0 turns recycling off).
 POOL_RECYCLE_SECONDS = 900
+#: A connection handed back and not checked out again for this long is CLOSED by its pool
+#: (BOSS_DB_POOL_IDLE_SECONDS; 0 turns it off). Below memory_pressure.IDLE_SESSION_SECONDS (30 min).
+POOL_IDLE_SECONDS = 1200
+
+
+class IdleClosingPool(QueuePool):
+    """A QueuePool that closes the connections sitting in it unused for POOL_IDLE_SECONDS.
+
+    `pool_recycle` alone never closed one: it acts at CHECKOUT, so a kept connection nobody
+    checks out again stays open for good. The first live soak (2026-12-30) found sessions of
+    egress's pool idle 48 min and of kg-mcp's idle 139 min. Only connections IN the pool are
+    closed, never one checked out, so a session advisory lock (a stack deploy, the repo index)
+    or a LISTEN held on a checked-out connection is never cut, however long it waits. A
+    process-wide thread sweeps every live pool once a minute; the next checkout opens a fresh
+    connection as an overflow one would."""
+
+    def __init__(self, *args: Any, **kw: Any):
+        super().__init__(*args, **kw)
+        self._idle_limit = float(_env_int("BOSS_DB_POOL_IDLE_SECONDS", POOL_IDLE_SECONDS))
+        if self._idle_limit > 0:
+            _IDLE_POOLS.add(self)
+            _start_idle_sweeper()
+
+    def _do_return_conn(self, record: Any) -> None:
+        record.info["boss_idle_since"] = _time.monotonic()
+        super()._do_return_conn(record)
+
+    def close_idle(self, now: Optional[float] = None) -> int:
+        """Close every connection in the pool unused for longer than its limit; how many."""
+        if self._idle_limit <= 0:
+            return 0
+        now = _time.monotonic() if now is None else now
+        closed = 0
+        for _ in range(self._pool.qsize()):
+            try:
+                record = self._pool.get(False)
+            except Exception:  # noqa: BLE001 — queue.Empty: checked out meanwhile
+                break
+            if now - float(record.info.get("boss_idle_since", now)) > self._idle_limit:
+                try:
+                    record.close()
+                finally:
+                    self._dec_overflow()        # as QueuePool does for one it cannot keep
+                closed += 1
+            else:
+                self._do_return_conn_keep(record)
+        return closed
+
+    def _do_return_conn_keep(self, record: Any) -> None:
+        """Back into the queue with its idle time unchanged."""
+        try:
+            self._pool.put(record, False)
+        except Exception:  # noqa: BLE001 — sqla_queue.Full: a checkin filled it meanwhile
+            try:
+                record.close()
+            finally:
+                self._dec_overflow()
+
+
+_IDLE_POOLS: "weakref.WeakSet[IdleClosingPool]" = weakref.WeakSet()
+_IDLE_SWEEPER: dict[str, Any] = {"pid": None}
+_IDLE_SWEEP_SECONDS = 60.0
+
+
+def sweep_idle_pools(now: Optional[float] = None) -> int:
+    """One pass over every live IdleClosingPool of this process; connections closed."""
+    closed = 0
+    for pool in list(_IDLE_POOLS):
+        try:
+            closed += pool.close_idle(now)
+        except Exception:  # noqa: BLE001 — one pool's failure never stops the sweep
+            pass
+    return closed
+
+
+def _start_idle_sweeper() -> None:
+    with _ENGINES_LOCK:
+        if _IDLE_SWEEPER["pid"] == os.getpid():
+            return
+        _IDLE_SWEEPER["pid"] = os.getpid()      # a forked worker starts its own
+
+    def _loop() -> None:
+        while True:
+            _time.sleep(_IDLE_SWEEP_SECONDS)
+            sweep_idle_pools()
+
+    threading.Thread(target=_loop, name="boss-db-idle-sweeper", daemon=True).start()
 
 
 def pool_shape(size: int, overflow: int = 0) -> dict[str, int]:
     """create_engine kwargs for a Postgres pool that may hold `size + overflow` connections at its
     busiest but keeps at most POOL_KEEP of them open while idle, each for at most
-    POOL_RECYCLE_SECONDS (WS1 memory, 2026-12-28).
+    POOL_RECYCLE_SECONDS (WS1 memory, 2026-12-28), and closes one left unused in it for
+    POOL_IDLE_SECONDS (IdleClosingPool).
 
     Measured on the laptop install (8 GB Docker VM, swap exhausted): 90 idle `boss_app` sessions
     held 950 MB resident plus 462 MB in swap, ~15.7 MB each. A Postgres backend keeps the catalog
@@ -394,7 +484,7 @@ def pool_shape(size: int, overflow: int = 0) -> dict[str, int]:
     peak = size + max(0, int(overflow))
     keep = max(1, min(size, _env_int("BOSS_DB_POOL_KEEP", POOL_KEEP) or POOL_KEEP))
     recycle = _env_int("BOSS_DB_POOL_RECYCLE_SECONDS", POOL_RECYCLE_SECONDS)
-    return {"pool_size": keep, "max_overflow": peak - keep,
+    return {"poolclass": IdleClosingPool, "pool_size": keep, "max_overflow": peak - keep,
             "pool_recycle": recycle if recycle > 0 else -1}
 
 
