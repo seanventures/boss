@@ -1471,6 +1471,10 @@ REGISTERED_ROLES = frozenset({
     # separate from QA so the one who writes the tests is not the one who accepts the work. The
     # `acceptance` step that names it arrives with a later ticket; the role ships now.
     "acceptance_agent",
+    # WALKS A NEW CUSTOMER THROUGH SOLUTION PACK SETUP (onboarding-agent stream): writes only
+    # the configuration overlay (previewed, confirmed), runs the pack's acceptance tests, and
+    # routes post-go-live customization as an overlay diff or a governed build at its risk tier.
+    "onboarding_guide",
     # A PERSON. Not an agent BOSS runs — the one participant it cannot.
     #
     # A gate exists because somebody wants a human to look. With no way to SAY that, the only

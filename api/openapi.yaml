@@ -88413,6 +88413,72 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/estimates:
+    post:
+      tags:
+      - budget
+      summary: Estimate Work
+      operationId: post_v1_estimates_b0bff9d3
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkEstimateBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Estimate Work V1 Estimates Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/estimates/variance:
+    get:
+      tags:
+      - budget
+      summary: Estimate Variance
+      operationId: get_v1_estimates_variance_7447ebac
+      parameters:
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: run_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Run Id
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Estimate Variance V1 Estimates Variance Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/golden-journeys:
     get:
       tags:
@@ -136288,6 +136354,32 @@ components:
       - requested_autonomy_level
       - estimated_cost_usd_micros
       title: WorkAdmissionRequest
+    WorkEstimateBody:
+      properties:
+        project_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Project Id
+        title:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Title
+        instructions:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Instructions
+        workflow_key:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workflow Key
+      additionalProperties: true
+      type: object
+      title: WorkEstimateBody
+      description: 'POST /v1/estimates (G10): a described piece of work to price before it runs.'
     WorkItemUpsertRequest:
       properties:
         project_id:
