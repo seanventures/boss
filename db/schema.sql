@@ -19746,6 +19746,27 @@ CREATE TABLE IF NOT EXISTS solution_pack_installs (
 CREATE INDEX IF NOT EXISTS idx_solution_pack_installs_project
   ON solution_pack_installs(project_id, status);
 
+-- Pack ops objects (p5-vigil-companion, docs/packs/OPS.md): what a Solution Pack's `ops` section
+-- loaded on install: components by generic archetype, metrics, SLOs, dashboards (with the
+-- Grafana JSON BOSS rendered), alert rules (with the rendered Prometheus rule), runbooks and Vigil
+-- anomaly tasks. CONFIGURATION ONLY: findings, root-cause cards and verification windows are
+-- files on the Vigil store (the Vigil data rule). Loaded by packs.ops.load on install and
+-- upgrade, deleted by packs.ops.unload on uninstall, each audited (pack_ops.loaded/.unloaded).
+CREATE TABLE IF NOT EXISTS pack_ops_objects (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  pack_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('component', 'metric', 'slo', 'dashboard', 'alert',
+                                     'runbook', 'vigil_task')),
+  name TEXT NOT NULL,
+  spec JSONB NOT NULL DEFAULT '{}'::jsonb,
+  rendered JSONB,
+  pack_version TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (project_id, pack_id, kind, name)
+);
+CREATE INDEX IF NOT EXISTS idx_pack_ops_objects_pack ON pack_ops_objects(project_id, pack_id);
+
 -- ── THE BACKUP ROLE RUNS NO SECURITY DEFINER FUNCTION (keep this block LAST) ─────────────────────
 -- boss_backup (engine/boss_engine/db_roles.py) dumps the database: it reads every row (BYPASSRLS,
 -- pg_read_all_data) and must write none. A SECURITY DEFINER function runs as its owner, so one it
