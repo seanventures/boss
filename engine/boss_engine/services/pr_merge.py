@@ -130,6 +130,16 @@ def record(connection: Any, run_id: str, sha: str, *, source: str) -> None:
     from .cleared_causes import on_pull_request_settled
 
     on_pull_request_settled(connection, run_id, MERGED)
+    # A REGULATORY REMEDIATION'S MERGE IS ITS EVIDENCE: the change, its tests and its approval
+    # are recorded against the obligation the build remediates (reg_change.evidence). Every
+    # other build is untouched, and a failure here never un-records the merge (sync retries).
+    try:
+        with connection.begin_nested():
+            from .reg_change.evidence import on_merge_recorded
+
+            on_merge_recorded(connection, run_id, sha)
+    except Exception:  # noqa: BLE001 — a merge is recorded whatever the evidence write does
+        log.warning("reg_change evidence for %s not recorded; sync records it later", run_id)
     # The dossier is re-read on every merge (screen 06): the repository's index is due now.
     try:
         with connection.begin_nested():
