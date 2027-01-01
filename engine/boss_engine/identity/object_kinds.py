@@ -739,6 +739,8 @@ _INSTALL = ("an install-wide component (an extension, an infra plugin): one per 
 
 #: Id names that name no project-owned row, each with its reason (explicitly declared non-objects).
 NON_OBJECT_IDS: dict[str, str] = {
+    "obligation_id": "a regulatory-pack row held in the knowledge graph or the pack's own store, not a project table row; every handler filters by the caller's project_id, which is confined",
+    "rulebook_id": "a regulatory-pack row held in the knowledge graph or the pack's own store, not a project table row; every handler filters by the caller's project_id, which is confined",
     "problem_id": "a problem's id INSIDE an Operation Vigil run's problems.json (store content, "
                   "not a row); the run itself (run_id) is confined and the handler reads the run "
                   "only in the caller's org",
