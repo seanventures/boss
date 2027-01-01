@@ -183,6 +183,8 @@ P0:
     # what a bank relies on first: no agent decides, four-eyes, the audit chain, ingest counts
     - packs/case-management/tests/test_case_mgmt_state_machines.py
     - packs/case-management/tests/test_case_mgmt_pack_manifest.py
+    - packs/case-management/tests/test_case_mgmt_ingest_and_queues.py
+    - packs/case-management/tests/test_case_mgmt_audit_views_api.py
   api:
     - apps/api/tests/test_api_e2e_smoke.py
     # Sign-in, step-up, CSRF

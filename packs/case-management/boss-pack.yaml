@@ -1487,6 +1487,7 @@ overlay_schema:
           owner: mlro
           members:
           - analyst
+          - investigator
           assignment: pull
           max_wip: 30
         - id: fraud-payments
@@ -1502,6 +1503,7 @@ overlay_schema:
           owner: mlro
           members:
           - analyst
+          - investigator
           assignment: pull
           max_wip: 30
         - id: kyc-reviews
@@ -1747,4 +1749,4 @@ overlay_schema:
         default: mock
         description: A real core is a governed build.
 integrity:
-  checksum: sha256:130abfbf5e051974baa8bf5830116caf909370fb285f8b88b84bd55cc567894e
+  checksum: sha256:68e0884f29119a28d866684b968bb57664e8eecc8db347ae751e926744fef541

@@ -77,13 +77,25 @@ def _neg(v: Any) -> Any:
     return v
 
 
+_MISSING = object()
+
+
 class MemoryStore(Store):
+    """In-process store. A transaction keeps an undo journal (the first prior value of every
+    key it touches), so a raised block rolls rows, sequences, the audit chain and memos back
+    together, at the cost of what it touched rather than a copy of everything."""
+
     def __init__(self) -> None:
         self._rows: dict[tuple[str, str, str], Record] = {}
         self._seq: dict[tuple[str, str], int] = {}
         self._audit: dict[str, list[dict[str, Any]]] = {}
         self._memo: dict[tuple[str, str, str], dict[str, Any]] = {}
         self._lock = threading.RLock()
+        self._journal: Optional[list[tuple[str, Any, Any]]] = None
+
+    def _note(self, table: str, key: Any, old: Any) -> None:
+        if self._journal is not None:
+            self._journal.append((table, key, old))
 
     def get(self, cls, key, tenant="default"):
         with self._lock:
@@ -96,32 +108,40 @@ class MemoryStore(Store):
             current = self._rows.get(k)
             if (current.version if current else 0) != record.version:
                 raise VersionConflict(f"{record.TABLE} {record.key} changed since it was read")
+            self._note("rows", k, current if current is not None else _MISSING)
             record.version += 1
             self._rows[k] = copy.deepcopy(record)
             return record
 
     def list(self, cls, tenant="default", *, order_by=(), limit=None, **eq):
         with self._lock:
-            rows = [copy.deepcopy(r) for (t, ten, _), r in self._rows.items()
+            rows = [r for (t, ten, _), r in self._rows.items()
                     if t == cls.TABLE and ten == tenant
                     and all(_match(getattr(r, f), v) for f, v in eq.items())]
-        rows.sort(key=_sort_key(order_by or (cls.KEY,)))
-        return rows[:limit] if limit else rows
+            rows.sort(key=_sort_key(order_by or (cls.KEY,)))
+            rows = rows[:limit] if limit else rows
+            return [copy.deepcopy(r) for r in rows]
 
     def delete(self, cls, key, tenant="default"):
         with self._lock:
-            self._rows.pop((cls.TABLE, tenant, key), None)
+            k = (cls.TABLE, tenant, key)
+            old = self._rows.pop(k, _MISSING)
+            if old is not _MISSING:
+                self._note("rows", k, old)
 
     def next_seq(self, name, tenant="default"):
         with self._lock:
-            n = self._seq.get((tenant, name), 0) + 1
-            self._seq[(tenant, name)] = n
+            k = (tenant, name)
+            self._note("seq", k, self._seq.get(k, _MISSING))
+            n = self._seq.get(k, 0) + 1
+            self._seq[k] = n
             return n
 
     def append_audit(self, event):
         with self._lock:
             chain = self._audit.setdefault(event["tenant"], [])
             sealed = audit.seal(event, chain[-1]["hash"] if chain else None, len(chain) + 1)
+            self._note("audit", event["tenant"], len(chain))
             chain.append(sealed)
             return copy.deepcopy(sealed)
 
@@ -137,19 +157,32 @@ class MemoryStore(Store):
 
     @contextmanager
     def transaction(self) -> Iterator["MemoryStore"]:
-        # Rows, sequences and the chain roll back together if the block raises.
         with self._lock:
-            snap = (copy.deepcopy(self._rows), dict(self._seq), copy.deepcopy(self._audit),
-                    copy.deepcopy(self._memo))
+            if self._journal is not None:          # nested: the outer block owns the undo
+                yield self
+                return
+            self._journal = []
             try:
                 yield self
             except BaseException:
-                self._rows, self._seq, self._audit, self._memo = snap
+                for table, key, old in reversed(self._journal):
+                    target = {"rows": self._rows, "seq": self._seq,
+                              "memo": self._memo}.get(table)
+                    if table == "audit":
+                        del self._audit[key][old:]
+                    elif old is _MISSING:
+                        target.pop(key, None)
+                    else:
+                        target[key] = old
                 raise
+            finally:
+                self._journal = None
 
     def remember(self, scope, key, value, tenant="default"):
         with self._lock:
-            self._memo[(tenant, scope, key)] = copy.deepcopy(value)
+            k = (tenant, scope, key)
+            self._note("memo", k, self._memo.get(k, _MISSING))
+            self._memo[k] = copy.deepcopy(value)
 
     def recall(self, scope, key, tenant="default"):
         with self._lock:
@@ -165,9 +198,15 @@ def _match(actual: Any, wanted: Any) -> bool:
 
 # ---- Postgres ---------------------------------------------------------------------------------
 
+def _jsonb(value: Any) -> Any:
+    from psycopg.types.json import Jsonb
+
+    return Jsonb(audit._plain(value))
+
+
 def _to_db(value: Any) -> Any:
     if isinstance(value, (dict, list)):
-        return json.dumps(audit._plain(value))
+        return _jsonb(value)
     return value
 
 
@@ -307,7 +346,7 @@ class PgStore(Store):
             cols = [*audit.HASHED_FIELDS, "hash"]
             self._exec(f"INSERT INTO cm_audit_events ({', '.join(cols)}) VALUES "
                        f"({', '.join(['%s'] * len(cols))})",
-                       [json.dumps(sealed[c]) if c in ("before", "after") else sealed[c]
+                       [_jsonb(sealed[c]) if c in ("before", "after") else sealed[c]
                         for c in cols])
             return sealed
 
@@ -324,14 +363,13 @@ class PgStore(Store):
             for c in ("before", "after"):
                 if isinstance(ev[c], str):
                     ev[c] = json.loads(ev[c])
-            ev["at"] = ev["at"] if isinstance(ev["at"], str) else ev["at"]
             out.append(ev)
         return out
 
     def remember(self, scope, key, value, tenant="default"):
         self._exec("INSERT INTO cm_idempotency (tenant_id, scope, key, response) "
                    "VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
-                   (tenant, scope, key, json.dumps(audit._plain(value))))
+                   (tenant, scope, key, _jsonb(value)))
 
     def recall(self, scope, key, tenant="default"):
         row = self._exec("SELECT response FROM cm_idempotency WHERE tenant_id = %s AND "
