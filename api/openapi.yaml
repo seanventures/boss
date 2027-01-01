@@ -81944,6 +81944,127 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/identity/audit/export/csv:
+    post:
+      tags:
+      - identity
+      summary: Export Audit Csv
+      description: 'The audit trail as CSV (one row per event, audit_export.CSV_COLUMNS, formula-safe
+
+        cells). Records `audit.exported` like the JSON export.'
+      operationId: post_v1_identity_audit_export_csv_eb4cdba4
+      parameters:
+      - name: since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Since
+      - name: until
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Until
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/identity/audit/evidence:
+    post:
+      tags:
+      - identity
+      summary: Export Audit Evidence
+      description: 'The signed evidence bundle (zip: audit.json, audit.csv, manifest.json, manifest.sig).
+
+        Verify it offline: python -m boss_engine.identity.audit_export verify bundle.zip'
+      operationId: post_v1_identity_audit_evidence_32f24544
+      parameters:
+      - name: since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Since
+      - name: until
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Until
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/identity/org/residency:
+    get:
+      tags:
+      - identity
+      summary: Get Org Residency
+      description: 'The org''s data-residency setting: {region, note, set_by, set_at, suggested_regions,
+
+        disclosure}. region is null until an Owner/Admin sets it.'
+      operationId: get_v1_identity_org_residency_02278e21
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+    put:
+      tags:
+      - identity
+      summary: Put Org Residency
+      description: 'Set {region, note} (region null clears it). org:update is a step-up permission, so
+        the
+
+        guard asks for fresh MFA; the change is audited (`policy.changed`, setting data_residency).'
+      operationId: put_v1_identity_org_residency_73fbf125
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - additionalProperties: true
+                type: object
+              - type: 'null'
+              title: Payload
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /.well-known/boss-jwks.json:
     get:
       tags:

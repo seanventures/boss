@@ -3,7 +3,7 @@
 # One line per operation: its declaration, then the built-in roles allowed
 # (O owner, A admin, P operator, V viewer, U auditor; '-' none). Every other role is denied
 # 403, or 404 when the operation names an object the role cannot even read.
-# 2733 operations.
+# 2737 operations.
 "GET /.well-known/agent-card.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-jwks.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-mcp-client.json": ["public:jwks", "OAPVU"]
@@ -1129,7 +1129,9 @@
 "GET /v1/identity/api-keys": ["permit api_key:read @ org", "OAU"]
 "POST /v1/identity/api-keys/{key_id}/revoke": ["permit api_key:revoke @ org", "OA"]
 "GET /v1/identity/audit": ["permit audit:read @ org", "OAU"]
+"POST /v1/identity/audit/evidence": ["permit audit:export @ org", "OAU"]
 "POST /v1/identity/audit/export": ["permit audit:export @ org", "OAU"]
+"POST /v1/identity/audit/export/csv": ["permit audit:export @ org", "OAU"]
 "POST /v1/identity/audit/prune": ["permit activity:prune @ org", "O"]
 "POST /v1/identity/audit/verify": ["permit audit:export @ org", "OAU"]
 "GET /v1/identity/audit/{event_id}": ["permit audit:read @ org", "OAU"]
@@ -1222,6 +1224,8 @@
 "DELETE /v1/identity/me/sessions": ["authenticated:self", "OAPVU"]
 "GET /v1/identity/me/sessions": ["authenticated:self", "OAPVU"]
 "DELETE /v1/identity/me/sessions/{session_id}": ["authenticated:self", "OAPVU"]
+"GET /v1/identity/org/residency": ["permit org:read @ org", "OAPVU"]
+"PUT /v1/identity/org/residency": ["permit org:update @ org", "OA"]
 "GET /v1/identity/policy": ["permit security_policy:read @ org", "OAU"]
 "PUT /v1/identity/policy": ["permit security_policy:manage @ org", "O"]
 "GET /v1/identity/posture": ["permit user:read @ org", "OAU"]
