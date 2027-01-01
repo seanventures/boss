@@ -1676,6 +1676,13 @@ fi
   die "scripts/install/network_preflight.sh is missing from $INSTALL_DIR; fetch the source again"
 # shellcheck disable=SC1091
 . "$INSTALL_DIR/scripts/install/network_preflight.sh"
+# AN AIR-GAPPED INSTALL FROM AN IMAGE BUNDLE (BOSS_PRELOADED_IMAGES=1, Phase 6,
+# docs/enterprise/AIR-GAPPED-INSTALL.md): the images were loaded by deploy/airgap/import-images.sh,
+# nothing is built, so the network checks below (which probe public hosts) are skipped too. The
+# images themselves are checked before the build step, which then does nothing.
+if [ "${BOSS_PRELOADED_IMAGES:-0}" = 1 ]; then
+  ui_info "Preloaded images (BOSS_PRELOADED_IMAGES=1): no image build, so no network check for one"
+else
 CURRENT_STEP="Checking the network for the image build"
 boss_docker_credential_helper_check || die "Fix the Docker credential helper above, then run the same command again."
 _tls_targets=()
@@ -1721,6 +1728,7 @@ if ! boss_apt_diagnose "$(env_value BOSS_UPSTREAM_HTTP_PROXY)" "$(env_value BOSS
 fi
 unset _daemon_proxy
 ui_ok "Network: Debian's package mirror checked"
+fi
 
 ui_step "Building and starting Community stack (this can take several minutes the first time)"
 ui_info "Services: Postgres · API · worker$( [[ $WITH_WEB -eq 1 ]] && echo ' · Mission Control' )"
@@ -1789,6 +1797,23 @@ if ! BUILD_SERVICES="$("${COMPOSE[@]}" \
   $COMPOSE_PROFILES \
   config --format json </dev/null 2>/dev/null | python3 scripts/install/build_order.py $COMPOSE_PROFILES 2>/dev/null)"; then
   die "Could not resolve the selected Compose build services; stopping before image builds. Check the Compose configuration and .env."
+fi
+if [ "${BOSS_PRELOADED_IMAGES:-0}" = 1 ]; then
+  # shellcheck disable=SC2086
+  _preloaded="$("${COMPOSE[@]}" ${COMPOSE_FILES:--f scripts/install/community-compose.yml} --env-file "$ENV_FILE" \
+    $COMPOSE_PROFILES config --format json </dev/null 2>/dev/null |
+    python3 scripts/install/preloaded_images.py $COMPOSE_PROFILES 2>/dev/null)" ||
+    die "Could not resolve the images this install needs; check the Compose configuration and .env."
+  _missing=""
+  while IFS= read -r _image; do
+    [ -n "$_image" ] || continue
+    "${DOCKER[@]}" image inspect "$_image" >/dev/null 2>&1 || _missing="$_missing $_image"
+  done <<< "$_preloaded"
+  [ -z "$_missing" ] ||
+    die "BOSS_PRELOADED_IMAGES=1 but these images are not loaded:$_missing. Load the bundle with deploy/airgap/import-images.sh --bundle DIR (nothing is built or pulled in this mode)."
+  ui_ok "Preloaded images: every image this install runs is loaded; nothing is built"
+  BUILD_SERVICES=""
+  unset _preloaded _missing _image
 fi
 # THE BUILD CLIENT GOES THROUGH THE PROXY TOO. BuildKit fetches registry tokens (the
 # `# syntax=` frontend, base images) through the CLIENT's session, so the Docker daemon's own

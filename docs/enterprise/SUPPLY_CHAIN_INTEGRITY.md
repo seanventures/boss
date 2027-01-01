@@ -1,5 +1,10 @@
 # Release Supply-Chain Integrity & Verification Guide
 
+> **Not the release path.** The workflow template below is not installed. Releases are signed by
+> [.github/workflows/release.yml](../../.github/workflows/release.yml); verify them as
+> [docs/security/SUPPLY_CHAIN.md](../security/SUPPLY_CHAIN.md) describes (the cosign identity is
+> `release.yml`, not `release-supply-chain.yml`).
+
 This runbook documents how operators, enterprise security reviewers, and auditors
 verify BOSS releases end-to-end: signed Git tags, deterministic `SHA256SUMS`
 checksums, Cosign / SSH / Ed25519 signatures, CycloneDX 1.5 and SPDX 2.3 SBOMs,

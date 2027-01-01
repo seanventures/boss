@@ -1,0 +1,59 @@
+# Air-gapped Kubernetes (docs/enterprise/AIR-GAPPED-INSTALL.md § Kubernetes). Layer it on a size
+# profile:
+#
+#   helm upgrade --install boss ./boss-chart.tgz -f values-size-16gb.yaml -f values-airgapped.yaml \
+#     --set global.imageRegistry=registry.airgap.example:5000
+#
+# Every image comes from the registry inside the boundary (deploy/airgap/import-images.sh
+# --registry pushed them there), no pod gets a rule to the internet, and nothing BOSS runs is set
+# to call out. Internal hosts the install needs (a Git server, package mirrors, a model server)
+# are the only way out: list them in componentNetworkPolicy.privateAllow and in
+# bossEnv.BOSS_EGRESS_CONNECT_ALLOW / BOSS_EGRESS_PRIVATE_ALLOW.
+global:
+  # The local registry (deploy/airgap/local-registry.sh, or your own). Replace the example name.
+  imageRegistry: registry.airgap.example:5000
+
+image:
+  api:
+    pullPolicy: IfNotPresent
+  worker:
+    pullPolicy: IfNotPresent
+
+# No managed object store outside the boundary: artifacts stay on the shared volume. Point
+# objectStorage at an S3-compatible store inside the boundary (endpoint) to use one.
+objectStorage:
+  enabled: false
+
+bossEnv:
+  BOSS_SANDBOX_ISOLATION: "required"
+  BOSS_SANDBOX_NETWORK: "enforce"
+  # "Nothing leaves" as a setting, not a side effect of the gap.
+  BOSS_TELEMETRY: "off"
+  DO_NOT_TRACK: "1"
+  # The fence allows only the hosts you list (BOSS_EGRESS_CONNECT_ALLOW), never its public defaults.
+  BOSS_EGRESS_CONNECT_DEFAULTS: "off"
+  BOSS_EGRESS_CONNECT_ALLOW: ""
+  BOSS_EGRESS_PRIVATE_ALLOW: ""
+  # A local model inside the boundary (Ollama or any OpenAI-compatible server).
+  # OLLAMA_BASE_URL: "http://models.airgap.example:11434/v1"
+  # BOSS_MODEL_PRIVATE_SERVERS: "models.airgap.example"
+
+networkPolicy:
+  enabled: true
+  # The api's and worker's way to an external Postgres: its address range inside the boundary
+  # (the in-chart Postgres, postgres.enabled, is reached by pod instead). Replace the example.
+  postgresCidr: 192.0.2.0/24
+
+componentNetworkPolicy:
+  enabled: true
+  # Only egress and model-gateway may leave their pods for anything outside the cluster, and
+  # with internet off they may reach only privateAllow.
+  egressProxyOnly: true
+  internet:
+    enabled: false
+  # The internal hosts (CIDR + ports) egress and model-gateway may reach, e.g.:
+  # privateAllow:
+  #   - {cidr: 192.0.2.10/32, ports: [443]}     # Git server
+  #   - {cidr: 192.0.2.20/32, ports: [443]}     # package mirror
+  #   - {cidr: 192.0.2.30/32, ports: [11434]}   # model server
+  privateAllow: []

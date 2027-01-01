@@ -413,6 +413,9 @@ KINDS: tuple[ObjectKind, ...] = (
     ObjectKind("dataset_example", "dataset_examples"),
     ObjectKind("decision_example", "decision_examples"),
     ObjectKind("deliverable_review", "deliverable_reviews"),
+    #: Regulatory change → controls (Phase 3): a gap analysis and one of its results
+    ObjectKind("reg_change_analysis", "reg_change_analyses"),
+    ObjectKind("reg_change_gap", "reg_change_gaps"),
     ObjectKind("document", "documents"),
     ObjectKind("document_revision", "document_revisions"),
     #: a project's environment; an org-wide one (project_id NULL) is found by no loader here and
@@ -690,6 +693,8 @@ ID_PARAM_KINDS: dict[str, tuple[str, ...]] = {
     "role_project_id": ("project",),
     "rerun_id": ("validation_rerun",),
     "review_id": ("architecture_review", "deliverable_review"),
+    "analysis_id": ("reg_change_analysis",),
+    "gap_id": ("reg_change_gap",),
     "draft_id": ("workflow_design_draft",),
     "rule_id": ("app_alert_rule", "skill_policy_rule", "org_skill_policy_rule", "kg_node"),
     #: a security scan; the knowledge rules list's scan_id is a rule-scan label (attrs->>scan_id)

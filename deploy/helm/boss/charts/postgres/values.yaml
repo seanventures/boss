@@ -1,0 +1,29 @@
+# The in-chart Postgres (the parent's `postgres.enabled: true`). One replica, one volume: the
+# single-VM `db` service on a cluster. For HA use a managed Postgres (externalPostgres).
+image:
+  # The installer's image (scripts/install/db-image/Dockerfile): Postgres 16 + pgvector + Apache
+  # AGE. global.imageRegistry prefixes it.
+  repository: boss-community-db
+  tag: pg16.16-vector0.8.1-age1.6.0
+  pullPolicy: IfNotPresent
+# The owner role and database compose creates (POSTGRES_USER / POSTGRES_DB).
+database: boss
+username: boss
+auth:
+  # A Secret you create; this chart never renders one. The key holds the owner's password
+  # (compose: BOSS_DB_PASSWORD).
+  existingSecret: "boss-credentials"
+  passwordKey: "BOSS_DB_PASSWORD"
+maxConnections: 200
+tempFileLimit: 5GB
+idleInTransactionSessionTimeout: 15min
+persistence:
+  size: 50Gi
+  storageClass: ""
+# host_sizing.py's `db` cap; values-size-*.yaml set it per profile.
+resources:
+  requests: {cpu: 250m, memory: 1280Mi}
+  limits: {memory: 2560Mi}
+# Only pods labelled boss.ai/database-client=true of this release may connect.
+networkPolicy:
+  enabled: true
