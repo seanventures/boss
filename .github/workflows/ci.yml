@@ -149,7 +149,8 @@ jobs:
     # Every Solution Pack's own tests (packs/<name>/tests): the pack apps' services, APIs,
     # acceptance tests and browser viewport checks, with a Postgres for the ones that need the
     # app's real database. Generic over packs/*: a new pack needs no change here.
-    runs-on: ubuntu-latest
+    # Pinned like bench-scripted: Playwright 1.60's Chromium does not install on 26.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
       postgres:
