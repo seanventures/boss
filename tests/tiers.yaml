@@ -273,6 +273,8 @@ P0:
 
 P1:
   engine:
+    # THREAT_MODEL R11: generated install secrets live in 0600 files, not as values in .env
+    - scripts/tests/test_env_secret_files.py
     # Ran in no tier before test/no-orphan-tests: templates, connectors, plugins
     - engine/tests/templates/test_builtin_templates_apply.py
     - engine/tests/templates/test_template_gate.py

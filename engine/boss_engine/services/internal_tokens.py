@@ -69,7 +69,9 @@ BY_ENV = {t.env: t for t in INTERNAL_TOKENS}
 
 
 def is_set(env: str) -> bool:
-    return bool((os.environ.get(env) or "").strip())
+    from ..secret_env import get as _secret
+
+    return bool(_secret(env))
 
 
 def missing(role: str = "") -> list[InternalToken]:

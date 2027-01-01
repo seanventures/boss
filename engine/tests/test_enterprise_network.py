@@ -416,7 +416,8 @@ def test_the_runtime_wrapper_keeps_boss_services_off_the_proxy():
     listed = wrapper.split('_wec_np="', 1)[1].split('"', 1)[0].split(",")
     assert listed == list(en.BOSS_NO_PROXY)
     services = set(_compose()["services"])
-    assert services - {"db-test"} <= set(en.BOSS_NO_PROXY) | {"infisical-redis"}
+    # secrets-init runs with network_mode: none (THREAT_MODEL R11): nothing to route past a proxy.
+    assert services - {"db-test"} <= set(en.BOSS_NO_PROXY) | {"infisical-redis", "secrets-init"}
 
 
 def test_no_proxy_matching():

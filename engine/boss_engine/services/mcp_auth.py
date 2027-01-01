@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 from urllib.parse import urlparse
 
+from ..secret_env import get as _secret_env_get
+
 MCP_TOOLS_TOKEN_ENV = "BOSS_MCP_TOOLS_TOKEN"
 MCP_TOOLS_REQUIRE_AUTH_ENV = "BOSS_MCP_TOOLS_REQUIRE_AUTH"
 MCP_URL_ALLOWLIST_ENV = "BOSS_MCP_URL_ALLOWLIST"
@@ -261,7 +263,7 @@ def is_internal_service_token(value: Optional[str]) -> bool:
         presented = presented[7:].strip()
     found = False
     for env in _INTERNAL_TOKEN_ENVS:
-        known = (os.environ.get(env) or "").strip()
+        known = _secret_env_get(env)
         if known and hmac.compare_digest(presented.encode("utf-8"), known.encode("utf-8")):
             found = True
     return found

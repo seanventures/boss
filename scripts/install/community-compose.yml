@@ -413,6 +413,51 @@ services:
     ports:
       - "127.0.0.1:${BOSS_TOOLCHAIN_REGISTRY_PORT:-5000}:5000"
 
+  # GENERATED INSTALL SECRETS (THREAT_MODEL R11). They live in <install>/secrets/ (0600, directory
+  # 0700), not in .env, which holds only NAME_FILE references (scripts/install/env_secrets.py).
+  # A host file keeps the installing user's uid inside a container, so the services (uid boss)
+  # could not read it directly. This one-shot copies each file, as root, onto a volume as
+  # root:boss 0440 in a root:boss 0750 directory. The boss runtime reads it there. A sandbox uid
+  # (61000-61999, never in the boss group) cannot. A secret that .env references but that cannot
+  # be read stops the start. It is never taken for "no key", because a new master key would
+  # strand every stored secret. An install with the value still inline gets an empty copy
+  # removed, and the services read the environment as before.
+  secrets-init:
+    image: ${BOSS_RECOVERY_API_IMAGE_ID:-boss-community-api:${BOSS_COMMUNITY_IMAGE_TAG:-boss-community}}
+    pull_policy: never
+    user: "0:0"
+    network_mode: none
+    restart: "no"
+    logging: *boss-logging
+    mem_limit: 64m
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        umask 077
+        install -d -o 0 -g boss -m 0750 /out
+        chown 0:boss /out && chmod 0750 /out
+        for name in boss_kms_master_key boss_kg_mcp_http_token; do
+          if [ -s "/run/secrets/$$name" ]; then
+            install -o 0 -g boss -m 0440 "/run/secrets/$$name" "/out/.$$name.next"
+            mv -f "/out/.$$name.next" "/out/$$name"
+          else
+            case " $$BOSS_SECRETS_EXPECTED " in
+              *" $$name "*)
+                echo "secrets-init: .env references $$name but its file is missing or empty; BOSS will not start without it (restore secrets/ from this install's backup)" >&2
+                exit 1 ;;
+            esac
+            rm -f "/out/$$name"
+          fi
+        done
+    environment:
+      BOSS_SECRETS_EXPECTED: "${BOSS_KMS_MASTER_KEY_FILE:+boss_kms_master_key} ${BOSS_KG_MCP_HTTP_TOKEN_FILE:+boss_kg_mcp_http_token}"
+    secrets:
+      - boss_kms_master_key
+      - boss_kg_mcp_http_token
+    volumes:
+      - boss_community_install_secrets:/out
+
   api:
     build:
       context: ../..
@@ -467,6 +512,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      secrets-init:
+        condition: service_completed_successfully
     environment: &boss-api-env
       <<: *boss-enterprise-env
       # THE APP ROLE (BOSSAPP-1535, threat model R26): the API connects as boss_app, which may
@@ -686,6 +733,8 @@ services:
       # the installer's "database or infisical" answer.
       BOSS_COMMUNITY_SECRET_STORE: ${BOSS_COMMUNITY_SECRET_STORE:-}
       BOSS_KMS_MASTER_KEY: ${BOSS_KMS_MASTER_KEY:-}
+      # THREAT_MODEL R11: the key itself is in a file, not .env (scripts/install/env_secrets.py).
+      BOSS_KMS_MASTER_KEY_FILE: /run/boss-secrets/boss_kms_master_key
       # BOSS IDENTITY (docs/product/IDENTITY.md). The vault's key-encryption key lives in a file
       # on its own volume (never in Postgres, so a database dump is not a key compromise). The API
       # creates it ONCE, at the first boot of an EMPTY vault (a fresh install, or an upgrade from
@@ -864,6 +913,8 @@ services:
       # The preview origin: preview capability paths only, every cookie and credential stripped.
       - "${BOSS_PREVIEW_BIND:-127.0.0.1}:${BOSS_PREVIEW_PORT:-3001}:${BOSS_PREVIEW_PORT:-3001}"
     volumes: &boss-api-volumes
+      # Generated install secrets (THREAT_MODEL R11): root:boss 0440 copies made by secrets-init.
+      - boss_community_install_secrets:/run/boss-secrets:ro
       # The company CA (installer's copy of BOSS_EXTRA_CA_FILE; empty when none). Never created
       # by Docker: a missing file fails `up` loudly instead of becoming a directory that breaks
       # this container's next restart. Every lifecycle path writes it (enterprise_network finalize).
@@ -955,6 +1006,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      secrets-init:
+        condition: service_completed_successfully
     environment:
       <<: *boss-api-env
       # The api migrates the schema; this container never holds the owner's credential.
@@ -1139,6 +1192,8 @@ services:
       # the installer's "database or infisical" answer.
       BOSS_COMMUNITY_SECRET_STORE: ${BOSS_COMMUNITY_SECRET_STORE:-}
       BOSS_KMS_MASTER_KEY: ${BOSS_KMS_MASTER_KEY:-}
+      # THREAT_MODEL R11: the key itself is in a file, not .env (scripts/install/env_secrets.py).
+      BOSS_KMS_MASTER_KEY_FILE: /run/boss-secrets/boss_kms_master_key
       # BOSS IDENTITY (docs/product/IDENTITY.md). The vault's key-encryption key lives in a file
       # on its own volume (never in Postgres, so a database dump is not a key compromise). The API
       # creates it ONCE, at the first boot of an EMPTY vault (a fresh install, or an upgrade from
@@ -1292,6 +1347,8 @@ services:
       # Token prices per model, e.g. a local model at zero. Empty uses BOSS's built-in table.
       BOSS_MODEL_PRICES_JSON: ${BOSS_MODEL_PRICES_JSON:-}
     volumes:
+      # Generated install secrets (THREAT_MODEL R11): root:boss 0440 copies made by secrets-init.
+      - boss_community_install_secrets:/run/boss-secrets:ro
       # The company CA (installer's copy of BOSS_EXTRA_CA_FILE; empty when none). Never created
       # by Docker: a missing file fails `up` loudly instead of becoming a directory that breaks
       # this container's next restart. Every lifecycle path writes it (enterprise_network finalize).
@@ -1443,7 +1500,10 @@ services:
       # Not on loopback, so the server refuses to start without it (crash-looped 210 times on
       # 2026-10-31). Outside agents authenticate with their own scoped boss_ext_ keys.
       BOSS_MCP_HTTP_TOKEN: ${BOSS_KG_MCP_HTTP_TOKEN:-}
+      BOSS_MCP_HTTP_TOKEN_FILE: /run/boss-secrets/boss_kg_mcp_http_token
     volumes:
+      # Generated install secrets (THREAT_MODEL R11): root:boss 0440 copies made by secrets-init.
+      - boss_community_install_secrets:/run/boss-secrets:ro
       # The company CA (installer's copy of BOSS_EXTRA_CA_FILE; empty when none). Never created
       # by Docker: a missing file fails `up` loudly instead of becoming a directory that breaks
       # this container's next restart. Every lifecycle path writes it (enterprise_network finalize).
@@ -1540,6 +1600,8 @@ services:
       BOSS_INFISICAL_ENVIRONMENT: ${BOSS_INFISICAL_ENVIRONMENT:-prod}
       BOSS_COMMUNITY_SECRET_STORE: ${BOSS_COMMUNITY_SECRET_STORE:-}
       BOSS_KMS_MASTER_KEY: ${BOSS_KMS_MASTER_KEY:-}
+      # THREAT_MODEL R11: the key itself is in a file, not .env (scripts/install/env_secrets.py).
+      BOSS_KMS_MASTER_KEY_FILE: /run/boss-secrets/boss_kms_master_key
       BOSS_NPM_TOKEN: ${BOSS_NPM_TOKEN:-}
       BOSS_NPM_USERNAME: ${BOSS_NPM_USERNAME:-}
       BOSS_NPM_PASSWORD: ${BOSS_NPM_PASSWORD:-}
@@ -1553,6 +1615,8 @@ services:
       BOSS_GITLAB_USERNAME: ${BOSS_GITLAB_USERNAME:-}
       BOSS_GITLAB_PROJECT_ID: ${BOSS_GITLAB_PROJECT_ID:-}
     volumes:
+      # Generated install secrets (THREAT_MODEL R11): root:boss 0440 copies made by secrets-init.
+      - boss_community_install_secrets:/run/boss-secrets:ro
       # The company CA (installer's copy of BOSS_EXTRA_CA_FILE; empty when none). Never created
       # by Docker: a missing file fails `up` loudly instead of becoming a directory that breaks
       # this container's next restart. Every lifecycle path writes it (enterprise_network finalize).
@@ -1757,7 +1821,6 @@ services:
       BOSS_PREVIEW_PORT: ${BOSS_PREVIEW_PORT:-3001}
       BOSS_PREVIEW_ORIGIN: ${BOSS_PREVIEW_ORIGIN:-}
       BOSS_CONSOLE_PASSWORD: ${BOSS_CONSOLE_PASSWORD:-}
-      BOSS_CONSOLE_SESSION_SECRET: ${BOSS_CONSOLE_SESSION_SECRET:?generated by install.sh}
       BOSS_CONSOLE_PUBLIC_ORIGIN: ${BOSS_CONSOLE_PUBLIC_ORIGIN:-}
       # Proxies in front of the console that append the client to X-Forwarded-For. The console
       # listens on plain http on 127.0.0.1 only, so an https BOSS_CONSOLE_PUBLIC_ORIGIN means a TLS
@@ -1791,6 +1854,13 @@ services:
 # helper reports one it could not as "unlabelled BOSS volume — needs relabel".
 # steward.REBUILDABLE_COMPOSE_VOLUMES lists the rebuildable ones; a guard test keeps both equal.
 secrets:
+  # Generated install secrets, read only by secrets-init (above). The installer writes the
+  # NAME_FILE references; an older .env without them mounts an empty file and keeps the values
+  # inline until its next update migrates them. BOSS_EMPTY_FILE stands in for /dev/null on Windows.
+  boss_kms_master_key:
+    file: ${BOSS_KMS_MASTER_KEY_FILE:-${BOSS_EMPTY_FILE:-/dev/null}}
+  boss_kg_mcp_http_token:
+    file: ${BOSS_KG_MCP_HTTP_TOKEN_FILE:-${BOSS_EMPTY_FILE:-/dev/null}}
   # The extra CA for image builds (BOSS_EXTRA_CA_FILE; BOSS_BUILD_CA_FILE is its earlier name).
   # Compose reads the file on this machine; /dev/null is an empty secret, which the build ignores.
   # Windows has no /dev/null: there BOSS_EMPTY_FILE names an empty file (scripts/install/windows).
@@ -1803,6 +1873,8 @@ secrets:
 
 volumes:
   boss_community_build_hosts:
+  # Generated install secrets' container copies (secrets-init). Rebuilt from secrets/ at every start.
+  boss_community_install_secrets:
   boss_community_cli_home:
   boss_community_build_services_secret:
   boss_community_claude_home:

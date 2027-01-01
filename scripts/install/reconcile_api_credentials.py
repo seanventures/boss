@@ -65,9 +65,25 @@ def _set(lines: list[str], key: str, value: str) -> list[str]:
     return result
 
 
+def _file_backed_present(path: Path, values: dict[str, str]) -> dict[str, str]:
+    """Count a generated secret that sits in secrets/ (env_secrets.py, THREAT_MODEL R11) as
+    present. Otherwise the checks below would see "missing" and mint a new one, and a new
+    BOSS_KMS_MASTER_KEY strands every stored secret. A broken reference raises."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("env_secrets", Path(__file__).with_name("env_secrets.py"))
+    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    merged = dict(values)
+    for name in module.FILE_BACKED:
+        if not merged.get(name, "").strip() and module.value(path, name):
+            merged[name] = "<in secrets file>"
+    return merged
+
+
 def reconcile(path: Path, *, ensure_worker: bool = False) -> None:
     lines = path.read_text(encoding="utf-8").splitlines()
-    values = _values(lines)
+    values = _file_backed_present(path, _values(lines))
     for key in (
         "BOSS_API_KEY", "BOSS_WORKER_API_KEY", "BOSS_API_KEYS",
         "BOSS_API_KEY_PRINCIPALS", "BOSS_WORKER_PRINCIPAL",
