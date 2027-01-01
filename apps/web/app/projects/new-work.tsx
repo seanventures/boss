@@ -39,7 +39,7 @@ import { ReadinessPanel, unaccepted, type Readiness } from "../workflow-readines
 import { startBody, type StartView } from "../../lib/start-project";
 import { startFormHref } from "../../lib/workflow-inputs";
 import {
-  dollarsAbout, isMissingStatus, navigateTo, usePxRead, writePxUrl, type Agent, type PlanNode, type WorkKind,
+  dollarsAbout, estimateRangeWords, isMissingStatus, navigateTo, usePxRead, writePxUrl, type Agent, type PlanNode, type WorkKind,
 } from "../../lib/project-experience";
 import { FX_WORK_PLAN } from "../../lib/project-experience-fixtures";
 import {
@@ -577,7 +577,9 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   const minutesTitle = est?.minutes_basis === "history"
     ? `Median agent time to the pull request over the last ${est.minutes_runs} run${est.minutes_runs === 1 ? "" : "s"} of this workflow here`
     : "The steps' typical time — no run of this workflow here yet";
-  const estWords = est ? [est.minutes ? `≈ ${est.minutes} min` : "", est.usd !== null ? `≈ ${dollarsAbout(est.usd)}` : ""].filter(Boolean).join(" · ") : "";
+  // THE ESTIMATE RANGE (G10): "Estimated: $0.40–$1.80" from this project's runs, or the
+  // pricing-table fallback before it has any; the bare median only when no range came.
+  const estWords = est ? [est.minutes ? `≈ ${est.minutes} min` : "", estimateRangeWords(est)].filter(Boolean).join(" · ") : "";
 
   const kinds = (
     <div className="px-nw-kinds">

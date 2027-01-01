@@ -1,0 +1,26 @@
+# A customer's configuration overlay for the claims pack: the ONLY way a customer customizes it
+# (they never fork). The onboarding/customization agent writes this; every section and key must
+# be declared by boss-pack.yaml's overlay_schema, and anything else is refused key by key.
+limits:
+  adjuster_payout_limit: 7500
+  senior_adjuster_payout_limit: 40000
+  fast_track_max: 1500
+rules:
+  currency: EUR
+  siu_score_threshold: 55
+  late_report_days: 21
+  ai_assessment_enabled: true
+  sla_targets:
+    fast_track: {first_contact_hours: 2, decision_days: 2}
+    standard: {first_contact_hours: 8, decision_days: 10}
+    complex: {first_contact_hours: 24, decision_days: 30}
+    siu_review: {first_contact_hours: 48, decision_days: 60}
+    coverage_review: {first_contact_hours: 24, decision_days: 5}
+fields:
+  fnol_extra_fields:
+    - {key: vehicle_registration, label: Vehicle registration, required: false}
+forms:
+  fnol_title: Tell us about your loss
+branding:
+  product_name: Example Mutual Claims
+  accent_color: "#0b6e4f"

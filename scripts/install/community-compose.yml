@@ -794,6 +794,7 @@ services:
       # default; with it off an approved merge asks the person to merge in GitHub. Never reached
       # the container before, so .env had no way to turn it on (2026-11-06).
       BOSS_ENABLE_SANDBOX_MERGE: ${BOSS_ENABLE_SANDBOX_MERGE:-false}
+      BOSS_ENABLE_LOCAL_MERGE: ${BOSS_ENABLE_LOCAL_MERGE:-true}
       # Config deploys and the sandbox lane (DEPLOY_CONFIG.md, SANDBOX.md, MICROVM_ENABLE.md).
       # Defaults match config.py. An empty compose default would replace a real one with "".
       BOSS_CONFIG_DEPLOY_ROOTS: ${BOSS_CONFIG_DEPLOY_ROOTS:-}
@@ -1255,6 +1256,7 @@ services:
       # default; with it off an approved merge asks the person to merge in GitHub. Never reached
       # the container before, so .env had no way to turn it on (2026-11-06).
       BOSS_ENABLE_SANDBOX_MERGE: ${BOSS_ENABLE_SANDBOX_MERGE:-false}
+      BOSS_ENABLE_LOCAL_MERGE: ${BOSS_ENABLE_LOCAL_MERGE:-true}
       # Config deploys and the sandbox lane (DEPLOY_CONFIG.md, SANDBOX.md, MICROVM_ENABLE.md).
       # Defaults match config.py. An empty compose default would replace a real one with "".
       BOSS_CONFIG_DEPLOY_ROOTS: ${BOSS_CONFIG_DEPLOY_ROOTS:-}

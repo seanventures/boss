@@ -23,6 +23,8 @@ engine's telemetry is):
     check_tests                        the arbiter: CODE_WRONG (the probe's plant is
                                        deterministic since BOSSAPP-1004 — no model call)
     rule_scan                          one rule on the first symbol listed (rule_scan.scripted_reply)
+    <registered>                       a stage another module owns answers its own script
+                                       (register_stage_script; e.g. case_narrative)
 
 The app is a known-good fixture (tests/e2e/fixtures/plain-node by default; BOSS_SCRIPTED_FIXTURE
 names another directory). Its files are split into tests (written by write_tests) and the app
@@ -70,7 +72,7 @@ import re
 import threading
 import uuid
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .engine_contract import EngineCapabilities
 from .workspace_perms import tidies_workspace
@@ -82,6 +84,20 @@ MODEL = "scripted-v1"
 
 _DEFAULT_FIXTURE = (Path(__file__).resolve().parents[3] / "tests" / "e2e" / "fixtures"
                     / "plain-node" / "plain")
+
+#: STAGE SCRIPTS OTHER MODULES OWN: stage -> ``script(prompt, faults) -> reply``. A capability
+#: outside the build pipeline (a Solution Pack's role agent, e.g. the Case Management pack's
+#: narrative draft) registers the scripted answer to ITS stage beside its own prompt, the way
+#: ``rule_scan.scripted_reply`` lives beside the scan, so it runs on this engine for free with
+#: no model and the same engine contract. ``faults`` is the engine's BOSS_SCRIPTED_FAULTS set.
+STAGE_SCRIPTS: dict[str, Callable[[str, set], str]] = {}
+
+
+def register_stage_script(stage: str, script: Callable[[str, set], str]) -> None:
+    key = str(stage or "").strip().lower()
+    if not key:
+        raise ValueError("a stage script needs a stage name")
+    STAGE_SCRIPTS[key] = script
 
 _DESIGN = (
     "=== STANDARDS ===\n- ESM, Node >= 20, no dependencies; tests under node --test.\n"
@@ -359,6 +375,9 @@ class ScriptedEngine:
                 turns.append({"direction": "tool_call", "tool_name": "write_file",
                               "content": {"path": rel}})
             return summary, written
+        if stage in STAGE_SCRIPTS:
+            # A STAGE ANOTHER MODULE OWNS (register_stage_script): its own scripted answer.
+            return STAGE_SCRIPTS[stage](prompt or "", set(self.faults)), []
         if stage == "rule_scan":
             # SCAN FOR BUSINESS RULES (knowledge/rule_scan.py): its script lives beside it.
             from .knowledge.rule_scan import scripted_reply

@@ -1,0 +1,154 @@
+# The control mapping of the Case Management pack (SPEC section 7.4).
+#
+# Each control of a typical AML programme maps to the pack features that satisfy it, the audit
+# events that evidence it working, and the acceptance tests that prove it. The control ids are
+# generic (not tied to one regulator). The auditor export renders this file as the control-mapping
+# report, with each control's evidence counted from the audit log over the export range
+# (app/api/case_decisions/controls.py). A test holds every event named here to the pack's event
+# catalogue and every feature to a module that exists.
+#
+# `features[].module` names the code that implements the feature; `stream` says which part of the
+# pack owns it (case-core: ingest, queues, state machines, the audit chain; case-decisions:
+# maker-checker, limits, SAR, evidence pack, retention, auditor export).
+format: case-controls/v1
+pack: case-mgmt-aml
+areas:
+  monitoring: Transaction monitoring alerts are captured, deduplicated and prioritised
+  investigation_timeliness: Alerts and investigations finish within set times
+  four_eyes: Dispositions are approved by a second person with matching authority
+  screening: Customers and parties are screened and hits are dispositioned
+  reporting: Suspicious activity is reported by the MLRO, without tipping off
+  record_keeping: Records are complete, tamper-evident and kept for the required period
+  quality: Decision quality is checked
+  ai_oversight: Automated assistance is overseen by people
+  governance: Configuration changes are controlled
+
+controls:
+  - id: CM-01
+    area: monitoring
+    title: Transaction monitoring alerts are captured completely
+    features:
+      - {name: Ingest with row-level validation, a rejected-row report and reconciled per-file counts, stream: case-core, module: ingest}
+    evidence: [ingest.file_processed, ingest.row_rejected, alert.ingested]
+    acceptance_tests: [AT-01, AT-02]
+
+  - id: CM-02
+    area: monitoring
+    title: Duplicate alerts are controlled
+    features:
+      - {name: Dedupe with a merge trail, stream: case-core, module: ingest.dedupe}
+    evidence: [alert.deduplicated]
+    acceptance_tests: [AT-03]
+
+  - id: CM-03
+    area: monitoring
+    title: Alerts are risk-prioritised
+    features:
+      - {name: Deterministic scoring with a breakdown, and banded routing, stream: case-core, module: scoring}
+    evidence: [alert.scored, alert.routed]
+    acceptance_tests: [AT-04]
+
+  - id: IT-01
+    area: investigation_timeliness
+    title: Alerts are reviewed in a set time
+    features:
+      - {name: Queue SLAs, warnings and breach flags, stream: case-core, module: queues.sla}
+      - {name: The Vigil SLA breach-risk task, stream: case-ops, module: vigil.sla_breach_risk}
+    evidence: [alert.sla_warned, alert.sla_breached]
+    acceptance_tests: [AT-07, AT-08]
+
+  - id: IT-02
+    area: investigation_timeliness
+    title: Investigations finish in a set time
+    features:
+      - {name: Case SLA by priority, stream: case-core, module: cases.sla}
+      - {name: The SAR deadline clock, started at escalation (detection), stream: case-decisions, module: case_decisions.decisions.escalate}
+    evidence: [case.escalated, case.state_changed]
+    acceptance_tests: [AT-09]
+
+  - id: FE-01
+    area: four_eyes
+    title: Four-eyes on dispositions
+    features:
+      - {name: "Maker-checker: the maker, a narrative editor, or one person at two tiers can never approve; an admin never approves", stream: case-decisions, module: case_decisions.decisions.approve}
+      - {name: The approval-limits matrix, stream: case-decisions, module: case_decisions.limits.LimitsPolicy}
+      - {name: The overlay cannot turn four-eyes off, stream: case-decisions, module: case_decisions.limits.validate_limits_overlay}
+    evidence: [decision.proposed, decision.approved, decision.returned, decision.rejected, alert.fp_proposed, alert.fp_approved]
+    acceptance_tests: [AT-06, AT-10, AT-11, AT-12]
+
+  - id: FE-02
+    area: four_eyes
+    title: Approval authority matches seniority
+    features:
+      - {name: Tiered limits per role, plus a personal max exposure per user or group (the tightest wins), stream: case-decisions, module: case_decisions.limits.LimitsPolicy}
+    evidence: [decision.routed_next_tier, decision.approved]
+    acceptance_tests: [AT-12]
+
+  - id: SC-01
+    area: screening
+    title: Customers and parties are screened against sanctions and PEP lists
+    features:
+      - {name: The screening flow, stream: case-core, module: screening}
+      - {name: Every hit dispositioned before a proposal; a sanctions true match blocks closure, stream: case-decisions, module: case_decisions.decisions.propose_case_outcome}
+    evidence: [screening.requested, screening.hit_dispositioned]
+    acceptance_tests: [AT-13, AT-14]
+
+  - id: RP-01
+    area: reporting
+    title: Suspicious activity is reported by the MLRO
+    features:
+      - {name: "SAR draft generated from the case, MLRO edits, marks ready, exports and records the filing", stream: case-decisions, module: case_decisions.sar}
+    evidence: [sar.drafted, sar.edited, sar.marked_ready, sar.exported, sar.filing_recorded]
+    acceptance_tests: [AT-15]
+
+  - id: RP-02
+    area: reporting
+    title: No tipping off
+    features:
+      - {name: SAR visibility restricted to the MLRO, the assigned investigator, approvers and auditors; others get 404, stream: case-decisions, module: case_decisions.sar.sar_for}
+    evidence: [auth.denied]
+    acceptance_tests: [AT-16]
+
+  - id: RK-01
+    area: record_keeping
+    title: Records are complete and kept
+    features:
+      - {name: "The evidence pack: PDF + JSON, SHA-256 manifest, Ed25519 signature, offline verifier", stream: case-decisions, module: case_decisions.evidence}
+      - {name: Retention with a 5-year floor, legal hold and tombstones, stream: case-decisions, module: case_decisions.retention}
+    evidence: [evidence_pack.built, evidence_pack.verified, retention.purge_run]
+    acceptance_tests: [AT-17, AT-18, AT-22]
+
+  - id: RK-02
+    area: record_keeping
+    title: The audit trail is tamper-evident
+    features:
+      - {name: The hash-chained append-only pack log, stream: case-core, module: audit}
+      - {name: Every case event mirrored into the BOSS security log and its signed evidence bundle, stream: case-decisions, module: case_decisions.audit.boss_mirror}
+    evidence: [export.audit_bundle]
+    acceptance_tests: [AT-21, AT-25]
+
+  - id: QA-01
+    area: quality
+    title: Decision quality is checked
+    features:
+      - {name: QA sampling, checklist, findings and the reopen path, stream: case-ops, module: qa}
+      - {name: Reopen is maker-checker'd (MLRO), stream: case-decisions, module: case_decisions.decisions.propose}
+    evidence: [qa.sample_drawn, qa.review_submitted, qa.finding_raised, case.reopened]
+    acceptance_tests: [AT-20]
+
+  - id: AI-01
+    area: ai_oversight
+    title: Automated assistance is overseen by people
+    features:
+      - {name: Agent identities refused on every decision transition (403 + auth.denied), stream: case-decisions, module: case_decisions.decisions}
+      - {name: Citations checked and AI authorship marked in the evidence pack, stream: case-investigator, module: assistant.citations}
+    evidence: [auth.denied, ai.draft_produced, narrative.accepted]
+    acceptance_tests: [AT-05, AT-19]
+
+  - id: GV-01
+    area: governance
+    title: Configuration changes are controlled
+    features:
+      - {name: Overlays proposed and applied through the Customization Agent, versioned and governed, stream: framework, module: boss_engine.packs.overlay}
+    evidence: [config.overlay_proposed, config.overlay_applied]
+    acceptance_tests: [AT-23]
