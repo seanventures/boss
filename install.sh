@@ -1473,6 +1473,10 @@ BOSS_UPSTREAM_NO_PROXY=${BOSS_UPSTREAM_NO_PROXY:-}
 BOSS_EGRESS_CONNECT_ALLOW=${BOSS_EGRESS_CONNECT_ALLOW:-}
 BOSS_EGRESS_CONNECT_DEFAULTS=${BOSS_EGRESS_CONNECT_DEFAULTS:-}
 BOSS_EGRESS_PRIVATE_ALLOW=${BOSS_EGRESS_PRIVATE_ALLOW:-}
+# "Nothing leaves" as a setting (docs/enterprise/AIR-GAPPED-INSTALL.md): written only when
+# exported for this run, so a value already in .env is never blanked.
+${BOSS_TELEMETRY:+BOSS_TELEMETRY=${BOSS_TELEMETRY}}
+${DO_NOT_TRACK:+DO_NOT_TRACK=${DO_NOT_TRACK}}
 # The Docker context this install was made with (Colima, a remote engine); \`boss\` uses it.
 BOSS_DOCKER_CONTEXT=${BOSS_DOCKER_CONTEXT:-}
 # ---- end enterprise network

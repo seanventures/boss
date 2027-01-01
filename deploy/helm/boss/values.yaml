@@ -279,6 +279,10 @@ externalPostgres:
   # Pre-provisioned Kubernetes Secret containing DATABASE_URL (never hardcode credentials)
   existingSecret: "boss-postgres-credentials"
   existingSecretDatabaseUrlKey: "database-url"
+  # The key holding the owner's URL (postgresql+psycopg://boss:...@host:5432/boss), for a fresh
+  # database the api must migrate and create the boss_app role on. Empty: the schema is managed
+  # outside the chart.
+  existingSecretOwnerUrlKey: ""
 
 # ==============================================================================
 # Optional External Managed Redis (Agent bus & optional shared pubsub)
@@ -463,7 +467,8 @@ workerSharedVolumes: [artifacts, repos, toolchainCache, runDataKeys, grafanaDash
 # Extra secret-backed variables for the api and the worker, from credentials.existingSecret.
 # BOSS_EGRESS_SERVICE_KEY: the api <-> egress shared key (compose keeps it in a file the api creates
 # on the identity volume; here it is a Secret key, the same value in every pod).
-apiSecretEnv: [BOSS_API_KEY, BOSS_EGRESS_SERVICE_KEY, BOSS_APP_DB_PASSWORD, BOSS_KG_MCP_HTTP_TOKEN, BOSS_MCP_TOOLS_TOKEN,
+apiSecretEnv: [BOSS_API_KEY, BOSS_EGRESS_SERVICE_KEY, BOSS_APP_DB_PASSWORD, BOSS_SELFTEST_DB_PASSWORD,
+               BOSS_BACKUP_DB_PASSWORD, BOSS_KG_MCP_HTTP_TOKEN, BOSS_MCP_TOOLS_TOKEN,
                OPENAI_API_KEY, ANTHROPIC_API_KEY, GOOGLE_API_KEY, XAI_API_KEY, OPENROUTER_API_KEY,
                BOSS_GITHUB_TOKEN, BOSS_KMS_MASTER_KEY, BOSS_EMAIL_SMTP_PASSWORD]
 workerSecretEnv: [BOSS_WORKER_API_KEY, BOSS_EGRESS_SERVICE_KEY, BOSS_KG_MCP_HTTP_TOKEN, BOSS_MCP_TOOLS_TOKEN,
