@@ -145,9 +145,10 @@ alert payloads. Guarantees, each tested:
 | `mock_screening`              | sanctions/PEP screening: fuzzy name matching with 0..1 scores over a synthetic watchlist | screen, read | `screen_name`, `list_watchlist` |
 | `mock_card_network`           | card network disputes: reason codes, deadline arithmetic, the representment flow | read, dispute | `list_reason_codes`, `open_dispute`, `get_dispute`, `submit_representment`, `decide` |
 | `mock_insurance_policy_admin` | insurance policy admin: policies, endorsements, claims basics | read, write, search | `list_policies`, `get_policy`, `search_policies`, `add_endorsement`, `open_claim`, `get_claim`, `list_claims` |
+| `mock_payments_sandbox`       | a sandbox payments rail: credits (provisional credit, final credit, refund) and their reversals; idempotent by key, a payment reverses once, nothing leaves the process | read, write | `credit`, `reverse`, `get_payment`, `list_payments` |
 
 Every mock is in-process (nothing listens, nothing leaves), seeded and reproducible, and writes
-(disputes, endorsements, claims, dropped files) stay inside the instance — two instances on one
+(disputes, endorsements, claims, payments, dropped files) stay inside the instance — two instances on one
 seed start equal and stay independent.
 
 ## Tests
@@ -159,5 +160,6 @@ seed start equal and stay independent.
 | `test_a_raw_secret_in_connector_config_is_refused.py`        | the vault-ref-only rule, as a class |
 | `test_screening_scores_rank_sanely.py`                       | exact > near-miss > unrelated, thresholds, ordering |
 | `test_card_dispute_deadlines.py`                             | deadline arithmetic and the representment flow |
+| `test_payments_sandbox_never_moves_money_twice.py`          | idempotency, conflicts on a reused key, reverse-once |
 
 All are registered in `tests/tiers.yaml` (P1, engine suite).
