@@ -202,6 +202,10 @@ P0:
     - engine/tests/test_distribution_contract.py
     # A time-boxed cargo-deny waiver fails the build on its expiry date (metatron/deny.toml)
     - scripts/tests/test_deny_waivers_expire.py
+    # The release supply chain: an SBOM for every compose image and shipped package (derived,
+    # so none can be missed), SHA-pinned actions, read-only default token, nothing pushed or
+    # uploaded off a tag, and a verifier that fails closed (.github/workflows/release.yml)
+    - scripts/tests/test_release_supply_chain.py
     # Case Management pack (case-mgmt-aml), case-core: the pack's own acceptance tests, in the
     # pack (packs/case-management/tests), in-memory and seconds long. P0 because they guard
     # what a bank relies on first: no agent decides, four-eyes, the audit chain, ingest counts
@@ -235,6 +239,7 @@ P0:
     - apps/api/tests/test_identity_authn_signin.py
     - apps/api/tests/test_identity_fxd_step_up.py
     - apps/api/tests/test_identity_f3_authn_security.py
+    - apps/api/tests/test_identity_claim_lock_order.py
     # Authz core
     - apps/api/tests/test_identity_authz_matrix.py
     # Secrets
