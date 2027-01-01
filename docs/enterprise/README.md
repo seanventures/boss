@@ -1,5 +1,8 @@
 # Enterprise security evidence pack
 
+> **Newer pack:** [docs/security/](../security/README.md) is the current security review pack,
+> re-checked against the code, with SBOMs and signed releases in CI. Where the two differ, it wins.
+
 For security, risk and procurement teams assessing a self-hosted BOSS install. Every claim cites
 the code, test or route it rests on (`file:line`, checked on `v1.0-rc10.39`), and anything BOSS
 does not do is said plainly. **BOSS holds no security certification** (no SOC 2, no ISO 27001).
