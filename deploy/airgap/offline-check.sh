@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # IS THIS INSTALL SET UP TO MAKE NO OUTBOUND CALL? (Phase 6, docs/enterprise/AIR-GAPPED-INSTALL.md)
 #
-#   deploy/airgap/offline-check.sh [--env FILE] [--images [--tag TAG]]
+#   deploy/airgap/offline-check.sh [--env FILE] [--images [--tag TAG] [--only-core]]
 #
 # Reads the install's .env (default: ./.env) WITHOUT printing any value, and fails when a setting
 # would send something out of the boundary:
@@ -11,7 +11,8 @@
 #   * BOSS_UPSTREAM_PROXY must be empty (no way out to chain through);
 #   * no hosted-model key (ANTHROPIC/OPENAI/GOOGLE/XAI/OPENROUTER_API_KEY, CLAUDE_CODE_OAUTH_TOKEN)
 #     may be set: they only work by calling out;
-#   * with --images: every image of deploy/airgap/images.txt is loaded in this Docker.
+#   * with --images: every image of deploy/airgap/images.txt is loaded in this Docker (--only-core:
+#     not the optional services', as export-images.sh --only-core).
 # It opens no connection itself. Exit 0: ready; 1: the findings above, one per line.
 set -uo pipefail
 
@@ -19,12 +20,15 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 ENV_FILE=".env"
 IMAGES=0
 TAG="boss-community"
+CORE_ONLY=0
+OPTIONAL_RE='^(axllent/mailpit|registry|infisical/infisical|redis|boss-community-runner):'
 DOCKER="${BOSS_DOCKER:-docker}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --env) ENV_FILE="${2:?--env needs a file}"; shift 2 ;;
     --images) IMAGES=1; shift ;;
     --tag) TAG="${2:?--tag needs a value}"; shift 2 ;;
+    --only-core) CORE_ONLY=1; shift ;;
     *) printf 'offline-check: unknown option %s\n' "$1" >&2; exit 2 ;;
   esac
 done
@@ -52,6 +56,7 @@ if [[ "$IMAGES" -eq 1 ]]; then
     line="${line%%#*}"; line="$(printf '%s' "$line" | tr -d '[:space:]')"
     [[ -n "$line" ]] || continue
     ref="${line//\{tag\}/$TAG}"
+    if [[ "$CORE_ONLY" -eq 1 ]] && [[ "$ref" =~ $OPTIONAL_RE ]]; then continue; fi
     "$DOCKER" image inspect "$ref" >/dev/null 2>&1 || findings+=("image $ref is not loaded (import-images.sh)")
   done < "$HERE/images.txt"
 fi

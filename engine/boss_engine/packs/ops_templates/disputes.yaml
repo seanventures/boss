@@ -1,0 +1,183 @@
+# Ops template (Phase 5, docs/packs/OPS.md) for the card disputes pack. Copy it into the pack's `ops:`
+# section and tune targets and recipients; generic archetypes only, synthetic data only.
+format: boss-pack-ops/v1
+components:
+- key: disputes-api
+  archetype: data_plane
+  description: The dispute analysts' request path.
+- key: network-feed
+  archetype: async
+  description: Card-network dispute and chargeback messages.
+- key: rules
+  archetype: control_plane
+  description: Reason-code rules and write-off limits.
+- key: disputes-store
+  archetype: stateful
+  description: The pack's Postgres.
+metrics:
+- name: http_requests_total
+  kind: counter
+  signal: traffic
+  direction: both
+  unit: reqps
+  component: disputes-api
+  description: Requests per second
+  query: sum(rate(http_requests_total{app="$app"}[5m]))
+- name: http_error_ratio
+  kind: ratio
+  signal: errors
+  direction: up_bad
+  unit: percentunit
+  component: disputes-api
+  description: Share of requests that failed (5xx)
+  query: (sum(rate(http_requests_total{app="$app",status=~"5.."}[5m])) or vector(0)) / sum(rate(http_requests_total{app="$app"}[5m]))
+- name: http_request_duration_p95_seconds
+  kind: histogram
+  signal: latency
+  direction: up_bad
+  unit: s
+  quantile: 0.95
+  component: disputes-api
+  description: p95 request latency
+  query: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{app="$app"}[5m])))
+- name: disputes_received_total
+  kind: counter
+  signal: business
+  direction: both
+  unit: short
+  component: network-feed
+  description: Disputes received per 5 minutes
+  query: sum(increase(disputes_received_total{app="$app"}[5m]))
+- name: disputes_due_soon
+  kind: gauge
+  signal: queue
+  direction: up_bad
+  unit: short
+  component: disputes-api
+  description: Open disputes within the network response deadline horizon
+  query: sum(disputes_due_within_horizon{app="$app"})
+- name: disputes_answered_per_hour
+  kind: gauge
+  signal: business
+  direction: down_bad
+  unit: short
+  component: disputes-api
+  description: Disputes answered per hour
+  query: sum(rate(disputes_answered_total{app="$app"}[1h])) * 3600
+- name: network_feed_messages_total
+  kind: counter
+  signal: traffic
+  direction: down_bad
+  unit: short
+  component: network-feed
+  description: Network messages processed per 5 minutes
+  query: sum(increase(network_feed_messages_total{app="$app"}[5m]))
+slos:
+- name: api-error-rate
+  description: At most 1% of requests fail, 99% of the time.
+  metric: http_error_ratio
+  op: <=
+  target: 0.01
+  objective: 0.99
+  window: 30d
+- name: api-latency-p95
+  description: p95 latency at or under 500 ms, 99% of the time.
+  metric: http_request_duration_p95_seconds
+  op: <=
+  target: 0.5
+  objective: 0.99
+  window: 30d
+dashboards:
+- title: Disputes desk operations
+  panels:
+  - http_requests_total
+  - http_error_ratio
+  - http_request_duration_p95_seconds
+  - disputes_received_total
+  - disputes_due_soon
+  - disputes_answered_per_hour
+  - network_feed_messages_total
+alerts:
+- name: api-error-rate
+  condition: More than 1% of requests fail for 10 minutes
+  severity: critical
+  slo: api-error-rate
+  metric: http_error_ratio
+  op: '>'
+  threshold: 0.01
+  for: 10m
+  runbook: ops/runbooks/api-errors-or-latency.md
+- name: api-latency-p95
+  condition: p95 latency above 500 ms for 15 minutes
+  severity: warning
+  slo: api-latency-p95
+  metric: http_request_duration_p95_seconds
+  op: '>'
+  threshold: 0.5
+  for: 15m
+  runbook: ops/runbooks/api-errors-or-latency.md
+runbooks:
+- title: Disputes API errors or slow responses
+  path: ops/runbooks/api-errors-or-latency.md
+vigil_tasks:
+- name: disputes-volume-anomaly
+  schedule: hourly
+  description: Inflow against its seasonal baseline; the root-cause agent reasons over the deviation with
+    the change feed.
+  signal: disputes_received_total
+  method: seasonal_anomaly
+  params:
+    window: 24h
+  notify:
+  - pack-admin
+  remediation:
+    mode: governed_fix
+    verify_for: 1h
+    max_attempts: 2
+- name: api-error-rate
+  schedule: every 5m
+  description: Failed-request share held to its SLO.
+  signal: http_error_ratio
+  method: threshold
+  slo: api-error-rate
+  notify:
+  - pack-admin
+  remediation:
+    mode: governed_fix
+    verify_for: 30m
+    max_attempts: 2
+- name: api-latency-p95
+  schedule: every 5m
+  description: p95 latency held to its SLO.
+  signal: http_request_duration_p95_seconds
+  method: threshold
+  slo: api-latency-p95
+  notify:
+  - pack-admin
+  remediation:
+    mode: governed_fix
+    verify_for: 30m
+    max_attempts: 2
+- name: response-deadline-risk
+  schedule: every 15m
+  description: Disputes that will miss the network response deadline at the current pace.
+  signal: disputes_due_soon
+  method: projection
+  params:
+    clearance_metric: disputes_answered_per_hour
+    horizon: 24h
+  notify:
+  - disputes-supervisor
+  remediation:
+    mode: notify
+- name: network-feed-stall
+  schedule: hourly
+  description: No network messages where some were expected.
+  signal: network_feed_messages_total
+  method: gap
+  params:
+    expected_every: 1h
+  notify:
+  - pack-admin
+  remediation:
+    mode: notify

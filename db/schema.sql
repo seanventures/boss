@@ -19761,6 +19761,27 @@ CREATE TABLE IF NOT EXISTS add_project_progress (
 CREATE INDEX IF NOT EXISTS idx_add_project_progress_updated
   ON add_project_progress(updated_at);
 
+-- Pack ops objects (p5-vigil-companion, docs/packs/OPS.md): what a Solution Pack's `ops` section
+-- loaded on install: components by generic archetype, metrics, SLOs, dashboards (with the
+-- Grafana JSON BOSS rendered), alert rules (with the rendered Prometheus rule), runbooks and Vigil
+-- anomaly tasks. CONFIGURATION ONLY: findings, root-cause cards and verification windows are
+-- files on the Vigil store (the Vigil data rule). Loaded by packs.ops.load on install and
+-- upgrade, deleted by packs.ops.unload on uninstall, each audited (pack_ops.loaded/.unloaded).
+CREATE TABLE IF NOT EXISTS pack_ops_objects (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  pack_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('component', 'metric', 'slo', 'dashboard', 'alert',
+                                     'runbook', 'vigil_task')),
+  name TEXT NOT NULL,
+  spec JSONB NOT NULL DEFAULT '{}'::jsonb,
+  rendered JSONB,
+  pack_version TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (project_id, pack_id, kind, name)
+);
+CREATE INDEX IF NOT EXISTS idx_pack_ops_objects_pack ON pack_ops_objects(project_id, pack_id);
+
 -- ── THE BACKUP ROLE RUNS NO SECURITY DEFINER FUNCTION (keep this block LAST) ─────────────────────
 -- boss_backup (engine/boss_engine/db_roles.py) dumps the database: it reads every row (BYPASSRLS,
 -- pg_read_all_data) and must write none. A SECURITY DEFINER function runs as its owner, so one it
@@ -19778,3 +19799,30 @@ DO $$ DECLARE r RECORD; s TEXT := current_schema(); BEGIN
     EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE EXECUTE ON FUNCTIONS FROM boss_backup', s);
   END IF;
 END $$;
+
+-- fix/claude-token-secret-ref (stream: token-regression): RE-SCOPE LEGACY UNOWNED INSTALL
+-- CREDENTIALS. Material written before owner_scope existed (BOSSAPP-1489) under a reserved
+-- install key (BOSS_SUBSCRIPTION_*, the Claude Code / Codex login, org model keys) stayed
+-- NULL-owned, and every read through its reference was refused as "legacy system material",
+-- so after an upgrade every Claude call failed while Setup said Working. Idempotent: only
+-- NULL owners change. (1) A key whose every live reference is the one put_secret writes for
+-- the subscription scope (scope_id 'subscription') gets the owner put_secret writes today;
+-- (2) any other reserved install key is the system's. Project references still never read
+-- system material (secret_backends._material_owner_admits).
+UPDATE secret_material sm
+   SET owner_scope = 'project:subscription'
+ WHERE sm.owner_scope IS NULL
+   AND sm.ref_key LIKE 'BOSS\_SUBSCRIPTION\_%'
+   AND EXISTS (SELECT 1 FROM secret_refs sr
+                WHERE sr.ref_key = sm.ref_key AND sr.status <> 'revoked')
+   AND NOT EXISTS (SELECT 1 FROM secret_refs sr
+                    WHERE sr.ref_key = sm.ref_key AND sr.status <> 'revoked'
+                      AND (COALESCE(sr.scope_type, 'project') <> 'project'
+                           OR COALESCE(sr.scope_id, '') <> 'subscription'));
+UPDATE secret_material
+   SET owner_scope = 'system'
+ WHERE owner_scope IS NULL
+   AND (ref_key LIKE 'BOSS\_SUBSCRIPTION\_%'
+        OR ref_key LIKE 'BOSS\_LLM\_GATEWAY\_%'
+        OR ref_key = 'boss_host_jobs_seed'
+        OR ref_key LIKE 'trace\_payload/%');

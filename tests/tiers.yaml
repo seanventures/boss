@@ -24,6 +24,9 @@ P0:
     # The minutes to a PR come from history (the install's for a new app), else an honest range
     # (first-run walk 2027-01-01: "≈ 140 min to PR" for a small app)
     - engine/tests/test_the_build_estimate_is_calibrated.py
+    # The install's model/CLI credentials read on the system path: after an upgrade every
+    # Claude call was refused ("legacy system material…") while Setup said Working
+    - engine/tests/test_system_credential_read_path.py
     # Every built-in template validates and is offered: a test fixture tripping the secret scan
     # silently dropped transactional-email from the catalog (G13, PR #635); this file was in no
     # tier, so CI never ran it
@@ -44,6 +47,12 @@ P0:
     - engine/tests/infra_plugins/test_official_manifests.py
     - engine/tests/vigil/test_no_real_model_in_tests.py
     - engine/tests/vigil/test_source_allowlist.py
+    # THE PHASE 5 EXIT TEST (docs/packs/OPS.md): an injected fault on the sample pack app is
+    # detected, root-caused, fixed through a governed build, deployed and verified on the
+    # scripted engine (no DB, ~5 s); and a pack install loads its ops, uninstall removes them,
+    # pack incidents live on the incident tables with content on the Vigil store (needs the DB)
+    - engine/tests/packs/test_pack_ops_loop.py
+    - engine/tests/packs/test_pack_ops_db.py
     # Secrets never leave
     - engine/tests/test_redaction_masks_every_credential.py
     - engine/tests/test_identity_audit_redaction.py
@@ -330,6 +339,8 @@ P1:
     # covers every compose service with Secret references only, the air-gap scripts make no
     # outbound call, install.sh's preloaded mode. Also run by CI's deploy job, with helm.
     - scripts/tests/test_reference_deployments.py
+    # ... and an offline install probes no public host (the environment watcher's readings)
+    - engine/tests/test_an_offline_install_probes_no_public_host.py
     # Phase 3, regulatory mapping: the control library, the deterministic obligation-to-control-to-code
     # mapper, confirmation with an audit row, and traceability both ways (synthetic data, no model)
     - engine/tests/test_regulatory_mapping_scoring.py
@@ -520,6 +531,9 @@ P1:
     - packs/case-management/tests/investigator/test_case_investigator_graph.py
     - packs/case-management/tests/investigator/test_case_investigator_api.py
     - packs/case-management/tests/investigator/test_case_investigator_vigil_tasks.py
+    # Pack ops schema (Phase 5): the Case Management ops and every template validate under
+    # boss-pack-ops/v1, archetypes only, broken references named, dashboards + rules rendered
+    - engine/tests/packs/test_pack_ops_schema.py
   api:
     # Regulatory change → controls over HTTP (Phase 3): gap list, refusals, the chain
     - apps/api/tests/test_reg_change_api.py

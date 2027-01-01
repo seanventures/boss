@@ -101,6 +101,15 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.externalPostgres.existingSecret | quote }}
                   key: {{ .Values.externalPostgres.existingSecretDatabaseUrlKey | quote }}
+            {{- with .Values.externalPostgres.existingSecretOwnerUrlKey }}
+            # The database owner's URL: only the api migrates the schema (scripts/sandbox/entrypoint.sh
+            # runs the migration with it, then drops it from the service's environment).
+            - name: BOSS_DB_OWNER_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.externalPostgres.existingSecret | quote }}
+                  key: {{ . | quote }}
+            {{- end }}
             {{- if .Values.externalRedis.enabled }}
             - name: REDIS_URL
               valueFrom:

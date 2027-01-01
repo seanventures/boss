@@ -140,6 +140,36 @@ def test_each_component_runs_the_compose_image_and_command() -> None:
             assert isinstance(port["port"], int)
 
 
+#: Fixed compose settings the chart does not carry, and why.
+_NOT_CARRIED = {
+    "BOSS_SELF_FIX_SOURCE": "a bind mount of the install's own checkout (single VM only)",
+    "BOSS_LOCAL_IMPORT_ROOT": "a bind mount of a host folder (single VM only)",
+    "BOSS_EGRESS_SERVICE_KEY_FILE": "the chart gives BOSS_EGRESS_SERVICE_KEY from the Secret instead",
+    "BOSS_WORKER_ID": "each worker pod's name (worker-deployment.yaml)",
+    "BOSS_DB_OWNER_URL": "compose blanks it for the build runner; the chart never gives it one",
+    "BOSS_ACCOUNT_CONNECT_URL": "empty in compose",
+}
+
+
+def test_every_fixed_compose_setting_reaches_the_pods() -> None:
+    """A path or switch compose sets for a BOSS service (BOSS_ARTIFACTS_DIR, PYTHONPATH, ...)
+    is set by the chart too: the kind install crashed on /app/artifacts when it was not."""
+    configmap = (CHART / "templates/configmap.yaml").read_text(encoding="utf-8")
+    values = _values()
+    by_service = {c["composeService"]: c for c in values["components"].values()}
+    services = _compose()["services"]
+    for name in ("api", "worker", "build-runner", "egress", "model-gateway", "mcp-tools", "kg-mcp"):
+        env = services[name].get("environment") or {}
+        component_env = (by_service.get(name) or {}).get("env") or {}
+        for key, value in env.items():
+            if value is None or "${" in str(value) or key in _NOT_CARRIED:
+                continue
+            carried = re.search(rf"^\s*{re.escape(key)}:", configmap, re.M) or key in component_env
+            assert carried, f"compose {name} sets {key}={value!r}; the chart does not"
+            if key in component_env:
+                assert str(component_env[key]) == str(value), (name, key)
+
+
 def test_postgres_subchart_initdb_matches_the_installer() -> None:
     src = sorted((ROOT / "scripts/install/initdb").glob("*.sql"))
     dst = sorted((CHART / "charts/postgres/files/initdb").glob("*.sql"))

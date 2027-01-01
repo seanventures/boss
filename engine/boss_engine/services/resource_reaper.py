@@ -321,10 +321,6 @@ def reap_test_databases(engine: Any, *, test_server: Optional[bool] = None,
 
     clock = now if now is not None else time.time()
 
-    if test_server is None:
-        test_server = test_server_present()
-    if test_server:
-        return {"dropped": [], "kept": "a test Postgres runs on this install"}
     with engine.connect() as c:
         current = str(c.execute(text("SELECT current_database()")).scalar() or "")
         if is_test_database(current) or os.environ.get("BOSS_ENVIRONMENT", "").strip().lower() in \
@@ -335,6 +331,16 @@ def reap_test_databases(engine: Any, *, test_server: Optional[bool] = None,
             "LEFT JOIN pg_stat_database s ON s.datname = d.datname "
             "WHERE NOT d.datistemplate AND d.datname <> current_database() "
             "AND (d.datname LIKE 'boss\\_test%' OR d.datname LIKE 'boss\\_scratch%')")).all()
+    # ASKED ONLY WHEN THERE IS SOMETHING TO DECIDE: the look-up of the test server's name leaves
+    # the host when nothing answers it (Docker's DNS forwards an unknown name upstream), and an
+    # install with no test database on its server has no question to ask. An air-gapped
+    # install's outbound counter caught it on every sweep (deploy-e2e, 2027-01-01).
+    if not rows:
+        return {"dropped": [], "kept": "no test database on this server"}
+    if test_server is None:
+        test_server = test_server_present()
+    if test_server:
+        return {"dropped": [], "kept": "a test Postgres runs on this install"}
     dropped: list[str] = []
     waiting: list[str] = []
     for name, commits in ((str(r[0]), int(r[1] or 0)) for r in rows):
