@@ -93,6 +93,22 @@ data:
   {{- if .Values.components.infisical.enabled }}
   BOSS_INFISICAL_URL: {{ printf "http://%s-infisical:8080" $fn | quote }}
   {{- end }}
+  # Where each BOSS process keeps its files: compose's fixed settings, the same paths (the
+  # volumes above are mounted there). scripts/tests/test_reference_deployments.py keeps this
+  # list in step with community-compose.yml.
+  BOSS_EDITION: "community"
+  BOSS_ARTIFACTS_DIR: "/var/lib/boss/artifacts"
+  BOSS_VIGIL_ROOT: "/var/lib/boss/vigil"
+  BOSS_BUILD_HOST_DIR: "/var/lib/boss/build-hosts"
+  BOSS_LOCAL_REPO_ROOT: "/var/lib/boss/repos"
+  BOSS_SANDBOX_ROOT_PATH: "/var/lib/boss/sandboxes"
+  BOSS_BACKUP_DIR: "/var/lib/boss/backups"
+  BOSS_MONITORING_DASHBOARDS_DIR: "/var/lib/boss/grafana-dashboards"
+  BOSS_RUN_DATA_KEYRING_DIR: "/var/lib/boss/run-data-keys"
+  CLAUDE_CONFIG_DIR: "/home/boss/.claude"
+  BOSS_BUILD_SERVICES_SANDBOX_PORT: "5433"
+  BOSS_WORKER_PRINCIPAL: "system"
+  BOSS_BOOTSTRAP_SEED_API_ENABLED: "false"
   {{- range $name, $value := .Values.bossEnv }}
   {{ $name }}: {{ $value | quote }}
   {{- end }}

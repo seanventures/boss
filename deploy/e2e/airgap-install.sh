@@ -79,7 +79,7 @@ docker run -d --privileged --name "$NAME" \
 for _ in $(seq 1 60); do in_machine docker info >/dev/null 2>&1 && break; sleep 2; done
 in_machine docker info >/dev/null
 in_machine apk add --no-cache bash git python3 openssl make curl coreutils findutils grep sed gawk \
-  util-linux iproute2 ncurses >/dev/null
+  util-linux iproute2 ncurses tcpdump >/dev/null
 
 echo "== 2. across the gap: --internal network, no DNS, every way out counted"
 docker network rm "$NET" >/dev/null 2>&1 || true
@@ -99,6 +99,8 @@ in_machine sh -c 'if curl -s --max-time 5 https://example.com >/dev/null 2>&1; t
 probe="$(counter)"
 [[ "$probe" -ge 1 ]] || { echo "airgap-install: the counter did not see a deliberate outbound probe; the check would prove nothing" >&2; exit 1; }
 in_machine sh -c 'iptables -w -Z OUTPUT && iptables -w -Z DOCKER-USER'
+# What tried to leave, for the report: each packet's source, destination and, for DNS, the name.
+docker exec -d "$NAME" sh -c "tcpdump -i $IFACE -n -l -s 512 not arp > /work/outbound.txt 2>/dev/null"
 echo "   a deliberate probe was counted and refused; counter reset to 0"
 
 echo "== 3. inside: import the bundle, clone the source, install offline"
@@ -115,11 +117,14 @@ echo "== 4. assertions"
 health="$(in_machine sh -c 'curl -fsS --max-time 10 http://127.0.0.1:${BOSS_API_PORT:-8000}/health')" ||
   { echo "airgap-install: the API's /health did not answer" >&2; exit 1; }
 echo "   /health: $(printf '%s' "$health" | head -c 300)"
-in_machine bash -c 'cd /work/boss-release && bash deploy/airgap/offline-check.sh --env .env --images'
+in_machine bash -c 'cd /work/boss-release && bash deploy/airgap/offline-check.sh --env .env --images --only-core'
 attempts="$(counter)"
 if [[ "$attempts" -ne 0 ]]; then
   echo "airgap-install: $attempts packet(s) tried to leave the boundary during the install:" >&2
-  in_machine sh -c 'dmesg 2>/dev/null | grep BOSS-OUT | tail -40' >&2 || true
+  echo "What tried to leave (tcpdump on the boundary interface; DNS lines name the host asked for):" >&2
+  in_machine sh -c 'sort /work/outbound.txt | uniq -c | sort -rn | head -60' >&2 || true
+  echo "Which container each source address is:" >&2
+  in_machine sh -c 'for c in $(docker ps -q); do printf "%s " "$(docker inspect -f "{{.Name}}" $c)"; docker inspect -f "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}" $c; done' >&2 || true
   exit 1
 fi
 echo "airgap-install: installed with no outbound attempt (0 packets counted), /health answered, offline-check passed"

@@ -126,14 +126,16 @@ api:
   podLabels: {}
   podSecurityContext:
     runAsNonRoot: true
-    runAsUser: 10001
-    runAsGroup: 10001
-    fsGroup: 10001
+    # The image's own `boss` user (uid 100, gid 102: Dockerfile.community), which owns /app
+    # and /home/boss; any other uid cannot write them.
+    runAsUser: 100
+    runAsGroup: 102
+    fsGroup: 102
     seccompProfile:
       type: RuntimeDefault
   securityContext:
     runAsNonRoot: true
-    runAsUser: 10001
+    runAsUser: 100
     allowPrivilegeEscalation: false
     readOnlyRootFilesystem: true
     capabilities:
@@ -201,14 +203,16 @@ worker:
   podLabels: {}
   podSecurityContext:
     runAsNonRoot: true
-    runAsUser: 10001
-    runAsGroup: 10001
-    fsGroup: 10001
+    # The image's own `boss` user (uid 100, gid 102: Dockerfile.community), which owns /app
+    # and /home/boss; any other uid cannot write them.
+    runAsUser: 100
+    runAsGroup: 102
+    fsGroup: 102
     seccompProfile:
       type: RuntimeDefault
   securityContext:
     runAsNonRoot: true
-    runAsUser: 10001
+    runAsUser: 100
     allowPrivilegeEscalation: false
     readOnlyRootFilesystem: true
     capabilities:
@@ -460,10 +464,18 @@ sharedVolumes:
     runDataKeys: {mountPath: /var/lib/boss/run-data-keys, size: 1Gi}
     # BOSS writes one dashboard per app here; Grafana reads it.
     grafanaDashboards: {mountPath: /var/lib/boss/grafana-dashboards, size: 1Gi}
+    vigil: {mountPath: /var/lib/boss/vigil, size: 2Gi}
+    backups: {mountPath: /var/lib/boss/backups, size: 20Gi}
+    # The coding CLIs' sign-ins (compose: boss_community_cli_home, _claude_home, _grok_home).
+    cliHome: {mountPath: /home/boss/.codex, size: 1Gi}
+    claudeHome: {mountPath: /home/boss/.claude, size: 1Gi}
+    grokHome: {mountPath: /home/boss/.grok, size: 1Gi}
 
 # Which shared volumes the api and the worker mount (the components name theirs below).
-apiSharedVolumes: [buildHosts, artifacts, repos, sandboxes, toolchainCache, runDataKeys, grafanaDashboards]
-workerSharedVolumes: [artifacts, repos, toolchainCache, runDataKeys, grafanaDashboards]
+apiSharedVolumes: [buildHosts, artifacts, repos, sandboxes, toolchainCache, runDataKeys, grafanaDashboards, vigil,
+                   backups, cliHome, claudeHome, grokHome]
+workerSharedVolumes: [artifacts, repos, toolchainCache, runDataKeys, grafanaDashboards, vigil, cliHome, claudeHome,
+                      grokHome]
 # Extra secret-backed variables for the api and the worker, from credentials.existingSecret.
 # BOSS_EGRESS_SERVICE_KEY: the api <-> egress shared key (compose keeps it in a file the api creates
 # on the identity volume; here it is a Secret key, the same value in every pod).
@@ -515,10 +527,11 @@ components:
     databaseUrl: true
     masterKey: true
     buildServicesPassword: true
-    sharedVolumes: [buildHosts, artifacts, repos, sandboxes, toolchainCache, runDataKeys]
+    sharedVolumes: [buildHosts, artifacts, repos, sandboxes, toolchainCache, runDataKeys, grafanaDashboards, vigil,
+                    backups, cliHome, claudeHome, grokHome]
     secretEnv: [BOSS_EGRESS_SERVICE_KEY, BOSS_APP_DB_PASSWORD, BOSS_KG_MCP_HTTP_TOKEN, BOSS_MCP_TOOLS_TOKEN, OPENAI_API_KEY,
                 ANTHROPIC_API_KEY, GOOGLE_API_KEY, XAI_API_KEY, OPENROUTER_API_KEY, BOSS_KMS_MASTER_KEY]
-    env: {BOSS_SANDBOX_ROOT_PATH: /var/lib/boss/sandboxes}
+    env: {BOSS_BUILD_HOST: runner}
     probe:
       exec:
         command: [python, -c, "import sys; sys.path.insert(0, '/app/engine'); from boss_engine.services import build_host; sys.exit(0 if build_host.runner_alive() else 1)"]
@@ -559,7 +572,7 @@ components:
     ports: [{name: http, port: 8092}]
     databaseUrl: true
     masterKey: true
-    env: {BOSS_MODEL_GATEWAY_PORT: "8092"}
+    env: {BOSS_MODEL_GATEWAY_PORT: "8092", PYTHONPATH: "/app:/app/engine:/app/apps/model-gateway"}
     secretEnv: [BOSS_EGRESS_SERVICE_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, AZURE_OPENAI_API_KEY]
     probe: {httpGet: {path: /_boss/healthz, port: 8092}}
     resources:
@@ -577,6 +590,7 @@ components:
     ports: [{name: tools, port: 8765}, {name: tools-b, port: 8770}, {name: tools-c, port: 8771}]
     sharedVolumes: [artifacts]
     secretEnv: [BOSS_MCP_TOOLS_TOKEN]
+    env: {BOSS_DOC_RENDER_DIR: /var/lib/boss/artifacts/rendered}
     probe: {httpGet: {path: /health, port: 8765}}
     resources:
       requests: {cpu: 50m, memory: 128Mi}
@@ -645,7 +659,7 @@ components:
     ports: [{name: http, port: 8095}]
     fenced: true
     buildServicesPassword: true
-    sharedVolumes: [repos, sandboxes, toolchainCache]
+    sharedVolumes: [repos, sandboxes, toolchainCache, cliHome, claudeHome, grokHome]
     probe: {httpGet: {path: /healthz, port: 8095}}
     resources:
       requests: {cpu: 100m, memory: 256Mi}
