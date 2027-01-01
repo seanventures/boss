@@ -36,6 +36,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from boss_engine.ports import configure_engine_ports
 from boss_engine.services.build_budget import build_money_budget_micros as _build_money_budget_micros
+from boss_engine.services.local_repo_host import local_merges as _local_merges
 from boss_engine.identity.authn import AuthnError
 from boss_engine.identity.cascade import halt_words as _halt_words
 from boss_engine.services.coordination_read_model import (
@@ -10503,6 +10504,7 @@ def delivery_defaults_endpoint():
         # rendering full deploy chrome when the safety flag is fail-closed.
         "sandbox_deploy_enabled": bool(getattr(settings, "enable_sandbox_deploy", False)),
         "sandbox_merge_enabled": bool(getattr(settings, "enable_sandbox_merge", False)),
+        "local_merge_enabled": _local_merges(settings),
     }
 
 
@@ -12009,6 +12011,7 @@ def delivery_pipeline_endpoint(project_id: str, limit: int = 25):
     # second round-trip (and cannot disagree about whether auto sandbox deploy is armed).
     view["sandbox_deploy_enabled"] = bool(getattr(settings, "enable_sandbox_deploy", False))
     view["sandbox_merge_enabled"] = bool(getattr(settings, "enable_sandbox_merge", False))
+    view["local_merge_enabled"] = _local_merges(settings)
     return view
 
 
@@ -13608,13 +13611,19 @@ def get_code_task_endpoint(run_id: str):
     if not database_is_reachable(engine):
         raise HTTPException(status_code=503, detail="Postgres is not reachable.")
     from .services.code_task_service import load_code_task_run
+    from boss_engine.services.continuation import continued_in
     with begin(engine) as c:
         require_code_task_reader(c, run_id)
         run = load_code_task_run(c, run_id)
+        # WHERE ITS REPAIR WENT (continuation.continued_in): an attempt that ended `blocked` and
+        # handed its work to a repair attempt names that attempt and where the chain ended, so a
+        # client judges the build by the chain's outcome, never by this attempt's "blocked"
+        # (soak 2026-12-30: five "failed" builds whose repairs all completed). None otherwise.
+        continued = continued_in(c, run) if run is not None else None
     if run is None:
         raise HTTPException(status_code=404, detail="code task not found")
     # Same boundary as the list: opening ONE run should not ship a lockfile either.
-    return without_internal_bulk(run)
+    return {**without_internal_bulk(run), "continued_in": continued}
 
 
 @app.get("/v1/bakeoff/{batch_id}/report")
@@ -34772,6 +34781,7 @@ from .routers.identity_people import build_identity_people_router  # noqa: E402 
 from .routers.identity_sso import build_identity_sso_router  # noqa: E402  (identity S1)
 from .routers.identity_scim import build_identity_scim_router  # noqa: E402  (identity S1)
 from .routers.identity_admin import build_identity_admin_router  # noqa: E402  (identity S5)
+from .routers.identity_enterprise import build_identity_enterprise_router  # noqa: E402  (enterprise P1)
 from .routers.identity_agents import build_identity_agents_router  # noqa: E402  (identity S3)
 from .routers.identity_agents import install_consent_handler  # noqa: E402  (identity S3)
 from .routers.identity_github import build_identity_github_router  # noqa: E402  (Setup › Repo: GitHub)
@@ -34786,6 +34796,8 @@ app.include_router(build_identity_scim_router())
 # S5's audit log, policy, posture, legacy paths and shadow report; building it starts the shadow
 # ledger's flusher (not under pytest).
 app.include_router(build_identity_admin_router())
+# Enterprise basics (P1): audit CSV/evidence exports and the org data-residency setting.
+app.include_router(build_identity_enterprise_router())
 app.include_router(build_identity_agents_router())
 app.include_router(build_identity_github_router())
 # A covering grant is missing: a flat 409 {"error": "consent_required", ...} the console's consent
@@ -34844,6 +34856,9 @@ app.include_router(build_instance_router())
 from .routes_scoped_budgets import build_scoped_budgets_router  # noqa: E402  (BOSSAPP-863)
 
 app.include_router(build_scoped_budgets_router())
+from .routes_cost_estimates import build_cost_estimates_router  # noqa: E402  (G10 estimates)
+
+app.include_router(build_cost_estimates_router())
 from .routes_golden_journeys import build_golden_journeys_router  # noqa: E402  (BOSSAPP-1284/1285)
 
 app.include_router(build_golden_journeys_router())

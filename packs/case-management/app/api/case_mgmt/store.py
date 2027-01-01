@@ -1,6 +1,7 @@
 """Persistence behind one small interface, two implementations:
 
-  * `MemoryStore` — in-process, for unit and acceptance tests and offline demos;
+  * `MemoryStore` -- in-process, FOR TESTS ONLY. Nothing picks it automatically: a running app
+    needs DATABASE_URL and fails at start without it (serve.py);
   * `PgStore` — the pack app's own Postgres (`DATABASE_URL`, the app runtime contract), one
     table per entity (`migrations/0001_case_core.sql`), one column per dataclass field.
 
@@ -56,6 +57,22 @@ class Store:
     def recall(self, scope: str, key: str, tenant: str = "default"
                ) -> Optional[dict[str, Any]]: ...
 
+    # attachment bytes: content-addressed (sha256) and immutable, shared by every worker
+    def put_blob(self, data: bytes, tenant: str = "default") -> str: ...
+
+    def get_blob(self, uri: str, tenant: str = "default") -> bytes: ...
+
+
+def blob_uri(data: bytes) -> tuple[str, str]:
+    import hashlib
+
+    digest = hashlib.sha256(data).hexdigest()
+    return digest, f"blob:sha256:{digest}"
+
+
+class BlobNotFound(KeyError):
+    """No stored content for that attachment URI."""
+
 
 def _sort_key(order_by: Sequence[str]):
     def key(rec: Record):
@@ -90,6 +107,7 @@ class MemoryStore(Store):
         self._seq: dict[tuple[str, str], int] = {}
         self._audit: dict[str, list[dict[str, Any]]] = {}
         self._memo: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._blobs: dict[tuple[str, str], bytes] = {}
         self._lock = threading.RLock()
         self._journal: Optional[list[tuple[str, Any, Any]]] = None
 
@@ -167,7 +185,7 @@ class MemoryStore(Store):
             except BaseException:
                 for table, key, old in reversed(self._journal):
                     target = {"rows": self._rows, "seq": self._seq,
-                              "memo": self._memo}.get(table)
+                              "memo": self._memo, "blobs": self._blobs}.get(table)
                     if table == "audit":
                         del self._audit[key][old:]
                     elif old is _MISSING:
@@ -188,6 +206,22 @@ class MemoryStore(Store):
         with self._lock:
             v = self._memo.get((tenant, scope, key))
             return copy.deepcopy(v) if v is not None else None
+
+    def put_blob(self, data, tenant="default"):
+        digest, uri = blob_uri(data)
+        with self._lock:
+            k = (tenant, digest)
+            if k not in self._blobs:
+                self._note("blobs", k, _MISSING)
+                self._blobs[k] = bytes(data)
+        return uri
+
+    def get_blob(self, uri, tenant="default"):
+        with self._lock:
+            data = self._blobs.get((tenant, uri.rsplit(":", 1)[-1]))
+        if data is None:
+            raise BlobNotFound(uri)
+        return data
 
 
 def _match(actual: Any, wanted: Any) -> bool:
@@ -378,9 +412,23 @@ class PgStore(Store):
             return None
         return row[0] if isinstance(row[0], dict) else json.loads(row[0])
 
+    def put_blob(self, data, tenant="default"):
+        digest, uri = blob_uri(data)
+        self._exec("INSERT INTO cm_blobs (tenant_id, sha256, size, content) "
+                   "VALUES (%s, %s, %s, %s) ON CONFLICT (tenant_id, sha256) DO NOTHING",
+                   (tenant, digest, len(data), bytes(data)))
+        return uri
+
+    def get_blob(self, uri, tenant="default"):
+        row = self._exec("SELECT content FROM cm_blobs WHERE tenant_id = %s AND sha256 = %s",
+                         (tenant, uri.rsplit(":", 1)[-1])).fetchone()
+        if row is None:
+            raise BlobNotFound(uri)
+        return bytes(row[0])
+
 
 def new_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:12]}"
 
 
-__all__ = ["ENTITIES", "MemoryStore", "PgStore", "Store", "VersionConflict", "new_id"]
+__all__ = ["BlobNotFound", "ENTITIES", "MemoryStore", "blob_uri", "PgStore", "Store", "VersionConflict", "new_id"]

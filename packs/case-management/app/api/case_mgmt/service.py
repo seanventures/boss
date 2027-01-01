@@ -25,7 +25,7 @@ from .statemachine import (
     ALERT_MACHINE, CASE_MACHINE, SYSTEM, Actor, ApprovalPolicy, Context,
     MatrixApprovalPolicy, StateMachine, TransitionRefused,
 )
-from .store import MemoryStore, Store, new_id
+from .store import Store, new_id
 
 
 def utcnow() -> datetime:
@@ -47,32 +47,18 @@ class NotFound(TransitionRefused):
 Hook = Callable[[str, Record, str, str, dict], None]
 
 
-class BlobStore:
-    """Attachment bytes, content-addressed and immutable. In memory by default; the app can
-    hand a directory-backed one (object storage in a real install)."""
-
-    def __init__(self) -> None:
-        self._blobs: dict[str, bytes] = {}
-
-    def put(self, data: bytes) -> str:
-        digest = hashlib.sha256(data).hexdigest()
-        self._blobs.setdefault(digest, bytes(data))
-        return f"blob:sha256:{digest}"
-
-    def get(self, uri: str) -> bytes:
-        return self._blobs[uri.rsplit(":", 1)[-1]]
-
-
 class CaseCore:
-    def __init__(self, store: Optional[Store] = None, config: Optional[PackConfig] = None, *,
+    def __init__(self, store: Store, config: Optional[PackConfig] = None, *,
                  clock: Callable[[], datetime] = utcnow, tenant: str = "default",
-                 policy: Optional[ApprovalPolicy] = None, blobs: Optional[BlobStore] = None):
-        self.store = store or MemoryStore()
+                 policy: Optional[ApprovalPolicy] = None):
+        if store is None:
+            raise ValueError("CaseCore needs a store: PgStore(DATABASE_URL) in an app, "
+                             "a MemoryStore in a test")
+        self.store = store
         self.config = config or PackConfig()
         self.clock = clock
         self.tenant = tenant
         self.policy = policy or MatrixApprovalPolicy(self.config)
-        self.blobs = blobs or BlobStore()
         # Each core gets its own copy of the machines, so a guard added by one install (or one
         # test) never leaks into another.
         self.alert_machine = _copy_machine(ALERT_MACHINE)
@@ -439,6 +425,13 @@ class CaseCore:
 
     # ---- notes and attachments ---------------------------------------------------------------
 
+    def attachment_content(self, attachment_id: str) -> bytes:
+        """The stored bytes of an attachment (from the store every worker shares)."""
+        att = self.store.get(Attachment, attachment_id, self.tenant)
+        if att is None:
+            raise NotFound(f"attachment {attachment_id}")
+        return self.store.get_blob(att.storage_uri, self.tenant)
+
     def _note(self, actor: Actor, body: str, *, case_id: Optional[str] = None,
               alert_id: Optional[str] = None, visibility: str = "team") -> Note:
         note = Note(note_id=new_id("note"), case_id=case_id, alert_id=alert_id, body=body,
@@ -487,7 +480,7 @@ class CaseCore:
                 self.case(case_id)
             if alert_id:
                 self.alert(alert_id)
-            uri = self.blobs.put(content)
+            uri = self.store.put_blob(content, self.tenant)
             att = Attachment(attachment_id=new_id("att"), case_id=case_id, alert_id=alert_id,
                              filename=filename, mime=mime, size=len(content),
                              sha256=hashlib.sha256(content).hexdigest(), data_class=data_class,
@@ -567,4 +560,4 @@ def _copy_machine(machine: StateMachine) -> StateMachine:
     return m
 
 
-__all__ = ["BlobStore", "CASE_TYPE_FOR_ALERT", "CaseCore", "NotFound", "utcnow"]
+__all__ = ["CASE_TYPE_FOR_ALERT", "CaseCore", "NotFound", "utcnow"]

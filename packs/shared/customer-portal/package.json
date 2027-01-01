@@ -1,0 +1,13 @@
+{
+  "name": "boss-pack-shared-customer-portal",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "The shared customer status portal and notifications, embedded by the customer-operations packs (disputes, claims). See README.md.",
+  "engines": { "node": ">=20" },
+  "exports": { "./server": "./server/index.mjs", "./web": "./web/PortalApp.tsx" },
+  "scripts": {
+    "test": "vitest run --config vitest.config.mjs"
+  },
+  "peerDependencies": { "react": ">=18", "react-dom": ">=18" }
+}

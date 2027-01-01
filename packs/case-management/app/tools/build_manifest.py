@@ -137,7 +137,7 @@ def _entities() -> list[dict]:
 def manifest() -> dict:
     return {
         "pack": {
-            "id": "case-mgmt-aml",
+            "id": "case-management",
             "name": "Case Management (AML, fraud, KYC)",
             "version": VERSION,
             "description": "Financial-crime case work: alerts are ingested, triaged, become "
@@ -218,30 +218,8 @@ def manifest() -> dict:
                 {"key": "mock_screening", "for_connector": "screening"},
             ],
         },
-        "ops": {
-            "metrics": [
-                {"name": "case_mgmt_alerts_ingested_total", "kind": "counter",
-                 "description": "Alerts created by ingest, by type."},
-                {"name": "case_mgmt_alerts_open", "kind": "gauge",
-                 "description": "Open alerts by queue and band."},
-                {"name": "case_mgmt_sla_breaches_total", "kind": "counter",
-                 "description": "Alerts flagged breached."},
-            ],
-            "dashboards": [{"title": "Case management", "path": "ops/dashboards/case-mgmt.json"}],
-            "alerts": [{"name": "unrouted-alerts",
-                        "condition": "case_mgmt_alerts_open{queue=\"unrouted\"} > 0 for 1h",
-                        "severity": "warning"}],
-            "runbooks": [{"title": "Alerts stuck in Unrouted",
-                          "path": "docs/case-core.md#unrouted"}],
-            "vigil_tasks": [
-                {"name": "sla-breach-risk", "schedule": "every 15m",
-                 "description": "Projected SLA breaches per queue at the current clearance rate."},
-                {"name": "alert-volume-anomaly", "schedule": "hourly",
-                 "description": "Inflow per type against its seasonal baseline."},
-                {"name": "ingest-stall", "schedule": "hourly",
-                 "description": "No file within a source's expected_every_hours."},
-            ],
-        },
+        # The ops pack lives in its own file (Phase 5, boss-pack-ops/v1), included by path.
+        "ops": {"include": "ops/ops.yaml"},
         "evidence": {
             "audit_trail": {"events": list(audit.EVENTS)},
             "evidence_pack_export": {"format": "case-evidence-pack/v1"},

@@ -110,8 +110,10 @@ gives instructions, which must be read as data. `samples/alerts_sample_100.csv` 
 
 ## Running it
 
-`cd app/api && python3 -m case_mgmt.serve` reads `DATABASE_URL` (it falls back to the in-memory
-store), `CASE_MGMT_OVERLAY`, `CASE_MGMT_TOKEN_DIGESTS` (a file of SHA-256 digests mapped to user
+`cd app/api && python3 -m case_mgmt.serve` needs `DATABASE_URL` and refuses to start without
+it (the in-memory store is for tests only and is never picked automatically). Attachment bytes
+live in Postgres (`cm_blobs`, content-addressed and immutable), so every worker reads them. It
+also reads `CASE_MGMT_OVERLAY`, `CASE_MGMT_TOKEN_DIGESTS` (a file of SHA-256 digests mapped to user
 ids, never tokens) and `CASE_MGMT_SEED=42`. It binds the first internal port of the app runtime
 contract. The SLA scheduler calls `POST /v1/packs/case-mgmt/sla/tick` with a service identity.
 

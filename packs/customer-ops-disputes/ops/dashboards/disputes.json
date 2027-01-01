@@ -1,0 +1,9 @@
+{
+  "title": "Disputes desk",
+  "panels": [
+    {"title": "Open disputes", "metric": "disputes_open", "kind": "stat"},
+    {"title": "SLA breached (open)", "metric": "disputes_sla_breached", "kind": "stat"},
+    {"title": "Payments waiting for a checker", "metric": "payments_pending_approval", "kind": "stat"}
+  ],
+  "source": "GET /api/v1/summary"
+}
