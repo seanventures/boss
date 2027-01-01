@@ -383,6 +383,10 @@ P1:
     - engine/tests/packs/test_pack_manifest_validates.py
     - engine/tests/packs/test_pack_integrity.py
     - engine/tests/packs/test_pack_overlay_merge.py
+    # Enterprise basics (P1): the signed audit evidence bundle + offline verifier + the org
+    # data-residency tag, and the class guard that no credential appears in ANY export format
+    - engine/tests/test_identity_audit_evidence_bundle.py
+    - engine/tests/test_identity_audit_export_scrub.py
   api:
     # GETs are declared as reads; a read-permission POST says it writes nothing (BOSSAPP-1359)
     - apps/api/tests/test_identity_authz_read_only.py
@@ -490,6 +494,8 @@ security:
   # Secrets never leave: redaction, the audit log, the API's log
   - engine/tests/test_redaction_masks_every_credential.py
   - engine/tests/test_identity_audit_redaction.py
+  # ... and no credential appears in any audit EXPORT (JSON, CSV, evidence bundle), as one class
+  - engine/tests/test_identity_audit_export_scrub.py
   - apps/api/tests/test_no_secret_leaves_the_log.py
   - scripts/tests/test_api_validation_redaction.py
   # The public tree names no private host, network, project or home directory

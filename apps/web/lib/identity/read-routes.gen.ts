@@ -433,6 +433,7 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["identity/groups/{}", "group:read"],
   ["identity/invitations", "user:read"],
   ["identity/legacy", "security_policy:read"],
+  ["identity/org/residency", "org:read"],
   ["identity/policy", "security_policy:read"],
   ["identity/posture", "user:read"],
   ["identity/principals/{}/effective", "user:read"],
