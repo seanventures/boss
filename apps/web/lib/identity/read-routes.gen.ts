@@ -757,6 +757,8 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["receipts/{}", "activity:read"],
   ["reconciliation-runs", "infra:read"],
   ["reflection", "agent:read"],
+  ["regulatory/gaps", "work_item:read"],
+  ["regulatory/gaps/{}", "work_item:read"],
   ["release-planning/board", "work_item:read"],
   ["release-planning/releases", "work_item:read"],
   ["release-planning/releases/{}", "work_item:read"],
