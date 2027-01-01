@@ -42,8 +42,7 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       terminationGracePeriodSeconds: {{ .Values.api.terminationGracePeriodSeconds }}
-      securityContext:
-        {{- toYaml .Values.api.podSecurityContext | nindent 8 }}
+      {{- include "boss.sandboxPodSpec" (dict "root" . "podSecurityContext" .Values.api.podSecurityContext) | nindent 6 }}
       affinity:
         podAntiAffinity:
           {{- if eq .Values.api.affinity.podAntiAffinity "hard" }}
@@ -76,7 +75,7 @@ spec:
           image: {{ include "boss.apiImage" . }}
           imagePullPolicy: {{ .Values.image.api.pullPolicy }}
           securityContext:
-            {{- toYaml .Values.api.securityContext | nindent 12 }}
+            {{- include "boss.sandboxContainerSecurityContext" (dict "root" . "securityContext" .Values.api.securityContext) | nindent 12 }}
           ports:
             - name: http
               containerPort: {{ .Values.api.port }}
@@ -155,6 +154,7 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
+            {{- include "boss.sandboxVolumeMounts" . | nindent 12 }}
       volumes:
         - name: master-key
           secret:
@@ -162,6 +162,7 @@ spec:
             defaultMode: 0400
         - name: tmp
           emptyDir: {}
+        {{- include "boss.sandboxVolumes" . | nindent 8 }}
       {{- with .Values.api.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

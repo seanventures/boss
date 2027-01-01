@@ -71,6 +71,29 @@ kubectl -n boss create secret generic boss-redis-credentials \
 > add new ones with "Allow this private address" in Skills & MCP, the MCP URL allowlist, or
 > `BOSS_OUTBOUND_ALLOW_PRIVATE` via `api.extraEnv` / `worker.extraEnv`.
 
+### Build sandbox (gVisor, required)
+
+Builds run in the api and worker pods with the same boundary as Compose
+([docs/community/SANDBOX.md](../../../docs/community/SANDBOX.md)): each build runs as its own
+unprivileged uid with its network fenced, and the chart sets `BOSS_SANDBOX_ISOLATION=required`,
+so a build the pod cannot sandbox is **refused** ("Sandbox unavailable"), never run as the control
+plane's uid. On top of that the pods run under gVisor (`sandbox.runtimeClassName`, default
+`gvisor`: GKE Sandbox, or install gVisor and a `RuntimeClass` with handler `runsc`).
+
+Like Compose (`user: 0:0`, `cap_add: NET_ADMIN`), those pods start as root only to install the
+fence, then the entrypoint becomes `boss` for good. `sandbox.podSecurityContext` and
+`sandbox.containerSecurityContext` replace the api/worker security contexts while the sandbox is on.
+
+The render fails rather than deploy a weaker boundary silently:
+
+| Setting | Result |
+|---|---|
+| defaults | gVisor pods + per-run uid sandbox, builds refused when unavailable |
+| `sandbox.runtimeClassName=""` | fails unless `sandbox.allowSharedKernel=true` (per-run uid sandbox on the default runtime, the Compose boundary) |
+| `sandbox.network=off` | fails; the network fence is only switched off with the sandbox |
+| `sandbox.enabled=false` | fails unless `sandbox.allowUnsandboxedBuilds=true` (`BOSS_SANDBOX_ISOLATION=off`; never with untrusted code) |
+| `BOSS_SANDBOX_*` in `api.extraEnv` / `worker.extraEnv` | fails; set it through `sandbox` |
+
 ### Stock / Small Cluster Defaults (`values.yaml`)
 
 ```bash

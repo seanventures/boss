@@ -54,14 +54,13 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       terminationGracePeriodSeconds: {{ $.Values.worker.terminationGracePeriodSeconds }}
-      securityContext:
-        {{- toYaml $.Values.worker.podSecurityContext | nindent 8 }}
+      {{- include "boss.sandboxPodSpec" (dict "root" $ "podSecurityContext" $.Values.worker.podSecurityContext) | nindent 6 }}
       containers:
         - name: boss-worker-pinned
           image: {{ printf "%s:%s" $.Values.image.worker.repository $imageTag }}
           imagePullPolicy: {{ $.Values.image.worker.pullPolicy }}
           securityContext:
-            {{- toYaml $.Values.worker.securityContext | nindent 12 }}
+            {{- include "boss.sandboxContainerSecurityContext" (dict "root" $ "securityContext" $.Values.worker.securityContext) | nindent 12 }}
           envFrom:
             - configMapRef:
                 name: {{ include "boss.fullname" $ }}-config
@@ -134,6 +133,7 @@ spec:
               mountPath: /var/lib/boss/workspace
             - name: tmp
               mountPath: /tmp
+            {{- include "boss.sandboxVolumeMounts" $ | nindent 12 }}
       volumes:
         - name: master-key
           secret:
@@ -143,6 +143,7 @@ spec:
           emptyDir: {}
         - name: tmp
           emptyDir: {}
+        {{- include "boss.sandboxVolumes" $ | nindent 8 }}
 {{- if $.Values.autoscaling.keda.enabled }}
 ---
 apiVersion: keda.sh/v1alpha1

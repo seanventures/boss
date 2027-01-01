@@ -240,6 +240,58 @@ worker:
   extraEnv: []
 
 # ==============================================================================
+# THE BUILD SANDBOX (THREAT_MODEL R2; docs/community/SANDBOX.md). Builds run in the api and
+# worker pods, each as its own unprivileged uid (boss-sandbox-exec) with its network fenced, the
+# same boundary as Compose, and the pod itself runs under gVisor (runtimeClassName). The engine
+# runs with BOSS_SANDBOX_ISOLATION=required: when the helper, the run roots or the network fence
+# are missing, a build is REFUSED ("Sandbox unavailable"), never run as the control plane's uid.
+# The chart fails to render if any of this is switched off without the opt-outs below.
+# ==============================================================================
+sandbox:
+  enabled: true
+  # A RuntimeClass for gVisor (runsc) that exists in the cluster, e.g. GKE Sandbox's "gvisor".
+  runtimeClassName: "gvisor"
+  # "enforce": start without the fence when the node cannot install it and hold every build;
+  # "required": refuse to start instead.
+  network: "enforce"
+  # OPT-OUT: run the per-run uid sandbox on the default runtime (the Compose boundary: builds share
+  # the node's kernel). Needed only when the cluster has no gVisor RuntimeClass.
+  allowSharedKernel: false
+  # OPT-OUT: sandbox.enabled=false is refused unless this is true. Builds then run as the control
+  # plane's uid, with its secrets readable. Never with untrusted code.
+  allowUnsandboxedBuilds: false
+  # While sandbox.enabled, these replace api/worker (pod)SecurityContext in the pods that run builds.
+  # Like Compose (user 0:0, cap_add NET_ADMIN): the entrypoint starts as root only to fence the
+  # sandbox uids' network and create the run roots, then execs as `boss` keeping only the
+  # capabilities boss-sandbox-exec's file capabilities need (scripts/sandbox/entrypoint.sh).
+  podSecurityContext:
+    runAsNonRoot: false
+    runAsUser: 0
+    runAsGroup: 0
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    runAsNonRoot: false
+    runAsUser: 0
+    # boss-sandbox-exec switches to the run's uid through file capabilities, which
+    # no_new_privs would block.
+    allowPrivilegeEscalation: true
+    readOnlyRootFilesystem: false
+    capabilities:
+      drop:
+        - ALL
+      add:
+        - NET_ADMIN
+        - SETUID
+        - SETGID
+        - CHOWN
+        - FOWNER
+        - DAC_OVERRIDE
+        - KILL
+        - SETPCAP
+
+# ==============================================================================
 # Per-Version Pinned Worker Pools (BOSSAPP-1518 Run Code Pinning)
 # Keep previous-release pools draining until all runs pinned to that code_version
 # reach terminal state, then scale to 0 and remove the entry.

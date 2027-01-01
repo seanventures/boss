@@ -17,3 +17,16 @@ MCP servers on private addresses are refused unless allowed (security audit C-03
 Skills & MCP ("Allow this private address"), the MCP URL allowlist, or BOSS_OUTBOUND_ALLOW_PRIVATE
 via api.extraEnv / worker.extraEnv. Servers registered before this release were allowed once on
 upgrade (see the API log line "[upgrade] ... allowlisted").
+
+BUILD SANDBOX: {{ if .Values.sandbox.enabled }}ON{{ else }}OFF{{ end }} (values `sandbox`; THREAT_MODEL R2).
+{{- if .Values.sandbox.enabled }}
+  Builds run as their own uid with a fenced network (BOSS_SANDBOX_ISOLATION=required){{ if .Values.sandbox.runtimeClassName }}, in
+  "{{ .Values.sandbox.runtimeClassName }}" (gVisor) pods{{ end }}. When a node cannot provide it, builds are refused
+  ("Sandbox unavailable"), never run unsandboxed.
+{{- if not .Values.sandbox.runtimeClassName }}
+  WARNING: sandbox.allowSharedKernel=true: builds share the node's kernel (no gVisor).
+{{- end }}
+{{- else }}
+  WARNING: sandbox.allowUnsandboxedBuilds=true. Builds run as the control plane's uid and can read
+  its secrets. Never run untrusted code on this install.
+{{- end }}
