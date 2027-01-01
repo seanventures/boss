@@ -13,6 +13,9 @@ does not do is said plainly. **BOSS holds no security certification** (no SOC 2,
 | [SBOM_AND_RELEASE_INTEGRITY.md](SBOM_AND_RELEASE_INTEGRITY.md) | Pinning, signing, provenance today; `scripts/sbom.sh` |
 | [VULNERABILITY_DISCLOSURE.md](VULNERABILITY_DISCLOSURE.md) | How to report a vulnerability; root pointer is [SECURITY.md](../../SECURITY.md) |
 | [SUPPORT_AND_SLA.md](SUPPORT_AND_SLA.md) | **Draft** support model with the decisions still open |
+| [SSO.md](SSO.md) | Single sign-on (OIDC + SAML): group → role mapping, JIT provisioning and deprovisioning, the Owner break-glass |
+| [AUDIT-EXPORT.md](AUDIT-EXPORT.md) | The audit trail as JSON/CSV, the signed evidence bundle and its offline verifier, the org data-residency tag |
+| [AIR-GAPPED-INSTALL.md](AIR-GAPPED-INSTALL.md) | Running BOSS with no outbound internet: mirrors, local models, what breaks |
 
 To run partner config onboarding on your own API gateway, follow
 [Onboard partner configs on your own API gateway](../community/ONBOARD_PARTNER_CONFIGS.md).
