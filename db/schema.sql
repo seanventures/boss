@@ -19784,3 +19784,30 @@ DO $$ DECLARE r RECORD; s TEXT := current_schema(); BEGIN
     EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE EXECUTE ON FUNCTIONS FROM boss_backup', s);
   END IF;
 END $$;
+
+-- fix/claude-token-secret-ref (stream: token-regression): RE-SCOPE LEGACY UNOWNED INSTALL
+-- CREDENTIALS. Material written before owner_scope existed (BOSSAPP-1489) under a reserved
+-- install key (BOSS_SUBSCRIPTION_*, the Claude Code / Codex login, org model keys) stayed
+-- NULL-owned, and every read through its reference was refused as "legacy system material",
+-- so after an upgrade every Claude call failed while Setup said Working. Idempotent: only
+-- NULL owners change. (1) A key whose every live reference is the one put_secret writes for
+-- the subscription scope (scope_id 'subscription') gets the owner put_secret writes today;
+-- (2) any other reserved install key is the system's. Project references still never read
+-- system material (secret_backends._material_owner_admits).
+UPDATE secret_material sm
+   SET owner_scope = 'project:subscription'
+ WHERE sm.owner_scope IS NULL
+   AND sm.ref_key LIKE 'BOSS\_SUBSCRIPTION\_%'
+   AND EXISTS (SELECT 1 FROM secret_refs sr
+                WHERE sr.ref_key = sm.ref_key AND sr.status <> 'revoked')
+   AND NOT EXISTS (SELECT 1 FROM secret_refs sr
+                    WHERE sr.ref_key = sm.ref_key AND sr.status <> 'revoked'
+                      AND (COALESCE(sr.scope_type, 'project') <> 'project'
+                           OR COALESCE(sr.scope_id, '') <> 'subscription'));
+UPDATE secret_material
+   SET owner_scope = 'system'
+ WHERE owner_scope IS NULL
+   AND (ref_key LIKE 'BOSS\_SUBSCRIPTION\_%'
+        OR ref_key LIKE 'BOSS\_LLM\_GATEWAY\_%'
+        OR ref_key = 'boss_host_jobs_seed'
+        OR ref_key LIKE 'trace\_payload/%');
