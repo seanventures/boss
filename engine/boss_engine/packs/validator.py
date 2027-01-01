@@ -116,6 +116,7 @@ def resolve_includes(manifest: dict[str, Any], base_dir: Any = None
     that is not a YAML mapping, or one whose `sha256` does not match is an error. The checksum
     (integrity.py) covers the include stub, and its optional sha256 pins the file."""
     import hashlib
+    import os
     from pathlib import Path
 
     out, errors, warnings = dict(manifest), [], []
@@ -126,13 +127,19 @@ def resolve_includes(manifest: dict[str, Any], base_dir: Any = None
         rel = ref["include"]
         where = f"$.{section}.include"
         if rel.startswith(("/", "\\")) or ".." in Path(rel).parts:
-            errors.append(f"{where}: '{rel}' must stay inside the pack directory")
+            errors.append(f"{where}: the path must stay inside the pack directory")
             continue
-        path = Path(base_dir) / rel if base_dir is not None else None
-        if path is None or not path.is_file():
-            warnings.append(f"{where}: '{rel}' is not present"
-                            + ("" if base_dir is not None else " (no pack directory given)")
-                            + f"; the {section} section is not checked")
+        if base_dir is None:
+            warnings.append(f"{where}: no pack directory given; the {section} section is not checked")
+            continue
+        root = os.path.realpath(str(base_dir))
+        target = os.path.realpath(os.path.join(root, rel))
+        if not target.startswith(root + os.sep):
+            errors.append(f"{where}: the path must stay inside the pack directory")
+            continue
+        path = Path(target)
+        if not path.is_file():
+            warnings.append(f"{where}: '{rel}' is not present; the {section} section is not checked")
             continue
         data = path.read_bytes()
         if ref.get("sha256") and hashlib.sha256(data).hexdigest() != ref["sha256"]:
@@ -140,8 +147,8 @@ def resolve_includes(manifest: dict[str, Any], base_dir: Any = None
             continue
         try:
             body = yaml.safe_load(data.decode("utf-8"))
-        except (yaml.YAMLError, UnicodeDecodeError) as error:
-            errors.append(f"{where}: '{rel}' is not valid YAML ({error})")
+        except (yaml.YAMLError, UnicodeDecodeError):
+            errors.append(f"{where}: '{rel}' is not valid YAML")
             continue
         if not isinstance(body, dict):
             errors.append(f"{where}: '{rel}' must hold a mapping")

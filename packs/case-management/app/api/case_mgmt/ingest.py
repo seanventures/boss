@@ -294,9 +294,12 @@ class Ingester:
         try:
             rows = self.parse(path.name, data)
             report = self.ingest_rows(source_id, rows, name=path.name, actor=actor)
-        except (ValueError, json.JSONDecodeError, UnicodeDecodeError) as err:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             report = IngestReport(source_id=source_id, name=path.name,
-                                  errors=[{"row": 0, "reason": str(err)}])
+                                  errors=[{"row": 0, "reason": "the file is not valid JSON or UTF-8 text"}])
+        except ValueError:
+            report = IngestReport(source_id=source_id, name=path.name,
+                                  errors=[{"row": 0, "reason": "unsupported or unreadable format (CSV, JSON Lines or JSON)"}])
         if report.created == 0 and report.duplicate == 0:
             report.disposition = "rejected"
         self._finish(path, digest, report, actor, move=move)
