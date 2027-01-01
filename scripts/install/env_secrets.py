@@ -209,9 +209,7 @@ def inline_names(env_path: Path) -> list[str]:
 
 def main(argv: list[str]) -> int:
     if len(argv) == 2 and argv[0] == "migrate":
-        moved = migrate(Path(argv[1]))
-        if moved:
-            print(f"moved {len(moved)} generated secret(s) out of .env into {SECRETS_DIRNAME}/")
+        migrate(Path(argv[1]))
         return 0
     if len(argv) == 3 and argv[0] == "hydrate":
         hydrate(Path(argv[1]), Path(argv[2]))
