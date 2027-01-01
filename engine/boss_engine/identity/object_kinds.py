@@ -742,6 +742,7 @@ NON_OBJECT_IDS: dict[str, str] = {
     "problem_id": "a problem's id INSIDE an Operation Vigil run's problems.json (store content, "
                   "not a row); the run itself (run_id) is confined and the handler reads the run "
                   "only in the caller's org",
+    "gap_id": "a regulatory-pack row held in the knowledge graph or the pack's own store, not a project table row; every handler filters by the caller's project_id, which is confined",
     "signal_id": "a signal's id INSIDE an Operation Vigil signal set (a JSON entry, not a row); "
                  "the set itself (set_id) is confined",
     "org_id": "the org: must equal the caller's org (checked centrally, object_rules.check_org_ids)",
