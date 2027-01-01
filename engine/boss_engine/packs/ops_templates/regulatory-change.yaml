@@ -1,0 +1,163 @@
+# Ops template (Phase 5, docs/packs/OPS.md) for the regulatory change to controls pack. Copy it into the pack's `ops:`
+# section and tune targets and recipients; generic archetypes only, synthetic data only.
+format: boss-pack-ops/v1
+components:
+- key: controls-api
+  archetype: data_plane
+  description: Obligation, control and attestation screens.
+- key: rulebook-ingest
+  archetype: async
+  description: Rulebook ingestion (PDF and HTML) into the obligation register.
+- key: mapping
+  archetype: control_plane
+  description: Control library and obligation-to-control mapping rules.
+- key: graph-store
+  archetype: stateful
+  description: The knowledge graph and the pack's Postgres.
+metrics:
+- name: http_requests_total
+  kind: counter
+  signal: traffic
+  direction: both
+  unit: reqps
+  component: controls-api
+  description: Requests per second
+  query: sum(rate(http_requests_total{app="$app"}[5m]))
+- name: http_error_ratio
+  kind: ratio
+  signal: errors
+  direction: up_bad
+  unit: percentunit
+  component: controls-api
+  description: Share of requests that failed (5xx)
+  query: (sum(rate(http_requests_total{app="$app",status=~"5.."}[5m])) or vector(0)) / sum(rate(http_requests_total{app="$app"}[5m]))
+- name: http_request_duration_p95_seconds
+  kind: histogram
+  signal: latency
+  direction: up_bad
+  unit: s
+  quantile: 0.95
+  component: controls-api
+  description: p95 request latency
+  query: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{app="$app"}[5m])))
+- name: obligations_ingested_total
+  kind: counter
+  signal: business
+  direction: both
+  unit: short
+  component: rulebook-ingest
+  description: Obligations extracted per 5 minutes
+  query: sum(increase(obligations_ingested_total{app="$app"}[5m]))
+- name: rulebook_documents_total
+  kind: counter
+  signal: traffic
+  direction: down_bad
+  unit: short
+  component: rulebook-ingest
+  description: Rulebook documents processed per 5 minutes
+  query: sum(increase(rulebook_documents_total{app="$app"}[5m]))
+- name: attestations_overdue
+  kind: gauge
+  signal: queue
+  direction: up_bad
+  unit: short
+  component: controls-api
+  description: Control attestations past due
+  query: sum(attestations_overdue{app="$app"})
+slos:
+- name: api-error-rate
+  description: At most 1% of requests fail, 99% of the time.
+  metric: http_error_ratio
+  op: <=
+  target: 0.01
+  objective: 0.99
+  window: 30d
+- name: api-latency-p95
+  description: p95 latency at or under 500 ms, 99% of the time.
+  metric: http_request_duration_p95_seconds
+  op: <=
+  target: 0.5
+  objective: 0.99
+  window: 30d
+dashboards:
+- title: Regulatory change operations
+  panels:
+  - http_requests_total
+  - http_error_ratio
+  - http_request_duration_p95_seconds
+  - obligations_ingested_total
+  - rulebook_documents_total
+  - attestations_overdue
+alerts:
+- name: api-error-rate
+  condition: More than 1% of requests fail for 10 minutes
+  severity: critical
+  slo: api-error-rate
+  metric: http_error_ratio
+  op: '>'
+  threshold: 0.01
+  for: 10m
+  runbook: ops/runbooks/api-errors-or-latency.md
+- name: api-latency-p95
+  condition: p95 latency above 500 ms for 15 minutes
+  severity: warning
+  slo: api-latency-p95
+  metric: http_request_duration_p95_seconds
+  op: '>'
+  threshold: 0.5
+  for: 15m
+  runbook: ops/runbooks/api-errors-or-latency.md
+runbooks:
+- title: Controls API errors or slow responses
+  path: ops/runbooks/api-errors-or-latency.md
+vigil_tasks:
+- name: obligations-volume-anomaly
+  schedule: hourly
+  description: Inflow against its seasonal baseline; the root-cause agent reasons over the deviation with
+    the change feed.
+  signal: obligations_ingested_total
+  method: seasonal_anomaly
+  params:
+    window: 24h
+  notify:
+  - pack-admin
+  remediation:
+    mode: governed_fix
+    verify_for: 1h
+    max_attempts: 2
+- name: api-error-rate
+  schedule: every 5m
+  description: Failed-request share held to its SLO.
+  signal: http_error_ratio
+  method: threshold
+  slo: api-error-rate
+  notify:
+  - pack-admin
+  remediation:
+    mode: governed_fix
+    verify_for: 30m
+    max_attempts: 2
+- name: api-latency-p95
+  schedule: every 5m
+  description: p95 latency held to its SLO.
+  signal: http_request_duration_p95_seconds
+  method: threshold
+  slo: api-latency-p95
+  notify:
+  - pack-admin
+  remediation:
+    mode: governed_fix
+    verify_for: 30m
+    max_attempts: 2
+- name: rulebook-ingest-stall
+  schedule: daily
+  description: No rulebook document where one was expected.
+  signal: rulebook_documents_total
+  method: gap
+  params:
+    expected_every: 1d
+    window: 2d
+  notify:
+  - compliance-lead
+  remediation:
+    mode: notify

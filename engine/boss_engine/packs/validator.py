@@ -12,6 +12,7 @@ from typing import Any
 
 import yaml
 
+from .ops_schema import ops_findings
 from .schema import MANIFEST_SCHEMA, OVERLAY_SECTION_NAMES
 
 
@@ -95,6 +96,7 @@ def _cross_reference_errors(manifest: dict[str, Any]) -> list[str]:
             if section not in OVERLAY_SECTION_NAMES:
                 errors.append(f"$.overlay_schema.{section}: not an overlay section "
                               f"(one of {', '.join(OVERLAY_SECTION_NAMES)})")
+    errors.extend(ops_findings(manifest.get("ops")))  # the ops section (docs/packs/OPS.md)
     return errors
 
 
