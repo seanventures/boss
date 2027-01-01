@@ -19,8 +19,8 @@ carry-forward snapshot and the backup archive use `hydrate`, and reconcile_api_c
 uses `value`. So a secret moved to a file is never taken for a missing one and regenerated.
 A regenerated BOSS_KMS_MASTER_KEY would make every stored secret unreadable.
 
-Standard library only; run by path. Nothing here prints a value, except `value` on request, to a
-caller that captures it.
+Standard library only; run by path. Nothing here ever prints a value; host code that needs one
+imports `value()` (reconcile_api_credentials.py does).
 
     env_secrets.py migrate ENV_FILE        move inline values to files (idempotent)
     env_secrets.py hydrate ENV_FILE OUT    write OUT (0600): ENV_FILE with references resolved
@@ -222,10 +222,7 @@ def main(argv: list[str]) -> int:
             print("still inline in .env: " + ", ".join(names), file=sys.stderr)
             return 1
         return 0
-    if len(argv) == 3 and argv[0] == "value":
-        sys.stdout.write(value(Path(argv[1]), argv[2]))
-        return 0
-    print("usage: env_secrets.py migrate|check ENV_FILE | hydrate ENV_FILE OUT | value ENV_FILE NAME",
+    print("usage: env_secrets.py migrate|check ENV_FILE | hydrate ENV_FILE OUT",
           file=sys.stderr)
     return 2
 
