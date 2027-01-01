@@ -22,6 +22,11 @@ P0:
     # silently dropped transactional-email from the catalog (G13, PR #635); this file was in no
     # tier, so CI never ran it
     - engine/tests/templates/test_template_validator.py
+    # Every shipped Solution Pack (packs/<id>) validates, its seal matches, every file it names
+    # ships, and its example overlay is accepted; and the disputes pack's acceptance tests
+    # (given/when/then, one per manifest acceptance id) pass end to end on the sandbox
+    - engine/tests/packs/test_every_shipped_pack_is_sound.py
+    - engine/tests/packs/customer_ops_disputes/test_disputes_acceptance.py
     # Every test file runs somewhere: a tier, P2's suite directories (subdirectories too), a CI
     # job, or a reasoned line in tests/untiered.yaml (test/no-orphan-tests, 2026-12-29). The files
     # below ran in NO tier or job before it (suite subdirectories, tools/tests, apps/runner/tests).
@@ -282,6 +287,13 @@ P1:
     - engine/tests/pack_connectors/test_a_raw_secret_in_connector_config_is_refused.py
     - engine/tests/pack_connectors/test_screening_scores_rank_sanely.py
     - engine/tests/pack_connectors/test_card_dispute_deadlines.py
+    # ... the payments sandbox every pack moves money through: idempotent by key, a reused key
+    # for another request is a conflict, a payment reverses once (customer-ops-disputes)
+    - engine/tests/pack_connectors/test_payments_sandbox_never_moves_money_twice.py
+    # The disputes pack's rules as classes: 409 with the allowed moves, no agent identity makes
+    # any decision, own-disputes only, the overlay is the only configuration, a restarted mock
+    # is replayed, money/approvals/auth code is tier 3 (packs/customer-ops-disputes)
+    - engine/tests/packs/customer_ops_disputes/test_disputes_rules_hold.py
     - engine/tests/docs_connectors/test_confluence_grants.py
     - engine/tests/infra_plugins/test_platform_harness_on_official_plugins.py
     # What the onboarding-chain journey found (tests/e2e/gate/onboarding_chain.py).
