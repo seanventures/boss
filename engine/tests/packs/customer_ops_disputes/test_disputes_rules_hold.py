@@ -161,6 +161,18 @@ def test_a_restarted_connector_is_replayed_from_the_apps_record(desk):
     assert desk.dispute(dispute_id)["provisional_credit"]["status"] == "reversed"
 
 
+def test_no_database_is_a_loud_refusal_never_an_in_memory_fallback(monkeypatch):
+    """The app never picks the in-memory store by itself: without DATABASE_URL it refuses to
+    start, naming why. The in-memory store exists for tests, passed explicitly."""
+    from disputes_app.main import build_service
+    from disputes_app import main as app_main
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with pytest.raises(RuntimeError, match="DATABASE_URL"):
+        build_service(settings_from(load_manifest(), {}))
+    assert "MemoryStore" not in app_main.__dict__, "the app module must not reach for it"
+
+
 def test_a_stale_write_is_a_conflict_never_an_overwrite():
     store = MemoryStore()
     with store.unit() as tx:

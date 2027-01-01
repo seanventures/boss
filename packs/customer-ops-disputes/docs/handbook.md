@@ -10,7 +10,7 @@ limit, through the payments connector. All data here is synthetic.
 
 ```sh
 cd packs/customer-ops-disputes/app
-PORT=8000 sh boss.preview.command          # DATABASE_URL set: Postgres; unset: in-process
+DATABASE_URL=postgresql://... PORT=8000 sh boss.preview.command   # no DATABASE_URL: refuses to start
 ```
 
 Open `http://127.0.0.1:8000/`. In the sandbox (the built-in mock connectors) the top bar has a

@@ -3,7 +3,7 @@ runtime contract, docs/community/APP_RUNTIME_CONTRACT.md).
 
     exec python3 -m uvicorn disputes_app.main:app --host 0.0.0.0 --port "$PORT"
 
-Without DATABASE_URL the app runs on an in-process store (tests, a quick look). Health is
+Without DATABASE_URL the app refuses to start: there is no fallback store. Health is
 `/healthz`; readiness (`/readyz`) checks the database.
 """
 from __future__ import annotations
@@ -20,7 +20,7 @@ from . import auth
 from .config import Settings, load_settings
 from .domain import DisputeError
 from .service import DisputeService
-from .store import MemoryStore, PostgresStore
+from .store import PostgresStore
 
 WEB = Path(__file__).resolve().parent / "web"
 API = "/api/v1"
@@ -34,7 +34,12 @@ def build_service(settings: Optional[Settings] = None, store: Any = None, *,
                            "that sets X-Disputes-User (set DISPUTES_TRUSTED_PROXY=1)")
     if store is None:
         url = os.environ.get("DATABASE_URL")
-        store = PostgresStore(url) if url else MemoryStore()
+        if not url:
+            # Never a silent in-memory fallback: work would vanish on restart and differ per
+            # worker. Tests pass their own store explicitly.
+            raise RuntimeError("DATABASE_URL is not set: the disputes app needs its Postgres "
+                               "(the app runtime contract gives one to every preview)")
+        store = PostgresStore(url)
     store.migrate()
     service = DisputeService(store, settings)
     from .synthetic import seed_directory, seed_disputes

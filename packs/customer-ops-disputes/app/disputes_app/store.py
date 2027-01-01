@@ -4,7 +4,8 @@
                  work is one transaction, documents carry a version (optimistic concurrency, so
                  N API workers never overwrite each other), and the audit chain is appended
                  under a transaction-scoped advisory lock.
-  MemoryStore    the same semantics in-process, for tests and a DB-less sandbox.
+  MemoryStore    the same semantics in-process, for TESTS ONLY: the app never picks it (with
+                 no DATABASE_URL it refuses to start); a test passes it explicitly.
 
 All truth lives here: the API process keeps no state between requests.
 """
