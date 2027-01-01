@@ -71,7 +71,7 @@ describe("a PRD is discussed and redrafted on its card", () => {
     const calls = stubApi({ get: [view(), writing, redrafted] });
     m = await mount(<PrdIteration decisionId="dec_1" open pollMs={5} />);
     await settle(() => !!byTestId("prdi-version"), "thread loaded");
-    expect((byTestId("prdi-version") as HTMLSelectElement).selectedOptions[0].textContent).toBe("Version 1 of 1");
+    expect(byTestId("prdi-version")?.textContent).toContain("Version 1 of 1");
     expect(byTestId("prdi-compare")).toBeNull();
 
     const input = byTestId("prdi-input") as HTMLTextAreaElement;
@@ -86,8 +86,7 @@ describe("a PRD is discussed and redrafted on its card", () => {
     await settle(() => !!byTestId("prdi-writing") || !!byTestId("prdi-message-version"), "writing or done");
     await settle(() => !!byTestId("prdi-message-version"), "the redraft arrived");
 
-    const pick = byTestId("prdi-version") as HTMLSelectElement;
-    expect(pick.selectedOptions[0].textContent).toBe("Version 2 of 2");
+    expect(byTestId("prdi-version")?.textContent).toContain("Version 2 of 2");
     expect(byTestId("prdi-markdown")?.textContent).toContain("Cap of 30");
     expect(byTestId("prdi-what-changed")?.textContent).toContain("Added a cap because you asked");
     expect(byTestId("prdi-approve")?.textContent).toBe("Approve v2");
@@ -98,9 +97,9 @@ describe("a PRD is discussed and redrafted on its card", () => {
     stubApi({ get: [redrafted] });
     m = await mount(<PrdIteration decisionId="dec_1" open />);
     await settle(() => !!byTestId("prdi-compare"), "compare offered");
-    const cmp = byTestId("prdi-compare") as HTMLSelectElement;
-    const { act } = await import("react");
-    await act(async () => { cmp.value = "1"; cmp.dispatchEvent(new Event("change", { bubbles: true })); });
+    await press(byTestId("prdi-compare"), "Compare");
+    await settle(() => allByTestId("prdi-compare-opt").length > 0, "compare choices");
+    await press(allByTestId("prdi-compare-opt").find((o) => o.dataset.value === "1"), "with v1");
     await settle(() => !!byTestId("prdi-diff"), "diff shown");
     const sec = allByTestId("prdi-diff-section");
     expect(sec).toHaveLength(1);
@@ -121,7 +120,7 @@ describe("a PRD is discussed and redrafted on its card", () => {
   it("stacks the discussion under the PRD on a phone and puts it beside the PRD on a wide card", () => {
     const css = readFileSync(join(__dirname, "..", "app", "prd-iteration.css"), "utf8");
     expect(css).toMatch(/\.prdi-grid \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);
-    expect(css).toMatch(/@container \(min-width: 760px\)[\s\S]*minmax\(260px, 34%\)/);
+    expect(css).toMatch(/@container \(min-width: 760px\)[\s\S]*minmax\(16rem, 34%\)/);
     expect(css).not.toMatch(/#[0-9a-f]{3,6}\b/i);
   });
 });

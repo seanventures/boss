@@ -13,6 +13,8 @@ import React, { useCallback, useEffect, useState } from "react";
 
 import { Markdown } from "./markdown";
 import "./prd-iteration.css";
+import { PickSelect } from "../components/pick-select";
+import { useGate } from "../components/gated";
 import { apiWrite } from "../lib/api-write";
 import {
   approvable, diffSummary, parsePrdDiff, parsePrdThread, versionLabel,
@@ -72,6 +74,8 @@ export function PrdIteration({ decisionId, open: startOpen = false, pollMs = PRD
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const base = `/api/prd-iteration/${encodeURIComponent(decisionId)}`;
+  // Talking to the author and approving are the card's own answers (decision:approve).
+  const gate = useGate("decision:approve");
 
   const load = useCallback(async () => {
     try {
@@ -149,31 +153,24 @@ export function PrdIteration({ decisionId, open: startOpen = false, pollMs = PRD
         <div className="prdi-grid">
           <div className="prdi-doc">
             <div className="prdi-bar">
-              <label className="prdi-pick" title="Pick a version to read">
-                <span className="sr-only">Version</span>
-                <select value={v} onChange={(e) => { setShown(Number(e.target.value)); }}
-                        data-testid="prdi-version" aria-label="Version">
-                  {thread.versions.map((x) => <option key={x.version} value={x.version}>{versionLabel(thread, x.version)}</option>)}
-                </select>
-              </label>
+              <PickSelect value={String(v)} label="Version" testId="prdi-version" tip="Pick a version to read"
+                          choices={thread.versions.map((x) => ({ value: String(x.version), label: versionLabel(thread, x.version) }))}
+                          onChange={(x) => setShown(Number(x))} />
               {thread.versions.length > 1 ? (
-                <label className="prdi-pick" title="Show what changed between two versions">
-                  <span className="sr-only">Compare with</span>
-                  <select value={compareTo ?? ""} onChange={(e) => setCompareTo(e.target.value ? Number(e.target.value) : null)}
-                          data-testid="prdi-compare" aria-label="Compare with">
-                    <option value="">Compare…</option>
-                    {thread.versions.filter((x) => x.version !== v).map((x) => (
-                      <option key={x.version} value={x.version}>with v{x.version}</option>))}
-                  </select>
-                </label>
+                <PickSelect value={compareTo === null ? "" : String(compareTo)} label="Compare" testId="prdi-compare"
+                            tip="Show what changed between two versions"
+                            choices={[{ value: "", label: "Compare…" },
+                                      ...thread.versions.filter((x) => x.version !== v)
+                                        .map((x) => ({ value: String(x.version), label: `with v${x.version}` }))]}
+                            onChange={(x) => setCompareTo(x ? Number(x) : null)} />
               ) : null}
               <span style={{ flex: 1 }} />
               {thread.status === "approved" ? (
                 <span className="prdi-tag prdi-ok" data-testid="prdi-approved" title="The build uses exactly this version">
                   Approved · v{thread.approvedVersion}</span>
               ) : approvable(thread, v) ? (
-                <button type="button" className="dq-btn approve" disabled={sending || thread.busy}
-                        onClick={() => void approve(v)} data-testid="prdi-approve"
+                <button type="button" className="dq-btn approve" disabled={sending || thread.busy || !gate.allowed}
+                        {...gate.props} onClick={() => void approve(v)} data-testid="prdi-approve"
                         title={`Approve version ${v}; the build uses exactly this text`}>Approve v{v}</button>
               ) : v !== thread.current ? (
                 <span className="prdi-meta" title="Only the newest version can be approved">Older version</span>
@@ -200,12 +197,12 @@ export function PrdIteration({ decisionId, open: startOpen = false, pollMs = PRD
                       placeholder={thread.canRedraft ? "e.g. Why 25 minutes? · Add a dark mode" : "Ask about the approved PRD"}
                       data-testid="prdi-input" />
             <div className="prdi-send">
-              <button type="button" className="dq-btn neutral" disabled={!draft.trim() || sending || thread.busy}
-                      onClick={() => void send("discuss")} data-testid="prdi-send"
+              <button type="button" className="dq-btn neutral" disabled={!draft.trim() || sending || thread.busy || !gate.allowed}
+                      {...gate.props} onClick={() => void send("discuss")} data-testid="prdi-send"
                       title="BOSS answers, pushes back or offers options; it changes the PRD only if you ask">Send</button>
               {thread.canRedraft ? (
-                <button type="button" className="dq-btn approve" disabled={!draft.trim() || sending || thread.busy}
-                        onClick={() => void send("redraft")} data-testid="prdi-redraft"
+                <button type="button" className="dq-btn approve" disabled={!draft.trim() || sending || thread.busy || !gate.allowed}
+                        {...gate.props} onClick={() => void send("redraft")} data-testid="prdi-redraft"
                         title="BOSS rewrites the PRD with this feedback (or asks one question first)">Update PRD</button>
               ) : null}
             </div>

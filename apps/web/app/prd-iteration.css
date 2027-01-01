@@ -6,14 +6,11 @@
 .prdi > summary { cursor: pointer; font-size: var(--fs-ui); color: var(--ink-soft); }
 .prdi-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 8px; }
 @container (min-width: 760px) {
-  .prdi-grid { grid-template-columns: minmax(0, 1fr) minmax(260px, 34%); }
+  .prdi-grid { grid-template-columns: minmax(0, 1fr) minmax(16rem, 34%); }
   .prdi-talk { border-left: 1px solid var(--border); padding-left: 12px; }
 }
 .prdi-doc, .prdi-talk { min-width: 0; display: grid; gap: 8px; align-content: start; }
 .prdi-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.prdi-pick select { max-width: 100%; font-size: var(--fs-ui); background: var(--surface);
-                    color: var(--ink); border: 1px solid var(--border); border-radius: 6px;
-                    padding: 3px 6px; }
 .prdi-md { max-height: 480px; overflow: auto; font-size: var(--fs-body); overflow-wrap: anywhere; }
 .prdi-meta { font-size: var(--fs-meta); color: var(--muted); margin: 0; }
 .prdi-tag { display: inline-flex; align-items: center; font-size: var(--fs-tag); padding: 1px 7px;
