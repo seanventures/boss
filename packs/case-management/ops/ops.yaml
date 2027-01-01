@@ -1,0 +1,238 @@
+# The Case Management pack's ops section (Phase 5, docs/packs/OPS.md): paste it as `ops:` in
+# packs/case-management/boss-pack.yaml (or keep it here and let the pack build inline it).
+# Generic archetypes only: the case API is the data plane, alert ingest is async, queue and
+# routing configuration is the control plane, the database is stateful. Synthetic data only.
+format: boss-pack-ops/v1
+
+components:
+  - key: case-api
+    archetype: data_plane
+    description: The request path analysts and supervisors use (alerts, cases, decisions).
+  - key: alert-ingest
+    archetype: async
+    description: File and REST alert drops, scored and routed into queues.
+  - key: routing
+    archetype: control_plane
+    description: Queues, routing rules, SLAs and limits (set through the overlay).
+  - key: case-store
+    archetype: stateful
+    description: The pack's Postgres.
+
+metrics:
+  - name: http_requests_total
+    kind: counter
+    signal: traffic
+    direction: both
+    unit: reqps
+    component: case-api
+    description: Requests per second
+    query: sum(rate(http_requests_total{app="$app"}[5m]))
+  - name: http_error_ratio
+    kind: ratio
+    signal: errors
+    direction: up_bad
+    unit: percentunit
+    component: case-api
+    description: Share of requests that failed (5xx)
+    query: >-
+      (sum(rate(http_requests_total{app="$app",status=~"5.."}[5m])) or vector(0))
+      / sum(rate(http_requests_total{app="$app"}[5m]))
+  - name: http_request_duration_p95_seconds
+    kind: histogram
+    signal: latency
+    direction: up_bad
+    unit: s
+    quantile: 0.95
+    component: case-api
+    description: p95 request latency
+    query: >-
+      histogram_quantile(0.95, sum by (le)
+      (rate(http_request_duration_seconds_bucket{app="$app"}[5m])))
+  - name: case_mgmt_alerts_ingested_total
+    kind: counter
+    signal: business
+    direction: both
+    unit: short
+    component: alert-ingest
+    description: Alerts ingested per 5 minutes
+    query: sum(increase(case_mgmt_alerts_ingested_total{app="$app"}[5m]))
+  - name: case_mgmt_ingest_files_total
+    kind: counter
+    signal: traffic
+    direction: down_bad
+    unit: short
+    component: alert-ingest
+    description: Alert files processed per 5 minutes
+    query: sum(increase(case_mgmt_ingest_files_total{app="$app"}[5m]))
+  - name: case_mgmt_alerts_due_soon
+    kind: gauge
+    signal: queue
+    direction: up_bad
+    unit: short
+    component: case-api
+    description: Open alerts due within the SLA horizon
+    query: sum(case_mgmt_alerts_due_within_horizon{app="$app"})
+  - name: case_mgmt_alerts_cleared_per_hour
+    kind: gauge
+    signal: business
+    direction: down_bad
+    unit: short
+    component: case-api
+    description: Alerts closed or promoted per hour
+    query: sum(rate(case_mgmt_alerts_cleared_total{app="$app"}[1h])) * 3600
+  - name: case_mgmt_unrouted_alerts
+    kind: gauge
+    signal: queue
+    direction: up_bad
+    unit: short
+    component: routing
+    description: Alerts no routing rule placed in a queue
+    query: sum(case_mgmt_alerts_open{app="$app",queue="unrouted"})
+  - name: db_connections_in_use_ratio
+    kind: gauge
+    signal: saturation
+    direction: up_bad
+    unit: percentunit
+    component: case-store
+    description: Database connections in use
+    query: max(db_connections_in_use{app="$app"} / db_connections_max{app="$app"})
+
+slos:
+  - name: api-error-rate
+    description: At most 1% of case API requests fail, 99% of the time.
+    metric: http_error_ratio
+    op: "<="
+    target: 0.01
+    objective: 0.99
+    window: 30d
+  - name: api-latency-p95
+    description: p95 latency of the case API stays at or under 500 ms, 99% of the time.
+    metric: http_request_duration_p95_seconds
+    op: "<="
+    target: 0.5
+    objective: 0.99
+    window: 30d
+  - name: routing-complete
+    description: Every ingested alert lands in a queue.
+    metric: case_mgmt_unrouted_alerts
+    op: "<="
+    target: 0
+    objective: 0.95
+    window: 7d
+
+dashboards:
+  - title: Case desk operations
+    uid: boss-pack-case-desk-ops
+    panels:
+      - http_requests_total
+      - http_error_ratio
+      - http_request_duration_p95_seconds
+      - case_mgmt_alerts_ingested_total
+      - case_mgmt_alerts_due_soon
+      - case_mgmt_alerts_cleared_per_hour
+      - case_mgmt_unrouted_alerts
+      - db_connections_in_use_ratio
+
+alerts:
+  - name: case-api-error-rate
+    condition: More than 1% of case API requests fail for 10 minutes
+    severity: critical
+    slo: api-error-rate
+    metric: http_error_ratio
+    op: ">"
+    threshold: 0.01
+    for: 10m
+    runbook: ops/runbooks/api-errors-or-latency.md
+  - name: case-api-latency-p95
+    condition: Case API p95 latency above 500 ms for 15 minutes
+    severity: warning
+    slo: api-latency-p95
+    metric: http_request_duration_p95_seconds
+    op: ">"
+    threshold: 0.5
+    for: 15m
+    runbook: ops/runbooks/api-errors-or-latency.md
+  - name: case-unrouted-alerts
+    condition: Alerts sit unrouted for an hour
+    severity: warning
+    slo: routing-complete
+    metric: case_mgmt_unrouted_alerts
+    op: ">"
+    threshold: 0
+    for: 1h
+    runbook: ops/runbooks/alert-volume-or-routing.md
+  - name: case-store-saturation
+    condition: Database connections above 90% in use for 10 minutes
+    severity: warning
+    metric: db_connections_in_use_ratio
+    op: ">"
+    threshold: 0.9
+    for: 10m
+
+runbooks:
+  - title: Case API errors or slow responses
+    path: ops/runbooks/api-errors-or-latency.md
+  - title: Alert volume or routing looks wrong
+    path: ops/runbooks/alert-volume-or-routing.md
+  - title: SLA breach risk in a queue
+    path: ops/runbooks/sla-breach-risk.md
+
+vigil_tasks:
+  - name: alert-volume-anomaly
+    schedule: hourly
+    description: >-
+      Alert inflow per hour against its seasonal baseline (same hour and weekday over the last
+      weeks). Vigil's root-cause agent reasons over the deviation with the change feed (a
+      release, a config change, an unusual ingest file), never a fixed threshold.
+    signal: case_mgmt_alerts_ingested_total
+    method: seasonal_anomaly
+    params: {window: 24h}
+    raises: "Alert inflow {direction} {magnitude}x its baseline since {start}"
+    notify: [queue-owner, mlro]
+    remediation: {mode: governed_fix, verify_for: 1h, max_attempts: 2}
+  - name: sla-breach-risk
+    schedule: every 15m
+    description: >-
+      Per queue, the open alerts due within the horizon that the current clearance rate cannot
+      clear in time. The supervisor reassigns work; nothing is changed automatically.
+    signal: case_mgmt_alerts_due_soon
+    method: projection
+    params: {clearance_metric: case_mgmt_alerts_cleared_per_hour, horizon: 4h, min_breaches: 1}
+    raises: "{breaches} alert(s) will breach within 4h at the current pace"
+    notify: [queue-owner, mlro]
+    remediation: {mode: notify}
+  - name: api-error-rate
+    schedule: every 5m
+    description: The case API's failed-request share held to its SLO.
+    signal: http_error_ratio
+    method: threshold
+    slo: api-error-rate
+    notify: [pack-admin]
+    remediation: {mode: governed_fix, verify_for: 30m, max_attempts: 2}
+  - name: api-latency-p95
+    schedule: every 5m
+    description: The case API's p95 latency held to its SLO.
+    signal: http_request_duration_p95_seconds
+    method: threshold
+    slo: api-latency-p95
+    notify: [pack-admin]
+    remediation: {mode: governed_fix, verify_for: 30m, max_attempts: 2}
+  - name: ingest-stall
+    schedule: hourly
+    description: No alert file where one was expected.
+    signal: case_mgmt_ingest_files_total
+    method: gap
+    params: {expected_every: 1h}
+    notify: [queue-owner, pack-admin]
+    remediation: {mode: notify}
+  - name: unrouted-alerts
+    schedule: every 15m
+    description: >-
+      Alerts no routing rule placed. The proposed fix is a routing rule, made through the
+      Customization Agent as an overlay change (still governed).
+    signal: case_mgmt_unrouted_alerts
+    method: threshold
+    slo: routing-complete
+    params: {for: 1h}
+    notify: [queue-owner, pack-admin]
+    remediation: {mode: customization, verify_for: 1h}

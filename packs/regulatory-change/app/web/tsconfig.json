@@ -1,0 +1,17 @@
+{
+  "//": "Type check: inside the BOSS repo the types come from apps/web's node_modules (no second install).",
+  "compilerOptions": {
+    "strict": true, "noEmit": true, "jsx": "react-jsx", "target": "es2022", "module": "esnext",
+    "moduleResolution": "bundler", "resolveJsonModule": true, "skipLibCheck": true,
+    "lib": ["dom", "dom.iterable", "es2023"],
+    "baseUrl": ".",
+    "typeRoots": ["../../../../apps/web/node_modules/@types"], "types": ["node"],
+    "paths": {
+      "react": ["../../../../apps/web/node_modules/@types/react"],
+      "react/*": ["../../../../apps/web/node_modules/@types/react/*"],
+      "react-dom/*": ["../../../../apps/web/node_modules/@types/react-dom/*"],
+      "vitest": ["../../../../apps/web/node_modules/vitest"]
+    }
+  },
+  "include": ["components/**/*", "lib/**/*", "tests/**/*"]
+}

@@ -1414,10 +1414,18 @@ def _material_belongs_to(row: Any, secret_ref_id: str) -> bool:
 
 
 def _material_owner_admits(connection: Any, row: Any, secret_ref_id: str,
-                           backend: Any) -> Optional[str]:
+                           backend: Any, *,
+                           system_keys: Optional[frozenset] = None) -> Optional[str]:
     """Check recorded material ownership for global-key-space stores (BOSSAPP-1489).
 
     Returns a short refusal reason if access must be denied, else None.
+
+    `system_keys` is THE SYSTEM READ PATH: BOSS reading one of its own install credentials
+    (the Claude Code login, the Codex login, an org model key) BY THE NAME IT WROTE IT UNDER,
+    for its own harness — never a value a project routes to an endpoint it chose. Only then may
+    system material (owned by `system`, or unowned from before owner_scope existed) resolve
+    through a reference row, and only when that row names exactly one of those keys. Every
+    other read keeps the rule: a project reference never reads system material.
     """
     kind = str(getattr(backend, "kind", "") or "").lower()
     if kind not in _GLOBAL_KEY_STORES:
@@ -1425,6 +1433,9 @@ def _material_owner_admits(connection: Any, row: Any, secret_ref_id: str,
     key = str(row.get("ref_key") or "")
     owner_fn = getattr(backend, "owner_of", None)
     owner = owner_fn(key, connection=connection) if callable(owner_fn) else None
+    if (system_keys and key in system_keys and _is_system_key_name(key)
+            and owner in (None, "system")):
+        return None
     if owner == "system":
         return "material is owned by system"
     if owner:
@@ -1463,7 +1474,22 @@ def _material_owner_admits(connection: Any, row: Any, secret_ref_id: str,
 def backfill_secret_material_owners(connection: Any) -> dict[str, int]:
     """One-shot idempotent migration assigning `secret_material.owner_scope` ONLY where the
     original writer is provable (BOSSAPP-1489). Never guesses from bare or cross-scope refs."""
-    counts = {"system": 0, "slots": 0, "write_through": 0, "unowned_remaining": 0}
+    counts = {"subscription": 0, "system": 0, "slots": 0, "write_through": 0,
+              "unowned_remaining": 0}
+    # The same re-scope db/schema.sql applies at boot (fix/claude-token-secret-ref): a reserved
+    # subscription key whose every live reference is put_secret's subscription-scope row gets
+    # the owner put_secret writes today, before the rest of the reserved keys become system's.
+    res_sub = connection.execute(sql(
+        "UPDATE secret_material sm SET owner_scope = 'project:subscription' "
+        "WHERE sm.owner_scope IS NULL AND sm.ref_key LIKE 'BOSS\\_SUBSCRIPTION\\_%' "
+        "  AND EXISTS (SELECT 1 FROM secret_refs sr "
+        "              WHERE sr.ref_key = sm.ref_key AND sr.status <> 'revoked') "
+        "  AND NOT EXISTS (SELECT 1 FROM secret_refs sr "
+        "                  WHERE sr.ref_key = sm.ref_key AND sr.status <> 'revoked' "
+        "                    AND (COALESCE(sr.scope_type, 'project') <> 'project' "
+        "                         OR COALESCE(sr.scope_id, '') <> 'subscription'))"
+    ))
+    counts["subscription"] = int(getattr(res_sub, "rowcount", 0) or 0)
     res_sys = connection.execute(sql(
         "UPDATE secret_material SET owner_scope = 'system' "
         "WHERE owner_scope IS NULL AND ("
@@ -1570,7 +1596,8 @@ def _tag_github_by_origin(value: Any, row: Any) -> Any:
 
 def resolve_secret_ref(connection, secret_ref_id: str, settings: Settings,
                        project_id: Optional[str] = None, *,
-                       principal: Optional[str] = None) -> str:
+                       principal: Optional[str] = None,
+                       system_keys: Optional[Any] = None) -> str:
     """THE place a stored reference becomes a value.
 
     One function so that "which backend, which key, is it usable" is answered once. A second
@@ -1581,7 +1608,11 @@ def resolve_secret_ref(connection, secret_ref_id: str, settings: Settings,
     project resolves only when it is scoped to the org (or workspace) that project belongs to;
     a project's own reference never reaches another project's integration. Callers that hold a
     project pass it; a reference id that came from a person always does.
+
+    `system_keys`: only for THE SYSTEM READ (`resolve_system_ref`, the engine reading its own
+    CLI login or model key by name) — see `_material_owner_admits`. Never from a request.
     """
+    system_keys = frozenset(str(k) for k in system_keys if k) if system_keys else None
     row = connection.execute(
         sql("SELECT ref_kind, ref_key, storage_backend, status, project_id, scope_type, scope_id, "
             "provider, metadata FROM secret_refs WHERE id = :i"), {"i": secret_ref_id}).mappings().first()
@@ -1614,7 +1645,8 @@ def resolve_secret_ref(connection, secret_ref_id: str, settings: Settings,
         raise _refuse("material of another scope",
                       f"secret ref {secret_ref_id} names material it was not written for")
     backend = backend_for(row["storage_backend"] or row["ref_kind"], settings)
-    owner_refusal = _material_owner_admits(connection, row, secret_ref_id, backend)
+    owner_refusal = _material_owner_admits(connection, row, secret_ref_id, backend,
+                                           system_keys=system_keys)
     if owner_refusal is not None:
         raise _refuse(owner_refusal,
                       f"secret ref {secret_ref_id} refused: {owner_refusal}")
@@ -1700,8 +1732,13 @@ def resolve_system_ref(settings: Settings, keys, *, connection=None,
             return None
         try:
             # project_id: resolve_secret_ref's own cross-project rule applies too.
+            # system_keys: the install's own credential, read by the name BOSS wrote it
+            # under, resolves on the system path even when its material is system-owned or
+            # unowned legacy (written before owner_scope existed). The regression this fixes:
+            # every Claude call failed with "legacy system material cannot be read through a
+            # project reference" while Setup, reading by name, said Working.
             value = resolve_secret_ref(conn, ref_id, settings, project_id=project_id,
-                                       principal=SYSTEM_PRINCIPAL)
+                                       principal=SYSTEM_PRINCIPAL, system_keys=keys)
         except SecretNotFound:
             return None                 # the reference's store lost it: read by name
         return (value or "").strip() or None

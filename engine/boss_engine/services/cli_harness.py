@@ -850,6 +850,26 @@ def _uses_env_route(spec: CliHarnessSpec) -> bool:
     return bool(spec.token_env) and not spec.token_login_args and not spec.auth_file_secret
 
 
+#: Where a login-status probe points the Claude CLI on an install that reaches no public host.
+OFFLINE_PROBE_BASE_URL = "http://127.0.0.1:9"
+
+
+def _offline_probe_env(binary: str, args: tuple[str, ...]) -> dict:
+    """`claude auth status` reads the local login and needs no network, but the CLI opens a
+    connection to its API host (a DNS look-up of api.anthropic.com) before it answers. On an
+    air-gapped install (BOSS_EGRESS_CONNECT_DEFAULTS=off: the fence admits only the hosts the
+    operator lists) that look-up is an outbound attempt every time Setup is read, and the
+    deploy-e2e air-gap job counts it. Pointed at a closed loopback port the CLI makes none, and
+    the answer is the same. Any other probe, and any install with the built-in hosts on, is
+    left as it was."""
+    if os.path.basename(str(binary)) != "claude" or tuple(args[:2]) != ("auth", "status"):
+        return {}
+    if (os.environ.get("BOSS_EGRESS_CONNECT_DEFAULTS") or "").strip().lower() not in (
+            "off", "0", "false"):
+        return {}
+    return {"ANTHROPIC_BASE_URL": OFFLINE_PROBE_BASE_URL}
+
+
 def _run_probe(binary: str, args: tuple[str, ...], timeout: int = 20,
                extra_env: Optional[dict] = None,
                exclude_env: tuple[str, ...] = ()) -> tuple[int, str]:
@@ -858,7 +878,8 @@ def _run_probe(binary: str, args: tuple[str, ...], timeout: int = 20,
     try:
         from .agent_env import agent_environment
 
-        env = agent_environment(os.environ, {"CI": "1", **(extra_env or {})})
+        env = agent_environment(os.environ, {"CI": "1", **_offline_probe_env(binary, args),
+                                             **(extra_env or {})})
         # These are paths to the CLI's own session, not control-plane credentials.
         for name in ("CODEX_HOME", "GROK_HOME"):
             if os.environ.get(name):

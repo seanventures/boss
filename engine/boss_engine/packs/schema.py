@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .ops_schema import OPS_SECTION_SCHEMA
+
 #: A lowercase identifier: pack ids, role keys, connector keys, entity names.
 ID_PATTERN = r"^[a-z][a-z0-9_-]{0,63}$"
 #: Semantic version: MAJOR.MINOR.PATCH with an optional pre-release/build tail.
@@ -347,61 +349,8 @@ MANIFEST_SCHEMA: dict[str, Any] = {
             },
         },
         # ---- ops pack ---------------------------------------------------------------------
-        "ops": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["metrics", "dashboards", "alerts", "runbooks", "vigil_tasks"],
-            "properties": {
-                "metrics": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": False,
-                        "required": ["name"],
-                        "properties": {"name": _NONEMPTY, "kind": {"type": "string"},
-                                       "description": {"type": "string"}},
-                    },
-                },
-                "dashboards": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": False,
-                        "required": ["title"],
-                        "properties": {"title": _NONEMPTY, "path": {"type": "string"}},
-                    },
-                },
-                "alerts": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": False,
-                        "required": ["name", "condition"],
-                        "properties": {"name": _NONEMPTY, "condition": _NONEMPTY,
-                                       "severity": {"type": "string"}},
-                    },
-                },
-                "runbooks": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": False,
-                        "required": ["title", "path"],
-                        "properties": {"title": _NONEMPTY, "path": _NONEMPTY},
-                    },
-                },
-                "vigil_tasks": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": False,
-                        "required": ["name"],
-                        "properties": {"name": _NONEMPTY, "schedule": {"type": "string"},
-                                       "description": {"type": "string"}},
-                    },
-                },
-            },
-        },
+        # the ops pack: its full shape is packs/ops_schema.py (Phase 5, docs/packs/OPS.md)
+        "ops": OPS_SECTION_SCHEMA,
         # ---- evidence -----------------------------------------------------------------------
         "evidence": {
             "type": "object",

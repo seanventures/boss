@@ -34,6 +34,8 @@ Modules:
 - ``pipeline``, ``capabilities``, ``catalogue``: the workflow's steps (S4), each on the run folder.
 - ``tasks``, ``sources_config``, ``publish``: tasks and runs, configured sources (allowlisted),
   Confluence publishing by reference (S4).
+- ``companion``: the ops companion for Solution Packs (docs/packs/OPS.md): detect -> root
+  cause -> governed fix -> deploy -> verify -> close, on the same detectors and root-cause agent.
 - ``report``, ``render``, ``verify``, ``impact``, ``engines``: the report and its formats, the
   deterministic validation checks, ticket matching (S5) and the agents' engines (S4).
 """
