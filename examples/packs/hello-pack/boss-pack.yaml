@@ -1,0 +1,196 @@
+# The "hello pack": the smallest Solution Pack that exercises EVERY part of the manifest
+# (docs/packs/FORMAT.md). Synthetic data only. Tests load it, tamper-tests copy and bend it.
+pack:
+  id: hello-pack
+  name: Hello Pack
+  version: 1.0.0
+  description: A tiny greetings desk that shows every part of a Solution Pack.
+  publisher: boss-examples
+  license: Apache-2.0
+  min_boss_version: 0.1.0
+
+app:
+  starter:
+    path: app/
+    runtime_contract: app-runtime/1
+    start_command: npm run start
+    health_path: /health
+
+domain:
+  entities:
+    - name: greeting
+      description: One greeting a visitor asked for.
+      fields:
+        - name: id
+          type: string
+          required: true
+        - name: visitor_name
+          type: string
+          required: true
+          data_class: personal
+        - name: message
+          type: string
+          required: true
+          data_class: internal
+  seed_data:
+    - entity: greeting
+      rows:
+        - id: grt-0001
+          visitor_name: Sample Visitor One
+          message: Hello from the hello pack!
+        - id: grt-0002
+          visitor_name: Sample Visitor Two
+          message: Welcome aboard.
+
+workflows:
+  - id: greet-and-record
+    name: Greet a visitor and record it
+    export:
+      format: boss-workflow-export/v1
+      path: workflows/greet-and-record.yaml
+  - id: daily-digest
+    name: Send the daily greetings digest
+    export:
+      format: boss-workflow-export/v1
+      definition:
+        steps:
+          - key: collect
+          - key: send
+
+agents:
+  roles:
+    - key: greeter
+      name: Greeter
+      description: Writes and sends greetings.
+      skills:
+        - compose-greeting
+        - lookup-visitor
+      mcp_grants:
+        - server: greetings-db
+          scopes: [read, write]
+    - key: desk-supervisor
+      name: Desk Supervisor
+      description: Checks what the greeter sends out.
+      skills:
+        - review-outbound
+      mcp_grants:
+        - server: greetings-db
+          scopes: [read]
+
+guardrails:
+  risk_policy:
+    path: boss.risk.yaml
+  maker_checker:
+    enabled: true
+    rules:
+      - action: send_greeting
+        checker_role: desk-supervisor
+  approval_limits:
+    - action: bulk_send
+      approver_role: desk-supervisor
+      limit_usd: 10
+      threshold: 100
+  data_classes:
+    - name: personal
+      handling: mask-in-logs
+    - name: internal
+      handling: default
+  retention:
+    default_days: 90
+    overrides:
+      - data_class: personal
+        days: 30
+
+integrations:
+  connectors:
+    - key: mailer
+      kind: email
+      config_keys: [from_address]
+  mock_providers:
+    - key: mailer-mock
+      for_connector: mailer
+
+ops:
+  metrics:
+    - name: greetings_sent_total
+      kind: counter
+      description: Greetings sent since install.
+  dashboards:
+    - title: Greetings desk
+      path: ops/dashboards/greetings.json
+  alerts:
+    - name: greetings-stalled
+      condition: greetings_sent_total rate == 0 for 1h
+      severity: warning
+  runbooks:
+    - title: The digest did not go out
+      path: ops/runbooks/digest-missed.md
+  vigil_tasks:
+    - name: greetings-volume-watch
+      schedule: hourly
+      description: Watch for a sudden drop in greetings volume.
+
+evidence:
+  audit_trail:
+    events:
+      - solution_pack.installed
+      - greeting.sent
+  evidence_pack_export:
+    format: evidence-pack/v1
+  control_mapping:
+    - control: AC-2
+      maps_to: agents.roles
+
+docs:
+  - title: Hello Pack handbook
+    path: docs/handbook.md
+
+acceptance_tests:
+  - id: greets-a-visitor
+    description: A visitor who asks for a greeting gets one, and it is recorded.
+    kind: api
+  - id: digest-goes-out
+    description: The daily digest lists every greeting sent that day.
+    kind: workflow
+
+overlay_schema:
+  roles:
+    description: Which role checks outbound sends.
+    keys:
+      checker_role:
+        type: string
+        default: desk-supervisor
+  limits:
+    keys:
+      bulk_send_limit_usd:
+        type: number
+        default: 10
+        description: The spend above which bulk sends need an approval.
+  fields:
+    keys:
+      greeting_extra_field:
+        type: string
+        default: ""
+  forms:
+    keys:
+      request_form_title:
+        type: string
+        default: Ask for a greeting
+  rules:
+    keys:
+      maker_checker_enabled:
+        type: boolean
+        default: true
+  branding:
+    keys:
+      product_name:
+        type: string
+        default: Greetings Desk
+  integrations:
+    keys:
+      mailer_from_address:
+        type: string
+        default: desk@hello-pack.example
+
+integrity:
+  checksum: "sha256:0436cbd9666eec417a7ddee224f4a6b9ccc5ce1e06b9fd0e42ab21121f6e7770"
