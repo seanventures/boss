@@ -55,3 +55,7 @@ sensitive_areas:
     - engine/boss_engine/services/change_consent.py
     - engine/boss_engine/services/tier_reason.py
     - engine/boss_engine/defaults/**
+    # Solution Pack apps (packs/<id>/app): who approves a payment, and each pack's own risk
+    # file. Their payments/, auth/ and migrations/ are sensitive by the generic defaults.
+    - packs/*/app/**/approvals/**
+    - packs/*/boss.risk.yaml

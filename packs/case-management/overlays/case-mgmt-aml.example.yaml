@@ -1,0 +1,25 @@
+# A customer overlay for the Case Management pack: the ONLY way a bank customizes it (it never
+# forks). Sections and keys are the pack's overlay_schema (boss-pack.yaml); the spec's dotted
+# keys map onto them, e.g. sla.warn_at_pct -> rules.sla_warn_at_pct. Synthetic values only.
+branding:
+  org_name: Northbank (sample)
+  primary_color: "#2457C5"
+roles:
+  analyst_sso_groups: [fincrime-l1]
+  investigator_sso_groups: [fincrime-l2]
+  checker_sso_groups: [fincrime-checkers]
+  mlro_sso_groups: [fincrime-mlro]
+  analyst_display_name: L1 Analyst
+limits:
+  users_max_exposure:
+    checker-1: 100000
+rules:
+  sla_warn_at_pct: 75
+fields:
+  alert_fields:
+    - key: branch_code
+      label: Branch code
+      type: string
+      required: true
+      data_class: I
+      applies_to_types: [fraud_card, fraud_payment]

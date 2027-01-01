@@ -294,11 +294,27 @@ def mount_platform_routers(app: FastAPI) -> None:
     except ImportError:
         pass
 
+    # Solution Pack 2 (regulatory change to controls): control library, obligation -> control -> code
+    try:
+        from .regulatory_mapping import router as regulatory_mapping_router
+
+        app.include_router(regulatory_mapping_router)
+    except ImportError:
+        pass
+
     # KG P7a — a regulation document and its project's ontology pack
     try:
         from .knowledge_documents import router as knowledge_documents_router
 
         app.include_router(knowledge_documents_router)
+    except ImportError:
+        pass
+
+    # Phase 3 — the regulatory obligation register (rulebook ingestion, versions, diff)
+    try:
+        from .regulatory_obligations import router as regulatory_obligations_router
+
+        app.include_router(regulatory_obligations_router)
     except ImportError:
         pass
 
@@ -358,6 +374,11 @@ def mount_platform_routers(app: FastAPI) -> None:
     from .portability import router as portability_router
 
     app.include_router(portability_router)
+    # G2 — one workflow as a portable boss-workflow.v1 document (roles by key, secrets as
+    # vault ref names, checksum; import preview, idempotent import)
+    from .workflow_io import router as workflow_io_router
+
+    app.include_router(workflow_io_router)
     # Validation and review (SPEC docs/design/validation-review §3): overrides + re-runs
     from .validation_review import router as validation_review_router
 

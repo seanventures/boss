@@ -1,0 +1,1010 @@
+{
+ "alert": {
+  "alert_id": "ALR-000001",
+  "allowed_actions": [],
+  "amount_total": "48000",
+  "assignee_id": "investigator-1",
+  "breached": false,
+  "case_id": "CASE-2026-0001",
+  "close_reason_code": null,
+  "closed_at": "2026-12-30T06:00:00+00:00",
+  "created_at": "2026-12-30T06:00:00+00:00",
+  "created_by": "system",
+  "custom_fields": {},
+  "dedupe_hash": "22476bbdf7c14c3fd306114a51f9de406b75768b3da9ae9d0b224b4812f1c92b",
+  "flagged_txn_ids": [
+   "J1-T1",
+   "J1-T2"
+  ],
+  "fp_maker_id": null,
+  "ingested_at": "2026-12-30T06:00:00+00:00",
+  "queue_id": "aml-high",
+  "raw_score": 75.0,
+  "related_alert_id": null,
+  "risk_band": "high",
+  "risk_score": 72,
+  "score_breakdown": {
+   "bands": {
+    "high": 85,
+    "low": 40,
+    "medium": 65
+   },
+   "components": {
+    "amount": {
+     "contribution": 14.0,
+     "input": "48000",
+     "points": 70.0,
+     "weight": 0.2
+    },
+    "history": {
+     "contribution": 0.0,
+     "input": 0,
+     "points": 0.0,
+     "weight": 0.1
+    },
+    "kyc": {
+     "contribution": 20.0,
+     "input": "high",
+     "points": 100.0,
+     "weight": 0.2
+    },
+    "pep": {
+     "contribution": 0.0,
+     "input": "none",
+     "points": 0.0,
+     "weight": 0.05
+    },
+    "source": {
+     "contribution": 11.25,
+     "input": 75.0,
+     "points": 75.0,
+     "weight": 0.15
+    },
+    "typology": {
+     "contribution": 27.0,
+     "input": [
+      "TYP-FANOUT"
+     ],
+     "points": 90.0,
+     "weight": 0.3
+    }
+   },
+   "total": 72.25
+  },
+  "sla": "ok",
+  "sla_due_at": "2027-01-01T06:00:00+00:00",
+  "sla_paused_at": null,
+  "sla_warned": false,
+  "source_refs": [
+   "J1"
+  ],
+  "source_system": "tm-sample",
+  "state": "promoted",
+  "subject": {
+   "address": {},
+   "can_unmask": true,
+   "created_at": "2026-12-30T06:00:00+00:00",
+   "created_by": "system",
+   "customer_id": "CUST-A",
+   "date_of_birth": null,
+   "display_name": "Subject CUST-A",
+   "industry_code": "",
+   "kyc_risk_rating": "high",
+   "last_kyc_review": null,
+   "masked": true,
+   "national_id": "\u2022\u2022\u2022\u2022 1234",
+   "nationality": "",
+   "occupation": "",
+   "pep_status": "none",
+   "segment": "retail",
+   "tenant_id": "default",
+   "type": "individual",
+   "updated_at": "2026-12-30T06:00:00+00:00",
+   "version": 1
+  },
+  "subject_customer_id": "CUST-A",
+  "tenant_id": "default",
+  "type": "aml_tm",
+  "typology_ids": [
+   "TYP-FANOUT"
+  ],
+  "updated_at": "2026-12-30T06:00:00+00:00",
+  "version": 4
+ },
+ "alert_id": "ALR-000001",
+ "case": {
+  "analyst-2": {
+   "allowed_actions": [],
+   "approval_chain": [
+    "checker",
+    "mlro"
+   ],
+   "approver_ids": [
+    "checker-1"
+   ],
+   "case_id": "CASE-2026-0001",
+   "case_type": "aml",
+   "clocks": {
+    "sla_days": 15,
+    "sla_due_at": "2027-01-14T06:00:00+00:00",
+    "sla_overdue": false
+   },
+   "closed_at": null,
+   "created_at": "2026-12-30T06:00:00+00:00",
+   "created_by": "investigator-1",
+   "custom_fields": {},
+   "decision_id": null,
+   "detected_at": null,
+   "evidence_pack_ids": [],
+   "exposure_amount": "48000",
+   "legal_hold": false,
+   "linked_alert_ids": [
+    "ALR-000001"
+   ],
+   "maker_id": "investigator-1",
+   "narrative_editor_ids": [],
+   "narrative_id": null,
+   "opened_at": "2026-12-30T06:00:00+00:00",
+   "outcome": null,
+   "owner_id": "investigator-1",
+   "priority": "P2",
+   "proposed_outcome": null,
+   "queue_id": null,
+   "reason_code": "TP-SAR",
+   "reopen_count": 0,
+   "risk_band": "high",
+   "sar_id": null,
+   "sar_restricted": true,
+   "sla_due_at": "2027-01-14T06:00:00+00:00",
+   "state": "pending_approval",
+   "subject_customer_ids": [
+    "CUST-A"
+   ],
+   "suggested_alert_links": [],
+   "tenant_id": "default",
+   "tiers_satisfied": [
+    "checker"
+   ],
+   "updated_at": "2026-12-30T06:00:00+00:00",
+   "version": 4
+  },
+  "checker-1": {
+   "allowed_actions": [
+    "approve",
+    "reject",
+    "return"
+   ],
+   "approval_chain": [
+    "checker",
+    "mlro"
+   ],
+   "approver_ids": [
+    "checker-1"
+   ],
+   "case_id": "CASE-2026-0001",
+   "case_type": "aml",
+   "clocks": {
+    "sar_deadline": {
+     "days_left": 30,
+     "due_at": "2027-01-29T06:00:00+00:00",
+     "label": "30 days left",
+     "red": false
+    },
+    "sla_days": 15,
+    "sla_due_at": "2027-01-14T06:00:00+00:00",
+    "sla_overdue": false
+   },
+   "closed_at": null,
+   "created_at": "2026-12-30T06:00:00+00:00",
+   "created_by": "investigator-1",
+   "custom_fields": {},
+   "decision_id": null,
+   "detected_at": "2026-12-30T06:00:00+00:00",
+   "evidence_pack_ids": [],
+   "exposure_amount": "48000",
+   "legal_hold": false,
+   "linked_alert_ids": [
+    "ALR-000001"
+   ],
+   "maker_id": "investigator-1",
+   "narrative_editor_ids": [],
+   "narrative_id": null,
+   "opened_at": "2026-12-30T06:00:00+00:00",
+   "outcome": null,
+   "owner_id": "investigator-1",
+   "priority": "P2",
+   "proposed_outcome": "sar_filed",
+   "queue_id": null,
+   "reason_code": "TP-SAR",
+   "reopen_count": 0,
+   "risk_band": "high",
+   "sar_id": null,
+   "sar_restricted": false,
+   "sla_due_at": "2027-01-14T06:00:00+00:00",
+   "state": "pending_approval",
+   "subject_customer_ids": [
+    "CUST-A"
+   ],
+   "suggested_alert_links": [],
+   "tenant_id": "default",
+   "tiers_satisfied": [
+    "checker"
+   ],
+   "updated_at": "2026-12-30T06:00:00+00:00",
+   "version": 4
+  },
+  "investigator-1": {
+   "allowed_actions": [
+    "approve",
+    "reject",
+    "return"
+   ],
+   "approval_chain": [
+    "checker",
+    "mlro"
+   ],
+   "approver_ids": [
+    "checker-1"
+   ],
+   "case_id": "CASE-2026-0001",
+   "case_type": "aml",
+   "clocks": {
+    "sar_deadline": {
+     "days_left": 30,
+     "due_at": "2027-01-29T06:00:00+00:00",
+     "label": "30 days left",
+     "red": false
+    },
+    "sla_days": 15,
+    "sla_due_at": "2027-01-14T06:00:00+00:00",
+    "sla_overdue": false
+   },
+   "closed_at": null,
+   "created_at": "2026-12-30T06:00:00+00:00",
+   "created_by": "investigator-1",
+   "custom_fields": {},
+   "decision_id": null,
+   "detected_at": "2026-12-30T06:00:00+00:00",
+   "evidence_pack_ids": [],
+   "exposure_amount": "48000",
+   "legal_hold": false,
+   "linked_alert_ids": [
+    "ALR-000001"
+   ],
+   "maker_id": "investigator-1",
+   "narrative_editor_ids": [],
+   "narrative_id": null,
+   "opened_at": "2026-12-30T06:00:00+00:00",
+   "outcome": null,
+   "owner_id": "investigator-1",
+   "priority": "P2",
+   "proposed_outcome": "sar_filed",
+   "queue_id": null,
+   "reason_code": "TP-SAR",
+   "reopen_count": 0,
+   "risk_band": "high",
+   "sar_id": null,
+   "sar_restricted": false,
+   "sla_due_at": "2027-01-14T06:00:00+00:00",
+   "state": "pending_approval",
+   "subject_customer_ids": [
+    "CUST-A"
+   ],
+   "suggested_alert_links": [],
+   "tenant_id": "default",
+   "tiers_satisfied": [
+    "checker"
+   ],
+   "updated_at": "2026-12-30T06:00:00+00:00",
+   "version": 4
+  },
+  "mlro-1": {
+   "allowed_actions": [
+    "approve",
+    "reject",
+    "return",
+    "set_legal_hold"
+   ],
+   "approval_chain": [
+    "checker",
+    "mlro"
+   ],
+   "approver_ids": [
+    "checker-1"
+   ],
+   "case_id": "CASE-2026-0001",
+   "case_type": "aml",
+   "clocks": {
+    "sar_deadline": {
+     "days_left": 30,
+     "due_at": "2027-01-29T06:00:00+00:00",
+     "label": "30 days left",
+     "red": false
+    },
+    "sla_days": 15,
+    "sla_due_at": "2027-01-14T06:00:00+00:00",
+    "sla_overdue": false
+   },
+   "closed_at": null,
+   "created_at": "2026-12-30T06:00:00+00:00",
+   "created_by": "investigator-1",
+   "custom_fields": {},
+   "decision_id": null,
+   "detected_at": "2026-12-30T06:00:00+00:00",
+   "evidence_pack_ids": [],
+   "exposure_amount": "48000",
+   "legal_hold": false,
+   "linked_alert_ids": [
+    "ALR-000001"
+   ],
+   "maker_id": "investigator-1",
+   "narrative_editor_ids": [],
+   "narrative_id": null,
+   "opened_at": "2026-12-30T06:00:00+00:00",
+   "outcome": null,
+   "owner_id": "investigator-1",
+   "priority": "P2",
+   "proposed_outcome": "sar_filed",
+   "queue_id": null,
+   "reason_code": "TP-SAR",
+   "reopen_count": 0,
+   "risk_band": "high",
+   "sar_id": null,
+   "sar_restricted": false,
+   "sla_due_at": "2027-01-14T06:00:00+00:00",
+   "state": "pending_approval",
+   "subject_customer_ids": [
+    "CUST-A"
+   ],
+   "suggested_alert_links": [],
+   "tenant_id": "default",
+   "tiers_satisfied": [
+    "checker"
+   ],
+   "updated_at": "2026-12-30T06:00:00+00:00",
+   "version": 4
+  }
+ },
+ "case_id": "CASE-2026-0001",
+ "config": {
+  "values": {
+   "branding": {
+    "evidence_footer": "Confidential: internal use",
+    "logo": "asset:placeholder-logo",
+    "org_name": "Northbank (sample)",
+    "primary_color": "#2457C5"
+   },
+   "fields": {
+    "alert_fields": [],
+    "alert_reason_codes": [
+     {
+      "applies_to": [
+       "alert",
+       "case"
+      ],
+      "code": "FP-EXPLAINED-BUSINESS",
+      "label": "Explained by known business activity"
+     },
+     {
+      "applies_to": [
+       "alert"
+      ],
+      "code": "FP-CUSTOMER-CONFIRMED",
+      "label": "Confirmed by the customer"
+     },
+     {
+      "applies_to": [
+       "alert"
+      ],
+      "code": "FP-DATA-QUALITY",
+      "label": "Monitoring data error"
+     },
+     {
+      "applies_to": [
+       "alert"
+      ],
+      "code": "FP-DUPLICATE-UPSTREAM",
+      "label": "Duplicate of an upstream alert"
+     },
+     {
+      "applies_to": [
+       "case"
+      ],
+      "code": "TP-ESCALATED",
+      "label": "Suspicious: escalated"
+     },
+     {
+      "applies_to": [
+       "case"
+      ],
+      "code": "TP-SAR",
+      "label": "Suspicious: report filed"
+     },
+     {
+      "applies_to": [
+       "case"
+      ],
+      "code": "NA-NO-CONCERN",
+      "label": "Reviewed: no concern"
+     }
+    ],
+    "alert_types": [
+     "aml_tm",
+     "fraud_card",
+     "fraud_payment",
+     "kyc_review",
+     "screening"
+    ],
+    "case_fields": [],
+    "case_outcomes": [
+     "no_action",
+     "false_positive",
+     "risk_rating_changed",
+     "exit_relationship",
+     "sar_filed",
+     "str_filed",
+     "referred_fraud_ops"
+    ]
+   },
+   "forms": {
+    "case_checklist": [
+     {
+      "id": "evidence_attached",
+      "label": "All required evidence attached",
+      "required_for_outcomes": [
+       "no_action",
+       "false_positive",
+       "risk_rating_changed",
+       "exit_relationship",
+       "sar_filed",
+       "str_filed",
+       "referred_fraud_ops"
+      ]
+     },
+     {
+      "id": "screening_dispositioned",
+      "label": "Every screening hit dispositioned",
+      "required_for_outcomes": [
+       "no_action",
+       "false_positive",
+       "risk_rating_changed",
+       "exit_relationship",
+       "sar_filed",
+       "str_filed",
+       "referred_fraud_ops"
+      ]
+     },
+     {
+      "id": "narrative_reviewed",
+      "label": "Narrative reviewed by the investigator",
+      "required_for_outcomes": [
+       "sar_filed",
+       "str_filed",
+       "exit_relationship"
+      ]
+     }
+    ]
+   },
+   "integrations": {
+    "core_banking_provider": "mock",
+    "ingest_sources": [
+     {
+      "expected_every_hours": 24,
+      "id": "sample-sftp",
+      "kind": "sftp",
+      "mapping": {},
+      "path": "/inbound/alerts/",
+      "schema": "alert-csv/v1"
+     }
+    ],
+    "screening_provider": "mock"
+   },
+   "limits": {
+    "fp_close_requires_checker": {
+     "critical": true,
+     "high": true,
+     "low": false,
+     "medium": true
+    },
+    "matrix": {
+     "alert_fp_close": {
+      "critical": [
+       "mlro"
+      ],
+      "high": [
+       "checker"
+      ],
+      "low": [],
+      "medium": [
+       "checker"
+      ]
+     },
+     "case_close": [
+      {
+       "critical": [
+        "mlro"
+       ],
+       "high": [
+        "checker"
+       ],
+       "low": [
+        "checker"
+       ],
+       "max_exposure": 10000,
+       "medium": [
+        "checker"
+       ]
+      },
+      {
+       "critical": [
+        "mlro"
+       ],
+       "high": [
+        "mlro"
+       ],
+       "low": [
+        "checker"
+       ],
+       "max_exposure": 250000,
+       "medium": [
+        "checker"
+       ]
+      },
+      {
+       "critical": [
+        "mlro"
+       ],
+       "high": [
+        "mlro"
+       ],
+       "low": [
+        "mlro"
+       ],
+       "max_exposure": null,
+       "medium": [
+        "mlro"
+       ]
+      }
+     ],
+     "exit_relationship": {
+      "critical": [
+       "mlro"
+      ],
+      "high": [
+       "mlro"
+      ],
+      "low": [
+       "mlro"
+      ],
+      "medium": [
+       "mlro"
+      ]
+     },
+     "reopen": {
+      "critical": [
+       "mlro"
+      ],
+      "high": [
+       "mlro"
+      ],
+      "low": [
+       "mlro"
+      ],
+      "medium": [
+       "mlro"
+      ]
+     },
+     "risk_rating_change": {
+      "critical": [
+       "mlro"
+      ],
+      "high": [
+       "mlro"
+      ],
+      "low": [
+       "checker"
+      ],
+      "medium": [
+       "checker"
+      ]
+     },
+     "sar_filing": {
+      "critical": [
+       "mlro"
+      ],
+      "high": [
+       "mlro"
+      ],
+      "low": [
+       "mlro"
+      ],
+      "medium": [
+       "mlro"
+      ]
+     },
+     "sar_recommendation": {
+      "critical": [
+       "checker",
+       "mlro"
+      ],
+      "high": [
+       "checker",
+       "mlro"
+      ],
+      "low": [
+       "checker",
+       "mlro"
+      ],
+      "medium": [
+       "checker",
+       "mlro"
+      ]
+     }
+    },
+    "users_max_exposure": {}
+   },
+   "roles": {
+    "admin_display_name": "admin",
+    "admin_sso_groups": [],
+    "analyst_display_name": "analyst",
+    "analyst_sso_groups": [],
+    "auditor_display_name": "auditor",
+    "auditor_sso_groups": [],
+    "checker_display_name": "checker",
+    "checker_sso_groups": [],
+    "investigator_display_name": "investigator",
+    "investigator_sso_groups": [],
+    "mlro_display_name": "mlro",
+    "mlro_sso_groups": [],
+    "qa_display_name": "qa",
+    "qa_sso_groups": []
+   },
+   "rules": {
+    "ai_enabled": true,
+    "ai_features": [
+     "triage_hint",
+     "network_summary",
+     "similar_cases",
+     "narrative_draft",
+     "sar_prefill"
+    ],
+    "ai_redact_pii_to_model": true,
+    "auditor_pii_unmasked": false,
+    "case_priority_rule": {
+     "critical": "P1",
+     "high": "P2",
+     "low": "P4",
+     "medium": "P3"
+    },
+    "case_sla_days": {
+     "P1": 5,
+     "P2": 15,
+     "P3": 30,
+     "P4": 45
+    },
+    "export_pii": false,
+    "ingest_dedupe_window_days": 30,
+    "notifications": {
+     "default": [
+      "in_app",
+      "email"
+     ]
+    },
+    "org_base_currency": "USD",
+    "org_business_hours": {},
+    "org_timezone": "UTC",
+    "qa_checklist": [
+     "reason_code_correct",
+     "evidence_sufficient",
+     "narrative_accurate",
+     "screening_complete",
+     "sla_met"
+    ],
+    "qa_rules": [
+     {
+      "max": 200,
+      "min": 10,
+      "population": "closed_fp_alerts",
+      "rate_pct": 5,
+      "schedule": "0 6 * * 1",
+      "stratify_by": "analyst"
+     },
+     {
+      "max": 100,
+      "min": 5,
+      "population": "closed_cases",
+      "rate_pct": 10,
+      "schedule": "0 6 * * 1",
+      "stratify_by": "analyst"
+     },
+     {
+      "max": 1000,
+      "min": 0,
+      "population": "sar_cases",
+      "rate_pct": 100,
+      "schedule": "0 6 * * 1",
+      "stratify_by": "analyst"
+     }
+    ],
+    "queues": [
+     {
+      "alert_types": [
+       "aml_tm"
+      ],
+      "assignment": "pull",
+      "id": "aml-standard",
+      "max_wip": 25,
+      "members": [
+       "analyst",
+       "investigator"
+      ],
+      "name": "AML \u2013 Standard",
+      "owner": "mlro",
+      "rule": {
+       "band_in": [
+        "low",
+        "medium"
+       ]
+      },
+      "sla_hours": {
+       "critical": null,
+       "high": null,
+       "low": 120,
+       "medium": 72
+      }
+     },
+     {
+      "alert_types": [
+       "aml_tm"
+      ],
+      "assignment": "pull",
+      "id": "aml-high",
+      "max_wip": 15,
+      "members": [
+       "analyst",
+       "investigator"
+      ],
+      "name": "AML \u2013 High risk",
+      "owner": "mlro",
+      "rule": {
+       "band_in": [
+        "high",
+        "critical"
+       ]
+      },
+      "sla_hours": {
+       "critical": 24,
+       "high": 48,
+       "low": null,
+       "medium": null
+      }
+     },
+     {
+      "alert_types": [
+       "fraud_card"
+      ],
+      "assignment": "pull",
+      "id": "fraud-card",
+      "max_wip": 30,
+      "members": [
+       "analyst",
+       "investigator"
+      ],
+      "name": "Fraud \u2013 Card",
+      "owner": "mlro",
+      "rule": {},
+      "sla_hours": {
+       "critical": 4,
+       "high": 8,
+       "low": 24,
+       "medium": 12
+      }
+     },
+     {
+      "alert_types": [
+       "fraud_payment"
+      ],
+      "assignment": "pull",
+      "id": "fraud-payments",
+      "max_wip": 30,
+      "members": [
+       "analyst",
+       "investigator"
+      ],
+      "name": "Fraud \u2013 Payments",
+      "owner": "mlro",
+      "rule": {},
+      "sla_hours": {
+       "critical": 2,
+       "high": 4,
+       "low": 24,
+       "medium": 12
+      }
+     },
+     {
+      "alert_types": [
+       "kyc_review",
+       "screening"
+      ],
+      "assignment": "pull",
+      "id": "kyc-reviews",
+      "max_wip": 25,
+      "members": [
+       "analyst",
+       "investigator"
+      ],
+      "name": "KYC reviews",
+      "owner": "mlro",
+      "rule": {},
+      "sla_hours": {
+       "critical": 48,
+       "high": 72,
+       "low": 240,
+       "medium": 120
+      }
+     }
+    ],
+    "retention": {
+     "alert_closed_fp_years": 5,
+     "anchor": "closure",
+     "case_years": 5,
+     "sar_years": 5
+    },
+    "retention_override_reason": "",
+    "sar_deadline_days": 30,
+    "sar_template": "generic-sar-v1",
+    "sar_withdraw_requires_checker": true,
+    "scoring_bands": {
+     "high": 85,
+     "low": 40,
+     "medium": 65
+    },
+    "scoring_points": {
+     "amount": [
+      [
+       1000,
+       10
+      ],
+      [
+       10000,
+       30
+      ],
+      [
+       50000,
+       70
+      ],
+      [
+       250000,
+       85
+      ],
+      [
+       null,
+       100
+      ]
+     ],
+     "history": [
+      [
+       0,
+       0
+      ],
+      [
+       1,
+       40
+      ],
+      [
+       2,
+       70
+      ],
+      [
+       3,
+       100
+      ]
+     ],
+     "kyc": {
+      "high": 100,
+      "low": 10,
+      "medium": 50,
+      "unknown": 50
+     },
+     "pep": {
+      "domestic": 70,
+      "foreign": 100,
+      "none": 0,
+      "rca": 60
+     },
+     "typology": {
+      "TYP-ACCOUNT-TAKEOVER": 85,
+      "TYP-CARD-TESTING": 70,
+      "TYP-FANOUT": 90,
+      "TYP-KYC-REFRESH": 30,
+      "TYP-MULE": 85,
+      "TYP-RAPID-MOVEMENT": 80,
+      "TYP-SCREENING-HIT": 75,
+      "TYP-STRUCTURING": 85,
+      "default": 50
+     }
+    },
+    "scoring_weights": {
+     "amount": 0.2,
+     "history": 0.1,
+     "kyc": 0.2,
+     "pep": 0.05,
+     "source": 0.15,
+     "typology": 0.3
+    },
+    "screening_auto_on_case_open": true,
+    "screening_linked_party_depth": 1,
+    "screening_lists": [
+     "sanctions",
+     "pep",
+     "adverse_media"
+    ],
+    "screening_min_score": 80,
+    "sla_pause_on_approval": false,
+    "sla_warn_at_pct": 75,
+    "vigil": {
+     "breach_risk_horizon_hours": 4,
+     "sar_deadline_warn_days": 5,
+     "unrouted_after_hours": 1
+    }
+   }
+  },
+  "version": "defaults"
+ },
+ "me": {
+  "analyst-2": {
+   "display_name": "Analyst 2",
+   "kind": "user",
+   "max_exposure": null,
+   "roles": [
+    "analyst"
+   ],
+   "user_id": "analyst-2"
+  },
+  "checker-1": {
+   "display_name": "Checker 1",
+   "kind": "user",
+   "max_exposure": null,
+   "roles": [
+    "checker"
+   ],
+   "user_id": "checker-1"
+  },
+  "investigator-1": {
+   "display_name": "Investigator 1",
+   "kind": "user",
+   "max_exposure": null,
+   "roles": [
+    "checker",
+    "investigator"
+   ],
+   "user_id": "investigator-1"
+  },
+  "mlro-1": {
+   "display_name": "MLRO 1",
+   "kind": "user",
+   "max_exposure": null,
+   "roles": [
+    "mlro"
+   ],
+   "user_id": "mlro-1"
+  }
+ },
+ "notes": {
+  "notes": [
+   {
+    "alert_id": null,
+    "author": "investigator-1",
+    "body": "Asked the relationship team for source of funds.",
+    "case_id": "CASE-2026-0001",
+    "created_at": "2026-12-30T06:00:00+00:00",
+    "created_by": "investigator-1",
+    "note_id": "note-<id>",
+    "tenant_id": "default",
+    "updated_at": "2026-12-30T06:00:00+00:00",
+    "version": 1,
+    "visibility": "team"
+   }
+  ]
+ }
+}

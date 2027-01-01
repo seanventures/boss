@@ -46,6 +46,22 @@ the manifest holds a small local interface for each (the versioned `format` mark
 opaque payload / a free `kind` word) so packs validate today and tighten when those formats
 land.
 
+### Sections in their own file
+
+A section may be kept in a file of its own inside the pack and referenced by path
+(`INCLUDABLE_SECTIONS` in `validator.py`: `ops` today):
+
+```yaml
+ops:
+  include: ops/ops.yaml      # relative to the pack root; never outside it
+  sha256: <hex>              # optional: pins the file's content
+```
+
+`validate_manifest(manifest, base_dir=<pack dir>, warnings=[])` reads the file and checks it like
+the inline section. A file that is not present (yet) is a warning, and that section is not
+checked; a path that leaves the pack, a file that is not a YAML mapping, or a `sha256` mismatch
+is an error. The manifest checksum covers the stub, and `sha256` extends it to the file.
+
 ## The configuration overlay
 
 An overlay is `{section: {key: value}}` over a closed section list — `roles`, `limits`,
