@@ -1,0 +1,4 @@
+[
+  {"name": "case-api", "port_env": "BOSS_SANDBOX_LOOPBACK_PORT_START",
+   "health": "/healthz", "ready": "/readyz"}
+]
