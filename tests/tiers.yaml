@@ -31,6 +31,7 @@ P0:
     # job, or a reasoned line in tests/untiered.yaml (test/no-orphan-tests, 2026-12-29). The files
     # below ran in NO tier or job before it (suite subdirectories, tools/tests, apps/runner/tests).
     - engine/tests/test_every_test_file_runs_somewhere.py
+    - engine/tests/test_web_shards_cover_every_file.py
     - engine/tests/test_p0_shards_cover_every_file.py
     - engine/tests/oidc/test_oidc_rules.py
     - engine/tests/docs_connectors/test_redirects_never_carry_the_credential.py
