@@ -103,6 +103,11 @@ EVENT_TYPES: frozenset[str] = frozenset({
     # ... and a person's standing grant linked to a Vigil task's schedule (its scheduled runs'
     # agents act under it): who, which grant, which schedule
     "vigil.schedule.grant_linked",
+    # Regulatory change to controls (Phase 3): a control owner's attestation, an exception, its
+    # closure, and an overdue escalation: who, which control and period, never the statement text
+    "regulatory.attestation.recorded", "regulatory.attestation.exception",
+    "regulatory.attestation.exception_closed", "regulatory.attestation.escalated",
+    "regulatory.report.exported",
    
     # authorization
     "authz.denied", "authz.shadow_deny", "authz.allowed_critical", "authz.mode_changed",

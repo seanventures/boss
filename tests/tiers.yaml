@@ -259,6 +259,11 @@ P0:
 
 P1:
   engine:
+    # Regulatory change to controls, Phase 3: attestation, escalation, the traceability report and
+    # the phase's end-to-end exit check (scripted, no network)
+    - engine/tests/regulatory/test_attestation.py
+    - engine/tests/regulatory/test_report.py
+    - engine/tests/regulatory/test_phase3_exit_check.py
     # Ran in no tier before test/no-orphan-tests: templates, connectors, plugins
     - engine/tests/templates/test_builtin_templates_apply.py
     - engine/tests/templates/test_template_gate.py
