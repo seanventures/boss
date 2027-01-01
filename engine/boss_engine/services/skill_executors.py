@@ -2831,3 +2831,11 @@ def execute_acceptance_findings_triage(context: "SkillExecutorContext", inputs: 
                                        ) -> dict[str, Any]:
     """How a finding is matched to an open one before it is called new, as a playbook."""
     return _shipped_playbook(context, "acceptance.findings_triage")
+
+
+# ── THE ONBOARDING AGENT'S SKILLS (onboarding-agent stream) live in their own module; its
+# executors register here so every path that resolves skills sees them. At the tail on purpose:
+# register_executor above must exist when the module body runs.
+from . import onboarding_agent as _onboarding_agent  # noqa: E402
+
+_onboarding_agent._register()

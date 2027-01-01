@@ -384,6 +384,16 @@ P1:
     # Phase 3: the obligation register (PDF/HTML rulebook ingestion, versions, diff), synthetic only
     - engine/tests/test_regulatory_obligations_parse.py
     - engine/tests/test_regulatory_obligations_db.py
+    # THE ONBOARDING ROLE AGENT (onboarding-agent stream): the role's grants and brief, and the
+    # scripted conversations on the one agent-turn path — guided setup writes a valid overlay
+    # (previewed, confirmed), acceptance runs and is explained, an overlay diff previews then
+    # applies on confirm, an auth/payments request becomes a tier-3 governed task and never a
+    # silent overlay write, and every write and classification is audited
+    - engine/tests/test_onboarding_agent_role.py
+    - engine/tests/test_onboarding_scripted_conversations.py
+    # Pre-work cost estimates (G10): history, the pricing-table fallback, warn threshold,
+    # hard-stop refusal at create, the estimate stored on the run, variance after settlement
+    - engine/tests/test_cost_estimates_g10.py
     # Enterprise basics (P1): the signed audit evidence bundle + offline verifier + the org
     # data-residency tag, and the class guard that no credential appears in ANY export format
     - engine/tests/test_identity_audit_evidence_bundle.py
@@ -438,6 +448,8 @@ P1:
     - apps/api/tests/test_a_feature_builds_onto_its_app.py
     # Phase 3: the obligation register routes
     - apps/api/tests/test_regulatory_obligations_api.py
+    # Pre-work cost estimates (G10): POST /v1/estimates and the variance read
+    - apps/api/tests/test_cost_estimates_api.py
     # Portable workflow export/import over HTTP (G2): export, preview, idempotent import,
     # tampered 422, blocked 409 with the preview
     - apps/api/tests/test_workflow_io_api.py
@@ -483,6 +495,8 @@ P1:
     - apps/web/tests/the-app-drawer-shows-its-alerts.test.tsx
     - apps/web/tests/observability-alerts-shows-every-app.test.tsx
     - apps/web/tests/factory-app-menu-links-to-its-alerts.test.tsx
+    # Pre-work cost estimates (G10): the start card's "Estimated: $low–$high" line
+    - apps/web/tests/start-card-estimate-range.test.ts
   # The rest of the worker suite (R3): job slots on a small host drain, never kill; the
   # stall clock, the ticks, the runtime ceiling, completion acks, credentials
   worker:

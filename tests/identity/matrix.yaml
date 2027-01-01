@@ -3,7 +3,7 @@
 # One line per operation: its declaration, then the built-in roles allowed
 # (O owner, A admin, P operator, V viewer, U auditor; '-' none). Every other role is denied
 # 403, or 404 when the operation names an object the role cannot even read.
-# 2727 operations.
+# 2729 operations.
 "GET /.well-known/agent-card.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-jwks.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-mcp-client.json": ["public:jwks", "OAPVU"]
@@ -895,6 +895,8 @@
 "PATCH /v1/environments/{environment_id}": ["permit host:manage @ project(body=project_id)", "OA"]
 "PUT /v1/environments/{environment_id}": ["permit host:manage @ project(body=project_id)", "OA"]
 "POST /v1/environments/{environment_id}/probe": ["permit host:manage @ project(body=project_id)", "OA"]
+"POST /v1/estimates": ["permit budget:read @ project(body=project_id)", "OAPVU"]
+"GET /v1/estimates/variance": ["permit budget:read @ project(query=project_id)", "OAPVU"]
 "GET /v1/eval-inbox": ["permit observability:read @ project(query=project_id)", "OAPVU"]
 "GET /v1/evals": ["permit observability:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/evals/run": ["permit assurance:run @ project(body=project_id)", "OAP"]

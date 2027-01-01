@@ -1,0 +1,127 @@
+# THE ONBOARDING AGENT'S SKILLS (onboarding-agent stream). Granted to the onboarding role
+# `onboarding_guide` (Compass) through role_skills, like every grant; nobody holds them by
+# default (allowed_callers is empty). Executors live in
+# engine/boss_engine/services/onboarding_agent.py.
+#
+#   onboarding.guided_setup        the setup method, as a playbook: org → roles and teams →
+#                                  approval limits → SLAs → fields and forms → integrations →
+#                                  branding, each step previewed and confirmed. Runs nothing.
+#   onboarding.overlay.preview     what a configuration-overlay diff would do, in plain words,
+#                                  with the preview_id an apply must echo. Writes nothing.
+#   onboarding.overlay.apply       write a previewed, customer-confirmed, valid overlay diff.
+#                                  Refuses without confirmation, without a matching preview, or
+#                                  when the merged overlay does not validate. Audited.
+#   onboarding.acceptance.run      run the pack's acceptance contract against the applied
+#                                  overlay; answers MET / MISSING per item plus plain-language
+#                                  lines the agent reads to the customer.
+#   onboarding.customization.route act on the AGENT'S classification of a customization request:
+#                                  overlay_diff → a preview (never an apply); governed_code_task
+#                                  → a tasks row at the tier change_risk's machinery says
+#                                  (sensitive areas — auth, approvals/governance, payments,
+#                                  secrets, permissions, migrations, infra — are tier 3; config-
+#                                  level is tier 2). Classification is the agent's reasoning on
+#                                  the one agent-turn path; this skill only enforces and records.
+skills:
+  - id: onboarding.guided_setup
+    kind: analysis
+    risk_tier: 0
+    mock_mode: false
+    load: eager
+    description: "The guided-setup method for a new customer: walk org, roles and teams, approval limits, SLAs, fields and forms, integrations and branding into the configuration overlay, previewing and confirming each change, then run the pack's acceptance tests and explain the results. Returns the playbook; runs nothing."
+    data_boundary: internal
+    input_schema:
+      topic: string?
+    output_schema: { text: string }
+    cost: { estimator: fixed, category: tool }
+    retry: { max_attempts: 1, backoff: none }
+    permissions:
+      allowed_callers: []
+      required_permissions: [repo_read]
+    policy:
+      requires_receipt: false
+      playbook: onboarding_setup/SKILL.md
+
+  - id: onboarding.overlay.preview
+    kind: analysis
+    risk_tier: 0
+    mock_mode: false
+    load: eager
+    description: "Preview a configuration-overlay diff: what it would change, in plain words, whether the result validates, and the preview_id an apply must echo. Writes nothing."
+    data_boundary: internal
+    input_schema:
+      changes: object
+    output_schema: { ok: boolean, preview_id: string, would: array, problems: array }
+    cost: { estimator: fixed, category: tool }
+    retry: { max_attempts: 1, backoff: none }
+    permissions:
+      allowed_callers: []
+      required_permissions: [workflow_execute]
+    policy:
+      requires_receipt: false
+      writes: nothing
+
+  - id: onboarding.overlay.apply
+    kind: governance
+    risk_tier: 1
+    mock_mode: false
+    load: eager
+    description: "Apply a configuration-overlay diff the customer confirmed. Refused without confirmed=true, without the preview_id of this exact diff over the current overlay, or when the merged overlay does not validate. Every apply is a versioned artifact and an audit event."
+    data_boundary: internal
+    input_schema:
+      changes: object
+      preview_id: string
+      confirmed: boolean
+    output_schema: { ok: boolean, applied: boolean, version: integer, artifact_id: string }
+    cost: { estimator: fixed, category: tool }
+    retry: { max_attempts: 1, backoff: none }
+    permissions:
+      allowed_callers: []
+      required_permissions: [workflow_execute]
+    policy:
+      requires_receipt: false
+      writes: configuration_overlay
+      needs_customer_confirmation: true
+      needs_preview: true
+
+  - id: onboarding.acceptance.run
+    kind: analysis
+    risk_tier: 0
+    mock_mode: false
+    load: eager
+    description: "Run the Solution Pack's acceptance contract against the applied configuration overlay. Answers every item MET or MISSING with evidence, an ACCEPTANCE verdict, and plain-language lines to read to the customer. Writes nothing but the audit event."
+    data_boundary: internal
+    input_schema:
+      topic: string?
+    output_schema: { items: array, acceptance: string, plain: array }
+    cost: { estimator: fixed, category: tool }
+    retry: { max_attempts: 1, backoff: none }
+    permissions:
+      allowed_callers: []
+      required_permissions: [repo_read]
+    policy:
+      requires_receipt: false
+      writes: nothing
+
+  - id: onboarding.customization.route
+    kind: governance
+    risk_tier: 1
+    mock_mode: false
+    load: eager
+    description: "Act on your classification of one customization request. kind=overlay_diff previews the diff (apply stays a separate, confirmed step); kind=governed_code_task files a governed build task at the tier the repository's risk rules give the declared paths and areas — auth, approvals, payments, secrets, permissions, migrations and infra are tier 3, config-level work is tier 2. Never writes the overlay. Every classification is audited."
+    data_boundary: internal
+    input_schema:
+      kind: string
+      title: string?
+      summary: string?
+      changes: object?
+      paths: array?
+      areas: array?
+    output_schema: { kind: string, ok: boolean, task_id: string, risk_tier: integer, preview_id: string }
+    cost: { estimator: fixed, category: tool }
+    retry: { max_attempts: 1, backoff: none }
+    permissions:
+      allowed_callers: []
+      required_permissions: [workflow_execute]
+    policy:
+      requires_receipt: false
+      writes: tasks_row_for_governed_work_only
