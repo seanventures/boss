@@ -630,3 +630,7 @@ def mount_platform_routers(app: FastAPI) -> None:
     app.include_router(gap_roster_bulk_router)
     app.include_router(gap_task_voice_router)
     app.include_router(gap_trace_export_router)
+    # Regulatory change → controls: gap analysis and remediation (Phase 3, p3-gaps).
+    from .reg_change import router as reg_change_router
+
+    app.include_router(reg_change_router)

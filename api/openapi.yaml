@@ -52982,6 +52982,251 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/reg-change/analyses:
+    get:
+      tags:
+      - reg-change
+      summary: List Analyses
+      operationId: get_v1_reg_change_analyses_de5608d6
+      parameters:
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 25
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response List Analyses V1 Reg Change Analyses Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - reg-change
+      summary: Create Analysis
+      operationId: post_v1_reg_change_analyses_04c3495e
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnalysisBody'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Create Analysis V1 Reg Change Analyses Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/reg-change/analyses/{analysis_id}:
+    get:
+      tags:
+      - reg-change
+      summary: Get Analysis
+      operationId: get_v1_reg_change_analyses_analysis_id_228ad3c4
+      parameters:
+      - name: analysis_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Analysis Id
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Get Analysis V1 Reg Change Analyses  Analysis Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/reg-change/gaps:
+    get:
+      tags:
+      - reg-change
+      summary: List Gaps
+      operationId: get_v1_reg_change_gaps_46bc7a81
+      parameters:
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: obligation_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Obligation Id
+      - name: analysis_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Analysis Id
+      - name: gaps_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Gaps Only
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response List Gaps V1 Reg Change Gaps Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/reg-change/gaps/{gap_id}/remediate:
+    post:
+      tags:
+      - reg-change
+      summary: Remediate Gap
+      operationId: post_v1_reg_change_gaps_gap_id_remediate_2bc7c3df
+      parameters:
+      - name: gap_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Gap Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RemediateBody'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Remediate Gap V1 Reg Change Gaps  Gap Id  Remediate Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/reg-change/evidence/sync:
+    post:
+      tags:
+      - reg-change
+      summary: Sync Evidence
+      operationId: post_v1_reg_change_evidence_sync_f70acaed
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/apps__api__app__routers__reg_change__SyncBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Sync Evidence V1 Reg Change Evidence Sync Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/reg-change/chain:
+    get:
+      tags:
+      - reg-change
+      summary: Chain
+      operationId: get_v1_reg_change_chain_44e48693
+      parameters:
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: obligation_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Obligation Id
+      - name: gap_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Gap Id
+      - name: run_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Chain V1 Reg Change Chain Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/agents/identities:
     get:
       summary: Agent Identities Endpoint
@@ -81552,7 +81797,9 @@ paths:
 
         call, a key): the console''s link /account/agents?consent=<id> opens the same sheet from it.
 
-        Only the person it was raised for reads it; another''s, an expired or an unknown id is 404.'
+        Only the person it was raised for reads it: another person''s of this org is 403
+
+        for_someone_else (nothing of it shown); an expired or unknown id is 404.'
       operationId: get_v1_identity_me_consent_requests_consent_id_6a8928ff
       parameters:
       - name: consent_id
@@ -91449,6 +91696,35 @@ components:
       - produces
       - next
       title: AgreementStep
+    AnalysisBody:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        register:
+          additionalProperties: true
+          type: object
+          title: Register
+        from_version:
+          type: string
+          title: From Version
+        to_version:
+          type: string
+          title: To Version
+        budget_usd:
+          anyOf:
+          - type: number
+            maximum: 50.0
+            minimum: 0.0
+          - type: 'null'
+          title: Budget Usd
+      type: object
+      required:
+      - project_id
+      - register
+      - from_version
+      - to_version
+      title: AnalysisBody
     AnomalyScanRequest:
       properties:
         project_id:
@@ -123612,6 +123888,36 @@ components:
       - start
       - end
       title: ReliabilityWindow
+    RemediateBody:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        repository:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Repository
+        test_commands:
+          items:
+            type: string
+          type: array
+          maxItems: 20
+          title: Test Commands
+        base_branch:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Base Branch
+        profile:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Profile
+      type: object
+      required:
+      - project_id
+      title: RemediateBody
     RemediationCreateRequest:
       properties:
         actor:
@@ -141598,6 +141904,15 @@ components:
       required:
       - project_id
       title: SettingsBody
+    apps__api__app__routers__reg_change__SyncBody:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+      type: object
+      required:
+      - project_id
+      title: SyncBody
     apps__api__app__routers__release_planning__ActorBody:
       properties:
         project_id:

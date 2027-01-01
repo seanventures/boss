@@ -265,6 +265,8 @@ RESOURCE_DOMAINS = {
     "safety": "governance",
     "pipeline-profiles": "delivery_cicd",
     "memory": "knowledge",
+    # Regulatory change → controls (Phase 3): gap analysis over the obligation register.
+    "reg-change": "knowledge",
     "skill-definitions": "agents",
     "router": "models",
     "iac": "delivery",

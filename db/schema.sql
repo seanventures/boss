@@ -19627,6 +19627,72 @@ UPDATE mcp_servers m SET headers_policy = jsonb_set(m.headers_policy, '{secret_h
 UPDATE mcp_gateway_tokens SET last4 = '' WHERE last4 <> '';
 -- END v1.5.3 secret parts ----------------------------------------------------------------------
 
+-- Regulatory change → controls: gap analysis and remediation (Phase 3, stream p3-gaps,
+-- docs/packs/REG-CHANGE.md). An analysis stores the register snapshot it read (inputs) and its
+-- digest, so one set of inputs is analysed once per project; each result (missing, impacted,
+-- satisfied, retired) carries its evidence, reasoning and judge. A gap's remediation is a code
+-- task (code_task_run_id; the build's finalize_ctx.reg_change points back), and its merged
+-- change, tests and approval are sealed into reg_change_evidence (content_hash over the record).
+CREATE TABLE IF NOT EXISTS reg_change_analyses (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  regime TEXT NOT NULL,
+  from_version TEXT NOT NULL,
+  to_version TEXT NOT NULL,
+  inputs JSONB NOT NULL,
+  inputs_digest TEXT NOT NULL,
+  gap_list_digest TEXT NOT NULL,
+  summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_by TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (project_id, inputs_digest)
+);
+CREATE INDEX IF NOT EXISTS idx_reg_change_analyses_project
+  ON reg_change_analyses(project_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS reg_change_gaps (
+  id TEXT PRIMARY KEY,
+  analysis_id TEXT NOT NULL REFERENCES reg_change_analyses(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  obligation_id TEXT NOT NULL,
+  obligation_version TEXT NOT NULL,
+  control_id TEXT,
+  change TEXT NOT NULL CHECK (change IN ('added', 'changed', 'removed')),
+  outcome TEXT NOT NULL CHECK (outcome IN ('missing', 'impacted', 'satisfied', 'retired')),
+  reasoning TEXT NOT NULL,
+  evidence JSONB NOT NULL DEFAULT '[]'::jsonb,
+  judged_by JSONB NOT NULL DEFAULT '{}'::jsonb,
+  change_brief TEXT NOT NULL DEFAULT '',
+  affected JSONB NOT NULL DEFAULT '[]'::jsonb,
+  repo TEXT,
+  risk_tier INTEGER,
+  risk_reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open'
+    CHECK (status IN ('open', 'remediating', 'remediated', 'no_action')),
+  code_task_run_id TEXT,
+  remediation JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_reg_change_gaps_obligation
+  ON reg_change_gaps(project_id, obligation_id);
+CREATE INDEX IF NOT EXISTS idx_reg_change_gaps_run
+  ON reg_change_gaps(project_id, code_task_run_id) WHERE code_task_run_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS reg_change_evidence (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  gap_id TEXT NOT NULL REFERENCES reg_change_gaps(id) ON DELETE CASCADE,
+  obligation_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  pull_request_url TEXT,
+  merged_sha TEXT NOT NULL,
+  record JSONB NOT NULL,
+  content_hash TEXT NOT NULL,
+  recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (gap_id, run_id)
+);
+CREATE INDEX IF NOT EXISTS idx_reg_change_evidence_obligation
+  ON reg_change_evidence(project_id, obligation_id);
+
 -- ── THE BACKUP ROLE RUNS NO SECURITY DEFINER FUNCTION (keep this block LAST) ─────────────────────
 -- boss_backup (engine/boss_engine/db_roles.py) dumps the database: it reads every row (BYPASSRLS,
 -- pg_read_all_data) and must write none. A SECURITY DEFINER function runs as its owner, so one it

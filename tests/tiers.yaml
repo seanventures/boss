@@ -187,6 +187,12 @@ P0:
     - engine/tests/test_distribution_contract.py
     # A time-boxed cargo-deny waiver fails the build on its expiry date (metatron/deny.toml)
     - scripts/tests/test_deny_waivers_expire.py
+    # PHASE 3 EXIT (Regulatory change → controls, docs/packs/REG-CHANGE.md): a rule change yields
+    # a deterministic gap list whose verdicts are held to the text, and one gap is remediated
+    # through a real build on the scripted engine (pipeline harness, ~45 s) with the chain
+    # obligation → gap → task → PR → approval → evidence queryable
+    - engine/tests/reg_change/test_a_rule_change_yields_a_deterministic_gap_list.py
+    - engine/tests/reg_change/test_phase3_exit_a_rule_change_is_remediated_through_a_build.py
   api:
     - apps/api/tests/test_api_e2e_smoke.py
     # Sign-in, step-up, CSRF
@@ -375,6 +381,8 @@ P1:
     - engine/tests/test_acceptance_northgate_fixture.py
     - engine/tests/test_bossapp_1222_acceptance_step_and_policy.py
   api:
+    # Regulatory change → controls over HTTP (Phase 3): gap list, refusals, the chain
+    - apps/api/tests/test_reg_change_api.py
     # GETs are declared as reads; a read-permission POST says it writes nothing (BOSSAPP-1359)
     - apps/api/tests/test_identity_authz_read_only.py
     # The harness score per change (BOSSAPP-959)
