@@ -1,6 +1,7 @@
 # CI that runs tests (BOSSAPP-959, phase 0 of BOSSAPP-958).
 #
-#   p0              ruff's real-bug subset (E9,F63,F7,F82) over engine/ and apps/, then
+#   p0              (the aggregate of the p0-shard matrix: 6 shards, scripts/p0_shards.py)
+#                   ruff's real-bug subset (E9,F63,F7,F82) over engine/ and apps/, then
 #                   the P0 tier of tests/tiers.yaml on Postgres with pgvector, through
 #                   scripts/test-tier.sh: engine, API, worker, scripts, tools and runner (worker
 #                   and scripts were dropped here until test/no-orphan-tests, so their P0 files and
@@ -39,9 +40,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  p0:
+  # P0 runs in shards (scripts/p0_shards.py): one job ran it in ~24m50s of a 25-minute timeout.
+  # Each shard takes its files (and, for a file recorded over 180 s, its part of that file's tests)
+  # by a deterministic, duration-balanced split (tests/p0-durations.json)
+  # on its own Postgres; the aggregate `p0` job below keeps the required check's name.
+  p0-shard:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -57,12 +66,12 @@ jobs:
       BOSS_TEST_PG_URL: postgresql://boss:boss@localhost:5432
       TEST_TIER_SUITES: engine,api,worker,scripts,tools,runner
       TEST_TIER_RUN_TIMEOUT: "900"
-      # Three API shards, not the runner's cores/2 = 2: the two-shard split ran one shard at
-      # 803-817 s of the 900 s budget on main, and it crossed the budget (killed, "did not
-      # finish") once the multi-app build test reached its build. The engine suite finishes
-      # before the API shards start, so a third shard costs no CPU contention with it.
+      # The API suite's own parallel runs inside a shard (one database each); its files are
+      # split by recorded duration, and a shard's engine run finishes before they start.
       TEST_TIER_SHARDS: "3"
       TEST_TIER_OUT: ${{ github.workspace }}/.tier-out
+      # A shard over this many seconds fails, naming its slowest tests (the job's hard stop is 20 min).
+      P0_SHARD_BUDGET: "900"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -84,6 +93,7 @@ jobs:
           git config --global user.name "BOSS CI"
           git config --global user.email "ci@boss.invalid"
       - name: Lint (the real-bug subset ruff.toml names for CI)
+        if: matrix.shard == 1
         run: python -m ruff check --select E9,F63,F7,F82 engine apps
       - name: Give the API suite room for its locks (the default 64 ran out of shared memory)
         run: |
@@ -92,20 +102,52 @@ jobs:
           for _ in $(seq 1 60); do docker exec ${{ job.services.postgres.id }} pg_isready -U boss -q && break; sleep 1; done
       - name: Apply the schema to the engine suite's database
         run: python scripts/ci_apply_schema.py boss_test
-      - name: Run the P0 tier
+      - name: Run shard ${{ matrix.shard }} of the P0 tier
         run: |
           mkdir -p "$TEST_TIER_OUT"
-          scripts/test-tier.sh P0
+          t0=$(date +%s)
+          rc=0; scripts/test-tier.sh P0 --shard "${{ matrix.shard }}/6" || rc=$?
+          echo "$(( $(date +%s) - t0 ))" > "$TEST_TIER_OUT/elapsed.txt"
+          exit $rc
+      - name: The shard's time against its budget, and its slowest tests
+        if: always()
+        run: |
+          python3 scripts/p0_shards.py slowest --dir "$TEST_TIER_OUT" --budget "$P0_SHARD_BUDGET" \
+            --elapsed "$(cat "$TEST_TIER_OUT/elapsed.txt" 2>/dev/null || echo 0)"
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: p0-logs
+          name: p0-logs-${{ matrix.shard }}
           path: .tier-out
           # .tier-out is a dot-directory: upload-artifact@v4 skips hidden files unless told,
           # so the P0 logs were never kept and a red run could not be read.
           include-hidden-files: true
           if-no-files-found: ignore
+
+  # The required check: green only when every shard is green and together they ran the whole tier,
+  # each file once (scripts/p0_shards.py verify; engine/tests/test_p0_shards_cover_every_file.py).
+  p0:
+    needs: p0-shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: p0-logs-*
+          path: shards
+      - name: Every shard green, and the shards ran the whole tier once
+        env:
+          SHARDS_RESULT: ${{ needs.p0-shard.result }}
+        run: |
+          ls shards
+          python3 scripts/p0_shards.py verify shards/p0-logs-* --shards 6 || exit 1
+          for d in shards/p0-logs-*; do echo "$d: $(cat "$d/elapsed.txt" 2>/dev/null)s"; done
+          [ "$SHARDS_RESULT" = success ] || { echo "::error::a P0 shard is $SHARDS_RESULT"; exit 1; }
 
   web:
     runs-on: ubuntu-latest
@@ -139,6 +181,9 @@ jobs:
         run: |
           pnpm --filter @boss/api-client test
           (cd packages/create-boss && node --test)
+      - name: The shared customer portal (packs/shared/customer-portal; vitest on apps/web's modules)
+        if: always()
+        run: apps/web/node_modules/.bin/vitest run --config packs/shared/customer-portal/vitest.config.mjs
 
   go:
     runs-on: ubuntu-latest

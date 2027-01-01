@@ -31,6 +31,7 @@ P0:
     # job, or a reasoned line in tests/untiered.yaml (test/no-orphan-tests, 2026-12-29). The files
     # below ran in NO tier or job before it (suite subdirectories, tools/tests, apps/runner/tests).
     - engine/tests/test_every_test_file_runs_somewhere.py
+    - engine/tests/test_p0_shards_cover_every_file.py
     - engine/tests/oidc/test_oidc_rules.py
     - engine/tests/docs_connectors/test_redirects_never_carry_the_credential.py
     - engine/tests/ticket_connectors/test_resolved_addresses_are_judged_and_pinned.py
@@ -429,6 +430,10 @@ P1:
     - engine/tests/packs/test_pack_manifest_validates.py
     - engine/tests/packs/test_pack_integrity.py
     - engine/tests/packs/test_pack_overlay_merge.py
+    # The shared customer portal (packs/shared/customer-portal, p4-portal #672): its overlay keys
+    # embed into a pack manifest, and its Postgres store's real SQL passes the store contract
+    - engine/tests/packs/test_customer_portal_overlay_fragment.py
+    - engine/tests/packs/test_customer_portal_pg_store.py
   api:
     # GETs are declared as reads; a read-permission POST says it writes nothing (BOSSAPP-1359)
     - apps/api/tests/test_identity_authz_read_only.py
