@@ -263,6 +263,8 @@ P1:
     # covers every compose service with Secret references only, the air-gap scripts make no
     # outbound call, install.sh's preloaded mode. Also run by CI's deploy job, with helm.
     - scripts/tests/test_reference_deployments.py
+    # ... and an offline install probes no public host (the environment watcher's readings)
+    - engine/tests/test_an_offline_install_probes_no_public_host.py
     # Ran in no tier before test/no-orphan-tests: templates, connectors, plugins
     - engine/tests/templates/test_builtin_templates_apply.py
     - engine/tests/templates/test_template_gate.py

@@ -731,6 +731,7 @@ components:
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
       GF_PLUGINS_PREINSTALL_DISABLED: "true"
       GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED: "true"
     probe: {httpGet: {path: /api/health, port: 3000}}
     resources:
       requests: {cpu: 50m, memory: 96Mi}

@@ -1,0 +1,97 @@
+"""An air-gapped install never probes a public host (deploy-e2e, 2027-01-01).
+
+The environment watcher refreshed its network/DNS readings every 10 s against api.github.com. On
+an install inside a boundary that is an outbound attempt every 10 s, found by the air-gapped
+reference install's outbound counter. The readings now probe the install's own Git host when it
+has one, nothing when the fence admits only the hosts the install lists
+(BOSS_EGRESS_CONNECT_DEFAULTS=off), and api.github.com otherwise, as before.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+
+import pytest
+
+from boss_engine.services import environment_blockers as eb
+
+
+class _Conn:
+    def __init__(self, store: dict) -> None:
+        self.store = store
+
+    def execute(self, _sql, params):
+        self.store[params["k"]] = params["v"]
+
+
+class _Engine:
+    def __init__(self) -> None:
+        self.store: dict = {}
+
+    @contextmanager
+    def begin(self):
+        yield _Conn(self.store)
+
+
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch):
+    for key in ("BOSS_EGRESS_PROBE_HOST", "BOSS_GITHUB_API_URL", "BOSS_GITLAB_BASE_URL",
+                "BOSS_EGRESS_CONNECT_DEFAULTS"):
+        monkeypatch.delenv(key, raising=False)
+
+
+def _probes(seen: list):
+    def net(entry):
+        seen.append(("net", entry.get("target")))
+        return True
+
+    def dns(entry):
+        seen.append(("dns", entry.get("target")))
+        return True
+
+    return {eb.NETWORK_DOWN: net, eb.DNS: dns, eb.DISK_FULL: lambda entry: True}
+
+
+def test_a_stock_install_still_probes_github() -> None:
+    seen: list = []
+    out = eb.refresh_readings(_Engine(), _probes(seen))
+    assert ("net", "api.github.com") in seen and ("dns", "api.github.com") in seen
+    assert set(out) == {eb.NETWORK_DOWN, eb.DNS, eb.DISK_FULL}
+
+
+def test_the_fence_without_public_defaults_probes_no_host(monkeypatch) -> None:
+    monkeypatch.setenv("BOSS_EGRESS_CONNECT_DEFAULTS", "off")
+    seen: list = []
+    out = eb.refresh_readings(_Engine(), _probes(seen))
+    assert seen == [], "an install that reaches no public host must not probe one"
+    assert set(out) == {eb.DISK_FULL}
+
+
+@pytest.mark.parametrize("key,value,host", [
+    ("BOSS_GITHUB_API_URL", "https://ghes.example/api/v3", "ghes.example"),
+    ("BOSS_GITLAB_BASE_URL", "https://gitlab.example:8443", "gitlab.example"),
+])
+def test_a_self_hosted_git_host_is_what_is_probed(monkeypatch, key, value, host) -> None:
+    monkeypatch.setenv("BOSS_EGRESS_CONNECT_DEFAULTS", "off")
+    monkeypatch.setenv(key, value)
+    seen: list = []
+    eb.refresh_readings(_Engine(), _probes(seen))
+    assert ("net", host) in seen and ("dns", host) in seen
+
+
+@pytest.mark.parametrize("value", ["off", "none"])
+def test_the_probe_can_be_switched_off(monkeypatch, value) -> None:
+    monkeypatch.setenv("BOSS_EGRESS_PROBE_HOST", value)
+    seen: list = []
+    eb.refresh_readings(_Engine(), _probes(seen))
+    assert seen == []
+
+
+def test_no_reading_means_nothing_is_believed() -> None:
+    class _C:
+        def execute(self, *_a, **_k):
+            class _R:
+                def scalar(self):
+                    return '{"disk_full": {"ok": true, "at": "2027-01-01T00:00:00+00:00"}}'
+            return _R()
+    confirm = eb.readings_confirm(_C())
+    assert confirm(eb.NETWORK_DOWN, "x") is None and confirm(eb.DNS, "x") is None

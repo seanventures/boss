@@ -58,7 +58,7 @@ cleanup() {
     echo "::group::the machine's containers"; in_machine docker ps -a 2>&1 || true; echo "::endgroup::"
     for svc in api worker egress db; do
       echo "::group::logs $svc"
-      in_machine sh -c "docker logs --tail 60 \$(docker ps -aq --filter label=com.docker.compose.service=$svc | head -1)" 2>&1 || true
+      in_machine sh -c "docker logs -t --tail 120 \$(docker ps -aq --filter label=com.docker.compose.service=$svc | head -1)" 2>&1 || true
       echo "::endgroup::"
     done
     echo "::group::outbound attempts (iptables)"; in_machine sh -c 'iptables -w -L OUTPUT -v -n -x; iptables -w -L DOCKER-USER -v -n -x' 2>&1 || true; echo "::endgroup::"
@@ -133,6 +133,8 @@ if [[ "$attempts" -ne 0 ]]; then
   echo "airgap-install: $attempts packet(s) tried to leave the boundary during the install:" >&2
   echo "Every DNS question asked in the machine (tcpdump on all interfaces):" >&2
   in_machine sh -c 'grep -oE "A{1,4}\\? [^ ]+" /work/outbound.txt | sort | uniq -c | sort -rn | head -60' >&2 || true
+  echo "The first time each name was asked (UTC; correlate with the api log):" >&2
+  in_machine sh -c 'grep -E "A{1,4}\\? " /work/outbound.txt | sed -E "s/^([0-9:.]+) .*A{1,4}\\? ([^ ]+).*/\\1 \\2/" | sort -k2,2 -u | sort' >&2 || true
   echo "The kernel's log of each counted packet (SRC, DST, PROTO, DPT):" >&2
   { sudo -n dmesg 2>/dev/null || dmesg 2>/dev/null; } | grep -E "BOSS-OUT6? " | sed -E 's/.*(BOSS-OUT6? )/\1/' |
     grep -oE "BOSS-OUT6? |SRC=[^ ]+|DST=[^ ]+|PROTO=[^ ]+|DPT=[^ ]+" | paste -sd' ' | sed 's/BOSS-OUT/\nBOSS-OUT/g' |

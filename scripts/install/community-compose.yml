@@ -371,6 +371,9 @@ services:
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
       GF_PLUGINS_PREINSTALL_DISABLED: "true"
       GF_NEWS_NEWS_FEED_ENABLED: "false"
+      # Grafana fetches plugin signing keys from grafana.com at start; BOSS bundles no plugin
+      # that needs one (an air-gapped install caught the lookup, deploy-e2e 2027-01-01).
+      GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED: "true"
     volumes:
       - boss_community_grafana:/var/lib/grafana
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
