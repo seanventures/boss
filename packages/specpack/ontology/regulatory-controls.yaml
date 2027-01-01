@@ -1,0 +1,26 @@
+id: regulatory-controls
+version: "1"
+description: >
+  The control library and the mapping from regulatory obligations to controls, and from controls
+  to the code that implements them (Solution Pack 2, regulatory change to controls). A control is
+  written and governed by a person; a mapping is proposed by a deterministic mapper and confirmed
+  by a person, and every confirmation is audited.
+status: active
+kinds:
+  - id: control
+    layer: domain
+    label: Control
+    color: "#2e9e5b"
+    attrs: [control_id, owner_role, frequency, control_type, control_status, data_class, domain]
+  - id: obligation
+    layer: domain
+    label: Obligation
+    color: "#6d4aff"
+    attrs: [obligation_id, section, version, scope]
+edges:
+  - id: mapped_to
+    label: mapped to
+    color: "#2e9e5b"
+  - id: implemented_by
+    label: implemented by
+    color: "#2e9e5b"

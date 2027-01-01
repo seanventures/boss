@@ -180,6 +180,9 @@ _OPERATOR_ONLY_EXACT = frozenset({
     # Editing a business rule approves the new version in the same act (BOSSAPP-768): a person's
     # review, like .../approve and .../reject beside it, never an MCP tool.
     "/v1/knowledge/view/rules/{rule_id}/edit",
+    # A control mapping is confirmed by a person (Phase 3 mapping): confirming a proposal, or mapping
+    # by hand (confirmed at once), is a sign-off an agent never gives; .../reject is held by its tail.
+    "/v1/regulatory/mappings/{mapping_id}/confirm", "/v1/regulatory/mappings",
 } | {path for _, path in ROSTER_AUTHORITY_WRITES})
 _GOVERNED_EFFECT_ALLOWLIST = frozenset({
     ("POST", "/v1/changesets/{changeset_id}/apply"),

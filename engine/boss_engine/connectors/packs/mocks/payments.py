@@ -8,6 +8,13 @@ reversals, with the guarantees a real payment rail gives a pack:
   * SANDBOX ONLY: nothing leaves the process; every payment says `"sandbox": true`.
   * No wall clock: the value date is a parameter (`on`, ISO date).
 
+Two families share this one rail contract:
+  * credits, refunds and reversals to an account (the disputes pack): `credit`, `reverse`;
+  * payouts to a payee (the claims pack): `create_payout`, `settle_payout`, `return_payout`,
+    idempotent on the key too, with deterministic declines (a payee account ending `0002` is
+    `account_closed`, `0003` is `payee_verification_failed`, an amount above
+    `max_single_payout_minor` is `over_rail_limit`).
+
 Kinds: `provisional_credit` (a temporary credit while a dispute is worked), `final_credit`
 (a provisional credit made permanent, or a goodwill credit) and `refund`. Packs that pay out
 (disputes, claims) call this connector and nothing else for money — approval limits and
@@ -15,6 +22,9 @@ maker-checker stay the pack's job, before the call.
 """
 from __future__ import annotations
 
+import copy
+import hashlib
+import json
 from datetime import date
 from typing import Any, Mapping, Optional
 
@@ -30,6 +40,10 @@ from ..registry import REGISTRY
 from ..synthetic import SyntheticDataset
 
 KINDS = ("provisional_credit", "final_credit", "refund")
+CURRENCIES = ("USD", "EUR", "GBP")
+DEFAULT_MAX_SINGLE_PAYOUT_MINOR = 250_000_000
+#: payee account suffix -> the sandbox's decline reason.
+DECLINE_SUFFIXES = {"0002": "account_closed", "0003": "payee_verification_failed"}
 
 
 def _iso_date(value: Any, connector: str) -> str:
@@ -74,10 +88,27 @@ class PaymentsSandboxMock(PackConnectorBase):
             OperationSpec("get_payment", "read", "One payment.", params=("payment_id",)),
             OperationSpec("list_payments", "read", "Every payment, optionally for one account.",
                           optional=("account_id",)),
+            OperationSpec("create_payout", "write",
+                          "Submit a payout; idempotent on idempotency_key.",
+                          params=("idempotency_key", "payee_name", "payee_account",
+                                  "amount_minor", "currency", "reference", "requested_at")),
+            OperationSpec("get_payout", "read", "One payout.", params=("payout_id",)),
+            OperationSpec("list_payouts", "read", "Payouts, optionally for one reference.",
+                          optional=("reference",)),
+            OperationSpec("settle_payout", "write", "The rail confirms a submitted payout.",
+                          params=("payout_id", "settled_at")),
+            OperationSpec("return_payout", "write",
+                          "The payee's bank returns a submitted payout.",
+                          params=("payout_id", "returned_at"), optional=("reason",)),
         ),
         config_fields=(
             ConfigField("api_token_ref", "Vault reference of the rail's API token (unused by "
                         "the sandbox; a real rail needs one).", secret=True),
+            ConfigField("max_single_payout_minor",
+                        "The rail's own single-payment ceiling for payouts, in minor units.",
+                        default=DEFAULT_MAX_SINGLE_PAYOUT_MINOR),
+            ConfigField("api_key_ref", "Vault ref of the rail's API key (unused by the mock).",
+                        secret=True),
         ),
     )
 
@@ -87,6 +118,9 @@ class PaymentsSandboxMock(PackConnectorBase):
         self._payments: dict[str, dict[str, Any]] = {}
         self._by_key: dict[str, tuple[tuple, str]] = {}
         self._sequence = 0
+        self._payouts: dict[str, dict[str, Any]] = {}
+        self._payout_by_key: dict[str, tuple[str, str]] = {}   # idempotency key -> (hash, id)
+        self._payout_sequence = 0
 
     def _fail(self, message: str, code: str) -> OperationFailed:
         return OperationFailed(message, code=code, connector=self.spec.key)
@@ -169,9 +203,82 @@ class PaymentsSandboxMock(PackConnectorBase):
         return [dict(p) for p in self._payments.values()
                 if account_id is None or p["account_id"] == account_id]
 
+    def _payout(self, payout_id: str) -> dict[str, Any]:
+        found = self._payouts.get(payout_id)
+        if found is None:
+            raise self._fail(f"no payout {payout_id}", "not_found")
+        return found
+
+    def op_create_payout(self, idempotency_key: str, payee_name: str, payee_account: str,
+                         amount_minor: int, currency: str, reference: str,
+                         requested_at: str) -> dict[str, Any]:
+        if isinstance(amount_minor, bool) or not isinstance(amount_minor, int) or amount_minor <= 0:
+            raise self._fail("amount_minor must be a positive whole number of minor units",
+                             "bad_request")
+        if currency not in CURRENCIES:
+            raise self._fail(f"currency must be one of {', '.join(CURRENCIES)}", "bad_request")
+        key = str(idempotency_key).strip()
+        if not key:
+            raise self._fail("idempotency_key is required", "bad_request")
+        request = {"payee_name": str(payee_name), "payee_account": str(payee_account),
+                   "amount_minor": amount_minor, "currency": currency,
+                   "reference": str(reference)}
+        digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+        seen = self._payout_by_key.get(key)
+        if seen is not None:
+            if seen[0] != digest:
+                raise self._fail("idempotency_key was already used for a different payout",
+                                 "conflict")
+            return copy.deepcopy(self._payouts[seen[1]])
+        self._payout_sequence += 1
+        payout_id = f"po_{self.seed:04d}{self._payout_sequence:05d}"
+        limit = int(self.config.get("max_single_payout_minor")
+                    or DEFAULT_MAX_SINGLE_PAYOUT_MINOR)
+        decline = DECLINE_SUFFIXES.get(str(payee_account)[-4:])
+        if decline is None and amount_minor > limit:
+            decline = "over_rail_limit"
+        payout = {"id": payout_id, **request, "idempotency_key": key,
+                  "requested_at": str(requested_at),
+                  "status": "declined" if decline else "submitted",
+                  "decline_reason": decline, "settled_at": None, "returned_at": None,
+                  "synthetic": True}
+        self._payouts[payout_id] = payout
+        self._payout_by_key[key] = (digest, payout_id)
+        return copy.deepcopy(payout)
+
+    def op_get_payout(self, payout_id: str) -> dict[str, Any]:
+        return copy.deepcopy(self._payout(payout_id))
+
+    def op_list_payouts(self, reference: Optional[str] = None) -> list[dict[str, Any]]:
+        rows = sorted(self._payouts.values(), key=lambda p: p["id"])
+        if reference:
+            rows = [p for p in rows if p["reference"] == reference]
+        return copy.deepcopy(rows)
+
+    def _transition(self, payout_id: str, to: str) -> dict[str, Any]:
+        payout = self._payout(payout_id)
+        if payout["status"] != "submitted":
+            raise self._fail(f"payout {payout_id} is {payout['status']}: only a submitted "
+                             f"payout can be {to}", "invalid_transition")
+        payout["status"] = to
+        return payout
+
+    def op_settle_payout(self, payout_id: str, settled_at: str) -> dict[str, Any]:
+        payout = self._transition(payout_id, "settled")
+        payout["settled_at"] = str(settled_at)
+        return copy.deepcopy(payout)
+
+    def op_return_payout(self, payout_id: str, returned_at: str,
+                         reason: str = "returned_by_payee_bank") -> dict[str, Any]:
+        payout = self._transition(payout_id, "returned")
+        payout["returned_at"] = str(returned_at)
+        payout["decline_reason"] = str(reason)
+        return copy.deepcopy(payout)
+
     def health(self) -> Health:
         return Health(ok=True, detail="payments sandbox ready",
-                      checks={"payments": len(self._payments)})
+                      checks={"payments": len(self._payments),
+                                      "payouts": len(self._payouts)})
 
 
-__all__ = ["KINDS", "PaymentsSandboxMock"]
+__all__ = ["DECLINE_SUFFIXES", "KINDS", "PaymentsSandboxMock"]
