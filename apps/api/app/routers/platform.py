@@ -630,3 +630,10 @@ def mount_platform_routers(app: FastAPI) -> None:
     app.include_router(gap_roster_bulk_router)
     app.include_router(gap_task_voice_router)
     app.include_router(gap_trace_export_router)
+
+    # Solution Packs (G1): the boss-pack.yaml install surface — install, upgrade (3-way overlay
+    # merge with reported conflicts), uninstall with a retention choice (docs/packs/FORMAT.md).
+    # Unguarded import: a tampered pack's refusal rules live behind it.
+    from .solution_packs import router as solution_packs_router
+
+    app.include_router(solution_packs_router)

@@ -186,13 +186,16 @@ secs() { date +%s; }
 summary=()
 
 # ---- engine (one database: its fixtures expect the seeded boss_test) -------------------------
+# --rootdir: this run mixes engine/tests with files outside engine/ (tests/soak, packs/*/tests).
+# Without it pytest takes engine/pyproject.toml's directory as the rootdir and names every test
+# outside it "engine::<name>", which the failure filter below cannot see: a red test passed.
 if [ -s "$OUT/engine.files" ]; then
   t0=$(secs)
   # DATABASE_URL too: a test that falls back to the default engine (ensure_schema) must reach the
   # same test database, never whatever answers on localhost:5432 on this machine.
   BOSS_TEST_DATABASE_URL="postgresql+psycopg://$PGU:$PW@$PGHOSTNAME:$PORT/$DBP" \
   DATABASE_URL="postgresql+psycopg://$PGU:$PW@$PGHOSTNAME:$PORT/$DBP" PYTHONPATH=.:engine \
-    perl -e 'alarm shift; exec @ARGV' "$RUN_TIMEOUT" python3 -m pytest -q -p no:cacheprovider -W ignore $(cat "$OUT/engine.files") -rA > "$OUT/engine.log" 2>&1
+    perl -e 'alarm shift; exec @ARGV' "$RUN_TIMEOUT" python3 -m pytest -q -p no:cacheprovider -W ignore --rootdir="$ROOT" $(cat "$OUT/engine.files") -rA > "$OUT/engine.log" 2>&1
   summary+=("engine $(( $(secs) - t0 ))s: $(tail -1 "$OUT/engine.log")")
 fi
 
@@ -233,10 +236,13 @@ fi
 
 # ---- the baselines judge the run (scripts/known_failures.py) ----------------------------------
 # Only real test ids (a log line such as "ERROR boss.api:main.py:1728" is not a failed test).
+# packs/ (a Solution Pack's own tests) and tests/ (tests/soak) run in the engine suite; without
+# them here a failure there was dropped from failed.txt and the gate passed it (guard:
+# packs/case-management/tests/test_case_mgmt_pack_manifest.py).
 PYLOGS=$(ls "$OUT"/engine.log "$OUT"/worker.log "$OUT"/scripts.log "$OUT"/tools.log "$OUT"/runner.log \
   "$OUT"/api[0-9]*.log 2>/dev/null)
 cat $PYLOGS /dev/null | grep -E "^(FAILED|ERROR) " | sed 's/ - .*//' | awk '{print $2}' \
-  | grep -E '^(engine|apps|scripts|tools)/' > "$OUT/failed.txt"
+  | grep -E '^(engine|apps|scripts|tools|packs|tests)/' > "$OUT/failed.txt"
 grep -E "^ FAIL " "$OUT/web.log" 2>/dev/null | sed -E 's/^ FAIL  *//; s/ (>|\[).*//' | sed 's#^#apps/web/#' >> "$OUT/failed.txt"
 # What ran: every file of every suite that ran. A run that never printed its summary ("N passed
 # in 12.3s") crashed or was killed: that is a failure too, never a silent pass, and its files are

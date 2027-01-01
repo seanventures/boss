@@ -1,0 +1,13 @@
+# A customer's configuration overlay for the hello pack: the ONLY way a customer customizes a
+# Solution Pack (they never fork). Every section/key must be declared by the pack's
+# overlay_schema in boss-pack.yaml; anything else is refused.
+roles:
+  checker_role: desk-supervisor
+limits:
+  bulk_send_limit_usd: 25
+branding:
+  product_name: Front Desk Greetings
+rules:
+  maker_checker_enabled: true
+integrations:
+  mailer_from_address: frontdesk@hello-pack.example
