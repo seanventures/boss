@@ -110,8 +110,10 @@ function route() {
   const parts = (location.hash || (isCustomer() ? "#/mine" : "#/queue")).slice(2).split("/");
   nav();
   const main = $("main");
-  const view = { queue: viewQueue, mine: viewQueue, approvals: viewApprovals, new: viewIntake,
-                 d: viewDispute, audit: viewAudit }[parts[0]] || viewQueue;
+  // A Map, not an object lookup: a hash like "#/constructor" must never pick a prototype member.
+  const views = new Map([["queue", viewQueue], ["mine", viewQueue], ["approvals", viewApprovals],
+                         ["new", viewIntake], ["d", viewDispute], ["audit", viewAudit]]);
+  const view = views.get(parts[0].split("?")[0]) || viewQueue;
   main.replaceChildren(h("p", { class: "muted" }, "Loading…"));
   view(main, parts.slice(1)).catch((e) => main.replaceChildren(h("div", { class: "panel" }, e.message)));
 }
