@@ -110,7 +110,7 @@ probe="$(counter)"
 [[ "$probe" -ge 1 ]] || { echo "airgap-install: the counter did not see a deliberate outbound probe; the check would prove nothing" >&2; exit 1; }
 in_machine sh -c 'iptables -w -Z OUTPUT && iptables -w -Z DOCKER-USER && ip6tables -w -Z OUTPUT && ip6tables -w -Z FORWARD'
 # What tried to leave, for the report: each packet's source, destination and, for DNS, the name.
-docker exec -d "$NAME" sh -c "tcpdump -i any -n -l -s 512 udp port 53 or tcp port 53 > /work/outbound.txt 2>/work/tcpdump.err"
+docker exec -d "$NAME" sh -c "tcpdump -i any -n -l -s 512 -e udp port 53 or tcp port 53 > /work/outbound.txt 2>/work/tcpdump.err"
 echo "   a deliberate probe was counted and refused; counter reset to 0"
 
 echo "== 3. inside: import the bundle, clone the source, install offline"
@@ -133,6 +133,8 @@ if [[ "$attempts" -ne 0 ]]; then
   echo "airgap-install: $attempts packet(s) tried to leave the boundary during the install:" >&2
   echo "Every DNS question asked in the machine (tcpdump on all interfaces):" >&2
   in_machine sh -c 'grep -oE "A{1,4}\\? [^ ]+" /work/outbound.txt | sort | uniq -c | sort -rn | head -60' >&2 || true
+  echo "Each question with the address that asked it (interface, source > resolver):" >&2
+  in_machine sh -c 'grep -E "A{1,4}\\? [^ ]*[a-z][^ ]*\\.[a-z]" /work/outbound.txt | head -20' >&2 || true
   echo "The first time each name was asked (UTC; correlate with the api log):" >&2
   in_machine sh -c 'grep -E "A{1,4}\\? " /work/outbound.txt | sed -E "s/^([0-9:.]+) .*A{1,4}\\? ([^ ]+).*/\\1 \\2/" | sort -k2,2 -u | sort' >&2 || true
   echo "The kernel's log of each counted packet (SRC, DST, PROTO, DPT):" >&2
