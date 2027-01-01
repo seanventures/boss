@@ -266,6 +266,13 @@ P1:
     - engine/tests/templates/test_one_connector_policy.py
     - engine/tests/templates/test_a_large_template_reaches_the_build_whole.py
     - engine/tests/ticket_connectors/test_ticket_conformance.py
+    # Pack connectors (G12): the contract/registry conformance suite over every registered
+    # mock, seeded determinism, the vault-ref-only rule, screening scores, dispute deadlines
+    - engine/tests/pack_connectors/test_pack_connector_conformance.py
+    - engine/tests/pack_connectors/test_pack_connector_determinism.py
+    - engine/tests/pack_connectors/test_a_raw_secret_in_connector_config_is_refused.py
+    - engine/tests/pack_connectors/test_screening_scores_rank_sanely.py
+    - engine/tests/pack_connectors/test_card_dispute_deadlines.py
     - engine/tests/docs_connectors/test_confluence_grants.py
     - engine/tests/infra_plugins/test_platform_harness_on_official_plugins.py
     # What the onboarding-chain journey found (tests/e2e/gate/onboarding_chain.py).
