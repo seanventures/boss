@@ -1473,6 +1473,10 @@ BOSS_UPSTREAM_NO_PROXY=${BOSS_UPSTREAM_NO_PROXY:-}
 BOSS_EGRESS_CONNECT_ALLOW=${BOSS_EGRESS_CONNECT_ALLOW:-}
 BOSS_EGRESS_CONNECT_DEFAULTS=${BOSS_EGRESS_CONNECT_DEFAULTS:-}
 BOSS_EGRESS_PRIVATE_ALLOW=${BOSS_EGRESS_PRIVATE_ALLOW:-}
+# "Nothing leaves" as a setting (docs/enterprise/AIR-GAPPED-INSTALL.md): written only when
+# exported for this run, so a value already in .env is never blanked.
+${BOSS_TELEMETRY:+BOSS_TELEMETRY=${BOSS_TELEMETRY}}
+${DO_NOT_TRACK:+DO_NOT_TRACK=${DO_NOT_TRACK}}
 # The Docker context this install was made with (Colima, a remote engine); \`boss\` uses it.
 BOSS_DOCKER_CONTEXT=${BOSS_DOCKER_CONTEXT:-}
 # ---- end enterprise network
@@ -2547,7 +2551,9 @@ fi
 # release now (SHA-256 checked against SHA256SUMS; build attestation verified with gh when gh is
 # available). BOSS_METATRON_RELEASE_URL points it at a mirror; BOSS_METATRON_SKIP_INSTALL=1 skips
 # it. Best effort: `boss metatron` installs it on first use when this did not.
-if [[ -z "${BOSS_METATRON_SKIP_INSTALL:-}" && -f "$INSTALL_DIR/metatron/scripts/install-metatron.sh" ]]; then
+# An offline install (BOSS_PRELOADED_IMAGES=1) downloads nothing: the terminal installs on first use.
+if [[ -z "${BOSS_METATRON_SKIP_INSTALL:-}" && "${BOSS_PRELOADED_IMAGES:-0}" != 1 &&
+      -f "$INSTALL_DIR/metatron/scripts/install-metatron.sh" ]]; then
   bash "$INSTALL_DIR/metatron/scripts/install-metatron.sh" \
     --bin-dir "${BOSS_METATRON_BIN_DIR:-$INSTALL_DIR/bin}" </dev/null ||
     echo "Metatron was not installed now; it installs on first use of: ${B:-bash $INSTALL_DIR/scripts/install/boss.sh} metatron" >&2

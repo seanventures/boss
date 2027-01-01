@@ -1,0 +1,236 @@
+# The reference deployments, INSTALLED from their docs on clean machines (Phase 6 exit,
+# docs/deploy/README.md). The offline checks (lint, render, kubeconform) are ci.yml's `deploy` job;
+# this workflow installs for real:
+#
+#   images   BOSS's images built from this commit (the installer's Dockerfiles; no Java or Go
+#            toolchains, as e2e-nightly), saved as one artifact the two installs share.
+#   kind     a fresh kind cluster: helm install with the smallest profile (values-size-8gb.yaml),
+#            every pod ready, the API's /health through a port-forward, helm uninstall
+#            (deploy/e2e/kind-install.sh).
+#   airgap   the export on this (connected) runner, then the documented offline install
+#            (BOSS_PRELOADED_IMAGES=1 ./install.sh) on a Docker-in-Docker machine attached only to
+#            a `docker network create --internal` network, DNS pointed at nobody and every packet
+#            for the outside counted: it must come up healthy with ZERO outbound attempts
+#            (deploy/e2e/airgap-install.sh).
+#
+# No model (nothing here runs an agent; the scripted engine is the only engine any step could
+# use) and no secret: every credential is generated inside the job and never printed.
+# Longer than a PR check should be (the image build is most of it), so: nightly, on demand, and on
+# pull requests and pushes to main that change the deployments.
+name: deploy-e2e
+
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - deploy/**
+      - docs/deploy/**
+      - scripts/install/preloaded_images.py
+      - .github/workflows/deploy-e2e.yml
+  pull_request:
+    paths:
+      - deploy/**
+      - docs/deploy/**
+      - scripts/install/preloaded_images.py
+      - .github/workflows/deploy-e2e.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  KIND_VERSION: v0.27.0
+  KIND_SHA256: a6875aaea358acf0ac07786b1a6755d08fd640f4c79b7a2e46681cc13f49a04b
+  KUBECTL_VERSION: v1.32.2
+  KUBECTL_SHA256: 4f6a959dcc5b702135f8354cc7109b542a2933c46b808b248a214c1f69f817ea
+  HELM_VERSION: v3.16.4
+  HELM_SHA256: fc307327959aa38ed8f9f7e66d45492bb022a66c3e5da6063958254b9767d179
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Room for the images
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / /mnt
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: The release (the chart's appVersion tags BOSS's images)
+        id: v
+        run: echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
+      - name: Build boss-community-api
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          file: Dockerfile.community
+          target: api
+          build-args: |
+            BOSS_TOOLCHAINS=none
+            BOSS_SOURCE_SHA=${{ github.sha }}
+          tags: |
+            boss-community-api:boss-community
+            boss-community-api:${{ steps.v.outputs.version }}
+          load: true
+          cache-from: type=gha,scope=deploy-e2e-api
+          cache-to: type=gha,mode=max,scope=deploy-e2e-api
+      - name: Build boss-community-worker
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          file: Dockerfile.community
+          target: worker
+          build-args: |
+            BOSS_TOOLCHAINS=none
+            BOSS_SOURCE_SHA=${{ github.sha }}
+          tags: |
+            boss-community-worker:boss-community
+            boss-community-worker:${{ steps.v.outputs.version }}
+          load: true
+          cache-from: type=gha,scope=deploy-e2e-worker
+          cache-to: type=gha,mode=max,scope=deploy-e2e-worker
+      - name: Build boss-community-egress
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          file: Dockerfile.community
+          target: egress
+          build-args: |
+            BOSS_TOOLCHAINS=none
+            BOSS_SOURCE_SHA=${{ github.sha }}
+          tags: |
+            boss-community-egress:boss-community
+            boss-community-egress:${{ steps.v.outputs.version }}
+          load: true
+          cache-from: type=gha,scope=deploy-e2e-egress
+          cache-to: type=gha,mode=max,scope=deploy-e2e-egress
+      - name: Build boss-community-mcp-tools
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          file: Dockerfile.community
+          target: mcp-tools
+          build-args: |
+            BOSS_TOOLCHAINS=none
+            BOSS_SOURCE_SHA=${{ github.sha }}
+          tags: |
+            boss-community-mcp-tools:boss-community
+            boss-community-mcp-tools:${{ steps.v.outputs.version }}
+          load: true
+          cache-from: type=gha,scope=deploy-e2e-mcp-tools
+          cache-to: type=gha,mode=max,scope=deploy-e2e-mcp-tools
+      - name: Build boss-community-web
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          file: Dockerfile.community
+          target: web
+          build-args: |
+            BOSS_TOOLCHAINS=none
+            BOSS_SOURCE_SHA=${{ github.sha }}
+            NEXT_PUBLIC_BOSS_API_URL=http://127.0.0.1:8000
+          tags: |
+            boss-community-web:boss-community
+            boss-community-web:${{ steps.v.outputs.version }}
+          load: true
+          cache-from: type=gha,scope=deploy-e2e-web
+          cache-to: type=gha,mode=max,scope=deploy-e2e-web
+      - name: Build boss-community-db
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: scripts/install
+          file: scripts/install/db-image/Dockerfile
+          tags: boss-community-db:pg16.16-vector0.8.1-age1.6.0
+          load: true
+          cache-from: type=gha,scope=deploy-e2e-db
+          cache-to: type=gha,mode=max,scope=deploy-e2e-db
+      - name: Save them
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          refs=()
+          for n in api worker egress mcp-tools web; do refs+=("boss-community-$n:boss-community" "boss-community-$n:$version"); done
+          refs+=(boss-community-db:pg16.16-vector0.8.1-age1.6.0)
+          sudo mkdir -p /mnt/out && sudo chown "$USER" /mnt/out
+          docker save "${refs[@]}" | zstd -T0 -3 -q -o /mnt/out/boss-images.tar.zst
+          ls -la /mnt/out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: boss-images
+          path: /mnt/out/boss-images.tar.zst
+          compression-level: 0
+          retention-days: 1
+
+  kind:
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Room for the images
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: boss-images
+          path: ${{ runner.temp }}/images
+      - name: kind, kubectl and helm (pinned, checksum-verified)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin" && cd "$RUNNER_TEMP"
+          curl -fsSLo bin/kind "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          echo "${KIND_SHA256}  bin/kind" | sha256sum -c -
+          curl -fsSLo bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          echo "${KUBECTL_SHA256}  bin/kubectl" | sha256sum -c -
+          curl -fsSLo helm.tgz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM_SHA256}  helm.tgz" | sha256sum -c -
+          tar xzf helm.tgz && mv linux-amd64/helm bin/helm
+          chmod +x bin/*
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Unpack the images
+        run: zstd -d -q --rm "$RUNNER_TEMP/images/boss-images.tar.zst" -o "$RUNNER_TEMP/images/boss-images.tar"
+      - name: Install the chart on kind (smallest profile), every pod ready, /health, uninstall
+        timeout-minutes: 30
+        run: bash deploy/e2e/kind-install.sh --images "$RUNNER_TEMP/images/boss-images.tar"
+
+  airgap:
+    needs: images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          # The source bundle carried across the gap is this checkout (git bundle of HEAD).
+          fetch-depth: 0
+      - name: Room for the images
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo mkdir -p /mnt/airgap && sudo chown "$USER" /mnt/airgap
+          df -h / /mnt
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: boss-images
+          path: /mnt/airgap/images
+      - name: "The connected side: load the built images, export the bundle"
+        run: |
+          set -euo pipefail
+          zstd -d -q --stdout /mnt/airgap/images/boss-images.tar.zst | docker load
+          rm -rf /mnt/airgap/images
+          bash deploy/airgap/export-images.sh --out /mnt/airgap/bundle --only-core --source
+          ls -la /mnt/airgap/bundle
+          # Free the connected side's copies: only the bundle crosses the gap.
+          docker image prune -af >/dev/null
+      - name: The offline install on an --internal network, zero outbound attempts
+        timeout-minutes: 40
+        run: bash deploy/e2e/airgap-install.sh --bundle /mnt/airgap/bundle --work /mnt/airgap/machine

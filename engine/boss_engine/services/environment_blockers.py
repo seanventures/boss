@@ -56,6 +56,7 @@ import os
 import re
 import shutil
 import socket
+from urllib.parse import urlsplit
 import threading
 import time
 from dataclasses import asdict, dataclass, field
@@ -171,9 +172,31 @@ def _connect_name(name: Optional[str]) -> Optional[str]:
     return _ENGINES.get(str(name or ""), ("", None))[1]
 
 
+def readings_host() -> str:
+    """The host the background readings probe for network and DNS; "" for none.
+
+    BOSS_EGRESS_PROBE_HOST names it ("off" or "none": no probe). Otherwise the install's own Git
+    host (BOSS_GITHUB_API_URL, BOSS_GITLAB_BASE_URL) when it has one: that is what its builds
+    reach. Otherwise api.github.com, UNLESS the fence admits only the hosts the install lists
+    (BOSS_EGRESS_CONNECT_DEFAULTS=off, the air-gapped setting): then no public host is probed,
+    because the install reaches none. An air-gapped install probed api.github.com every 10 s
+    (deploy-e2e, 2027-01-01)."""
+    named = (os.environ.get("BOSS_EGRESS_PROBE_HOST") or "").strip()
+    if named:
+        return "" if named.lower() in ("off", "none", "0") else named
+    for key in ("BOSS_GITHUB_API_URL", "BOSS_GITLAB_BASE_URL"):
+        value = (os.environ.get(key) or "").strip()
+        if value:
+            host = urlsplit(value if "://" in value else f"https://{value}").hostname
+            if host:
+                return host
+    if (os.environ.get("BOSS_EGRESS_CONNECT_DEFAULTS") or "").strip().lower() in ("off", "0", "false"):
+        return ""
+    return DEFAULT_EGRESS_HOST
+
+
 def egress_host(name: Optional[str] = None) -> str:
-    return (_PROVIDER_HOSTS.get(str(name or ""))
-            or os.environ.get("BOSS_EGRESS_PROBE_HOST") or DEFAULT_EGRESS_HOST)
+    return _PROVIDER_HOSTS.get(str(name or "")) or readings_host() or DEFAULT_EGRESS_HOST
 
 
 _HOST = re.compile(r"(?<![\w@.-])(?:https?://)?((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
@@ -695,10 +718,12 @@ def refresh_readings(engine: Any, probes: Optional[Mapping[str, Probe]] = None) 
     """Probe the egress host's network and DNS and the free disk (outside any transaction), then
     store the readings for `readings_confirm`."""
     probes = probes if probes is not None else PROBES
-    host = egress_host()
+    host = readings_host()
     out: dict[str, Any] = {}
-    for cause, entry in ((NETWORK_DOWN, {"target": host}), (DNS, {"target": host}),
-                         (DISK_FULL, {})):
+    # No host to probe (an install that reaches no public host): no network or DNS reading, so
+    # readings_confirm believes nothing about them; the disk is still read.
+    checks = ((NETWORK_DOWN, {"target": host}), (DNS, {"target": host})) if host else ()
+    for cause, entry in (*checks, (DISK_FULL, {})):
         try:
             ok = bool(probes[cause](entry))
         except Exception:  # noqa: BLE001

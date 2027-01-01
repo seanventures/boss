@@ -1,0 +1,21 @@
+# CI only (deploy/e2e/kind-install.sh, workflow deploy-e2e): the chart on a one-node kind cluster,
+# layered on values-size-8gb.yaml (the smallest profile). Everything here is what a one-node
+# cluster with kind's default storage (local-path, ReadWriteOnce) needs; nothing weakens the
+# chart's defaults (NetworkPolicies stay on, credentials stay Secret references).
+postgres:
+  enabled: true
+externalPostgres:
+  host: boss-postgres
+  sslMode: disable
+  # The api migrates the fresh database as its owner and creates the boss_app role.
+  existingSecretOwnerUrlKey: owner-url
+sharedVolumes:
+  # One node: ReadWriteOnce volumes are shared by the pods on it.
+  accessMode: ReadWriteOnce
+objectStorage:
+  enabled: false
+image:
+  api:
+    pullPolicy: Never
+  worker:
+    pullPolicy: Never
