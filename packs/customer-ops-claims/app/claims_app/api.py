@@ -15,7 +15,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
-import secrets
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -118,6 +117,39 @@ def sandbox_clock(store):
     return now
 
 
+class ConfigurationError(RuntimeError):
+    pass
+
+
+MIN_SECRET_LENGTH = 32
+
+
+def load_session_secret(given: Optional[str] = None) -> bytes:
+    """THE session signing key. Every worker and every restart must share it, or a session
+    signed by one process is refused by the next: it comes from configuration, never from a
+    per-process random value. Sources, first found wins:
+      * CLAIMS_SESSION_SECRET       the value (BOSS resolves a vault ref into it);
+      * CLAIMS_SESSION_SECRET_FILE  a file holding it (a mounted secret; the sandbox preview
+                                    generates one once and reuses it).
+    Without one, or with one shorter than 32 characters, the app refuses to start. The value is
+    never logged or echoed."""
+    value = given if given is not None else os.environ.get("CLAIMS_SESSION_SECRET", "")
+    if not value and os.environ.get("CLAIMS_SESSION_SECRET_FILE"):
+        try:
+            value = Path(os.environ["CLAIMS_SESSION_SECRET_FILE"]).read_text(
+                encoding="utf-8").strip()
+        except OSError:
+            raise ConfigurationError("CLAIMS_SESSION_SECRET_FILE cannot be read") from None
+    if not value:
+        raise ConfigurationError(
+            "no session secret: set CLAIMS_SESSION_SECRET (or CLAIMS_SESSION_SECRET_FILE); "
+            "the installer generates it once so every worker and restart shares it")
+    if len(value) < MIN_SECRET_LENGTH:
+        raise ConfigurationError(
+            f"the session secret must be at least {MIN_SECRET_LENGTH} characters")
+    return value.encode("utf-8")
+
+
 def create_app(service: Optional[ClaimsService] = None, *,
                session_secret: Optional[str] = None,
                portal_token: Optional[str] = None,
@@ -136,8 +168,7 @@ def create_app(service: Optional[ClaimsService] = None, *,
             from .synthetic import seed_store
             seed_store(service)               # an in-memory sandbox starts with a desk of work
         service.clock = sandbox_clock(store)
-    secret = (session_secret or os.environ.get("CLAIMS_SESSION_SECRET")
-              or secrets.token_hex(32)).encode()
+    secret = load_session_secret(session_secret)
     portal_secret = portal_token if portal_token is not None else \
         os.environ.get("CLAIMS_PORTAL_TOKEN", "")
     demo = demo_login if demo_login is not None else os.environ.get("CLAIMS_DEMO_LOGIN") == "1"

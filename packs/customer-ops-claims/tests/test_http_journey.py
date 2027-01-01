@@ -118,3 +118,40 @@ def test_the_screens_are_served_with_a_strict_policy(client):
     assert client.get("/web/tests/screens.test.mjs").status_code == 404
     assert client.get("/healthz").json() == {"ok": True}
     assert client.get("/readyz").json()["ok"] is True
+
+
+def test_a_session_from_one_instance_is_accepted_by_another(service, monkeypatch):
+    """Two workers (or a restart) share the configured secret: a session one signs, the
+    other accepts. A different secret refuses it."""
+    monkeypatch.setenv("CLAIMS_SESSION_SECRET", "shared-secret-for-two-workers-0123456789")
+    first = TestClient(create_app(service, portal_token="p", demo_login=True))
+    second = TestClient(create_app(service, portal_token="p", demo_login=True))
+    token = first.post("/api/session", json={"staff_id": "stf_adjuster_1"}).json()["token"]
+    headers = {"Authorization": "Bearer " + token}
+    assert second.get("/api/me", headers=headers).json()["id"] == "stf_adjuster_1"
+    other = TestClient(create_app(service, session_secret="a-different-secret-0123456789abcdef",
+                                  portal_token="p", demo_login=True))
+    assert other.get("/api/me", headers=headers).status_code == 401
+
+
+def test_the_secret_can_come_from_a_mounted_file(service, monkeypatch, tmp_path):
+    monkeypatch.delenv("CLAIMS_SESSION_SECRET", raising=False)
+    path = tmp_path / "session-secret"
+    path.write_text("file-secret-0123456789abcdef0123456789\n")
+    monkeypatch.setenv("CLAIMS_SESSION_SECRET_FILE", str(path))
+    from claims_app.api import load_session_secret
+    assert load_session_secret() == b"file-secret-0123456789abcdef0123456789"
+
+
+@pytest.mark.parametrize("value", [None, "", "too-short"])
+def test_the_app_refuses_to_start_without_a_real_secret(service, monkeypatch, value):
+    from claims_app.api import ConfigurationError
+    monkeypatch.delenv("CLAIMS_SESSION_SECRET_FILE", raising=False)
+    if value is None:
+        monkeypatch.delenv("CLAIMS_SESSION_SECRET", raising=False)
+    else:
+        monkeypatch.setenv("CLAIMS_SESSION_SECRET", value)
+    with pytest.raises(ConfigurationError) as refused:
+        create_app(service, portal_token="p", demo_login=True)
+    if value:
+        assert value not in str(refused.value)

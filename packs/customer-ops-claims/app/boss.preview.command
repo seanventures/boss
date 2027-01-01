@@ -14,6 +14,18 @@ if [ "$CLAIMS_SANDBOX" = "1" ]; then
   # Sandbox only (synthetic data): a known portal credential so the shared portal can connect.
   export CLAIMS_PORTAL_TOKEN="${CLAIMS_PORTAL_TOKEN:-sandbox-portal-token}"
 fi
+if [ -z "${CLAIMS_SESSION_SECRET:-}" ] && [ -z "${CLAIMS_SESSION_SECRET_FILE:-}" ]; then
+  if [ "$CLAIMS_SANDBOX" = "1" ]; then
+    # Sandbox only: generate the signing key ONCE and reuse it, so restarts and workers share
+    # it. A real install passes CLAIMS_SESSION_SECRET from the vault (the installer makes it).
+    STATE="${CLAIMS_STATE_DIR:-$PWD/.claims-state}"
+    mkdir -p "$STATE"
+    if [ ! -s "$STATE/session-secret" ]; then
+      (umask 077; python3 -c 'import secrets; print(secrets.token_hex(32))' > "$STATE/session-secret")
+    fi
+    export CLAIMS_SESSION_SECRET_FILE="$STATE/session-secret"
+  fi
+fi
 if [ -n "${DATABASE_URL:-}" ]; then
   python3 -m claims_app.seed
 fi
