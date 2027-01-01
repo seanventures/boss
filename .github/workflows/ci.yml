@@ -139,6 +139,13 @@ jobs:
         run: |
           pnpm --filter @boss/api-client test
           (cd packages/create-boss && node --test)
+      # The Case Management pack's web app: its own type check and component suite, on the
+      # web job's node_modules (no second install; packs/case-management/app/web/vitest.config.mjs).
+      - name: The case-management pack web app
+        if: always()
+        run: |
+          apps/web/node_modules/.bin/tsc -p packs/case-management/app/web/tsconfig.json
+          apps/web/node_modules/.bin/vitest run --root packs/case-management/app/web
 
   go:
     runs-on: ubuntu-latest

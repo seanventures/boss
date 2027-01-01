@@ -24,6 +24,10 @@ elsewhere:
     job: .github/workflows/ci.yml
     runs: cd packages/create-boss && node --test
     why: "the create-boss installer's node:test suite, in the web job"
+  - path: packs/case-management/app/web/
+    job: .github/workflows/ci.yml
+    runs: apps/web/node_modules/.bin/vitest run --root packs/case-management/app/web
+    why: "the Case Management pack web app's component suite (vitest, happy-dom), in the web job on apps/web's node_modules"
   - path: services/sandbox-service/
     job: .github/workflows/ci.yml
     runs: make go-test
