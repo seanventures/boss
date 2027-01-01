@@ -15,6 +15,18 @@ kinds:
     label: Clause
     color: "#8a6bff"
     attrs: [document_id, section, text, citation, url]
+  # Phase 3 (regulatory change to controls): the obligation register. One rulebook_version per
+  # ingested version of a rulebook, and one obligation per duty it states (services/regulatory).
+  - id: rulebook_version
+    layer: domain
+    label: Rulebook version
+    color: "#6d4aff"
+    attrs: [rulebook_id, version, title, regulator, effective_date, status, source_format, source_sha256]
+  - id: obligation
+    layer: domain
+    label: Obligation
+    color: "#8a6bff"
+    attrs: [rulebook_id, version, key, section, type, applies_to, effective_date, status, data_classes]
   - id: regulation
     layer: domain
     label: Regulation
