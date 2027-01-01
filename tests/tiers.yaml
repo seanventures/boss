@@ -206,6 +206,11 @@ P0:
     - packs/case-management/tests/test_case_mgmt_pack_manifest.py
     - packs/case-management/tests/test_case_mgmt_ingest_and_queues.py
     - packs/case-management/tests/test_case_mgmt_audit_views_api.py
+    # Case Management pack, case-decisions: the maker-checker invariants (an exhaustive sweep of
+    # approver orders), and the stream wired into CaseCore (the Decision record's own four-eyes
+    # check, the SAR gates, the evidence pack built at every closure and verified offline)
+    - packs/case-management/tests/test_case_decisions_maker_checker.py
+    - packs/case-management/tests/test_case_decisions_with_core.py
     # A manifest section kept in its own file (ops: {include: ops/ops.yaml}): read from the
     # pack, a missing file is a warning, an escaping path or a sha256 mismatch is an error
     - engine/tests/packs/test_pack_section_include.py
@@ -454,6 +459,12 @@ P1:
     - engine/tests/packs/test_pack_manifest_validates.py
     - engine/tests/packs/test_pack_integrity.py
     - engine/tests/packs/test_pack_overlay_merge.py
+    # Case Management pack, case-decisions: approval limits by role from the overlay, SAR/STR
+    # from a generated draft, evidence-pack integrity (every tamper caught), retention + legal
+    # hold, controls.yaml, the auditor export, and case events in the BOSS signed bundle
+    - packs/case-management/tests/test_case_decisions_limits.py
+    - packs/case-management/tests/test_case_decisions_sar_and_evidence.py
+    - packs/case-management/tests/test_case_decisions_records.py
     # The shared customer portal (packs/shared/customer-portal, p4-portal #672): its overlay keys
     # embed into a pack manifest, and its Postgres store's real SQL passes the store contract
     - engine/tests/packs/test_customer_portal_overlay_fragment.py
