@@ -43331,6 +43331,120 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/projects/{project_id}/workflows/{workflow_key}/export:
+    get:
+      tags:
+      - workflows
+      summary: Export Workflow
+      description: The workflow as a portable document. Never a secret value, never a user id.
+      operationId: get_v1_projects_project_id_workflows_workflow_key_export_cb76326f
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: workflow_key
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workflow Key
+      - name: actor
+        in: query
+        required: false
+        schema:
+          type: string
+          default: console
+          title: Actor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Export Workflow V1 Projects  Project Id  Workflows  Workflow Key  Export
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/projects/{project_id}/workflows/import/preview:
+    post:
+      tags:
+      - workflows
+      summary: Preview Workflow Import
+      description: What this install is missing for the document, before anything is written.
+      operationId: post_v1_projects_project_id_workflows_import_preview_2f94cd32
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/apps__api__app__routers__workflow_io__ImportBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Preview Workflow Import V1 Projects  Project Id  Workflows Import Preview
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/projects/{project_id}/workflows/import:
+    post:
+      tags:
+      - workflows
+      summary: Import Workflow
+      description: Apply the document. Importing the same document twice yields one workflow, unchanged.
+      operationId: post_v1_projects_project_id_workflows_import_befb31db
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/apps__api__app__routers__workflow_io__ImportBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Import Workflow V1 Projects  Project Id  Workflows Import Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/changes/{project_id}/{number}/validation:
     get:
       tags:
@@ -144160,6 +144274,21 @@ components:
       required:
       - project_id
       title: Body
+    apps__api__app__routers__workflow_io__ImportBody:
+      properties:
+        actor:
+          type: string
+          maxLength: 120
+          title: Actor
+          default: console
+        document:
+          additionalProperties: true
+          type: object
+          title: Document
+      type: object
+      required:
+      - document
+      title: ImportBody
     apps__api__app__routers__workflow_test_runs__RerunBody:
       properties:
         project_id:
