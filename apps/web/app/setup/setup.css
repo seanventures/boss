@@ -842,7 +842,7 @@ button.su-chip[aria-checked="true"] { color: var(--accent); border-color: var(--
 .su-models-block #su-claude-token > .su-row-label { flex: 0 0 auto; padding-top: 3px; }
 .su-models-block #su-claude-token > .su-row-label,
 .su-models-block #su-claude-token > .su-row-label * {
-  font: 400 0.8125rem/1.4 var(--sans); letter-spacing: normal; text-transform: none; color: var(--faint);
+  font: 400 var(--fs-ui)/1.4 var(--sans); letter-spacing: normal; text-transform: none; color: var(--faint);
 }
 .su-models-block #su-claude-token > .su-row-body { flex: 1 1 360px; min-width: 0; }
 #su-claude-token .su-claude-token-field { flex: 1 1 240px; min-width: 0; }

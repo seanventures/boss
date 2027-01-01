@@ -13,6 +13,7 @@
 import React, { useState } from "react";
 
 import { GatedButton } from "../../components/gated";
+import { formatDate } from "../../lib/datetime";
 import { SetupFailure, setupWrite } from "../../lib/setup-client";
 import type { ClaudeToken, SetupView } from "../../lib/setup-types";
 import { SectionLabel } from "../section-label";
@@ -26,10 +27,8 @@ const TIP = "A Claude subscription token from `claude setup-token`. Stored in BO
 const LOOKS_LIKE_TOKEN = /^sk-ant-oat\d{2}-[A-Za-z0-9_-]{40,}$/;
 
 function expiryWords(token: ClaudeToken): string {
-  if (!token.expires_at) return "Expiry not known";
-  const when = new Date(token.expires_at);
-  if (Number.isNaN(when.getTime())) return "Expiry not known";
-  return `Until ${when.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}`;
+  const day = formatDate(token.expires_at, "");
+  return day ? `Until ${day}` : "Expiry not known";
 }
 
 function StateLine({ token }: { token: ClaudeToken }) {
