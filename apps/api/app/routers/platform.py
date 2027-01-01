@@ -358,6 +358,11 @@ def mount_platform_routers(app: FastAPI) -> None:
     from .portability import router as portability_router
 
     app.include_router(portability_router)
+    # G2 — one workflow as a portable boss-workflow.v1 document (roles by key, secrets as
+    # vault ref names, checksum; import preview, idempotent import)
+    from .workflow_io import router as workflow_io_router
+
+    app.include_router(workflow_io_router)
     # Validation and review (SPEC docs/design/validation-review §3): overrides + re-runs
     from .validation_review import router as validation_review_router
 
@@ -634,3 +639,10 @@ def mount_platform_routers(app: FastAPI) -> None:
     from .reg_change import router as reg_change_router
 
     app.include_router(reg_change_router)
+
+    # Solution Packs (G1): the boss-pack.yaml install surface — install, upgrade (3-way overlay
+    # merge with reported conflicts), uninstall with a retention choice (docs/packs/FORMAT.md).
+    # Unguarded import: a tampered pack's refusal rules live behind it.
+    from .solution_packs import router as solution_packs_router
+
+    app.include_router(solution_packs_router)

@@ -19692,6 +19692,28 @@ CREATE TABLE IF NOT EXISTS reg_change_evidence (
 );
 CREATE INDEX IF NOT EXISTS idx_reg_change_evidence_obligation
   ON reg_change_evidence(project_id, obligation_id);
+-- Solution Pack installs (G1, docs/packs/FORMAT.md): one row per (project, pack). The sealed
+-- manifest, the customer's configuration overlay and the last upgrade's reported conflicts live
+-- on the row, so an upgrade can 3-way merge (base pack, new pack, overlay) and never silently
+-- drop a customization. Uninstall with retention 'keep' keeps the row (status 'uninstalled');
+-- 'purge' deletes it — the audit event in `events` stays either way.
+CREATE TABLE IF NOT EXISTS solution_pack_installs (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  pack_id TEXT NOT NULL,
+  pack_version TEXT NOT NULL,
+  manifest JSONB NOT NULL DEFAULT '{}'::jsonb,
+  overlay JSONB NOT NULL DEFAULT '{}'::jsonb,
+  checksum TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'installed',
+  conflicts JSONB NOT NULL DEFAULT '[]'::jsonb,
+  installed_by TEXT NOT NULL,
+  installed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(project_id, pack_id)
+);
+CREATE INDEX IF NOT EXISTS idx_solution_pack_installs_project
+  ON solution_pack_installs(project_id, status);
 
 -- ── THE BACKUP ROLE RUNS NO SECURITY DEFINER FUNCTION (keep this block LAST) ─────────────────────
 -- boss_backup (engine/boss_engine/db_roles.py) dumps the database: it reads every row (BYPASSRLS,
