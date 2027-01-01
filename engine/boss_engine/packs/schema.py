@@ -104,6 +104,31 @@ MANIFEST_SCHEMA: dict[str, Any] = {
                         "health_path": {"type": "string"},
                     },
                 },
+                # The pack's web apps, for the central viewport check (scripts/pack_viewport.py,
+                # .github/workflows/pack-viewport.yml). Optional: a `web/` folder is found
+                # without it; an entry only adds what the check cannot infer — the mock-mode
+                # env, a start command, routes, and values for dynamic route segments.
+                "web": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["path"],
+                        "properties": {
+                            "path": _NONEMPTY,
+                            "start_command": _NONEMPTY,
+                            "ready_path": {"type": "string", "pattern": "^/"},
+                            "env": {"type": "object", "additionalProperties": {"type": "string"}},
+                            "routes": {
+                                "type": "array",
+                                "items": {"type": "string", "pattern": "^/"},
+                            },
+                            "params": {
+                                "type": "object", "additionalProperties": {"type": "string"},
+                            },
+                        },
+                    },
+                },
             },
         },
         # ---- domain model plus synthetic seed data ---------------------------------------
