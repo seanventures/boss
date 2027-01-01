@@ -8,7 +8,7 @@
  * citing the files it means (each opens in the code browser); or give it guidance and it says
  * where and how it will apply it, then "Applied" with what changed. A "thinking…" line shows while
  * it answers. The thread is the build's (lib/build-chat.ts), so everyone watching sees one
- * conversation, the header's Steer and Ask BOSS about this build included.
+ * conversation: the header's Steer and the dock's questions on a running build land here too.
  */
 import { ChatCircleDots, PaperPlaneRight, SpinnerGap } from "@phosphor-icons/react";
 import React, { useCallback, useEffect, useRef, useState } from "react";
