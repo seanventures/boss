@@ -110,7 +110,7 @@ probe="$(counter)"
 [[ "$probe" -ge 1 ]] || { echo "airgap-install: the counter did not see a deliberate outbound probe; the check would prove nothing" >&2; exit 1; }
 in_machine sh -c 'iptables -w -Z OUTPUT && iptables -w -Z DOCKER-USER && ip6tables -w -Z OUTPUT && ip6tables -w -Z FORWARD'
 # What tried to leave, for the report: each packet's source, destination and, for DNS, the name.
-docker exec -d "$NAME" sh -c "tcpdump -i $IFACE -n -l -s 512 not arp and not multicast and not ip6 multicast > /work/outbound.txt 2>/work/tcpdump.err"
+docker exec -d "$NAME" sh -c "tcpdump -i any -n -l -s 512 udp port 53 or tcp port 53 > /work/outbound.txt 2>/work/tcpdump.err"
 echo "   a deliberate probe was counted and refused; counter reset to 0"
 
 echo "== 3. inside: import the bundle, clone the source, install offline"
@@ -131,8 +131,8 @@ in_machine bash -c 'cd /work/boss-release && bash deploy/airgap/offline-check.sh
 attempts="$(counter)"
 if [[ "$attempts" -ne 0 ]]; then
   echo "airgap-install: $attempts packet(s) tried to leave the boundary during the install:" >&2
-  echo "What tried to leave (tcpdump on the boundary interface; DNS lines name the host asked for):" >&2
-  in_machine sh -c 'sort /work/outbound.txt | uniq -c | sort -rn | head -60' >&2 || true
+  echo "Every DNS question asked in the machine (tcpdump on all interfaces):" >&2
+  in_machine sh -c 'grep -oE "A{1,4}\\? [^ ]+" /work/outbound.txt | sort | uniq -c | sort -rn | head -60' >&2 || true
   echo "The kernel's log of each counted packet (SRC, DST, PROTO, DPT):" >&2
   { sudo -n dmesg 2>/dev/null || dmesg 2>/dev/null; } | grep -E "BOSS-OUT6? " | sed -E 's/.*(BOSS-OUT6? )/\1/' |
     grep -oE "BOSS-OUT6? |SRC=[^ ]+|DST=[^ ]+|PROTO=[^ ]+|DPT=[^ ]+" | paste -sd' ' | sed 's/BOSS-OUT/\nBOSS-OUT/g' |
