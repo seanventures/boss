@@ -103,3 +103,84 @@ boss.ai/budget-orange-allow-scale-up: {{ .Values.autoscaling.budgetGovernor.oran
 boss.ai/budget-concurrency-ceiling: {{ .Values.autoscaling.budgetGovernor.concurrencyCeiling | quote }}
 boss.ai/budget-enforcement-mode: {{ .Values.autoscaling.budgetGovernor.enforcementMode | quote }}
 {{- end }}
+
+{{/*
+THE BUILD SANDBOX (THREAT_MODEL R2). Every pod that can run a build (api, worker, version pools)
+carries the same boundary as Compose: the per-run uid sandbox (BOSS_SANDBOX_ISOLATION=required,
+the network fence enforced) inside a gVisor pod (runtimeClassName). Without it builds are
+REFUSED (SandboxUnavailable), never run as the control plane's uid. Turning any of it off needs
+an explicit, loudly named opt-out; anything else fails the render.
+*/}}
+{{- define "boss.sandboxCheck" -}}
+{{- $s := .Values.sandbox | default dict -}}
+{{- if $s.enabled -}}
+{{- if and (not $s.runtimeClassName) (not $s.allowSharedKernel) -}}
+{{- fail "sandbox.runtimeClassName is empty: builds would share the node's kernel. Install gVisor and set sandbox.runtimeClassName (default \"gvisor\"), or set sandbox.allowSharedKernel=true to run the per-run uid sandbox on the default runtime (the Compose boundary, no gVisor)." -}}
+{{- end -}}
+{{- if not (has (toString $s.network) (list "enforce" "required")) -}}
+{{- fail (printf "sandbox.network must be \"enforce\" or \"required\" (got %q). An unfenced build network needs sandbox.enabled=false with sandbox.allowUnsandboxedBuilds=true." (toString $s.network)) -}}
+{{- end -}}
+{{- range $comp := list "api" "worker" -}}
+{{- range $e := (index $.Values $comp "extraEnv") | default list -}}
+{{- if has $e.name (list "BOSS_SANDBOX_ISOLATION" "BOSS_SANDBOX_NETWORK" "BOSS_SANDBOX_HELPER") -}}
+{{- fail (printf "%s.extraEnv sets %s: the build sandbox is set by the `sandbox` values only (a per-pod override could fall back to running builds unisolated)." $comp $e.name) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- else if not $s.allowUnsandboxedBuilds -}}
+{{- fail "sandbox.enabled=false would run builds unsandboxed, as the control plane's uid with its secrets. Keep sandbox.enabled=true, or set sandbox.allowUnsandboxedBuilds=true to accept that explicitly (never with untrusted code)." -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The isolation mode the engine runs builds with: never `auto` (which falls back silently). */}}
+{{- define "boss.sandboxIsolation" -}}
+{{- if .Values.sandbox.enabled -}}required{{- else -}}off{{- end -}}
+{{- end -}}
+
+{{- define "boss.sandboxNetwork" -}}
+{{- if .Values.sandbox.enabled -}}{{ .Values.sandbox.network }}{{- else -}}off{{- end -}}
+{{- end -}}
+
+{{/* Pod-spec lines for a pod that can run builds. Call with (dict "root" $ "podSecurityContext" <component's>). */}}
+{{- define "boss.sandboxPodSpec" -}}
+{{- $root := .root -}}
+{{- if and $root.Values.sandbox.enabled $root.Values.sandbox.runtimeClassName }}
+runtimeClassName: {{ $root.Values.sandbox.runtimeClassName | quote }}
+{{- end }}
+securityContext:
+{{- if $root.Values.sandbox.enabled }}
+  {{- toYaml $root.Values.sandbox.podSecurityContext | nindent 2 }}
+{{- else }}
+  {{- toYaml .podSecurityContext | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/* Container securityContext for a container that can run builds. */}}
+{{- define "boss.sandboxContainerSecurityContext" -}}
+{{- $root := .root -}}
+{{- if $root.Values.sandbox.enabled -}}
+{{- toYaml $root.Values.sandbox.containerSecurityContext -}}
+{{- else -}}
+{{- toYaml .securityContext -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The sandbox's run and shim roots: writable, per pod. */}}
+{{- define "boss.sandboxVolumeMounts" -}}
+{{- if .Values.sandbox.enabled }}
+- name: sandbox-runs
+  mountPath: /var/lib/boss/sandboxes
+- name: sandbox-shim
+  mountPath: /run/boss-shim
+{{- end }}
+{{- end -}}
+
+{{- define "boss.sandboxVolumes" -}}
+{{- if .Values.sandbox.enabled }}
+- name: sandbox-runs
+  emptyDir: {}
+- name: sandbox-shim
+  emptyDir:
+    medium: Memory
+{{- end }}
+{{- end -}}

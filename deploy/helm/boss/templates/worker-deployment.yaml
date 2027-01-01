@@ -48,8 +48,7 @@ spec:
       {{- end }}
       # Graceful SIGTERM lease drain window so in-flight jobs hand back cleanly
       terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
-      securityContext:
-        {{- toYaml .Values.worker.podSecurityContext | nindent 8 }}
+      {{- include "boss.sandboxPodSpec" (dict "root" . "podSecurityContext" .Values.worker.podSecurityContext) | nindent 6 }}
       affinity:
         podAntiAffinity:
           {{- if eq .Values.worker.affinity.podAntiAffinity "hard" }}
@@ -74,7 +73,7 @@ spec:
           image: {{ include "boss.workerImage" . }}
           imagePullPolicy: {{ .Values.image.worker.pullPolicy }}
           securityContext:
-            {{- toYaml .Values.worker.securityContext | nindent 12 }}
+            {{- include "boss.sandboxContainerSecurityContext" (dict "root" . "securityContext" .Values.worker.securityContext) | nindent 12 }}
           envFrom:
             - configMapRef:
                 name: {{ include "boss.fullname" . }}-config
@@ -148,6 +147,7 @@ spec:
               mountPath: /var/lib/boss/workspace
             - name: tmp
               mountPath: /tmp
+            {{- include "boss.sandboxVolumeMounts" . | nindent 12 }}
       volumes:
         - name: master-key
           secret:
@@ -157,6 +157,7 @@ spec:
           emptyDir: {}
         - name: tmp
           emptyDir: {}
+        {{- include "boss.sandboxVolumes" . | nindent 8 }}
       {{- with .Values.worker.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

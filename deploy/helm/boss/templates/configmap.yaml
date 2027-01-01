@@ -5,6 +5,11 @@ metadata:
   labels:
     {{- include "boss.labels" . | nindent 4 }}
 data:
+  {{- include "boss.sandboxCheck" . }}
+  # The build sandbox (THREAT_MODEL R2, values `sandbox`): never `auto`, which would fall back to
+  # running a build as the control plane's uid when the helper is missing. `required` refuses it.
+  BOSS_SANDBOX_ISOLATION: {{ include "boss.sandboxIsolation" . | quote }}
+  BOSS_SANDBOX_NETWORK: {{ include "boss.sandboxNetwork" . | quote }}
   BOSS_DEPLOYMENT_PROFILE: {{ .Values.deploymentProfile | quote }}
   BOSS_SIZING_PROFILE: {{ .Values.sizingProfile | quote }}
   BOSS_CODE_VERSION: {{ include "boss.codeVersion" . | quote }}
