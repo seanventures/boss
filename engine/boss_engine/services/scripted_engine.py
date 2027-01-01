@@ -778,8 +778,21 @@ class ScriptedChatAdapter:
     model = MODEL
 
     def create_text_response(self, prompt: str, system: str = "",
-                             model: Optional[str] = None) -> tuple[str, str, dict[str, Any]]:
-        del system, model
+                             model: Optional[str] = None, *,
+                             system_prompt: Optional[str] = None) -> tuple[str, str, dict[str, Any]]:
+        # THE ENGINE CONTRACT'S TEXT CALL is `create_text_response(prompt, system_prompt=...)`
+        # (kernel.TextEngine, every meeting seat): accepted under both names.
+        system = system_prompt if system_prompt is not None else system
+        del model
+        # A PANEL (meeting_service / meeting_discussion): the seats, the facilitator, the answer
+        # to the person and the PRD, played deterministically beside the code that asks.
+        from .meeting_discussion import scripted_reply as meeting_reply
+
+        said = meeting_reply(prompt or "", system or "")
+        if said is not None:
+            return (f"scripted-{uuid.uuid4().hex[:12]}", said,
+                    {"model": MODEL, "input_tokens": len(prompt or "") // 4,
+                     "output_tokens": len(said) // 4, "cost_usd_micros": 0})
         if "OPERATION VIGIL" in (prompt or ""):
             # OPERATION VIGIL's agents (vigil/agents.py): the validator, the root-cause agent
             # and the health-skill author, played deterministically beside their code.

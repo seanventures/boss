@@ -2402,7 +2402,8 @@ export async function conveneMeetingAction(formData: FormData): Promise<ActionRe
     roles: roles.length ? roles : undefined,
     task_id: taskId || undefined,
     actor: getActor(formData),
-    constraints: { meeting_type: "prd_panel" },
+    // "Discuss with me" pauses the panel after each phase for the person; "Run it" does not.
+    constraints: { meeting_type: "prd_panel", ...(pacingOf(formData) ? { pacing: pacingOf(formData) } : {}) },
   });
   revalidatePath("/");
   // WHERE IT IS: the panel just convened — or the one already in session on the same ask,
@@ -2428,7 +2429,10 @@ export async function conveneFeaturePanelAction(
   try {
     const r = await client.conveneMeeting({
       project_id: projectId, directive, actor: getActor(formData),
-      constraints: { meeting_type: "prd_panel", extends_run_id: extendsRunId },
+      // A FEATURE IDEA IS DISCUSSED WITH ITS PERSON FIRST: "Discuss with me" unless they said
+      // "Run it" (engine meeting_discussion).
+      constraints: { meeting_type: "prd_panel", extends_run_id: extendsRunId,
+                     pacing: pacingOf(formData) ?? "discuss" },
     });
     revalidatePath("/");
     const said = r as { task_id?: string; meeting_run_id?: string | null } | undefined;
@@ -2439,6 +2443,57 @@ export async function conveneFeaturePanelAction(
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
 }
+
+function pacingOf(formData: FormData): "discuss" | "run" | null {
+  const v = String(formData.get("pacing") ?? "").trim();
+  return v === "discuss" || v === "run" ? v : null;
+}
+
+/** The person speaks in a panel: a question, pushback, idea or constraint, answered by the seat
+ *  it is about (POST /v1/meeting-rooms/{id}/messages). */
+export async function postMeetingMessageAction(formData: FormData): Promise<ActionResult> { return act(async () => {
+  const projectId = getProjectId(formData);
+  const runId = String(formData.get("meeting_run_id") ?? "").trim();
+  const body = String(formData.get("body") ?? "").trim();
+  const kind = String(formData.get("kind") ?? "").trim();
+  if (!runId) return missingInput("meeting_run_id");
+  if (!body) return missingInput("body");
+  await apiFetch(`${API_URL}/v1/meeting-rooms/${encodeURIComponent(runId)}/messages`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ project_id: projectId, actor: getActor(formData), body,
+                           ...(kind ? { kind } : {}) }),
+  });
+  return okResult("Said. The seat it is about will answer.");
+}); }
+
+/** Continue: the panel waiting for its person runs its next phase. */
+export async function continueMeetingAction(formData: FormData): Promise<ActionResult> { return act(async () => {
+  const projectId = getProjectId(formData);
+  const runId = String(formData.get("meeting_run_id") ?? "").trim();
+  if (!runId) return missingInput("meeting_run_id");
+  await apiFetch(`${API_URL}/v1/meeting-rooms/${encodeURIComponent(runId)}/continue`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ project_id: projectId, actor: getActor(formData) }),
+  });
+  return okResult("The panel carries on.");
+}); }
+
+/** "Discuss with me" or "Run it" for a panel in session. */
+export async function setMeetingPacingAction(formData: FormData): Promise<ActionResult> { return act(async () => {
+  const projectId = getProjectId(formData);
+  const runId = String(formData.get("meeting_run_id") ?? "").trim();
+  const pacing = pacingOf(formData);
+  if (!runId) return missingInput("meeting_run_id");
+  if (!pacing) return missingInput("pacing");
+  await apiFetch(`${API_URL}/v1/meeting-rooms/${encodeURIComponent(runId)}/pacing`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ project_id: projectId, actor: getActor(formData), pacing }),
+  });
+  return okResult(pacing === "run" ? "The panel runs on without waiting." : "The panel will wait for you after each phase.");
+}); }
 
 export async function runSimulatedMeetingAction(formData: FormData): Promise<ActionResult> { return act(async () => {
   const projectId = getProjectId(formData);
@@ -3931,6 +3986,9 @@ declareAction(runDeploymentHealthCheckAction, "model_provider:read");
 declareAction(createImprovementProgramAction, "improvement:manage");
 declareAction(conveneMeetingAction, "meeting:convene");
 declareAction(conveneFeaturePanelAction, "meeting:convene");
+declareAction(postMeetingMessageAction, "meeting:convene");
+declareAction(continueMeetingAction, "meeting:convene");
+declareAction(setMeetingPacingAction, "meeting:convene");
 declareAction(runSimulatedMeetingAction, "meeting:convene");
 declareAction(loadMeetingEvidenceAction, "meeting:read");
 declareAction(seedAssuranceDemoAction, "assurance:manage");

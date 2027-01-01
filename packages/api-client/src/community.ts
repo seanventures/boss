@@ -1673,6 +1673,26 @@ export type Meeting = {
   verdict?: "go" | "no_go" | null;
   dissent?: Array<{ role?: string | null; position?: string | null; reason?: string | null }>;
   action_items?: Array<{ title: string; description?: string | null }>;
+  /** The person's part in the panel (engine meeting_discussion): the pacing, whether the panel
+   *  waits for them, and what they said with each seat's answer. */
+  discussion?: MeetingDiscussion | null;
+};
+
+/** One thing the person said in a panel, and the answer of the seat it was about. */
+export type MeetingPersonTurn = {
+  id: string; label: string; seq: number; actor: string;
+  kind: "question" | "pushback" | "idea" | "constraint" | "note" | string;
+  body: string; after_phase: string; status: "pending" | "answering" | "answered" | string;
+  reply_role_key?: string | null; reply_seat?: string | null; reply_body?: string | null;
+  created_at?: string | null; answered_at?: string | null;
+};
+
+export type MeetingDiscussion = {
+  pacing: "discuss" | "run" | string;
+  awaiting_person: boolean;
+  can_speak: boolean;
+  paused_after?: string | null;
+  turns: MeetingPersonTurn[];
 };
 
 /** A panel turn in brief: plain text, never markdown. */

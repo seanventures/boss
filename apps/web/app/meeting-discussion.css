@@ -1,0 +1,79 @@
+/* The meeting room as a chat (meeting-discussion.tsx). Tokens only; works at 375, 768, 1280 px. */
+.md { display: flex; flex-direction: column; gap: 12px; margin: 14px 0; min-width: 0; }
+.md-log { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.md-empty, .md-sub { color: var(--rp-muted); font-size: var(--fs-meta); margin: 0; }
+.md-marker {
+  align-self: center; color: var(--rp-muted); font-size: var(--fs-label); text-transform: uppercase;
+  letter-spacing: 0.06em; padding: 4px 0;
+}
+.md-row { display: flex; align-items: flex-start; gap: 10px; min-width: 0; max-width: 100%; }
+.md-row[data-who="you"] { justify-content: flex-end; }
+.md-bubble {
+  min-width: 0; max-width: min(640px, 86%); border: 1px solid var(--rp-line); border-radius: 14px;
+  padding: 10px 13px; background: var(--rp-card); color: var(--ink); font-size: var(--fs-body);
+  overflow-wrap: anywhere;
+}
+.md-row[data-who="you"] .md-bubble {
+  border-color: var(--teal); background: color-mix(in srgb, var(--teal) 12%, var(--rp-card));
+  border-bottom-right-radius: 4px;
+}
+.md-row[data-who="seat"] .md-bubble, .md-row[data-who="facilitator"] .md-bubble { border-bottom-left-radius: 4px; }
+.md-who { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin-bottom: 4px; }
+.md-role { color: var(--rp-muted); font-size: var(--fs-tag); }
+.md-head { margin: 0 0 4px; font-weight: 600; }
+.md-said { margin: 0; white-space: pre-wrap; }
+.md-bubble ul { margin: 4px 0 0; padding-left: 18px; }
+.md-pending { color: var(--rp-muted); font-style: italic; }
+.md-more {
+  border: 0; background: none; padding: 4px 0 0; color: var(--teal); font-size: var(--fs-tag); cursor: pointer;
+}
+.md-full { margin-top: 6px; border-top: 1px solid var(--rp-line); padding-top: 6px; }
+
+.md-dock {
+  position: sticky; bottom: 0; display: flex; flex-direction: column; gap: 8px; padding: 12px;
+  border: 1px solid var(--rp-line-strong); border-radius: 14px; background: var(--rp-card);
+}
+.md-wait {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: var(--fs-body); color: var(--ink);
+}
+.md-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.md-chip {
+  border: 1px solid var(--rp-line-strong); border-radius: 999px; padding: 6px 12px; background: none;
+  color: var(--rp-ink-soft); font-size: var(--fs-tag); cursor: pointer;
+}
+.md-chip:hover { color: var(--ink); border-color: var(--teal); }
+.md-compose { display: flex; gap: 8px; align-items: flex-end; min-width: 0; }
+.md-compose textarea {
+  flex: 1; min-width: 0; resize: vertical; border: 1px solid var(--rp-line-strong); border-radius: 10px;
+  padding: 9px 11px; font: inherit; font-size: var(--fs-body); background: transparent; color: var(--ink);
+}
+.md-btn {
+  border: 1px solid var(--rp-line-strong); border-radius: 10px; padding: 9px 15px; font-weight: 600;
+  font-size: var(--fs-ui); background: none; color: var(--ink); cursor: pointer; white-space: nowrap;
+}
+.md-btn.md-primary { border: 0; background: var(--rp-cta); color: var(--rp-card); }
+.md-btn:disabled, .md-btn[aria-disabled="true"] { opacity: 0.55; cursor: default; }
+.md-pace { display: inline-flex; align-self: flex-start; border: 1px solid var(--rp-line); border-radius: 999px; padding: 2px; }
+.md-pace-b {
+  border: 0; border-radius: 999px; padding: 5px 12px; background: none; color: var(--rp-muted);
+  font-size: var(--fs-tag); cursor: pointer;
+}
+.md-pace-b[aria-checked="true"] { background: color-mix(in srgb, var(--teal) 16%, transparent); color: var(--ink); cursor: default; }
+.md-said-line { margin: 0; font-size: var(--fs-meta); color: var(--rp-muted); }
+.md-said-line[data-bad="true"] { color: var(--red); }
+.md-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.md button:focus-visible, .md textarea:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+
+@media (max-width: 600px) {
+  .md-bubble { max-width: 100%; }
+  .md-compose { flex-direction: column; align-items: stretch; }
+  .md-wait .md-btn { width: 100%; }
+}
+
+/* The convene form's pacing switch (meeting-room-ui ConveneHero), inside an .rp-chip. */
+.rp-pace {
+  border: 0; border-radius: 999px; padding: 2px 8px; background: none; color: var(--rp-muted);
+  font-size: var(--fs-tag); cursor: pointer;
+}
+.rp-pace[aria-checked="true"] { background: color-mix(in srgb, var(--teal) 16%, transparent); color: var(--ink); }

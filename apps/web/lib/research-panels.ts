@@ -251,8 +251,10 @@ export function roundNames(m: Pick<Meeting, "meeting_type">): [string, string, s
           "They answer each other — agreements, gaps, risks"];
 }
 
+/** In session: running, queued, or a discussing panel waiting for its person between phases
+ *  (engine meeting_discussion) — still live, still read again as it moves. */
 export function meetingLive(m: Pick<Meeting, "status">): boolean {
-  return m.status === "running" || m.status === "queued";
+  return m.status === "running" || m.status === "queued" || m.status === "awaiting_person";
 }
 
 /** The Build stage from the build the PRD fed (or the workflow's build step, when one is given). */
@@ -303,6 +305,7 @@ export function meetingOutcome(m: Pick<Meeting, "status" | "pull_request_url" | 
   | "prd_label" | "prd_state" | "prd_markdown" | "meeting_type" | "verdict" | "build"
   | "action_items">): Outcome {
   const k = kindOf(m);
+  if (m.status === "awaiting_person") return { pill: "Your turn", tone: "warn", headline: "The panel is waiting for you", stage: "live" };
   if (meetingLive(m)) return { pill: "In session", tone: "live", headline: "The panel is in session", stage: "live" };
   if (m.status === "failed") return { pill: "Stopped", tone: "bad", headline: "The panel stopped", stage: "failed" };
   if (k === "go_no_go") {

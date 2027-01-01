@@ -35,7 +35,7 @@ export const ADD_PATHS: PathCard[] = [
   { key: QUICK, short: "Quick change", tip: "An agent scopes it; you confirm the proposal before anything runs." },
   { key: "minor_feature", short: "Small", tip: "A panel scopes it, then it is built on the app's branch.",
     recommended: true },
-  { key: SPEC, short: "Spec it first", tip: "A panel writes a spec for this feature, then it is built onto the app." },
+  { key: SPEC, short: "Spec it first", tip: "You talk it through with a panel, it writes a spec for this feature, then it is built onto the app." },
   { key: "major_feature", short: "Major", tip: "A big change, fully reviewed, on the app's branch." },
 ];
 

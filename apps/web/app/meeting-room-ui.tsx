@@ -60,6 +60,7 @@ import { AgentAvatar } from "./agent-avatar";
 import { ReviewChecklist } from "./factory/security/review-checklist";
 import { useOnScreen } from "../lib/area-shown";
 import { useLiveRefetch } from "./use-live";
+import { MeetingDiscussion } from "./meeting-discussion";
 
 export const ROLE_ORDER = SEAT_ORDER;
 
@@ -77,7 +78,7 @@ const TYPE_LABEL: Record<string, string> = { prd_panel: "PRD panel", go_no_go: "
 
 /** A status in words: the drawer never shows a raw status code. */
 const STATUS_WORDS: Record<string, string> = {
-  running: "In session", queued: "Waiting to start", completed: "Finished", simulated: "Finished (no-spend fixture)",
+  running: "In session", queued: "Waiting to start", awaiting_person: "Waiting for you", completed: "Finished", simulated: "Finished (no-spend fixture)",
   failed: "Stopped", cancelled: "Cancelled",
 };
 
@@ -113,7 +114,7 @@ function titleOf(m: Pick<Meeting, "directive" | "brief" | "title">): string {
  * and its new phase is shown at once; it polls only while the stream is down. A meeting that is
  * not there is said once and not asked for again.
  */
-function useMeeting(id: string, projectId: string, listed: Meeting | null): { meeting: Meeting | null; error: string | null } {
+function useMeeting(id: string, projectId: string, listed: Meeting | null): { meeting: Meeting | null; error: string | null; reload: () => void } {
   const [loaded, setLoaded] = useState<Meeting | null>(null);
   const [error, setError] = useState<string | null>(null);
   const byTask = id.startsWith("task:");
@@ -147,7 +148,7 @@ function useMeeting(id: string, projectId: string, listed: Meeting | null): { me
     },
     debounceMs: 200,
   });
-  return { meeting: current ?? null, error: current ? null : error };
+  return { meeting: current ?? null, error: current ? null : error, reload: () => { void load(); } };
 }
 
 // ── Speaker cards ──────────────────────────────────────────────────────────────────────────
@@ -509,7 +510,7 @@ function MeetingRoom({ id, listed, projectId, actor, onBack }: {
   id: string; listed: Meeting | null; projectId: string; actor: string; onBack: () => void;
 }) {
   const search = useSearch();
-  const { meeting, error } = useMeeting(id, projectId, listed);
+  const { meeting, error, reload } = useMeeting(id, projectId, listed);
   if (!meeting) {
     return (
       <div className="rp" data-testid="meeting-room">
@@ -550,8 +551,16 @@ function MeetingRoom({ id, listed, projectId, actor, onBack }: {
         </div>
       </section>
 
-      <Round meeting={meeting} round={1} seats={seats} live={live} />
-      <Round meeting={meeting} round={2} seats={seats} live={live} />
+      {/* THE PERSON TAKES PART (meeting-discussion.tsx): a PRD panel in session, or one they
+          spoke in, is a chat with an input box; any other meeting keeps its rounds as cards. */}
+      {kind === "prd_panel" && meeting.discussion && (live || meeting.discussion.turns.length) ? (
+        <MeetingDiscussion meeting={meeting} projectId={projectId} actor={actor} onChanged={reload} />
+      ) : (
+        <>
+          <Round meeting={meeting} round={1} seats={seats} live={live} />
+          <Round meeting={meeting} round={2} seats={seats} live={live} />
+        </>
+      )}
       <Synthesis meeting={meeting} />
       {!live && !Object.keys(meeting.round1 ?? {}).length && !meeting.synthesis ? (
         <div className="rp-empty"><b>No turns were recorded.</b>
@@ -599,6 +608,21 @@ function RoundTable({ seats }: { seats: MeetingRole[] }) {
 }
 
 type MeetingType = "prd_panel" | "go_no_go" | "standup";
+type Pacing = "discuss" | "run";
+const PACING_KEY = "boss.meeting.pacing";
+
+/** A first-time person (no panel yet) discusses; otherwise their last choice, else "Run it". */
+export function defaultPacing(panelsSoFar: number, stored?: string | null): Pacing {
+  if (panelsSoFar === 0) return "discuss";
+  let kept = stored;
+  if (kept === undefined) {
+    try { kept = typeof window === "undefined" ? null : window.localStorage.getItem(PACING_KEY); } catch { kept = null; }
+  }
+  return kept === "discuss" || kept === "run" ? kept : "run";
+}
+function rememberPacing(p: Pacing): void {
+  try { window.localStorage.setItem(PACING_KEY, p); } catch { /* private window: not remembered */ }
+}
 const TYPES: Array<{ key: MeetingType; title: string; sub: string }> = [
   { key: "prd_panel", title: "PRD panel", sub: "Debate to a spec in a PR" },
   { key: "go_no_go", title: "Go / no-go", sub: "A decision with dissent" },
@@ -611,6 +635,14 @@ function ConveneHero({ projectId, roles, tasks, meetings }: {
   useIdentityVersion(); // seat callsigns are read here
   const [type, setType] = useState<MeetingType>("prd_panel");
   const [site, setSite] = useState(false);
+  // "DISCUSS WITH ME" FOR A FIRST-TIME PERSON (no panel yet): the panel pauses after each round
+  // for them. Their own last choice is remembered on this browser only (a convenience).
+  const [pacing, setPacingState] = useState<Pacing>(() => defaultPacing(meetings.length, null));
+  const firstTime = meetings.length === 0;
+  useEffect(() => {   // after hydration: the browser's kept choice (never read on the server)
+    if (!firstTime) setPacingState(defaultPacing(1));
+  }, [firstTime]);
+  const setPacing = (p: Pacing) => { setPacingState(p); rememberPacing(p); };
   const enabled = useMemo(() => roles.filter((r) => r.enabled !== false), [roles]);
   const [chosen, setChosen] = useState<Set<string>>(
     () => new Set(enabled.filter((r) => r.default ?? r.is_default).map((r) => r.key)));
@@ -637,6 +669,7 @@ function ConveneHero({ projectId, roles, tasks, meetings }: {
                 successMessage={fixture ? "The fixture ran, its minutes are below." : "Convened, the panel is in session below."}>
       <div className="rp-aurora" aria-hidden />
       <input type="hidden" name="project_id" value={projectId} />
+      {type === "prd_panel" ? <input type="hidden" name="pacing" value={pacing} /> : null}
       <div className="rp-cv-l">
         <div className="rp-area-name"><span className="rp-dot" aria-hidden />Panels, agents debate it, you get a decision</div>
         <h2 className="rp-h2">Convene a panel</h2>
@@ -662,6 +695,15 @@ function ConveneHero({ projectId, roles, tasks, meetings }: {
           <div className="rp-c-row">
             {type === "prd_panel" ? (
               <>
+                <span className="rp-chip" role="radiogroup" aria-label="Pacing" data-testid="meeting-pacing">
+                  {(["discuss", "run"] as const).map((p) => (
+                    <button key={p} type="button" role="radio" aria-checked={pacing === p} className="rp-pace"
+                            data-testid={`meeting-pacing-${p}`} onClick={() => setPacing(p)}
+                            title={p === "discuss" ? "The panel waits for you after each round: ask, push back, add ideas"
+                              : "The panel runs to the PRD without waiting"}>
+                      {p === "discuss" ? "Discuss with me" : "Run it"}</button>
+                  ))}
+                </span>
                 <button type="button" className="rp-chip" aria-pressed={site} onClick={() => setSite((x) => !x)}
                         data-testid="meeting-study-site"> Study a website</button>
                 <span className="rp-chip">

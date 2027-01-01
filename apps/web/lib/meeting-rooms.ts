@@ -2,7 +2,7 @@ import { BossApiError, type Meeting, type MeetingRole } from "@boss/api-client";
 
 import { client, PROJECT_ID, resolveProjectId } from "./client";
 
-export type { Meeting, MeetingRole } from "@boss/api-client";
+export type { Meeting, MeetingDiscussion, MeetingPersonTurn, MeetingRole } from "@boss/api-client";
 
 export type MeetingRoomsFeed = {
   apiReachable: boolean;

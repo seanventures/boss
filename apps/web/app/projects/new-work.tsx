@@ -34,6 +34,9 @@ import {
 } from "@phosphor-icons/react";
 
 import { GatedButton, useGate } from "../../components/gated";
+import { callAction } from "../../lib/call-action";
+import { conveneFeaturePanelAction } from "../actions";
+import { consoleHref as intentHref } from "../url-intent";
 import { post } from "../workflows/delivery-api";
 import { ReadinessPanel, unaccepted, type Readiness } from "../workflow-readiness-ui";
 import { startBody, type StartView } from "../../lib/start-project";
@@ -185,7 +188,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   const [full, setFull] = useState(false);
   const [editor, setEditor] = useState(false);
   const [wordsOpen, setWordsOpen] = useState(false);
-  const [busy, setBusy] = useState<"" | "start" | "next">("");
+  const [busy, setBusy] = useState<"" | "start" | "next" | "discuss">("");
   const [said, setSaid] = useState<{ text: string; tone?: "red" | "green" }>(() => (
     prefill?.fromCard && (restored?.text.length ?? 0) < prefill.fromCard
       ? { text: `The words (${prefill.fromCard.toLocaleString("en-US")} characters) were too long to travel in a link and are not in this browser's draft. Open it again from where you wrote them.`, tone: "red" }
@@ -513,6 +516,29 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
     } finally { setBusy(""); }
   };
   startRef.current = () => { void start(); };
+  // A FEATURE FOR AN APP THAT EXISTS IS DISCUSSED FIRST (engine meeting_discussion): the panel
+  // is convened in "Discuss with me" for this app, and the person lands in its meeting room,
+  // where they ask, push back and add ideas before anything is built. Its PRD builds onto the app.
+  const discussApp = kind === "feature" && !newApp && !tk ? (p?.anchor?.runId || "") : "";
+  const discuss = async () => {
+    if (!discussApp || !text.trim() || busy || len.over || anchorBad) return;
+    setBusy("discuss"); setSaid({ text: "" });
+    try {
+      const f = new FormData();
+      f.set("project_id", pid);
+      f.set("actor", ctx.actor);
+      f.set("directive", words());
+      f.set("extends_run_id", discussApp);
+      f.set("pacing", "discuss");
+      const r = await callAction(conveneFeaturePanelAction, undefined, "meeting:convene")(f);
+      if (!r || r.ok === false) { setSaid({ text: r?.error ?? "The panel could not be convened.", tone: "red" }); return; }
+      writeDraft(pid, null);
+      if (typeof window !== "undefined") {
+        navigateTo(intentHref(window.location.search, r.meeting_run_id
+          ? { area: "meetings", meeting: r.meeting_run_id } : { area: "meetings" }));
+      }
+    } finally { setBusy(""); }
+  };
   const planNext = async () => {
     if (!startGate.allowed || !text.trim() || busy || len.over || anchorApp) return;
     setBusy("next"); setSaid({ text: "" });
@@ -1022,6 +1048,12 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
             // WHY START IS HELD, right above it (AR-21 / AR-20): never a silent cut or a silent main.
             <span className="px-nw-held" role="alert" data-testid="px-nw-held" data-tone={!len.over && view.choose ? "amber" : undefined}>
               {len.over ? len.message : view.held}</span>
+          ) : null}
+          {discussApp ? (
+            <GatedButton permission="meeting:convene" projectId={pid} className="px-btn" data-testid="px-nw-discuss"
+                         title="Talk it through with the agent panel first: you ask, push back and add ideas, then a PRD, then the build"
+                         disabled={!text.trim() || Boolean(busy) || len.over || anchorBad} onClick={() => void discuss()}>
+              <ChatCircleDots size={13} aria-hidden /> {busy === "discuss" ? "Convening…" : "Discuss it first"}</GatedButton>
           ) : null}
           <GatedButton permission="workflow_run:start" projectId={pid} className="px-btn" data-testid="px-nw-next"
                        title={anchorApp ? "Add to Next does not keep the app yet: Start builds it onto the app now" : "Adds it to Planned, ranked by Marshal, without starting"}

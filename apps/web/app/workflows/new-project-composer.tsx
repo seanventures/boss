@@ -968,6 +968,8 @@ export function NewProjectComposer({ projectId, actor, workflows, catalogue, onS
     // STRUCTURED, NOT A MARKER: the app travels as constraints.extends_run_id, which the PRD's
     // approval reads to build onto the app (the text marker stays for old panels only).
     form.set("extends_run_id", baseRun);
+    // DISCUSSED WITH YOU FIRST: the panel pauses after each round for the person.
+    form.set("pacing", "discuss");
     const r = await callAction(conveneFeaturePanelAction, undefined, "meeting:convene")(form);
     if (!r || r.ok === false) { setError(r?.error ?? "The panel could not be convened."); return; }
     notifyChanged("meetings");

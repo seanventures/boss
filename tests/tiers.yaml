@@ -322,6 +322,9 @@ P1:
     # covers every compose service with Secret references only, the air-gap scripts make no
     # outbound call, install.sh's preloaded mode. Also run by CI's deploy job, with helm.
     - scripts/tests/test_reference_deployments.py
+    # The person in the panel as rules: when it pauses, what each seat is told of their points,
+    # the PRD section, which seat answers, and the scripted engine playing a whole discussion
+    - engine/tests/test_the_person_speaks_in_the_panel.py
     # Phase 3, regulatory mapping: the control library, the deterministic obligation-to-control-to-code
     # mapper, confirmation with an audit row, and traceability both ways (synthetic data, no model)
     - engine/tests/test_regulatory_mapping_scoring.py
@@ -515,6 +518,11 @@ P1:
   api:
     # Regulatory change → controls over HTTP (Phase 3): gap list, refusals, the chain
     - apps/api/tests/test_reg_change_api.py
+    # E2E ROW: the person takes part in the panel. An existing app, Add a feature, "Discuss with me",
+    # the person pushes back and asks, the seat it is about answers, Continue, every next phase
+    # answers each point by name, the minutes and the PRD say what came from them, then the PRD
+    # decision builds onto the app; "Run it" never waits; a second instance reads the first
+    - apps/api/tests/test_a_person_takes_part_in_the_panel.py
     # Phase 3 regulatory mapping over HTTP: step-up on every write, the verified actor on a decision
     - apps/api/tests/test_regulatory_mapping_api.py
     # GETs are declared as reads; a read-permission POST says it writes nothing (BOSSAPP-1359)
@@ -566,6 +574,9 @@ P1:
     # merge conflict, tamper refusal, owner/admin-only writes, and the audit trail
     - apps/api/tests/test_solution_packs_api.py
   web:
+    # The person takes part in a panel: speaker bubbles, the input box and its chips, Continue,
+    # "Discuss with me" / "Run it" (meeting-discussion.tsx)
+    - apps/web/tests/a-person-takes-part-in-the-panel.test.tsx
     - apps/web/tests/a-promised-deploy-is-always-asked.test.ts
     # Workflows and run card
     - apps/web/tests/a-step-panel-leads-with-the-run.test.tsx

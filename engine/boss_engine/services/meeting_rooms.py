@@ -158,6 +158,11 @@ def meeting_room_items(connection, project_id: str, *, limit: int = 25, offset: 
         {"p": project_id, "only": only_id, "task": task_id, "limit": limit, "offset": offset},
     ).mappings().all()
     role_map = load_role_map(connection, project_id) if runs else {}
+    # THE PERSON'S PART IN EACH PANEL (meeting_discussion): their turns, the seats' answers, the
+    # pacing and whether the panel waits for them — one read for the page.
+    from . import meeting_discussion as discussion
+
+    spoken = discussion.turns_by_run(connection, [r["id"] for r in runs])
     for r in runs:
         state = _j(r["state"]) or {}
         usage = _j(r["usage"]) or {}
@@ -189,6 +194,9 @@ def meeting_room_items(connection, project_id: str, *, limit: int = 25, offset: 
             # recommendations, drawn as the checklist that becomes the decision (spec §4.6).
 
             "status": r["status"], "phase": r["phase"], "error": r["error"],
+            "discussion": discussion.room(
+                connection, {"id": r["id"], "status": r["status"], "phase": r["phase"],
+                             "constraints": constraints}, spoken.get(r["id"], [])),
             **prd_state_of(connection, run_status=r["status"], decision_id=r["decision_id"],
                            task_id=r["task_id"], pull_request_url=pr_url),
             "decision_id": r["decision_id"],
