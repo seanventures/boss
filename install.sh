@@ -1920,16 +1920,38 @@ unset _sfx_rc _sfx_said
 
 # Start only the database and API for bootstrap. A fresh worker cannot poll
 # before the default project and its actor memberships exist.
+_up_log="$(mktemp)"
 # shellcheck disable=SC2086
 if ! ${COMPOSE[@]} ${COMPOSE_FILES:--f scripts/install/community-compose.yml} --env-file "$ENV_FILE" \
-  $COMPOSE_PROFILES up -d --no-build db api </dev/null; then
+  $COMPOSE_PROFILES up -d --no-build db api </dev/null 2>&1 | tee "$_up_log"; then
+  # A runtime that cannot LOWER a container's OOM score (nested Docker, rootless and hardened
+  # setups) refuses to create the services community-compose.yml protects with a negative
+  # oom_score_adj. Record the shape in .env — scripts/install/compose_files.sh then overrides
+  # the negative values to 0 on this and every later lifecycle command — and try once more.
+  if grep -q 'oom_score_adj: Permission denied' "$_up_log" &&
+     ! grep -qx 'BOSS_NO_NEGATIVE_OOM=1' "$ENV_FILE"; then
+    ui_warn "This machine cannot lower a container's OOM score; BOSS's OOM protection for its own services is reduced (negative oom_score_adj overridden to 0)."
+    printf 'BOSS_NO_NEGATIVE_OOM=1\n' >> "$ENV_FILE"
+    _compose_files="$(bash scripts/install/compose_files.sh . "$ENV_FILE")" &&
+      COMPOSE_FILES="$(printf '%s' "$_compose_files" | tr '\n' ' ')" ||
+      die "BOSS_NO_NEGATIVE_OOM was recorded but the compose files could not be re-resolved."
+    unset _compose_files
+    # shellcheck disable=SC2086
+    ${COMPOSE[@]} ${COMPOSE_FILES:--f scripts/install/community-compose.yml} --env-file "$ENV_FILE" \
+      $COMPOSE_PROFILES up -d --no-build db api </dev/null
+  else
+    false
+  fi
+fi || {
+  rm -f "$_up_log"
   ui_err "Database or API did not start."
   ui_info "Recent database and API logs:"
   # shellcheck disable=SC2086
   ${COMPOSE[@]} ${COMPOSE_FILES:--f scripts/install/community-compose.yml} --env-file "$ENV_FILE" \
     $COMPOSE_PROFILES logs --tail 40 db api </dev/null || true
   die "The stack did not start. On Docker Desktop the virtual disk can be full while the host still has free space; the log above names the cause."
-fi
+}
+rm -f "$_up_log"; unset _up_log
 ui_ok "Database and API started"
 
 # The store has to be PROVISIONED, not merely running. `infisical bootstrap` returns the
