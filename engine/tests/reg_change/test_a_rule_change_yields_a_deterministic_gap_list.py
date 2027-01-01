@@ -244,3 +244,31 @@ def test_comparing_a_version_with_itself_is_refused(judge):
     with pytest.raises(gaps.AnalysisRefused):
         gaps.analyse(SnapshotRegister(synthetic.register()), "2026.2", "2026.2", _assessor(),
                      project_id="p_reg")
+
+
+def test_only_a_confirmed_mapping_is_cover(judge):
+    """A proposed mapping is an agent's guess and a rejected one a person's no: neither covers."""
+    doc = synthetic.register()
+    for m in doc["mappings"]:
+        if m["obligation_id"] == "SPR-2.3":
+            m["status"] = "proposed"
+        if m["obligation_id"] == "SPR-3.4":
+            m["status"] = "rejected"
+    got = _by_pair(gaps.analyse(SnapshotRegister(doc), "2026.1", "2026.2", _assessor(),
+                                project_id="p_reg"))
+    assert got[("SPR-2.3", None)]["outcome"] == "missing"
+    assert got[("SPR-3.4", None)]["outcome"] == "missing"
+    bad = synthetic.register()
+    bad["mappings"][0]["status"] = "maybe"
+    with pytest.raises(RegisterRefused, match="status"):
+        SnapshotRegister(bad)
+
+
+def test_an_unchanged_obligation_nothing_covers_is_a_standing_hole(judge):
+    doc = synthetic.register()
+    doc["mappings"] = [m for m in doc["mappings"] if m["obligation_id"] != "SPR-1.1"]
+    got = _by_pair(gaps.analyse(SnapshotRegister(doc), "2026.1", "2026.2", _assessor(),
+                                project_id="p_reg"))
+    hole = got[("SPR-1.1", None)]
+    assert (hole["outcome"], hole["change"]) == ("missing", "unchanged")
+    assert "standing hole" in hole["reasoning"]

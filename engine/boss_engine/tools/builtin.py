@@ -11283,6 +11283,10 @@ def build_default_registry() -> ToolRegistry:
     from .project_archive_tools import register_project_archive_tools
 
     register_project_archive_tools(reg)
+    # Portable workflow export / import: one workflow as a boss-workflow.v1 document (G2).
+    from .workflow_io_tools import register_workflow_io_tools
+
+    register_workflow_io_tools(reg)
     # A knowledge-graph project's setup: its steps and its team, the console's own services
     # (BOSSAPP-768 project flow).
     from .knowledge_project_tools import register_knowledge_project_tools
@@ -11439,6 +11443,10 @@ _DISCUSS_OPERATIONS_TOOLS: frozenset[str] = frozenset({
     "forget",
     "update_ledger",
 "recheck_workflow_run",
+    # "Import this workflow" is said in a conversation about a document somebody was handed
+    # (G2): the import is the same governed publisher a console save uses, idempotent, and a
+    # blocked one answers with what the install is missing instead of writing anything.
+    "import_workflow_document",
     # Somewhere to deploy TO. Without this the only route to a first deployment was write_db
     # with hand-composed SQL — which BOSS took, against a schema it had to guess at.
     "create_deployment_target",

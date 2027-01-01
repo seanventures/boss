@@ -1,0 +1,12 @@
+# Tests the CLOUD GATE's machine cannot run, judged per line of test-tier's failed.txt by file
+# prefix (the part before ::). A failure matching a line here is reported as ENV-SKIP and does
+# not fail the gate; a failure NOT listed here always does. Keep this list short and honest:
+# every entry names why this machine cannot run it. The operator's merge gate runs them for real.
+# Override the list with BOSS_GATE_ENV_BASELINE=<file>.
+#
+# These three make their own throwaway containers and apt-get iptables/tooling inside them over
+# plain http, or probe the kernel's loopback the way only a non-nested kernel answers. A cloud
+# box whose only egress is an https (CONNECT) proxy, running nested Docker, cannot serve that.
+engine/tests/test_sandbox_dns_through_docker_embedded_dns.py
+engine/tests/test_sandbox_ephemeral_loopback_on_a_real_kernel.py
+engine/tests/test_sandbox_network_fence.py

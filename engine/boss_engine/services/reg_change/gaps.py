@@ -6,7 +6,8 @@ mapped to it, and every REMOVED one against the controls it alone justified:
 
     outcome     when                                                      decided by
     missing     no control in the library is mapped to it (or the mapping  the code (rule
-                names a control the library does not have)                 ``no_mapped_control``)
+                names a control the library does not have) — also for an    ``no_mapped_control``)
+                UNCHANGED obligation: a standing hole the review surfaces
     impacted    a mapped control, or the code implementing it, must change  the Control Assessor
                 to meet the new wording                                     agent, held to the
     satisfied   a mapped control already meets it                           text (assessor.py)
@@ -46,6 +47,8 @@ from .model import (
 GAP_OUTCOMES = ("missing", "impacted")
 OUTCOMES = ("missing", "impacted", "satisfied", "retired")
 CHANGES = ("added", "changed", "removed")
+#: An unchanged obligation is listed only when nothing covers it (a standing hole).
+RESULT_CHANGES = CHANGES + ("unchanged",)
 #: Categories whose changes stay high risk (docs/packs/ROADMAP.md: auth, approvals, payments).
 HIGH_RISK_CATEGORIES = frozenset({"authentication", "access_control", "approvals", "payments"})
 DEFAULT_BUDGET_USD = 2.00
@@ -155,11 +158,13 @@ def analyse(register: Register, from_version: str, to_version: str, assessor: As
     inputs_digest = digest(inputs)
     changes = diff(register, from_version, to_version)
     results: list[Result] = []
-    for change in ("added", "changed"):
+    for change in ("added", "changed", "unchanged"):
         for oid in changes[change]:
             ob = new[oid]
             previous = old.get(oid) if change == "changed" else None
             mapped = register.mapped_controls(oid)
+            if change == "unchanged" and any(register.control(c) for c in mapped):
+                continue   # unchanged and covered: nothing to judge (counted, not listed)
             controls = [c for c in (register.control(cid) for cid in mapped) if c is not None]
             unknown = [cid for cid in mapped if register.control(cid) is None]
             if not controls:
@@ -167,7 +172,9 @@ def analyse(register: Register, from_version: str, to_version: str, assessor: As
                 words = ("No control in the library is mapped to this obligation"
                          + (f" (the mapping names {', '.join(unknown)}, which the library does "
                             "not have)" if unknown else "")
-                         + ", so nothing meets it yet: a new control is needed.")
+                         + ", so nothing meets it yet: a new control is needed."
+                         + (" It did not change in this version: a standing hole the change "
+                            "review surfaced." if change == "unchanged" else ""))
                 results.append(Result(
                     _rid(project_id, inputs_digest, oid, None), oid, to_version, None, change,
                     "missing", words,

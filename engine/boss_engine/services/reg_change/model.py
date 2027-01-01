@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Optional, Protocol, Sequence
 
 SEVERITIES = ("high", "medium", "low")
+#: A mapping's status (feat/p3-mapping's mapped_to edge): a missing status is confirmed.
+MAPPING_STATUSES = ("confirmed", "proposed", "rejected")
 
 
 class RegisterRefused(ValueError):
@@ -197,7 +199,7 @@ class SnapshotRegister:
                       {"version": "2026.2", "obligations": [...]}],
          "controls": [{"id", "title", "description", "owner", "category", "sensitive",
                        "implementations": [{"repo", "path", "symbol", "kind"}]}],
-         "mappings": [{"obligation_id", "control_id"}]}
+         "mappings": [{"obligation_id", "control_id", "status"?}]}
 
     Mappings are keyed by the obligation's id, which is stable across versions (a re-worded
     obligation keeps its id; a new one has a new id and, until someone maps it, no control)."""
@@ -227,7 +229,14 @@ class SnapshotRegister:
                 raise RegisterRefused(f"mappings[{i}] is not an object.")
             oid = _str(raw, "obligation_id", required=True, where=f"mappings[{i}]")
             cid = _str(raw, "control_id", required=True, where=f"mappings[{i}]")
-            self._mapped.setdefault(oid, set()).add(cid)
+            status = _str(raw, "status").lower() or "confirmed"
+            if status not in MAPPING_STATUSES:
+                raise RegisterRefused(f"mappings[{i}] has status {status!r}; use one of "
+                                      f"{', '.join(MAPPING_STATUSES)}.")
+            # ONLY A CONFIRMED MAPPING IS COVER: a proposed one is an agent's guess and a rejected
+            # one a person's no (the mapping stream's mapped_to edge status).
+            if status == "confirmed":
+                self._mapped.setdefault(oid, set()).add(cid)
 
     def versions(self) -> list[str]:
         return list(self._sets)
