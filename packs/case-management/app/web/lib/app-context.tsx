@@ -21,7 +21,7 @@ export function useApp(): Ctx {
 
 export type Load<T> =
   | { status: "loading" }
-  | { status: "error"; message: string }
+  | { status: "error"; message: string; code?: number }
   | { status: "ready"; data: T };
 
 /** Load once per `key`; `reload()` fetches again; `set()` swaps in what a write returned. */
@@ -33,7 +33,7 @@ export function useLoad<T>(fn: () => Promise<T>, key: string): Load<T> & { reloa
     setState({ status: "loading" });
     fn().then(
       (data) => { if (live) setState({ status: "ready", data }); },
-      (e: unknown) => { if (live) setState({ status: "error", message: errorText(e) }); },
+      (e: unknown) => { if (live) setState({ status: "error", message: errorText(e), code: e instanceof ApiError ? e.status : undefined }); },
     );
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -62,6 +62,14 @@ export function CaseApp(props: { api: CaseApi; children: ReactNode; now?: () => 
   }, "boot");
   if (boot.status === "loading") return <div className="cm-boot" role="status">Loading…</div>;
   if (boot.status === "error") {
+    if (boot.code === 401) {
+      return (
+        <div className="cm-boot" role="alert">
+          <p>You are signed out.</p>
+          <a className="cm-btn cm-btn-primary" href="/signin">Sign in</a>
+        </div>
+      );
+    }
     return (
       <div className="cm-boot" role="alert">
         <p>{boot.message}</p>

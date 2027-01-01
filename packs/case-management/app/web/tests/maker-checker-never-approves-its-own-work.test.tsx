@@ -58,12 +58,12 @@ describe("the approve button", () => {
     const approve = button(el, "Approve");
     expect(approve.disabled).toBe(true);
     expect(el.querySelector(`#${approve.getAttribute("aria-describedby")}`)?.textContent).toBe("You are the maker");
-    await expect(api.verdict("D-1", "approve", "")).rejects.toMatchObject({ status: 409, message: "You are the maker" });
+    await expect(api.verdict("CASE-2026-0042", "approve", "")).rejects.toMatchObject({ status: 409, message: "You are the maker" });
   });
 
   it("is disabled for a checker who edited the narrative (AT-11)", async () => {
     const c = pending(decision());
-    c.narrative!.edited_by = ["u-checker-2"];
+    c.narrative_editor_ids = ["u-checker-2"];
     const el = await mount(<CaseWorkspace caseId={ID} />, mockCaseApi({ user: "u-checker-2", caseDetail: c }));
     expect(button(el, "Approve").disabled).toBe(true);
     expect(el.textContent).toMatch(/You are the maker \(you edited the narrative\)/);

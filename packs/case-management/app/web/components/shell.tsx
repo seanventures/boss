@@ -32,6 +32,10 @@ export function Shell({ active, children }: { active: string; children: ReactNod
           <span className="cm-me-name">{me.display_name}</span>
           <span className="cm-me-roles">{roleNames}</span>
         </div>
+        <form method="post" action="/session">
+          <input type="hidden" name="signout" value="1" />
+          <button type="submit" className="cm-btn cm-btn-ghost">Sign out</button>
+        </form>
       </header>
       <main id="main" className="cm-main">{children}</main>
     </>

@@ -34,10 +34,10 @@ export function CaseWorkspace({ caseId }: { caseId: string }) {
   const load = useLoad(() => api.getCase(caseId), caseId);
   if (load.status === "loading") return <Loading what="the case" />;
   if (load.status === "error") return <Failed message={load.message} onRetry={load.reload} />;
-  return <Workspace c={load.data} onChange={load.set} reload={load.reload} />;
+  return <Workspace c={load.data} onChange={load.set} />;
 }
 
-function Workspace({ c, onChange, reload }: { c: CaseDetail; onChange: (c: CaseDetail) => void; reload: () => void }) {
+function Workspace({ c, onChange }: { c: CaseDetail; onChange: (c: CaseDetail) => void }) {
   const { api, me, now } = useApp();
   const [tab, setTab] = useState<Tab>("narrative");
   const [focus, setFocus] = useState<string | null>(null);
@@ -146,7 +146,7 @@ function Workspace({ c, onChange, reload }: { c: CaseDetail; onChange: (c: CaseD
         {panel("decision", "Decision", (
           <div>
             {openDecision
-              ? <ApprovalPanel c={c} decision={openDecision} onDone={() => reload()} />
+              ? <ApprovalPanel c={c} decision={openDecision} onDone={onChange} />
               : <p className="cm-sub">{c.decisions.length ? "No open proposal." : "Nothing proposed yet."}</p>}
             {c.decisions.filter((d) => d.final_state !== "proposed").map((d) => (
               <p key={d.decision_id} className="cm-sub">{d.decision_id}: {label(d.proposed_outcome)} by {d.maker_display}, {d.final_state}</p>
@@ -156,7 +156,7 @@ function Workspace({ c, onChange, reload }: { c: CaseDetail; onChange: (c: CaseD
       </div>
 
       {proposing && (
-        <DecisionDialog c={c} onClose={() => setProposing(false)} onDone={() => { setProposing(false); setTab("decision"); reload(); }} />
+        <DecisionDialog c={c} onClose={() => setProposing(false)} onDone={(next) => { setProposing(false); setTab("decision"); onChange(next); }} />
       )}
     </article>
   );

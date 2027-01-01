@@ -13,7 +13,7 @@ import { fmtMoney, label } from "../lib/format";
 import { canApprove, outcomeBlocked, proposeBlockers, tierName } from "../lib/rules";
 import { Dialog, Time } from "./ui";
 
-export function DecisionDialog(props: { c: CaseDetail; onClose: () => void; onDone: (d: Decision) => void }) {
+export function DecisionDialog(props: { c: CaseDetail; onClose: () => void; onDone: (c: CaseDetail) => void }) {
   const { api, config } = useApp();
   const { c } = props;
   const [outcome, setOutcome] = useState<CaseOutcome | "">("");
@@ -91,13 +91,13 @@ export function DecisionDialog(props: { c: CaseDetail; onClose: () => void; onDo
 }
 
 /** The checker's side-by-side review of the open decision, with approve / return / reject. */
-export function ApprovalPanel(props: { c: CaseDetail; decision: Decision; onDone: (d: Decision) => void }) {
+export function ApprovalPanel(props: { c: CaseDetail; decision: Decision; onDone: (c: CaseDetail) => void }) {
   const { api, me, config } = useApp();
   const { c, decision: d } = props;
   const [comment, setComment] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const check = canApprove(me, d, c.narrative?.edited_by ?? [], c.exposure_amount);
+  const check = canApprove(me, d, c.narrative_editor_ids, c.exposure_amount);
   const outcomeLabel = config.outcomes.find((o) => o.id === d.proposed_outcome)?.label ?? label(d.proposed_outcome);
   const isApprover = me.roles.includes("checker") || me.roles.includes("mlro");
 
@@ -105,7 +105,7 @@ export function ApprovalPanel(props: { c: CaseDetail; decision: Decision; onDone
     if (v !== "approve" && !comment.trim()) { setErr("A comment is required to return or reject"); return; }
     setBusy(true); setErr(null);
     try {
-      props.onDone(await api.verdict(d.decision_id, v, comment.trim()));
+      props.onDone(await api.verdict(c.case_id, v, comment.trim()));
     } catch (e) {
       setErr(errorText(e));
     } finally {

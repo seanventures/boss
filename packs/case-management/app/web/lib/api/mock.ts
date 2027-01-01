@@ -188,6 +188,8 @@ export function seedCase(): CaseDetail {
     ],
     narrative: seedNarrative(),
     decisions: [],
+    narrative_editor_ids: [],
+    allowed_actions: ["escalate", "propose"],
     legal_hold: false,
   };
 }
@@ -320,7 +322,7 @@ export function mockCaseApi(opts: MockOptions = {}): CaseApi & { state: { alerts
   const refuse = (reason: string, allowed: string[] = []) => {
     throw new ApiError({ status: 409, reason, allowed });
   };
-  const narrativeEditors = () => state.caseDetail.narrative?.edited_by ?? [];
+  const narrativeEditors = () => state.caseDetail.narrative_editor_ids;
 
   return {
     state,
@@ -402,6 +404,7 @@ export function mockCaseApi(opts: MockOptions = {}): CaseApi & { state: { alerts
         return { text: text.replace(/\s*\[\d+\]/g, ""), citations: cites, unsupported: cites.length === 0 };
       });
       if (!n.edited_by.includes(me.user_id)) n.edited_by.push(me.user_id);
+      if (!state.caseDetail.narrative_editor_ids.includes(me.user_id)) state.caseDetail.narrative_editor_ids.push(me.user_id);
       n.accepted = true;
       state.caseDetail.narrative = n;
       return wait(n);
@@ -431,12 +434,13 @@ export function mockCaseApi(opts: MockOptions = {}): CaseApi & { state: { alerts
       };
       c.decisions.push(d);
       c.state = "pending_approval";
-      return wait(d);
+      return wait(caseView());
     },
-    verdict: async (decisionId, verdict, comment) => {
+    verdict: async (caseId, verdict, comment) => {
       const c = state.caseDetail;
-      const d = c.decisions.find((x) => x.decision_id === decisionId);
-      if (!d) throw new ApiError({ status: 404, reason: `No decision ${decisionId}` });
+      const found = caseId === c.case_id ? c.decisions.find((x) => x.final_state === "proposed") : undefined;
+      if (!found) throw new ApiError({ status: 409, reason: "Nothing is waiting for approval", allowed: [] });
+      const d = found;
       if (verdict === "approve") {
         const check = canApprove(me, d, narrativeEditors(), c.exposure_amount);
         if (!check.ok) refuse(check.reason);
@@ -452,7 +456,7 @@ export function mockCaseApi(opts: MockOptions = {}): CaseApi & { state: { alerts
         d.final_state = verdict === "return" ? "returned" : "rejected";
         c.state = "investigating";
       }
-      return wait(d);
+      return wait(caseView());
     },
     sar: async () => wait(seesSar() ? state.sar : null),
     saveSar: async (_id, fields) => {

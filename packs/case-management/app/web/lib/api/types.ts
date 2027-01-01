@@ -31,6 +31,8 @@ export type Me = {
   user_id: string;
   display_name: string;
   roles: Role[];
+  /** user | agent | service (an agent identity never decides, SPEC §6.4). */
+  kind?: string;
   /** The personal approval ceiling in the base currency (SPEC §5.3), if any. */
   max_exposure?: number | null;
 };
@@ -246,6 +248,10 @@ export type CaseDetail = {
   attachments: Attachment[];
   narrative: Narrative | null;
   decisions: Decision[];
+  /** Who edited the narrative: each counts as a maker (SPEC §5.3, AT-11). */
+  narrative_editor_ids: string[];
+  /** The moves the API would accept from this viewer now (case-core's allowed_actions). */
+  allowed_actions: string[];
   legal_hold: boolean;
 };
 
