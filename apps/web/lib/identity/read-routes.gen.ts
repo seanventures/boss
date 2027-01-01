@@ -871,6 +871,8 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["skills/invocations", "skill:read"],
   ["skills/{}/export", "skill:read"],
   ["software-factory/rollouts", "deployment:read"],
+  ["solution-packs", "pack:read"],
+  ["solution-packs/{}/status", "pack:read"],
   ["spans/{}", "observability:read"],
   ["spend/reconciliation", "budget:read"],
   ["stacks", "project:read"],

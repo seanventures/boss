@@ -210,6 +210,18 @@ class Stack:
                          "BOSS_SANDBOX_ROOT_PATH", "GOTOOLCHAIN", "GOPROXY", "GOSUMDB",
                          # the API's worker count (BOSSAPP-1642): the chain runs on N workers
                          "BOSS_API_WORKERS")}
+        # The enterprise network, passed through as an install's compose passes it to the API
+        # and worker containers: on a proxied or TLS-inspected box, BOSS's own fetches (the
+        # toolchain prefetch above all) need the extra CA and the upstream proxy, or the
+        # project's checkers find no dependencies and every suite "could not run here".
+        # The names mirror enterprise_network.CA_ENV_KEYS + PROXY_ENV_KEYS (not imported:
+        # the gate's python runs without the engine on its path).
+        for key in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "PIP_CERT",
+                    "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS",
+                    "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+                    "NO_PROXY", "no_proxy"):
+            if os.environ.get(key):
+                keep[key] = os.environ[key]
         keep.update({
             "HOME": str(w / "home"),
             "PYTHONPATH": f"{BOSS}:{BOSS / 'engine'}",
@@ -460,6 +472,20 @@ class World:
 
     def set_up(self) -> str:
         p = self.people
+        # THE GATE STACK LIVES MINUTES ON WHATEVER BOX RUNS IT. The Infra Agent's default
+        # thresholds judge free space as a PERCENTAGE of the filesystem's total; on a box whose
+        # writable space is a quota far under that total (a cloud runner: 24 GB usable of a
+        # 252 GB filesystem reads as 9 % free forever), the storage watch opens an incident at
+        # first sample and work_hold pauses every heavy job, so every run of this tier stalls
+        # pending before the chain begins. Thresholds are settings by design ("editable on the
+        # Storage card"), so the gate sets them the way an operator of such a box would: the
+        # percentage bands out of the way (the API keeps warn > critical > floor, so the
+        # smallest ordered values), the ABSOLUTE floor kept — at_floor still refuses under
+        # 5 GB free, the same floor e2e-gate.sh itself requires to start.
+        self.call("PUT", "/v1/infra/storage/rules",
+                  {"thresholds": {"warn_free_pct": 0.3, "critical_free_pct": 0.2,
+                                  "target_free_pct": 0.4, "floor_free_pct": 0.1,
+                                  "floor_free_gb": 5.0}})
         # THE CONSOLE'S ONE BUTTON (Try a sample › API partner onboarding › Set up sample): the
         # project, the repo shipped in the image, the workflow and its pack, the agents with
         # Passports, the stand-in gateway, staging and production config targets, the seats.
