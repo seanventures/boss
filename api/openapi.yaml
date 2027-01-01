@@ -42937,6 +42937,120 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/projects/{project_id}/workflows/{workflow_key}/export:
+    get:
+      tags:
+      - workflows
+      summary: Export Workflow
+      description: The workflow as a portable document. Never a secret value, never a user id.
+      operationId: get_v1_projects_project_id_workflows_workflow_key_export_cb76326f
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: workflow_key
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Workflow Key
+      - name: actor
+        in: query
+        required: false
+        schema:
+          type: string
+          default: console
+          title: Actor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Export Workflow V1 Projects  Project Id  Workflows  Workflow Key  Export
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/projects/{project_id}/workflows/import/preview:
+    post:
+      tags:
+      - workflows
+      summary: Preview Workflow Import
+      description: What this install is missing for the document, before anything is written.
+      operationId: post_v1_projects_project_id_workflows_import_preview_2f94cd32
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/apps__api__app__routers__workflow_io__ImportBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Preview Workflow Import V1 Projects  Project Id  Workflows Import Preview
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/projects/{project_id}/workflows/import:
+    post:
+      tags:
+      - workflows
+      summary: Import Workflow
+      description: Apply the document. Importing the same document twice yields one workflow, unchanged.
+      operationId: post_v1_projects_project_id_workflows_import_befb31db
+      parameters:
+      - name: project_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/apps__api__app__routers__workflow_io__ImportBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Import Workflow V1 Projects  Project Id  Workflows Import Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/changes/{project_id}/{number}/validation:
     get:
       tags:
@@ -53228,6 +53342,179 @@ paths:
           content:
             application/json:
               schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/solution-packs:
+    get:
+      tags:
+      - solution-packs
+      summary: List Solution Packs
+      operationId: get_v1_solution_packs_c76bcb75
+      parameters:
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response List Solution Packs V1 Solution Packs Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/solution-packs/inspect:
+    post:
+      tags:
+      - solution-packs
+      summary: Inspect Solution Pack
+      description: 'Validate a manifest and check its integrity without installing: a dry run.'
+      operationId: post_v1_solution_packs_inspect_885ad285
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InspectBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Inspect Solution Pack V1 Solution Packs Inspect Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/solution-packs/install:
+    post:
+      tags:
+      - solution-packs
+      summary: Install Solution Pack
+      operationId: post_v1_solution_packs_install_010a4689
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/apps__api__app__routers__solution_packs__InstallBody'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Install Solution Pack V1 Solution Packs Install Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/solution-packs/{pack_id}/upgrade:
+    post:
+      tags:
+      - solution-packs
+      summary: Upgrade Solution Pack
+      operationId: post_v1_solution_packs_pack_id_upgrade_0d2564cb
+      parameters:
+      - name: pack_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Pack Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpgradeBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Upgrade Solution Pack V1 Solution Packs  Pack Id  Upgrade Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/solution-packs/{pack_id}/uninstall:
+    post:
+      tags:
+      - solution-packs
+      summary: Uninstall Solution Pack
+      operationId: post_v1_solution_packs_pack_id_uninstall_0728a9fe
+      parameters:
+      - name: pack_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Pack Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UninstallBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Uninstall Solution Pack V1 Solution Packs  Pack Id  Uninstall Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/solution-packs/{pack_id}/status:
+    get:
+      tags:
+      - solution-packs
+      summary: Solution Pack Status
+      operationId: get_v1_solution_packs_pack_id_status_76d69c0a
+      parameters:
+      - name: pack_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Pack Id
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Solution Pack Status V1 Solution Packs  Pack Id  Status Get
         '422':
           description: Validation Error
           content:
@@ -72598,7 +72885,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/InstallBody'
+              $ref: '#/components/schemas/apps__api__app__routers__ambient__InstallBody'
         required: true
       responses:
         '200':
@@ -72625,7 +72912,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/InstallBody'
+              $ref: '#/components/schemas/apps__api__app__routers__ambient__InstallBody'
         required: true
       responses:
         '200':
@@ -81804,7 +82091,9 @@ paths:
 
         call, a key): the console''s link /account/agents?consent=<id> opens the same sheet from it.
 
-        Only the person it was raised for reads it; another''s, an expired or an unknown id is 404.'
+        Only the person it was raised for reads it: another person''s of this org is 403
+
+        for_someone_else (nothing of it shown); an expired or unknown id is 404.'
       operationId: get_v1_identity_me_consent_requests_consent_id_6a8928ff
       parameters:
       - name: consent_id
@@ -110788,21 +111077,19 @@ components:
       - project_id
       - title
       title: InitiativeRequest
-    InstallBody:
+    InspectBody:
       properties:
-        actor:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Actor
-        reason:
+        project_id:
           type: string
-          maxLength: 500
-          title: Reason
-          default: ''
-      additionalProperties: false
+          title: Project Id
+        manifest_yaml:
+          type: string
+          title: Manifest Yaml
       type: object
-      title: InstallBody
+      required:
+      - project_id
+      - manifest_yaml
+      title: InspectBody
     InstallProposal:
       properties:
         script:
@@ -133758,6 +134045,22 @@ components:
       - project_id
       - message
       title: TurnCreateRequest
+    UninstallBody:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        retention:
+          type: string
+          enum:
+          - keep
+          - purge
+          title: Retention
+      type: object
+      required:
+      - project_id
+      - retention
+      title: UninstallBody
     UpdateBody:
       properties:
         project_id:
@@ -133829,6 +134132,25 @@ components:
       required:
       - project_id
       title: UpdateBody
+    UpgradeBody:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        manifest_yaml:
+          type: string
+          title: Manifest Yaml
+        overlay:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Overlay
+      type: object
+      required:
+      - project_id
+      - manifest_yaml
+      title: UpgradeBody
     UploadBody:
       properties:
         project_id:
@@ -133981,11 +134303,6 @@ components:
         type:
           type: string
           title: Error Type
-        input:
-          title: Input
-        ctx:
-          type: object
-          title: Context
       type: object
       required:
       - loc
@@ -139065,6 +139382,21 @@ components:
       required:
       - project_id
       title: Body
+    apps__api__app__routers__ambient__InstallBody:
+      properties:
+        actor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor
+        reason:
+          type: string
+          maxLength: 500
+          title: Reason
+          default: ''
+      additionalProperties: false
+      type: object
+      title: InstallBody
     apps__api__app__routers__ambient__OverrideBody:
       properties:
         project_id:
@@ -142393,6 +142725,25 @@ components:
       required:
       - project_id
       title: RunBody
+    apps__api__app__routers__solution_packs__InstallBody:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        manifest_yaml:
+          type: string
+          title: Manifest Yaml
+        overlay:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Overlay
+      type: object
+      required:
+      - project_id
+      - manifest_yaml
+      title: InstallBody
     apps__api__app__routers__subscription_pools__MemberBody:
       properties:
         project_id:
@@ -143296,6 +143647,21 @@ components:
       required:
       - project_id
       title: Body
+    apps__api__app__routers__workflow_io__ImportBody:
+      properties:
+        actor:
+          type: string
+          maxLength: 120
+          title: Actor
+          default: console
+        document:
+          additionalProperties: true
+          type: object
+          title: Document
+      type: object
+      required:
+      - document
+      title: ImportBody
     apps__api__app__routers__workflow_test_runs__RerunBody:
       properties:
         project_id:

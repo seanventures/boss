@@ -384,6 +384,9 @@ P1:
     # Phase 3: the obligation register (PDF/HTML rulebook ingestion, versions, diff), synthetic only
     - engine/tests/test_regulatory_obligations_parse.py
     - engine/tests/test_regulatory_obligations_db.py
+    # Portable workflow export/import (G2): secrets travel only as vault ref names, a tampered
+    # document fails its checksum, preview reports every gap without writing, import is idempotent
+    - engine/tests/test_a_workflow_travels_as_a_portable_document.py
     # Solution Packs (G1): the boss-pack.yaml schema on the shipped hello pack, the content
     # checksum + optional signature (tampered packs refused), and the overlay 3-way merge whose
     # conflicts are reported, never silently dropped (docs/packs/FORMAT.md)
@@ -431,6 +434,9 @@ P1:
     - apps/api/tests/test_a_feature_builds_onto_its_app.py
     # Phase 3: the obligation register routes
     - apps/api/tests/test_regulatory_obligations_api.py
+    # Portable workflow export/import over HTTP (G2): export, preview, idempotent import,
+    # tampered 422, blocked 409 with the preview
+    - apps/api/tests/test_workflow_io_api.py
     # Solution Packs over HTTP (G1): install/upgrade/uninstall with retention, the reported
     # merge conflict, tamper refusal, owner/admin-only writes, and the audit trail
     - apps/api/tests/test_solution_packs_api.py
