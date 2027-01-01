@@ -191,6 +191,11 @@ jobs:
       - name: The shared customer portal (packs/shared/customer-portal; vitest on apps/web's modules)
         if: always()
         run: apps/web/node_modules/.bin/vitest run --config packs/shared/customer-portal/vitest.config.mjs
+      # The Case Management pack's web app type check (its component suite runs in the
+      # packs' screen-suite step above, with every other pack's).
+      - name: The case-management pack web app types
+        if: always()
+        run: apps/web/node_modules/.bin/tsc -p packs/case-management/app/web/tsconfig.json
 
   packs:
     # Every Solution Pack's own tests (packs/<name>/tests): the pack apps' services, APIs,

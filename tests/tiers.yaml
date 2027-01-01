@@ -14,6 +14,9 @@ P0:
     - engine/tests/test_honest_gates_one_source.py
     - engine/tests/test_build_discipline_ws4.py
     - scripts/tests/test_typed_request_bodies.py
+    # Every pack web app comes under the central 375/768/1280 px check by discovery alone
+    # (scripts/pack_viewport.py, .github/workflows/pack-viewport.yml)
+    - scripts/tests/test_pack_viewport_discovery.py
     # First run and install
     - engine/tests/test_schema_applies_clean.py
     - engine/tests/test_first_run_setup.py
@@ -206,6 +209,10 @@ P0:
     - packs/case-management/tests/test_case_mgmt_pack_manifest.py
     - packs/case-management/tests/test_case_mgmt_ingest_and_queues.py
     - packs/case-management/tests/test_case_mgmt_audit_views_api.py
+    # case-ui's handshake: GET /me (who the token is, roles, the personal approval ceiling)
+    - packs/case-management/tests/test_case_mgmt_web_me.py
+    # ... and the contract fixture case-ui's typed-client tests read (the API's real answers)
+    - packs/case-management/tests/test_case_mgmt_web_contract.py
     # Case Management pack, case-decisions: the maker-checker invariants (an exhaustive sweep of
     # approver orders), and the stream wired into CaseCore (the Decision record's own four-eyes
     # check, the SAR gates, the evidence pack built at every closure and verified offline)

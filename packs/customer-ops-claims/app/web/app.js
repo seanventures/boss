@@ -54,6 +54,9 @@ async function renderSignIn(root, onSignedIn) {
 export async function start(root = document.getElementById("app")) {
   let me;
   let config;
+  // No session yet: the API is Bearer-only, so asking it who we are can only answer 401 (and
+  // the browser logs that as a console error). Go straight to sign-in.
+  if (!(session.get() || session.memory)) return renderSignIn(root, () => start(root));
   try {
     me = await api("/api/me");
     config = await api("/api/config");
