@@ -256,6 +256,8 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["decision-options/{}/runs", "decision:read"],
   ["decisions/inbox", "decision:read"],
   ["decisions/{}", "decision:read"],
+  ["decisions/{}/prd-iteration", "decision:read"],
+  ["decisions/{}/prd-iteration/diff", "decision:read"],
   ["decisions/{}/trace", "observability:read"],
   ["delivery-workflows", "workflow:read"],
   ["delivery-workflows/asks", "workflow:read"],

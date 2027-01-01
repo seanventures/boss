@@ -1114,8 +1114,8 @@ def allowed_actions(decision: Mapping[str, Any]) -> list[dict[str, Any]]:
     if consumes_revision(decision):
         actions.append(_action(
             "revise", "Request changes", "neutral",
-            ("BOSS revises the PRD with your note and asks for approval again; nothing is "
-             "published until you approve."
+            ("The PRD's author rewrites it from your note (or asks you one question) and "
+             "shows you the new version; nothing is published until you approve."
              if is_prd_publish(decision) else
              "BOSS plans again from your note, checks the new plan against the brief, and asks "
              "you again; no code is written until then."

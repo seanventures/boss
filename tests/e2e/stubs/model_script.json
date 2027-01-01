@@ -2,6 +2,16 @@
   "about": "Scripted replies for the e2e model stub. First rule whose markers ALL appear in the prompt wins (case-insensitive; a marker starting with re: is a regex). channel is chat (OpenAI), cli (fake claude) or any. A rule's files are written by the CLI lane directly and by the native lane as write_file tool calls. Order matters: put the narrow rules first. Every reply is chosen so it does not contain another rule's markers, because a later stage's prompt quotes an earlier stage's reply.",
   "rules": [
     {
+      "id": "prd.author-turn.redraft",
+      "when": ["=== BOSS PRD AUTHOR TURN ===", "MODE: redraft"],
+      "reply": "=== KIND ===\nredraft\n=== MESSAGE ===\nDone: label() now trims its value first.\n=== WHAT I CHANGED AND WHY ===\n- Requirements: label() trims the value, because you asked for it.\n- Acceptance criteria: one more check for the trimmed value.\n=== PRD ===\n# PRD: e2e_feature\n\n## Summary\nAdd e2e_feature: answer() returns 42 and label(value) returns 'e2e:' + value.\n\n## Requirements\n1. answer() returns 42.\n2. label(value) returns 'e2e:' + value.\n3. label(value) trims the value first (E2E-REDRAFT-V2).\n\n## Acceptance criteria\n- answer() returns 42\n- label('x') returns 'e2e:x'\n- label(' x ') returns 'e2e:x'\n\nBUILD READINESS: READY\n=== END ==="
+    },
+    {
+      "id": "prd.author-turn.discuss",
+      "when": ["=== BOSS PRD AUTHOR TURN ===", "MODE: discuss"],
+      "reply": "=== KIND ===\nreply\n=== MESSAGE ===\nanswer() returns 42 because the harness needs one fixed, checkable value. Say \"update it\" if you want it changed.\n=== END ==="
+    },
+    {
       "id": "captain.quality-improve",
       "when": ["QUALITY IMPROVE PASS", "Do NOT invent ui_evidence"],
       "reply": "No change: the e2e app is a two-function Python module with no UI flows to give loading, empty or error states."

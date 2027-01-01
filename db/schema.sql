@@ -19746,6 +19746,66 @@ CREATE TABLE IF NOT EXISTS solution_pack_installs (
 CREATE INDEX IF NOT EXISTS idx_solution_pack_installs_project
   ON solution_pack_installs(project_id, status);
 
+-- PRD iteration (feat/prd-iteration, services/prd_iteration.py): a person who is not satisfied
+-- with a PRD discusses it with its author agent, which answers, asks, or redrafts it. One row per
+-- PRD (a meeting run's, else its first decision's); every version is kept whole (the diff is
+-- computed between any two), and the thread is the conversation, the agent's turns included: a
+-- turn is `pending` until a worker's `prd.turn` job answers it. Approving a version's card pins
+-- it (approved_version): the build reads exactly that markdown.
+CREATE TABLE IF NOT EXISTS prd_documents (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  meeting_run_id TEXT,
+  root_decision_id TEXT NOT NULL,
+  decision_id TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT 'PRD',
+  status TEXT NOT NULL DEFAULT 'draft',
+  approved_version INTEGER,
+  approved_by TEXT,
+  approved_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_prd_documents_root ON prd_documents(root_decision_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_prd_documents_meeting_run
+  ON prd_documents(meeting_run_id) WHERE meeting_run_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_prd_documents_decision ON prd_documents(decision_id);
+CREATE INDEX IF NOT EXISTS idx_prd_documents_project ON prd_documents(project_id, updated_at DESC);
+CREATE TABLE IF NOT EXISTS prd_versions (
+  id TEXT PRIMARY KEY,
+  prd_id TEXT NOT NULL REFERENCES prd_documents(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  markdown TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  change_note TEXT NOT NULL DEFAULT '',
+  feedback TEXT NOT NULL DEFAULT '',
+  author TEXT NOT NULL,
+  model TEXT,
+  decision_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(prd_id, version)
+);
+CREATE TABLE IF NOT EXISTS prd_messages (
+  id TEXT PRIMARY KEY,
+  prd_id TEXT NOT NULL REFERENCES prd_documents(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL,
+  author_kind TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'message',
+  wants TEXT,
+  status TEXT NOT NULL DEFAULT 'done',
+  in_reply_to TEXT,
+  version INTEGER,
+  model TEXT,
+  error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_prd_messages_thread ON prd_messages(prd_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_prd_messages_open ON prd_messages(status)
+  WHERE status IN ('pending', 'running');
+
 -- ── THE BACKUP ROLE RUNS NO SECURITY DEFINER FUNCTION (keep this block LAST) ─────────────────────
 -- boss_backup (engine/boss_engine/db_roles.py) dumps the database: it reads every row (BYPASSRLS,
 -- pg_read_all_data) and must write none. A SECURITY DEFINER function runs as its owner, so one it
