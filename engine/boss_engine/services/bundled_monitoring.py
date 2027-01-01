@@ -274,6 +274,10 @@ def write_dashboards(connection, settings: Any) -> list[str]:
             f.write(body)
         os.replace(tmp, path)
         wrote.append(uid)
+    # Solution Pack dashboards (Phase 5, docs/packs/OPS.md): rendered on install, written here.
+    from ..packs.ops import write_dashboards as write_pack_dashboards
+
+    wrote.extend(write_pack_dashboards(connection, folder))
     return wrote
 
 

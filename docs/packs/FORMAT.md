@@ -28,7 +28,7 @@ exercises every part of the manifest; `overlay.example.yaml` beside it is a cust
 | `agents.roles` | role agents: `key`, `name`, `skills`, `mcp_grants` (`server`, `scopes`) |
 | `guardrails` | `risk_policy` (a `boss.risk.yaml` path or inline), `maker_checker` (+ rules), `approval_limits`, `data_classes`, `retention` (+ per-data-class overrides) |
 | `integrations` | `connectors` and the `mock_providers` that stand in for them |
-| `ops` | `metrics`, `dashboards`, `alerts`, `runbooks`, `vigil_tasks` |
+| `ops` | `metrics`, `dashboards`, `alerts`, `runbooks`, `vigil_tasks`; optional `components`, `slos` and the strict `format: boss-pack-ops/v1` companion contract ([OPS.md](OPS.md)) |
 | `evidence` | `audit_trail.events`, `evidence_pack_export.format`, `control_mapping` |
 | `docs` | the pack's documents (`title`, `path`) |
 | `acceptance_tests` | what "installed and working" means (`id`, `description`, `kind`) |
