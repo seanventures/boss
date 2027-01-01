@@ -209,6 +209,10 @@ P0:
     - packs/case-management/tests/test_case_mgmt_pack_manifest.py
     - packs/case-management/tests/test_case_mgmt_ingest_and_queues.py
     - packs/case-management/tests/test_case_mgmt_audit_views_api.py
+    # case-ui's handshake: GET /me (who the token is, roles, the personal approval ceiling)
+    - packs/case-management/tests/test_case_mgmt_web_me.py
+    # ... and the contract fixture case-ui's typed-client tests read (the API's real answers)
+    - packs/case-management/tests/test_case_mgmt_web_contract.py
     # Case Management pack, case-decisions: the maker-checker invariants (an exhaustive sweep of
     # approver orders), and the stream wired into CaseCore (the Decision record's own four-eyes
     # check, the SAR gates, the evidence pack built at every closure and verified offline)
