@@ -82,6 +82,27 @@ def _actor(request: Request) -> str:
         return str(ctx.principal.id)
 
 
+def _project(connection: Any, project_id: str) -> Optional[str]:
+    """The project as the database has it: downstream code (event logs, build paths) gets the id
+    read from `projects`, never the request's string (CodeQL py/log-injection, py/path-injection
+    flows from the body into shared sinks). None when there is no such project."""
+    from sqlalchemy import text
+
+    row = connection.execute(text("SELECT id FROM projects WHERE id = :p"),
+                             {"p": project_id}).first()
+    return str(row[0]) if row else None
+
+
+def _commands(values: list[str]) -> Optional[list[str]]:
+    """Test commands with no control characters (a newline would forge a log line), or None."""
+    out = []
+    for value in values:
+        if any(not ch.isprintable() for ch in value):
+            return None
+        out.append(value.replace("\r", "").replace("\n", ""))
+    return out
+
+
 def _refuse(status: int, error: str) -> JSONResponse:
     return JSONResponse({"error": error}, status_code=status)
 
@@ -94,7 +115,10 @@ def create_analysis(request: Request, body: AnalysisBody) -> Any:
 
     try:
         with begin(_engine()) as connection:
-            return gaps.run_analysis(connection, _settings(), body.project_id, body.register_document,
+            project_id = _project(connection, body.project_id)
+            if project_id is None:
+                return _refuse(404, "project not found")
+            return gaps.run_analysis(connection, _settings(), project_id, body.register_document,
                                      from_version=body.from_version,
                                      to_version=body.to_version, actor=_actor(request),
                                      budget_usd=body.budget_usd)
@@ -144,11 +168,17 @@ def remediate_gap(gap_id: str, request: Request, body: RemediateBody) -> Any:
     from boss_engine.db import begin
     from boss_engine.services.reg_change import remediation
 
+    commands = _commands(body.test_commands)
+    if commands is None:
+        return _refuse(422, "A test command may not hold a control character (a newline, a tab).")
     try:
         with begin(_engine()) as connection:
-            return remediation.remediate(connection, _settings(), jobs, body.project_id, gap_id,
+            project_id = _project(connection, body.project_id)
+            if project_id is None:
+                return _refuse(404, "project not found")
+            return remediation.remediate(connection, _settings(), jobs, project_id, gap_id,
                                          actor=_actor(request), repository=body.repository,
-                                         test_commands=body.test_commands,
+                                         test_commands=commands,
                                          base_branch=body.base_branch, profile=body.profile)
     except remediation.RemediationRefused as refused:
         return _refuse(422, refused.reason)
@@ -165,8 +195,11 @@ def sync_evidence(body: SyncBody) -> Any:
     from boss_engine.services.reg_change import evidence
 
     with begin(_engine()) as connection:
-        recorded = evidence.sync(connection, body.project_id)
-    return {"project_id": body.project_id, "recorded": recorded}
+        project_id = _project(connection, body.project_id)
+        if project_id is None:
+            return _refuse(404, "project not found")
+        recorded = evidence.sync(connection, project_id)
+    return {"project_id": project_id, "recorded": recorded}
 
 
 @router.get("/v1/reg-change/chain")

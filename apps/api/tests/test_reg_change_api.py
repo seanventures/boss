@@ -114,6 +114,12 @@ def test_only_a_gap_on_a_registered_repository_is_built(client, engine, judge):
                       json={"project_id": project, "repository": "example-bank/ledger-service",
                             "profile": "turbo\nFAKE log line"})
     assert odd.status_code == 422 and "profile" in odd.json()["error"]
+    forged = client.post(f"/v1/reg-change/gaps/{gap['id']}/remediate",
+                         json={"project_id": project, "test_commands": ["npm test\nINFO forged"]})
+    assert forged.status_code == 422 and "control character" in forged.json()["error"]
+    nowhere = client.post(f"/v1/reg-change/gaps/{gap['id']}/remediate",
+                          json={"project_id": "no-such-project"})
+    assert nowhere.status_code in (403, 404)
     unknown = client.post("/v1/reg-change/gaps/rgap_nope/remediate", json={"project_id": project})
     assert unknown.status_code == 422
 
