@@ -384,6 +384,10 @@ P1:
     # Phase 3: the obligation register (PDF/HTML rulebook ingestion, versions, diff), synthetic only
     - engine/tests/test_regulatory_obligations_parse.py
     - engine/tests/test_regulatory_obligations_db.py
+    # Enterprise basics (P1): the signed audit evidence bundle + offline verifier + the org
+    # data-residency tag, and the class guard that no credential appears in ANY export format
+    - engine/tests/test_identity_audit_evidence_bundle.py
+    - engine/tests/test_identity_audit_export_scrub.py
     # Portable workflow export/import (G2): secrets travel only as vault ref names, a tampered
     # document fails its checksum, preview reports every gap without writing, import is idempotent
     - engine/tests/test_a_workflow_travels_as_a_portable_document.py
@@ -505,6 +509,8 @@ security:
   # Secrets never leave: redaction, the audit log, the API's log
   - engine/tests/test_redaction_masks_every_credential.py
   - engine/tests/test_identity_audit_redaction.py
+  # ... and no credential appears in any audit EXPORT (JSON, CSV, evidence bundle), as one class
+  - engine/tests/test_identity_audit_export_scrub.py
   - apps/api/tests/test_no_secret_leaves_the_log.py
   - scripts/tests/test_api_validation_redaction.py
   # The public tree names no private host, network, project or home directory

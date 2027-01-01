@@ -19627,6 +19627,36 @@ UPDATE mcp_servers m SET headers_policy = jsonb_set(m.headers_policy, '{secret_h
 UPDATE mcp_gateway_tokens SET last4 = '' WHERE last4 <> '';
 -- END v1.5.3 secret parts ----------------------------------------------------------------------
 
+-- ── ENTERPRISE BASICS (P1): org data residency and audit evidence keys ──────────────────────────
+-- Org data residency (docs/enterprise/AUDIT-EXPORT.md): a per-org region TAG, stored and surfaced,
+-- recorded on every audit export and evidence bundle. A label, not an enforcement boundary:
+-- identity/residency.py says what it does and does not do today.
+CREATE TABLE IF NOT EXISTS identity_org_residency (
+  org_id  TEXT PRIMARY KEY REFERENCES orgs(id),
+  region  TEXT NOT NULL,                         -- a tag such as 'us', 'eu', 'uk', 'apac'
+  note    TEXT,                                  -- free text shown next to the tag (never a secret)
+  set_by  TEXT,                                  -- principal id of the Owner/Admin who set it
+  set_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- The per-org Ed25519 key that signs audit evidence bundle manifests (identity/audit_export.py).
+-- Its own table, NOT identity_signing_keys: run/actor token verifiers look keys up by (kid,
+-- family) there only, and an evidence key must never verify a token (and vice versa). The private
+-- half is vault ciphertext (kind 'signing_key'); only the public JWK lives here, and every bundle
+-- embeds it so a recipient can verify offline and pin the key.
+CREATE TABLE IF NOT EXISTS identity_audit_evidence_keys (
+  kid                   TEXT PRIMARY KEY,
+  org_id                TEXT NOT NULL REFERENCES orgs(id),
+  alg                   TEXT NOT NULL CHECK (alg = 'EdDSA'),
+  public_jwk            JSONB NOT NULL,
+  private_vault_item_id TEXT NOT NULL,
+  status                TEXT NOT NULL CHECK (status IN ('active','retired')),
+  created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  retired_at            TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS identity_audit_evidence_keys_org
+  ON identity_audit_evidence_keys (org_id, status);
+
 -- Solution Pack installs (G1, docs/packs/FORMAT.md): one row per (project, pack). The sealed
 -- manifest, the customer's configuration overlay and the last upgrade's reported conflicts live
 -- on the row, so an upgrade can 3-way merge (base pack, new pack, overlay) and never silently
