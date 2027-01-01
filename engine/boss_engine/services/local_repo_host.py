@@ -132,8 +132,27 @@ def is_local_pr_url(url: Any) -> bool:
 
 
 #: Why approving a local change's merge would do nothing on this install (ENT-APPR-02).
-LOCAL_MERGE_DISABLED = ("Local merging is disabled on this installation. Enable "
-                        "BOSS_ENABLE_SANDBOX_MERGE and restart BOSS, then approve this change.")
+LOCAL_MERGE_DISABLED = ("Local merging is turned off on this installation "
+                        "(BOSS_ENABLE_LOCAL_MERGE=false). Set BOSS_ENABLE_LOCAL_MERGE=true, or "
+                        "remove it (on is the default), and restart BOSS, then approve this change.")
+
+
+def local_merges(settings: Any) -> bool:
+    """An approved LOCAL change is merged on this install. On by default (BOSS_ENABLE_LOCAL_MERGE):
+    a local change set has no other place to be merged, and the approval of its merge card is the
+    gate. BOSS_ENABLE_SANDBOX_MERGE, which lets BOSS merge on an external host, implies it."""
+    return bool(getattr(settings, "enable_local_merge", True)
+                or getattr(settings, "enable_sandbox_merge", False))
+
+
+def merges_on_approval(settings: Any, recommendation: Any) -> bool:
+    """Whether BOSS carries out the merge an approved `review_pull_request` card asks for: a local
+    change by local_merges, any other host's pull request by BOSS_ENABLE_SANDBOX_MERGE (else a
+    person merges it on the host: decisions._create_merge_gate_block)."""
+    rec = recommendation if isinstance(recommendation, dict) else {}
+    if is_local_pr_url(rec.get("pull_request_url")):
+        return local_merges(settings)
+    return bool(getattr(settings, "enable_sandbox_merge", False))
 
 
 def local_merge_disabled(settings: Any, recommendation: Any) -> Optional[str]:
@@ -145,7 +164,7 @@ def local_merge_disabled(settings: Any, recommendation: Any) -> Optional[str]:
     rec = recommendation if isinstance(recommendation, dict) else {}
     if rec.get("action") != "review_pull_request" or not is_local_pr_url(rec.get("pull_request_url")):
         return None
-    return None if getattr(settings, "enable_sandbox_merge", False) else LOCAL_MERGE_DISABLED
+    return None if local_merges(settings) else LOCAL_MERGE_DISABLED
 
 
 def _engine(settings: Any):

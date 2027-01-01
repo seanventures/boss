@@ -1677,7 +1677,9 @@ class DecisionService:
                     ci_validation_summary=ci_gate["validation_summary"],
                 )
                 return
-            if self.settings.enable_sandbox_merge or force:
+            from .local_repo_host import merges_on_approval
+
+            if merges_on_approval(self.settings, recommendation) or force:
                 self._queue_merge_job_from_review(
                     connection, row, actor, recommendation
                 )

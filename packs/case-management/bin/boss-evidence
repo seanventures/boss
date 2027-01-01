@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""boss-evidence verify <pack.zip>: verify a case evidence pack offline (no database, no network)."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app" / "api"))
+from case_decisions.evidence import main  # noqa: E402
+
+raise SystemExit(main())

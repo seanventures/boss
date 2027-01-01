@@ -84,6 +84,9 @@ CANONICAL_ROLE_KEYS: frozenset[str] = frozenset({
     "rulebook_analyst",
     # checks delivered work against its frozen acceptance contract (epic BOSSAPP-1213)
     "acceptance_agent",
+    # walks a new customer through Solution Pack setup: overlay-only changes, previewed and
+    # confirmed; routes later customization to the overlay or a governed build (onboarding-agent)
+    "onboarding_guide",
     # archetypes, "thinks like" agents (§0.1.3, §8)
     "first_principles_researcher", "visionary_founder", "relentless_operator",
     "teacher_who_simplifies",

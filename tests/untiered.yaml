@@ -12,14 +12,14 @@
 # guard: delete it. Add an entry only with a reason a reviewer can check.
 
 elsewhere:
+  - path: packs/
+    job: .github/workflows/ci.yml
+    runs: scripts/pack-tests.sh python
+    why: "each Solution Pack's own tests (pytest over packs/*/tests, vitest over packs/*/app/web in the web job); the packs CI job"
   - path: apps/web/
     job: .github/workflows/ci.yml
     runs: python scripts/web-unit-ci.py
     why: "the web job runs vitest over all of apps/web (no vitest config, so the default include)"
-  - path: packs/regulatory-change/app/web/tests/
-    job: .github/workflows/ci.yml
-    runs: bash scripts/pack-web-ci.sh
-    why: "the regulatory-change pack's web views (vitest on happy-dom, borrowing apps/web's modules), in the web job"
   - path: packages/api-client/
     job: .github/workflows/ci.yml
     runs: pnpm --filter @boss/api-client test
@@ -28,6 +28,10 @@ elsewhere:
     job: .github/workflows/ci.yml
     runs: cd packages/create-boss && node --test
     why: "the create-boss installer's node:test suite, in the web job"
+  - path: packs/shared/customer-portal/
+    job: .github/workflows/ci.yml
+    runs: vitest run --config packs/shared/customer-portal/vitest.config.mjs
+    why: "the shared customer portal's server and web suites (auth, access, notifications, a11y), in the web job"
   - path: services/sandbox-service/
     job: .github/workflows/ci.yml
     runs: make go-test

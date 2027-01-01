@@ -149,8 +149,8 @@ and the report (the completeness check plus JSON and PDF exports).
   the overlay keys, the web fixture, and a scripted Phase 3 exit check (rule change, then gap, then
   remediation build, then attestation, then the report). `engine/tests/test_evidence_bundle_attachments.py` covers
   attachments in the signed bundle.
-- **Web:** `packs/regulatory-change/app/web/tests/` runs through `scripts/pack-web-ci.sh` (the
-  type check plus vitest) in the CI web job.
+- **Web:** `packs/regulatory-change/app/web/tests/` runs through `scripts/pack-tests.sh web` (vitest) and a
+  `tsc -p` type check in the CI web job.
 
 ### State: the database, never the process
 

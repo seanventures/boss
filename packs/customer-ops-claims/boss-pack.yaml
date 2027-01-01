@@ -1,0 +1,335 @@
+# Customer operations: insurance claims (Phase 4, pack 3, insurance variant).
+# docs/packs/FORMAT.md is the format; docs/handbook.md is the pack's own guide.
+# Synthetic data only: every policy, person and payment here is generated test data.
+pack:
+  id: customer-ops-claims
+  name: Insurance Claims Desk
+  version: 0.1.0
+  description: >-
+    First notice of loss with documents, policy and coverage lookup, triage with explainable
+    fraud flags (and an optional cited AI assessment), adjuster assignment, reserve and payout
+    approval limits by role, payouts through the payments connector, SLA tracking, a
+    hash-chained audit trail, and a claim-status API for the customer portal.
+  publisher: boss-packs
+  license: Apache-2.0
+  min_boss_version: 0.1.0
+
+app:
+  starter:
+    path: app/
+    runtime_contract: app-runtime/1
+    start_command: sh boss.preview.command
+    health_path: /healthz
+
+domain:
+  entities:
+    - name: claim
+      description: One reported loss on one policy, from FNOL to settled, declined or withdrawn.
+      fields:
+        - {name: id, type: string, required: true}
+        - {name: number, type: string, required: true}
+        - {name: policy_id, type: string, required: true}
+        - {name: holder_name, type: string, required: true, data_class: personal}
+        - {name: reporter, type: object, required: true, data_class: personal}
+        - {name: loss, type: object, required: true, data_class: personal}
+        - {name: injury, type: boolean, data_class: health}
+        - {name: coverage, type: object, required: true, data_class: internal}
+        - {name: fraud, type: object, required: true, data_class: confidential}
+        - {name: state, type: string, required: true}
+        - {name: queue, type: string, required: true}
+        - {name: reserve_minor, type: integer, data_class: confidential}
+        - {name: sla, type: object, required: true}
+    - name: claim_document
+      description: A file a claimant or adjuster uploaded; type and size checked from its bytes.
+      fields:
+        - {name: id, type: string, required: true}
+        - {name: claim_id, type: string, required: true}
+        - {name: kind, type: string, required: true}
+        - {name: filename, type: string, required: true, data_class: personal}
+        - {name: media_type, type: string, required: true}
+        - {name: size, type: integer, required: true}
+        - {name: sha256, type: string, required: true}
+    - name: reserve_change
+      description: A change to a claim's reserve, applied within authority or approved above it.
+      fields:
+        - {name: id, type: string, required: true}
+        - {name: amount_minor, type: integer, required: true, data_class: confidential}
+        - {name: status, type: string, required: true}
+    - name: payout
+      description: A payment to a payee, approved by a second person and sent through the rail.
+      fields:
+        - {name: id, type: string, required: true}
+        - {name: amount_minor, type: integer, required: true, data_class: financial}
+        - {name: payee_account, type: string, required: true, data_class: financial}
+        - {name: status, type: string, required: true}
+    - name: approval
+      description: A reserve or payout waiting for someone whose authority covers it.
+      fields:
+        - {name: id, type: string, required: true}
+        - {name: kind, type: string, required: true}
+        - {name: required_role, type: string, required: true}
+        - {name: status, type: string, required: true}
+    - name: staff_member
+      description: A person (or the AI service identity) and the role they act in.
+      fields:
+        - {name: id, type: string, required: true}
+        - {name: name, type: string, required: true, data_class: personal}
+        - {name: role, type: string, required: true}
+        - {name: kind, type: string, required: true}
+  seed_data:
+    # The full seed is generated (app/claims_app/synthetic.py, same seed -> same world) and
+    # loaded through the real service; these rows are the fixed service identities.
+    - entity: staff_member
+      rows:
+        - {id: svc_ai_assessor, name: AI assessor (service identity), role: ai_assessor,
+           kind: agent}
+
+workflows:
+  - id: fnol-to-payout
+    name: Claim from first notice of loss to payout
+    export:
+      format: boss-workflow-export/v1
+      definition:
+        entry_step: intake
+        steps:
+          - {key: intake, role: intake_agent, does: "FNOL, policy and coverage lookup, documents"}
+          - {key: triage, role: system, does: "rule-based fraud flags, queue, SLA timers"}
+          - {key: assess, role: claims-fraud-assessor, does: "optional cited AI assessment", optional: true}
+          - {key: assign, role: senior_adjuster, does: "assign an adjuster (suggested by authority and workload)"}
+          - {key: investigate, role: adjuster, does: "contact, documents, flag dispositions, reserve"}
+          - {key: approve, role: human, gate: decision, does: "payout approval by a second person within authority"}
+          - {key: pay, role: system, does: "payout through the payments connector; settle closes the claim"}
+  - id: sla-sweep
+    name: Sweep the SLA timers and alert on risk and breach
+    export:
+      format: boss-workflow-export/v1
+      definition:
+        schedule: every 15 minutes
+        steps:
+          - {key: sweep, role: claims-ops-watch, does: "POST /api/sla/sweep"}
+          - {key: notify, role: claims-ops-watch, does: "tell the assignee and their manager"}
+
+agents:
+  roles:
+    # Role agents (BOSS agents with skills and grants). None of them may decide a claim: the
+    # app refuses an agent identity every decision, whatever its prompt says.
+    - key: claims-intake-assistant
+      name: Claims intake assistant
+      description: Helps an intake agent complete an FNOL and find the policy; never submits payments.
+      skills: [claims-fnol-intake, policy-lookup]
+      mcp_grants:
+        - {server: claims-desk, scopes: [read, fnol]}
+    - key: claims-fraud-assessor
+      name: Claims fraud assessor
+      description: Writes the optional AI assessment, citing only the claim's evidence. A person decides.
+      skills: [claims-fraud-assessment]
+      mcp_grants:
+        - {server: claims-desk, scopes: [read, assess]}
+    - key: claims-ops-watch
+      name: Claims ops watch
+      description: Runs the SLA sweep and the Vigil tasks, and reports what it finds.
+      skills: [claims-sla-watch]
+      mcp_grants:
+        - {server: claims-desk, scopes: [read]}
+    # People's roles: they hold authority in the app; no agent skills, no grants.
+    - {key: intake_agent, name: Intake agent (person), description: "Takes first notice of loss.", skills: [], mcp_grants: []}
+    - {key: adjuster, name: Adjuster (person), description: "Handles claims within their authority.", skills: [], mcp_grants: []}
+    - {key: senior_adjuster, name: Senior adjuster (person), description: "Assigns work and approves within a higher authority.", skills: [], mcp_grants: []}
+    - {key: claims_manager, name: Claims manager (person), description: "Approves above senior authority; runs the SLA sweep.", skills: [], mcp_grants: []}
+    - {key: claims_director, name: Claims director (person), description: "The top of the authority ladder.", skills: [], mcp_grants: []}
+    - {key: siu_investigator, name: SIU investigator (person), description: "Investigates referred claims and clears or confirms them.", skills: [], mcp_grants: []}
+    - {key: auditor, name: Auditor (person), description: "Reads everything, changes nothing.", skills: [], mcp_grants: []}
+
+guardrails:
+  risk_policy:
+    path: boss.risk.yaml
+  maker_checker:
+    enabled: true
+    rules:
+      # Four eyes: the approver of a payout is never its requester (enforced in the service).
+      - {action: payout, checker_role: senior_adjuster}
+      - {action: reserve_above_authority, checker_role: senior_adjuster}
+  approval_limits:
+    # Defaults; the overlay's limits.* keys are what the app enforces (in the policy currency).
+    - {action: reserve, approver_role: adjuster, limit_usd: 25000}
+    - {action: reserve, approver_role: senior_adjuster, limit_usd: 100000}
+    - {action: reserve, approver_role: claims_manager, limit_usd: 500000}
+    - {action: reserve, approver_role: claims_director, limit_usd: 5000000}
+    - {action: payout, approver_role: adjuster, limit_usd: 10000}
+    - {action: payout, approver_role: senior_adjuster, limit_usd: 50000}
+    - {action: payout, approver_role: claims_manager, limit_usd: 250000}
+    - {action: payout, approver_role: claims_director, limit_usd: 2000000}
+  data_classes:
+    - {name: personal, handling: mask-in-logs}
+    - {name: health, handling: restricted-mask-in-logs}
+    - {name: financial, handling: mask-last-four}
+    - {name: confidential, handling: staff-only-never-portal}
+    - {name: internal, handling: default}
+  retention:
+    default_days: 2555
+    overrides:
+      - {data_class: health, days: 2555}
+      - {data_class: personal, days: 2555}
+
+integrations:
+  connectors:
+    - {key: policy_admin, kind: insurance_policy_admin, config_keys: [base_url, api_token_ref]}
+    - {key: payments, kind: payments, config_keys: [base_url, api_key_ref]}
+  mock_providers:
+    - {key: mock_insurance_policy_admin, for_connector: policy_admin}
+    - {key: mock_payments_sandbox, for_connector: payments}
+
+ops:
+  metrics:
+    - {name: claims_fnol_total, kind: counter, description: "FNOLs received since install."}
+    - {name: claims_open, kind: gauge, description: "Open claims by queue."}
+    - {name: claims_sla_breached_total, kind: counter, description: "SLA timers that breached."}
+    - {name: claims_fraud_flags_total, kind: counter, description: "Rule flags raised, by rule."}
+    - {name: claims_payouts_settled_minor_total, kind: counter, description: "Money paid out."}
+    - {name: claims_payouts_declined_total, kind: counter, description: "Payouts the rail declined."}
+  dashboards:
+    - {title: Claims desk, path: ops/dashboards/claims.json}
+  alerts:
+    - {name: claims-sla-breaching, condition: claims_sla_breached_total increase > 0 in 15m, severity: warning}
+    - {name: claims-payouts-declining, condition: claims_payouts_declined_total increase >= 3 in 1h, severity: critical}
+    - {name: claims-fnol-stalled, condition: claims_fnol_total rate == 0 for 4h during business hours, severity: warning}
+  runbooks:
+    - {title: An SLA timer breached, path: ops/runbooks/sla-breach.md}
+    - {title: The payment rail declines payouts, path: ops/runbooks/payout-declined.md}
+  vigil_tasks:
+    - {name: claims-sla-breach-risk, schedule: every 15 minutes, description: "Sweep the SLA timers and raise at-risk and breached claims."}
+    - {name: claims-fnol-volume-anomaly, schedule: hourly, description: "Watch for a surge or a stall in first notices of loss (a storm, or a broken intake)."}
+    - {name: claims-fraud-flag-rate, schedule: daily, description: "Watch for a rule that suddenly flags far more or far fewer claims."}
+
+evidence:
+  audit_trail:
+    events:
+      - claim.fnol_received
+      - coverage.checked
+      - coverage.confirmed
+      - claim.triaged
+      - fraud.flag_raised
+      - fraud.flag_dispositioned
+      - ai.assessment_recorded
+      - document.added
+      - document.refused
+      - document.viewed
+      - claim.assigned
+      - claim.contacted
+      - claim.documents_requested
+      - claim.referred_siu
+      - siu.cleared
+      - reserve.requested
+      - reserve.set
+      - payout.requested
+      - approval.approved
+      - approval.rejected
+      - approval.refused
+      - payout.submitted
+      - payout.declined
+      - payout.settled
+      - claim.settled
+      - claim.declined
+      - claim.withdrawn
+      - sla.at_risk
+      - sla.breached
+      - auth.denied
+  evidence_pack_export:
+    format: evidence-pack/v1
+  control_mapping:
+    - {control: four-eyes-payments, maps_to: guardrails.maker_checker}
+    - {control: delegated-authority-limits, maps_to: guardrails.approval_limits}
+    - {control: fraud-review-before-payment, maps_to: app/claims_app/service.py#_payout_blockers}
+    - {control: human-decides, maps_to: app/claims_app/service.py#PERMISSIONS}
+    - {control: claims-handling-timeliness, maps_to: app/claims_app/triage.py#sla_status}
+    - {control: record-keeping, maps_to: evidence.audit_trail}
+    - {control: customer-data-minimisation, maps_to: app/claims_app/portal.py}
+
+docs:
+  - {title: Claims desk handbook, path: docs/handbook.md}
+  - {title: The claim-status API for the portal, path: docs/portal-status-api.md}
+
+acceptance_tests:
+  - {id: fnol-with-documents, kind: api, description: "An FNOL with documents creates a claim with coverage from the policy-admin system and stores the checked documents."}
+  - {id: document-checks, kind: api, description: "An oversize file, an unaccepted type and a renamed file are refused with the reason, and nothing is stored."}
+  - {id: triage-routes, kind: api, description: "A clean small claim goes to fast track, a lapsed policy to coverage review, an injury to complex."}
+  - {id: fraud-flags-explained, kind: api, description: "Rule flags name their rule and evidence and route a high score to SIU review."}
+  - {id: ai-assessment-cites, kind: api, description: "The optional AI assessment keeps only citations in the claim's evidence and marks uncited sentences unsupported."}
+  - {id: agents-cannot-decide, kind: api, description: "The AI identity is refused (403, audited) every decision: dispositions, reserves, payouts, approvals, declines."}
+  - {id: reserve-authority, kind: api, description: "A reserve within the actor's authority applies at once; above it waits for a higher role."}
+  - {id: payout-four-eyes, kind: api, description: "A payout needs a second person whose payout authority covers it; the requester cannot approve it."}
+  - {id: payout-through-sandbox, kind: api, description: "An approved final payout goes through the payments connector once, settles, and closes the claim."}
+  - {id: payout-blocked-by-flags, kind: api, description: "No payout while a fraud flag waits for a disposition or is confirmed."}
+  - {id: sla-tracking, kind: api, description: "SLA timers go at risk then breached on the clock and the sweep alerts once."}
+  - {id: audit-chain, kind: api, description: "Every step is in the hash-chained audit trail and an edited event breaks verification."}
+  - {id: portal-status, kind: api, description: "The portal's claim-status API shows the customer's stage and never fraud flags, reserves or an SIU referral."}
+  - {id: overlay-customizes, kind: config, description: "An overlay changes limits and rules; an undeclared key or a decreasing authority ladder is refused."}
+  - {id: synthetic-seed, kind: data, description: "The same seed builds the same claims and every record is clearly synthetic."}
+  - {id: journey-fnol-to-payout, kind: journey, description: "Over HTTP: FNOL with a document, assign, contact, reserve, payout, approval, settlement, and the portal shows paid."}
+
+overlay_schema:
+  roles:
+    description: Which roles may assign, confirm coverage and decline.
+    keys:
+      assigner_roles: {type: array, default: [senior_adjuster, claims_manager, claims_director], description: "Roles that may assign claims."}
+      coverage_roles: {type: array, default: [senior_adjuster, claims_manager, claims_director], description: "Roles that may confirm coverage on a claim that is not clean."}
+      decline_roles: {type: array, default: [senior_adjuster, claims_manager, claims_director], description: "Roles that may decline a claim."}
+  limits:
+    description: Delegated authority by role, in major units of the policy currency. Each must not decrease up the ladder.
+    keys:
+      adjuster_reserve_limit: {type: number, default: 25000}
+      adjuster_payout_limit: {type: number, default: 10000}
+      senior_adjuster_reserve_limit: {type: number, default: 100000}
+      senior_adjuster_payout_limit: {type: number, default: 50000}
+      claims_manager_reserve_limit: {type: number, default: 500000}
+      claims_manager_payout_limit: {type: number, default: 250000}
+      claims_director_reserve_limit: {type: number, default: 5000000}
+      claims_director_payout_limit: {type: number, default: 2000000}
+      fast_track_max: {type: number, default: 2500, description: "The largest clean claim that is fast-tracked."}
+  fields:
+    keys:
+      fnol_extra_fields: {type: array, default: [], description: "Extra FNOL questions: [{key, label, required}]."}
+  forms:
+    keys:
+      fnol_title: {type: string, default: Report a claim}
+      fnol_intro: {type: string, default: Tell us what happened. You can add photos and documents now or later.}
+  rules:
+    keys:
+      currency: {type: string, default: USD}
+      early_loss_days: {type: integer, default: 30}
+      late_report_days: {type: integer, default: 30}
+      near_limit_ratio: {type: number, default: 0.9}
+      endorsement_window_days: {type: integer, default: 60}
+      frequency_window_days: {type: integer, default: 365}
+      frequency_min_prior: {type: integer, default: 2}
+      siu_score_threshold: {type: integer, default: 60}
+      sla_targets:
+        type: object
+        default:
+          fast_track: {first_contact_hours: 4, decision_days: 2}
+          standard: {first_contact_hours: 24, decision_days: 10}
+          complex: {first_contact_hours: 24, decision_days: 30}
+          siu_review: {first_contact_hours: 48, decision_days: 45}
+          coverage_review: {first_contact_hours: 24, decision_days: 7}
+      sla_at_risk_ratio: {type: number, default: 0.75}
+      max_document_mb: {type: number, default: 10}
+      max_documents_per_claim: {type: integer, default: 20}
+      allowed_document_types: {type: array, default: [application/pdf, image/jpeg, image/png]}
+      excess_by_product:
+        type: object
+        default: {home: 250, motor: 500, travel: 100, term_life: 0}
+      auto_assign: {type: boolean, default: true}
+      ai_assessment_enabled: {type: boolean, default: false}
+  branding:
+    keys:
+      product_name: {type: string, default: Claims Desk}
+      accent_color: {type: string, default: "#1f5fbf"}
+      support_phone: {type: string, default: "+000 555 0100"}
+  integrations:
+    keys:
+      policy_admin_connector: {type: string, default: mock_insurance_policy_admin}
+      payments_connector: {type: string, default: mock_payments_sandbox}
+      connector_seed: {type: integer, default: 42}
+
+integrity:
+  checksum: "sha256:f6672f7298f94e5f3918d1496f8961960c035695c7d899dea7454f1989d08445"

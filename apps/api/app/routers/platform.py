@@ -294,11 +294,27 @@ def mount_platform_routers(app: FastAPI) -> None:
     except ImportError:
         pass
 
+    # Solution Pack 2 (regulatory change to controls): control library, obligation -> control -> code
+    try:
+        from .regulatory_mapping import router as regulatory_mapping_router
+
+        app.include_router(regulatory_mapping_router)
+    except ImportError:
+        pass
+
     # KG P7a — a regulation document and its project's ontology pack
     try:
         from .knowledge_documents import router as knowledge_documents_router
 
         app.include_router(knowledge_documents_router)
+    except ImportError:
+        pass
+
+    # Phase 3 — the regulatory obligation register (rulebook ingestion, versions, diff)
+    try:
+        from .regulatory_obligations import router as regulatory_obligations_router
+
+        app.include_router(regulatory_obligations_router)
     except ImportError:
         pass
 
