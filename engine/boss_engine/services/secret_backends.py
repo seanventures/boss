@@ -710,12 +710,11 @@ def _load_kms_master_key() -> bytes:
     global _EPHEMERAL_MASTER
     import base64
 
-    raw = (os.environ.get("BOSS_KMS_MASTER_KEY") or "").strip()
-    if not raw:
-        path = (os.environ.get("BOSS_KMS_MASTER_KEY_FILE") or "").strip()
-        if path and os.path.isfile(os.path.expanduser(path)):
-            with open(os.path.expanduser(path), "r", encoding="utf-8") as handle:
-                raw = handle.read().strip()
+    from ..secret_env import get as _secret
+
+    # The environment's value, else BOSS_KMS_MASTER_KEY_FILE (a Community install's key file,
+    # scripts/install/env_secrets.py). An unreadable file raises, never reads as "no key".
+    raw = _secret("BOSS_KMS_MASTER_KEY")
     if raw:
         try:
             key = base64.urlsafe_b64decode(raw.encode("ascii"))

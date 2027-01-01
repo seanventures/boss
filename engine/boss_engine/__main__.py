@@ -307,7 +307,10 @@ def _cmd_serve_mcp(args) -> int:
     # separately authenticated API bridge may still write through the API's
     # own durable control plane and policy gates.
     read_only = _serve_mcp_read_only(args)
-    http_token = os.environ.get("BOSS_MCP_HTTP_TOKEN") if args.http else None
+    from .secret_env import get as _secret
+
+    # BOSS_MCP_HTTP_TOKEN or BOSS_MCP_HTTP_TOKEN_FILE (Community: the install secrets volume).
+    http_token = (_secret("BOSS_MCP_HTTP_TOKEN") or None) if args.http else None
     if args.http and args.host not in ("127.0.0.1", "localhost", "::1") and not http_token:
         print(
             "boss-engine: non-loopback HTTP MCP requires BOSS_MCP_HTTP_TOKEN; "

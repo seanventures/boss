@@ -47,7 +47,7 @@ The installer asks about model keys and sign-ins it can use, and offers a local 
 What the install does:
 
 - The API, console, and database listen on `127.0.0.1` only.
-- Installer keys go into `.env` in the install directory, mode `0600`. The installer does not print them. Console connections use the selected secret backend.
+- Installer keys go into `.env` in the install directory, mode `0600`. The installer does not print them. The secrets it generates and never rotates are different. These are the secret store's master key, the knowledge-graph MCP token and the legacy session secret. Each one sits in its own file under `secrets/` (file `0600`, folder `0700`), and `.env` holds only a `NAME_FILE=` reference to it. An older install's `.env` is migrated automatically on its next update. Back up `secrets/` with `.env`; `backup.sh` already includes both in the encrypted archive. Console connections use the selected secret backend.
 - It seeds one local project, `boss-dogfood`, for BOSS's own housekeeping. Your projects are the ones you add.
 - It puts a `boss` command on your `PATH`. Open a new terminal if the command is not found, or run `~/.local/bin/boss`.
 - It does not add your user to the `docker` group. If Docker needs an administrator, later manual Compose commands are `sudo docker compose`.

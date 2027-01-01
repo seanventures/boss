@@ -1570,6 +1570,29 @@ def upload_main(argv: list[str]) -> int:
     return 0
 
 
+def _hydrated_env_lines(source: Path, scratch: Path) -> list[str]:
+    """The .env lines with each generated secret's value in place of its NAME_FILE reference
+    (scripts/install/env_secrets.py, THREAT_MODEL R11). The backup carries the keys inside the
+    encrypted archive as before, and a restored .env works with or without its secrets/ folder.
+    The next install or update moves them out of .env again."""
+    import importlib.util
+    import tempfile
+
+    helper = Path(__file__).with_name('env_secrets.py')
+    if not helper.is_file():
+        return source.read_text().splitlines()
+    spec = importlib.util.spec_from_file_location('env_secrets', helper)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    fd, tmp = tempfile.mkstemp(prefix='.env.hydrated.', dir=scratch)
+    os.close(fd)
+    try:
+        module.hydrate(source, Path(tmp))
+        return Path(tmp).read_text().splitlines()
+    finally:
+        os.unlink(tmp)
+
+
 def main():
     if len(sys.argv) > 1:
         sub = sys.argv[1]
@@ -1593,7 +1616,7 @@ def main():
     elif args.command == 'env':
         source, target, excluded = Path(args.path), Path(args.extra[0]), Path(args.extra[1])
         lines, secrets = [], []
-        for line in source.read_text().splitlines():
+        for line in _hydrated_env_lines(source, target.parent):
             match = re.match(r'^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$', line)
             if match and match[1] in BLOCKED:
                 value = dotenv_session_value(match[2])

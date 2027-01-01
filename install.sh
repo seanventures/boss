@@ -1295,7 +1295,13 @@ if [ -f "$ENV_FILE" ]; then
   if grep -qs '^BOSS_BIND_ADDRESS=0.0.0.0$' "$ENV_FILE"; then
     ui_warn "Moving this install's API and web bind back to loopback; use an SSH tunnel or HTTPS reverse proxy."
   fi
-  _existing() { grep -E "^$1=" "$ENV_FILE" 2>/dev/null | head -1 | cut -d= -f2-; }
+  # THE SNAPSHOT IS HYDRATED (THREAT_MODEL R11): generated secrets sit in secrets/ and .env holds
+  # only NAME_FILE references (scripts/install/env_secrets.py). Everything below reads the
+  # snapshot, so a secret in a file is carried forward like an inline one, never regenerated.
+  _ENV_SNAPSHOT="$INSTALL_DIR/.env.previous.$$"
+  python3 "$INSTALL_DIR/scripts/install/env_secrets.py" hydrate "$ENV_FILE" "$_ENV_SNAPSHOT" </dev/null ||
+    die "could not read this install's secrets (secrets/ beside .env); restore it from the private backup. Nothing was changed."
+  _existing() { grep -E "^$1=" "$_ENV_SNAPSHOT" 2>/dev/null | head -1 | cut -d= -f2-; }
   # Both are required and never regenerated: a new database password locks the install out of
   # its own data. A key that is absent or present but empty is the same broken .env.
   _required() {
@@ -1331,8 +1337,6 @@ if [ -f "$ENV_FILE" ]; then
     BOSS_API_KEY="$_keep_api"
     ui_info "Reusing the existing API key — saved keys keep working"
   fi
-  _ENV_SNAPSHOT="$INSTALL_DIR/.env.previous.$$"
-  cp -p "$ENV_FILE" "$_ENV_SNAPSHOT"
   chmod 600 "$_ENV_SNAPSHOT"
 fi
 
@@ -1599,6 +1603,10 @@ if [ -f "$ENV_FILE" ] && ! grep -qE '^BOSS_EGRESS_CONNECT_DEFAULTS=.+' "$ENV_FIL
 fi
 mv "$_new_env" "$ENV_FILE"
 chmod 600 "$ENV_FILE"
+# GENERATED SECRETS OUT OF .env (THREAT_MODEL R11): each moves to secrets/<name> (0600, directory
+# 0700), and .env keeps the NAME_FILE reference compose mounts. Idempotent, on every run.
+python3 "$INSTALL_DIR/scripts/install/env_secrets.py" migrate "$ENV_FILE" </dev/null >/dev/null ||
+  die "could not move the generated secrets out of $ENV_FILE; the reason is above. It still holds them, so BOSS keeps working."
 # WINDOWS: the helpers above (restore_preserved_env.sh, reconcile_api_credentials.py) rewrite the
 # file through a temporary + rename, which drops the ACL set before the first write; set it
 # again, then check it is what console_password.py and backups will accept.
@@ -1607,6 +1615,11 @@ if [ "$OS" = Windows ]; then
     die "could not make $ENV_FILE private (owner-only NTFS permissions); the reason is above."
   python3 "$INSTALL_DIR/scripts/install/windows_acl.py" check "$ENV_FILE" >/dev/null ||
     die "$ENV_FILE is not private (owner-only NTFS permissions); the reason is above."
+  for _secret_file in "$INSTALL_DIR"/secrets/*; do
+    [ -f "$_secret_file" ] || continue
+    python3 "$INSTALL_DIR/scripts/install/windows_acl.py" secure "$_secret_file" >/dev/null ||
+      die "could not make $_secret_file private (owner-only NTFS permissions); the reason is above."
+  done
 fi
 ui_ok "Wrote $ENV_FILE (mode 600)"
 

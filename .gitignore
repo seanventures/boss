@@ -6,6 +6,8 @@
 *.env
 !.env.example
 !**/.env.example
+# Generated install secrets moved out of .env (scripts/install/env_secrets.py, THREAT_MODEL R11).
+/secrets/
 app.env
 boss-community.env.sh
 *.pem

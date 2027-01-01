@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import shlex
 
@@ -338,7 +339,7 @@ def test_installer_rerun_keeps_headless_choice_and_credentials(tmp_path: Path) -
     helpers = checkout / "scripts/install"
     helpers.mkdir(parents=True)
     for name in ("restore_preserved_env.sh", "reconcile_api_credentials.py", "post_check.sh",
-                 "network_preflight.sh", "build_order.py"):
+                 "network_preflight.sh", "build_order.py", "env_secrets.py"):
         shutil.copy2(ROOT / "scripts/install" / name, helpers / name)
     enterprise = checkout / "engine/boss_engine/services"
     enterprise.mkdir(parents=True)
@@ -403,6 +404,7 @@ def test_installer_rerun_keeps_headless_choice_and_credentials(tmp_path: Path) -
         "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
         "BOSS_TEST_DOCKER_CALLS": str(docker_calls),
     }
+    generated: dict[str, str] = {}
     for extra, expected in (([], "0"), (["--web"], "1")):
         result = subprocess.run(
             ["bash", str(ROOT / "install.sh"), "--dir", str(checkout),
@@ -427,6 +429,18 @@ def test_installer_rerun_keeps_headless_choice_and_credentials(tmp_path: Path) -
         assert values["BOSS_API_KEY"] == "kept-owner"
         assert values["BOSS_DB_PASSWORD"] == "kept-db"
         assert values["BOSS_CONSOLE_PASSWORD"] == "kept-console"
+        # THREAT_MODEL R11: the generated secrets are files now, carried across every rerun.
+        secrets_dir = checkout / "secrets"
+        assert stat.S_IMODE(secrets_dir.stat().st_mode) == 0o700
+        for name in ("BOSS_KMS_MASTER_KEY", "BOSS_KG_MCP_HTTP_TOKEN", "BOSS_CONSOLE_SESSION_SECRET"):
+            assert name not in values
+            path = secrets_dir / name.lower()
+            assert values[f"{name}_FILE"] == str(path.resolve())
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+            value = path.read_text().strip()
+            assert value and value not in env_file.read_text()
+            assert generated.setdefault(name, value) == value  # never regenerated on a rerun
+        assert generated["BOSS_CONSOLE_SESSION_SECRET"] == "kept-session"
         calls = docker_calls.read_text().splitlines()
         if expected == "0":
             assert any("--profile web stop web" in call for call in calls)

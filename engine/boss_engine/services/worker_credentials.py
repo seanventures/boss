@@ -204,8 +204,10 @@ def resolve_signing_key(
             except Exception:  # noqa: BLE001
                 pass
 
+    from ..secret_env import get as _secret
+
     for var in ("BOSS_IDENTITY_SERVER_KEY", "BOSS_KMS_MASTER_KEY"):
-        raw = (env.get(var) or "").strip()
+        raw = _secret(var, env)
         if raw:
             return _derive_signing_key(raw.encode("utf-8"))
 

@@ -628,6 +628,10 @@ cmd_update() {
 
   rsh "cd '$DIR' && mv '$next_env' .env && chmod 600 .env" \
     || die "could not promote the worker credentials on $HOST; old containers still run and previous source remains at $DIR.prev"
+  # Generated secrets out of .env into secrets/ (THREAT_MODEL R11), as install.sh does. This runs
+  # before the swap, so the new containers start with the file references.
+  rsh "cd '$DIR' && python3 scripts/install/env_secrets.py migrate .env >/dev/null" \
+    || die "could not move the generated secrets out of .env on $HOST; .env still holds them and old containers still run"
 
   wait_for_builds
 
