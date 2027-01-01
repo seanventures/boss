@@ -208,6 +208,7 @@ P0:
     - apps/api/tests/test_identity_authn_signin.py
     - apps/api/tests/test_identity_fxd_step_up.py
     - apps/api/tests/test_identity_f3_authn_security.py
+    - apps/api/tests/test_identity_claim_lock_order.py
     # Authz core
     - apps/api/tests/test_identity_authz_matrix.py
     # Secrets

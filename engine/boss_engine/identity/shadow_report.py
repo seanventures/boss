@@ -65,6 +65,16 @@ def flush(db: Any, *, ledger: ShadowLedger = LEDGER, now: Optional[datetime] = N
             oldest = min(_flushed, key=lambda k: k.day)
             _flushed.pop(oldest, None)
     org_id = _org(db, settings)
+    # LOCK ORDER: the org's identity_settings row BEFORE its audit advisory lock. Every writer
+    # that audits a settings change (the first Owner's claim, a policy change, note_mode) writes
+    # the row and then appends to the chain; appending `authz.shadow_deny` first and writing
+    # policy.extra after was the reverse order, and a claim landing during a flush deadlocked
+    # (Postgres aborted one side: a 500 on the claim, or a failed flush).
+    if org_id:
+        extra = get_policy(org_id, db=db).extra or {}
+        if "shadow_started_at" not in extra:
+            set_extra(org_id, "shadow_started_at", now.isoformat(), db=db)
+        note_mode(org_id, db=db, settings=settings)
     touched = 0
     for key, delta in deltas.items():
         row = db.execute(_sql(
@@ -86,11 +96,6 @@ def flush(db: Any, *, ledger: ShadowLedger = LEDGER, now: Optional[datetime] = N
                 details={"router": key.router_key, "reason": key.reason, "day": key.day.isoformat(),
                          "first_count": delta}), db=db)
     legacy.flush_usage(db)
-    if org_id:
-        extra = get_policy(org_id, db=db).extra or {}
-        if "shadow_started_at" not in extra:
-            set_extra(org_id, "shadow_started_at", now.isoformat(), db=db)
-        note_mode(org_id, db=db, settings=settings)
     return touched
 
 
