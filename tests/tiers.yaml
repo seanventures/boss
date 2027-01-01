@@ -21,6 +21,9 @@ P0:
     - engine/tests/test_schema_applies_clean.py
     - engine/tests/test_first_run_setup.py
     - engine/tests/test_a_fresh_install_can_press_build.py
+    # The install's model/CLI credentials read on the system path: after an upgrade every
+    # Claude call was refused ("legacy system material…") while Setup said Working
+    - engine/tests/test_system_credential_read_path.py
     # Every built-in template validates and is offered: a test fixture tripping the secret scan
     # silently dropped transactional-email from the catalog (G13, PR #635); this file was in no
     # tier, so CI never ran it

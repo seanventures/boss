@@ -1175,6 +1175,9 @@ def _subscription_proof(connection: Any, settings: Any, project_id: str, provide
 
             long_lived = long_lived_token_info(connection, project_id) is not None
     refused = _claude_login_refused(provider) if prove_with is None and not long_lived else None
+    if refused is None and prove_with is None:
+        refused = harness_credential_refusal(connection, settings, project_id, provider,
+                                             db_engine=db_engine)
     if refused is not None:
         # The CLI is never started on an expired login BOSS could not refresh: it would try
         # itself, be refused, and wipe the login (claude_login).
@@ -1217,6 +1220,39 @@ def _subscription_proof(connection: Any, settings: Any, project_id: str, provide
         proof["state"], _ = setup_view.claude_login_state(
             "working", provider=provider, kind="subscription", long_lived=long_lived)
     return proof
+
+
+def harness_credential_refusal(connection: Any, settings: Any, project_id: str, provider: str,
+                               *, db_engine: Any = None) -> Optional[dict[str, Any]]:
+    """READINESS MAKES THE HARNESS'S OWN READ. A build reads Claude Code's stored login through
+    `claude_credential.resolve_claude_credential` with the project (code_agent.
+    bind_claude_credential); the check used to prove the CLI reading the store by name with no
+    project, so after an upgrade Setup said Working while every build's read was refused
+    ("legacy system material cannot be read through a project reference"). The check now makes
+    that same read first, and a refused read is the answer — no CLI is started.
+
+    None when the read succeeds (or the provider's harness reads no project-scoped credential).
+    """
+    if provider != "claude_code" or not project_id:
+        return None
+    from .claude_credential import resolve_claude_credential
+    from .cli_harness import CredentialStoreUnavailable
+
+    def read(conn: Any) -> None:
+        resolve_claude_credential(settings, connection=conn, project_id=project_id)
+
+    try:
+        if connection is not None:
+            read(connection)
+        elif db_engine is not None:
+            with db_engine.begin() as conn:
+                read(conn)
+        # No database at all: the CLI's own proof below reads the store by name, the same read
+        # a harness without a project makes.
+    except CredentialStoreUnavailable as exc:
+        return {"ok": False, "state": "unreachable" if exc.transient else "key_unreadable",
+                "error": str(exc), "credential_unreadable": True}
+    return None
 
 
 def _claude_login_refused(provider: str) -> Optional[dict[str, Any]]:
