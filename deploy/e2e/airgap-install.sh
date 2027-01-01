@@ -150,8 +150,10 @@ import sys, traceback
 def _boss_dns_audit(event, args):
     if event == "socket.getaddrinfo" and args and args[0]:
         host = args[0].decode() if isinstance(args[0], bytes) else str(args[0])
-        if any(ch.isalpha() for ch in host) and host not in ("localhost",):
-            sys.stderr.write("BOSS-DNS-AUDIT %s\n%s" % (host, "".join(traceback.format_stack(limit=14)[:-1])))
+        name = host.rstrip(".")
+        if "." in name and any(ch.isalpha() for ch in name):
+            frames = [f for f in traceback.extract_stack()[:-1] if "/app/" in f.filename][-8:]
+            sys.stderr.write("BOSS-DNS-AUDIT %s\n%s" % (host, "".join(traceback.format_list(frames))))
 sys.addaudithook(_boss_dns_audit)
 PY
 for svc in api worker build-runner; do
@@ -163,7 +165,7 @@ sleep 90
 for svc in api worker build-runner; do
   c=$(docker ps -q --filter label=com.docker.compose.service=$svc | head -1)
   [ -n "$c" ] || continue
-  echo "--- $svc"; docker logs --since 95s $c 2>&1 | grep -A14 "BOSS-DNS-AUDIT" | grep -vE "^\s*$" | head -80
+  echo "--- $svc"; docker logs --since 95s $c 2>&1 | grep -A16 "BOSS-DNS-AUDIT" | grep -vE "^\s*$" | head -60
 done' >&2 || true
   exit 1
 fi
