@@ -48,6 +48,14 @@ def _guard(url: str, what: str) -> None:
         raise A2AError(str(exc)) from exc
 
 
+def _pinned_client(what: str, timeout: float) -> httpx.Client:
+    """The real network path: every request (and redirect) judged by the SSRF guard and sent to
+    the address it checked (services/outbound_guard, DNS rebinding)."""
+    from ..services.outbound_guard import guarded_client
+
+    return guarded_client(purpose=what, timeout=timeout)
+
+
 def sse_payloads(lines: Any) -> Iterator[Any]:
     """The JSON payloads of an SSE stream's events (`data:` lines joined per event), in order."""
     data: list = []
@@ -94,6 +102,7 @@ class A2AClient:
     def _client(self) -> httpx.Client:
         if self.transport is None:
             _guard(self.base_url, "A2A agent")
+            return _pinned_client("A2A agent", self.timeout)
         return httpx.Client(transport=self.transport, timeout=self.timeout)
 
     def _headers(self, traceparent: Optional[str], *, stream: bool = False) -> dict:
@@ -178,7 +187,8 @@ def fetch_card(card_url: str, *, transport: Optional[httpx.BaseTransport] = None
     if transport is None:
         _guard(card_url, "agent card")
     try:
-        with httpx.Client(transport=transport, timeout=timeout) as http:
+        with (_pinned_client("agent card", timeout) if transport is None else
+              httpx.Client(transport=transport, timeout=timeout)) as http:
             resp = http.get(card_url, headers={"Accept": "application/json",
                                                "A2A-Version": t.A2A_VERSION})
         resp.raise_for_status()

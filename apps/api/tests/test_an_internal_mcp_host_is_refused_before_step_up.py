@@ -53,8 +53,8 @@ def no_network(monkeypatch):
         sent.append((args, kwargs))
         raise AssertionError("an MCP request left BOSS for a refused host")
 
-    monkeypatch.setattr("boss_engine.services.mcp_client.httpx.post", refuse)
-    monkeypatch.setattr("boss_engine.services.mcp_client.httpx.stream", refuse, raising=False)
+    monkeypatch.setattr("boss_engine.services.outbound_guard.post", refuse)
+    monkeypatch.setattr("boss_engine.services.outbound_guard.stream", refuse, raising=False)
     return sent
 
 

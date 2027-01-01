@@ -84,10 +84,11 @@ def serve(monkeypatch):
 
         def post(url, **kwargs):
             kwargs.pop("timeout", None)
+            kwargs.pop("allow", None), kwargs.pop("purpose", None)   # outbound_guard.post's own
             with httpx.Client(transport=transport) as client:
                 return client.post(url, **kwargs)
 
-        monkeypatch.setattr(mcp_client.httpx, "post", post)
+        monkeypatch.setattr("boss_engine.services.outbound_guard.post", post)
         return handler
 
     yield install
