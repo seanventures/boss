@@ -25,7 +25,7 @@ from typing import Any, Optional
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-SHIPPED_PACK_IDS = ("banking-regulatory", "banking-dq", "banking-aml")
+SHIPPED_PACK_IDS = ("banking-regulatory", "banking-dq", "banking-aml", "regulatory-controls")
 
 #: New installs get the composite key. An install made while the key was project_id alone is
 #: migrated in place by `_MIGRATE_SQL` (its one row per project stays, as that project's first

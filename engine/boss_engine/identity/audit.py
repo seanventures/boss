@@ -170,6 +170,11 @@ EVENT_TYPES: frozenset[str] = frozenset({
     # the findings ledger (acceptance epic, BOSSAPP-1226): a person waived or re-opened a finding,
     # filed its ticket by hand, or sent a not-accepted build back (acceptance/console.py)
     "finding.waived", "finding.reopened", "finding.filed", "acceptance.sent_back",
+    # Solution Pack apps (docs/packs/FORMAT.md): one generic type for a pack app's own audit
+    # event mirrored into this log, so it rides in the signed evidence bundle (audit_export.py).
+    # details = {pack_id, action, object_type, object_id, actor_role, pack_event_hash, fields}:
+    # ids and enums only, never the pack event's before/after diffs or free text
+    "pack.audit_event",
 })
 
 #: hash of "no previous event" for the first row of an org's chain.
