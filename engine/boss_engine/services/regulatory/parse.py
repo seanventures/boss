@@ -39,7 +39,7 @@ _SUBJECT = re.compile(
 _LEADING = re.compile(r"^(?:an?|the|each|every|all|any)\s+", re.I)
 _WITHDRAWN = re.compile(r"\[(?:withdrawn|repealed|revoked|deleted)\]|\((?:withdrawn|repealed|revoked|deleted)\)", re.I)
 _NUMBERED = re.compile(r"^(?P<num>\d+(?:\.\d+)*)\.?\s+(?P<rest>\S.*)$")
-_META = re.compile(r"^(?P<k>version|effective|status|issued by|applies to|regulator)\s*:\s*(?P<v>.+)$", re.I)
+_META = re.compile(r"^(?P<k>version|effective|status|issued by|applies to|regulator)[ \t]*:[ \t]*(?P<v>\S.*)$", re.I)
 _ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 _MONTHS = {m: i for i, m in enumerate(
     ["january", "february", "march", "april", "may", "june", "july", "august", "september",
