@@ -21,6 +21,9 @@ P0:
     - engine/tests/test_schema_applies_clean.py
     - engine/tests/test_first_run_setup.py
     - engine/tests/test_a_fresh_install_can_press_build.py
+    # The minutes to a PR come from history (the install's for a new app), else an honest range
+    # (first-run walk 2027-01-01: "≈ 140 min to PR" for a small app)
+    - engine/tests/test_the_build_estimate_is_calibrated.py
     # Every built-in template validates and is offered: a test fixture tripping the secret scan
     # silently dropped transactional-email from the catalog (G13, PR #635); this file was in no
     # tier, so CI never ran it
@@ -270,6 +273,11 @@ P0:
     - apps/api/tests/test_a_stalled_api_worker_is_not_killed.py
     # Every in-memory cache evicts or has a fixed key set (WS1, 2026-12-28)
     - apps/api/tests/test_caches_stay_bounded.py
+    # A student's first run (walk 2027-01-01): Create and start says each step as it runs (and
+    # records how long each took); a local create asks no step-up, a GitHub repo still does; a
+    # sign-in from this machine and browser is not "New sign-in … Not you?" news
+    - apps/api/tests/test_a_first_run_create_is_calm.py
+    - apps/api/tests/test_a_sign_in_notice_is_news_once.py
   web:
     - apps/web/tests/every-failure-says-what-to-do.test.ts
     - apps/web/tests/console-routes-answer-what-the-console-asks.test.ts
@@ -567,6 +575,9 @@ P1:
     - apps/api/tests/test_solution_packs_api.py
   web:
     - apps/web/tests/a-promised-deploy-is-always-asked.test.ts
+    # The rail's Projects is a link that works before the console is live, and lists names while
+    # the summary loads (first-run walk 2027-01-01)
+    - apps/web/tests/the-rail-projects-link-works-before-the-console-is-live.test.tsx
     # Workflows and run card
     - apps/web/tests/a-step-panel-leads-with-the-run.test.tsx
     - apps/web/tests/a-chain-says-each-actor-once-and-fits-its-card.test.tsx

@@ -241,11 +241,18 @@ def raw_banners(db: Any, ctx: AuthContext, *, user: Any = None, required: Option
     if user is not None and not smtp_configured():
         # Without SMTP, a sign-in from a new device is told here (with SMTP it was emailed), for
         # 48 hours. The event's seq is the instance: the NEXT new device shows again.
+        # NOT NEWS ON THE SAME MACHINE AND BROWSER (first-run walk 2027-01-01: every fresh
+        # browser profile on one laptop showed the last profile's sign-in as "New sign-in … Not
+        # you?", on every recorded screen): a sign-in from this session's own address and browser
+        # is the person's own. A different address or browser is still news.
         seen = db.execute(text(
-            "SELECT ts, ip, user_agent, seq FROM identity_security_events WHERE org_id = :o AND "
+            "SELECT ts, ip, user_agent, seq FROM identity_security_events e WHERE org_id = :o AND "
             "event_type = 'auth.new_device' AND actor_principal_id = :p AND "
             "ts > now() - make_interval(hours => :h) "
-            "AND (CAST(:s AS TEXT) IS NULL OR session_ref IS DISTINCT FROM :s) ORDER BY ts DESC LIMIT 1"),
+            "AND (CAST(:s AS TEXT) IS NULL OR session_ref IS DISTINCT FROM :s) "
+            "AND NOT EXISTS (SELECT 1 FROM identity_sessions me WHERE me.id = :s "
+            "AND me.ip IS NOT DISTINCT FROM e.ip AND me.user_agent IS NOT NULL "
+            "AND me.user_agent = e.user_agent) ORDER BY ts DESC LIMIT 1"),
             {"o": p.org_id, "p": p.id, "h": NEW_DEVICE_HOURS,
              "s": ctx.session.id if ctx.session else None}).mappings().first()
         if seen:

@@ -7,7 +7,7 @@ from enum import StrEnum
 from .catalogue import AccessRoleMeta, PassportPreset, PermissionMeta, SystemPrincipalMeta
 
 CATALOGUE_VERSION = 1
-CATALOGUE_FINGERPRINT = "43bd3c6a687b259f"
+CATALOGUE_FINGERPRINT = "e2e0c92e8f1ba133"
 
 
 class Permission(StrEnum):
@@ -290,7 +290,7 @@ PERMISSION_META: dict[str, PermissionMeta] = {
     "org:update": PermissionMeta(key="org:update", title="Edit the org", description="Rename the org and change org-wide settings.", category="Org and projects", roles=('owner', 'admin'), scope='org', step_up=True, delegable=False, critical=False, system_only=False, readonly_post=False),
     "org:delete": PermissionMeta(key="org:delete", title="Delete the org", description="Delete the org and everything in it.", category="Org and projects", roles=('owner',), scope='org', step_up=True, delegable=False, critical=True, system_only=False, readonly_post=False),
     "project:read": PermissionMeta(key="project:read", title="View projects", description="See a project and its settings.", category="Org and projects", roles=('owner', 'admin', 'operator', 'viewer', 'auditor'), scope='project', step_up=False, delegable=True, critical=False, system_only=False, readonly_post=False),
-    "project:create": PermissionMeta(key="project:create", title="Create projects", description="Create a project.", category="Org and projects", roles=('owner', 'admin'), scope='org', step_up=True, delegable=False, critical=False, system_only=False, readonly_post=False),
+    "project:create": PermissionMeta(key="project:create", title="Create projects", description="Create a project.", category="Org and projects", roles=('owner', 'admin'), scope='org', step_up=False, delegable=False, critical=False, system_only=False, readonly_post=False),
     "project:update": PermissionMeta(key="project:update", title="Edit projects", description="Change a project's settings (builds at once, defaults, preflight).", category="Org and projects", roles=('owner', 'admin'), scope='project', step_up=True, delegable=False, critical=False, system_only=False, readonly_post=False),
     "project:delete": PermissionMeta(key="project:delete", title="Delete projects", description="Delete a project.", category="Org and projects", roles=('owner',), scope='org', step_up=True, delegable=False, critical=True, system_only=False, readonly_post=False),
     "settings:read": PermissionMeta(key="settings:read", title="View settings", description="Read BOSS settings (non-secret values).", category="Org and projects", roles=('owner', 'admin', 'operator', 'viewer', 'auditor'), scope='project', step_up=False, delegable=False, critical=False, system_only=False, readonly_post=False),

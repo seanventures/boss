@@ -27,11 +27,15 @@ export async function fetchSetupSummary(projectId: string): Promise<SetupSummary
   }
 }
 
-/** Where a sign-in with no `area` lands: Get started (the Welcome) while GitHub, a model or a
- *  first PR is missing (BOSSAPP-808); else Setup while setup is not ready. */
+/** Where a sign-in with no `area` lands: Projects' first run (its friendly three-step checklist)
+ *  while GitHub, a model or a first PR is missing (BOSSAPP-808); else the Command Center. NEVER
+ *  Setup: a first screen of red "3 problems" and Broken accounts is not where anyone starts
+ *  (first-run walk 2027-01-01), and it made the first page differ from load to load (Setup when
+ *  the summary answered in time, the Command Center when it did not). What is left to set up is
+ *  the first run's checklist and the rail's Setup badge. */
 export function landingArea(requestedArea: string | undefined, summary: SetupSummary | null): string | null {
   if (requestedArea && requestedArea.trim()) return null;
   // GET STARTED IS PROJECTS' FIRST RUN NOW (BOSSAPP-914): the 3 steps, then the first project.
   if (summary && summary.get_started === true && summary.ready === false) return "projects";
-  return summary && summary.ready === false ? "setup" : null;
+  return null;
 }

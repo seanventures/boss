@@ -19746,6 +19746,21 @@ CREATE TABLE IF NOT EXISTS solution_pack_installs (
 CREATE INDEX IF NOT EXISTS idx_solution_pack_installs_project
   ON solution_pack_installs(project_id, status);
 
+-- Create and start's progress (stream fix/first-run-polish): the step a press is on, with when it
+-- began, written on its own connection while the create's one transaction runs, so the console
+-- shows real progress ("Setting up the repo…") and a slow create's slow step is on record. Keyed
+-- by the console's random token for that press and readable only by the person who pressed it;
+-- rows older than a day are dropped by the next create.
+CREATE TABLE IF NOT EXISTS add_project_progress (
+  token TEXT PRIMARY KEY,
+  actor TEXT NOT NULL,
+  steps JSONB NOT NULL DEFAULT '[]'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_add_project_progress_updated
+  ON add_project_progress(updated_at);
+
 -- ── THE BACKUP ROLE RUNS NO SECURITY DEFINER FUNCTION (keep this block LAST) ─────────────────────
 -- boss_backup (engine/boss_engine/db_roles.py) dumps the database: it reads every row (BYPASSRLS,
 -- pg_read_all_data) and must write none. A SECURITY DEFINER function runs as its owner, so one it

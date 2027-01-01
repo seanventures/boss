@@ -332,17 +332,29 @@ def _review_and_pr(nodes: list[dict[str, Any]]) -> None:
 
 # ── the estimates, from this project's history ──────────────────────────────────────────────
 
-def history_minutes(connection: Connection, project_id: str, workflow_key: str
+def history_minutes(connection: Connection, project_id: Optional[str], workflow_key: str
                     ) -> tuple[Optional[int], int]:
-    """(median agent minutes to the PR, runs read) over the workflow's newest completed runs."""
+    """(median agent minutes to the PR, runs read) over the workflow's newest completed runs.
+    `project_id` None reads the whole install's runs of the workflow."""
+    values = _history_values(connection, project_id, workflow_key)
+    if not values:
+        return None, 0
+    return max(1, int(round(median(values)))), len(values)
+
+
+def _history_values(connection: Connection, project_id: Optional[str], workflow_key: str
+                    ) -> list[float]:
+    """Agent minutes to the PR of each of the workflow's newest completed runs (this project's,
+    or the install's when `project_id` is None)."""
     runs = connection.execute(text(
         "SELECT r.id, r.workflow_version_id FROM workflow_runs r JOIN workflow_definitions d "
-        "ON d.id = r.workflow_definition_id WHERE r.project_id = :p AND d.workflow_key = :k "
+        "ON d.id = r.workflow_definition_id WHERE (CAST(:p AS TEXT) IS NULL OR r.project_id = :p) "
+        "AND d.workflow_key = :k "
         "AND r.status = 'completed' AND COALESCE(r.mode, 'normal') <> 'test' "
         "ORDER BY r.completed_at DESC NULLS LAST, r.created_at DESC LIMIT :n"),
         {"p": project_id, "k": workflow_key, "n": HISTORY_RUNS}).mappings().all()
     if not runs:
-        return None, 0
+        return []
     specs = {str(r["id"]): as_json(r["spec"], {}) or {} for r in connection.execute(text(
         "SELECT id, spec FROM workflow_versions WHERE id = ANY(:ids)"),
         {"ids": list({str(r["workflow_version_id"]) for r in runs})}).mappings()}
@@ -367,10 +379,7 @@ def history_minutes(connection: Connection, project_id: str, workflow_key: str
         seconds = (s["completed_at"] - s["started_at"]).total_seconds()
         if seconds > 0:
             per_run[rid] = per_run.get(rid, 0.0) + seconds
-    values = [v / 60.0 for v in per_run.values() if v > 0]
-    if not values:
-        return None, 0
-    return max(1, int(round(median(values)))), len(values)
+    return [v / 60.0 for v in per_run.values() if v > 0]
 
 
 def history_cost(connection: Connection, project_id: str, workflow_key: str
@@ -397,14 +406,50 @@ def round_minutes(minutes: Optional[int]) -> Optional[int]:
     return minutes if minutes < 10 else int(round(minutes / 5.0)) * 5
 
 
-def estimate(connection: Connection, project_id: str, workflow_key: str,
-             spec: Mapping[str, Any]) -> dict[str, Any]:
-    from ..start_project import minutes_to_pr
+#: Fewer finished runs than this and a median is one run's luck: the figure is shown as a range.
+STEADY_RUNS = 3
 
-    minutes, runs = history_minutes(connection, project_id, workflow_key)
-    basis = "history"
-    if minutes is None:
-        minutes, basis = (minutes_to_pr(dict(spec)) or None), "typical"
+
+def minutes_estimate(connection: Connection, project_id: str, workflow_key: str,
+                     spec: Mapping[str, Any], *, for_a_new_project: bool = False
+                     ) -> dict[str, Any]:
+    """HOW LONG TO THE PR, CALIBRATED (first-run walk 2027-01-01: "≈ 140 min to PR" for a small
+    three-part app, the steps' typical minutes summed, on an install whose runs take far less).
+
+    The figure comes from what runs of this workflow really took, in this order:
+      1. this project's finished runs (never for a new project: the project open now is not the
+         one the work runs in, and its size says nothing about a new app),
+      2. the install's finished runs of the same workflow (#670's "the install's when thin"),
+      3. the steps' typical minutes, as an honest RANGE (start_project.minutes_range), never one
+         confident number nobody measured.
+    With fewer than STEADY_RUNS runs the history is a range too (low–high of what they took)."""
+    from ..start_project import minutes_range, minutes_to_pr
+
+    scopes: list[tuple[Optional[str], str]] = [] if for_a_new_project else [(project_id, "history")]
+    for scope, basis in [*scopes, (None, "install_history")]:
+        values = _history_values(connection, scope, workflow_key)
+        if not values:
+            continue
+        mid = max(1, int(round(median(values))))
+        if len(values) >= STEADY_RUNS:
+            low, high = None, None
+        else:
+            low = round_minutes(max(1, int(min(values)))) or 1
+            high = round_minutes(max(low + 1, int(round(max(values))))) or low + 1
+            if low == high:
+                low, high = minutes_range(mid)
+        return {"minutes": round_minutes(mid), "minutes_basis": basis, "minutes_runs": len(values),
+                "minutes_low": low, "minutes_high": high}
+    typical = minutes_to_pr(dict(spec)) or None
+    low, high = minutes_range(typical) if typical else (None, None)
+    return {"minutes": round_minutes(typical), "minutes_basis": "typical" if typical else None,
+            "minutes_runs": 0, "minutes_low": low, "minutes_high": high}
+
+
+def estimate(connection: Connection, project_id: str, workflow_key: str,
+             spec: Mapping[str, Any], *, for_a_new_project: bool = False) -> dict[str, Any]:
+    timed = minutes_estimate(connection, project_id, workflow_key, spec,
+                             for_a_new_project=for_a_new_project)
     cost = history_cost(connection, project_id, workflow_key)
     usd = cost.get("median_usd") if cost else None
     # THE START CARD'S RANGE (G10): low–high from the same history the median comes from; with
@@ -422,8 +467,7 @@ def estimate(connection: Connection, project_id: str, workflow_key: str,
             range_basis = "pricing_table"
         except Exception:  # noqa: BLE001 — an estimate is a help, never a failed plan
             low = high = None
-    return {"minutes": round_minutes(minutes), "minutes_basis": basis if minutes else None,
-            "minutes_runs": runs,
+    return {**timed,
             "usd": round(float(usd), 2) if usd is not None else None,
             "usd_basis": "history" if usd is not None else None,
             "usd_runs": cost["runs"] if cost else 0,

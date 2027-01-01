@@ -1770,7 +1770,7 @@ export type WorkPlan = {
   kind: WorkKind; planner: Agent | null;
   workflow: { key: string; name: string; chosen: "mapped" | "default" | "picked"; why: string; href: string } | null;
   nodes: PlanNode[];
-  estimate: { minutes: number | null; minutes_basis: "history" | "typical" | null; minutes_runs: number;
+  estimate: { minutes: number | null; minutes_basis: "history" | "install_history" | "typical" | null; minutes_runs: number;
               usd: number | null; usd_runs: number;
               /** The cost range (G10): from this project's runs, or the pricing-table fallback. */
               usd_low: number | null; usd_high: number | null } | null;
@@ -1784,7 +1784,7 @@ export const parseWorkPlan = (v: unknown): WorkPlan => {
                            why: s(w.why), href: s(w.href) } : null,
     nodes: a(x.nodes).map((z) => ({ key: s(o(z).key), label: s(o(z).label), type: oneOf(o(z).type, ["agent", "you", "todo"] as const, "todo"),
                                     agent: parseAgent(o(z).agent) })).filter((z) => z.label),
-    estimate: x.estimate ? { minutes: nn(e.minutes), minutes_basis: e.minutes_basis === "history" || e.minutes_basis === "typical" ? e.minutes_basis : null,
+    estimate: x.estimate ? { minutes: nn(e.minutes), minutes_basis: e.minutes_basis === "history" || e.minutes_basis === "install_history" || e.minutes_basis === "typical" ? e.minutes_basis : null,
                              minutes_runs: n(e.minutes_runs), usd: nn(e.usd), usd_runs: n(e.usd_runs),
                              usd_low: nn(e.usd_low), usd_high: nn(e.usd_high) } : null,
     options: a(x.options).map((z) => ({ key: s(o(z).key), name: s(o(z).name), detail: s(o(z).detail), work_class: s(o(z).work_class),

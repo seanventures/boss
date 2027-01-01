@@ -30,9 +30,15 @@ export function detect(text: string): { kind: Kind; ref: string; query: string; 
   return { kind: "idea", ref: "", query: "", note: "" };
 }
 
-/** The input's line count, for "4 lines · grows" (blank trailing lines not counted). */
+/** The brief's length in the lines a person means, for "4 lines · grows" and "Helm is reading
+ *  your 4 lines": each sentence is a line, whether it was typed on its own line or run on after
+ *  the last one (a four-sentence paragraph read "1 line", first-run walk 2027-01-01). Blank lines
+ *  are not counted; a line with no sentence end is one line. */
 export function lineCount(text: string): number {
-  return text.replace(/\s+$/, "").split("\n").length;
+  const lines = text.replace(/\r/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return 1;
+  // A sentence ends at . ! or ? followed by a space (or the end), never inside "e.g." or "3.5".
+  return lines.reduce((n, l) => n + Math.max(1, l.split(/(?<=[^.\s]{2}[.!?])\s+(?=\S)/).filter((x) => x.trim()).length), 0);
 }
 
 export type Question = { question: string; options: string[]; answer: string | null };
@@ -75,7 +81,10 @@ export function nameFromTitle(title: string): string {
 export type Face = { agent_id?: string | null; role_key?: string | null; name?: string | null; role?: string | null } | null;
 /** `short`: what a person approves here, in the strip legend's few words ("PRD", "deploy"). */
 export type Step = { id: string; label: string; short?: string; you: boolean; agent: Face };
-export type Estimate = { minutes: number | null; minutes_basis: string | null; minutes_runs: number; usd: number | null; usd_runs: number } | null;
+export type Estimate = { minutes: number | null; minutes_basis: string | null; minutes_runs: number;
+  /** A range when the figure is not steady: the steps' typical minutes, or fewer than 3 runs. */
+  minutes_low?: number | null; minutes_high?: number | null;
+  usd: number | null; usd_runs: number } | null;
 export type Workflow = {
   key: string; name: string; short: string; detail: string; work_class: string | null; path: boolean;
   steps: number; step_list: Step[]; approvals: number; approve_words: string[];
@@ -120,22 +129,29 @@ export type RepoRead = {
   health: { label: string; tone: string }[]; onboarding_will: string[];
 };
 
-/** "≈ $4–7 · ≈ 35 min to PR" from the workflow's history (or its typical minutes); null when
- *  nothing is known — never an invented figure. */
+/** "≈ $4 · ≈ 35 min to PR" from the workflow's history; "≈ 45–120 min to PR" (a range) when the
+ *  figure is not steady: the steps' typical minutes with no runs measured, or only a run or two.
+ *  null when nothing is known: never an invented figure, and never one confident number from a
+ *  guess (first-run walk 2027-01-01: "≈ 140 min to PR" for a small app). */
 export function estimateWords(w: Workflow | null | undefined, kind: Kind): string | null {
   if (kind !== "idea") return "≈ 5 min to ready";
   const e = w?.estimate;
   if (!e) return null;
   const parts: string[] = [];
   if (e.usd != null) parts.push(`≈ $${e.usd < 1 ? e.usd.toFixed(2) : Math.round(e.usd)}`);
-  if (e.minutes) parts.push(`≈ ${e.minutes} min to PR`);
+  const ranged = e.minutes_low != null && e.minutes_high != null && e.minutes_high > e.minutes_low;
+  if (ranged) parts.push(`≈ ${e.minutes_low}–${e.minutes_high} min to PR`);
+  else if (e.minutes) parts.push(`≈ ${e.minutes} min to PR`);
   return parts.length ? parts.join(" · ") : null;
 }
 
 export function estimateTip(w: Workflow | null | undefined): string {
   const e = w?.estimate;
   if (!e) return "Cost after its first run here";
-  const t = e.minutes_basis === "history" ? `time from ${e.minutes_runs} runs here` : "time from the steps' typical minutes";
+  const runs = `${e.minutes_runs} run${e.minutes_runs === 1 ? "" : "s"}`;
+  const t = e.minutes_basis === "history" ? `time from ${runs} here`
+    : e.minutes_basis === "install_history" ? `time from ${runs} of this workflow on this install`
+    : "no builds measured yet, so a range from the steps' typical minutes (small apps land near the low end; your first runs set the real figure)";
   const c = e.usd != null ? `cost from ${e.usd_runs} runs here` : "cost after its first run here";
   return `Builds like this: ${t}; ${c}.`;
 }
@@ -150,6 +166,8 @@ export function stackLanguage(adapterId: string | null | undefined, languages: R
 
 export type CreateBody = {
   context_project_id: string; kind: Kind; name: string; words: string; brief?: Brief | null; note?: string | null;
+  /** This press's id: the steps it runs are read at …/add-project/progress while it runs. */
+  progress_token?: string | null;
   /** The profile it runs on (BOSSAPP-1334): lean | balanced | strict; null = the project's default. */
   profile?: string | null;
   /** The ticket the brief was written from, so the run records it whatever the words keep. */
@@ -211,14 +229,14 @@ export function repoSlug(name: string): string {
     .replace(/-{2,}/g, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 60) || "app";
 }
 
-/** The default Where: on this machine when no GitHub account is connected; otherwise a new
- *  GitHub repo — unless BOSS cannot make one (its check said so): then on this machine. */
-export function defaultWhere(hasGitHub: boolean, check: RepoCheck | null): Where {
-  if (!hasGitHub) return "local";
-  // Only what BOSS cannot do moves the default (no credential, a personal account …); a name
-  // that is taken is renamed for the person (nextFreeName), and GitHub not answering is not a no.
-  if (check && !check.ok && !["exists", "failed"].includes(check.reason)) return "local";
-  return "github_new";
+/** The default Where, decided ONCE when the sheet opens and never moved by anything but the
+ *  person's own pick: on this machine, as the first door promises ("Code can stay on this
+ *  machine · GitHub any time"). A new GitHub repository is made in someone's account, so it is
+ *  always an explicit choice (first-run walk 2027-01-01: the box flipped itself to "New GitHub
+ *  repo" while the brief was typed, once the owner check answered). The arguments stay for the
+ *  callers that still pass them; nothing they say moves the default. */
+export function defaultWhere(_hasGitHub?: boolean, _check?: RepoCheck | null): Where {
+  return "local";
 }
 
 /** The repo name BOSS proposes when the one from the brief is taken: name-2, name-3 … */
@@ -298,7 +316,28 @@ export function repoCheckFix(check: { ok: boolean; full_name?: string; reason?: 
   return null;
 }
 
+/** One step Create and start has begun ("Setting up the repo…"), as the API recorded it. */
+export type CreateStep = { key: string; label: string; at: string };
+
+/** A random id for one press of Create and start (never reused: a retry is a new press). */
+export function newProgressToken(): string {
+  try {
+    const c = globalThis.crypto as Crypto | undefined;
+    if (c?.randomUUID) return c.randomUUID().replace(/-/g, "");
+  } catch { /* no crypto: the fallback below */ }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/** What the Create button says while it runs: the step the API is on, else "Creating…". */
+export function createProgressWords(steps: CreateStep[] | null | undefined): string {
+  const last = steps?.length ? steps[steps.length - 1] : null;
+  return last?.label || "Creating…";
+}
+
 export const addProjectApi = {
+  /** The steps of this person's own press so far (newest last). Reads only. */
+  progress: (projectId: string, token: string, signal?: AbortSignal) =>
+    idGet<{ steps: CreateStep[]; now: string | null }>(`/v1/projects/${enc(projectId)}/add-project/progress?token=${enc(token)}`, { signal }),
   understand: (projectId: string, body: { words: string; hint?: string; previous?: Brief | null; pinned?: Partial<Record<BriefField, unknown>> }) =>
     idPost<Understanding>(`/v1/projects/${enc(projectId)}/add-project/understand`, body),
   connectors: (projectId: string, brief: Brief, words: string) =>

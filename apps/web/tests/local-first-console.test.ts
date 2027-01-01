@@ -34,15 +34,13 @@ describe("where a new app's code lives", () => {
     expect(repoSlug("x".repeat(80)).length).toBe(60);
   });
 
-  it("defaults to this machine without GitHub or when BOSS cannot make the repo, else a new GitHub repo", () => {
+  it("defaults to this machine whatever GitHub says: a new GitHub repo is always the person's pick", () => {
+    // First-run walk 2027-01-01: the box flipped itself to "New GitHub repo" once GitHub answered.
     expect(defaultWhere(false, null)).toBe("local");
-    expect(defaultWhere(true, null)).toBe("github_new");
-    expect(defaultWhere(true, check({ ok: true }))).toBe("github_new");
+    expect(defaultWhere(true, null)).toBe("local");
+    expect(defaultWhere(true, check({ ok: true }))).toBe("local");
     expect(defaultWhere(true, check({ reason: "personal_account" }))).toBe("local");
-    expect(defaultWhere(true, check({ reason: "no_github_credential" }))).toBe("local");
-    // A taken name is renamed for the person, and GitHub not answering is not a no.
-    expect(defaultWhere(true, check({ reason: "exists" }))).toBe("github_new");
-    expect(defaultWhere(true, check({ reason: "failed" }))).toBe("github_new");
+    expect(defaultWhere(true, check({ reason: "exists" }))).toBe("local");
   });
 
   it("proposes name-2, name-3 … when the name from the brief is taken", () => {
