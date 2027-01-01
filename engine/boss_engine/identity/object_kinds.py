@@ -732,6 +732,9 @@ _POLYMORPHIC = ("a typed reference whose kind travels beside it (entity_type, ow
                 "the handler resolves it inside the request's project")
 _CHILD = "a child key inside the scope's own object (a step of the run, a comment of the task)"
 _PLANNING = "a planning key inside the project's own document, not a row of another project"
+_PROJECT_KEYED = ("a knowledge-graph node (or a rulebook key in its attrs) that the handler reads "
+                  "only WITH the request's own project_id (WHERE project_id = :p), never across "
+                  "projects; the project itself is confined")
 _IDEMPOTENCY = ("a key the caller chooses for its own retry; the handler looks it up only inside "
                 "the request's project (and actor), never across projects")
 _INSTALL = ("an install-wide component (an extension, an infra plugin): one per install, owned "
@@ -773,6 +776,8 @@ NON_OBJECT_IDS: dict[str, str] = {
                               "service_account_id", "sponsor_principal_id")},
     **{n: _EXTERNAL for n in ("account_id", "drive_source_id", "external_user_id")},
     **{n: _INSTALL for n in ("extension_id", "plugin_id")},
+    # Regulatory obligation register (Phase 3)
+    **{n: _PROJECT_KEYED for n in ("obligation_id", "rulebook_id")},
     "ruleset_id": ("a ruleset file in the project's own repository (.boss/rulesets/<id>.yaml), "
                    "read from the project the path names; not a row"),
     **{n: _IDEMPOTENCY for n in ("submission_id",)},
