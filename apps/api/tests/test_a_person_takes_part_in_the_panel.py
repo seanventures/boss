@@ -196,6 +196,32 @@ def test_messages_are_refused_in_words(client, engine, scripted):
     assert bad.status_code == 422
 
 
+def test_nothing_the_request_sent_goes_past_the_boundary(client, engine, scripted):
+    """CodeQL traced flows from these bodies into the event log and the job path: the ids are
+    held to their shapes and re-read from Postgres, the actor is the signed-in principal (never
+    a name in the body), the words lose their control characters and stay bounded."""
+    run_id = _convene(client, "Build a reading log.", pacing="discuss")
+    for project, run in (("../../etc/passwd", run_id), (_project(), "mrun_../x"),
+                         (_project(), "crun_notapanel"), ("x" * 300, run_id)):
+        got = client.post(f"/v1/meeting-rooms/{run}/messages",
+                          json={"project_id": project, "body": "hello"})
+        assert got.status_code in (404, 422), (project, run, got.text)
+    said = client.post(f"/v1/meeting-rooms/{run_id}/messages", json={
+        "project_id": _project(), "actor": "mallory", "kind": "<script>",
+        "body": "Keep\x00 it\x07 short\r\n\x1b[31mplease"})
+    assert said.status_code == 201, said.text
+    turn = said.json()["turn"]
+    assert turn["actor"] == "ceo"                      # the principal, not the body's name
+    assert turn["kind"] == "note"                      # not on the list: the default
+    assert turn["body"] == "Keep it short\n[31mplease"
+    with engine.begin() as c:
+        events = c.execute(text(
+            "SELECT actor, data::text FROM events WHERE entity_id = :r "
+            "AND event_type = 'meeting.person_spoke'"), {"r": run_id}).all()
+    assert [e[0] for e in events] == ["ceo"]
+    assert "short" not in events[0][1]                 # the event carries ids, never the words
+
+
 def test_a_second_api_instance_reads_what_the_first_wrote(client, engine, scripted):
     """STATELESS: the turn is in Postgres, not this process — another engine on the same
     database (another API instance) reads it, and the room it builds says the same."""

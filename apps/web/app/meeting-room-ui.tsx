@@ -61,6 +61,7 @@ import { ReviewChecklist } from "./factory/security/review-checklist";
 import { useOnScreen } from "../lib/area-shown";
 import { useLiveRefetch } from "./use-live";
 import { MeetingDiscussion } from "./meeting-discussion";
+import { isFirstTimePerson } from "../lib/first-time-person";
 
 export const ROLE_ORDER = SEAT_ORDER;
 
@@ -613,7 +614,7 @@ const PACING_KEY = "boss.meeting.pacing";
 
 /** A first-time person (no panel yet) discusses; otherwise their last choice, else "Run it". */
 export function defaultPacing(panelsSoFar: number, stored?: string | null): Pacing {
-  if (panelsSoFar === 0) return "discuss";
+  if (isFirstTimePerson(panelsSoFar)) return "discuss";
   let kept = stored;
   if (kept === undefined) {
     try { kept = typeof window === "undefined" ? null : window.localStorage.getItem(PACING_KEY); } catch { kept = null; }

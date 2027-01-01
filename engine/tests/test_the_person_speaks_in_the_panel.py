@@ -111,3 +111,18 @@ def test_the_scripted_engine_plays_the_whole_discussion_through_the_text_call():
     # A prompt that is not a panel's is still the generic review packet.
     _r, other, _u = a.create_text_response("Summarise this build", system_prompt="")
     assert other.startswith("## Implementation summary")
+
+
+def test_the_boundary_holds_ids_to_their_shape_before_any_lookup_and_cleans_the_words():
+    class _NoQuery:
+        def execute(self, *_a, **_k):
+            raise AssertionError("a malformed id must never be looked up")
+
+    for project, run in (("../../etc", "mrun_abc"), ("p", "../mrun_abc"), ("p", "crun_abc"),
+                         ("p" * 200, "mrun_abc"), (None, "mrun_abc"), ("p", 7)):
+        assert d.known_run(_NoQuery(), project, run) is None
+    assert d.normalize_body("  Keep\x00 it\x07 short\r\n\x1b[31mplease  ") == "Keep it short\n[31mplease"
+    assert d.normalize_body("x" * 5000) == "x" * d.MAX_BODY
+    assert d.normalize_body(None) == "" and d.normalize_body(42) == ""
+    assert d.normalize_kind("PushBack") == "pushback" and d.normalize_kind("<script>") == "note"
+    assert d.normalize_pacing(" Discuss ") == "discuss" and d.normalize_pacing("later") is None

@@ -81,8 +81,7 @@ class DiscussionRefused(ValueError):
 # ── pacing ────────────────────────────────────────────────────────────────────────────────
 
 def normalize_pacing(value: Any) -> Optional[str]:
-    said = str(value or "").strip().lower()
-    return said if said in PACINGS else None
+    return _PACING_OF.get(str(value or "").strip().lower())
 
 
 def pacing_of(constraints: Any) -> str:
@@ -170,6 +169,44 @@ def set_pacing(connection, jobs, *, project_id: str, run_id: str, pacing: str, a
     return {"pacing": chosen, "status": run["status"], "phase": run["phase"]}
 
 
+# ── the boundary: nothing a request sent goes deeper than these ──────────────────────────────
+
+#: Ids as BOSS makes them (make_id: a prefix, an underscore, hex); anything else is never looked up.
+_PROJECT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}")
+_RUN_ID = re.compile(r"mrun_[A-Za-z0-9]{1,64}")
+#: Control characters (newline and tab kept; a carriage return goes) never enter the transcript.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_KIND_OF = {k: k for k in KINDS}
+_PACING_OF = {p: p for p in PACINGS}
+
+
+def known_run(connection, project_raw: Any, run_raw: Any) -> Optional[tuple[str, str]]:
+    """(project_id, run_id) AS THE DATABASE HOLDS THEM for the panel a request names, or None.
+    The request's strings are held to the id shapes and used only as lookup keys; callers carry
+    the returned values, so no request value reaches a job, an event, a log or a store."""
+    if not isinstance(project_raw, str) or not isinstance(run_raw, str):
+        return None
+    project, run = project_raw.strip(), run_raw.strip()
+    if not _PROJECT_ID.fullmatch(project) or not _RUN_ID.fullmatch(run):
+        return None
+    row = connection.execute(text(
+        "SELECT id, project_id FROM meeting_runs WHERE id = :r AND project_id = :p"),
+        {"r": run, "p": project}).first()
+    return (str(row[1]), str(row[0])) if row else None
+
+
+def normalize_body(value: Any) -> str:
+    """The person's words for the transcript: text only, control characters removed, at most
+    MAX_BODY characters, surrounding space trimmed ('' when nothing is left)."""
+    if not isinstance(value, str):
+        return ""
+    return _CONTROL.sub("", value).strip()[:MAX_BODY].strip()
+
+
+def normalize_kind(value: Any) -> str:
+    return _KIND_OF.get(str(value or "").strip().lower(), "note")
+
+
 # ── the person's turns ────────────────────────────────────────────────────────────────────
 
 _TURN_COLUMNS = ("id, run_id, seq, actor, kind, body, after_phase, status, reply_role_key, "
@@ -198,11 +235,11 @@ def post_message(connection, jobs, *, project_id: str, run_id: str, actor: str, 
     """Store the person's message in the meeting's transcript. A waiting panel answers it at
     once (a step is queued; the panel stays paused); a running one answers it before its next
     phase."""
-    words = str(body or "").strip()
+    if isinstance(body, str) and len(body.strip()) > MAX_BODY:
+        raise DiscussionRefused(f"Keep it under {MAX_BODY} characters.", 422)
+    words = normalize_body(body)
     if not words:
         raise DiscussionRefused("Say something first.", 422)
-    if len(words) > MAX_BODY:
-        raise DiscussionRefused(f"Keep it under {MAX_BODY} characters.", 422)
     run = _locked_run(connection, project_id, run_id)
     if run["status"] not in OPEN_STATUSES:
         raise DiscussionRefused("This panel has finished. Change the PRD in its review instead.", 409)
@@ -218,7 +255,7 @@ def post_message(connection, jobs, *, project_id: str, run_id: str, actor: str, 
         "VALUES (:id, :p, :r, :seq, :a, :k, :b, :ph) "
         f"RETURNING {_TURN_COLUMNS}"),  # noqa: S608
         {"id": turn_id, "p": project_id, "r": run_id, "seq": count + 1, "a": actor,
-         "k": kind if kind in KINDS else "note", "b": words,
+         "k": normalize_kind(kind), "b": words,
          "ph": finished_phase(run["phase"], run.get("constraints"))}).mappings().one()
     emit_event(connection, project_id, "meeting.person_spoke", actor, "meeting_run", run_id,
                {"turn_id": turn_id, "seq": count + 1, "kind": row["kind"], "phase": run["phase"]})

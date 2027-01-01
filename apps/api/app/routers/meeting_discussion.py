@@ -8,13 +8,19 @@
 
 The discussion itself is read with the room: GET /v1/meeting-rooms/{id} carries `discussion`.
 Mounted from platform.py. Every fact is in Postgres, so any API instance serves any call.
+
+THE BOUNDARY (CodeQL flows, #708/#691's lesson): nothing the request sent goes deeper than this
+file. The project and run ids are held to their shapes and looked up, and only the ids THE
+DATABASE returns reach the service, the jobs and the events; the actor is the signed-in
+principal, never a name in the body; the words are normalised and bounded; the kind and the
+pacing are whitelisted.
 """
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from boss_engine.db import begin
 from boss_engine.identity import P, Scope, permit
@@ -24,20 +30,17 @@ router = APIRouter(tags=["meeting-discussion"])
 
 class MeetingMessageBody(BaseModel):
     project_id: str
-    actor: str = "ceo"
-    body: str = Field(..., min_length=1, max_length=2000)
-    kind: Optional[Literal["question", "pushback", "idea", "constraint", "note"]] = None
+    body: str
+    kind: Optional[str] = None
 
 
 class MeetingContinueBody(BaseModel):
     project_id: str
-    actor: str = "ceo"
 
 
 class MeetingPacingBody(BaseModel):
     project_id: str
-    actor: str = "ceo"
-    pacing: Literal["discuss", "run"]
+    pacing: str
 
 
 def _world() -> tuple[Any, Any]:
@@ -48,15 +51,32 @@ def _world() -> tuple[Any, Any]:
     return engine, jobs
 
 
-def _actor(connection: Any, project_id: str, actor: str) -> str:
-    """The person speaking, bound to the request's principal (as convening the panel is)."""
-    from apps.api.app.main import require_project_actor
+def _principal_actor() -> str:
+    """The signed-in person: the guard's actor when identity is enforced, else the request's
+    principal, else the install's default member. Never a name from the body."""
+    from apps.api.app import identity_guard
+    from apps.api.app.main import current_api_principal
 
+    return str(identity_guard.request_actor() or current_api_principal.get() or "ceo").strip() or "ceo"
+
+
+def _known(connection: Any, project_raw: Any, run_raw: Any) -> tuple[str, str, str]:
+    """(project_id, run_id, actor): the ids as the database holds them, the actor bound to the
+    principal and allowed to act in that project. 404 for a panel that is not there."""
+    from apps.api.app.main import require_project_actor
+    from boss_engine.services.meeting_discussion import known_run
+
+    found = known_run(connection, project_raw, run_raw)
+    if found is None:
+        raise HTTPException(status_code=404, detail="meeting not found")
+    project_id, run_id = found
+    actor = _principal_actor()
     require_project_actor(connection, project_id, actor, "workflow_execute")
-    return actor
+    return project_id, run_id, actor
 
 
 def _refused(error: Exception) -> HTTPException:
+    # The refusal's own fixed sentence (DiscussionRefused), never a request value.
     return HTTPException(status_code=getattr(error, "status", 409), detail=str(error))
 
 
@@ -69,10 +89,10 @@ def post_meeting_message(run_id: str, payload: MeetingMessageBody) -> dict:
     engine, jobs = _world()
     try:
         with begin(engine) as connection:
-            actor = _actor(connection, payload.project_id, payload.actor)
-            turn = discussion.post_message(connection, jobs, project_id=payload.project_id,
-                                           run_id=run_id, actor=actor, body=payload.body,
-                                           kind=payload.kind)
+            project_id, known_run_id, actor = _known(connection, payload.project_id, run_id)
+            turn = discussion.post_message(
+                connection, jobs, project_id=project_id, run_id=known_run_id, actor=actor,
+                body=payload.body, kind=discussion.normalize_kind(payload.kind))
     except discussion.DiscussionRefused as error:
         raise _refused(error) from error
     return {"turn": turn}
@@ -87,9 +107,9 @@ def continue_meeting(run_id: str, payload: MeetingContinueBody) -> dict:
     engine, jobs = _world()
     try:
         with begin(engine) as connection:
-            actor = _actor(connection, payload.project_id, payload.actor)
-            return discussion.continue_meeting(connection, jobs, project_id=payload.project_id,
-                                               run_id=run_id, actor=actor)
+            project_id, known_run_id, actor = _known(connection, payload.project_id, run_id)
+            return discussion.continue_meeting(connection, jobs, project_id=project_id,
+                                               run_id=known_run_id, actor=actor)
     except discussion.DiscussionRefused as error:
         raise _refused(error) from error
 
@@ -100,11 +120,14 @@ def set_meeting_pacing(run_id: str, payload: MeetingPacingBody) -> dict:
     """"Discuss with me" or "Run it" for a panel in session."""
     from boss_engine.services import meeting_discussion as discussion
 
+    pacing = discussion.normalize_pacing(payload.pacing)
+    if pacing is None:
+        raise HTTPException(status_code=422, detail="pacing is 'discuss' or 'run'")
     engine, jobs = _world()
     try:
         with begin(engine) as connection:
-            actor = _actor(connection, payload.project_id, payload.actor)
-            return discussion.set_pacing(connection, jobs, project_id=payload.project_id,
-                                         run_id=run_id, pacing=payload.pacing, actor=actor)
+            project_id, known_run_id, actor = _known(connection, payload.project_id, run_id)
+            return discussion.set_pacing(connection, jobs, project_id=project_id,
+                                         run_id=known_run_id, pacing=pacing, actor=actor)
     except discussion.DiscussionRefused as error:
         raise _refused(error) from error

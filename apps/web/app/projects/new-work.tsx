@@ -37,6 +37,7 @@ import { GatedButton, useGate } from "../../components/gated";
 import { callAction } from "../../lib/call-action";
 import { conveneFeaturePanelAction } from "../actions";
 import { consoleHref as intentHref } from "../url-intent";
+import { useFirstTimePerson } from "../../lib/first-time-person";
 import { post } from "../workflows/delivery-api";
 import { ReadinessPanel, unaccepted, type Readiness } from "../workflow-readiness-ui";
 import { startBody, type StartView } from "../../lib/start-project";
@@ -189,6 +190,9 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
   const [editor, setEditor] = useState(false);
   const [wordsOpen, setWordsOpen] = useState(false);
   const [busy, setBusy] = useState<"" | "start" | "next" | "discuss">("");
+  const firstTime = useFirstTimePerson(pid);
+  const discussRef = useRef<() => void>(() => {});
+  const discussFirstRef = useRef(false);
   const [said, setSaid] = useState<{ text: string; tone?: "red" | "green" }>(() => (
     prefill?.fromCard && (restored?.text.length ?? 0) < prefill.fromCard
       ? { text: `The words (${prefill.fromCard.toLocaleString("en-US")} characters) were too long to travel in a link and are not in this browser's draft. Open it again from where you wrote them.`, tone: "red" }
@@ -515,11 +519,14 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
       onDone({ runId: typeof r.body?.run_id === "string" ? r.body.run_id : undefined, said: msg + issueError, tab: "work" });
     } finally { setBusy(""); }
   };
-  startRef.current = () => { void start(); };
+  startRef.current = () => { void (discussFirstRef.current ? discussRef.current() : start()); };
   // A FEATURE FOR AN APP THAT EXISTS IS DISCUSSED FIRST (engine meeting_discussion): the panel
   // is convened in "Discuss with me" for this app, and the person lands in its meeting room,
   // where they ask, push back and add ideas before anything is built. Its PRD builds onto the app.
   const discussApp = kind === "feature" && !newApp && !tk ? (p?.anchor?.runId || "") : "";
+  // A FIRST-TIME PERSON (lib/first-time-person) discusses it first by default: Discuss it first
+  // is the primary press (and ⌘↵); "Start now" stays one click away. Others keep Start.
+  const discussFirst = Boolean(discussApp) && firstTime === true;
   const discuss = async () => {
     if (!discussApp || !text.trim() || busy || len.over || anchorBad) return;
     setBusy("discuss"); setSaid({ text: "" });
@@ -539,6 +546,8 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
       }
     } finally { setBusy(""); }
   };
+  discussRef.current = () => { void discuss(); };
+  discussFirstRef.current = discussFirst;
   const planNext = async () => {
     if (!startGate.allowed || !text.trim() || busy || len.over || anchorApp) return;
     setBusy("next"); setSaid({ text: "" });
@@ -1049,7 +1058,7 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
             <span className="px-nw-held" role="alert" data-testid="px-nw-held" data-tone={!len.over && view.choose ? "amber" : undefined}>
               {len.over ? len.message : view.held}</span>
           ) : null}
-          {discussApp ? (
+          {discussApp && !discussFirst ? (
             <GatedButton permission="meeting:convene" projectId={pid} className="px-btn" data-testid="px-nw-discuss"
                          title="Talk it through with the agent panel first: you ask, push back and add ideas, then a PRD, then the build"
                          disabled={!text.trim() || Boolean(busy) || len.over || anchorBad} onClick={() => void discuss()}>
@@ -1059,12 +1068,20 @@ export function NewWorkModal({ ctx, prefill, onClose, onDone }: {
                        title={anchorApp ? "Add to Next does not keep the app yet: Start builds it onto the app now" : "Adds it to Planned, ranked by Marshal, without starting"}
                        disabled={!text.trim() || Boolean(busy) || len.over || Boolean(anchorApp)} onClick={() => void planNext()}>
             <ListPlus size={13} aria-hidden /> {busy === "next" ? "Adding…" : "Add to Next"}</GatedButton>
-          <GatedButton permission="workflow_run:start" projectId={pid} className="px-btn px-nw-start" data-kind="primary" data-testid="px-compose-start"
+          <GatedButton permission="workflow_run:start" projectId={pid} className={discussFirst ? "px-btn" : "px-btn px-nw-start"}
+                       data-kind={discussFirst ? undefined : "primary"} data-testid="px-compose-start"
                        title={refusal ? (locked ? "Tick Start anyway above to accept what is missing" : "Starts it, accepting what is missing") : "Starts it with the brief and defaults shown (also confirms the brief)"}
                        disabled={!text.trim() || Boolean(busy) || locked || len.over || anchorBad} onClick={() => void start()}>
             {busy === "start" ? <CircleNotch size={12} aria-hidden className="px-spin" /> : <Play size={12} weight="fill" aria-hidden />}{" "}
             {busy === "start" ? <span data-testid="px-compose-starting" title={startingWords(startSecs).title} aria-live="polite">{startingWords(startSecs).label}</span>
-              : refusal ? "Start anyway" : "Start"}{gate.allowed ? <span className="px-nw-kbd" aria-hidden>⌘↵</span> : null}</GatedButton>
+              : refusal ? "Start anyway" : discussFirst ? "Start now" : "Start"}{gate.allowed && !discussFirst ? <span className="px-nw-kbd" aria-hidden>⌘↵</span> : null}</GatedButton>
+          {discussFirst ? (
+            <GatedButton permission="meeting:convene" projectId={pid} className="px-btn px-nw-start" data-kind="primary" data-testid="px-nw-discuss"
+                         data-default="true"
+                         title="Talk it through with the agent panel first: you ask, push back and add ideas, then a PRD, then the build"
+                         disabled={!text.trim() || Boolean(busy) || len.over || anchorBad} onClick={() => void discuss()}>
+              <ChatCircleDots size={13} aria-hidden /> {busy === "discuss" ? "Convening…" : "Discuss it first"}<span className="px-nw-kbd" aria-hidden>⌘↵</span></GatedButton>
+          ) : null}
         </div>
       </div>
     </div>
