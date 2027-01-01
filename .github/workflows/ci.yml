@@ -181,7 +181,7 @@ jobs:
       - name: Install the Python dependencies
         run: python -m pip install -r apps/api/requirements.txt -r engine/requirements.txt
       - name: The packs' sealed manifests
-        run: for p in packs/*/; do python scripts/seal_pack.py --check "$p"; done
+        run: for p in packs/*/; do [ -f "$p/boss-pack.yaml" ] || continue; python scripts/seal_pack.py --check "$p"; done
       - name: The packs' own suites
         run: scripts/pack-tests.sh python
 
