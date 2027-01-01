@@ -1,0 +1,19 @@
+# The Case Management pack's sensitive areas (SPEC §14). A build that changes one is high risk
+# with normal gates. Paths are relative to the pack root.
+version: 1
+sensitive_areas:
+  state_machine_guards:
+    - app/api/case_mgmt/statemachine.py
+  approval_limits:
+    - app/api/case_mgmt/statemachine.py
+    - app/api/case_mgmt/config.py
+  audit_chain:
+    - app/api/case_mgmt/audit.py
+    - app/api/case_mgmt/store.py
+    - app/migrations/**
+  sar_visibility:
+    - app/api/case_mgmt/pii.py
+    - app/api/case_mgmt/service.py
+  agent_permissions:
+    - app/api/case_mgmt/statemachine.py
+    - app/api/case_mgmt/api.py
