@@ -178,6 +178,11 @@ P0:
     - engine/tests/test_distribution_contract.py
     # A time-boxed cargo-deny waiver fails the build on its expiry date (metatron/deny.toml)
     - scripts/tests/test_deny_waivers_expire.py
+    # Case Management pack, case-investigator (AI-01): the assistant never decides (agent
+    # identities refused, 403 + auth.denied), every citation resolves to a record of the case
+    # (a hallucinated one is removed and its sentence marked unsupported), and an injected memo
+    # stays data; on the scripted conformance engine through the engine contract
+    - packs/case-management/tests/investigator/test_case_investigator_narrative.py
   api:
     - apps/api/tests/test_api_e2e_smoke.py
     # Sign-in, step-up, CSRF
@@ -378,6 +383,13 @@ P1:
     - engine/tests/packs/test_pack_manifest_validates.py
     - engine/tests/packs/test_pack_integrity.py
     - engine/tests/packs/test_pack_overlay_merge.py
+    # Case Management pack, case-investigator: screening with scored hits and audited
+    # dispositions (AT-13, AT-14), the linked-entities graph with depth limits, the HTTP
+    # routes, and the pack's Vigil tasks (alert-volume anomaly, SLA breach risk, AT-08)
+    - packs/case-management/tests/investigator/test_case_investigator_screening.py
+    - packs/case-management/tests/investigator/test_case_investigator_graph.py
+    - packs/case-management/tests/investigator/test_case_investigator_api.py
+    - packs/case-management/tests/investigator/test_case_investigator_vigil_tasks.py
   api:
     # GETs are declared as reads; a read-permission POST says it writes nothing (BOSSAPP-1359)
     - apps/api/tests/test_identity_authz_read_only.py
