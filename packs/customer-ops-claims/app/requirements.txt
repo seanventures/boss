@@ -1,0 +1,7 @@
+# The claims app's runtime dependencies, pinned to the versions the BOSS API image uses.
+# (Tests also use pytest, httpx and jsonschema, which the BOSS engine's own requirements bring.)
+fastapi==0.115.12
+python-multipart==0.0.32
+uvicorn[standard]==0.34.3
+psycopg[binary]==3.2.9
+PyYAML==6.0.2

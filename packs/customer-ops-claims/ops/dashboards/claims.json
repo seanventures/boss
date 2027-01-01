@@ -1,0 +1,11 @@
+{
+  "title": "Claims desk",
+  "panels": [
+    {"title": "FNOLs per hour", "metric": "claims_fnol_total", "kind": "rate"},
+    {"title": "Open claims by queue", "metric": "claims_open", "group_by": "queue"},
+    {"title": "SLA breaches", "metric": "claims_sla_breached_total", "kind": "increase"},
+    {"title": "Fraud flags by rule", "metric": "claims_fraud_flags_total", "group_by": "rule"},
+    {"title": "Paid out", "metric": "claims_payouts_settled_minor_total", "kind": "increase"},
+    {"title": "Payouts declined by the rail", "metric": "claims_payouts_declined_total", "kind": "increase"}
+  ]
+}
