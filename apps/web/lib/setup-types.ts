@@ -303,6 +303,8 @@ export type SetupView = {
   models_scope?: ModelsScope | null;
   /** Which credential Claude Code runs on, and the order (claude_credential.describe). */
   claude_credential?: ClaudeCredential | null;
+  /** Models › Connect Claude: paste your token (claude_token_paste.status). Never the value. */
+  claude_token?: ClaudeToken | null;
   /** A background probe (signed-in CLIs, the secret store) is on its way: ask again soon. */
   detecting?: boolean;
   /** Setup › GitHub accounts (BOSSAPP-808): one row per account. Absent on an older API. */
@@ -453,3 +455,14 @@ export type RowKey = "github" | "repository" | "models" | "capacity" | "jobs" | 
 
 /** A local repository the org has (setup_view.local_code_in_org). */
 export type LocalCode = { full_name: string; project_id: string; project_name: string; pill?: Pill };
+
+/** The pasted Claude subscription token's state: metadata only, never any part of the value. */
+export type ClaudeToken = {
+  label: string;
+  state: "absent" | "working" | "not_checked" | "expired";
+  origin: "pasted_setup_token" | "boss_setup_token" | null;
+  expires_at: string | null;
+  checked_at: string | null;
+  fix: string | null;
+  permission: string;
+};

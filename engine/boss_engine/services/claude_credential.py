@@ -55,6 +55,12 @@ TOKEN_NAME = "CLAUDE_CODE_OAUTH_TOKEN"
 #: which Connect may still retire.
 ORIGIN_NAME = "CLAUDE_CODE_OAUTH_TOKEN_ORIGIN"
 ORIGIN_BOSS_SETUP_TOKEN = "boss_setup_token"
+#: A token `claude setup-token` printed ELSEWHERE (an organiser's machine) and pasted into
+#: Setup › Models › Connect Claude (claude_token_paste). It is stored exactly as BOSS's own —
+#: same name, same origin marker, so nothing treats it as the retired import — and its
+#: reference says where it came from. Its expiry is not known: nobody saw it minted.
+ORIGIN_PASTED_TOKEN = "pasted_setup_token"
+LONG_LIVED_ORIGINS = (ORIGIN_BOSS_SETUP_TOKEN, ORIGIN_PASTED_TOKEN)
 #: How long `claude setup-token` makes its token last when it does not say (2.1.x prints
 #: "valid for 1 year").
 LONG_LIVED_DAYS = 365
@@ -631,7 +637,8 @@ def boss_obtained_token_stored(settings: Any) -> bool:
 
 
 def store_long_lived_token(connection: Any, settings: Any, project_id: str, token: str, *,
-                           actor: str, valid_days: Optional[int] = None) -> dict[str, Any]:
+                           actor: str, valid_days: Optional[int] = None,
+                           origin: str = ORIGIN_BOSS_SETUP_TOKEN) -> dict[str, Any]:
     """Store the token `claude setup-token` printed on the BOSS server as THE subscription
     credential (kind subscription), and record that BOSS obtained it.
 
@@ -657,8 +664,12 @@ def store_long_lived_token(connection: Any, settings: Any, project_id: str, toke
     backend_for(stored["backend"], settings).put(
         ref_key_for(SUBSCRIPTION_SECRET_SCOPE, ORIGIN_NAME), _origin_marker(token))
     now = datetime.now(timezone.utc)
-    origin = {"origin": ORIGIN_BOSS_SETUP_TOKEN, "obtained_at": now.isoformat(),
-              "expires_at": (now + timedelta(days=int(valid_days or LONG_LIVED_DAYS))).isoformat(),
+    # A PASTED token's expiry is unknown unless the caller knows it: it was minted elsewhere,
+    # on a day BOSS never saw. BOSS's own sign-in saw it minted, so it knows.
+    known = valid_days is not None or origin == ORIGIN_BOSS_SETUP_TOKEN
+    origin = {"origin": origin, "obtained_at": now.isoformat(),
+              "expires_at": ((now + timedelta(days=int(valid_days or LONG_LIVED_DAYS))).isoformat()
+                             if known else None),
               "last4": None}
     connection.execute(text(
         "UPDATE secret_refs SET metadata = COALESCE(metadata, '{}'::jsonb) || CAST(:m AS JSONB) "
@@ -666,10 +677,10 @@ def store_long_lived_token(connection: Any, settings: Any, project_id: str, toke
         {"m": json.dumps(origin), "p": project_id, "k": stored["ref_key"]})
     emit_event(connection, project_id, "entitlement.subscription_token_obtained", actor,
                "entitlement_source", SUBSCRIPTION_SOURCE_ID,
-               {"provider": "claude_code", "origin": ORIGIN_BOSS_SETUP_TOKEN,
+               {"provider": "claude_code", "origin": origin["origin"],
                 "expires_at": origin["expires_at"], "legacy_references_revoked": retired})
-    return {"ok": True, "origin": ORIGIN_BOSS_SETUP_TOKEN, "expires_at": origin["expires_at"],
-            "backend": stored["backend"]}
+    return {"ok": True, "origin": origin["origin"], "expires_at": origin["expires_at"],
+            "backend": stored["backend"], "ref_key": stored["ref_key"]}
 
 
 def sign_in_store(db_engine: Any, settings: Any, project_id: str, actor: str):
@@ -721,7 +732,7 @@ def long_lived_token_info(connection: Any, project_id: Optional[str]) -> Optiona
             meta = json.loads(meta)
         except ValueError:
             meta = None
-    if not isinstance(meta, dict) or meta.get("origin") != ORIGIN_BOSS_SETUP_TOKEN:
+    if not isinstance(meta, dict) or meta.get("origin") not in LONG_LIVED_ORIGINS:
         return None
     return {k: meta.get(k) for k in ("origin", "obtained_at", "expires_at")}
 
@@ -738,7 +749,8 @@ def credential_summary(connection: Any, project_id: Optional[str], *,
 
     info = long_lived_token_info(connection, project_id)
     if info is not None:
-        label = "long-lived subscription token"
+        label = ("pasted subscription token" if info.get("origin") == ORIGIN_PASTED_TOKEN
+                 else "long-lived subscription token")
         try:
             expires = datetime.fromisoformat(str(info.get("expires_at") or ""))
             # UNTIL, NOT "RENEWS" (2026-11-05): nothing renews a setup token; it works to that day.

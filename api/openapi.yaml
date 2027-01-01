@@ -14947,6 +14947,66 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/setup/claude-token:
+    delete:
+      tags:
+      - setup
+      summary: Delete Claude Token
+      description: Forget the stored Claude token (the vault value and its reference).
+      operationId: delete_v1_setup_claude_token_38e35850
+      parameters:
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: actor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SetupView'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - setup
+      summary: Post Claude Token
+      description: Check the pasted Claude token, store it in the vault, record the subscription.
+      operationId: post_v1_setup_claude_token_7cd34d3c
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClaudeTokenBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SetupView'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/setup/holds/{receipt_id}/release:
     post:
       tags:
@@ -97613,6 +97673,23 @@ components:
       description: 'Which credential Claude Code runs on first: the Claude subscription or the Anthropic
 
         API key (claude_credential). ''org'' (default: every project) or ''project''.'
+    ClaudeTokenBody:
+      properties:
+        project_id:
+          title: Project Id
+        token:
+          title: Token
+        actor:
+          title: Actor
+        scope:
+          title: Scope
+      type: object
+      title: ClaudeTokenBody
+      description: 'Setup › Models › Connect Claude: paste your token. Every field is optional and untyped
+
+        on purpose: a 422 from the validator quotes the body it refused, and that body holds a
+
+        credential. The route says what is missing in its own words instead.'
     CleanBody:
       properties:
         host_id:
@@ -135643,6 +135720,11 @@ components:
         type:
           type: string
           title: Error Type
+        input:
+          title: Input
+        ctx:
+          type: object
+          title: Context
       type: object
       required:
       - loc

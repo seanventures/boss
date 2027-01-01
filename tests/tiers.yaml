@@ -324,6 +324,8 @@ P0:
 
 P1:
   engine:
+    # Connect Claude: paste your token — shape verdict, cheap auth check, nothing stored on a refusal
+    - engine/tests/test_claude_token_paste.py
     # The reference deployments (Phase 6, docs/deploy/): sizing from host_sizing.py, the Helm chart
     # covers every compose service with Secret references only, the air-gap scripts make no
     # outbound call, install.sh's preloaded mode. Also run by CI's deploy job, with helm.
@@ -526,6 +528,8 @@ P1:
   api:
     # Regulatory change → controls over HTTP (Phase 3): gap list, refusals, the chain
     - apps/api/tests/test_reg_change_api.py
+    # Connect Claude: paste your token — vault only, scrubbed, readiness flips, expired, two instances
+    - apps/api/tests/test_a_pasted_claude_token_connects_the_model.py
     # Phase 3 regulatory mapping over HTTP: step-up on every write, the verified actor on a decision
     - apps/api/tests/test_regulatory_mapping_api.py
     # GETs are declared as reads; a read-permission POST says it writes nothing (BOSSAPP-1359)
@@ -577,6 +581,8 @@ P1:
     # merge conflict, tamper refusal, owner/admin-only writes, and the audit trail
     - apps/api/tests/test_solution_packs_api.py
   web:
+    # Connect Claude: paste your token — masked field, states, works at 375/768/1280 px
+    - apps/web/tests/a-claude-token-is-pasted-once-and-never-shown.test.tsx
     - apps/web/tests/a-promised-deploy-is-always-asked.test.ts
     # Workflows and run card
     - apps/web/tests/a-step-panel-leads-with-the-run.test.tsx

@@ -23,6 +23,19 @@ from ..schemas_setup import (
 )
 
 
+class ClaudeTokenBody(BaseModel):
+    """Setup › Models › Connect Claude: paste your token. Every field is optional and untyped
+    on purpose: a 422 from the validator quotes the body it refused, and that body holds a
+    credential. The route says what is missing in its own words instead."""
+
+    model_config = {"extra": "ignore"}
+
+    project_id: Any = None
+    token: Any = None
+    actor: Any = None
+    scope: Any = None
+
+
 class EngineCheckJobBody(BaseModel):
     """The worker's leased `engine.check` job."""
 
@@ -414,6 +427,60 @@ def build_setup_router(
         except sign_in.SignInError as error:
             sign_in_failed(error)
         raise AssertionError("unreachable")
+
+    # ── Connect Claude: paste your token (claude_token_paste) ─────────────────────────────────
+    # For a token `claude setup-token` printed elsewhere (an organiser's machine). Checked with
+    # one cheap auth call BEFORE anything is stored; stored only in the vault; never answered.
+
+    def token_refused(error) -> None:
+        raise HTTPException(status_code=error.status, detail=error.detail) from None
+
+    @router.post("/v1/setup/claude-token", response_model=SetupView,
+                 response_model_by_alias=True)
+    @permit(P.MODEL_PROVIDER_MANAGE, scope=Scope.project(body="project_id"))
+    def post_claude_token(body: ClaudeTokenBody) -> dict[str, Any]:
+        """Check the pasted Claude token, store it in the vault, record the subscription."""
+        from boss_engine.services import claude_token_paste
+
+        project_id = str(body.project_id or "").strip()
+        if not project_id:
+            raise HTTPException(status_code=422, detail={
+                "state": "failed", "headline": "project_id is required",
+                "fix": "Send the project this token is for. Nothing was stored."})
+        token = body.token if isinstance(body.token, str) else ""
+        actor = actor_for(body.actor if isinstance(body.actor, str) else None)
+        with begin(engine) as connection:
+            require_actor(connection, project_id, actor, "entitlement_manage")
+            target = models_target(connection, project_id,
+                                   scope=body.scope if isinstance(body.scope, str) else None,
+                                   source_id="anthropic_claude_code", actor=actor)
+        try:
+            with begin(engine) as connection:
+                claude_token_paste.connect(connection, get_settings(), target, token,
+                                           actor=actor)
+        except claude_token_paste.PasteRefused as error:
+            token_refused(error)
+        setup_view.forget_cached("cli")
+        mirror(target)
+        return fresh_view(project_id)
+
+    @router.delete("/v1/setup/claude-token", response_model=SetupView,
+                   response_model_by_alias=True)
+    @permit(P.MODEL_PROVIDER_MANAGE, scope=Scope.project(query="project_id"))
+    def delete_claude_token(project_id: str, actor: Optional[str] = None) -> dict[str, Any]:
+        """Forget the stored Claude token (the vault value and its reference)."""
+        from boss_engine.services import claude_token_paste
+
+        who = actor_for(actor)
+        with begin(engine) as connection:
+            require_actor(connection, project_id, who, "entitlement_manage")
+            target = models_target(connection, project_id, source_id="anthropic_claude_code",
+                                   actor=who)
+        with begin(engine) as connection:
+            claude_token_paste.remove(connection, get_settings(), target, actor=who)
+        setup_view.forget_cached("cli")
+        mirror(target)
+        return fresh_view(project_id)
 
     @router.post("/v1/setup/holds/{receipt_id}/release", response_model=SetupView,
                  response_model_by_alias=True)
