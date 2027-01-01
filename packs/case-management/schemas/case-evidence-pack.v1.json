@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "case-evidence-pack/v1",
+  "title": "Case evidence pack (evidence.json)",
+  "description": "The machine-readable half of a case evidence pack (SPEC section 7.2). Same content as evidence.pdf.",
+  "type": "object",
+  "required": ["format", "variant", "cover", "summary", "timeline", "subject_profile", "transactions",
+               "graph", "screening", "narrative", "decisions", "sar", "notes", "attachments",
+               "audit_extract", "config"],
+  "additionalProperties": false,
+  "$defs": {
+    "ts": {"type": ["string", "null"]},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  },
+  "properties": {
+    "format": {"const": "case-evidence-pack/v1"},
+    "variant": {"enum": ["standard", "mlro"]},
+    "cover": {
+      "type": "object",
+      "required": ["case_id", "outcome", "version", "built_at"],
+      "properties": {
+        "case_id": {"type": "string"},
+        "outcome": {"type": ["string", "null"]},
+        "version": {"type": "integer", "minimum": 1},
+        "built_at": {"$ref": "#/$defs/ts"},
+        "opened_at": {"$ref": "#/$defs/ts"},
+        "org": {"type": "string"}
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["case_type", "subject_customer_ids", "exposure_amount", "currency", "risk_band"],
+      "properties": {
+        "case_type": {"enum": ["aml", "fraud", "kyc"]},
+        "subject_customer_ids": {"type": "array", "items": {"type": "string"}},
+        "typology_ids": {"type": "array", "items": {"type": "string"}},
+        "exposure_amount": {"type": "string"},
+        "currency": {"type": "string"},
+        "risk_band": {"enum": ["low", "medium", "high", "critical"]},
+        "priority": {"type": "string"},
+        "linked_alert_ids": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "timeline": {"type": "array", "items": {"type": "object", "required": ["at", "to", "actor", "action"]}},
+    "subject_profile": {"type": "object"},
+    "transactions": {"type": "array", "items": {"type": "object", "required": ["txn_id", "amount", "currency", "flagged"]}},
+    "graph": {
+      "type": "object", "required": ["nodes", "edges"],
+      "properties": {"nodes": {"type": "array"}, "edges": {"type": "array"}}
+    },
+    "screening": {"type": "array", "items": {"type": "object", "required": ["hit_id", "list_name", "disposition"],
+      "properties": {"disposition": {"enum": ["unreviewed", "true_match", "possible", "false_match"]}}}},
+    "narrative": {
+      "type": ["object", "null"],
+      "required": ["version", "body", "citations", "produced_by", "authorship"],
+      "properties": {
+        "authorship": {"enum": ["human", "ai_draft_edited_by_people", "ai_draft_accepted", "ai_draft_not_reviewed"]}
+      }
+    },
+    "decisions": {"type": "array", "items": {"type": "object",
+      "required": ["decision_id", "kind", "maker_id", "required_tier", "limit_rule", "state", "approvals", "snapshot_hash"]}},
+    "sar": {"type": ["object", "null"], "required": ["sar_id", "state"]},
+    "notes": {"type": "array", "items": {"type": "object", "required": ["note_id", "visibility"],
+      "properties": {"visibility": {"enum": ["team", "mlro_only"]}}}},
+    "attachments": {"type": "array", "items": {"type": "object",
+      "required": ["attachment_id", "filename", "sha256", "data_class", "path"],
+      "properties": {"sha256": {"$ref": "#/$defs/sha256"}}}},
+    "audit_extract": {"type": "array", "items": {"type": "object", "required": ["action", "at", "actor", "hash"]}},
+    "config": {"type": "object", "required": ["overlay_version", "overlay_hash"]}
+  }
+}

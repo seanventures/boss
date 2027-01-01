@@ -183,6 +183,11 @@ P0:
     # what a bank relies on first: no agent decides, four-eyes, the audit chain, ingest counts
     - packs/case-management/tests/test_case_mgmt_state_machines.py
     - packs/case-management/tests/test_case_mgmt_pack_manifest.py
+    # Case Management pack, case-decisions: the maker-checker invariants (an exhaustive sweep of
+    # approver orders), and the stream wired into CaseCore (the Decision record's own four-eyes
+    # check, the SAR gates, the evidence pack built at every closure and verified offline)
+    - packs/case-management/tests/test_case_decisions_maker_checker.py
+    - packs/case-management/tests/test_case_decisions_with_core.py
   api:
     - apps/api/tests/test_api_e2e_smoke.py
     # Sign-in, step-up, CSRF
@@ -387,6 +392,12 @@ P1:
     # data-residency tag, and the class guard that no credential appears in ANY export format
     - engine/tests/test_identity_audit_evidence_bundle.py
     - engine/tests/test_identity_audit_export_scrub.py
+    # Case Management pack, case-decisions: approval limits by role from the overlay, SAR/STR
+    # from a generated draft, evidence-pack integrity (every tamper caught), retention + legal
+    # hold, controls.yaml, the auditor export, and case events in the BOSS signed bundle
+    - packs/case-management/tests/test_case_decisions_limits.py
+    - packs/case-management/tests/test_case_decisions_sar_and_evidence.py
+    - packs/case-management/tests/test_case_decisions_records.py
   api:
     # GETs are declared as reads; a read-permission POST says it writes nothing (BOSSAPP-1359)
     - apps/api/tests/test_identity_authz_read_only.py
