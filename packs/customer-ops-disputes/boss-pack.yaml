@@ -1,0 +1,384 @@
+# Customer operations, banking variant: card disputes and chargebacks (ROADMAP Phase 4).
+# A Solution Pack (docs/packs/FORMAT.md). Synthetic data only: staff are named by role, and
+# cardholders come from the framework's seeded generator (test-data surnames, example.com).
+# Customers customize ONLY through the overlay (overlay_schema below); never a fork.
+pack:
+  id: customer-ops-disputes
+  name: Card Disputes and Chargebacks
+  version: 0.1.0
+  description: >-
+    Intake of card disputes from cardholders or service reps, card-network reason codes and
+    deadlines, evidence and representment, provisional credit, approval limits by role, and
+    refunds and reversals through a sandbox payments rail, with SLA tracking, a hash-chained
+    audit trail and a customer status API.
+  publisher: boss-packs
+  license: Apache-2.0
+  min_boss_version: 0.1.0
+
+app:
+  starter:
+    path: app/
+    runtime_contract: app-runtime/1
+    start_command: sh boss.preview.command
+    health_path: /healthz
+
+domain:
+  entities:
+    - name: dispute
+      description: One cardholder dispute of one card payment, from intake to resolution.
+      fields:
+        - {name: id, type: string, required: true}
+        - {name: state, type: string, required: true}
+        - {name: channel, type: string, required: true}
+        - {name: customer_id, type: string, required: true, data_class: personal}
+        - {name: customer_name, type: string, data_class: personal}
+        - {name: account_id, type: string, required: true, data_class: personal}
+        - {name: transaction, type: object, required: true, data_class: confidential}
+        - {name: reason_code, type: string, required: true}
+        - {name: description, type: string, required: true, data_class: personal}
+        - {name: provisional_credit, type: object, data_class: confidential}
+        - {name: network, type: object, data_class: confidential}
+        - {name: sla, type: object}
+    - name: evidence
+      description: A document or statement supporting (or answering) a dispute; content hashed.
+      fields:
+        - {name: id, type: string, required: true}
+        - {name: kind, type: string, required: true}
+        - {name: title, type: string, required: true}
+        - {name: sha256, type: string}
+        - {name: content, type: bytes, data_class: confidential}
+    - name: approval
+      description: A proposed money movement waiting for (or decided by) a checker.
+      fields:
+        - {name: id, type: string, required: true}
+        - {name: kind, type: string, required: true}
+        - {name: amount_minor, type: integer, required: true, data_class: confidential}
+        - {name: required_role, type: string, required: true}
+        - {name: maker_id, type: string, required: true}
+        - {name: status, type: string, required: true}
+    - name: audit_event
+      description: One append-only, hash-chained record of who did what, when.
+      fields:
+        - {name: seq, type: integer, required: true}
+        - {name: action, type: string, required: true}
+        - {name: actor_id, type: string, required: true}
+        - {name: hash, type: string, required: true}
+  seed_data:
+    - entity: dispute
+      rows:
+        - id: DSP-2025-00001
+          state: submitted
+          channel: agent
+          customer_id: cus_00070000
+          customer_name: Umber Sampleton
+          account_id: acc_000700001
+          transaction: {id: txn_00070000100, amount_minor: 200464, currency: USD}
+          reason_code: "13.1"
+          description: Cardholder reports the goods never arrived (synthetic).
+
+workflows:
+  - id: disputes-build-and-extend
+    name: Build and extend the disputes app
+    export:
+      format: boss-workflow-export/v1
+      path: workflows/build-and-extend.yaml
+
+agents:
+  roles:
+    - key: service_rep
+      name: Service rep
+      description: Takes disputes from cardholders by phone or chat and adds their evidence.
+      skills: [dispute-intake]
+      mcp_grants:
+        - {server: disputes-app, scopes: [read, intake]}
+    - key: analyst
+      name: Disputes analyst
+      description: Works disputes, files chargebacks, proposes and approves payments in limit.
+      skills: [dispute-investigation, chargeback-filing]
+      mcp_grants:
+        - {server: disputes-app, scopes: [read, write]}
+    - key: supervisor
+      name: Team supervisor
+      description: Assigns work and approves payments up to the supervisor limit.
+      skills: [dispute-approval]
+      mcp_grants:
+        - {server: disputes-app, scopes: [read, write, approve]}
+    - key: manager
+      name: Disputes manager
+      description: Approves payments up to the manager limit; owns the SLA dashboard.
+      skills: [dispute-approval]
+      mcp_grants:
+        - {server: disputes-app, scopes: [read, write, approve]}
+    - key: auditor
+      name: Auditor
+      description: Reads everything, including the audit trail; changes nothing.
+      skills: [audit-review]
+      mcp_grants:
+        - {server: disputes-app, scopes: [read]}
+    - key: admin
+      name: Admin
+      description: Runs the app and the sandbox; works no disputes (segregation of duties).
+      skills: [pack-admin]
+      mcp_grants:
+        - {server: disputes-app, scopes: [read, admin]}
+    - key: assistant
+      name: Disputes assistant
+      description: >-
+        An AI role agent (any configured model). Reads disputes, suggests a reason code and
+        drafts notes. It never files, decides, or moves money: the API refuses an agent
+        identity every decision.
+      skills: [dispute-summary, reason-code-suggestion]
+      mcp_grants:
+        - {server: disputes-app, scopes: [read, note]}
+
+guardrails:
+  risk_policy:
+    path: boss.risk.yaml
+  maker_checker:
+    enabled: true
+    rules:
+      - {action: provisional_credit, checker_role: analyst}
+      - {action: refund, checker_role: analyst}
+      - {action: reverse_credit, checker_role: analyst}
+  approval_limits:
+    - {action: payment, approver_role: analyst, limit_usd: 250}
+    - {action: payment, approver_role: supervisor, limit_usd: 2500}
+    - {action: payment, approver_role: manager, limit_usd: 25000}
+  data_classes:
+    - {name: personal, handling: mask-in-logs}
+    - {name: confidential, handling: encrypt-at-rest}
+  retention:
+    default_days: 2555
+    overrides:
+      - {data_class: personal, days: 2555}
+
+integrations:
+  connectors:
+    - key: card_network
+      kind: card-network
+      config_keys: []
+    - key: payments
+      kind: payments
+      config_keys: [api_token_ref]
+    - key: core_banking
+      kind: core-banking
+      config_keys: [api_token_ref]
+  mock_providers:
+    - {key: mock_card_network, for_connector: card_network}
+    - {key: mock_payments_sandbox, for_connector: payments}
+    - {key: mock_core_banking, for_connector: core_banking}
+
+ops:
+  metrics:
+    - {name: disputes_open, kind: gauge, description: Disputes not yet closed.}
+    - {name: disputes_sla_breached, kind: gauge, description: Open disputes past any SLA clock.}
+    - {name: payments_pending_approval, kind: gauge, description: Payments waiting for a checker.}
+  dashboards:
+    - {title: Disputes desk, path: ops/dashboards/disputes.json}
+  alerts:
+    - name: disputes-sla-breach
+      condition: disputes_sla_breached > 0 for 15m
+      severity: warning
+    - name: chargeback-window-closing
+      condition: a dispute's file_chargeback clock is at_risk
+      severity: critical
+  runbooks:
+    - {title: A chargeback window is about to close, path: ops/runbooks/chargeback-window.md}
+  vigil_tasks:
+    - name: disputes-sla-breach-risk
+      schedule: hourly
+      description: Project SLA breaches from queue depth and clearance rate; warn the manager.
+
+evidence:
+  audit_trail:
+    events:
+      - dispute.submitted
+      - dispute.claim
+      - dispute.add_evidence
+      - dispute.add_note
+      - dispute.file_chargeback
+      - dispute.record_representment
+      - dispute.network_decision
+      - dispute.reject
+      - dispute.withdraw
+      - dispute.propose_payment
+      - payment.proposed
+      - payment.approved
+      - payment.rejected
+      - payment.cancelled
+      - payment.escalation_needed
+      - credit.made_final
+      - sandbox.clock_moved
+  evidence_pack_export:
+    format: evidence-pack/v1
+  control_mapping:
+    - {control: four-eyes-on-payments, maps_to: guardrails.maker_checker}
+    - {control: approval-authority-by-role, maps_to: guardrails.approval_limits}
+    - {control: dispute-timeliness, maps_to: overlay_schema.rules}
+    - {control: record-keeping, maps_to: evidence.audit_trail}
+    - {control: no-automated-decisions, maps_to: agents.roles}
+
+docs:
+  - {title: "Handbook: quick start, customization and admin", path: docs/handbook.md}
+
+acceptance_tests:
+  - id: customer-intake-gets-a-reference
+    description: >-
+      Given a cardholder with a card payment inside its window, when they dispute it, then
+      they get a reference and access code, the SLA clocks start, and a provisional credit
+      is proposed for approval.
+    kind: api
+  - id: outside-the-window-is-refused
+    description: >-
+      Given a card payment older than its reason code's chargeback window, when anyone
+      disputes it, then the intake is refused and nothing is stored.
+    kind: api
+  - id: chargeback-needs-evidence-and-a-person
+    description: >-
+      Given a dispute under review, when it is filed with no evidence or by the AI assistant,
+      then it is refused; with evidence by an analyst it is filed and the network deadline
+      is recorded.
+    kind: api
+  - id: representment-then-network-decision
+    description: >-
+      Given a filed chargeback, when the merchant represents and the network decides for
+      the merchant, then the dispute closes lost and a reversal of the provisional credit is
+      proposed.
+    kind: api
+  - id: approval-limits-follow-the-overlay
+    description: >-
+      Given the overlay's approval limits, when a payment is proposed, then the required role
+      is the lowest whose limit covers it, the maker cannot approve it, and a checker below
+      the limit is refused.
+    kind: api
+  - id: payments-move-once-through-the-sandbox
+    description: >-
+      Given an approved payment, when it executes, then it moves once through the sandbox
+      payments connector, and a retry never moves it again.
+    kind: api
+  - id: sla-breach-is-visible
+    description: >-
+      Given an open dispute, when the business clock passes a due time, then the dispute's
+      SLA status is breached in the queue.
+    kind: api
+  - id: audit-trail-is-complete-and-tamper-evident
+    description: >-
+      Given a worked dispute, when the audit trail is read, then every action is in it, in
+      order, and editing any event breaks the verified chain.
+    kind: api
+  - id: customer-status-shows-progress-without-internals
+    description: >-
+      Given a dispute, when the cardholder asks the status API with their reference and code,
+      then they see its steps and amounts and nothing internal; a wrong code is a 404.
+    kind: api
+  - id: end-to-end-journey
+    description: >-
+      A cardholder disputes a payment, gets provisional credit, the analyst files with
+      evidence, the network decides in the cardholder's favour and the credit becomes final.
+    kind: workflow
+
+overlay_schema:
+  roles:
+    description: What each role is called, and which SSO groups grant it.
+    keys:
+      role_names:
+        type: object
+        default:
+          service_rep: Service rep
+          analyst: Disputes analyst
+          supervisor: Team supervisor
+          manager: Disputes manager
+          auditor: Auditor
+          admin: Admin
+      sso_group_map:
+        type: object
+        default: {}
+        description: SSO group name -> pack role key.
+  limits:
+    description: Approval limits by role (USD), the provisional-credit ceiling and FX.
+    keys:
+      approval_limit_analyst_usd:
+        type: number
+        default: 250
+      approval_limit_supervisor_usd:
+        type: number
+        default: 2500
+      approval_limit_manager_usd:
+        type: number
+        default: 25000
+      max_provisional_credit_usd:
+        type: number
+        default: 5000
+        description: Above this, no provisional credit is offered automatically.
+      fx_to_usd:
+        type: object
+        default: {USD: 1.0, EUR: 1.1, GBP: 1.25}
+        description: Synthetic rates that turn an amount into USD for the limits.
+  fields:
+    keys:
+      intake_extra_fields:
+        type: array
+        default: []
+        description: Extra intake fields, each {key, label, required}.
+  forms:
+    keys:
+      customer_intake_title:
+        type: string
+        default: Dispute a card payment
+      customer_reason_codes:
+        type: array
+        default: ["10.4", "12.6", "13.1", "13.3"]
+        description: The reason codes a cardholder may pick (staff see every code).
+  rules:
+    description: SLA clocks and intake rules.
+    keys:
+      acknowledge_hours:
+        type: integer
+        default: 24
+      provisional_credit_business_days:
+        type: integer
+        default: 10
+      resolution_days:
+        type: integer
+        default: 45
+      at_risk_fraction:
+        type: number
+        default: 0.25
+      chargeback_filing_buffer_days:
+        type: integer
+        default: 5
+      offer_provisional_credit:
+        type: boolean
+        default: true
+      evidence_required_to_file:
+        type: integer
+        default: 1
+  branding:
+    keys:
+      product_name:
+        type: string
+        default: Card Disputes
+      bank_name:
+        type: string
+        default: Sample Bank
+      accent_color:
+        type: string
+        default: "#1f5fbf"
+  integrations:
+    description: Which connector serves each integration (the sandbox mocks by default).
+    keys:
+      card_network_provider:
+        type: string
+        default: mock_card_network
+      payments_provider:
+        type: string
+        default: mock_payments_sandbox
+      core_banking_provider:
+        type: string
+        default: mock_core_banking
+      connector_seed:
+        type: integer
+        default: 7
+
+integrity:
+  checksum: "sha256:5d4cf8ddd8d5184c6f4d1984c7861600e3c4231ab26d26c6f96393e5a44114d2"
