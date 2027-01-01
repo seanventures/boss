@@ -2,7 +2,7 @@
 # Edit the generator or the code it reads, then re-run it; a test holds this file equal
 # to its output and the checksum to the content. Synthetic data only.
 pack:
-  id: case-mgmt-aml
+  id: case-management
   name: Case Management (AML, fraud, KYC)
   version: 1.0.0
   description: 'Financial-crime case work: alerts are ingested, triaged, become cases, are investigated,
@@ -1720,4 +1720,4 @@ overlay_schema:
         default: mock
         description: A real core is a governed build.
 integrity:
-  checksum: sha256:eee909f1614ecd8dc9b682bff278ba4e79f15f15104a9b583ba82207a9cc1fa4
+  checksum: sha256:b6b42d1a061e959af38c8ee95eae7f47db099473429c938c558775b979b95d5c

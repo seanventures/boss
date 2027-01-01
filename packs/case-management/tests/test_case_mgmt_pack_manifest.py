@@ -36,7 +36,7 @@ def test_the_manifest_validates_and_its_checksum_holds():
         assert warnings == []
     else:                                            # until the ops stream (#683) lands
         assert warnings and "ops/ops.yaml" in warnings[0]
-    assert m["pack"]["id"] == "case-mgmt-aml"
+    assert m["pack"]["id"] == "case-management"
 
 
 def test_the_manifest_is_generated_from_the_code():

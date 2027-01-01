@@ -137,7 +137,7 @@ def _entities() -> list[dict]:
 def manifest() -> dict:
     return {
         "pack": {
-            "id": "case-mgmt-aml",
+            "id": "case-management",
             "name": "Case Management (AML, fraud, KYC)",
             "version": VERSION,
             "description": "Financial-crime case work: alerts are ingested, triaged, become "
