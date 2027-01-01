@@ -1,4 +1,7 @@
-# Security review pack
+# Security review pack (preview, older)
+
+> **Current pack:** [README.md](README.md) in this folder. This page is the earlier guided-preview
+> pack and is kept for reference; several statements below are out of date.
 
 For a security and compliance team reviewing a BOSS install before a guided preview. Every claim
 cites the code or test it rests on, on `main`. Where something is missing or weaker than you

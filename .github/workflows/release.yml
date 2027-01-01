@@ -1,0 +1,395 @@
+# The BOSS release supply chain: SBOMs for every image and package, signed release artifacts,
+# and (when the project publishes images) cosign-signed images. Metatron's binaries have their
+# own workflow (metatron.yml) and the same signing model; this one covers the rest of the product.
+#
+#   plan        the images and packages to cover, derived from the tree
+#               (scripts/release/release_plan.py: every compose build target, every package dir)
+#   images      builds each image from this commit exactly as the installer does (compose
+#               Dockerfile + target + default toolchains), writes its CycloneDX SBOM with syft,
+#               and records the image ID. Off a tag it also proves the image-signing path end to
+#               end: pushes to a job-local registry, signs by digest with an ephemeral key,
+#               attaches the SBOM as a signed attestation, and verifies both
+#               (scripts/release/sign-image.sh, scripts/release/verify-release.sh --image)
+#   artifacts   the release files: install.sh, bootstrap.sh, the source archive, the Helm chart,
+#               the source SBOM and one SBOM per package (scripts/release/sbom.sh)
+#   bundle      one directory + SHA256SUMS over everything above, verified (checksums only)
+#   attest      (tag push v*, or workflow_dispatch as a dry run) signs SHA256SUMS with cosign
+#               keyless (Sigstore bundle SHA256SUMS.sigstore.json) and records a GitHub
+#               build-provenance attestation for every file (Sigstore keyless, as metatron.yml
+#               does), then verifies both through verify-release.sh, the script users run
+#   publish     (tag push v* only, after release-version-guard's check) attaches the bundle to the
+#               tag's GitHub release. A workflow_dispatch run stops after attest: nothing uploaded.
+#   publish-images  (tag push v* only, and only when the repository variable
+#               BOSS_PUBLISH_IMAGES is 'true'; unset today, so no image is pushed) pushes each
+#               image to ghcr.io/<owner>/boss-community-<name>:<version>, signs it keyless by
+#               digest, attests its SBOM, and verifies
+#
+# No secrets: every signature is made with the job's own GitHub OIDC token. Users verify with
+#   scripts/release/verify-release.sh --dir <downloaded release>      (docs/security/SUPPLY_CHAIN.md)
+name: Release supply chain
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/release/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      images: ${{ steps.plan.outputs.images }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+      - name: Images and packages, from the tree
+        id: plan
+        run: |
+          python -m pip install -q pyyaml==6.0.2
+          images="$(python scripts/release/release_plan.py images)"
+          echo "images=$images" >> "$GITHUB_OUTPUT"
+          echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
+          echo "$images" | python -m json.tool
+          python scripts/release/release_plan.py packages | python -m json.tool
+
+  images:
+    name: image (${{ matrix.image.name }})
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.plan.outputs.images) }}
+    services:
+      # A registry that lives only as long as this job: the dry run of the image-signing path.
+      registry:
+        image: registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+        ports: ["5000:5000"]
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      NAME: ${{ matrix.image.name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Room for the toolchain images
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Source stamps
+        id: stamps
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "built_at=$(git show -s --format=%cI HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Build the image as the installer does
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.dockerfile }}
+          target: ${{ matrix.image.target }}
+          build-args: |
+            BOSS_TOOLCHAINS=java,go
+            BOSS_SOURCE_SHA=${{ steps.stamps.outputs.sha }}
+            BOSS_BUILT_AT=${{ steps.stamps.outputs.built_at }}
+          tags: ${{ matrix.image.image }}:${{ env.VERSION }}
+          load: true
+          provenance: false
+          cache-from: type=gha,scope=release-${{ matrix.image.name }}
+          cache-to: type=gha,mode=max,scope=release-${{ matrix.image.name }}
+      - name: Install syft and cosign (checksum verified)
+        run: scripts/release/install-tools.sh --bin-dir "$RUNNER_TEMP/bin" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: CycloneDX SBOM of the image
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          scripts/release/sbom.sh --out "$RUNNER_TEMP/out" --version "$VERSION" \
+            image "$NAME" "${{ matrix.image.image }}:$VERSION"
+      - name: Record what was built
+        env:
+          IMAGE: ${{ matrix.image.image }}
+          TARGET: ${{ matrix.image.target }}
+          DOCKERFILE: ${{ matrix.image.dockerfile }}
+          SERVICES: ${{ matrix.image.services }}
+          SHA: ${{ steps.stamps.outputs.sha }}
+        run: |
+          id="$(docker image inspect --format '{{.Id}}' "$IMAGE:$VERSION")"
+          python3 - "$RUNNER_TEMP/out/boss-image-$NAME.json" "$id" <<'PY'
+          import json, os, sys
+          json.dump({"image": os.environ["IMAGE"], "version": os.environ["VERSION"],
+                     "image_id": sys.argv[2], "dockerfile": os.environ["DOCKERFILE"],
+                     "target": os.environ["TARGET"], "services": os.environ["SERVICES"].split(","),
+                     "source_sha": os.environ["SHA"]}, open(sys.argv[1], "w"), indent=2)
+          PY
+          cat "$RUNNER_TEMP/out/boss-image-$NAME.json"
+      - name: Dry run of image signing (job-local registry, ephemeral key)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        env:
+          IMAGE: ${{ matrix.image.image }}
+          COSIGN_PASSWORD: ""
+        run: |
+          local_ref="localhost:5000/$IMAGE:$VERSION"
+          docker tag "$IMAGE:$VERSION" "$local_ref"
+          docker push -q "$local_ref"
+          digest_ref="$(docker image inspect --format '{{index .RepoDigests 0}}' "$local_ref")"
+          cd "$RUNNER_TEMP" && cosign generate-key-pair >/dev/null && cd - >/dev/null
+          scripts/release/sign-image.sh --ref "$digest_ref" --sbom "$RUNNER_TEMP/out/boss-image-$NAME.cdx.json" \
+            --key "$RUNNER_TEMP/cosign.key" --pub "$RUNNER_TEMP/cosign.pub" --insecure-registry
+          rm -f "$RUNNER_TEMP/cosign.key" "$RUNNER_TEMP/cosign.pub"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-image-${{ matrix.image.name }}
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  artifacts:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+      - name: Install syft (checksum verified)
+        run: |
+          python -m pip install -q pyyaml==6.0.2
+          scripts/release/install-tools.sh --bin-dir "$RUNNER_TEMP/bin" syft
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: The release files
+        run: |
+          dist="$RUNNER_TEMP/dist"; mkdir -p "$dist"
+          cp install.sh "$dist/install.sh"
+          cp scripts/install/bootstrap.sh "$dist/bootstrap.sh"
+          git archive --format=tar.gz --prefix="boss-$VERSION/" -o "$dist/boss-$VERSION-source.tar.gz" HEAD
+          helm package deploy/helm/boss --destination "$dist"
+      - name: SBOMs of the source tree and of every package
+        run: |
+          scripts/release/sbom.sh --out "$RUNNER_TEMP/dist" --version "$VERSION" source
+          scripts/release/sbom.sh --out "$RUNNER_TEMP/dist" --version "$VERSION" packages
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-artifacts
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  bundle:
+    needs: [plan, images, artifacts]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: release-*
+          path: ${{ runner.temp }}/artifacts
+      - name: One directory and one SHA256SUMS
+        run: |
+          dist="$RUNNER_TEMP/dist"; mkdir -p "$dist"
+          find "$RUNNER_TEMP/artifacts" -type f -exec cp {} "$dist/" \;
+          ( cd "$dist" && sha256sum -- * | sort -k2 > SHA256SUMS )
+          cat "$dist/SHA256SUMS"
+      - name: Every image and package has its SBOM
+        env:
+          IMAGES: ${{ needs.plan.outputs.images }}
+        run: |
+          python3 - "$RUNNER_TEMP/dist" <<'PY'
+          import json, os, subprocess, sys
+          dist = sys.argv[1]
+          want = [f"boss-image-{i['name']}.cdx.json" for i in json.loads(os.environ["IMAGES"])]
+          pkgs = json.loads(subprocess.check_output([sys.executable, "scripts/release/release_plan.py", "packages"]))
+          want += [f"boss-package-{p['name']}.cdx.json" for p in pkgs] + ["boss-source.cdx.json"]
+          missing = [w for w in want if not os.path.isfile(os.path.join(dist, w))]
+          assert not missing, f"missing SBOMs: {missing}"
+          print(f"{len(want)} SBOMs present")
+          PY
+      - name: Verify the bundle (checksums; signatures come in attest)
+        run: scripts/release/verify-release.sh --dir "$RUNNER_TEMP/dist" --signature skip --strict
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: boss-release-bundle
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  attest:
+    needs: bundle
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write       # the OIDC token Sigstore signs with (keyless)
+      attestations: write   # stores the provenance attestations on this repository
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: boss-release-bundle
+          path: ${{ runner.temp }}/dist
+      - name: Install cosign (checksum verified)
+        run: scripts/release/install-tools.sh --bin-dir "$RUNNER_TEMP/bin" cosign && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Sign SHA256SUMS with cosign keyless
+        run: cosign sign-blob --yes --bundle "$RUNNER_TEMP/dist/SHA256SUMS.sigstore.json" "$RUNNER_TEMP/dist/SHA256SUMS"
+      - name: Attest build provenance for every file
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/dist/*
+      - name: Verify both the way users do
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          scripts/release/verify-release.sh --dir "$RUNNER_TEMP/dist" --signature cosign --strict \
+            --repo "$REPO" --ref-regexp "$REF"
+          scripts/release/verify-release.sh --dir "$RUNNER_TEMP/dist" --signature gh --repo "$REPO"
+          for f in "$RUNNER_TEMP"/dist/*; do
+            case "$(basename "$f")" in SHA256SUMS.sigstore.json) continue ;; esac
+            gh attestation verify "$f" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/release.yml" >/dev/null
+          done
+          echo "every file's provenance attestation verified"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: boss-release-signed
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Dry run summary
+        if: github.event_name == 'workflow_dispatch'
+        run: echo "Dry run (workflow_dispatch) - signed, attested and verified; nothing uploaded." >> "$GITHUB_STEP_SUMMARY"
+
+  # A tag that is not v + VERSION publishes nothing (release-version-guard.yml runs it too).
+  version-guard:
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The tag is v + VERSION, and every stamp is VERSION
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 scripts/version_stamps.py check-tag "$TAG"
+
+  publish:
+    needs: [attest, version-guard]
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write       # gh release upload, this job only
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: boss-release-signed
+          path: ${{ runner.temp }}/dist
+      - name: Attach the SBOMs, artifacts, SHA256SUMS and its signature to the tag's release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # The release is normally published right after the tag; wait for it (up to 20 min)
+          # rather than race the publisher, then create a plain one so the files still ship.
+          for _ in $(seq 1 40); do
+            gh release view "$TAG" >/dev/null 2>&1 && break
+            sleep 30
+          done
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "$TAG" \
+              --notes "Release notes to follow. Verify with scripts/release/verify-release.sh --dir <downloaded assets>"
+          fi
+          gh release upload "$TAG" "$RUNNER_TEMP"/dist/* --clobber
+
+  publish-images:
+    name: publish image (${{ matrix.image.name }})
+    needs: [plan, attest, version-guard]
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push' && vars.BOSS_PUBLISH_IMAGES == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.plan.outputs.images) }}
+    permissions:
+      contents: read
+      packages: write       # push to ghcr.io, this job only
+      id-token: write       # cosign keyless
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      NAME: ${{ matrix.image.name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Room for the toolchain images
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Sign in to ghcr.io with the job token
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+      - name: Source stamps
+        id: stamps
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "built_at=$(git show -s --format=%cI HEAD)" >> "$GITHUB_OUTPUT"
+          echo "repo=ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/${{ matrix.image.image }}" >> "$GITHUB_OUTPUT"
+      - name: Build (from the images job's cache) and push
+        id: push
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: ${{ matrix.image.context }}
+          file: ${{ matrix.image.dockerfile }}
+          target: ${{ matrix.image.target }}
+          build-args: |
+            BOSS_TOOLCHAINS=java,go
+            BOSS_SOURCE_SHA=${{ steps.stamps.outputs.sha }}
+            BOSS_BUILT_AT=${{ steps.stamps.outputs.built_at }}
+          tags: ${{ steps.stamps.outputs.repo }}:${{ env.VERSION }}
+          push: true
+          provenance: false
+          cache-from: type=gha,scope=release-${{ matrix.image.name }}
+      - name: Install syft and cosign (checksum verified)
+        run: scripts/release/install-tools.sh --bin-dir "$RUNNER_TEMP/bin" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: SBOM of the pushed image, signature and SBOM attestation by digest
+        env:
+          REF: ${{ steps.stamps.outputs.repo }}@${{ steps.push.outputs.digest }}
+          REPO: ${{ github.repository }}
+          GH_REF: ${{ github.ref }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          syft scan "registry:$REF" --quiet -o "cyclonedx-json@1.6=$RUNNER_TEMP/out/boss-image-$NAME.cdx.json"
+          BOSS_RELEASE_REPO="$REPO" scripts/release/sign-image.sh --ref "$REF" \
+            --sbom "$RUNNER_TEMP/out/boss-image-$NAME.cdx.json"
+          echo "$REF" >> "$GITHUB_STEP_SUMMARY"

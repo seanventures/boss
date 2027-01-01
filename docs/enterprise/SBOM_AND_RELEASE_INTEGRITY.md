@@ -1,5 +1,9 @@
 # SBOM and release integrity
 
+> **Superseded:** releases now carry CycloneDX SBOMs for every image and package, a cosign-signed
+> `SHA256SUMS` and build-provenance attestations ([.github/workflows/release.yml](../../.github/workflows/release.yml)).
+> See [docs/security/SUPPLY_CHAIN.md](../security/SUPPLY_CHAIN.md). This page records the earlier state.
+
 What exists today to show that a BOSS install runs the code the project released, and what does
 not exist yet. Checked against `main` at `v1.0-rc10.39`. Line numbers are on that commit.
 
