@@ -166,7 +166,8 @@ def load_all(root: Path = ROOT, suites: Iterable[str] = SUITES) -> dict[str, dic
 def judge(*, ran: Iterable[str], failed: Iterable[str], unfinished: Iterable[str] = (),
           passed: Iterable[str] | None = None,
           baselines: Mapping[str, Mapping[str, Entry]], security: set[str],
-          suites: Iterable[str] | None = None) -> tuple[list[str], list[str]]:
+          suites: Iterable[str] | None = None,
+          tier: Iterable[str] | None = None) -> tuple[list[str], list[str]]:
     """(problems, known): every reason the run fails, as sentences, and the known failures seen.
 
     `ran` is the test FILES that ran; `failed` the failed test ids (or a file, or a sentence for
@@ -176,8 +177,13 @@ def judge(*, ran: Iterable[str], failed: Iterable[str], unfinished: Iterable[str
     toolchain, no Apache AGE) is not evidence that it is fixed.
 
     With `suites`, every security guard of those suites must be in `ran`: a guard that silently
-    did not run (a filtered suite, a moved file) is as red as one that failed."""
+    did not run (a filtered suite, a moved file) is as red as one that failed.
+
+    With `tier` (one shard of a sharded run: the whole tier's files), a guard in the tier but not
+    in `ran` belongs to another shard, which judges it; CI's aggregate p0 job checks that the
+    shards' `ran` files together are the tier (scripts/p0_shards.py verify)."""
     ran, unfinished = set(ran), set(unfinished)
+    elsewhere = set() if tier is None else set(tier) - ran
     passed_ids = None if passed is None else {p for p in passed if p}
     failed = sorted({f for f in failed if f})
     entries = [e for suite in baselines.values() for e in suite.values()]
@@ -196,7 +202,7 @@ def judge(*, ran: Iterable[str], failed: Iterable[str], unfinished: Iterable[str
     if suites is not None:
         on = set(suites)
         for g in sorted(security):
-            if suite_of(g) in on and g not in ran:
+            if suite_of(g) in on and g not in ran and g not in elsewhere:
                 problems.append(f"SECURITY GUARD RED: {g} did not run (every gate runs every "
                                 "security guard of its suites; tests/tiers.yaml `security:`)")
     for e in entries:
@@ -233,6 +239,8 @@ def main(argv: list[str] | None = None) -> int:
     jd.add_argument("--unfinished")
     jd.add_argument("--passed", help="the passed test ids, one per line (pytest -rA)")
     jd.add_argument("--suites", default=",".join(SUITES))
+    jd.add_argument("--tier", help="a shard's run: the whole tier's files (the other shards run "
+                    "the rest)")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "check":
@@ -255,7 +263,8 @@ def main(argv: list[str] | None = None) -> int:
                             unfinished=_lines(args.unfinished),
                             passed=_lines(args.passed) if args.passed else None,
                             baselines=baselines,
-                            security=security_files(), suites=suites)
+                            security=security_files(), suites=suites,
+                            tier=_lines(args.tier) if args.tier else None)
     print(f"known failures (listed, not counted): {len(known)}")
     for k in known:
         print("  " + k)
