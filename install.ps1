@@ -131,7 +131,22 @@ if (-not (Get-Command docker.exe -ErrorAction SilentlyContinue) -and (Test-Path 
   $env:Path = "$env:ProgramFiles\Docker\Docker\resources\bin;$env:Path"
 }
 Start-DockerDesktop
-Write-Ok ("Docker Desktop: engine " + (& docker info --format '{{.ServerVersion}}, {{.NCPU}} CPUs, {{.MemTotal}} bytes of memory' 2>$null))
+# Say Docker's memory in GB, and say it before the long install when it is too little to build
+# with agents (host_sizing.py: about 8 GB to run, 10 GB to build). With the WSL 2 backend, Windows
+# gives Docker half the machine's memory by default, so a 16 GB laptop gets about 8 GB.
+$dockerInfo = @((& docker info --format '{{.ServerVersion}}|{{.NCPU}}|{{.MemTotal}}' 2>$null) -split '\|')
+$memGb = $null
+if ($dockerInfo.Count -ge 3 -and $dockerInfo[2] -match '^\d+$') { $memGb = [math]::Round([double]$dockerInfo[2] / 1GB, 1) }
+if ($null -ne $memGb) {
+  Write-Ok ("Docker Desktop: engine {0}, {1} CPUs, {2} GB of memory" -f $dockerInfo[0], $dockerInfo[1], $memGb)
+  if ($memGb -lt 9.5) {
+    Write-Note "Docker has $memGb GB of memory. BOSS needs about 8 GB to run and 10 GB to build apps with agents (16 GB recommended)."
+    Write-Note "To give Docker more: put these two lines in $env:USERPROFILE\.wslconfig :  [wsl2]  and  memory=12GB"
+    Write-Note "then run  wsl --shutdown , start Docker Desktop again, and run this installer again. See docs/community/WINDOWS.md."
+  }
+} else {
+  Write-Ok 'Docker Desktop: engine running'
+}
 
 # ---- where -----------------------------------------------------------------------------------
 # install.sh gets the directory as a Git Bash path (/c/Users/...).

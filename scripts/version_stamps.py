@@ -47,7 +47,8 @@ class Stamp:
 # checks the same pages from the reader's side.
 INSTALL_PAGES = ("README.md", "docs/community/QUICKSTART.md", "docs/community/README.md",
                  "scripts/install/README.md", "docs/community/WINDOWS.md",
-                 "docs/community/COLIMA.md", "docs/community/hostname.md")
+                 "docs/community/COLIMA.md", "docs/community/hostname.md",
+                 "docs/students/STARTER-KIT.md", "docs/students/QUICKSTART.md")
 PAGE_PINS = (rf"releases/tag/v{V}", rf"--branch v{V}", rf"--ref v{V}", rf"blob/v{V}/",
              rf"\bInstall \[?v{V}", rf"\bPin v{V}", rf"\bFor v{V},", rf"--to v{V}",
              rf"BOSS Community {V}", rf"RELEASE_NOTES_v{V}\.md", rf"\[v{V}\]\(",
