@@ -70,6 +70,17 @@ Tamper behaviour is tested exhaustively (`engine/tests/test_identity_audit_evide
 a changed payload byte, a re-written manifest, a smuggled extra file, a dropped event, a missing
 file and a missing signature each turn the verifier red with words, never an exception.
 
+### Solution Pack events in the bundle
+
+A Solution Pack app keeps its own audit log (the Case Management pack's is append-only and
+hash-chained in the pack database). Each of its events is also written to this log as one generic
+event, `pack.audit_event`, in the same transaction, so it rides in every export and evidence
+bundle with no second export path. Its `details` carry only ids and enums: `pack_id`, the pack
+`action`, `object_type` and `object_id`, the actor's pack role, and `pack_event_hash` (the pack
+event's own chain hash, which reconciles the two logs). Diffs, reasons, notes and SAR content stay
+in the pack log. The Case Management pack's auditor export embeds this bundle beside its evidence
+packs (`packs/case-management/app/api/case_decisions/auditor_export.py`).
+
 ## The org data-residency setting
 
 | Action | Route | Who |
