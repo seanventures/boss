@@ -442,8 +442,10 @@ def _check_page(ctx, base: str, route: str, width: int, out: Path) -> List[str]:
         if layout["scrollWidth"] > layout["clientWidth"] + 1:
             misses.append(f"{where}: the page scrolls horizontally "
                           f"(content {layout['scrollWidth']} px wide in {layout['clientWidth']} px)")
-        if width < 768 and layout["innerWidth"] != width:
-            misses.append(f"{where}: renders {layout['innerWidth']} px wide, not at device width "
+        if width < 768 and layout["clientWidth"] != width:
+            # The layout viewport, not innerWidth: overflow zooms a mobile page out and widens
+            # innerWidth even with the meta tag present; only a missing one widens clientWidth.
+            misses.append(f"{where}: lays out {layout['clientWidth']} px wide, not at device width "
                           "(missing <meta name=\"viewport\" content=\"width=device-width\">)")
         main = page.locator("main, [role=main]")
         if main.count() == 0 or not main.first.is_visible():

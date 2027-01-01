@@ -121,10 +121,11 @@ jobs:
           failures = json.load(open("viewport-out/fixture-bad-pack/result.json"))["failures"]
           text = "\n".join(failures)
           for width in (375, 768, 1280):
-              for needle in ("scrolls horizontally", "no visible main landmark", "console error"):
+              for needle in ("the page scrolls horizontally", "no visible main landmark", "console error"):
                   assert f"@ {width}px: {needle}" in text, (width, needle, text)
           assert "@ 375px:" in text and "tap target(s) under 44x44" in text, text
           assert "tap target" not in "\n".join(f for f in failures if "@ 375px" not in f), text
+          assert "not at device width" not in text, text  # the meta tag is there; overflow is not a missing tag
           print("the broken fixture failed every check, as it must")
           EOF
       - name: Screenshots
