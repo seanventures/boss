@@ -150,7 +150,14 @@ def manifest() -> dict:
         },
         "app": {"starter": {"path": "app/", "runtime_contract": "app-runtime/1",
                             "start_command": "cd api && python3 -m case_mgmt.serve",
-                            "health_path": "/healthz"}},
+                            "health_path": "/healthz"},
+                # The central viewport check (.github/workflows/pack-viewport.yml) serves the
+                # screens from a production build on the mock API (synthetic personas and cases):
+                # no backend, no database, no dev-server websocket.
+                "web": [{"path": "app/web",
+                         "start_command": "npm run build && npm run start",
+                         "env": {"NEXT_PUBLIC_CASE_API_MODE": "mock"},
+                         "params": {"caseId": "C-0004"}}]},
         "domain": {
             "entities": _entities(),
             "seed_data": [{
