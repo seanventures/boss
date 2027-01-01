@@ -170,8 +170,8 @@ export function PrdIteration({ decisionId, open: startOpen = false, pollMs = PRD
                   Approved · v{thread.approvedVersion}</span>
               ) : approvable(thread, v) ? (
                 <button type="button" className="dq-btn approve" disabled={sending || thread.busy || !gate.allowed}
-                        {...gate.props} onClick={() => void approve(v)} data-testid="prdi-approve"
-                        title={`Approve version ${v}; the build uses exactly this text`}>Approve v{v}</button>
+                        onClick={() => void approve(v)} data-testid="prdi-approve"
+                        title={`Approve version ${v}; the build uses exactly this text`} {...gate.props}>Approve v{v}</button>
               ) : v !== thread.current ? (
                 <span className="prdi-meta" title="Only the newest version can be approved">Older version</span>
               ) : null}
@@ -198,12 +198,12 @@ export function PrdIteration({ decisionId, open: startOpen = false, pollMs = PRD
                       data-testid="prdi-input" />
             <div className="prdi-send">
               <button type="button" className="dq-btn neutral" disabled={!draft.trim() || sending || thread.busy || !gate.allowed}
-                      {...gate.props} onClick={() => void send("discuss")} data-testid="prdi-send"
-                      title="BOSS answers, pushes back or offers options; it changes the PRD only if you ask">Send</button>
+                      onClick={() => void send("discuss")} data-testid="prdi-send"
+                      title="BOSS answers, pushes back or offers options; it changes the PRD only if you ask" {...gate.props}>Send</button>
               {thread.canRedraft ? (
                 <button type="button" className="dq-btn approve" disabled={!draft.trim() || sending || thread.busy || !gate.allowed}
-                        {...gate.props} onClick={() => void send("redraft")} data-testid="prdi-redraft"
-                        title="BOSS rewrites the PRD with this feedback (or asks one question first)">Update PRD</button>
+                        onClick={() => void send("redraft")} data-testid="prdi-redraft"
+                        title="BOSS rewrites the PRD with this feedback (or asks one question first)" {...gate.props}>Update PRD</button>
               ) : null}
             </div>
           </div>
