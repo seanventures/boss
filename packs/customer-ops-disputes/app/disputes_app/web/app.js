@@ -110,10 +110,16 @@ function route() {
   const parts = (location.hash || (isCustomer() ? "#/mine" : "#/queue")).slice(2).split("/");
   nav();
   const main = $("main");
-  // A Map, not an object lookup: a hash like "#/constructor" must never pick a prototype member.
-  const views = new Map([["queue", viewQueue], ["mine", viewQueue], ["approvals", viewApprovals],
-                         ["new", viewIntake], ["d", viewDispute], ["audit", viewAudit]]);
-  const view = views.get(parts[0].split("?")[0]) || viewQueue;
+  // A fixed switch, never a lookup keyed by the URL: a hash like "#/constructor" cannot pick
+  // a prototype member, and a query string never hides the view.
+  let view = viewQueue;
+  switch (parts[0].split("?")[0]) {
+    case "approvals": view = viewApprovals; break;
+    case "new": view = viewIntake; break;
+    case "d": view = viewDispute; break;
+    case "audit": view = viewAudit; break;
+    default: view = viewQueue;
+  }
   main.replaceChildren(h("p", { class: "muted" }, "Loading…"));
   view(main, parts.slice(1)).catch((e) => main.replaceChildren(h("div", { class: "panel" }, e.message)));
 }
