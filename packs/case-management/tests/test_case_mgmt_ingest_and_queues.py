@@ -16,6 +16,7 @@ from case_mgmt_support import AGENT_ID, Clock, add_customer, alert_row, make_cor
 from case_mgmt import CaseCore, Ingester, PackConfig, TransitionRefused
 from case_mgmt.model import Alert
 from case_mgmt.queues import breach_risk, case_clocks, sla_status
+from case_mgmt.store import MemoryStore
 from case_mgmt.seed import SEED_NOW, generate_seed, load_seed, sample_csv
 
 SAMPLES = Path(__file__).resolve().parents[1] / "samples"
@@ -189,7 +190,7 @@ def test_a_rest_source_is_pulled_through_the_mock_rest_connector():
 # ---- AT-04 ------------------------------------------------------------------------------------
 
 def test_at04_alr_000123_scores_82_high_with_a_breakdown_and_routes_to_aml_high():
-    core = CaseCore()
+    core = CaseCore(MemoryStore())
     info = load_seed(core)
     alert = core.alert(info["j1_alert"])
     assert alert.alert_id == "ALR-000123"
@@ -220,7 +221,7 @@ def test_the_seed_is_deterministic_and_synthetic():
 
 
 def test_the_loaded_seed_has_every_band_41_cases_and_two_sar_cases():
-    core = CaseCore(clock=lambda: SEED_NOW)
+    core = CaseCore(MemoryStore(), clock=lambda: SEED_NOW)
     info = load_seed(core)
     assert info["next_case"] == "CASE-2026-0042"
     alerts = core.store.list(Alert)
