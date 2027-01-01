@@ -41,6 +41,12 @@ P0:
     - engine/tests/infra_plugins/test_official_manifests.py
     - engine/tests/vigil/test_no_real_model_in_tests.py
     - engine/tests/vigil/test_source_allowlist.py
+    # THE PHASE 5 EXIT TEST (docs/packs/OPS.md): an injected fault on the sample pack app is
+    # detected, root-caused, fixed through a governed build, deployed and verified on the
+    # scripted engine (no DB, ~5 s); and a pack install loads its ops, uninstall removes them,
+    # pack incidents live on the incident tables with content on the Vigil store (needs the DB)
+    - engine/tests/packs/test_pack_ops_loop.py
+    - engine/tests/packs/test_pack_ops_db.py
     # Secrets never leave
     - engine/tests/test_redaction_masks_every_credential.py
     - engine/tests/test_identity_audit_redaction.py
@@ -512,6 +518,9 @@ P1:
     - packs/case-management/tests/investigator/test_case_investigator_graph.py
     - packs/case-management/tests/investigator/test_case_investigator_api.py
     - packs/case-management/tests/investigator/test_case_investigator_vigil_tasks.py
+    # Pack ops schema (Phase 5): the Case Management ops and every template validate under
+    # boss-pack-ops/v1, archetypes only, broken references named, dashboards + rules rendered
+    - engine/tests/packs/test_pack_ops_schema.py
   api:
     # Regulatory change → controls over HTTP (Phase 3): gap list, refusals, the chain
     - apps/api/tests/test_reg_change_api.py
