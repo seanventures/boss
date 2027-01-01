@@ -25,6 +25,11 @@ SEVERITIES = ("high", "medium", "low")
 class RegisterRefused(ValueError):
     """The register cannot be read, for a reason the person supplying it has to change."""
 
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        #: The user-facing words, written at raise time.
+        self.reason = str(reason)
+
 
 def canonical(value: Any) -> str:
     """Sorted-key, compact JSON: the form every digest in this package is taken over."""

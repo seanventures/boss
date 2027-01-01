@@ -99,7 +99,7 @@ def create_analysis(request: Request, body: AnalysisBody) -> Any:
                                      to_version=body.to_version, actor=_actor(request),
                                      budget_usd=body.budget_usd)
     except gaps.AnalysisRefused as refused:
-        return _refuse(422, str(refused))
+        return _refuse(422, refused.reason)
 
 
 @router.get("/v1/reg-change/analyses")
@@ -151,9 +151,11 @@ def remediate_gap(gap_id: str, request: Request, body: RemediateBody) -> Any:
                                          test_commands=body.test_commands,
                                          base_branch=body.base_branch, profile=body.profile)
     except remediation.RemediationRefused as refused:
-        return _refuse(422, str(refused))
-    except ValueError as error:   # start_code_task's preflight (test commands, archived project)
-        return _refuse(422, str(error))
+        return _refuse(422, refused.reason)
+    except ValueError:   # start_code_task's preflight (test commands, archived project)
+        return _refuse(422, "The build could not start: each test command must be one "
+                            "allowlisted executable with its arguments, and the project must "
+                            "not be archived.")
 
 
 @router.post("/v1/reg-change/evidence/sync")

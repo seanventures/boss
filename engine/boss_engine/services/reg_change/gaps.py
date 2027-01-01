@@ -54,6 +54,11 @@ DEFAULT_BUDGET_USD = 2.00
 class AnalysisRefused(ValueError):
     """The analysis cannot run, for a reason the person asking has to change."""
 
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        #: The user-facing words, written at raise time (what an API answer carries).
+        self.reason = str(reason)
+
 
 class Assessor(Protocol):
     def assess(self, obligation: Obligation, version: str, previous: Optional[Obligation],
@@ -144,7 +149,7 @@ def analyse(register: Register, from_version: str, to_version: str, assessor: As
         old = register.obligation_set(from_version).by_id()
         new_set = register.obligation_set(to_version)
     except RegisterRefused as refused:
-        raise AnalysisRefused(str(refused)) from refused
+        raise AnalysisRefused(refused.reason) from refused
     new = new_set.by_id()
     inputs = register.snapshot(from_version, to_version)
     inputs_digest = digest(inputs)
@@ -308,7 +313,7 @@ def run_analysis(connection: Connection, settings: Any, project_id: str, registe
                     else SnapshotRegister(register_document))
         inputs_digest = digest(register.snapshot(from_version, to_version))
     except RegisterRefused as refused:
-        raise AnalysisRefused(str(refused)) from refused
+        raise AnalysisRefused(refused.reason) from refused
     analysis_id = analysis_id_for(project_id, inputs_digest)
     existing = stored(connection, project_id, analysis_id)
     if existing is not None:

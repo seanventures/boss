@@ -34,6 +34,11 @@ _RESTARTABLE = frozenset({"failed", "cancelled", "closed"})
 class RemediationRefused(ValueError):
     """The gap cannot be remediated now, for a reason the person asking has to change."""
 
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        #: The user-facing words, written at raise time (what an API answer carries).
+        self.reason = str(reason)
+
 
 def _json(value: Any) -> Any:
     if isinstance(value, str):
@@ -85,7 +90,9 @@ def _target(connection: Connection, settings: Any, project_id: str, repo: str) -
             owner, name = legacy.split("/", 1)
             return {"owner": owner, "repo": name, "full_name": legacy, "binding_id": None,
                     "source": "legacy_settings"}
-        raise RemediationRefused(str(error)) from error
+        raise RemediationRefused(
+            f"No active repository {repo!r} is registered for this project: register it first "
+            "(a GitHub repository binding), or name a registered one as repository.") from error
 
 
 def brief(gap: Mapping[str, Any], obligation: Mapping[str, Any],
