@@ -127,3 +127,56 @@ def test_the_reaper_asks_for_the_test_server_only_with_a_test_database_to_judge(
     monkeypatch.delenv("BOSS_ENVIRONMENT", raising=False)
     got = rr.reap_test_databases(_E())
     assert got["dropped"] == [] and asked == []
+
+
+# ── the Claude CLI's login-status probe (deploy-e2e, 2027-01-01) ──────────────────────────────
+# `claude auth status` reads the local login, but the CLI looks up api.anthropic.com before it
+# answers, so reading Setup on an air-gapped install was an outbound attempt.
+
+def test_the_claude_login_probe_is_pointed_at_a_closed_local_port_when_air_gapped(monkeypatch):
+    from boss_engine.services import cli_harness as ch
+
+    monkeypatch.setenv("BOSS_EGRESS_CONNECT_DEFAULTS", "off")
+    got = ch._offline_probe_env("/usr/local/bin/claude", ("auth", "status"))
+    assert got == {"ANTHROPIC_BASE_URL": ch.OFFLINE_PROBE_BASE_URL}
+    assert ch.OFFLINE_PROBE_BASE_URL.startswith("http://127.0.0.1:")
+
+
+@pytest.mark.parametrize(("binary", "args"), [
+    ("claude", ("--version",)), ("claude", ("-p", "hi")), ("codex", ("auth", "status")),
+    ("/bin/echo", ("auth", "status")),
+])
+def test_no_other_probe_is_redirected(monkeypatch, binary, args):
+    from boss_engine.services import cli_harness as ch
+
+    monkeypatch.setenv("BOSS_EGRESS_CONNECT_DEFAULTS", "off")
+    assert ch._offline_probe_env(binary, args) == {}
+
+
+@pytest.mark.parametrize("value", [None, "on", ""])
+def test_an_install_with_the_built_in_hosts_is_left_as_it_was(monkeypatch, value):
+    from boss_engine.services import cli_harness as ch
+
+    if value is None:
+        monkeypatch.delenv("BOSS_EGRESS_CONNECT_DEFAULTS", raising=False)
+    else:
+        monkeypatch.setenv("BOSS_EGRESS_CONNECT_DEFAULTS", value)
+    assert ch._offline_probe_env("claude", ("auth", "status")) == {}
+
+
+def test_the_probe_environment_carries_the_redirect_to_the_cli(monkeypatch):
+    from boss_engine.services import cli_harness as ch
+
+    seen = {}
+
+    class _Proc:
+        returncode, stdout, stderr = 0, "{}", ""
+
+    def _run(argv, **kwargs):
+        seen.update(kwargs["env"])
+        return _Proc()
+
+    monkeypatch.setenv("BOSS_EGRESS_CONNECT_DEFAULTS", "off")
+    monkeypatch.setattr(ch.owned_process, "run", _run)
+    ch._run_probe("claude", ("auth", "status"))
+    assert seen.get("ANTHROPIC_BASE_URL") == ch.OFFLINE_PROBE_BASE_URL
