@@ -425,6 +425,10 @@ P1:
     - engine/tests/packs/test_pack_manifest_validates.py
     - engine/tests/packs/test_pack_integrity.py
     - engine/tests/packs/test_pack_overlay_merge.py
+    # The shared customer portal (packs/shared/customer-portal, p4-portal #672): its overlay keys
+    # embed into a pack manifest, and its Postgres store's real SQL passes the store contract
+    - engine/tests/packs/test_customer_portal_overlay_fragment.py
+    - engine/tests/packs/test_customer_portal_pg_store.py
   api:
     # GETs are declared as reads; a read-permission POST says it writes nothing (BOSSAPP-1359)
     - apps/api/tests/test_identity_authz_read_only.py

@@ -1,0 +1,86 @@
+/* The customer portal: mobile-first, one column, AA contrast in light and dark, 44 px targets,
+   visible focus, no motion for people who ask for none. --portal-primary comes from the overlay
+   (portal_primary_color, checked for 4.5:1 against white text on the server). */
+.portal {
+  --portal-primary: #1e4f8c;
+  --portal-bg: #f6f7f9;
+  --portal-card: #ffffff;
+  --portal-text: #1f2328;
+  --portal-muted: #4b5563;
+  --portal-rule: #d0d7de;
+  --portal-alert: #a40e26;
+  --portal-focus: #0b57d0;
+  min-height: 100vh;
+  background: var(--portal-bg);
+  color: var(--portal-text);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  .portal {
+    --portal-bg: #0d1117;
+    --portal-card: #161b22;
+    --portal-text: #e6edf3;
+    --portal-muted: #b1bac4;
+    --portal-rule: #30363d;
+    --portal-alert: #ff8182;
+    --portal-focus: #79c0ff;
+  }
+}
+.portal *, .portal *::before, .portal *::after { box-sizing: border-box; }
+.portal-header, .portal-main, .portal-footer { max-width: 40rem; margin: 0 auto; padding: 0 16px; }
+.portal-header { display: flex; align-items: center; justify-content: space-between; min-height: 56px; }
+.portal-org { font-weight: 700; }
+.portal-logo { max-height: 32px; max-width: 60%; }
+.portal-main { padding-bottom: 32px; }
+.portal h1 { font-size: 1.5rem; line-height: 1.25; margin: 16px 0 8px; }
+.portal h2 { font-size: 1.125rem; margin: 0 0 8px; }
+.portal-card { background: var(--portal-card); border: 1px solid var(--portal-rule); border-radius: 12px;
+  padding: 16px; margin: 16px 0; }
+.portal-muted { color: var(--portal-muted); font-size: 0.875rem; margin: 0; }
+.portal-form { display: grid; gap: 8px; margin: 16px 0; }
+.portal-form input, .portal-form textarea {
+  min-height: 44px; width: 100%; padding: 10px 12px; font: inherit; color: inherit;
+  background: var(--portal-card); border: 1px solid var(--portal-muted); border-radius: 8px;
+}
+.portal-button {
+  display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px;
+  padding: 10px 20px; border: 0; border-radius: 8px; font: inherit; font-weight: 600; cursor: pointer;
+  background: var(--portal-primary); color: #ffffff; text-decoration: none;
+}
+.portal-button[disabled] { opacity: 0.6; cursor: progress; }
+.portal-link-button {
+  min-height: 44px; padding: 8px 0; border: 0; background: none; font: inherit; cursor: pointer;
+  color: var(--portal-text); text-decoration: underline;
+}
+.portal-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.portal-row {
+  display: grid; gap: 2px; width: 100%; min-height: 44px; padding: 12px; text-align: left; font: inherit;
+  color: inherit; background: var(--portal-card); border: 1px solid var(--portal-rule); border-radius: 10px;
+  cursor: pointer;
+}
+.portal-row-title { font-weight: 600; margin: 0; }
+.portal-pill { font-weight: 600; color: var(--portal-text); }
+.portal-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%;
+  background: var(--portal-primary); vertical-align: middle; }
+.portal-timeline { margin: 0; padding-left: 20px; display: grid; gap: 8px; }
+.portal-timeline li[aria-current="step"] .portal-row-title { text-decoration: underline; }
+.portal-doc { padding: 8px 0; border-top: 1px solid var(--portal-rule); display: grid; gap: 6px; }
+.portal-upload { justify-self: start; }
+/* The real file input stays in the tab order and the accessibility tree; its label is the button. */
+.portal-file { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.portal-doc:focus-within .portal-upload { outline: 3px solid var(--portal-focus); outline-offset: 2px; }
+.portal-messages li { padding: 8px 12px; border-radius: 10px; border: 1px solid var(--portal-rule); }
+.portal-msg-me { margin-left: 24px; }
+.portal-msg-team { margin-right: 24px; }
+.portal-alert { color: var(--portal-alert); font-weight: 600; }
+.portal-footer { color: var(--portal-muted); font-size: 0.875rem; padding-bottom: 24px; }
+.portal a { color: inherit; }
+.portal :focus-visible { outline: 3px solid var(--portal-focus); outline-offset: 2px; }
+@media (min-width: 768px) {
+  .portal h1 { font-size: 1.75rem; }
+  .portal-form { max-width: 28rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .portal * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}
