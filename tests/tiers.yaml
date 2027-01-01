@@ -306,6 +306,10 @@ P0:
 
 P1:
   engine:
+    # The reference deployments (Phase 6, docs/deploy/): sizing from host_sizing.py, the Helm chart
+    # covers every compose service with Secret references only, the air-gap scripts make no
+    # outbound call, install.sh's preloaded mode. Also run by CI's deploy job, with helm.
+    - scripts/tests/test_reference_deployments.py
     # Phase 3, regulatory mapping: the control library, the deterministic obligation-to-control-to-code
     # mapper, confirmation with an audit row, and traceability both ways (synthetic data, no model)
     - engine/tests/test_regulatory_mapping_scoring.py

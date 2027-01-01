@@ -18,3 +18,8 @@ annotations:
   boss.ai/ticket: "BOSSAPP-1524"
   boss.ai/code-version-pinning: "BOSSAPP-1518"
   boss.ai/ha-profile-supported: "true"
+dependencies:
+  # The in-chart Postgres (charts/postgres), or an external one (externalPostgres): postgres.enabled.
+  - name: postgres
+    version: 0.1.0
+    condition: postgres.enabled

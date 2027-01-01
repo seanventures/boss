@@ -55,3 +55,44 @@ data:
   S3_ENDPOINT: {{ .Values.objectStorage.endpoint | quote }}
   {{- end }}
   {{- end }}
+  # THE REFERENCE DEPLOYMENT (Phase 6): where each component lives in the cluster (compose gave
+  # these as service names on its network), and the non-secret settings of bossEnv.
+  {{- $fn := include "boss.fullname" . }}
+  BOSS_CONTROL_PLANE_URL: {{ printf "http://%s-api:%v" $fn .Values.service.port | quote }}
+  {{- if .Values.components.egress.enabled }}
+  BOSS_EGRESS_URL: {{ printf "http://%s-egress:8090" $fn | quote }}
+  BOSS_EGRESS_CONNECT_PROXY: {{ printf "http://%s-egress:8091" $fn | quote }}
+  {{- end }}
+  {{- if .Values.components.modelGateway.enabled }}
+  BOSS_MODEL_GATEWAY_URL: {{ printf "http://%s-model-gateway:8092" $fn | quote }}
+  {{- end }}
+  {{- if .Values.components.kgMcp.enabled }}
+  BOSS_KG_MCP_URL: {{ printf "http://%s-kg-mcp:8790/mcp" $fn | quote }}
+  {{- end }}
+  {{- if .Values.components.buildServices.enabled }}
+  BOSS_BUILD_SERVICES_PG_URL: {{ printf "postgresql://postgres@%s-build-services:5433/postgres" $fn | quote }}
+  BOSS_BUILD_SERVICES_PG_PASSWORD_FILE: "/run/boss-build-services/password"
+  {{- end }}
+  {{- if .Values.components.runner.enabled }}
+  BOSS_RUNNER_URL: {{ printf "http://%s-runner:8095" $fn | quote }}
+  BOSS_RUNNER_API_URL: {{ printf "http://%s-api:%v" $fn .Values.service.port | quote }}
+  {{- end }}
+  {{- if .Values.components.prometheus.enabled }}
+  BOSS_MONITORING_PROMETHEUS_URL: {{ printf "http://%s-prometheus:9090" $fn | quote }}
+  BOSS_METRICS_PORT: "9464"
+  {{- end }}
+  {{- if .Values.components.grafana.enabled }}
+  BOSS_MONITORING_GRAFANA_URL: {{ printf "http://%s-grafana:3000" $fn | quote }}
+  {{- end }}
+  {{- if .Values.components.mailpit.enabled }}
+  BOSS_EMAIL_DEV_INBOX_URL: {{ printf "http://%s-mailpit:8025" $fn | quote }}
+  {{- end }}
+  {{- if .Values.components.registry.enabled }}
+  BOSS_TOOLCHAIN_REGISTRY: {{ printf "%s-registry:5000" $fn | quote }}
+  {{- end }}
+  {{- if .Values.components.infisical.enabled }}
+  BOSS_INFISICAL_URL: {{ printf "http://%s-infisical:8080" $fn | quote }}
+  {{- end }}
+  {{- range $name, $value := .Values.bossEnv }}
+  {{ $name }}: {{ $value | quote }}
+  {{- end }}

@@ -7,6 +7,29 @@ Deploys the **BOSS (Business Operating System Sentinel)** control plane in state
 
 ---
 
+## Reference deployment: every compose service (Phase 6)
+
+Besides the HA control plane below, this chart runs **every service of the single-VM install**
+(`scripts/install/community-compose.yml`): the build runner, egress, model gateway, MCP tools,
+the knowledge-graph MCP, the console, the build-services database, Prometheus and Grafana, and the
+optional runner, test database, mailpit, toolchain registry and Infisical — each an entry of
+`components:` in `values.yaml`, rendered by `templates/components.yaml`, with NetworkPolicies that
+mirror the sandbox fence (`templates/networkpolicy-components.yaml`). Postgres is external
+(`externalPostgres`) or the `postgres` subchart (`postgres.enabled`).
+
+| Values file | For |
+|---|---|
+| `values-size-8gb.yaml`, `values-size-16gb.yaml`, `values-size-32gb.yaml` | one node of that size; generated from `host_sizing.py`'s profiles by `deploy/gen_reference.py` |
+| `values-airgapped.yaml` | no outbound internet: images from the local registry, no internet rule |
+| `values-ha.yaml` | the multi-node HA profile below |
+
+Secrets are references only (`credentials.existingSecret`, `externalPostgres.existingSecret`,
+`secrets.existingMasterKeySecret`); the chart renders no Secret. CI validates the chart offline
+with `helm lint` and kubeconform (`deploy/helm/validate.sh`); **it has not been installed on a
+live cluster**. The full guide, including what is untested: `docs/deploy/KUBERNETES.md`.
+
+---
+
 ## Architecture & Core Invariants
 
 1. **Stateless Multi-Replica API (`api-deployment.yaml`)**: Serves HTTP, SSE, and MCP behind a Kubernetes `Service`/`Ingress` with `maxUnavailable: 0` rolling updates, `readinessProbe`/`livenessProbe` on `/health`, non-root `securityContext`, and pod anti-affinity.
@@ -62,8 +85,9 @@ kubectl -n boss create secret generic boss-redis-credentials \
 >
 > - **Workers** are covered: they authenticate with short-lived vault-minted credentials
 >   (`worker.ephemeralCredentials: true`, the master key mounted from `secrets.existingMasterKeySecret`).
-> - **This chart deploys no console.** A console, script or CI job you run yourself against the API
->   needs a key: create a service account key in the console and send `Authorization: Bearer <key>`.
+> - **The console** (`components.web`, on by default since the reference deployment) signs in as a
+>   person. A script or CI job you run yourself against the API needs a key: create a service
+>   account key in the console and send `Authorization: Bearer <key>`.
 > - `api.requireApiAuth: false` is a dev/test opt-out only; the API logs a warning at startup.
 >
 > **MCP servers on private addresses** are refused unless allowed (security audit C-03). Servers

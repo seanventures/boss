@@ -1,0 +1,10 @@
+# CI only (deploy/helm/validate.sh): every component of community-compose.yml switched on, the
+# in-chart Postgres, so the render and kubeconform cover every template path.
+postgres: {enabled: true}
+components:
+  runner: {enabled: true}
+  dbTest: {enabled: true}
+  mailpit: {enabled: true}
+  registry: {enabled: true}
+  infisical: {enabled: true}
+  infisicalRedis: {enabled: true}
