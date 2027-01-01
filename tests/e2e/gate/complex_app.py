@@ -880,6 +880,14 @@ print(json.dumps(out))
                     "devDependencies": {"@playwright/test": version}}, indent=2))
                 env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
                        "PLAYWRIGHT_BROWSERS_PATH": str(shared), "CI": "1"}
+                # The enterprise network travels into a sandboxed run exactly as BOSS's own
+                # env builder passes it (agent_shell keeps CA_ENV_KEYS and PROXY_ENV_KEYS):
+                # without these, npm as the sandbox uid cannot leave a box behind a
+                # TLS-inspecting proxy (--enterprise-env), which is not what this check tests.
+                from boss_engine.services.enterprise_network import CA_ENV_KEYS, PROXY_ENV_KEYS
+                for key in (*CA_ENV_KEYS, *PROXY_ENV_KEYS):
+                    if os.environ.get(key):
+                        env[key] = os.environ[key]
 
                 def sh(argv: list[str], timeout: int) -> subprocess.CompletedProcess:
                     return owned_process.run(argv, cwd=str(ws), env=env, capture_output=True,

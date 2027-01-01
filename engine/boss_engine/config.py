@@ -1032,6 +1032,15 @@ class Settings(BaseSettings):
     enable_sandbox_merge: bool = Field(
         default=False, alias="BOSS_ENABLE_SANDBOX_MERGE"
     )
+    # A LOCAL change set (the project's code kept in BOSS's own bare repository) has nowhere else
+    # to be merged: with this off, approving its merge card did nothing, and on a fresh install
+    # every build after the first was refused until someone found BOSS_ENABLE_SANDBOX_MERGE (soak
+    # 2026-12-30). The merge still happens only through an approved merge card (the seat holder,
+    # stepped up); this only says an approved local merge is carried out. External hosts stay
+    # behind BOSS_ENABLE_SANDBOX_MERGE. Set false to keep local changes from merging at all.
+    enable_local_merge: bool = Field(
+        default=True, alias="BOSS_ENABLE_LOCAL_MERGE"
+    )
     # PRs were opened as drafts, and GitHub REFUSES to merge a draft -- so even an approved
     # merge gate could never land, and every governed PR piled up open forever. The merge gate
     # Decision is the actual safety control, so default to ready-for-review; set this true to

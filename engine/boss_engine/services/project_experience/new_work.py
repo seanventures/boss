@@ -407,11 +407,29 @@ def estimate(connection: Connection, project_id: str, workflow_key: str,
         minutes, basis = (minutes_to_pr(dict(spec)) or None), "typical"
     cost = history_cost(connection, project_id, workflow_key)
     usd = cost.get("median_usd") if cost else None
+    # THE START CARD'S RANGE (G10): low–high from the same history the median comes from; with
+    # no history yet, the static pricing-table fallback (cost_estimates) still gives a range.
+    low = cost.get("low_usd") if cost else None
+    high = cost.get("high_usd") if cost else None
+    range_basis = "history" if low is not None and high is not None else None
+    if range_basis is None:
+        try:
+            from ..cost_estimates import pricing_fallback
+
+            fb = pricing_fallback(model="")
+            low = fb["low_usd_micros"] / 1_000_000
+            high = fb["high_usd_micros"] / 1_000_000
+            range_basis = "pricing_table"
+        except Exception:  # noqa: BLE001 — an estimate is a help, never a failed plan
+            low = high = None
     return {"minutes": round_minutes(minutes), "minutes_basis": basis if minutes else None,
             "minutes_runs": runs,
             "usd": round(float(usd), 2) if usd is not None else None,
             "usd_basis": "history" if usd is not None else None,
             "usd_runs": cost["runs"] if cost else 0,
+            "usd_low": round(float(low), 2) if low is not None else None,
+            "usd_high": round(float(high), 2) if high is not None else None,
+            "usd_range_basis": range_basis,
             "metered": bool(cost and cost.get("metered"))}
 
 
