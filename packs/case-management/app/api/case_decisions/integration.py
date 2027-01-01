@@ -20,8 +20,9 @@ approved another tier). The state machine already enforces them; a disagreement 
 the hook raises inside the transaction, so the approval does not commit.
 
 Records this stream owns (Decision, SarReport, EvidencePack) are kept through the store's
-`remember`/`recall` (tenant-scoped JSON) and the evidence zips in the core's content-addressed
-BlobStore; dedicated tables are a follow-up migration once the record shapes settle.
+`remember`/`recall` (tenant-scoped JSON) and the evidence zips in the store's content-addressed
+blobs (shared by every worker); dedicated tables are a follow-up migration once the record shapes
+settle.
 """
 from __future__ import annotations
 
@@ -150,7 +151,7 @@ class DecisionsStream:
                       for n in core.store.list(CoreNote, t, case_id=case_id,
                                                order_by=("created_at",)))
         atts = tuple(Attachment(a.attachment_id, a.filename, a.mime, a.sha256, a.size,
-                                a.data_class, a.uploaded_by, core.blobs.get(a.storage_uri))
+                                a.data_class, a.uploaded_by, core.store.get_blob(a.storage_uri, core.tenant))
                      for a in core.store.list(CoreAttachment, t, case_id=case_id,
                                               order_by=("created_at",)))
         timeline = []
@@ -209,7 +210,7 @@ class DecisionsStream:
         if not packs:
             raise KeyError(f"no evidence pack for {case_id}")
         pick = packs[-1] if version is None else next(p for p in packs if p["version"] == version)
-        return self.core.blobs.get(pick["blob_uri"])
+        return self.core.store.get_blob(pick["blob_uri"], self.core.tenant)
 
     # ---- the hook -----------------------------------------------------------------------------
 
@@ -336,7 +337,7 @@ class DecisionsStream:
             built_at=now, actor=Actor(id="system", kind=ActorKind.SYSTEM), sink=self.sink,
             outcome=case.outcome, previous=previous,  # type: ignore[arg-type]
             footer=self.core.config.get("branding", "evidence_footer"))
-        uri = self.core.blobs.put(pack.zip_bytes)
+        uri = self.core.store.put_blob(pack.zip_bytes, self.core.tenant)
         items = self.evidence_packs(case.case_id)
         if items:
             items[-1]["superseded_by"] = pack.pack_id
