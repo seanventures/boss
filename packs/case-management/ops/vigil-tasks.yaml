@@ -1,0 +1,97 @@
+# Vigil tasks of the Case Management pack's ops pack (SPEC §8.3, AT-08; stream case-investigator).
+#
+# Each task has the manifest part (`name`, `schedule`, `description`: the `ops.vigil_tasks`
+# items of boss-pack.yaml, docs/packs/FORMAT.md) and a `definition` in Vigil's own task shape
+# (engine/boss_engine/vigil/tasks.py DEFINITION_FIELDS). At install the pack's Vigil wiring
+# fills `signal_set_ids` (the pack's Grafana dashboard, imported) and `source_id` (the pack
+# app's Prometheus metrics) — both are per-install ids, so they are not written here.
+#
+# The signal each task reasons over is computed deterministically by the pack app
+# (packs/case-management/app/api/case_investigator/ops_signals.py) and exposed as the metrics named
+# in `signals`. The Vigil agent REASONS over the deviation with its context (a recent overlay
+# change, an ingest file's size, the source system); no fixed threshold rule raises a finding on
+# its own. `raises` is the finding's wording; `recipients` are the overlay's roles, never a
+# named person. A fix Vigil proposes ("add a routing rule for type X") goes through the
+# Customization Agent as a governed overlay change.
+format: case-mgmt-vigil-tasks/v1
+tasks:
+  - name: alert-volume-anomaly
+    schedule: hourly
+    description: >-
+      Alert inflow per type per hour against its seasonal baseline (the same hour and weekday
+      over the last 4 weeks), read together with what changed: overlay versions, ingest file
+      sizes and the source system.
+    signals:
+      - case_mgmt_alerts_ingested_total        # counter, labels: type, source_system
+      - case_mgmt_ingest_file_rows             # gauge per processed file, labels: source, file
+      - case_mgmt_config_overlay_version       # gauge, the overlay version in force
+    method:
+      baseline: same hour, same weekday, last 4 weeks (median; at least 2 weeks of history)
+      computed_by: ops_signals.volume_anomaly
+      reasoning: >-
+        The agent judges whether a deviation is real and what explains it (a duplicate upstream
+        export, a config change that widened a rule, a quiet source), and says so in words.
+        A ratio alone never raises a finding.
+    raises: >-
+      "<type> inflow <ratio>x baseline since <hour>; <context, e.g. one file was 10x normal
+      size>; likely <cause>"
+    recipients: [queue_owner, mlro]
+    overlay_keys:
+      - vigil.volume_anomaly.min_history_weeks
+      - vigil.volume_anomaly.recipients
+    definition:
+      name: Case Management - alert-volume anomaly
+      description: Alert inflow per type against its seasonal baseline, with context.
+      period: {days: 1}
+      schedule: {cadence: hourly, minute: 5, timezone: UTC}
+      run_as: service
+      approval: {publish: auto}
+      outputs: {internal: true}
+      health_model:
+        standard: false
+        skills:
+          - name: case-mgmt-alert-inflow
+            services: ["case-mgmt-ingest"]
+            weights: {anomaly: 1}
+            exclude_signals: []
+  - name: sla-breach-risk
+    schedule: hourly
+    description: >-
+      Per queue, the open alerts whose SLA falls due before the queue can clear them at its
+      current pace (alerts per hour over the last 24 hours), projected over the next hours.
+    signals:
+      - case_mgmt_queue_open_alerts            # gauge, labels: queue
+      - case_mgmt_queue_due_within_seconds     # histogram of time to SLA due, labels: queue
+      - case_mgmt_queue_clearance_per_hour     # gauge, labels: queue
+    method:
+      horizon_hours: 4
+      projection: >-
+        Sort the queue's open alerts by SLA due time. At clearance rate r per hour the k-th
+        alert (1-based) is cleared k / r hours from now; it breaches when its due time is
+        earlier than that. The projected breach count over the horizon is the number of alerts
+        due within the horizon that breach.
+      computed_by: ops_signals.sla_breach_risk
+      reasoning: >-
+        The agent weighs the projection with context (members online, a bulk reassignment under
+        way, the time of day) before raising, and names the projected first breach time.
+    raises: >-
+      "<n> alerts in <queue> will breach by <time> at current pace"
+    recipients: [queue_owner, mlro]
+    overlay_keys:
+      - vigil.sla_breach_risk.horizon_hours
+      - vigil.sla_breach_risk.recipients
+    definition:
+      name: Case Management - SLA breach risk
+      description: Projected SLA breaches per queue at the current clearance rate.
+      period: {days: 1}
+      schedule: {cadence: hourly, minute: 0, timezone: UTC}
+      run_as: service
+      approval: {publish: auto}
+      outputs: {internal: true}
+      health_model:
+        standard: false
+        skills:
+          - name: case-mgmt-queue-sla
+            services: ["case-mgmt-queues"]
+            weights: {saturation: 1, anomaly: 1}
+            exclude_signals: []

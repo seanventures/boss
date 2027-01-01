@@ -209,6 +209,11 @@ P0:
     # A manifest section kept in its own file (ops: {include: ops/ops.yaml}): read from the
     # pack, a missing file is a warning, an escaping path or a sha256 mismatch is an error
     - engine/tests/packs/test_pack_section_include.py
+    # Case Management pack, case-investigator (AI-01): the assistant never decides (agent
+    # identities refused, 403 + auth.denied), every citation resolves to a record of the case
+    # (a hallucinated one is removed and its sentence marked unsupported), and an injected memo
+    # stays data; on the scripted conformance engine through the engine contract
+    - packs/case-management/tests/investigator/test_case_investigator_narrative.py
   api:
     - apps/api/tests/test_api_e2e_smoke.py
     # A fresh install gets past its first build (soak 2026-12-30, AR-54): first build -> the
@@ -442,6 +447,13 @@ P1:
     # embed into a pack manifest, and its Postgres store's real SQL passes the store contract
     - engine/tests/packs/test_customer_portal_overlay_fragment.py
     - engine/tests/packs/test_customer_portal_pg_store.py
+    # Case Management pack, case-investigator: screening with scored hits and audited
+    # dispositions (AT-13, AT-14), the linked-entities graph with depth limits, the HTTP
+    # routes, and the pack's Vigil tasks (alert-volume anomaly, SLA breach risk, AT-08)
+    - packs/case-management/tests/investigator/test_case_investigator_screening.py
+    - packs/case-management/tests/investigator/test_case_investigator_graph.py
+    - packs/case-management/tests/investigator/test_case_investigator_api.py
+    - packs/case-management/tests/investigator/test_case_investigator_vigil_tasks.py
   api:
     # GETs are declared as reads; a read-permission POST says it writes nothing (BOSSAPP-1359)
     - apps/api/tests/test_identity_authz_read_only.py
