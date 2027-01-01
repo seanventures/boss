@@ -79,6 +79,35 @@ boss_compose_files() {
       mv -f "$oom_tmp" "$oom_abs/.boss/no-negative-oom.compose.yml" || { rm -f "$oom_tmp"; return 1; }
     BOSS_COMPOSE_FILES+=(-f "${prefix}.boss/no-negative-oom.compose.yml")
   fi
+  # BOSS's built-in TLS proxy (BOSS_TLS=internal|files, opt-in; docs/community/tls.md):
+  # tls_proxy.py writes .boss/tls/Caddyfile and the overlay from .env. Off: nothing is added and a
+  # stale overlay is removed, so turning TLS off in .env takes the proxy away on the next start.
+  local tls_abs tls_raw tls_overlay
+  tls_abs="$(cd "$dir" && pwd -P)" || return 1
+  tls_raw=""
+  [[ ! -f "$env_file" ]] || tls_raw="$(grep -E '^[[:space:]]*BOSS_TLS=' "$env_file" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"
+  tls_raw="$(printf '%s' "${tls_raw%%#*}" | tr -d "\"' \t\r" | tr '[:upper:]' '[:lower:]')"
+  case "$tls_raw" in
+    ""|0|off|false|no|none) rm -f "$tls_abs/.boss/tls-proxy.compose.yml" ;;
+    *)
+      [[ -f "$tls_abs/scripts/install/tls_proxy.py" ]] || {
+        echo "BOSS_TLS is set but $tls_abs/scripts/install/tls_proxy.py is missing" >&2; return 1; }
+      command -v python3 >/dev/null 2>&1 || {
+        echo "BOSS_TLS is set and needs python3 on this machine to write the proxy's config" >&2; return 1; }
+      if tls_overlay="$(python3 "$tls_abs/scripts/install/tls_proxy.py" render "$tls_abs" "$env_file")"; then
+        [[ -z "$tls_overlay" ]] || BOSS_COMPOSE_FILES+=(-f "${prefix}.boss/tls-proxy.compose.yml")
+      else
+        case "${BOSS_COMPOSE_VERB:-}" in
+          stop|down|ps|logs|exec|kill|rm|top|port|pause|unpause|images|config|ls|cp|events|version)
+            echo "Warning: BOSS's TLS proxy is not configured (above); fix $env_file before the next start." >&2
+            [[ ! -f "$tls_abs/.boss/tls-proxy.compose.yml" ]] ||
+              BOSS_COMPOSE_FILES+=(-f "${prefix}.boss/tls-proxy.compose.yml") ;;
+          *)
+            echo "Fix the BOSS_TLS settings in $env_file (above). docs/community/tls.md" >&2
+            return 1 ;;
+        esac
+      fi ;;
+  esac
   # Host folders "This machine" config targets write into (BOSS_CONFIG_TARGET_DIRS, opt-in):
   # config_target_dirs.sh validates them and writes the overlay; unset, nothing is added.
   local ct_abs ct_out

@@ -222,6 +222,23 @@ if [ "${BOSS_API_BIND_EXPLICIT:-0}" != "1" ]; then
   fi
 fi
 
+# Built-in TLS (docs/community/tls.md). A rerun or an upgrade must never take an install's HTTPS
+# away: unless this run chose a mode (--tls, --tls-cert/--tls-key, --no-tls, or an exported
+# BOSS_TLS), the previous mode and certificate win. The bind and API port are filled from the
+# previous file only when this run left them blank (--tls-bind / --tls-api-port change them).
+if [ "${BOSS_TLS_EXPLICIT:-0}" != "1" ]; then
+  for key in BOSS_TLS BOSS_TLS_CERT_FILE BOSS_TLS_KEY_FILE; do
+    old="$(old_val "$key")"
+    [ -z "$old" ] || set_val "$key" "$old"
+  done
+fi
+for key in BOSS_TLS_BIND BOSS_TLS_API_PORT; do
+  old="$(old_val "$key")"
+  if [ -n "$old" ] && [ -z "$(new_val "$key")" ]; then
+    set_val "$key" "$old"
+  fi
+done
+
 for key in BOSS_API_PORT BOSS_WEB_PORT BOSS_POSTGRES_PORT; do
   case "$key" in
     BOSS_API_PORT) explicit="${BOSS_API_PORT_EXPLICIT:-0}" ;;
