@@ -49,7 +49,7 @@ Reports that affect spend controls, approvals or secrets are prioritized. We kee
 
 ## Enterprise security evidence
 
-Architecture and data flows, the threat model, a SOC 2 / ISO 27001 controls map, questionnaire answers, the SBOM script and the full disclosure policy are in [docs/enterprise/](docs/enterprise/README.md). BOSS holds no security certification.
+The security review pack is in [docs/security/](docs/security/README.md): architecture, data flows, threat model, SOC 2 / ISO 27001 control mapping, pen-test checklist, secrets handling, SBOMs and signed releases (with how to verify them), and the known gaps. Architecture and data flows, the threat model, a SOC 2 / ISO 27001 controls map, questionnaire answers, the SBOM script and the full disclosure policy are in [docs/enterprise/](docs/enterprise/README.md). BOSS holds no security certification.
 
 ## Not a vulnerability?
 
