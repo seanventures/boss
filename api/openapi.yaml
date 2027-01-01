@@ -40483,6 +40483,652 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/controls:
+    get:
+      tags:
+      - regulatory
+      summary: List Controls
+      operationId: get_v1_regulatory_controls_132f8292
+      parameters:
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: actor
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Actor
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+      - name: domain
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Domain
+      - name: owner_role
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Owner Role
+      - name: q
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Q
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 5000
+          minimum: 1
+          default: 500
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response List Controls V1 Regulatory Controls Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - regulatory
+      summary: Create Control
+      operationId: post_v1_regulatory_controls_24cb0d16
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ControlBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Create Control V1 Regulatory Controls Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/controls/export:
+    get:
+      tags:
+      - regulatory
+      summary: Export Controls
+      operationId: get_v1_regulatory_controls_export_40cd953e
+      parameters:
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: actor
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Actor
+      - name: format
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^(json|csv)$
+          default: json
+          title: Format
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Export Controls V1 Regulatory Controls Export Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/controls/import:
+    post:
+      tags:
+      - regulatory
+      summary: Import Controls
+      operationId: post_v1_regulatory_controls_import_b822e824
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/apps__api__app__routers__regulatory_mapping__ImportBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Import Controls V1 Regulatory Controls Import Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/controls/{control_id}:
+    delete:
+      tags:
+      - regulatory
+      summary: Delete Control
+      operationId: delete_v1_regulatory_controls_control_id_8362adb4
+      parameters:
+      - name: control_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Control Id
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: actor
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Actor
+      - name: step_up
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Step Up
+      - name: force
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Force
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Delete Control V1 Regulatory Controls  Control Id  Delete
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    get:
+      tags:
+      - regulatory
+      summary: Get Control
+      operationId: get_v1_regulatory_controls_control_id_6f44e241
+      parameters:
+      - name: control_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Control Id
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: actor
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Actor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Get Control V1 Regulatory Controls  Control Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    patch:
+      tags:
+      - regulatory
+      summary: Update Control
+      operationId: patch_v1_regulatory_controls_control_id_99bf715b
+      parameters:
+      - name: control_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Control Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ControlChange'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Update Control V1 Regulatory Controls  Control Id  Patch
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/controls/{control_id}/trace:
+    get:
+      tags:
+      - regulatory
+      summary: Control Trace
+      operationId: get_v1_regulatory_controls_control_id_trace_ae57a23b
+      parameters:
+      - name: control_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Control Id
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: actor
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Actor
+      - name: include_proposed
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Proposed
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Control Trace V1 Regulatory Controls  Control Id  Trace Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/mappings:
+    get:
+      tags:
+      - regulatory
+      summary: List Mappings
+      operationId: get_v1_regulatory_mappings_2bb47300
+      parameters:
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: actor
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Actor
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^(proposed|confirmed|rejected)$
+          - type: 'null'
+          title: Status
+      - name: type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^(obligation_control|control_code)$
+          - type: 'null'
+          title: Type
+      - name: control_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Control Id
+      - name: obligation_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Obligation Id
+      - name: min_confidence
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: number
+            maximum: 1
+            minimum: 0
+          - type: 'null'
+          title: Min Confidence
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 5000
+          minimum: 1
+          default: 500
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response List Mappings V1 Regulatory Mappings Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - regulatory
+      summary: Add Mapping
+      operationId: post_v1_regulatory_mappings_5403959f
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ManualMapping'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Add Mapping V1 Regulatory Mappings Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/mappings/propose:
+    post:
+      tags:
+      - regulatory
+      summary: Propose
+      operationId: post_v1_regulatory_mappings_propose_77728e0a
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/apps__api__app__routers__regulatory_mapping__ProposeBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Propose V1 Regulatory Mappings Propose Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/mappings/{mapping_id}/confirm:
+    post:
+      tags:
+      - regulatory
+      summary: Confirm
+      operationId: post_v1_regulatory_mappings_mapping_id_confirm_1e4fa59f
+      parameters:
+      - name: mapping_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Mapping Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Decision'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Confirm V1 Regulatory Mappings  Mapping Id  Confirm Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/mappings/{mapping_id}/reject:
+    post:
+      tags:
+      - regulatory
+      summary: Reject
+      operationId: post_v1_regulatory_mappings_mapping_id_reject_ee59232e
+      parameters:
+      - name: mapping_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Mapping Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Decision'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Reject V1 Regulatory Mappings  Mapping Id  Reject Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/trace/obligations/{obligation_id}:
+    get:
+      tags:
+      - regulatory
+      summary: Obligation Trace
+      operationId: get_v1_regulatory_trace_obligations_obligation_id_43b9e4ee
+      parameters:
+      - name: obligation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Obligation Id
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: actor
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Actor
+      - name: include_proposed
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Proposed
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Obligation Trace V1 Regulatory Trace Obligations  Obligation Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/trace/code:
+    get:
+      tags:
+      - regulatory
+      summary: Code Trace
+      operationId: get_v1_regulatory_trace_code_11a8d22c
+      parameters:
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: actor
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Actor
+      - name: key
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Key
+      - name: include_proposed
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Proposed
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Code Trace V1 Regulatory Trace Code Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/knowledge/packs:
     get:
       tags:
@@ -98277,6 +98923,118 @@ components:
       - project_id
       - kind
       title: ContactBody
+    ControlBody:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        actor:
+          type: string
+          title: Actor
+        step_up:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Step Up
+        control_id:
+          type: string
+          title: Control Id
+        title:
+          type: string
+          title: Title
+        description:
+          type: string
+          title: Description
+        owner_role:
+          type: string
+          title: Owner Role
+        frequency:
+          type: string
+          title: Frequency
+        type:
+          type: string
+          title: Type
+        status:
+          type: string
+          title: Status
+          default: active
+        data_class:
+          type: string
+          title: Data Class
+          default: internal
+        domain:
+          type: string
+          title: Domain
+          default: other
+      type: object
+      required:
+      - project_id
+      - actor
+      - control_id
+      - title
+      - description
+      - owner_role
+      - frequency
+      - type
+      title: ControlBody
+    ControlChange:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        actor:
+          type: string
+          title: Actor
+        step_up:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Step Up
+        title:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Title
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        owner_role:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Owner Role
+        frequency:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Frequency
+        type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Type
+        status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+        data_class:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Data Class
+        domain:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Domain
+      type: object
+      required:
+      - project_id
+      - actor
+      title: ControlChange
     ConversationCreateBody:
       properties:
         project_id:
@@ -99706,6 +100464,39 @@ components:
       required:
       - project_id
       title: DecidedBody
+    Decision:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        actor:
+          type: string
+          title: Actor
+        step_up:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Step Up
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+        actor_role:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor Role
+        rationale:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rationale
+      type: object
+      required:
+      - project_id
+      - actor
+      title: Decision
     DecisionActionRequest:
       properties:
         actor:
@@ -114427,6 +115218,46 @@ components:
       - target_id
       - actor
       title: ManualDeployBody
+    ManualMapping:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        actor:
+          type: string
+          title: Actor
+        step_up:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Step Up
+        control_id:
+          type: string
+          title: Control Id
+        obligation:
+          anyOf:
+          - $ref: '#/components/schemas/ObligationIn'
+          - type: 'null'
+        code_key:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Code Key
+        rationale:
+          type: string
+          title: Rationale
+          default: ''
+        actor_role:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor Role
+      type: object
+      required:
+      - project_id
+      - actor
+      - control_id
+      title: ManualMapping
     MatchPreviewBody:
       properties:
         project_id:
@@ -117387,6 +118218,29 @@ components:
       required:
       - text
       title: NewWorkBody
+    ObligationIn:
+      properties:
+        id:
+          type: string
+          title: Id
+        text:
+          type: string
+          title: Text
+        section:
+          type: string
+          title: Section
+          default: ''
+        version:
+          type: string
+          title: Version
+          default: ''
+        scope:
+          title: Scope
+      type: object
+      required:
+      - id
+      - text
+      title: ObligationIn
     ObsBody:
       properties:
         project_id:
@@ -142460,6 +143314,96 @@ components:
       required:
       - project_id
       title: SettingsBody
+    apps__api__app__routers__regulatory_mapping__ImportBody:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        actor:
+          type: string
+          title: Actor
+        step_up:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Step Up
+        format:
+          type: string
+          title: Format
+        content:
+          type: string
+          title: Content
+        dry_run:
+          type: boolean
+          title: Dry Run
+          default: false
+      type: object
+      required:
+      - project_id
+      - actor
+      - format
+      - content
+      title: ImportBody
+    apps__api__app__routers__regulatory_mapping__ProposeBody:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        actor:
+          type: string
+          title: Actor
+        step_up:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Step Up
+        obligations:
+          items:
+            $ref: '#/components/schemas/ObligationIn'
+          type: array
+          title: Obligations
+        code:
+          type: boolean
+          title: Code
+          default: false
+        repo:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Repo
+        top_k:
+          type: integer
+          maximum: 20.0
+          minimum: 1.0
+          title: Top K
+          default: 3
+        code_top_k:
+          type: integer
+          maximum: 50.0
+          minimum: 1.0
+          title: Code Top K
+          default: 5
+        min_score:
+          type: number
+          maximum: 1.0
+          minimum: 0.0
+          title: Min Score
+          default: 0.15
+        code_min_score:
+          type: number
+          maximum: 1.0
+          minimum: 0.0
+          title: Code Min Score
+          default: 0.2
+        dry_run:
+          type: boolean
+          title: Dry Run
+          default: false
+      type: object
+      required:
+      - project_id
+      - actor
+      title: ProposeBody
     apps__api__app__routers__release_planning__ActorBody:
       properties:
         project_id:
