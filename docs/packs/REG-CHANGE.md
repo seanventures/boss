@@ -152,7 +152,7 @@ build through the one code-task door (`code_task_service.start_code_task`, the s
 | --- | --- |
 | `POST /analyses` `{project_id, register, from_version, to_version, budget_usd?}` | `knowledge:manage` (owner, admin) |
 | `GET /analyses`, `GET /analyses/{id}`, `GET /gaps?obligation_id=&analysis_id=&gaps_only=` | `knowledge:read` |
-| `POST /gaps/{gap_id}/remediate` `{project_id, repository?, test_commands?, base_branch?, profile?}` | `code_task:create` (owner, admin, operator) |
+| `POST /gaps/{gap_id}/remediate` `{project_id, repository?, test_commands?, profile?}` | `code_task:create` (owner, admin, operator) |
 | `POST /evidence/sync` | `knowledge:manage` |
 | `GET /chain?obligation_id=` or `?gap_id=` or `?run_id=` | `knowledge:read` |
 

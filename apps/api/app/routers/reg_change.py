@@ -7,7 +7,8 @@
     GET  /v1/reg-change/analyses/{id}?project_id= one analysis with every result
     GET  /v1/reg-change/gaps?project_id=&obligation_id=&analysis_id=&gaps_only=
     POST /v1/reg-change/gaps/{gap_id}/remediate   {project_id, repository?, test_commands?,
-                                                  base_branch?, profile?}: the gap's governed build
+                                                  profile?}: the gap's governed build (on the
+                                                  project's bound branch, as the pipeline picks)
     POST /v1/reg-change/evidence/sync             {project_id}: record evidence of merged builds
                                                   whose merge was recorded without it
     GET  /v1/reg-change/chain?project_id=&obligation_id=|gap_id=|run_id=
@@ -47,7 +48,6 @@ class RemediateBody(BaseModel):
     project_id: str
     repository: Optional[str] = None
     test_commands: list[str] = Field(default_factory=list, max_length=20)
-    base_branch: Optional[str] = None
     profile: Optional[str] = None
 
 
@@ -179,7 +179,7 @@ def remediate_gap(gap_id: str, request: Request, body: RemediateBody) -> Any:
             return remediation.remediate(connection, _settings(), jobs, project_id, gap_id,
                                          actor=_actor(request), repository=body.repository,
                                          test_commands=commands,
-                                         base_branch=body.base_branch, profile=body.profile)
+                                         profile=body.profile)
     except remediation.RemediationRefused as refused:
         return _refuse(422, refused.reason)
     except ValueError:   # start_code_task's preflight (test commands, archived project)

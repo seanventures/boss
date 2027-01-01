@@ -124376,11 +124376,6 @@ components:
           type: array
           maxItems: 20
           title: Test Commands
-        base_branch:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Base Branch
         profile:
           anyOf:
           - type: string

@@ -163,7 +163,9 @@ def remediate(connection: Connection, settings: Any, jobs: Any, project_id: str,
     profile = _known_profile(profile or dict(build_options or {}).get("profile"))
     gap = get_result(connection, project_id, gap_id)
     if gap is None:
-        raise RemediationRefused(f"There is no gap {gap_id!r} in this project.")
+        raise RemediationRefused("There is no such gap in this project.")
+    # From here on the id is the one the database holds, never the caller's string.
+    gap_id = str(gap["id"])
     if gap["outcome"] not in GAP_OUTCOMES:
         raise RemediationRefused(f"{gap_id} is {gap['outcome']}, not a gap: nothing to build.")
     if gap.get("code_task_run_id"):
