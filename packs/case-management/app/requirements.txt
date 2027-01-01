@@ -1,0 +1,5 @@
+# The pack app's API (Python 3.11). Versions match the BOSS API's pins.
+fastapi==0.115.12
+uvicorn[standard]==0.34.3
+psycopg[binary]==3.2.9
+PyYAML==6.0.2
