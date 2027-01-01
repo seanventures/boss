@@ -31,7 +31,12 @@ internal host on a private address needs its exact name in `BOSS_EGRESS_PRIVATE_
 no wildcards; loopback, link-local, metadata and BOSS's own networks are still refused). Never
 turn the fence off to reach a mirror — allow the host.
 
-## Install sequence across the gap
+## Install sequence across the gap (building inside the gap)
+
+Two paths: build BOSS's images inside the gap against your mirrors (this section), or carry
+prebuilt images across and install with no build and no outbound call
+([Install from an image bundle](#install-from-an-image-bundle-no-build-no-outbound-call), the
+simpler one when you have no base-image and package mirrors yet).
 
 1. **Stage the artifacts** on a connected machine: the BOSS source tree; the base images
    (`docker save`) or a seeded pull-through mirror; the package mirrors primed with what your
@@ -56,6 +61,99 @@ turn the fence off to reach a mirror — allow the host.
 6. **Identity**: claim the install, set up SSO/SCIM against the internal IdP, and set the org's
    [data-residency tag](AUDIT-EXPORT.md#the-org-data-residency-setting) — on an air-gapped
    install the tag documents the boundary your network already enforces.
+
+## Install from an image bundle (no build, no outbound call)
+
+The sequence above builds BOSS's images inside the gap, which needs a base-image mirror and every
+package mirror. The bundle path needs neither: the images are built once on a connected machine,
+carried across, and installed with **no outbound call at all**. The scripts are in `deploy/airgap/`.
+
+**On the connected machine** (the same release, installed once with `./install.sh`, so BOSS's own
+images exist locally):
+
+```bash
+deploy/airgap/export-images.sh --out /media/transfer/boss-bundle --source
+```
+
+It saves every image of `deploy/airgap/images.txt` (BOSS's own images as built here, and the
+pinned third-party ones, pulled here) into `boss-images.tar`, writes this checkout as
+`boss-source.bundle` (`--source`), the Helm chart as `boss-chart.tgz` when `helm` is installed,
+and a `SHA256SUMS` of all of it. `--only-core` leaves out the optional services (mailpit,
+registry, the Infisical secret store, the runner sidecar). `images.txt` is generated from
+`scripts/install/community-compose.yml` (`deploy/gen_reference.py`), so it always names what this
+release runs.
+
+**Inside the gap, single VM:**
+
+```bash
+deploy/airgap/import-images.sh --bundle /media/transfer/boss-bundle   # checksums, docker load
+git clone /media/transfer/boss-bundle/boss-source.bundle boss-release && cd boss-release
+# the network block of step 2 above (mirrors, CA, your allowlist), plus:
+export BOSS_TELEMETRY=off BOSS_EGRESS_CONNECT_DEFAULTS=off
+BOSS_PRELOADED_IMAGES=1 ./install.sh --dir "$PWD" --no-install-deps --no-discover \
+  --no-local-model --skip-model-key --yes
+deploy/airgap/offline-check.sh --env .env --images
+```
+
+- `import-images.sh` checks every file against `SHA256SUMS` first and loads nothing from a bundle
+  that fails. It never pulls.
+- `BOSS_PRELOADED_IMAGES=1` makes `install.sh` check that every image it would build is loaded
+  (and stop, naming the missing ones and `import-images.sh`, when one is not), then skip the image
+  build and the network preflight that probes public hosts for it. Nothing falls back to a build.
+- `offline-check.sh` reads `.env` without printing any value and fails on each setting that would
+  send something out: telemetry not off, a telemetry URL, the fence's public defaults on, an
+  upstream proxy, a hosted-model key. With `--images` it also checks every image is loaded. It
+  opens no connection itself.
+  When it names a setting the installer did not carry into `.env` (for example `BOSS_TELEMETRY`),
+  add that line to `.env` and run the same `BOSS_PRELOADED_IMAGES=1 ./install.sh ...` again: a
+  re-run keeps the data and, in this mode, still builds and pulls nothing.
+- Docker must already be installed (`--no-install-deps`: the installer would otherwise fetch it).
+- Connect a local model (step 5 above); hosted models and coding subscriptions do not work here.
+
+**Inside the gap, a local registry** (for Kubernetes, or several VMs):
+
+```bash
+deploy/airgap/import-images.sh --bundle /media/transfer/boss-bundle     # loads registry:2.8.3 too
+deploy/airgap/local-registry.sh start --addr 0.0.0.0:5000               # --pull never
+deploy/airgap/import-images.sh --bundle /media/transfer/boss-bundle \
+  --registry registry.airgap.example:5000
+```
+
+`local-registry.sh` runs the `registry:2.8.3` image from the bundle with `--pull never`, data in a
+Docker volume. It serves plain HTTP: configure the nodes' container runtime to trust it as an
+insecure registry, or put TLS in front of it with your internal CA. `import-images.sh --registry`
+tags and pushes every image there (BOSS's own images also under the chart's appVersion tag) and
+refuses a public registry (Docker Hub, ghcr.io, quay.io, gcr.io, ECR Public, MCR, registry.k8s.io)
+as the target.
+
+### Kubernetes
+
+```bash
+helm upgrade --install boss /media/transfer/boss-bundle/boss-chart.tgz --namespace boss \
+  -f values-size-16gb.yaml -f values-airgapped.yaml \
+  --set global.imageRegistry=registry.airgap.example:5000
+```
+
+`deploy/helm/boss/values-airgapped.yaml` takes every image from `global.imageRegistry`, sets
+`BOSS_TELEMETRY=off` and `BOSS_EGRESS_CONNECT_DEFAULTS=off`, turns object storage off (or point it
+at an S3-compatible store inside the boundary), and sets the NetworkPolicies to
+`egressProxyOnly` with no internet rule: only `egress` and `model-gateway` may reach anything
+outside the cluster, and only the internal CIDRs you list in `componentNetworkPolicy.privateAllow`
+(Git server, mirrors, model server). The rest of the Kubernetes setup (namespace, Secrets,
+storage) is [Kubernetes](../deploy/KUBERNETES.md).
+
+### What the bundle path proves, and what it does not
+
+Checked in CI, offline (`scripts/tests/test_reference_deployments.py`, against a fake `docker`
+that records every call): export never pulls BOSS's own images and stops naming a missing one;
+import never pulls, pushes only to the registry given, refuses a public registry and a bundle whose
+checksums fail; the local registry runs with `--pull never`; `offline-check.sh` names each way out
+without printing a value; `install.sh`'s preloaded mode checks the images before the build step and
+guards the network preflight; the air-gapped Helm values pull every image from the local registry
+and open no internet rule. **Untested:** the scripts against a real Docker daemon, an install with
+`BOSS_PRELOADED_IMAGES=1` on a disconnected machine (the post-install checks and `boss update`
+were written for a connected host; an upgrade inside the gap is a new bundle and the same install
+command), and the chart on a disconnected cluster.
 
 ## What works, degraded or not at all
 

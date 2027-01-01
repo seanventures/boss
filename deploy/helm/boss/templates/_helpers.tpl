@@ -66,7 +66,7 @@ API container image.
 */}}
 {{- define "boss.apiImage" -}}
 {{- $tag := default .Chart.AppVersion .Values.image.api.tag }}
-{{- printf "%s:%s" .Values.image.api.repository $tag }}
+{{- include "boss.withRegistry" (dict "root" . "ref" (printf "%s:%s" .Values.image.api.repository $tag)) }}
 {{- end }}
 
 {{/*
@@ -74,7 +74,7 @@ Worker container image.
 */}}
 {{- define "boss.workerImage" -}}
 {{- $tag := default .Chart.AppVersion .Values.image.worker.tag }}
-{{- printf "%s:%s" .Values.image.worker.repository $tag }}
+{{- include "boss.withRegistry" (dict "root" . "ref" (printf "%s:%s" .Values.image.worker.repository $tag)) }}
 {{- end }}
 
 {{/*
@@ -102,4 +102,110 @@ boss.ai/budget-red-max-replicas: {{ .Values.autoscaling.budgetGovernor.redStateM
 boss.ai/budget-orange-allow-scale-up: {{ .Values.autoscaling.budgetGovernor.orangeStateAllowScaleUp | quote }}
 boss.ai/budget-concurrency-ceiling: {{ .Values.autoscaling.budgetGovernor.concurrencyCeiling | quote }}
 boss.ai/budget-enforcement-mode: {{ .Values.autoscaling.budgetGovernor.enforcementMode | quote }}
+{{- end }}
+
+{{/*
+============================================================================
+THE REFERENCE DEPLOYMENT (Phase 6): helpers for templates/components.yaml and
+templates/networkpolicy-components.yaml.
+============================================================================
+*/}}
+
+{{/*
+A component's image: global.imageRegistry + repository + tag (BOSS's own images take
+global.imageTag, else the Chart appVersion; third-party images keep their pinned tag).
+Call with (dict "root" $ "image" $component.image).
+*/}}
+{{- define "boss.componentImage" -}}
+{{- $root := .root }}
+{{- $img := .image }}
+{{- $tag := $img.tag | default (default $root.Chart.AppVersion $root.Values.global.imageTag) }}
+{{- $registry := $root.Values.global.imageRegistry | default "" | trimSuffix "/" }}
+{{- if $registry }}
+{{- printf "%s/%s:%s" $registry $img.repository $tag }}
+{{- else }}
+{{- printf "%s:%s" $img.repository $tag }}
+{{- end }}
+{{- end }}
+
+{{/*
+A component's in-cluster Service name.
+*/}}
+{{- define "boss.componentService" -}}
+{{- printf "%s-%s" (include "boss.fullname" .root) .name | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/*
+Secret-backed environment variables: every entry is a variable name (the key in
+credentials.existingSecret is the same name) or {name, key}. credentials.refs points a variable
+at another Secret. Optional unless listed in credentials.required. NEVER a literal value.
+Call with (dict "root" $ "entries" $list).
+*/}}
+{{- define "boss.secretEnv" -}}
+{{- $root := .root }}
+{{- $creds := $root.Values.credentials }}
+{{- range .entries }}
+{{- $name := . }}
+{{- $key := . }}
+{{- if kindIs "map" . }}
+{{- $name = .name }}
+{{- $key = .key | default .name }}
+{{- end }}
+{{- $secret := $creds.existingSecret }}
+{{- if hasKey $creds.refs $name }}
+{{- $ref := get $creds.refs $name }}
+{{- $secret = $ref.name | default $creds.existingSecret }}
+{{- $key = $ref.key | default $key }}
+{{- end }}
+- name: {{ $name }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ required "credentials.existingSecret: name the Secret that holds BOSS's credentials (never inline them)" $secret | quote }}
+      key: {{ $key | quote }}
+      optional: {{ not (has $name $creds.required) }}
+{{- end }}
+{{- end }}
+
+{{/*
+Volume mounts of the shared volumes a pod lists. Call with (dict "root" $ "names" $list).
+*/}}
+{{- define "boss.sharedVolumeMounts" -}}
+{{- $root := .root }}
+{{- range .names }}
+{{- $vol := get $root.Values.sharedVolumes.volumes . }}
+- name: shared-{{ . | kebabcase }}
+  mountPath: {{ $vol.mountPath }}
+{{- end }}
+{{- end }}
+
+{{- define "boss.sharedVolumes" -}}
+{{- $root := .root }}
+{{- range .names }}
+- name: shared-{{ . | kebabcase }}
+  persistentVolumeClaim:
+    claimName: {{ include "boss.fullname" $root }}-{{ . | kebabcase }}
+{{- end }}
+{{- end }}
+
+{{/*
+Is component NAME (its k8s name, e.g. "egress") enabled? "api" and "worker" always are.
+Call with (dict "root" $ "name" "egress"); prints "true" or "".
+*/}}
+{{- define "boss.componentEnabled" -}}
+{{- $root := .root }}
+{{- $want := .name }}
+{{- if or (eq $want "api") (eq $want "worker") }}true{{- else }}
+{{- range $key, $c := $root.Values.components }}
+{{- if and (eq $c.name $want) $c.enabled }}true{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+An image reference with global.imageRegistry in front (air-gapped: the local registry).
+Call with (dict "root" $ "ref" "name:tag").
+*/}}
+{{- define "boss.withRegistry" -}}
+{{- $registry := ((.root.Values.global).imageRegistry) | default "" | trimSuffix "/" }}
+{{- if $registry }}{{ printf "%s/%s" $registry .ref }}{{ else }}{{ .ref }}{{ end }}
 {{- end }}

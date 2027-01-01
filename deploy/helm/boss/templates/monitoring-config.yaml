@@ -1,0 +1,90 @@
+{{- /*
+The bundled Prometheus and Grafana configuration (compose: scripts/install/monitoring/), with
+the compose service names replaced by this release's Services.
+*/ -}}
+{{- $fn := include "boss.fullname" . }}
+{{- if .Values.components.prometheus.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-prometheus
+  labels:
+    {{- include "boss.labels" . | nindent 4 }}
+    app.kubernetes.io/component: prometheus
+data:
+  boss.yml: |
+    global:
+      scrape_interval: 60s
+      evaluation_interval: 60s
+    storage:
+      tsdb:
+        out_of_order_time_window: 10m
+    otlp:
+      promote_resource_attributes: [service.name, deployment.environment, deployment.environment.name]
+    scrape_configs:
+      - job_name: boss
+        metrics_path: /metrics
+        # Every api and worker pod, through the headless Services below (compose: api:9464, worker:9464).
+        dns_sd_configs:
+          - names: ["{{ $fn }}-api-metrics.{{ .Release.Namespace }}.svc"]
+            type: A
+            port: 9464
+          - names: ["{{ $fn }}-worker-metrics.{{ .Release.Namespace }}.svc"]
+            type: A
+            port: 9464
+{{- range $component := list "api" "worker" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fn }}-{{ $component }}-metrics
+  labels:
+    {{- include "boss.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+spec:
+  clusterIP: None
+  ports:
+    - name: metrics
+      port: 9464
+      targetPort: 9464
+      protocol: TCP
+  selector:
+    {{- include "boss.selectorLabels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+{{- end }}
+{{- end }}
+{{- if .Values.components.grafana.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-grafana
+  labels:
+    {{- include "boss.labels" . | nindent 4 }}
+    app.kubernetes.io/component: grafana
+data:
+  datasources.yml: |
+    apiVersion: 1
+    datasources:
+      - name: BOSS-Prometheus
+        uid: boss-prometheus
+        type: prometheus
+        access: proxy
+        url: http://{{ $fn }}-prometheus:9090
+        isDefault: true
+        editable: false
+        jsonData:
+          timeInterval: 20s
+  dashboards.yml: |
+    apiVersion: 1
+    providers:
+      - name: boss
+        orgId: 1
+        folder: BOSS
+        type: file
+        disableDeletion: true
+        allowUiUpdates: false
+        updateIntervalSeconds: 30
+        options:
+          path: /var/lib/boss/grafana-dashboards
+{{- end }}

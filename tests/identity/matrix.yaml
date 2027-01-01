@@ -3,7 +3,7 @@
 # One line per operation: its declaration, then the built-in roles allowed
 # (O owner, A admin, P operator, V viewer, U auditor; '-' none). Every other role is denied
 # 403, or 404 when the operation names an object the role cannot even read.
-# 2744 operations.
+# 2751 operations.
 "GET /.well-known/agent-card.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-jwks.json": ["public:jwks", "OAPVU"]
 "GET /.well-known/boss-mcp-client.json": ["public:jwks", "OAPVU"]
@@ -2051,6 +2051,13 @@
 "GET /v1/reflection": ["permit agent:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/reflection/run": ["permit agent:update @ project(body=project_id)", "OA"]
 "PUT /v1/reflection/settings": ["permit agent:update @ project(body=project_id)", "OA"]
+"GET /v1/reg-change/analyses": ["permit knowledge:read @ project(query=project_id)", "OAPVU"]
+"POST /v1/reg-change/analyses": ["permit knowledge:manage @ project(body=project_id)", "OA"]
+"GET /v1/reg-change/analyses/{analysis_id}": ["permit knowledge:read @ project(query=project_id)", "OAPVU"]
+"GET /v1/reg-change/chain": ["permit knowledge:read @ project(query=project_id)", "OAPVU"]
+"POST /v1/reg-change/evidence/sync": ["permit knowledge:manage @ project(body=project_id)", "OA"]
+"GET /v1/reg-change/gaps": ["permit knowledge:read @ project(query=project_id)", "OAPVU"]
+"POST /v1/reg-change/gaps/{gap_id}/remediate": ["permit code_task:create @ project(body=project_id)", "OAP"]
 "GET /v1/regulatory/controls": ["permit knowledge:read @ project(query=project_id)", "OAPVU"]
 "POST /v1/regulatory/controls": ["permit knowledge:manage @ project(body=project_id)", "OA"]
 "GET /v1/regulatory/controls/export": ["permit knowledge:read @ project(query=project_id)", "OAPVU"]

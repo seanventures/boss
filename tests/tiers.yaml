@@ -91,6 +91,10 @@ P0:
     # Build pipeline happy path. test_code_task_service.py was an empty file (pytest
     # "no tests ran"), which the P0 gate treated as a finished run (BOSSAPP-972).
     - engine/tests/test_a_build_proves_its_app_runs.py
+    # The regulatory-change pack's API is stateless: attestation state lives in Postgres, one
+    # contract runs against the memory and the Postgres store, and a restart between "due" and
+    # "escalate" (or N workers sweeping at once) still escalates each step exactly once
+    - engine/tests/packs_reg_change/test_attestation_store_contract.py
     # Nothing reaches the remote before a gate decides: every push of the governed build waits
     # for the one hold (_push_held), checked by AST; and a binary file survives a build byte-exact
     # (the 2026-12-28 parquet fixtures were pushed corrupted through a text snapshot/restore)
@@ -208,6 +212,18 @@ P0:
     - engine/tests/test_distribution_contract.py
     # A time-boxed cargo-deny waiver fails the build on its expiry date (metatron/deny.toml)
     - scripts/tests/test_deny_waivers_expire.py
+    # The release supply chain: an SBOM for every compose image and shipped package (derived,
+    # so none can be missed), SHA-pinned actions, read-only default token, nothing pushed or
+    # uploaded off a tag, and a verifier that fails closed (.github/workflows/release.yml)
+    - scripts/tests/test_release_supply_chain.py
+    # PHASE 3 EXIT (Regulatory change → controls, docs/packs/REG-CHANGE.md): a rule change yields
+    # a deterministic gap list whose verdicts are held to the text, and one gap is remediated
+    # through a real build on the scripted engine (pipeline harness, ~45 s) with the chain
+    # obligation → gap → task → PR → approval → evidence queryable
+    - engine/tests/reg_change/test_a_rule_change_yields_a_deterministic_gap_list.py
+    - engine/tests/reg_change/test_phase3_exit_a_rule_change_is_remediated_through_a_build.py
+    # ...and the gap store is Postgres: a second worker reads what the first stored
+    - engine/tests/reg_change/test_two_workers_share_one_gap_store.py
     # Case Management pack (case-mgmt-aml), case-core: the pack's own acceptance tests, in the
     # pack (packs/case-management/tests), in-memory and seconds long. P0 because they guard
     # what a bank relies on first: no agent decides, four-eyes, the audit chain, ingest counts
@@ -308,6 +324,10 @@ P0:
 
 P1:
   engine:
+    # The reference deployments (Phase 6, docs/deploy/): sizing from host_sizing.py, the Helm chart
+    # covers every compose service with Secret references only, the air-gap scripts make no
+    # outbound call, install.sh's preloaded mode. Also run by CI's deploy job, with helm.
+    - scripts/tests/test_reference_deployments.py
     # Phase 3, regulatory mapping: the control library, the deterministic obligation-to-control-to-code
     # mapper, confirmation with an audit row, and traceability both ways (synthetic data, no model)
     - engine/tests/test_regulatory_mapping_scoring.py
@@ -460,6 +480,18 @@ P1:
     # data-residency tag, and the class guard that no credential appears in ANY export format
     - engine/tests/test_identity_audit_evidence_bundle.py
     - engine/tests/test_identity_audit_export_scrub.py
+    # Regulatory change pack (Phase 3, feat/p3-attest): attestation schedules and escalation, the
+    # signer and the audit chain, the report's completeness and export integrity, the pack API,
+    # the web fixture held equal to the API, and pack attachments in the signed evidence bundle
+    - engine/tests/packs_reg_change/test_attestation_schedule_and_escalation.py
+    - engine/tests/packs_reg_change/test_attestation_signer_and_audit.py
+    - engine/tests/packs_reg_change/test_attestation_exceptions.py
+    - engine/tests/packs_reg_change/test_phase3_exit_check.py
+    - engine/tests/packs_reg_change/test_attestation_report_and_export.py
+    - engine/tests/packs_reg_change/test_attestation_api.py
+    - engine/tests/packs_reg_change/test_attestation_config.py
+    - engine/tests/packs_reg_change/test_web_fixture_matches_the_api.py
+    - engine/tests/test_evidence_bundle_attachments.py
     # Portable workflow export/import (G2): secrets travel only as vault ref names, a tampered
     # document fails its checksum, preview reports every gap without writing, import is idempotent
     - engine/tests/test_a_workflow_travels_as_a_portable_document.py
@@ -490,6 +522,8 @@ P1:
     # boss-pack-ops/v1, archetypes only, broken references named, dashboards + rules rendered
     - engine/tests/packs/test_pack_ops_schema.py
   api:
+    # Regulatory change → controls over HTTP (Phase 3): gap list, refusals, the chain
+    - apps/api/tests/test_reg_change_api.py
     # Phase 3 regulatory mapping over HTTP: step-up on every write, the verified actor on a decision
     - apps/api/tests/test_regulatory_mapping_api.py
     # GETs are declared as reads; a read-permission POST says it writes nothing (BOSSAPP-1359)
