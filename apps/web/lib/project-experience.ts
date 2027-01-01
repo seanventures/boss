@@ -1771,7 +1771,9 @@ export type WorkPlan = {
   workflow: { key: string; name: string; chosen: "mapped" | "default" | "picked"; why: string; href: string } | null;
   nodes: PlanNode[];
   estimate: { minutes: number | null; minutes_basis: "history" | "typical" | null; minutes_runs: number;
-              usd: number | null; usd_runs: number } | null;
+              usd: number | null; usd_runs: number;
+              /** The cost range (G10): from this project's runs, or the pricing-table fallback. */
+              usd_low: number | null; usd_high: number | null } | null;
   options: WorkflowOption[];
 };
 export const parseWorkPlan = (v: unknown): WorkPlan => {
@@ -1783,13 +1785,26 @@ export const parseWorkPlan = (v: unknown): WorkPlan => {
     nodes: a(x.nodes).map((z) => ({ key: s(o(z).key), label: s(o(z).label), type: oneOf(o(z).type, ["agent", "you", "todo"] as const, "todo"),
                                     agent: parseAgent(o(z).agent) })).filter((z) => z.label),
     estimate: x.estimate ? { minutes: nn(e.minutes), minutes_basis: e.minutes_basis === "history" || e.minutes_basis === "typical" ? e.minutes_basis : null,
-                             minutes_runs: n(e.minutes_runs), usd: nn(e.usd), usd_runs: n(e.usd_runs) } : null,
+                             minutes_runs: n(e.minutes_runs), usd: nn(e.usd), usd_runs: n(e.usd_runs),
+                             usd_low: nn(e.usd_low), usd_high: nn(e.usd_high) } : null,
     options: a(x.options).map((z) => ({ key: s(o(z).key), name: s(o(z).name), detail: s(o(z).detail), work_class: s(o(z).work_class),
                                         fits: o(z).fits === true, starts_from_file: o(z).starts_from_file === true })).filter((z) => z.key),
   };
 };
 /** "≈ $3" for a run of a few dollars, "≈ $0.90" under one. */
 export const dollarsAbout = (usd: number): string => (usd < 1 ? `$${usd.toFixed(2)}` : `$${Math.round(usd)}`);
+
+/** The start card's cost line (G10): "Estimated: $0.40–$1.80" when the plan carries a range
+ *  (this project's runs, or the pricing-table fallback before any); "≈ $3" with only the
+ *  median; "" with no cost at all. A range keeps its cents under $10 — "$0.40–$2" would say
+ *  the bounds to different precisions. */
+export const estimateRangeWords = (est: { usd: number | null; usd_low?: number | null; usd_high?: number | null } | null): string => {
+  if (!est) return "";
+  const dollars = (usd: number) => (usd < 10 ? `$${usd.toFixed(2)}` : `$${Math.round(usd)}`);
+  if (est.usd_low != null && est.usd_high != null && est.usd_high > 0)
+    return `Estimated: ${dollars(est.usd_low)}–${dollars(est.usd_high)}`;
+  return est.usd != null ? `≈ ${dollarsAbout(est.usd)}` : "";
+};
 
 // ── Needs you: ONE source for the header bar and the Work tab ─────────────────────────────────
 /** What waits on a person, exactly as the header bar lists it: the overview's cards, with the

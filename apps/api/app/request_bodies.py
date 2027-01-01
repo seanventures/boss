@@ -1516,3 +1516,12 @@ class InvoiceImportBody(OpenRequestBody):
     project_id: _S = None
     provider: _S = None
     content: _S = None
+
+
+class WorkEstimateBody(OpenRequestBody):
+    """POST /v1/estimates (G10): a described piece of work to price before it runs."""
+
+    project_id: _S = None
+    title: _S = None
+    instructions: _S = None
+    workflow_key: _S = None
