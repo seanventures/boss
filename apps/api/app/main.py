@@ -36,6 +36,7 @@ from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from boss_engine.ports import configure_engine_ports
 from boss_engine.services.build_budget import build_money_budget_micros as _build_money_budget_micros
+from boss_engine.services.local_repo_host import local_merges as _local_merges
 from boss_engine.identity.authn import AuthnError
 from boss_engine.identity.cascade import halt_words as _halt_words
 from boss_engine.services.coordination_read_model import (
@@ -10503,6 +10504,7 @@ def delivery_defaults_endpoint():
         # rendering full deploy chrome when the safety flag is fail-closed.
         "sandbox_deploy_enabled": bool(getattr(settings, "enable_sandbox_deploy", False)),
         "sandbox_merge_enabled": bool(getattr(settings, "enable_sandbox_merge", False)),
+        "local_merge_enabled": _local_merges(settings),
     }
 
 
@@ -12009,6 +12011,7 @@ def delivery_pipeline_endpoint(project_id: str, limit: int = 25):
     # second round-trip (and cannot disagree about whether auto sandbox deploy is armed).
     view["sandbox_deploy_enabled"] = bool(getattr(settings, "enable_sandbox_deploy", False))
     view["sandbox_merge_enabled"] = bool(getattr(settings, "enable_sandbox_merge", False))
+    view["local_merge_enabled"] = _local_merges(settings)
     return view
 
 
@@ -13608,13 +13611,19 @@ def get_code_task_endpoint(run_id: str):
     if not database_is_reachable(engine):
         raise HTTPException(status_code=503, detail="Postgres is not reachable.")
     from .services.code_task_service import load_code_task_run
+    from boss_engine.services.continuation import continued_in
     with begin(engine) as c:
         require_code_task_reader(c, run_id)
         run = load_code_task_run(c, run_id)
+        # WHERE ITS REPAIR WENT (continuation.continued_in): an attempt that ended `blocked` and
+        # handed its work to a repair attempt names that attempt and where the chain ended, so a
+        # client judges the build by the chain's outcome, never by this attempt's "blocked"
+        # (soak 2026-12-30: five "failed" builds whose repairs all completed). None otherwise.
+        continued = continued_in(c, run) if run is not None else None
     if run is None:
         raise HTTPException(status_code=404, detail="code task not found")
     # Same boundary as the list: opening ONE run should not ship a lockfile either.
-    return without_internal_bulk(run)
+    return {**without_internal_bulk(run), "continued_in": continued}
 
 
 @app.get("/v1/bakeoff/{batch_id}/report")
