@@ -1,0 +1,61 @@
+{
+  "//": "The overlay keys the attestation workflow reads (feat/p3-attest). The pack's boss-pack.yaml overlay_schema merges these; engine/tests/packs_reg_change/test_attestation_config.py holds this file equal to reg_attest/config.py OVERLAY_KEYS.",
+  "rules": {
+    "keys": {
+      "attestation_cadence": {
+        "type": "string",
+        "default": "quarterly",
+        "description": "How often owners attest: monthly, quarterly, semiannual or annual. A control may set its own."
+      },
+      "attestation_due_days": {
+        "type": "integer",
+        "default": 15,
+        "description": "Days after a period ends before its attestation is due (0-90)."
+      },
+      "attestation_min_evidence": {
+        "type": "integer",
+        "default": 1,
+        "description": "Evidence links every attestation must carry (0-20)."
+      },
+      "escalation_manager_days": {
+        "type": "integer",
+        "default": 7,
+        "description": "Days overdue before the owner's manager is told (step 2)."
+      },
+      "escalation_lead_days": {
+        "type": "integer",
+        "default": 14,
+        "description": "Days overdue before the compliance lead is told (step 3); always after step 2."
+      },
+      "attestation_maker_checker": {
+        "type": "string",
+        "default": "high_risk",
+        "description": "Which attestations need a second person: all, high_risk or none."
+      }
+    }
+  },
+  "roles": {
+    "keys": {
+      "attestation_checker_role": {
+        "type": "string",
+        "default": "compliance_reviewer",
+        "description": "The role that reviews attestations under maker-checker; never the signer."
+      },
+      "compliance_lead_role": {
+        "type": "string",
+        "default": "compliance_lead",
+        "description": "The role told at the last escalation step."
+      },
+      "owner_manager_fallback_role": {
+        "type": "string",
+        "default": "control_owner_manager",
+        "description": "Told at step 2 when the owner has no manager on record."
+      },
+      "attestation_admin_role": {
+        "type": "string",
+        "default": "compliance_admin",
+        "description": "The role that assigns control owners (with the compliance lead)."
+      }
+    }
+  }
+}

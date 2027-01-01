@@ -196,6 +196,9 @@ jobs:
       - name: The case-management pack web app types
         if: always()
         run: apps/web/node_modules/.bin/tsc -p packs/case-management/app/web/tsconfig.json
+      - name: The regulatory-change pack web app types
+        if: always()
+        run: apps/web/node_modules/.bin/tsc -p packs/regulatory-change/app/web/tsconfig.json
 
   packs:
     # Every Solution Pack's own tests (packs/<name>/tests): the pack apps' services, APIs,

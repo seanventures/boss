@@ -8,7 +8,9 @@ export was already redacted at write time (`audit.prepare`, IDENTITY.md §8.3): 
 secrets, and the scrub test (engine/tests/test_identity_audit_export_scrub.py) holds every format
 to that as one class.
 
-THE EVIDENCE BUNDLE (`boss-audit-evidence/1`) is a zip of exactly four files:
+THE EVIDENCE BUNDLE (`boss-audit-evidence/1`) is a zip of these four files, plus any
+`attachments/...` a caller adds (check_attachments: listed in the manifest with sha256 + size, so
+the signature covers them and the verifier checks them like the rest):
     audit.json      the audit.export JSON bundle (events, chain verification, anchor, notice)
     audit.csv       the same events as CSV (one row per event, stable columns)
     manifest.json   org, period, counts, the org's data-residency setting, a sha256 + size for
@@ -42,7 +44,8 @@ import io
 import json
 import zipfile
 from datetime import datetime, timezone
-from typing import Any, Optional
+import re
+from typing import Any, Mapping, Optional
 
 from . import audit, jwks
 
@@ -53,6 +56,10 @@ MANIFEST = "manifest.json"
 SIGNATURE = "manifest.sig"
 #: One row per event; the JSON bundle's event keys, in a stable order.
 CSV_COLUMNS: tuple[str, ...] = ("id",) + audit.HASHED_FIELDS + ("prev_hash", "hash", "hash_alg")
+#: Extra files a caller adds to the bundle (a pack's report, its own audit log) live under here.
+ATTACHMENT_PREFIX = "attachments/"
+ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024
+_ATTACHMENT_NAME = re.compile(r"^attachments/[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$")
 #: A cell starting with one of these could execute as a formula in a spreadsheet.
 _FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
 
@@ -156,12 +163,33 @@ def _sign(db: Any, key: dict[str, Any], payload: bytes) -> bytes:
 
 # ---- the bundle ----------------------------------------------------------------------------------
 
+def check_attachments(attachments: Optional[Mapping[str, bytes]]) -> dict[str, bytes]:
+    """The extra files a caller (a Solution Pack's report, its own audit log) asks the bundle to
+    carry. Each is listed in the manifest with its sha256 and size, so the signature covers it and
+    `verify_bundle` checks it like the core files. Names live under ATTACHMENT_PREFIX, are
+    lowercase path segments (no `..`, no absolute path, no backslash) and never shadow a core file."""
+    out: dict[str, bytes] = {}
+    for name, body in (attachments or {}).items():
+        if not isinstance(name, str) or not _ATTACHMENT_NAME.match(name) or ".." in name.split("/"):
+            raise EvidenceError("bad_attachment_name",
+                                f"an attachment name is {ATTACHMENT_PREFIX}<lowercase path>: {name!r}")
+        if not isinstance(body, (bytes, bytearray)):
+            raise EvidenceError("bad_attachment_body", f"{name}: an attachment is bytes")
+        if len(body) > ATTACHMENT_MAX_BYTES:
+            raise EvidenceError("attachment_too_large", f"{name}: over {ATTACHMENT_MAX_BYTES} bytes")
+        out[name] = bytes(body)
+    return out
+
+
 def evidence_bundle(org_id: str, *, db: Any, ctx: Any = None, since: Optional[datetime] = None,
-                    until: Optional[datetime] = None, limit: int = 100_000) -> bytes:
+                    until: Optional[datetime] = None, limit: int = 100_000,
+                    attachments: Optional[Mapping[str, bytes]] = None) -> bytes:
     """The signed evidence bundle (zip bytes). One transaction: the chain verification, the
-    export's `audit.exported` record, the residency read and the signature commit together."""
+    export's `audit.exported` record, the residency read and the signature commit together.
+    `attachments` ({name: bytes}, see check_attachments) ride along, listed and signed."""
     from . import residency
 
+    extra = check_attachments(attachments)
     key = ensure_evidence_key(db, org_id)
     bundle = audit.export(org_id, db=db, ctx=ctx, since=since, until=until, limit=limit)
     audit_json = json.dumps(bundle, indent=1, ensure_ascii=False, default=str).encode("utf-8")
@@ -182,7 +210,10 @@ def evidence_bundle(org_id: str, *, db: Any, ctx: Any = None, since: Optional[da
         "files": {
             AUDIT_JSON: {"sha256": hashlib.sha256(audit_json).hexdigest(), "bytes": len(audit_json)},
             AUDIT_CSV: {"sha256": hashlib.sha256(audit_csv).hexdigest(), "bytes": len(audit_csv)},
+            **{name: {"sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body)}
+               for name, body in sorted(extra.items())},
         },
+        "attachments": sorted(extra),
         "signature": {"alg": "Ed25519", "kid": key["kid"], "public_jwk": key["public_jwk"],
                       "signs": MANIFEST},
     }
@@ -192,6 +223,8 @@ def evidence_bundle(org_id: str, *, db: Any, ctx: Any = None, since: Optional[da
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(AUDIT_JSON, audit_json)
         zf.writestr(AUDIT_CSV, audit_csv)
+        for name, body in sorted(extra.items()):
+            zf.writestr(name, body)
         zf.writestr(MANIFEST, manifest_bytes)
         zf.writestr(SIGNATURE, signature)
     return out.getvalue()
