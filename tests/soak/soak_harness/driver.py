@@ -32,12 +32,29 @@ days", POST /v1/identity/me/delegations, built from the 409 body alone) and send
 again. Once per project, never per build (a standing grant covers the rest), logged as a
 `harness` `consent` row; only ever from the owner session, never with a key or as anyone else.
 
+REPAIR CONTINUATIONS (soak 2026-12-30, run 4). A build that fails its checks hands its work to
+a repair attempt and ends `blocked` ("this attempt failed its checks; the repair continued in
+crun_…"). That attempt is not the build's outcome: the driver follows the chain to its terminal
+attempt and classes the build by THAT one (`final_run_id`, `chain`), and the preview cycler
+previews the final completed attempt. Where the next attempt is comes from the API's structured
+`continued_in` (GET /v1/code-tasks/{id}), else the run's `finalize_ctx.review_repair_next_run`;
+the error's words are read only when neither is there (an older install).
+
+THE FIRST MERGE (soak 2026-12-30, run 3). On a fresh install the first build's app waits,
+unmerged, on its change; every later build that names no app is refused (AR-54,
+build_checkout: reason_code `app_missing`) and says which merge card to approve
+(`finalize_ctx.waits_on_merge.merge_card`). A person approves that card; so does the harness, as
+the local owner (the same session and rules as consent: owner session only, the soak's own
+project only, once per card), and records a `harness` `merge_card` row. The refused build is
+`parked` (it waited on a person), never `infra`.
+
 STOPPING EARLY. A start that fails the same way ABORT_AFTER times in a row will fail every time:
 the harness records an `aborted` row with the reason and stops, rather than retry for the whole
 window (the first live soak, 2026-12-30, sent 59 starts that all answered 409).
 """
 from __future__ import annotations
 
+import re
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -72,6 +89,45 @@ CRITERIA = ["GET /api/products answers the seeded catalogue from PostgreSQL",
 
 #: Identical start failures in a row after which the soak stops with the reason.
 ABORT_AFTER = 3
+#: The most attempts one build's repair chain is followed through.
+CHAIN_CAP = 12
+#: An older install's words for a continuation ("the repair continued in crun_…").
+_CONTINUED_WORDS = re.compile(r"continued in (crun_[0-9A-Za-z]+)")
+
+
+def next_attempt(run: Optional[dict[str, Any]]) -> str:
+    """The attempt a terminal run's repair continued in, or "". Pure. Structured first: the API's
+    `continued_in` (the furthest attempt it knows: `last_run_id`, else `run_id`), then the run's
+    own `finalize_ctx.review_repair_next_run`; the error's words only when neither is there."""
+    if not isinstance(run, dict):
+        return ""
+    cont = run.get("continued_in")
+    if isinstance(cont, dict):
+        nxt = str(cont.get("last_run_id") or cont.get("run_id") or "")
+        if nxt:
+            return nxt
+    fctx = run.get("finalize_ctx") if isinstance(run.get("finalize_ctx"), dict) else {}
+    nxt = str(fctx.get("review_repair_next_run") or "").strip()
+    if nxt:
+        return nxt
+    if "continued_in" in run or str(run.get("status") or "") not in ("blocked", "failed",
+                                                                        "repairing"):
+        return ""                   # the API answered the question: no continuation
+    found = _CONTINUED_WORDS.search(str(run.get("error") or ""))
+    return found.group(1) if found else ""
+
+
+def merge_card_of(run: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """The merge card a build refused as `app_missing` names (build_checkout.merge_card), else
+    None. Pure."""
+    if not isinstance(run, dict):
+        return None
+    fctx = run.get("finalize_ctx") if isinstance(run.get("finalize_ctx"), dict) else {}
+    if str(fctx.get("reason_code") or "") != "app_missing":
+        return None
+    card = (fctx.get("waits_on_merge") or {}).get("merge_card") \
+        if isinstance(fctx.get("waits_on_merge"), dict) else None
+    return card if isinstance(card, dict) and card.get("decision_id") else None
 
 
 def consent_ask(status: int, body: Any) -> Optional[dict[str, Any]]:
@@ -142,6 +198,8 @@ def classify(run: Optional[dict[str, Any]], *, timed_out: bool = False,
     if status == "cancelled":
         return "cancelled"
     fctx = run.get("finalize_ctx") or {}
+    if merge_card_of(run) is not None:
+        return "parked"             # it waits on a person's merge of the first app (AR-54)
     fclass = str(fctx.get("failure_class") or (run.get("state") or {}).get("failure_class") or "")
     if fclass == "infra":
         return "infra"
@@ -177,6 +235,8 @@ class Driver:
         #: project -> the grant id the owner gave for it (once per project).
         self.consented: dict[str, str] = {}
         self.consent_tried: set[str] = set()
+        #: The merge cards the owner approved (AR-54's first merge), once each.
+        self.cards_approved: set[str] = set()
         self._streak: tuple[str, int] = ("", 0)
         self.abort_after = ABORT_AFTER
         #: Seconds between a failed start and the next try.
@@ -251,7 +311,8 @@ class Driver:
         self._streak = ("", 0)
         self.started += 1
         self.inflight[run_id] = {"run_id": run_id, "tag": tag, "t0": t0, "started_at": now(),
-                                 "max_rank": -1, "phases": [], "regressed": False}
+                                 "max_rank": -1, "phases": [], "regressed": False,
+                                 "current": run_id, "chain": [run_id]}
         self.record({"kind": "build_started", "at": now(), "run_id": run_id, "tag": tag})
         return run_id
 
@@ -286,6 +347,39 @@ class Driver:
                                f"{len(grant['agents'])} agents on {self.project}"})
         return None
 
+    def approve_merge_card(self, card: dict[str, Any], *, refused: str) -> Optional[str]:
+        """Approve the merge card a refused build names, as its owner does in the console: the
+        local owner's session only, the soak's own project only, once per card. None when
+        approved (a `merge_card` row is recorded), else why not (recorded too)."""
+        decision_id = str(card.get("decision_id") or "")
+        if not decision_id or decision_id in self.cards_approved:
+            return None if decision_id else "the refusal names no merge card"
+        self.cards_approved.add(decision_id)        # once per card, approved or refused
+        row: dict[str, Any] = {"kind": "harness", "at": now(), "event": "merge_card",
+                               "decision_id": decision_id, "refused_run": refused,
+                               "built_by": card.get("run_id"),
+                               "change": card.get("pull_request_url")}
+        mode = getattr(self.api, "mode", None)
+        why: Optional[str] = None
+        if mode != "owner-session":
+            why = f"a merge card is approved by the local owner's session; this harness runs as {mode or 'unknown'}"
+        elif str(card.get("project_id") or self.project) != self.project:
+            why = f"the merge card is in {card.get('project_id')}, not the soak project {self.project}"
+        else:
+            try:
+                status, out = self.api.post(f"/v1/decisions/{decision_id}/approve", {
+                    "actor": self.api.principal or None,
+                    "note": "soak: merge the first build's app so later builds build on it"})
+            except ApiDown as exc:
+                status, out = 0, str(exc)
+            if status not in (200, 201, 202):
+                why = f"approve refused {status}: {str(out)[:200]}"
+        row["detail"] = why or (f"the local owner approved {card.get('label') or 'the merge'} "
+                                f"({decision_id}) that {refused} was waiting on")
+        row["approved"] = why is None
+        self.record(row)
+        return why
+
     def _failed(self, key: str, detail: str) -> None:
         """Count identical start failures in a row; ABORT_AFTER of them stop the soak."""
         same, n = self._streak
@@ -306,14 +400,25 @@ class Driver:
         """Advance every in-flight build; returns the outcome rows of those that finished."""
         done = []
         for run_id, b in list(self.inflight.items()):
+            current = b.get("current") or run_id
             try:
-                status, run = self.fetch(run_id)
+                status, run = self.fetch(current)
             except ApiDown:
                 continue                    # the API is restarting: ask again next poll
             if status == 404:
                 done.append(self._finish(b, None))
                 continue
             if run is None:
+                continue
+            handed = str(run.get("status")) in TERMINAL or (
+                str(run.get("status")) == "repairing" and str(run.get("phase")) == "done")
+            nxt = next_attempt(run) if handed else ""
+            chain = b.setdefault("chain", [run_id])
+            if nxt and nxt not in chain and len(chain) < CHAIN_CAP:
+                # ITS REPAIR CONTINUED: follow the chain; this attempt is not the outcome.
+                chain.append(nxt)
+                b["current"] = nxt
+                b["max_rank"] = -1          # a new attempt walks the stages again
                 continue
             phase = str(run.get("phase") or "")
             rank = phase_rank(phase)
@@ -333,7 +438,12 @@ class Driver:
                 timed_out: bool = False) -> dict[str, Any]:
         self.inflight.pop(b["run_id"], None)
         fctx = (run or {}).get("finalize_ctx") or {}
+        card = merge_card_of(run)
+        if card is not None:
+            self.approve_merge_card(card, refused=str((run or {}).get("id") or b["run_id"]))
+        chain = list(b.get("chain") or [b["run_id"]])
         row = {"kind": "build", "at": now(), "run_id": b["run_id"], "tag": b["tag"],
+               "final_run_id": str((run or {}).get("id") or chain[-1]), "chain": chain,
                "status": (run or {}).get("status"), "phase": (run or {}).get("phase"),
                "failure_class": fctx.get("failure_class"), "reason_code": fctx.get("reason_code"),
                "error": str((run or {}).get("error") or "")[:300],
@@ -397,8 +507,10 @@ class PreviewCycler:
         self.completed: list[str] = []
 
     def note(self, outcome: dict[str, Any]) -> None:
+        """Queue a completed build for a preview: its FINAL attempt (a repair chain's last run),
+        which holds the code that passed, never the blocked attempt it started as."""
         if outcome.get("class") == "ok":
-            self.completed.append(outcome["run_id"])
+            self.completed.append(str(outcome.get("final_run_id") or outcome["run_id"]))
 
     def cycle_once(self, run_id: str) -> dict[str, Any]:
         t0 = time.monotonic()
