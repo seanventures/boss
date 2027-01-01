@@ -76,6 +76,10 @@ P0:
     # Build pipeline happy path. test_code_task_service.py was an empty file (pytest
     # "no tests ran"), which the P0 gate treated as a finished run (BOSSAPP-972).
     - engine/tests/test_a_build_proves_its_app_runs.py
+    # The regulatory-change pack's API is stateless: attestation state lives in Postgres, one
+    # contract runs against the memory and the Postgres store, and a restart between "due" and
+    # "escalate" (or N workers sweeping at once) still escalates each step exactly once
+    - engine/tests/packs_reg_change/test_attestation_store_contract.py
     # Nothing reaches the remote before a gate decides: every push of the governed build waits
     # for the one hold (_push_held), checked by AST; and a binary file survives a build byte-exact
     # (the 2026-12-28 parquet fixtures were pushed corrupted through a text snapshot/restore)

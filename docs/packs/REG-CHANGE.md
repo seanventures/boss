@@ -152,13 +152,36 @@ and the report (the completeness check plus JSON and PDF exports).
 - **Web:** `packs/regulatory-change/app/web/tests/` runs through `scripts/pack-web-ci.sh` (the
   type check plus vitest) in the CI web job.
 
+### State: the database, never the process
+
+The pack API is stateless, because several workers serve it and restarts happen. All attestation
+state lives in the pack's Postgres (`app/db/001_attestation.sql`), in these tables:
+
+- `reg_attest_owners` and `reg_attest_schedules`: control owners and each control's schedule;
+- `reg_attest_attestations`: one row per control and period;
+- `reg_attest_escalations`: one row per step, keyed by attestation and level, with a link to its
+  audit event;
+- `reg_attest_notifications`: the outbox;
+- `reg_attest_audit`: the hash chain.
+
+`store.PgStore` is what a deployment runs: `routes.make_state(database_url, ...)` applies the
+migrations, which are idempotent. `store.MemoryStore` backs unit tests and the demo. One contract
+test runs against both (`test_attestation_store_contract.py`, in P0).
+
+Each operation is one transaction. The state change, its audit event, the escalation step and its
+outbox rows commit together. A refusal rolls back and is then audited on its own.
+
+Escalation has no timers. Each sweep reads the stored due date and level, row-locks the
+attestation, and claims each missing step by its primary key. So after a restart, or with N workers
+sweeping at once, every step fires exactly once; the contract test proves both. The audit chain
+appends under a transaction-scoped advisory lock, so N writers keep one verifiable chain.
+
 ### Not done yet
 
-- **Persistence.** The service keeps its state in memory behind `AttestationService`. A Postgres
-  store (owners, attestations, escalations and the audit chain in the pack DB) is the next step
-  before a multi-worker deployment.
-- **Notifications.** They go to a `Notifier` (`MemoryNotifier` in tests); the BOSS notification
-  channel adapter plugs in there.
+- **Notifications.** They are written to the outbox in the same transaction, then handed to a
+  `Notifier` (`MemoryNotifier` in tests). The BOSS notification-channel adapter plugs in there and
+  should deliver from the outbox, setting `delivered_at`, so a crash between commit and send loses
+  nothing.
 - **The bundle route.** The org evidence route (`POST /v1/identity/audit/evidence`) doesn't call
   the pack yet. The pack's export passes `bundle_attachments(...)` to `evidence_bundle`; a
   per-pack contributor hook on that route comes once pack apps register with BOSS.

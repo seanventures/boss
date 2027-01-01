@@ -67,6 +67,23 @@ class OwnerBody(BaseModel):
     owner_id: str = Field(min_length=1, max_length=200)
 
 
+def make_state(database_url: str, register: RegisterSource, directory: Any, overlay: Any = None,
+               notifier: Any = None) -> PackState:
+    """A deployment's state: the pack's Postgres (migrations applied, idempotent), never memory.
+    Every worker builds its own; they share the database and nothing else."""
+    from sqlalchemy import create_engine
+
+    from .attestation import MemoryNotifier
+    from .config import load
+    from .store import PgStore, apply_migrations
+
+    engine = create_engine(database_url, future=True, pool_pre_ping=True)
+    apply_migrations(engine)
+    service = AttestationService(register=register, directory=directory, cfg=load(overlay),
+                                 store=PgStore(engine), notifier=notifier or MemoryNotifier())
+    return PackState(register=register, service=service)
+
+
 def _refusal(exc: AttestationRefused) -> HTTPException:
     return HTTPException(_STATUS.get(exc.code, 422), {"code": exc.code, "reason": exc.message})
 

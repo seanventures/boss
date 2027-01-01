@@ -53,24 +53,37 @@ def chain_hash(event: Mapping[str, Any]) -> str:
     return hashlib.sha256(_canonical(event)).hexdigest()
 
 
+def build_event(seq: int, prev_hash: str, action: str, *, actor_id: str, object_type: str,
+                object_id: str, at: datetime, details: Optional[Mapping[str, Any]] = None) -> AuditEvent:
+    """The next event of a chain whose last event is (seq - 1, prev_hash). Every store appends
+    through this, so the memory and Postgres chains hash identically."""
+    if action not in EVENTS:
+        raise ValueError(f"unknown audit action {action!r}")
+    if not actor_id:
+        raise ValueError("an audit event needs an actor")
+    draft = {"seq": seq, "ts": at.isoformat(), "action": action,
+             "actor_id": actor_id, "object_type": object_type, "object_id": object_id,
+             "details": json.loads(json.dumps(dict(details or {}), default=str)),
+             "prev_hash": prev_hash}
+    return AuditEvent(**draft, hash=chain_hash(draft))
+
+
+def export_events(events: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"format": FORMAT, "events": events, "head": events[-1]["hash"] if events else GENESIS,
+            "verification": verify_events(events)}
+
+
 class AuditLog:
-    """The reference (in-memory) log. A Postgres store appends the same rows (app/db/)."""
+    """A chain held in a list (the memory store's log)."""
 
     def __init__(self) -> None:
         self._events: list[AuditEvent] = []
 
     def emit(self, action: str, *, actor_id: str, object_type: str, object_id: str,
              at: datetime, details: Optional[Mapping[str, Any]] = None) -> AuditEvent:
-        if action not in EVENTS:
-            raise ValueError(f"unknown audit action {action!r}")
-        if not actor_id:
-            raise ValueError("an audit event needs an actor")
         prev = self._events[-1].hash if self._events else GENESIS
-        draft = {"seq": len(self._events) + 1, "ts": at.isoformat(), "action": action,
-                 "actor_id": actor_id, "object_type": object_type, "object_id": object_id,
-                 "details": json.loads(json.dumps(dict(details or {}), default=str)),
-                 "prev_hash": prev}
-        event = AuditEvent(**draft, hash=chain_hash(draft))
+        event = build_event(len(self._events) + 1, prev, action, actor_id=actor_id,
+                            object_type=object_type, object_id=object_id, at=at, details=details)
         self._events.append(event)
         return event
 
@@ -81,9 +94,7 @@ class AuditLog:
         return [asdict(e) for e in self._events]
 
     def export(self) -> dict[str, Any]:
-        events = self.as_dicts()
-        return {"format": FORMAT, "events": events, "head": events[-1]["hash"] if events else GENESIS,
-                "verification": verify_events(events)}
+        return export_events(self.as_dicts())
 
 
 def verify_events(events: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
