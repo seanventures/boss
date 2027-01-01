@@ -428,7 +428,7 @@ def test_full_catalog_and_personal_jira_update_round_trip():
         assert "jira_update_issue" in consent_page.text
         token = exchange(client, consent(client, consent_page)).json()["access_token"]
         headers = {"Authorization": "Bearer " + token}
-        patch.setattr(mcp_client.httpx, "post", lambda url, **kwargs: client.post(
+        patch.setattr("boss_engine.services.outbound_guard.post", lambda url, **kwargs: client.post(
             "/mcp", json=kwargs["json"], headers=kwargs["headers"]))
         caller = mcp_client.MCPClient(get_settings())
         catalog = caller.list_tools(ORIGIN + "/mcp", headers)
