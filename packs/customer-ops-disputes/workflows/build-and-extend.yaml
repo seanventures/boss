@@ -1,0 +1,20 @@
+# The BOSS workflow that builds and extends the disputes app (the pack's local export
+# marker; the portable document format is boss-workflow.v1, docs/packs/WORKFLOW-IO.md).
+format: boss-workflow-export/v1
+workflow:
+  workflow_key: disputes_build_and_extend
+  name: Build and extend the disputes app
+  description: >-
+    A governed change to the disputes app: plan, build, review, the pack's acceptance tests,
+    then a preview. Changes under payments/, auth/, approvals/ or migrations/ are tier 3.
+  spec:
+    entry_step: plan
+    steps:
+      - {id: plan, kind: agent, role: architect, next: approve_plan}
+      - {id: approve_plan, kind: decision, question: "Build this plan?", next: build}
+      - {id: build, kind: agent, role: builder, next: review}
+      - {id: review, kind: agent, role: reviewer, next: acceptance}
+      - {id: acceptance, kind: check, run: "pytest engine/tests/packs/customer_ops_disputes", next: preview}
+      - {id: preview, kind: deploy, target: preview}
+requires:
+  roles: [architect, builder, reviewer]
