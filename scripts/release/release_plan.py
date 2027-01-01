@@ -12,6 +12,7 @@ new compose image or a new package gets an SBOM without anyone editing the workf
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -32,6 +33,38 @@ def _image_base(image: str) -> str:
         ref = ref.split(":-", 1)[1]
     ref = ref.split("/")[-1]
     return ref.split(":", 1)[0].rstrip("}")
+
+
+_VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?-([^{}]*))?\}")
+
+
+def _compose_default(value: str) -> str:
+    """Expand `${VAR:-default}` as compose does with nothing set: to its default, innermost first."""
+    prev = None
+    while prev != value:
+        prev = value
+        value = _VAR.sub(lambda m: m.group(2) or "", value)
+    return value
+
+
+def _build_args(build: dict) -> str:
+    """The compose build args at their install defaults, one `KEY=value` per line (empty ones
+    dropped: the Dockerfile's own default applies). Same args as the installer's build."""
+    args = build.get("args") or {}
+    if isinstance(args, list):
+        args = dict(a.split("=", 1) if "=" in a else (a, "") for a in args)
+    out = []
+    for key in sorted(args):
+        if key in _CI_STAMPS:
+            continue
+        val = _compose_default(str(args[key] if args[key] is not None else ""))
+        if val:
+            out.append(f"{key}={val}")
+    return "\n".join(out)
+
+
+# Set by the workflow from the commit itself.
+_CI_STAMPS = ("BOSS_SOURCE_SHA", "BOSS_BUILT_AT")
 
 
 def images(compose: Path = COMPOSE) -> list[dict[str, str]]:
@@ -61,6 +94,7 @@ def images(compose: Path = COMPOSE) -> list[dict[str, str]]:
             "dockerfile": dockerfile.relative_to(ROOT).as_posix(),
             "target": target,
             "services": service,
+            "build_args": _build_args(build),
         }
     out = sorted(seen.values(), key=lambda e: e["name"])
     names = [e["name"] for e in out]

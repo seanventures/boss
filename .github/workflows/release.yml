@@ -105,8 +105,9 @@ jobs:
           context: ${{ matrix.image.context }}
           file: ${{ matrix.image.dockerfile }}
           target: ${{ matrix.image.target }}
+          # The compose build args at the installer's defaults (release_plan.py), plus the stamps.
           build-args: |
-            BOSS_TOOLCHAINS=java,go
+            ${{ matrix.image.build_args }}
             BOSS_SOURCE_SHA=${{ steps.stamps.outputs.sha }}
             BOSS_BUILT_AT=${{ steps.stamps.outputs.built_at }}
           tags: ${{ matrix.image.image }}:${{ env.VERSION }}
@@ -127,6 +128,7 @@ jobs:
           TARGET: ${{ matrix.image.target }}
           DOCKERFILE: ${{ matrix.image.dockerfile }}
           SERVICES: ${{ matrix.image.services }}
+          BUILD_ARGS: ${{ matrix.image.build_args }}
           SHA: ${{ steps.stamps.outputs.sha }}
         run: |
           id="$(docker image inspect --format '{{.Id}}' "$IMAGE:$VERSION")"
@@ -135,6 +137,7 @@ jobs:
           json.dump({"image": os.environ["IMAGE"], "version": os.environ["VERSION"],
                      "image_id": sys.argv[2], "dockerfile": os.environ["DOCKERFILE"],
                      "target": os.environ["TARGET"], "services": os.environ["SERVICES"].split(","),
+                     "build_args": [a for a in os.environ["BUILD_ARGS"].splitlines() if a],
                      "source_sha": os.environ["SHA"]}, open(sys.argv[1], "w"), indent=2)
           PY
           cat "$RUNNER_TEMP/out/boss-image-$NAME.json"
@@ -147,7 +150,10 @@ jobs:
           local_ref="localhost:5000/$IMAGE:$VERSION"
           docker tag "$IMAGE:$VERSION" "$local_ref"
           docker push -q "$local_ref"
-          digest_ref="$(docker image inspect --format '{{index .RepoDigests 0}}' "$local_ref")"
+          # RepoDigests also lists the un-prefixed name; keep the one this push made.
+          digest_ref="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$local_ref" \
+            | grep -m1 "^localhost:5000/$IMAGE@sha256:")"
+          echo "pushed $digest_ref"
           cd "$RUNNER_TEMP" && cosign generate-key-pair >/dev/null && cd - >/dev/null
           scripts/release/sign-image.sh --ref "$digest_ref" --sbom "$RUNNER_TEMP/out/boss-image-$NAME.cdx.json" \
             --key "$RUNNER_TEMP/cosign.key" --pub "$RUNNER_TEMP/cosign.pub" --insecure-registry
@@ -372,8 +378,9 @@ jobs:
           context: ${{ matrix.image.context }}
           file: ${{ matrix.image.dockerfile }}
           target: ${{ matrix.image.target }}
+          # The compose build args at the installer's defaults (release_plan.py), plus the stamps.
           build-args: |
-            BOSS_TOOLCHAINS=java,go
+            ${{ matrix.image.build_args }}
             BOSS_SOURCE_SHA=${{ steps.stamps.outputs.sha }}
             BOSS_BUILT_AT=${{ steps.stamps.outputs.built_at }}
           tags: ${{ steps.stamps.outputs.repo }}:${{ env.VERSION }}

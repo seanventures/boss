@@ -105,8 +105,13 @@ def test_every_compose_build_is_an_image_in_the_plan():
         assert (ROOT / entry["dockerfile"]).is_file(), entry
         assert (ROOT / entry["context"]).is_dir(), entry
     assert built == planned
-    names = {e["name"] for e in release_plan.images()}
-    assert {"api", "worker", "web", "egress", "db"} <= names
+    by_name = {e["name"]: e for e in release_plan.images()}
+    assert {"api", "worker", "web", "egress", "db"} <= set(by_name)
+    # built with the installer's build args at their defaults (the web bundle refuses to build
+    # without its API URL), and never with an unexpanded ${...}
+    assert "NEXT_PUBLIC_BOSS_API_URL=http://127.0.0.1:8000" in by_name["web"]["build_args"].splitlines()
+    assert "BOSS_TOOLCHAINS=java,go" in by_name["api"]["build_args"].splitlines()
+    assert all("${" not in e["build_args"] for e in by_name.values())
 
 
 def test_every_package_directory_is_in_the_plan():

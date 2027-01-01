@@ -12,7 +12,7 @@ release:
 | File | What it is |
 |---|---|
 | `boss-image-<name>.cdx.json` | CycloneDX 1.6 SBOM of each image the installer builds (`api`, `worker`, `web`, `egress`, `mcp-tools`, `runner`, `db`), OS packages included, made by syft from the image built in CI from the tagged commit |
-| `boss-image-<name>.json` | What was built: Dockerfile, target, the compose services that use it, the source commit, and the image ID |
+| `boss-image-<name>.json` | What was built: Dockerfile, target, the compose services that use it, the build args, the source commit, and the image ID |
 | `boss-package-<name>.cdx.json` | CycloneDX 1.6 SBOM of each shipped package directory (`engine`, `apps/*`, `packages/*`, `services/*`, `metatron`). pnpm workspace members are resolved from the root `pnpm-lock.yaml` ([scripts/release/pnpm_sbom.py](../../scripts/release/pnpm_sbom.py)); dev dependencies have scope `excluded` |
 | `boss-source.cdx.json` | CycloneDX 1.6 SBOM of the whole source tree, lockfiles included (tests, examples, templates and docs excluded) |
 | `boss-<version>-source.tar.gz` | `git archive` of the tagged commit |
@@ -24,6 +24,8 @@ release:
 In addition, every file has a GitHub build-provenance attestation (Sigstore keyless), the same
 mechanism Metatron's binaries use ([.github/workflows/metatron.yml](../../.github/workflows/metatron.yml)).
 Metatron's archives and their own `SHA256SUMS` are attached by that workflow.
+
+Each image is built with the compose build args at the installer's defaults. The web bundle compiles in its API address, so the CI-built web image carries the default (`http://127.0.0.1:8000`) where yours carries your install's; its components are the same.
 
 Which images and packages get an SBOM is not a hand-kept list.
 [scripts/release/release_plan.py](../../scripts/release/release_plan.py) reads every `build:`
