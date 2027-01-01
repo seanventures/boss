@@ -206,9 +206,14 @@ def test_upgrade_migration_rescopes_legacy_install_material(eng, monkeypatch):
     statements = _migration_statements()
     assert len(statements) == 2 and all(s.upper().startswith("UPDATE") for s in statements)
     for _ in range(2):                                  # idempotent: boot applies it every time
-        with eng.begin() as c:
-            for stmt in statements:
-                c.exec_driver_sql(stmt)
+        raw = eng.raw_connection()                      # as ensure_schema runs it: no params
+        try:
+            with raw.cursor() as cursor:
+                for stmt in statements:
+                    cursor.execute(stmt)
+            raw.commit()
+        finally:
+            raw.close()
 
     assert _owner(eng, sub_key) == "project:subscription"
     assert _owner(eng, bare_key) == "system"
