@@ -37,14 +37,15 @@ def speak(monkeypatch):
     forget_sessions()
 
     def install(app):
-        # The probe's client calls httpx.post. Point that at this server's app — no socket.
+        # The probe's client calls outbound_guard.post (the pinned SSRF guard). Point that at this server's app — no socket.
         client = TestClient(app)
 
         def post(url, **kwargs):
             kwargs.pop("timeout", None)
+            kwargs.pop("allow", None), kwargs.pop("purpose", None)   # outbound_guard.post's own
             return client.post(httpx.URL(url).path or "/mcp", **kwargs)
 
-        monkeypatch.setattr("boss_engine.services.mcp_client.httpx.post", post)
+        monkeypatch.setattr("boss_engine.services.outbound_guard.post", post)
 
     yield install
     forget_sessions()

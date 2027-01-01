@@ -29,6 +29,9 @@ P0:
     - engine/tests/oidc/test_oidc_rules.py
     - engine/tests/docs_connectors/test_redirects_never_carry_the_credential.py
     - engine/tests/ticket_connectors/test_resolved_addresses_are_judged_and_pinned.py
+    # Outbound webhooks and every user-supplied URL: judged by the one SSRF guard and dialled at
+    # the address it checked (DNS rebinding, #592); redirects to blocked ranges refused
+    - engine/tests/test_user_urls_go_through_the_pinned_guard.py
     - engine/tests/infra_plugins/test_official_manifests.py
     - engine/tests/vigil/test_no_real_model_in_tests.py
     - engine/tests/vigil/test_source_allowlist.py

@@ -148,6 +148,7 @@ def _no_network(monkeypatch) -> list:
         sent.append(url)
         raise AssertionError("the guard should have refused before any request")
 
+    monkeypatch.setattr(og, "post", post)
     monkeypatch.setattr(httpx, "post", post)
     return sent
 

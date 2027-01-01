@@ -128,6 +128,18 @@ class WebhookEndpointNotFoundError(ValueError):
     pass
 
 
+WEBHOOK_PURPOSE = "Outbound webhook"
+
+
+def _pinned_post(url: str, **kwargs: Any) -> httpx.Response:
+    """Every outbound webhook delivery: judged by the SSRF guard, sent to the address it checked
+    (DNS rebinding), and no redirect followed — a 3xx is recorded as the endpoint's answer."""
+    from . import outbound_guard
+
+    kwargs["follow_redirects"] = False
+    return outbound_guard.post(url, purpose=WEBHOOK_PURPOSE, **kwargs)
+
+
 class WebhookDeliveryNotFoundError(ValueError):
     pass
 
@@ -142,14 +154,24 @@ class WebhookService:
     ) -> None:
         self.settings = settings
         self.receipts = ReceiptService()
-        self._post = post or httpx.post
+        self._post = post or _pinned_post
 
     @staticmethod
     def _validate_url(url: str) -> str:
+        """THE SSRF GUARD (services/outbound_guard): an endpoint that is, or resolves to, cloud
+        metadata, loopback, private or link-local space is refused when it is saved (unless an
+        operator allowed that destination in BOSS_OUTBOUND_ALLOW_PRIVATE), and judged again —
+        and pinned — at every delivery."""
+        from . import outbound_guard
+
         normalized = url.strip()
         parsed = urlparse(normalized)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("Webhook URL must be an absolute http(s) URL.")
+        try:
+            outbound_guard.check_url(normalized, purpose=WEBHOOK_PURPOSE)
+        except outbound_guard.OutboundRefused as refused:
+            raise ValueError(str(refused)) from None
         return normalized
 
     @staticmethod
@@ -703,6 +725,9 @@ class WebhookService:
             signature = hmac.new(
                 secret.encode("utf-8"), body, hashlib.sha256
             ).hexdigest()
+            # Judged again at send time (the row may predate the guard, or the name may now
+            # resolve elsewhere); the default sender also pins the address it checked.
+            self._validate_url(endpoint["url"])
             response = self._post(
                 endpoint["url"],
                 content=body,

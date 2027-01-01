@@ -513,7 +513,7 @@ def test_background_companion_refresh_preserves_personal_read(eng, project, monk
                 read_timeouts.append(timeout.read)
             return client.post(url, json=kwargs["json"], headers=kwargs["headers"])
 
-        monkeypatch.setattr(httpx, "post", post)
+        monkeypatch.setattr("boss_engine.services.outbound_guard.post", post)
         # THE CHAT READS THIS TEST'S DATABASE: when apps/api tests run first in the same process,
         # their conftest confines DATABASE_URL to a private schema (confine_to_private_schema),
         # and the chat (get_engine(settings)) then read a schema without this test's server:

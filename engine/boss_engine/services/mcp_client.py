@@ -461,6 +461,25 @@ class MCPClient:
         except outbound_guard.OutboundRefused as blocked:
             raise MCPCallFailed(str(blocked), retryable=False) from blocked
 
+    def _allowed(self, url: str) -> bool:
+        from .mcp_auth import mcp_destination_allowed
+
+        return mcp_destination_allowed(url, self.allow_patterns)
+
+    def _http_post(self, url: str, **kwargs: Any) -> httpx.Response:
+        """POST to a server through the pinned guard (outbound_guard.post, #592): the address
+        the guard checked is the address dialled, so a DNS-rebinding name cannot switch to a
+        private or metadata address between the check and the connect."""
+        from . import outbound_guard
+
+        return outbound_guard.post(url, allow=self._allowed, purpose="MCP server", **kwargs)
+
+    def _http_stream(self, method: str, url: str, **kwargs: Any):
+        from . import outbound_guard
+
+        return outbound_guard.stream(method, url, allow=self._allowed, purpose="MCP server",
+                                     **kwargs)
+
     def _post(self, url: str, payload: dict, headers: Optional[dict],
               session: Optional[_Session], extra: Optional[dict] = None,
               protocol: Optional[dict] = None) -> httpx.Response:
@@ -472,7 +491,8 @@ class MCPClient:
         # mcp_registry.auth_headers built for a seeded server row (mcp_auth.seeded_row_headers).
         upstream = refuse_passthrough(headers or {})
         self._guard(url)
-        if url.startswith("stdio://"):
+        bridged = url.startswith("stdio://")
+        if bridged:
             # A STDIO SERVER (BOSSAPP-850): the supervisor runs it in a sandboxed container and
             # bridges it to a loopback streamable-HTTP listener. Its own auth becomes the env
             # var its template names, at spawn; the bridge takes only its per-instance token.
@@ -498,9 +518,12 @@ class MCPClient:
         # ignores, so an internal server on 10.x is not sent to the company proxy.
         read = self._call_slot("timeout") if payload.get("method") == "tools/call" else None
         wait = float(read or self.timeout)
-        return httpx.post(url, json=payload, headers=sent,
-                          timeout=httpx.Timeout(wait, connect=min(wait, CONNECT_TIMEOUT_SECONDS)),
-                          **outbound_proxy.httpx_options(url))
+        # A bridged stdio server is BOSS's own loopback listener (resolve_stdio); every other
+        # server goes through the pinned guard.
+        send = httpx.post if bridged else self._http_post
+        return send(url, json=payload, headers=sent,
+                    timeout=httpx.Timeout(wait, connect=min(wait, CONNECT_TIMEOUT_SECONDS)),
+                    **outbound_proxy.httpx_options(url))
 
     def _call_slot(self, name: str) -> Any:
         return getattr(self._calling, name, None)
@@ -713,9 +736,9 @@ class MCPClient:
         self._guard(url)
         sent = {**self._upstream(url, headers), "Accept": "text/event-stream"}
         try:
-            with httpx.stream("GET", url, headers=sent,
-                              timeout=httpx.Timeout(min(self.timeout, 10.0)),
-                              **outbound_proxy.httpx_options(url)) as resp:
+            with self._http_stream("GET", url, headers=sent,
+                                   timeout=httpx.Timeout(min(self.timeout, 10.0)),
+                                   **outbound_proxy.httpx_options(url)) as resp:
                 if resp.status_code in (401, 403):
                     resp.raise_for_status()
                 kind = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
@@ -741,9 +764,9 @@ class MCPClient:
         upstream = self._upstream(url, headers)
         self._guard(url)
         options = outbound_proxy.httpx_options(url)
-        with httpx.stream("GET", url, headers={**upstream, "Accept": "text/event-stream"},
-                          timeout=httpx.Timeout(read, connect=min(read, 10.0)),
-                          **options) as stream:
+        with self._http_stream("GET", url, headers={**upstream, "Accept": "text/event-stream"},
+                               timeout=httpx.Timeout(read, connect=min(read, 10.0)),
+                               **options) as stream:
             stream.raise_for_status()
             events = _sse_events(stream.iter_lines())
             endpoint = None
@@ -761,10 +784,10 @@ class MCPClient:
             self._guard(endpoint)
 
             def post(message: dict, more: Optional[dict] = None) -> None:
-                resp = httpx.post(endpoint, json=message,
-                                  headers={**upstream, **(more or {}),
-                                           "Content-Type": "application/json"},
-                                  timeout=min(read, self.timeout), **options)
+                resp = self._http_post(endpoint, json=message,
+                                       headers={**upstream, **(more or {}),
+                                                "Content-Type": "application/json"},
+                                       timeout=min(read, self.timeout), **options)
                 resp.raise_for_status()
 
             def answer(rid: int) -> dict:

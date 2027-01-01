@@ -28,22 +28,36 @@ and a private answer gets nothing):
 REDIRECTS are re-checked hop by hop: ``httpx_hooks()`` checks every request httpx sends
 (including each redirect it follows), and ``GuardedRedirectHandler`` does the same for urllib.
 
-What this does NOT do is pin the connection to the address it checked (DNS rebinding between the
-check and the connect). The connectors that hold a credential worth stealing pin already
-(identity/http.fetch, external_agents); this guard closes the plain SSRF.
+PINNING (DNS rebinding, #592). ``check_url`` alone judges the addresses a name resolves to NOW;
+httpx would resolve it again at connect time, so a name that answers public to the check and
+private to the connect got through. ``PinnedTransport`` (and ``guarded_client`` / ``post`` /
+``stream`` built on it) checks each request — the first and every redirect — and then dials the
+very address it checked, with the Host header and the TLS SNI/certificate check kept on the NAME.
+A name that does not resolve here is never dialled directly. Through the company proxy the
+proxy resolves the name (it is still judged here first when it resolves); that is the one
+unpinned path, the same as identity/http.fetch.
+
+Every outbound call to a URL a person or an admin typed (outbound webhooks, MCP servers, A2A
+agents, LLM gateway tests) goes through ``guarded_client``/``post``/``stream``;
+engine/tests/test_user_urls_go_through_the_pinned_guard.py enforces it.
 """
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import os
+import threading
 import urllib.request
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 from urllib.parse import urlsplit
+
+import httpx
 
 from ..identity.http import OutboundRefused, internal_looking
 
 __all__ = ["OutboundBlocked", "check_url", "allowed_by_operator", "httpx_hooks",
-           "GuardedRedirectHandler", "guarded_urlopen", "ALLOW_PRIVATE_ENV"]
+           "GuardedRedirectHandler", "guarded_urlopen", "ALLOW_PRIVATE_ENV", "PinnedTransport",
+           "guarded_client", "post", "stream"]
 
 ALLOW_PRIVATE_ENV = "BOSS_OUTBOUND_ALLOW_PRIVATE"
 
@@ -231,6 +245,130 @@ def guarded_urlopen(request: Any, *, timeout: float, allow: Optional[Callable[[s
     if context is not None:
         handlers.append(urllib.request.HTTPSHandler(context=context))
     return _open_url(request, timeout, handlers)
+
+
+# ── pinning: connect to the address the guard checked (DNS rebinding, #592) ────────────────
+
+
+def _candidates(addresses: list[str]) -> list[str]:
+    from ..identity.http import _candidates as identity_candidates
+
+    return identity_candidates(addresses)
+
+
+class PinnedTransport(httpx.BaseTransport):
+    """An httpx transport that runs ``check_url`` on every request it is handed (so every
+    redirect a client follows is judged too) and then connects to an address that check
+    returned, never to a second DNS answer. The request keeps its Host header and TLS verifies
+    the certificate against the host NAME (httpcore's ``sni_hostname``).
+
+    Connections are pooled per host name, so a connection opened for one name is never reused
+    for another that happens to share its address."""
+
+    def __init__(self, *, allow: Optional[Callable[[str], bool]] = None,
+                 purpose: str = "this destination", verify: Any = None) -> None:
+        self._allow, self._purpose, self._verify = allow, purpose, verify
+        self._inner: dict[tuple[str, str], httpx.HTTPTransport] = {}
+        self._lock = threading.Lock()
+
+    def _transport(self, key: tuple[str, str], proxy: Optional[str]) -> httpx.HTTPTransport:
+        with self._lock:
+            inner = self._inner.get(key)
+            if inner is None:
+                from .outbound_proxy import ssl_context
+
+                verify = self._verify if self._verify is not None else ssl_context()
+                inner = httpx.HTTPTransport(verify=verify, trust_env=False, proxy=proxy)
+                self._inner[key] = inner
+            return inner
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        from .outbound_proxy import proxy_for
+
+        url = str(request.url)
+        try:
+            addresses = check_url(url, allow=self._allow, purpose=self._purpose)
+        except OutboundBlocked as blocked:
+            raise GuardedRequestRefused(str(blocked), request=request) from blocked
+        host = request.url.host
+        proxy = proxy_for(url)
+        if proxy is not None:
+            # The company proxy resolves the name; a name that resolved here was judged above.
+            return self._transport(("proxy", proxy), proxy).handle_request(request)
+        if _ip(host) is not None:
+            return self._transport(("literal", host), None).handle_request(request)
+        if not addresses:
+            raise httpx.ConnectError(f"{self._purpose}: {host} does not resolve", request=request)
+        extensions = dict(request.extensions)
+        if request.url.scheme == "https":
+            extensions["sni_hostname"] = host
+        failure: Optional[httpx.ConnectError] = None
+        for address in _candidates(addresses):
+            pinned = httpx.Request(request.method, request.url.copy_with(host=address),
+                                   headers=request.headers, stream=request.stream,
+                                   extensions=extensions)
+            try:
+                return self._transport(("name", host), None).handle_request(pinned)
+            except httpx.ConnectError as exc:     # nothing was sent; try the next checked one
+                failure = exc
+        assert failure is not None
+        raise failure
+
+    def close(self) -> None:
+        with self._lock:
+            inner, self._inner = list(self._inner.values()), {}
+        for transport in inner:
+            transport.close()
+
+
+class GuardedRequestRefused(httpx.ConnectError, OutboundBlocked):
+    """The guard refused a request httpx was about to send (the first or a redirect). Both an
+    httpx error (a caller's ``except httpx.HTTPError`` records it like a dead endpoint) and an
+    ``OutboundBlocked``; ``str()`` says which rule refused it. Never retried."""
+
+
+def guarded_client(*, allow: Optional[Callable[[str], bool]] = None,
+                   purpose: str = "this destination", verify: Any = None,
+                   **client_options: Any) -> httpx.Client:
+    """An httpx Client whose every request (redirects included) is judged by ``check_url`` and
+    sent to the checked address. ``trust_env`` is off: the proxy decision is outbound_proxy's,
+    made per request inside the transport (environment proxy mounts would bypass the pin)."""
+    client_options.pop("trust_env", None)
+    client_options.pop("proxy", None)
+    return httpx.Client(transport=PinnedTransport(allow=allow, purpose=purpose, verify=verify),
+                        trust_env=False, **client_options)
+
+
+def _split(kwargs: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Client-level options out of an ``httpx.post``-style keyword set."""
+    client = {k: kwargs.pop(k) for k in ("timeout", "follow_redirects", "verify", "cookies",
+                                          "auth", "trust_env", "proxy") if k in kwargs}
+    return client, kwargs
+
+
+def request(method: str, url: str, *, allow: Optional[Callable[[str], bool]] = None,
+            purpose: str = "this destination", **kwargs: Any) -> httpx.Response:
+    """``httpx.request`` through the pinned guard. Follows no redirect unless asked; a followed
+    redirect is judged and pinned like the first request."""
+    client_options, send = _split(dict(kwargs))
+    with guarded_client(allow=allow, purpose=purpose, **client_options) as client:
+        return client.request(method, url, **send)
+
+
+def post(url: str, *, allow: Optional[Callable[[str], bool]] = None,
+         purpose: str = "this destination", **kwargs: Any) -> httpx.Response:
+    """``httpx.post`` through the pinned guard."""
+    return request("POST", url, allow=allow, purpose=purpose, **kwargs)
+
+
+@contextlib.contextmanager
+def stream(method: str, url: str, *, allow: Optional[Callable[[str], bool]] = None,
+           purpose: str = "this destination", **kwargs: Any) -> Iterator[httpx.Response]:
+    """``httpx.stream`` through the pinned guard."""
+    client_options, send = _split(dict(kwargs))
+    with guarded_client(allow=allow, purpose=purpose, **client_options) as client:
+        with client.stream(method, url, **send) as response:
+            yield response
 
 
 # ── what kind of destination a URL is (for upgrades and the console; no allowlists) ─────────

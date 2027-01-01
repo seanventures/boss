@@ -55,7 +55,7 @@ def test_the_client_never_adds_the_token_by_url(token, monkeypatch):
         raise RuntimeError("stop after the first request")
 
     forget_sessions()
-    monkeypatch.setattr("boss_engine.services.mcp_client.httpx.post", capture)
+    monkeypatch.setattr("boss_engine.services.outbound_guard.post", capture)
     with pytest.raises(Exception):
         MCPClient(None).list_tools(URL)
     assert sent and all("authorization" not in h for h in sent)
@@ -65,7 +65,7 @@ def test_the_client_never_adds_the_token_by_url(token, monkeypatch):
 def test_a_typed_url_is_refused_before_any_request(token, monkeypatch):
     from boss_engine.services.mcp_registry import McpServerError, test_entered
 
-    monkeypatch.setattr("boss_engine.services.mcp_client.httpx.post",
+    monkeypatch.setattr("boss_engine.services.outbound_guard.post",
                         lambda *a, **k: pytest.fail("a request was sent"))
     with pytest.raises(McpServerError, match="BOSS's own built-in tool servers"):
         test_entered(None, None, "p", URL, {"type": "none"})

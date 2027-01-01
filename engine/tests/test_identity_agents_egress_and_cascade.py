@@ -555,7 +555,8 @@ def test_mcp_never_passes_a_boss_credential_upstream(env, monkeypatch):
 
     shim = start(env, env.grant().id)
     sent = []
-    monkeypatch.setattr(httpx, "post", lambda *a, **k: sent.append(k) or None)
+    monkeypatch.setattr("boss_engine.services.outbound_guard.post",
+                        lambda *a, **k: sent.append(k) or None)
     client = MCPClient(settings=None)
     for headers in ({"Authorization": f"Bearer {shim.tokens[AUD_API].access_token}"},
                     {"Authorization": "Bearer boss_pat_abc"}, {"X-Api-Key": "boss_egr_abc"},

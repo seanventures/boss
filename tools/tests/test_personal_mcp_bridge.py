@@ -125,7 +125,7 @@ def test_boss_client_to_bridge_to_real_stdio_adapter(monkeypatch, client):
     from boss_engine.config import get_settings
     from boss_engine.services import mcp_client
 
-    monkeypatch.setattr(mcp_client.httpx, "post", lambda url, **kwargs: client.post(
+    monkeypatch.setattr("boss_engine.services.outbound_guard.post", lambda url, **kwargs: client.post(
         "/mcp", json=kwargs["json"], headers=kwargs["headers"]))
     mcp_client.forget_sessions()
     caller = mcp_client.MCPClient(get_settings())

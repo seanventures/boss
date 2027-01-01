@@ -100,8 +100,15 @@ class AgentProtocolClient:
         if traceparent:
             headers["traceparent"] = traceparent
         try:
-            with httpx.Client(transport=self.transport,
-                              timeout=timeout or self.timeout) as http:
+            if self.transport is None:
+                # The real network path: judged and pinned (services/outbound_guard).
+                from ..services.outbound_guard import guarded_client
+
+                client = guarded_client(purpose="Agent Protocol server",
+                                        timeout=timeout or self.timeout)
+            else:
+                client = httpx.Client(transport=self.transport, timeout=timeout or self.timeout)
+            with client as http:
                 resp = http.request(method, url, json=json_body, headers=headers)
         except httpx.HTTPError as exc:
             raise AgentProtocolError(f"the agent server is unreachable "

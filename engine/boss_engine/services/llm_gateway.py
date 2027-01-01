@@ -260,9 +260,12 @@ def delete_gateway(connection: Connection, settings: Any, project_id: str, gatew
 # ── the live test (Setup's "Test") ───────────────────────────────────────────────────────────
 
 def _probe(method: str, url: str, headers: dict[str, str]) -> tuple[int, Any]:
-    import httpx
+    from .outbound_guard import guarded_client
 
-    with httpx.Client(timeout=TEST_TIMEOUT_S, follow_redirects=False) as client:
+    # A base URL a person typed: judged by the SSRF guard and dialled at the checked address
+    # (an internal gateway is reached once an operator lists it in BOSS_OUTBOUND_ALLOW_PRIVATE).
+    with guarded_client(purpose="LLM gateway", timeout=TEST_TIMEOUT_S,
+                        follow_redirects=False) as client:
         resp = client.request(method, url, headers=headers)
         try:
             body = resp.json()
@@ -297,8 +300,11 @@ def live_test(connection: Connection, settings: Any, project_id: str, gateway_id
                                  "the gateway refused the key" if status in (401, 403) else
                                  f"the gateway answered {status}")}
         except Exception as exc:  # noqa: BLE001 — a network failure is an answer here
+            from .outbound_guard import OutboundRefused
+
             result = {"ok": False, "status": None,
-                      "detail": f"could not reach the gateway ({type(exc).__name__})"}
+                      "detail": (str(exc)[:300] if isinstance(exc, OutboundRefused) else
+                                 f"could not reach the gateway ({type(exc).__name__})")}
     from datetime import datetime, timezone
 
     result["at"] = datetime.now(timezone.utc).isoformat()
