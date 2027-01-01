@@ -26,7 +26,7 @@ redis==5.2.1
 regex==2026.4.4
 # playwright is only needed by the visual/design screenshot path; install
 # separately if you enable those gates:  pip install playwright==1.60.0
-pypdf==6.21.4
+pypdf==7.2.0
 tree-sitter==0.25.2
 tree-sitter-c-sharp==0.23.5
 tree-sitter-go==0.25.0
