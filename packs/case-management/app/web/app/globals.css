@@ -123,8 +123,8 @@ h1 { font-size: var(--fs-page); margin: 0; }
 .cm-tip { position: relative; display: inline-flex; cursor: help; }
 .cm-tip-body { position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); width: max-content; max-width: 240px;
   padding: 6px 8px; border-radius: var(--r-sm); background: var(--ink); color: var(--bg); font-size: var(--fs-tag); font-weight: 500;
-  visibility: hidden; opacity: 0; z-index: 5; pointer-events: none; }
-.cm-tip:hover .cm-tip-body, .cm-tip:focus .cm-tip-body { visibility: visible; opacity: 1; }
+  display: none; z-index: 5; pointer-events: none; }
+.cm-tip:hover .cm-tip-body, .cm-tip:focus .cm-tip-body { display: block; }
 .cm-i { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--border-strong); font-size: 10px; }
 
 .cm-status-box { padding: 24px 16px; text-align: center; color: var(--muted); }
@@ -259,6 +259,8 @@ legend { font-weight: 700; font-size: var(--fs-meta); padding: 0 4px; }
   .cm-panel-title { display: none; }
   .cm-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .cm-charts { grid-template-columns: 1fr 1fr; }
+  /* Tablet: tighter cells, so a seven-column table fits the screen instead of widening the page. */
+  .cm-table th, .cm-table td { padding: 8px 6px; }
 }
 
 /* Phones: tables become stacked cards; touch targets grow. */
@@ -271,6 +273,11 @@ legend { font-weight: 700; font-size: var(--fs-meta); padding: 0 4px; }
   .cm-filters .cm-grow { grid-column: 1 / -1; }
   .cm-filters input, .cm-filters select { width: 100%; }
   .cm-btn, .cm-icon-btn, input, select { min-height: 44px; }
+  /* Every link and tip is a 44x44 px target (the central viewport check), and a tip's text never
+     pushes the page wider than the screen: on a phone it opens as a note along the bottom edge. */
+  .cm-skip, .cm-nav a, .cm-link { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
+  .cm-tip { position: static; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
+  .cm-tip-body { position: fixed; left: 16px; right: 16px; bottom: 16px; top: auto; transform: none; width: auto; max-width: none; }
   .cm-case-head { grid-template-columns: 1fr; }
   .cm-clocks { flex-wrap: wrap; }
   .cm-table thead { display: none; }
