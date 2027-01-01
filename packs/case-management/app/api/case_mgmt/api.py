@@ -79,6 +79,17 @@ def create_app(core: CaseCore, *, token_digests: Mapping[str, str],
     def config(actor: Actor = Depends(who)):
         return {"version": core.config.version, "values": core.config.values}
 
+    @r.get("/me")
+    def me(actor: Actor = Depends(who)):
+        """Who the bearer token is, for the web app (case-ui): roles and the personal approval
+        ceiling (limits.users_max_exposure by user id or SSO group; the tightest wins)."""
+        caps = core.config.get("limits", "users_max_exposure") or {}
+        mine = [float(v) for k, v in caps.items()
+                if (k == actor.id or k in actor.groups) and v is not None]
+        return {"user_id": actor.id, "display_name": actor.display_name or actor.id,
+                "roles": sorted(actor.roles), "kind": actor.kind,
+                "max_exposure": min(mine) if mine else None}
+
     # ---- alerts --------------------------------------------------------------------------
 
     @r.post("/alerts")
