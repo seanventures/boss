@@ -19,7 +19,7 @@ export function Dashboard() {
     <section className="cm-page" aria-labelledby="dash-title">
       <div className="cm-page-head">
         <h1 id="dash-title">Dashboard</h1>
-        <a className="cm-link" href={`/v1/packs/case-mgmt/dashboard.csv?from=${range.from}&to=${range.to}`} download>Export CSV</a>
+        <a className="cm-link" href={`/v1/packs/case-mgmt/dashboard.csv?${new URLSearchParams({ from: range.from, to: range.to })}`} download>Export CSV</a>
       </div>
       <form className="cm-filters" aria-label="Dashboard filters" onSubmit={(e) => e.preventDefault()}>
         <label>From<input type="date" value={range.from} onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))} /></label>
