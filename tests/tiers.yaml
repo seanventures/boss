@@ -288,6 +288,8 @@ P1:
     - engine/tests/pack_connectors/test_a_raw_secret_in_connector_config_is_refused.py
     - engine/tests/pack_connectors/test_screening_scores_rank_sanely.py
     - engine/tests/pack_connectors/test_card_dispute_deadlines.py
+    # ... and the payments sandbox every pack payout/credit goes through (Phase 4)
+    - engine/tests/pack_connectors/test_payments_sandbox.py
     # ... the payments sandbox every pack moves money through: idempotent by key, a reused key
     # for another request is a conflict, a payment reverses once (customer-ops-disputes)
     - engine/tests/pack_connectors/test_payments_sandbox_never_moves_money_twice.py

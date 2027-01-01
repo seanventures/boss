@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://boss.dev/schemas/packs/claim-status.v1.json",
+  "title": "Claim status for the customer portal (claim-status/v1)",
+  "description": "What GET /api/portal/v1/claims/{claim_number}?policy_number= answers. Customer-safe: no fraud flags or scores, no special-investigations referral, no reserves, approvals or internal notes, no full account numbers.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "claim_number", "policy_number", "stage", "stage_label", "next_step",
+               "is_closed", "reported_at", "updated_at", "decision_expected_by",
+               "documents_requested", "documents_received", "payments", "timeline"],
+  "properties": {
+    "contract": {"const": "claim-status/v1"},
+    "claim_number": {"type": "string", "pattern": "^CLM-[0-9]{4}-[0-9]{6}$"},
+    "policy_number": {"type": "string"},
+    "stage": {"enum": ["received", "assigned", "in_review", "awaiting_documents",
+                       "payment_on_the_way", "paid", "closed_declined", "closed_withdrawn"]},
+    "stage_label": {"type": "string"},
+    "next_step": {"type": "string"},
+    "is_closed": {"type": "boolean"},
+    "reported_at": {"type": "string", "format": "date-time"},
+    "updated_at": {"type": "string", "format": "date-time"},
+    "decision_expected_by": {"type": "string", "format": "date-time"},
+    "adjuster_first_name": {"type": ["string", "null"]},
+    "loss": {
+      "type": "object", "additionalProperties": false, "required": ["date", "cause"],
+      "properties": {"date": {"type": "string", "format": "date"}, "cause": {"type": "string"}}
+    },
+    "documents_requested": {"type": "array", "items": {"type": "string"}},
+    "documents_received": {
+      "type": "array",
+      "items": {"type": "object", "additionalProperties": false,
+                "required": ["kind", "filename", "received_at"],
+                "properties": {"kind": {"type": "string"}, "filename": {"type": "string"},
+                               "received_at": {"type": "string"}}}
+    },
+    "payments": {
+      "type": "array",
+      "items": {"type": "object", "additionalProperties": false,
+                "required": ["amount_minor", "currency", "status", "to_account", "at"],
+                "properties": {"amount_minor": {"type": "integer"},
+                               "currency": {"type": "string"},
+                               "status": {"enum": ["on_the_way", "paid", "returned", "failed"]},
+                               "to_account": {"type": "string",
+                                              "description": "The last four digits only."},
+                               "at": {"type": "string"}}}
+    },
+    "timeline": {
+      "type": "array",
+      "items": {"type": "object", "additionalProperties": false,
+                "required": ["at", "stage", "label", "event"],
+                "properties": {"at": {"type": "string"}, "stage": {"type": "string"},
+                               "label": {"type": "string"}, "event": {"type": "string"}}}
+    }
+  }
+}
