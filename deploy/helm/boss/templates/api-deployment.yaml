@@ -31,6 +31,7 @@ spec:
       labels:
         {{- include "boss.labels" . | nindent 8 }}
         app.kubernetes.io/component: api
+        boss.ai/database-client: "true"
         {{- with .Values.api.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -100,6 +101,15 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.externalPostgres.existingSecret | quote }}
                   key: {{ .Values.externalPostgres.existingSecretDatabaseUrlKey | quote }}
+            {{- with .Values.externalPostgres.existingSecretOwnerUrlKey }}
+            # The database owner's URL: only the api migrates the schema (scripts/sandbox/entrypoint.sh
+            # runs the migration with it, then drops it from the service's environment).
+            - name: BOSS_DB_OWNER_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.externalPostgres.existingSecret | quote }}
+                  key: {{ . | quote }}
+            {{- end }}
             {{- if .Values.externalRedis.enabled }}
             - name: REDIS_URL
               valueFrom:
@@ -107,6 +117,7 @@ spec:
                   name: {{ .Values.externalRedis.existingSecret | quote }}
                   key: {{ .Values.externalRedis.existingSecretUrlKey | quote }}
             {{- end }}
+            {{- include "boss.secretEnv" (dict "root" . "entries" (.Values.apiSecretEnv | default list)) | trim | nindent 12 }}
             {{- with .Values.api.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -155,6 +166,7 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
+            {{- include "boss.sharedVolumeMounts" (dict "root" . "names" (.Values.apiSharedVolumes | default list)) | trim | nindent 12 }}
       volumes:
         - name: master-key
           secret:
@@ -162,6 +174,7 @@ spec:
             defaultMode: 0400
         - name: tmp
           emptyDir: {}
+        {{- include "boss.sharedVolumes" (dict "root" . "names" (.Values.apiSharedVolumes | default list)) | trim | nindent 8 }}
       {{- with .Values.api.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

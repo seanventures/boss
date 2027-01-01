@@ -1,0 +1,163 @@
+# Ops template (Phase 5, docs/packs/OPS.md) for the insurance claims pack. Copy it into the pack's `ops:`
+# section and tune targets and recipients; generic archetypes only, synthetic data only.
+format: boss-pack-ops/v1
+components:
+- key: claims-api
+  archetype: data_plane
+  description: The claim handlers' request path.
+- key: intake
+  archetype: async
+  description: First notice of loss intake and document drops.
+- key: rules
+  archetype: control_plane
+  description: Triage rules, authority limits, reserves policy.
+- key: claims-store
+  archetype: stateful
+  description: The pack's Postgres.
+metrics:
+- name: http_requests_total
+  kind: counter
+  signal: traffic
+  direction: both
+  unit: reqps
+  component: claims-api
+  description: Requests per second
+  query: sum(rate(http_requests_total{app="$app"}[5m]))
+- name: http_error_ratio
+  kind: ratio
+  signal: errors
+  direction: up_bad
+  unit: percentunit
+  component: claims-api
+  description: Share of requests that failed (5xx)
+  query: (sum(rate(http_requests_total{app="$app",status=~"5.."}[5m])) or vector(0)) / sum(rate(http_requests_total{app="$app"}[5m]))
+- name: http_request_duration_p95_seconds
+  kind: histogram
+  signal: latency
+  direction: up_bad
+  unit: s
+  quantile: 0.95
+  component: claims-api
+  description: p95 request latency
+  query: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{app="$app"}[5m])))
+- name: claims_opened_total
+  kind: counter
+  signal: business
+  direction: both
+  unit: short
+  component: intake
+  description: Claims opened per 5 minutes
+  query: sum(increase(claims_opened_total{app="$app"}[5m]))
+- name: claims_due_soon
+  kind: gauge
+  signal: queue
+  direction: up_bad
+  unit: short
+  component: claims-api
+  description: Open claims due within the service horizon
+  query: sum(claims_due_within_horizon{app="$app"})
+- name: claims_settled_per_hour
+  kind: gauge
+  signal: business
+  direction: down_bad
+  unit: short
+  component: claims-api
+  description: Claims settled or closed per hour
+  query: sum(rate(claims_settled_total{app="$app"}[1h])) * 3600
+slos:
+- name: api-error-rate
+  description: At most 1% of requests fail, 99% of the time.
+  metric: http_error_ratio
+  op: <=
+  target: 0.01
+  objective: 0.99
+  window: 30d
+- name: api-latency-p95
+  description: p95 latency at or under 500 ms, 99% of the time.
+  metric: http_request_duration_p95_seconds
+  op: <=
+  target: 0.5
+  objective: 0.99
+  window: 30d
+dashboards:
+- title: Claims desk operations
+  panels:
+  - http_requests_total
+  - http_error_ratio
+  - http_request_duration_p95_seconds
+  - claims_opened_total
+  - claims_due_soon
+  - claims_settled_per_hour
+alerts:
+- name: api-error-rate
+  condition: More than 1% of requests fail for 10 minutes
+  severity: critical
+  slo: api-error-rate
+  metric: http_error_ratio
+  op: '>'
+  threshold: 0.01
+  for: 10m
+  runbook: ops/runbooks/api-errors-or-latency.md
+- name: api-latency-p95
+  condition: p95 latency above 500 ms for 15 minutes
+  severity: warning
+  slo: api-latency-p95
+  metric: http_request_duration_p95_seconds
+  op: '>'
+  threshold: 0.5
+  for: 15m
+  runbook: ops/runbooks/api-errors-or-latency.md
+runbooks:
+- title: Claims API errors or slow responses
+  path: ops/runbooks/api-errors-or-latency.md
+vigil_tasks:
+- name: claims-volume-anomaly
+  schedule: hourly
+  description: Inflow against its seasonal baseline; the root-cause agent reasons over the deviation with
+    the change feed.
+  signal: claims_opened_total
+  method: seasonal_anomaly
+  params:
+    window: 24h
+  notify:
+  - pack-admin
+  remediation:
+    mode: governed_fix
+    verify_for: 1h
+    max_attempts: 2
+- name: api-error-rate
+  schedule: every 5m
+  description: Failed-request share held to its SLO.
+  signal: http_error_ratio
+  method: threshold
+  slo: api-error-rate
+  notify:
+  - pack-admin
+  remediation:
+    mode: governed_fix
+    verify_for: 30m
+    max_attempts: 2
+- name: api-latency-p95
+  schedule: every 5m
+  description: p95 latency held to its SLO.
+  signal: http_request_duration_p95_seconds
+  method: threshold
+  slo: api-latency-p95
+  notify:
+  - pack-admin
+  remediation:
+    mode: governed_fix
+    verify_for: 30m
+    max_attempts: 2
+- name: settlement-sla-risk
+  schedule: every 15m
+  description: Claims due within the horizon the current pace cannot settle in time.
+  signal: claims_due_soon
+  method: projection
+  params:
+    clearance_metric: claims_settled_per_hour
+    horizon: 8h
+  notify:
+  - claims-supervisor
+  remediation:
+    mode: notify

@@ -9,6 +9,8 @@ Rules:
   upgrade     3-way merges (base version's manifest, new version's manifest, the customer's
               overlay); every conflict is kept on the row and in the audit event — reported,
               never silently dropped
+  ops         install and upgrade load the pack's ops section (packs/ops.py: SLOs, metrics,
+              dashboards, alert rules, Vigil tasks); uninstall removes it, whatever the retention
   uninstall   takes a retention choice: 'keep' keeps the row (status uninstalled) and the
               project's data; 'purge' deletes the install row — the audit event stays either way
 """
@@ -69,6 +71,22 @@ def _audit(connection: Any, project_id: str, event_type: str, actor: str,
     emit_event(connection, project_id, event_type, actor, "solution_pack", pack_id, data)
 
 
+def _dashboards_dir() -> str:
+    try:
+        from ..config import get_settings
+
+        return str(getattr(get_settings(), "monitoring_dashboards_dir", "") or "")
+    except Exception:  # noqa: BLE001 - no settings (a bare unit test): no files to remove
+        return ""
+
+
+def _load_ops(connection: Any, stored: dict[str, Any], actor: str) -> None:
+    """Load the pack's ops section (Phase 5, docs/packs/OPS.md) from the STORED manifest."""
+    from . import ops as pack_ops
+
+    pack_ops.load(connection, stored["project_id"], stored["manifest"], actor=actor)
+
+
 def list_installs(connection: Any, project_id: str) -> list[dict[str, Any]]:
     rows = connection.execute(text(
         "SELECT id, project_id, pack_id, pack_version, checksum, status, conflicts, "
@@ -121,6 +139,7 @@ def install(connection: Any, project_id: str, manifest: dict[str, Any], *,
             "(:id, :p, :k, :v, CAST(:m AS jsonb), CAST(:o AS jsonb), :c, 'installed', "
             "'[]'::jsonb, :a)"), params)
     stored = _load(connection, project_id, pack_id)  # the audit says what was STORED
+    _load_ops(connection, stored, actor)
     _audit(connection, stored["project_id"], "solution_pack.installed", actor,
            stored["pack_id"],
            {"pack_id": stored["pack_id"], "version": stored["pack_version"],
@@ -155,6 +174,7 @@ def upgrade(connection: Any, project_id: str, pack_id: str, new_manifest: dict[s
          "m": json.dumps(new_manifest), "o": json.dumps(merged_overlay),
          "c": new_manifest["integrity"]["checksum"], "cf": json.dumps(conflicts)})
     stored = _load(connection, project_id, pack_id)  # the audit says what was STORED
+    _load_ops(connection, stored, actor)
     _audit(connection, stored["project_id"], "solution_pack.upgraded", actor,
            stored["pack_id"],
            {"pack_id": stored["pack_id"], "from_version": row["pack_version"],
@@ -173,6 +193,12 @@ def uninstall(connection: Any, project_id: str, pack_id: str, *, retention: str,
         raise PackNotInstalledError(
             f"Solution Pack '{pack_id}' is not installed in project '{project_id}'")
     retention = "purge" if retention == "purge" else "keep"  # one of two constants from here
+    # The ops content goes either way: a kept install's DATA stays, but nothing keeps watching
+    # or alerting on an app the pack no longer runs (docs/packs/OPS.md).
+    from . import ops as pack_ops
+
+    pack_ops.unload(connection, row["project_id"], row["pack_id"], actor=actor,
+                    dashboards_dir=_dashboards_dir())
     if retention == "purge":
         connection.execute(text("DELETE FROM solution_pack_installs WHERE id = :id"),
                            {"id": row["id"]})

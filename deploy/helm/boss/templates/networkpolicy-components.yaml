@@ -1,0 +1,171 @@
+{{- /*
+THE COMPONENTS' NETWORK POLICIES (Phase 6, docs/deploy/KUBERNETES.md §Network policies).
+
+They mirror the single-VM egress design (docs/community/ENTERPRISE_NETWORK.md §The sandbox fence):
+  * every component pod is default-deny, in and out;
+  * a pod is reachable only from the pods listed in its networkPolicy.from (compose: the services
+    that call it), on its own ports; the console (and Grafana) also from the ingress controller;
+  * DNS, and Postgres for the pods that hold a database URL;
+  * the internet only for pods marked internet: true, never to private, loopback, link-local
+    (cloud metadata) or CGNAT ranges — the fence's refusals — plus the explicit privateAllow
+    CIDRs (BOSS_EGRESS_PRIVATE_ALLOW's internal hosts);
+  * componentNetworkPolicy.egressProxyOnly: only egress and model-gateway leave the cluster.
+The api and the worker keep their policies (networkpolicy.yaml); the two extra policies here add
+only the in-cluster paths to and from the components (NetworkPolicies add up).
+The sandbox uids INSIDE a fenced pod are still fenced by iptables in that pod (the entrypoint):
+a NetworkPolicy sees the pod, not the uid.
+*/ -}}
+{{- if and .Values.networkPolicy.enabled .Values.componentNetworkPolicy.enabled }}
+{{- $root := . }}
+{{- $np := .Values.componentNetworkPolicy }}
+{{- $fn := include "boss.fullname" . }}
+{{- /* Every pod this release runs, as {name, ports, from, internet, db, ingressController}. */ -}}
+{{- $pods := list }}
+{{- $pods = append $pods (dict "name" "api" "ports" (list (dict "port" 3001) (dict "port" 9464)) "from" (list "prometheus") "internet" true "db" true "ingressController" true "core" true) }}
+{{- $pods = append $pods (dict "name" "worker" "ports" (list (dict "port" 9464)) "from" (list "prometheus") "internet" true "db" true "ingressController" false "core" true) }}
+{{- range $key, $c := .Values.components }}
+{{- if $c.enabled }}
+{{- $pods = append $pods (dict "name" $c.name "ports" ($c.ports | default list) "from" ($c.networkPolicy.from | default list) "internet" $c.networkPolicy.internet "db" (or $c.databaseUrl $c.database) "ingressController" $c.networkPolicy.fromIngressController "core" false) }}
+{{- end }}
+{{- end }}
+{{- $enabled := list }}
+{{- range $pods }}{{ $enabled = append $enabled .name }}{{ end }}
+{{- range $pod := $pods }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-{{ $pod.name }}-{{ ternary "components-netpol" "netpol" $pod.core }}
+  labels:
+    {{- include "boss.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $pod.name }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "boss.selectorLabels" $root | nindent 6 }}
+      app.kubernetes.io/component: {{ $pod.name }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    {{- $froms := list }}
+    {{- range $pod.from }}{{ if has . $enabled }}{{ $froms = append $froms . }}{{ end }}{{ end }}
+    {{- if and $pod.ports $froms }}
+    - from:
+        {{- range $froms }}
+        - podSelector:
+            matchLabels:
+              {{- include "boss.selectorLabels" $root | nindent 14 }}
+              app.kubernetes.io/component: {{ . }}
+        {{- end }}
+      ports:
+        {{- range $pod.ports }}
+        - protocol: TCP
+          port: {{ .port }}
+        {{- end }}
+    {{- end }}
+    {{- if and $pod.ports $pod.ingressController }}
+    - from:
+        - namespaceSelector:
+            {{- toYaml $np.ingressControllerNamespaceSelector | nindent 12 }}
+      ports:
+        {{- if eq $pod.name "api" }}
+        - protocol: TCP
+          port: 3001
+        {{- else }}
+        {{- range $pod.ports }}
+        - protocol: TCP
+          port: {{ .port }}
+        {{- end }}
+        {{- end }}
+    {{- end }}
+  egress:
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- /* To every enabled component that lists this pod in its `from`. */}}
+    {{- range $key, $c := $root.Values.components }}
+    {{- if and $c.enabled $c.ports (has $pod.name ($c.networkPolicy.from | default list)) }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "boss.selectorLabels" $root | nindent 14 }}
+              app.kubernetes.io/component: {{ $c.name }}
+      ports:
+        {{- range $c.ports }}
+        - protocol: TCP
+          port: {{ .port }}
+        {{- end }}
+    {{- end }}
+    {{- end }}
+    {{- if and (not $pod.core) (has $pod.name (list "build-runner" "runner" "egress" "model-gateway" "web" "kg-mcp")) }}
+    # The control plane (BOSS_CONTROL_PLANE_URL and the console's BOSS_API_URL).
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "boss.selectorLabels" $root | nindent 14 }}
+              app.kubernetes.io/component: api
+      ports:
+        - protocol: TCP
+          port: {{ $root.Values.api.port }}
+    {{- end }}
+    {{- if and $pod.db (not $pod.core) }}
+    - to:
+        {{- if $root.Values.postgres.enabled }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgres
+              app.kubernetes.io/instance: {{ $root.Release.Name }}
+        {{- else }}
+        - ipBlock:
+            cidr: {{ $root.Values.networkPolicy.postgresCidr | quote }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $root.Values.externalPostgres.port }}
+    {{- end }}
+    {{- if and $pod.db $pod.core $root.Values.postgres.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgres
+              app.kubernetes.io/instance: {{ $root.Release.Name }}
+      ports:
+        - protocol: TCP
+          port: 5432
+    {{- end }}
+    {{- $out := and $pod.internet (or (not $np.egressProxyOnly) (has $pod.name (list "egress" "model-gateway"))) }}
+    {{- if and $out $np.internet.enabled (not $pod.core) }}
+    # The internet, minus every range the sandbox fence refuses.
+    - to:
+        - ipBlock:
+            cidr: {{ $np.internet.cidr | quote }}
+            {{- with $np.internet.except }}
+            except:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+      ports:
+        {{- range $np.internet.ports }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- end }}
+    {{- if $out }}
+    {{- range $np.privateAllow }}
+    # An internal host allowed explicitly (BOSS_EGRESS_PRIVATE_ALLOW).
+    - to:
+        - ipBlock:
+            cidr: {{ .cidr | quote }}
+      {{- with .ports }}
+      ports:
+        {{- range . }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+      {{- end }}
+    {{- end }}
+    {{- end }}
+{{- end }}
+{{- end }}

@@ -196,8 +196,19 @@ def _subscription_token(settings: Any, connection: Any, project_id: Optional[str
     if connection is not None and project_id:
         ref = _project_ref(connection, project_id, token=True)
         if ref:
-            return _resolve_ref(connection, settings, ref, project_id)
+            return _resolve_ref(connection, settings, ref, project_id,
+                                system_keys=_subscription_token_keys())
     return _store_lookup(settings, TOKEN_NAME, connection, project_id)
+
+
+def _subscription_token_keys() -> tuple[str, ...]:
+    """The names BOSS stores its own Claude Code login under: read on the SYSTEM path
+    (secret_backends.resolve_system_ref), like every other install CLI credential."""
+    from .cli_harness import SUBSCRIPTION_SECRET_SCOPE
+    from .secrets_service import legacy_ref_key_for, ref_key_for
+
+    return (TOKEN_NAME, ref_key_for(SUBSCRIPTION_SECRET_SCOPE, TOKEN_NAME),
+            legacy_ref_key_for(SUBSCRIPTION_SECRET_SCOPE, TOKEN_NAME))
 
 
 def _project_ref(connection: Any, project_id: str, *, token: bool) -> Optional[str]:
@@ -232,11 +243,15 @@ def _project_ref(connection: Any, project_id: str, *, token: bool) -> Optional[s
     return row[0] if row else None
 
 
-def _resolve_ref(connection: Any, settings: Any, ref: str, project_id: str) -> str:
+def _resolve_ref(connection: Any, settings: Any, ref: str, project_id: str, *,
+                 system_keys: Optional[tuple] = None) -> str:
     from .cli_harness import CredentialStoreUnavailable
-    from .secret_backends import SecretUnavailable, resolve_secret_ref
+    from .secret_backends import SYSTEM_PRINCIPAL, SecretUnavailable, resolve_secret_ref
 
     try:
+        if system_keys:
+            return (resolve_secret_ref(connection, ref, settings, principal=SYSTEM_PRINCIPAL,
+                                       system_keys=system_keys) or "").strip()
         return (resolve_secret_ref(connection, ref, settings) or "").strip()
     except SecretUnavailable as exc:
         raise CredentialStoreUnavailable(

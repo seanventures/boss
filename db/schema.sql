@@ -19657,6 +19657,72 @@ CREATE TABLE IF NOT EXISTS identity_audit_evidence_keys (
 CREATE INDEX IF NOT EXISTS identity_audit_evidence_keys_org
   ON identity_audit_evidence_keys (org_id, status);
 
+
+-- Regulatory change → controls: gap analysis and remediation (Phase 3, stream p3-gaps,
+-- docs/packs/REG-CHANGE.md). An analysis stores the register snapshot it read (inputs) and its
+-- digest, so one set of inputs is analysed once per project; each result (missing, impacted,
+-- satisfied, retired) carries its evidence, reasoning and judge. A gap's remediation is a code
+-- task (code_task_run_id; the build's finalize_ctx.reg_change points back), and its merged
+-- change, tests and approval are sealed into reg_change_evidence (content_hash over the record).
+CREATE TABLE IF NOT EXISTS reg_change_analyses (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  regime TEXT NOT NULL,
+  from_version TEXT NOT NULL,
+  to_version TEXT NOT NULL,
+  inputs JSONB NOT NULL,
+  inputs_digest TEXT NOT NULL,
+  gap_list_digest TEXT NOT NULL,
+  summary JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_by TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (project_id, inputs_digest)
+);
+CREATE INDEX IF NOT EXISTS idx_reg_change_analyses_project
+  ON reg_change_analyses(project_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS reg_change_gaps (
+  id TEXT PRIMARY KEY,
+  analysis_id TEXT NOT NULL REFERENCES reg_change_analyses(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  obligation_id TEXT NOT NULL,
+  obligation_version TEXT NOT NULL,
+  control_id TEXT,
+  change TEXT NOT NULL CHECK (change IN ('added', 'changed', 'removed', 'unchanged')),
+  outcome TEXT NOT NULL CHECK (outcome IN ('missing', 'impacted', 'satisfied', 'retired')),
+  reasoning TEXT NOT NULL,
+  evidence JSONB NOT NULL DEFAULT '[]'::jsonb,
+  judged_by JSONB NOT NULL DEFAULT '{}'::jsonb,
+  change_brief TEXT NOT NULL DEFAULT '',
+  affected JSONB NOT NULL DEFAULT '[]'::jsonb,
+  repo TEXT,
+  risk_tier INTEGER,
+  risk_reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open'
+    CHECK (status IN ('open', 'remediating', 'remediated', 'no_action')),
+  code_task_run_id TEXT,
+  remediation JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_reg_change_gaps_obligation
+  ON reg_change_gaps(project_id, obligation_id);
+CREATE INDEX IF NOT EXISTS idx_reg_change_gaps_run
+  ON reg_change_gaps(project_id, code_task_run_id) WHERE code_task_run_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS reg_change_evidence (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  gap_id TEXT NOT NULL REFERENCES reg_change_gaps(id) ON DELETE CASCADE,
+  obligation_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  pull_request_url TEXT,
+  merged_sha TEXT NOT NULL,
+  record JSONB NOT NULL,
+  content_hash TEXT NOT NULL,
+  recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (gap_id, run_id)
+);
+CREATE INDEX IF NOT EXISTS idx_reg_change_evidence_obligation
+  ON reg_change_evidence(project_id, obligation_id);
 -- Solution Pack installs (G1, docs/packs/FORMAT.md): one row per (project, pack). The sealed
 -- manifest, the customer's configuration overlay and the last upgrade's reported conflicts live
 -- on the row, so an upgrade can 3-way merge (base pack, new pack, overlay) and never silently
@@ -19680,6 +19746,27 @@ CREATE TABLE IF NOT EXISTS solution_pack_installs (
 CREATE INDEX IF NOT EXISTS idx_solution_pack_installs_project
   ON solution_pack_installs(project_id, status);
 
+-- Pack ops objects (p5-vigil-companion, docs/packs/OPS.md): what a Solution Pack's `ops` section
+-- loaded on install: components by generic archetype, metrics, SLOs, dashboards (with the
+-- Grafana JSON BOSS rendered), alert rules (with the rendered Prometheus rule), runbooks and Vigil
+-- anomaly tasks. CONFIGURATION ONLY: findings, root-cause cards and verification windows are
+-- files on the Vigil store (the Vigil data rule). Loaded by packs.ops.load on install and
+-- upgrade, deleted by packs.ops.unload on uninstall, each audited (pack_ops.loaded/.unloaded).
+CREATE TABLE IF NOT EXISTS pack_ops_objects (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  pack_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('component', 'metric', 'slo', 'dashboard', 'alert',
+                                     'runbook', 'vigil_task')),
+  name TEXT NOT NULL,
+  spec JSONB NOT NULL DEFAULT '{}'::jsonb,
+  rendered JSONB,
+  pack_version TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (project_id, pack_id, kind, name)
+);
+CREATE INDEX IF NOT EXISTS idx_pack_ops_objects_pack ON pack_ops_objects(project_id, pack_id);
+
 -- ── THE BACKUP ROLE RUNS NO SECURITY DEFINER FUNCTION (keep this block LAST) ─────────────────────
 -- boss_backup (engine/boss_engine/db_roles.py) dumps the database: it reads every row (BYPASSRLS,
 -- pg_read_all_data) and must write none. A SECURITY DEFINER function runs as its owner, so one it
@@ -19697,3 +19784,30 @@ DO $$ DECLARE r RECORD; s TEXT := current_schema(); BEGIN
     EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE EXECUTE ON FUNCTIONS FROM boss_backup', s);
   END IF;
 END $$;
+
+-- fix/claude-token-secret-ref (stream: token-regression): RE-SCOPE LEGACY UNOWNED INSTALL
+-- CREDENTIALS. Material written before owner_scope existed (BOSSAPP-1489) under a reserved
+-- install key (BOSS_SUBSCRIPTION_*, the Claude Code / Codex login, org model keys) stayed
+-- NULL-owned, and every read through its reference was refused as "legacy system material",
+-- so after an upgrade every Claude call failed while Setup said Working. Idempotent: only
+-- NULL owners change. (1) A key whose every live reference is the one put_secret writes for
+-- the subscription scope (scope_id 'subscription') gets the owner put_secret writes today;
+-- (2) any other reserved install key is the system's. Project references still never read
+-- system material (secret_backends._material_owner_admits).
+UPDATE secret_material sm
+   SET owner_scope = 'project:subscription'
+ WHERE sm.owner_scope IS NULL
+   AND sm.ref_key LIKE 'BOSS\_SUBSCRIPTION\_%'
+   AND EXISTS (SELECT 1 FROM secret_refs sr
+                WHERE sr.ref_key = sm.ref_key AND sr.status <> 'revoked')
+   AND NOT EXISTS (SELECT 1 FROM secret_refs sr
+                    WHERE sr.ref_key = sm.ref_key AND sr.status <> 'revoked'
+                      AND (COALESCE(sr.scope_type, 'project') <> 'project'
+                           OR COALESCE(sr.scope_id, '') <> 'subscription'));
+UPDATE secret_material
+   SET owner_scope = 'system'
+ WHERE owner_scope IS NULL
+   AND (ref_key LIKE 'BOSS\_SUBSCRIPTION\_%'
+        OR ref_key LIKE 'BOSS\_LLM\_GATEWAY\_%'
+        OR ref_key = 'boss_host_jobs_seed'
+        OR ref_key LIKE 'trace\_payload/%');

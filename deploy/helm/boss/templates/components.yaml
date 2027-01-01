@@ -1,0 +1,322 @@
+{{- /*
+THE REFERENCE DEPLOYMENT (Phase 6, docs/deploy/KUBERNETES.md): every service of
+scripts/install/community-compose.yml that is not the api or the worker, one Deployment (and a
+Service when it listens) per enabled entry of .Values.components. Credentials come only from
+Secret references (boss.secretEnv); this chart renders no Secret.
+*/ -}}
+{{- $root := . }}
+{{- range $key, $c := .Values.components }}
+{{- if $c.enabled }}
+{{- $fullname := printf "%s-%s" (include "boss.fullname" $root) $c.name | trunc 63 | trimSuffix "-" }}
+{{- $boss := not $c.image.thirdParty }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "boss.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $c.name }}
+    boss.ai/compose-service: {{ $c.composeService }}
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  strategy:
+    {{- if or $c.persistence $c.fenced }}
+    # One writer of its volume at a time (and a build runner drains, never doubles).
+    type: Recreate
+    {{- else }}
+    type: RollingUpdate
+    {{- end }}
+  selector:
+    matchLabels:
+      {{- include "boss.selectorLabels" $root | nindent 6 }}
+      app.kubernetes.io/component: {{ $c.name }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $root.Template.BasePath "/configmap.yaml") $root | sha256sum }}
+      labels:
+        {{- include "boss.labels" $root | nindent 8 }}
+        app.kubernetes.io/component: {{ $c.name }}
+        {{- if or $c.databaseUrl $c.database }}
+        boss.ai/database-client: "true"
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "boss.serviceAccountName" $root }}
+      automountServiceAccountToken: false
+      {{- with $root.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ $c.terminationGracePeriodSeconds | default 30 }}
+      {{- if and $c.fenced (or $c.masterKey $c.buildServicesPassword) }}
+      # THE FENCED ENTRYPOINT OWNS ITS SECRET FILES (scripts/sandbox/entrypoint.sh chowns the
+      # identity directory and the build-services password as root, as on a single VM, where they
+      # are volumes). A Secret volume is read-only, so the files are copied into in-memory
+      # volumes first; the Secret stays the only source.
+      initContainers:
+        - name: secret-files
+          image: {{ include "boss.componentImage" (dict "root" $root "image" $c.image) }}
+          imagePullPolicy: {{ $c.image.pullPolicy | default "IfNotPresent" }}
+          command: [sh, -c]
+          args:
+            - |
+              set -eu
+              {{- if $c.masterKey }}
+              cp -L /src/master-key/* {{ $root.Values.secrets.masterKeyMountPath }}/
+              {{- end }}
+              {{- if $c.buildServicesPassword }}
+              cp -L /src/build-services-password/password /run/boss-build-services/password
+              {{- end }}
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+              add: [DAC_OVERRIDE]
+          volumeMounts:
+            {{- if $c.masterKey }}
+            - {name: master-key-src, mountPath: /src/master-key, readOnly: true}
+            - {name: master-key, mountPath: {{ $root.Values.secrets.masterKeyMountPath }}}
+            {{- end }}
+            {{- if $c.buildServicesPassword }}
+            - {name: build-services-password-src, mountPath: /src/build-services-password, readOnly: true}
+            - {name: build-services-password, mountPath: /run/boss-build-services}
+            {{- end }}
+          resources:
+            limits: {memory: 64Mi}
+            requests: {memory: 16Mi, cpu: 10m}
+      {{- end }}
+      containers:
+        - name: {{ $c.name }}
+          image: {{ include "boss.componentImage" (dict "root" $root "image" $c.image) }}
+          imagePullPolicy: {{ $c.image.pullPolicy | default "IfNotPresent" }}
+          {{- with $c.command }}
+          command:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $c.args }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- if $c.fenced }}
+            {{- toYaml $root.Values.fenceSecurityContext | nindent 12 }}
+            {{- else if $c.thirdPartyUser }}
+            seccompProfile:
+              type: RuntimeDefault
+            {{- else }}
+            {{- toYaml $root.Values.componentSecurityContext | nindent 12 }}
+            {{- end }}
+          {{- with $c.ports }}
+          ports:
+            {{- range . }}
+            - name: {{ .name }}
+              containerPort: {{ .port }}
+              protocol: TCP
+            {{- end }}
+          {{- end }}
+          {{- if $boss }}
+          {{- if not $c.thirdPartyUser }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "boss.fullname" $root }}-config
+          {{- end }}
+          {{- end }}
+          env:
+            {{- if $c.databaseUrl }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $root.Values.externalPostgres.existingSecret | quote }}
+                  key: {{ $root.Values.externalPostgres.existingSecretDatabaseUrlKey | quote }}
+            {{- end }}
+            {{- include "boss.secretEnv" (dict "root" $root "entries" ($c.secretEnv | default list)) | trim | nindent 12 }}
+            {{- with $c.apiUrlEnv }}
+            - name: {{ . }}
+              value: {{ printf "http://%s-api:%v" (include "boss.fullname" $root) $root.Values.service.port | quote }}
+            {{- end }}
+            {{- with $c.redisUrlEnv }}
+            - name: {{ . }}
+              value: {{ printf "redis://%s-infisical-redis:6379" (include "boss.fullname" $root) | quote }}
+            {{- end }}
+            {{- range $name, $value := $c.env }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+          {{- with $c.probe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+            initialDelaySeconds: 60
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          {{- end }}
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if $boss }}
+            {{- if not $c.thirdPartyUser }}
+            - name: recovery
+              mountPath: /var/lib/boss/recovery
+            {{- end }}
+            {{- end }}
+            {{- if $c.masterKey }}
+            - name: master-key
+              mountPath: {{ $root.Values.secrets.masterKeyMountPath }}
+              readOnly: {{ if $c.fenced }}false{{ else }}true{{ end }}
+            {{- end }}
+            {{- if $c.buildServicesPassword }}
+            - name: build-services-password
+              mountPath: /run/boss-build-services
+              readOnly: {{ if $c.fenced }}false{{ else }}true{{ end }}
+            {{- end }}
+            {{- range $c.emptyDirs }}
+            - name: {{ .name }}
+              mountPath: {{ .mountPath }}
+            {{- end }}
+            {{- with $c.persistence }}
+            - name: data
+              mountPath: {{ .mountPath }}
+            {{- end }}
+            {{- with $c.configMap }}
+            - name: config
+              mountPath: {{ .mountPath }}
+              readOnly: true
+            {{- end }}
+            {{- include "boss.sharedVolumeMounts" (dict "root" $root "names" ($c.sharedVolumes | default list)) | trim | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if $boss }}
+        {{- if not $c.thirdPartyUser }}
+        - name: recovery
+          emptyDir: {}
+        {{- end }}
+        {{- end }}
+        {{- if $c.masterKey }}
+        - name: {{ if $c.fenced }}master-key-src{{ else }}master-key{{ end }}
+          secret:
+            secretName: {{ $root.Values.secrets.existingMasterKeySecret | quote }}
+            defaultMode: 0400
+        {{- if $c.fenced }}
+        - name: master-key
+          emptyDir: {medium: Memory}
+        {{- end }}
+        {{- end }}
+        {{- if and $c.buildServicesPassword $c.fenced }}
+        - name: build-services-password
+          emptyDir: {medium: Memory}
+        {{- end }}
+        {{- if $c.buildServicesPassword }}
+        - name: {{ if $c.fenced }}build-services-password-src{{ else }}build-services-password{{ end }}
+          secret:
+            secretName: {{ $root.Values.credentials.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ $root.Values.credentials.buildServicesPasswordKey | quote }}
+                path: password
+        {{- end }}
+        {{- range $c.emptyDirs }}
+        - name: {{ .name }}
+          emptyDir:
+            {{- if .medium }}
+            medium: {{ .medium }}
+            {{- end }}
+            {{- if .sizeLimit }}
+            sizeLimit: {{ .sizeLimit }}
+            {{- end }}
+        {{- end }}
+        {{- with $c.persistence }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $fullname }}-data
+        {{- end }}
+        {{- with $c.configMap }}
+        - name: config
+          configMap:
+            name: {{ include "boss.fullname" $root }}-{{ .name }}
+            {{- with .items }}
+            items:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+        {{- end }}
+        {{- include "boss.sharedVolumes" (dict "root" $root "names" ($c.sharedVolumes | default list)) | trim | nindent 8 }}
+{{- if $c.ports }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "boss.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $c.name }}
+spec:
+  type: ClusterIP
+  ports:
+    {{- range $c.ports }}
+    - name: {{ .name }}
+      port: {{ .port }}
+      targetPort: {{ .name }}
+      protocol: TCP
+    {{- end }}
+  selector:
+    {{- include "boss.selectorLabels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $c.name }}
+{{- end }}
+{{- with $c.persistence }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $fullname }}-data
+  labels:
+    {{- include "boss.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $c.name }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $root.Values.sharedVolumes.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .size }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /* The shared volumes any enabled pod mounts (the api and the worker always run). */ -}}
+{{- $used := concat (.Values.apiSharedVolumes | default list) (.Values.workerSharedVolumes | default list) }}
+{{- range $key, $c := .Values.components }}
+{{- if $c.enabled }}
+{{- $used = concat $used ($c.sharedVolumes | default list) }}
+{{- end }}
+{{- end }}
+{{- range $name := ($used | uniq | sortAlpha) }}
+{{- $vol := get $root.Values.sharedVolumes.volumes $name }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "boss.fullname" $root }}-{{ $name | kebabcase }}
+  labels:
+    {{- include "boss.labels" $root | nindent 4 }}
+    boss.ai/shared-volume: {{ $name | kebabcase }}
+spec:
+  accessModes: [{{ $root.Values.sharedVolumes.accessMode }}]
+  {{- with $root.Values.sharedVolumes.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $vol.size }}
+{{- end }}

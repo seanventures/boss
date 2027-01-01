@@ -18,7 +18,8 @@ does not do is said plainly. **BOSS holds no security certification** (no SOC 2,
 | [SUPPORT_AND_SLA.md](SUPPORT_AND_SLA.md) | **Draft** support model with the decisions still open |
 | [SSO.md](SSO.md) | Single sign-on (OIDC + SAML): group → role mapping, JIT provisioning and deprovisioning, the Owner break-glass |
 | [AUDIT-EXPORT.md](AUDIT-EXPORT.md) | The audit trail as JSON/CSV, the signed evidence bundle and its offline verifier, the org data-residency tag |
-| [AIR-GAPPED-INSTALL.md](AIR-GAPPED-INSTALL.md) | Running BOSS with no outbound internet: mirrors, local models, what breaks |
+| [AIR-GAPPED-INSTALL.md](AIR-GAPPED-INSTALL.md) | Running BOSS with no outbound internet: mirrors or an image bundle (`deploy/airgap/`), local models, what breaks |
+| [Reference deployments](../deploy/README.md) | Single VM, Kubernetes (Helm chart) and air-gapped, with 8/16/32 GB sizing and what each has been validated on |
 
 To run partner config onboarding on your own API gateway, follow
 [Onboard partner configs on your own API gateway](../community/ONBOARD_PARTNER_CONFIGS.md).
