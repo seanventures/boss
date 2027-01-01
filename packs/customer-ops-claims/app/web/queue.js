@@ -6,7 +6,7 @@ const BAND_TONE = { low: "plain", medium: "warn", high: "bad" };
 export async function renderQueue(ctx, filters = {}) {
   const state = { queue: filters.queue || "", mine: !!filters.mine, closed: !!filters.closed };
   const root = h("section", { class: "stack" });
-  const list = h("div", { class: "queue-list", "aria-live": "polite" });
+  const list = h("div", { class: "queue-list scroll-x", "aria-live": "polite" });
 
   const load = async () => {
     const params = new URLSearchParams();
