@@ -10,17 +10,20 @@ the deployment decides how it trusts that (tests pass their own). No resolver an
     GET  /attestations/inbox          what the caller has to attest, review or chase
     POST /attestations/{id}/submit    sign: statement + evidence links          (the owner)
     POST /attestations/{id}/review    approve or return                          (a checker)
+    POST /attestations/{id}/close     close an exception with the fix's evidence (a checker or
+                                      the lead who did not raise it)
     POST /schedule/run                open due attestations, then escalate        (admin/lead)
     GET  /gaps                        the gap list (feat/p3-gaps)
     GET  /report                      the report as JSON (filters: regulation, version, status)
     GET  /report.pdf                  the same report as a PDF
+    GET  /report.csv                  the same report as CSV (formula-safe)
     GET  /audit                       the hash-chained attestation audit log   (admin/lead/auditor)
 """
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Literal, Optional
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
@@ -33,7 +36,8 @@ from .interface import RegisterSource, control_of
 PREFIX = "/v1/packs/reg-change"
 AUDITOR_ROLE = "auditor"
 _STATUS = {"not_allowed": 403, "not_owner": 403, "not_checker": 403, "four_eyes": 403,
-           "not_found": 404, "unknown_control": 404, "not_open": 409, "not_pending": 409}
+           "self_closure": 403, "not_found": 404, "unknown_control": 404, "not_open": 409,
+           "not_pending": 409, "not_an_exception": 409}
 
 
 @dataclass
@@ -45,6 +49,12 @@ class PackState:
 
 class SubmitBody(BaseModel):
     statement: str = Field(max_length=8000)
+    evidence_links: list[str] = Field(default_factory=list, max_length=50)
+    outcome: Literal["effective", "exception"] = "effective"
+
+
+class CloseBody(BaseModel):
+    note: str = Field(max_length=2000)
     evidence_links: list[str] = Field(default_factory=list, max_length=50)
 
 
@@ -149,7 +159,8 @@ def build_router(state: PackState, resolve_actor: Callable[[Request], Optional[A
     def submit(attestation_id: str, body: SubmitBody, who: Actor = Depends(actor)) -> dict[str, Any]:
         try:
             item = svc.submit(attestation_id, statement=body.statement,
-                              evidence_links=body.evidence_links, signer=who, now=state.clock())
+                              evidence_links=body.evidence_links, signer=who, now=state.clock(),
+                              outcome=body.outcome)
         except AttestationRefused as exc:
             raise _refusal(exc) from None
         return item.as_dict()
@@ -159,6 +170,15 @@ def build_router(state: PackState, resolve_actor: Callable[[Request], Optional[A
         try:
             item = svc.review(attestation_id, checker=who, approve=body.approve, note=body.note,
                               now=state.clock())
+        except AttestationRefused as exc:
+            raise _refusal(exc) from None
+        return item.as_dict()
+
+    @router.post("/attestations/{attestation_id}/close")
+    def close(attestation_id: str, body: CloseBody, who: Actor = Depends(actor)) -> dict[str, Any]:
+        try:
+            item = svc.close_exception(attestation_id, closer=who, note=body.note,
+                                       evidence_links=body.evidence_links, now=state.clock())
         except AttestationRefused as exc:
             raise _refusal(exc) from None
         return item.as_dict()
@@ -204,6 +224,13 @@ def build_router(state: PackState, resolve_actor: Callable[[Request], Optional[A
         return Response(report_mod.to_pdf(rep), media_type="application/pdf",
                         headers={"X-Content-SHA256": rep["content_sha256"],
                                  "Content-Disposition": 'attachment; filename="attestation-report.pdf"'})
+
+    @router.get("/report.csv")
+    def report_csv(request: Request, who: Actor = Depends(actor)) -> Response:
+        rep = _report(request, who, "csv")
+        return Response(report_mod.to_csv(rep), media_type="text/csv; charset=utf-8",
+                        headers={"X-Content-SHA256": rep["content_sha256"],
+                                 "Content-Disposition": 'attachment; filename="attestation-report.csv"'})
 
     @router.get("/audit")
     def audit(who: Actor = Depends(actor)) -> dict[str, Any]:

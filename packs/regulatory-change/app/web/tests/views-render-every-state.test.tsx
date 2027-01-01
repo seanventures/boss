@@ -105,7 +105,8 @@ describe("the report", () => {
     await type(el.querySelector("select")!, "SYN-OPRES");
     const links = [...el.querySelectorAll("a[download]")].map((a) => a.getAttribute("href"));
     expect(links).toEqual(["/v1/packs/reg-change/report?regulation=SYN-OPRES&download=1",
-      "/v1/packs/reg-change/report.pdf?regulation=SYN-OPRES"]);
+      "/v1/packs/reg-change/report.pdf?regulation=SYN-OPRES",
+      "/v1/packs/reg-change/report.csv?regulation=SYN-OPRES"]);
     expect(el.querySelectorAll(".ra-report-row").length).toBe(4);
   });
 });
@@ -136,9 +137,41 @@ describe("the inbox", () => {
     expect(submit).not.toHaveBeenCalled();
     await click(el.querySelector("input[type=checkbox]")!);
     await click(button(el, /Sign attestation/));
-    expect(submit).toHaveBeenCalledWith(expect.stringMatching(/^att_/), "Retention held all period.", ["ev-500-a"]);
+    expect(submit).toHaveBeenCalledWith(expect.stringMatching(/^att_/), "Retention held all period.", ["ev-500-a"], "effective");
     expect(el.querySelector("[role=status].ra-ok")?.textContent).toContain("ctl-500 attested");
     expect(el.textContent).toContain("Nothing waiting on you");
+  });
+
+  it("an exception needs no evidence, and someone else closes it with the fix's evidence", async () => {
+    const api = mockRegApi("owner-3");
+    const el = await mount(<AttestationInbox api={api} onOpenControl={noop} today={TODAY} />);
+    await click(el.querySelectorAll("input[type=radio]")[1]);
+    await type(el.querySelector("textarea")!, "The retention job failed in November.");
+    await click(button(el, "Raise exception"));
+    expect(el.textContent).toContain("exception raised; the compliance lead is told");
+    const id = (await api.control("ctl-500")).history[0].id;
+    await expect(api.closeException(id, "fixed", ["ev-500-a"])).rejects.toThrow(/cannot close it/);
+  });
+
+  it("the close form asks for a note and evidence", async () => {
+    const base = mockRegApi("lead-1");
+    const inbox = await base.inbox();
+    const item = { ...inbox.items[0], why: "close_exception" as const,
+      attestation: { ...inbox.items[0].attestation, status: "exception" as const, exception_raised_by: "owner-2", statement: "Sign-off skipped." } };
+    const closeException = vi.fn(async () => ({ ...item.attestation, status: "attested" as const }));
+    const api = { ...base, inbox: async () => ({ ...inbox, items: [item] }), closeException };
+    const el = await mount(<AttestationInbox api={api} onOpenControl={noop} today={TODAY} />);
+    expect(el.textContent).toContain("Exception to close");
+    expect(a11yProblems(el)).toEqual([]);
+    await click(button(el, "Close exception"));
+    expect(el.querySelector("[role=alert]")?.textContent).toContain("how the control was fixed");
+    const [note, links] = [...el.querySelectorAll("textarea")];
+    await type(note, "Committee met; tolerance signed.");
+    await click(button(el, "Close exception"));
+    expect(el.querySelector("[role=alert]")?.textContent).toContain("evidence of the fix");
+    await type(links, "ev-200-a");
+    await click(button(el, "Close exception"));
+    expect(closeException).toHaveBeenCalledWith(item.attestation.id, "Committee met; tolerance signed.", ["ev-200-a"]);
   });
 
   it("shows the server's refusal of an unsafe link", async () => {

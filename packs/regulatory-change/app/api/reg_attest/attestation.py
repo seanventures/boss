@@ -4,6 +4,12 @@ evidence, maker-checker where the overlay says so, and escalation of overdue att
     open ──submit──► attested                       (no maker-checker for this control)
     open ──submit──► pending_review ──approve──► attested
                                     └─return───► returned ──submit──► pending_review ...
+    open ──submit(outcome=exception)──► exception ──close_exception──► attested
+
+An EXCEPTION is the owner attesting that the control did NOT operate as designed (ported from the
+duplicate stream PR #686). It never satisfies the period: the compliance lead is told at once, it
+keeps escalating, and only someone else holding the checker role or the lead role closes it, with
+the evidence of the fix (the person who raised it cannot close it).
 
 Rules held here (every refusal is audited as `attestation.refused` and raised with its reason):
   * only the assigned owner signs; a statement is always required; at least
@@ -33,8 +39,9 @@ from .config import AttestationConfig
 from .interface import Directory, RegisterSource, control_of
 
 SYSTEM_ACTOR = "system:attestation-scheduler"
-STATUSES = ("open", "pending_review", "returned", "attested")
-OPEN_STATUSES = ("open", "pending_review", "returned")
+STATUSES = ("open", "pending_review", "returned", "exception", "attested")
+OPEN_STATUSES = ("open", "pending_review", "returned", "exception")
+OUTCOMES = ("effective", "exception")
 _LINK = re.compile(r"^(https://[^\s<>\"']+|boss://[A-Za-z0-9._/:-]+)$")
 
 
@@ -97,12 +104,19 @@ class Attestation:
     escalation_level: int = 0
     escalations: tuple[Escalation, ...] = ()
     opened_at: Optional[str] = None
+    outcome: str = "effective"
+    exception_raised_by: Optional[str] = None
+    exception_closed_by: Optional[str] = None
+    exception_closed_at: Optional[str] = None
+    closure_note: str = ""
+    closure_evidence: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         out = asdict(self)
         for k in ("period_start", "period_end", "due"):
             out[k] = getattr(self, k).isoformat()
         out["evidence_links"] = list(self.evidence_links)
+        out["closure_evidence"] = list(self.closure_evidence)
         out["escalations"] = [dict(asdict(e), recipients=list(e.recipients)) for e in self.escalations]
         return out
 
@@ -115,11 +129,13 @@ class AttestationRefused(Exception):
 
 
 def payload_digest(*, control_id: str, period: str, statement: str, evidence_links: Sequence[str],
-                   signer_id: str, signed_at: str) -> str:
+                   signer_id: str, signed_at: str, outcome: str = "effective") -> str:
     """What the signer signed: a SHA-256 over the canonical statement payload. The report carries
     it; the signed evidence bundle (Ed25519 over its manifest) covers the report."""
     body = {"control_id": control_id, "period": period, "statement": statement,
             "evidence_links": sorted(evidence_links), "signer_id": signer_id, "signed_at": signed_at}
+    if outcome != "effective":  # an effective attestation's digest is unchanged by the field
+        body["outcome"] = outcome
     return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":"),
                                      ensure_ascii=False).encode("utf-8")).hexdigest()
 
@@ -190,8 +206,11 @@ class AttestationService:
     # ---- signing and review ---------------------------------------------------------------------
 
     def submit(self, attestation_id: str, *, statement: str, evidence_links: Sequence[str],
-               signer: Actor, now: datetime) -> Attestation:
+               signer: Actor, now: datetime, outcome: str = "effective") -> Attestation:
         item = self._get(attestation_id, signer, now)
+        if outcome not in OUTCOMES:
+            self._refuse("bad_outcome", "the outcome is effective or exception", signer,
+                         "attestation", item.id, now)
         if item.status not in ("open", "returned"):
             self._refuse("not_open", f"this attestation is {item.status}", signer, "attestation",
                          item.id, now)
@@ -212,21 +231,81 @@ class AttestationService:
             self._refuse("bad_evidence_link", "evidence must be an evidence id of this control, an "
                          f"https:// link or a boss:// reference: {bad[0][:80]}", signer,
                          "attestation", item.id, now)
-        if len(links) < self.cfg.min_evidence:
+        # An exception describes a failure: its statement is the record, evidence is optional.
+        if outcome == "effective" and len(links) < self.cfg.min_evidence:
             self._refuse("needs_evidence", f"attach at least {self.cfg.min_evidence} evidence "
                          "link(s)", signer, "attestation", item.id, now)
         signed_at = now.isoformat()
         digest = payload_digest(control_id=item.control_id, period=item.period, statement=statement,
-                                evidence_links=links, signer_id=signer.id, signed_at=signed_at)
-        status = "pending_review" if item.maker_checker else "attested"
+                                evidence_links=links, signer_id=signer.id, signed_at=signed_at,
+                                outcome=outcome)
+        if outcome == "exception":
+            status = "exception"
+        else:
+            status = "pending_review" if item.maker_checker else "attested"
         item = replace(item, status=status, statement=statement, evidence_links=links,
                        signer_id=signer.id, signed_at=signed_at, payload_sha256=digest,
-                       checker_id=None, reviewed_at=None, review_note="")
+                       checker_id=None, reviewed_at=None, review_note="", outcome=outcome,
+                       exception_raised_by=signer.id if outcome == "exception" else None)
         self._items[item.id] = item
         self.audit.emit("attestation.submitted", actor_id=signer.id, object_type="attestation",
                         object_id=item.id, at=now,
                         details={"control_id": item.control_id, "period": item.period,
                                  "status": status, "payload_sha256": digest,
+                                 "evidence_links": list(links), "outcome": outcome})
+        if outcome == "exception":
+            self._exception_raised(item, now)
+        return item
+
+    def _exception_raised(self, item: Attestation, now: datetime) -> None:
+        to = tuple(self.directory.users_with_role(self.cfg.compliance_lead_role)) or (SYSTEM_ACTOR,)
+        for rid in to:
+            self.notifier.send(Notification(
+                rid, item.id, schedule.LEVEL_LEAD,
+                f"Control exception: {item.control_id} {item.period}",
+                f"{self.directory.display_name(item.owner_id)} attested that {item.control_id} did "
+                f"not operate as designed in {item.period}."))
+        self.audit.emit("attestation.exception_raised", actor_id=item.owner_id,
+                        object_type="attestation", object_id=item.id, at=now,
+                        details={"control_id": item.control_id, "period": item.period,
+                                 "recipients": list(to)})
+
+    def close_exception(self, attestation_id: str, *, closer: Actor, note: str,
+                        evidence_links: Sequence[str], now: datetime) -> Attestation:
+        """Close an exception once the control is fixed: a checker or the compliance lead who did
+        not raise it, with a note and the evidence of the fix (the overlay's minimum)."""
+        item = self._get(attestation_id, closer, now)
+        if item.status != "exception":
+            self._refuse("not_an_exception", f"this attestation is {item.status}", closer,
+                         "attestation", item.id, now)
+        if closer.id == item.exception_raised_by:
+            self._refuse("self_closure", "the person who raised an exception cannot close it",
+                         closer, "attestation", item.id, now)
+        if not (closer.has(self.cfg.checker_role) or closer.has(self.cfg.compliance_lead_role)):
+            self._refuse("not_checker", f"closing needs the {self.cfg.checker_role} or "
+                         f"{self.cfg.compliance_lead_role} role", closer, "attestation", item.id, now)
+        note = (note or "").strip()
+        if not note:
+            self._refuse("needs_reason", "say how the control was fixed", closer, "attestation",
+                         item.id, now)
+        links = tuple(dict.fromkeys(s.strip() for s in evidence_links if s and s.strip()))
+        known = {e.id for e in self.register.evidence(item.control_id)}
+        bad = [s for s in links if s not in known and not _LINK.match(s)]
+        if bad:
+            self._refuse("bad_evidence_link", "evidence must be an evidence id of this control, an "
+                         f"https:// link or a boss:// reference: {bad[0][:80]}", closer,
+                         "attestation", item.id, now)
+        if len(links) < max(1, self.cfg.min_evidence):
+            self._refuse("needs_evidence", "attach the evidence of the fix", closer, "attestation",
+                         item.id, now)
+        item = replace(item, status="attested", exception_closed_by=closer.id,
+                       exception_closed_at=now.isoformat(), closure_note=note,
+                       closure_evidence=links)
+        self._items[item.id] = item
+        self.audit.emit("attestation.exception_closed", actor_id=closer.id,
+                        object_type="attestation", object_id=item.id, at=now,
+                        details={"control_id": item.control_id, "period": item.period,
+                                 "raised_by": item.exception_raised_by, "note": note,
                                  "evidence_links": list(links)})
         return item
 
@@ -336,6 +415,9 @@ class AttestationService:
             elif (item.status == "pending_review" and actor.has(self.cfg.checker_role)
                   and actor.id != item.signer_id):
                 why = "review"
+            elif (item.status == "exception" and actor.id != item.exception_raised_by
+                  and (actor.has(self.cfg.checker_role) or actor.has(self.cfg.compliance_lead_role))):
+                why = "close_exception"
             elif any(actor.id in e.recipients for e in item.escalations if e.level > 1):
                 why = "escalated"
             if why:

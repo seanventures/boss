@@ -28,11 +28,12 @@
       "evidence_links": [
        "ev-100-a"
       ],
+      "outcome": "effective",
       "payload_sha256": "8ead6444dfe50a5a628041cc823cdb3331ab9ca8a9ba12f221c13e161caed477",
       "period": "2026-Q4",
       "status": "attested"
      },
-     "hash": "24fb3ffc4136102205cfcefe136e4fe3da26018cf35cd8175bfe768ecd376075",
+     "hash": "1cb1c3866eb8fb504ce08f0cecd07e8701f8d6072dd42c54a7e4184278156486",
      "object_id": "att_0000000000000001",
      "object_type": "attestation",
      "prev_hash": "0f6c2bab7d7b6de05965bf7e2c51b587256e45060a9eb7aadf2c1625c80ba7bf",
@@ -51,6 +52,8 @@
    },
    "current": {
     "checker_id": null,
+    "closure_evidence": [],
+    "closure_note": "",
     "control_id": "ctl-100",
     "due": "2027-01-15",
     "escalation_level": 0,
@@ -58,9 +61,13 @@
     "evidence_links": [
      "ev-100-a"
     ],
+    "exception_closed_at": null,
+    "exception_closed_by": null,
+    "exception_raised_by": null,
     "id": "att_0000000000000001",
     "maker_checker": false,
     "opened_at": "2027-01-05T09:00:00+00:00",
+    "outcome": "effective",
     "owner_id": "owner-1",
     "payload_sha256": "8ead6444dfe50a5a628041cc823cdb3331ab9ca8a9ba12f221c13e161caed477",
     "period": "2026-Q4",
@@ -91,6 +98,8 @@
    "history": [
     {
      "checker_id": null,
+     "closure_evidence": [],
+     "closure_note": "",
      "control_id": "ctl-100",
      "due": "2027-01-15",
      "escalation_level": 0,
@@ -98,9 +107,13 @@
      "evidence_links": [
       "ev-100-a"
      ],
+     "exception_closed_at": null,
+     "exception_closed_by": null,
+     "exception_raised_by": null,
      "id": "att_0000000000000001",
      "maker_checker": false,
      "opened_at": "2027-01-05T09:00:00+00:00",
+     "outcome": "effective",
      "owner_id": "owner-1",
      "payload_sha256": "8ead6444dfe50a5a628041cc823cdb3331ab9ca8a9ba12f221c13e161caed477",
      "period": "2026-Q4",
@@ -173,10 +186,10 @@
       ],
       "status": "open"
      },
-     "hash": "f31f44dfc74d6a1171025d41fda691b5ac55cff10a64c9f5bbdaf67b6dd01f80",
+     "hash": "17337844ccc32a5dc15c535731783152569a45a64e5870c3ae10eaeda2297a04",
      "object_id": "att_0000000000000002",
      "object_type": "attestation",
-     "prev_hash": "bbca358e5b1592dd45d90c2b1398aa4098c9d783dc43ca49e7859bb4db4c24f2",
+     "prev_hash": "3d28c657e465848f632b8dc11a2d08e77d656576996abf9512bbbb29af911423",
      "seq": 11,
      "ts": "2027-01-30T09:00:00+00:00"
     },
@@ -192,10 +205,10 @@
       ],
       "status": "open"
      },
-     "hash": "cd180e81ba4d4be3b489305d32b422c4435171ae0d556c75a62515f7b134dc5e",
+     "hash": "3fa6ff79e2d03a2c23e5db0f179485009517ddf00a7def3829f6ada9b4c323f5",
      "object_id": "att_0000000000000002",
      "object_type": "attestation",
-     "prev_hash": "f31f44dfc74d6a1171025d41fda691b5ac55cff10a64c9f5bbdaf67b6dd01f80",
+     "prev_hash": "17337844ccc32a5dc15c535731783152569a45a64e5870c3ae10eaeda2297a04",
      "seq": 12,
      "ts": "2027-01-30T09:00:00+00:00"
     },
@@ -211,10 +224,10 @@
       ],
       "status": "open"
      },
-     "hash": "e57a97602cf26ed226afd74b6f3feed84ce3900a647ed8666cc951f24a032383",
+     "hash": "c42cde62f570e949ee1d03fa8078c8ddaabe177bdd94de912cbb142a6ff16d88",
      "object_id": "att_0000000000000002",
      "object_type": "attestation",
-     "prev_hash": "cd180e81ba4d4be3b489305d32b422c4435171ae0d556c75a62515f7b134dc5e",
+     "prev_hash": "3fa6ff79e2d03a2c23e5db0f179485009517ddf00a7def3829f6ada9b4c323f5",
      "seq": 13,
      "ts": "2027-01-30T09:00:00+00:00"
     }
@@ -230,6 +243,8 @@
    },
    "current": {
     "checker_id": null,
+    "closure_evidence": [],
+    "closure_note": "",
     "control_id": "ctl-200",
     "due": "2027-01-15",
     "escalation_level": 3,
@@ -257,9 +272,13 @@
      }
     ],
     "evidence_links": [],
+    "exception_closed_at": null,
+    "exception_closed_by": null,
+    "exception_raised_by": null,
     "id": "att_0000000000000002",
     "maker_checker": true,
     "opened_at": "2027-01-05T09:00:00+00:00",
+    "outcome": "effective",
     "owner_id": "owner-2",
     "payload_sha256": null,
     "period": "2026-Q4",
@@ -290,6 +309,8 @@
    "history": [
     {
      "checker_id": null,
+     "closure_evidence": [],
+     "closure_note": "",
      "control_id": "ctl-200",
      "due": "2027-01-15",
      "escalation_level": 3,
@@ -317,9 +338,13 @@
       }
      ],
      "evidence_links": [],
+     "exception_closed_at": null,
+     "exception_closed_by": null,
+     "exception_raised_by": null,
      "id": "att_0000000000000002",
      "maker_checker": true,
      "opened_at": "2027-01-05T09:00:00+00:00",
+     "outcome": "effective",
      "owner_id": "owner-2",
      "payload_sha256": null,
      "period": "2026-Q4",
@@ -389,14 +414,15 @@
        "ev-300-a",
        "ev-300-b"
       ],
+      "outcome": "effective",
       "payload_sha256": "f5c3e3a287d38dd068ff0286b6bdb2884cfe73152b86760d85f8aab77ac0f09b",
       "period": "2026-Q4",
       "status": "pending_review"
      },
-     "hash": "bbca358e5b1592dd45d90c2b1398aa4098c9d783dc43ca49e7859bb4db4c24f2",
+     "hash": "3d28c657e465848f632b8dc11a2d08e77d656576996abf9512bbbb29af911423",
      "object_id": "att_0000000000000003",
      "object_type": "attestation",
-     "prev_hash": "24fb3ffc4136102205cfcefe136e4fe3da26018cf35cd8175bfe768ecd376075",
+     "prev_hash": "1cb1c3866eb8fb504ce08f0cecd07e8701f8d6072dd42c54a7e4184278156486",
      "seq": 10,
      "ts": "2027-01-05T09:00:00+00:00"
     },
@@ -413,10 +439,10 @@
       ],
       "status": "pending_review"
      },
-     "hash": "dc40a7b64f9b29aa876cf6ac27cdbf7fd35c437cac25bd2ac01fd1b6e49fd202",
+     "hash": "186cac0e443d92206f569ec0620cd47cb8dbbd46f5c0eca78964abb7f5d49aef",
      "object_id": "att_0000000000000003",
      "object_type": "attestation",
-     "prev_hash": "e57a97602cf26ed226afd74b6f3feed84ce3900a647ed8666cc951f24a032383",
+     "prev_hash": "c42cde62f570e949ee1d03fa8078c8ddaabe177bdd94de912cbb142a6ff16d88",
      "seq": 14,
      "ts": "2027-01-30T09:00:00+00:00"
     },
@@ -432,10 +458,10 @@
       ],
       "status": "pending_review"
      },
-     "hash": "c6232f998f0dc975295a853a4d29d2ce883c782babb2e69af246a07ede3c14d8",
+     "hash": "5545c60c41f5988f6d7eb6b0094bd186bbe639c9ad8c7349cbe353a6d5fdae46",
      "object_id": "att_0000000000000003",
      "object_type": "attestation",
-     "prev_hash": "dc40a7b64f9b29aa876cf6ac27cdbf7fd35c437cac25bd2ac01fd1b6e49fd202",
+     "prev_hash": "186cac0e443d92206f569ec0620cd47cb8dbbd46f5c0eca78964abb7f5d49aef",
      "seq": 15,
      "ts": "2027-01-30T09:00:00+00:00"
     },
@@ -451,10 +477,10 @@
       ],
       "status": "pending_review"
      },
-     "hash": "c87f8f2a75f8433838ddf18abb35605c9c76e697611c7143c035d4ffc307ed51",
+     "hash": "4f640d5edee8564d7b1564eb7331053760b026fd5887a73631d6f50a2bc65012",
      "object_id": "att_0000000000000003",
      "object_type": "attestation",
-     "prev_hash": "c6232f998f0dc975295a853a4d29d2ce883c782babb2e69af246a07ede3c14d8",
+     "prev_hash": "5545c60c41f5988f6d7eb6b0094bd186bbe639c9ad8c7349cbe353a6d5fdae46",
      "seq": 16,
      "ts": "2027-01-30T09:00:00+00:00"
     }
@@ -470,6 +496,8 @@
    },
    "current": {
     "checker_id": null,
+    "closure_evidence": [],
+    "closure_note": "",
     "control_id": "ctl-300",
     "due": "2027-01-15",
     "escalation_level": 3,
@@ -501,9 +529,13 @@
      "ev-300-a",
      "ev-300-b"
     ],
+    "exception_closed_at": null,
+    "exception_closed_by": null,
+    "exception_raised_by": null,
     "id": "att_0000000000000003",
     "maker_checker": true,
     "opened_at": "2027-01-05T09:00:00+00:00",
+    "outcome": "effective",
     "owner_id": "owner-1",
     "payload_sha256": "f5c3e3a287d38dd068ff0286b6bdb2884cfe73152b86760d85f8aab77ac0f09b",
     "period": "2026-Q4",
@@ -560,6 +592,8 @@
    "history": [
     {
      "checker_id": null,
+     "closure_evidence": [],
+     "closure_note": "",
      "control_id": "ctl-300",
      "due": "2027-01-15",
      "escalation_level": 3,
@@ -591,9 +625,13 @@
       "ev-300-a",
       "ev-300-b"
      ],
+     "exception_closed_at": null,
+     "exception_closed_by": null,
+     "exception_raised_by": null,
      "id": "att_0000000000000003",
      "maker_checker": true,
      "opened_at": "2027-01-05T09:00:00+00:00",
+     "outcome": "effective",
      "owner_id": "owner-1",
      "payload_sha256": "f5c3e3a287d38dd068ff0286b6bdb2884cfe73152b86760d85f8aab77ac0f09b",
      "period": "2026-Q4",
@@ -666,10 +704,10 @@
       ],
       "status": "open"
      },
-     "hash": "1fc492d8381604b6e5c26095b4becb59371f5a0c5dd2a59f45e999a6fe55b6ec",
+     "hash": "165a997e7bbb38685c7a5265098f1dc74310c1ad87882d5ca869fb7aadddefa9",
      "object_id": "att_0000000000000004",
      "object_type": "attestation",
-     "prev_hash": "c87f8f2a75f8433838ddf18abb35605c9c76e697611c7143c035d4ffc307ed51",
+     "prev_hash": "4f640d5edee8564d7b1564eb7331053760b026fd5887a73631d6f50a2bc65012",
      "seq": 17,
      "ts": "2027-01-30T09:00:00+00:00"
     },
@@ -685,10 +723,10 @@
       ],
       "status": "open"
      },
-     "hash": "f340488af6d328a325b7bb46eb09b57c8e2188b5c1f5d1d186fa1f97f0e2244c",
+     "hash": "ece05e0a8f6aae6d32714c828bce435d06caa2308d6708e22f5cedbf3065acd9",
      "object_id": "att_0000000000000004",
      "object_type": "attestation",
-     "prev_hash": "1fc492d8381604b6e5c26095b4becb59371f5a0c5dd2a59f45e999a6fe55b6ec",
+     "prev_hash": "165a997e7bbb38685c7a5265098f1dc74310c1ad87882d5ca869fb7aadddefa9",
      "seq": 18,
      "ts": "2027-01-30T09:00:00+00:00"
     },
@@ -704,10 +742,10 @@
       ],
       "status": "open"
      },
-     "hash": "777106eb084500762ce2ca8861f0d4feb43cfae18b3f27729d631fca35b3fed5",
+     "hash": "6d9f36b816cc1fde7d326360165f2c329a51d2f1977f96f0c0711e8e6f8aba53",
      "object_id": "att_0000000000000004",
      "object_type": "attestation",
-     "prev_hash": "f340488af6d328a325b7bb46eb09b57c8e2188b5c1f5d1d186fa1f97f0e2244c",
+     "prev_hash": "ece05e0a8f6aae6d32714c828bce435d06caa2308d6708e22f5cedbf3065acd9",
      "seq": 19,
      "ts": "2027-01-30T09:00:00+00:00"
     }
@@ -723,6 +761,8 @@
    },
    "current": {
     "checker_id": null,
+    "closure_evidence": [],
+    "closure_note": "",
     "control_id": "ctl-500",
     "due": "2027-01-15",
     "escalation_level": 3,
@@ -750,9 +790,13 @@
      }
     ],
     "evidence_links": [],
+    "exception_closed_at": null,
+    "exception_closed_by": null,
+    "exception_raised_by": null,
     "id": "att_0000000000000004",
     "maker_checker": false,
     "opened_at": "2027-01-05T09:00:00+00:00",
+    "outcome": "effective",
     "owner_id": "owner-3",
     "payload_sha256": null,
     "period": "2026-H2",
@@ -783,6 +827,8 @@
    "history": [
     {
      "checker_id": null,
+     "closure_evidence": [],
+     "closure_note": "",
      "control_id": "ctl-500",
      "due": "2027-01-15",
      "escalation_level": 3,
@@ -810,9 +856,13 @@
       }
      ],
      "evidence_links": [],
+     "exception_closed_at": null,
+     "exception_closed_by": null,
+     "exception_raised_by": null,
      "id": "att_0000000000000004",
      "maker_checker": false,
      "opened_at": "2027-01-05T09:00:00+00:00",
+     "outcome": "effective",
      "owner_id": "owner-3",
      "payload_sha256": null,
      "period": "2026-H2",
@@ -908,6 +958,8 @@
     {
      "attestation": {
       "checker_id": null,
+      "closure_evidence": [],
+      "closure_note": "",
       "control_id": "ctl-200",
       "due": "2027-01-15",
       "escalation_level": 3,
@@ -935,9 +987,13 @@
        }
       ],
       "evidence_links": [],
+      "exception_closed_at": null,
+      "exception_closed_by": null,
+      "exception_raised_by": null,
       "id": "att_0000000000000002",
       "maker_checker": true,
       "opened_at": "2027-01-05T09:00:00+00:00",
+      "outcome": "effective",
       "owner_id": "owner-2",
       "payload_sha256": null,
       "period": "2026-Q4",
@@ -977,6 +1033,8 @@
     {
      "attestation": {
       "checker_id": null,
+      "closure_evidence": [],
+      "closure_note": "",
       "control_id": "ctl-300",
       "due": "2027-01-15",
       "escalation_level": 3,
@@ -1008,9 +1066,13 @@
        "ev-300-a",
        "ev-300-b"
       ],
+      "exception_closed_at": null,
+      "exception_closed_by": null,
+      "exception_raised_by": null,
       "id": "att_0000000000000003",
       "maker_checker": true,
       "opened_at": "2027-01-05T09:00:00+00:00",
+      "outcome": "effective",
       "owner_id": "owner-1",
       "payload_sha256": "f5c3e3a287d38dd068ff0286b6bdb2884cfe73152b86760d85f8aab77ac0f09b",
       "period": "2026-Q4",
@@ -1062,6 +1124,8 @@
     {
      "attestation": {
       "checker_id": null,
+      "closure_evidence": [],
+      "closure_note": "",
       "control_id": "ctl-500",
       "due": "2027-01-15",
       "escalation_level": 3,
@@ -1089,9 +1153,13 @@
        }
       ],
       "evidence_links": [],
+      "exception_closed_at": null,
+      "exception_closed_by": null,
+      "exception_raised_by": null,
       "id": "att_0000000000000004",
       "maker_checker": false,
       "opened_at": "2027-01-05T09:00:00+00:00",
+      "outcome": "effective",
       "owner_id": "owner-3",
       "payload_sha256": null,
       "period": "2026-H2",
@@ -1140,6 +1208,8 @@
     {
      "attestation": {
       "checker_id": null,
+      "closure_evidence": [],
+      "closure_note": "",
       "control_id": "ctl-200",
       "due": "2027-01-15",
       "escalation_level": 3,
@@ -1167,9 +1237,13 @@
        }
       ],
       "evidence_links": [],
+      "exception_closed_at": null,
+      "exception_closed_by": null,
+      "exception_raised_by": null,
       "id": "att_0000000000000002",
       "maker_checker": true,
       "opened_at": "2027-01-05T09:00:00+00:00",
+      "outcome": "effective",
       "owner_id": "owner-2",
       "payload_sha256": null,
       "period": "2026-Q4",
@@ -1209,6 +1283,8 @@
     {
      "attestation": {
       "checker_id": null,
+      "closure_evidence": [],
+      "closure_note": "",
       "control_id": "ctl-300",
       "due": "2027-01-15",
       "escalation_level": 3,
@@ -1240,9 +1316,13 @@
        "ev-300-a",
        "ev-300-b"
       ],
+      "exception_closed_at": null,
+      "exception_closed_by": null,
+      "exception_raised_by": null,
       "id": "att_0000000000000003",
       "maker_checker": true,
       "opened_at": "2027-01-05T09:00:00+00:00",
+      "outcome": "effective",
       "owner_id": "owner-1",
       "payload_sha256": "f5c3e3a287d38dd068ff0286b6bdb2884cfe73152b86760d85f8aab77ac0f09b",
       "period": "2026-Q4",
@@ -1299,6 +1379,8 @@
     {
      "attestation": {
       "checker_id": null,
+      "closure_evidence": [],
+      "closure_note": "",
       "control_id": "ctl-500",
       "due": "2027-01-15",
       "escalation_level": 3,
@@ -1326,9 +1408,13 @@
        }
       ],
       "evidence_links": [],
+      "exception_closed_at": null,
+      "exception_closed_by": null,
+      "exception_raised_by": null,
       "id": "att_0000000000000004",
       "maker_checker": false,
       "opened_at": "2027-01-05T09:00:00+00:00",
+      "outcome": "effective",
       "owner_id": "owner-3",
       "payload_sha256": null,
       "period": "2026-H2",
@@ -1373,6 +1459,8 @@
     {
      "attestation": {
       "checker_id": null,
+      "closure_evidence": [],
+      "closure_note": "",
       "control_id": "ctl-300",
       "due": "2027-01-15",
       "escalation_level": 3,
@@ -1404,9 +1492,13 @@
        "ev-300-a",
        "ev-300-b"
       ],
+      "exception_closed_at": null,
+      "exception_closed_by": null,
+      "exception_raised_by": null,
       "id": "att_0000000000000003",
       "maker_checker": true,
       "opened_at": "2027-01-05T09:00:00+00:00",
+      "outcome": "effective",
       "owner_id": "owner-1",
       "payload_sha256": "f5c3e3a287d38dd068ff0286b6bdb2884cfe73152b86760d85f8aab77ac0f09b",
       "period": "2026-Q4",
@@ -1528,6 +1620,8 @@
      {
       "attestation": {
        "checker_id": null,
+       "closure_evidence": [],
+       "closure_note": "",
        "control_id": "ctl-100",
        "due": "2027-01-15",
        "escalation_level": 0,
@@ -1535,9 +1629,13 @@
        "evidence_links": [
         "ev-100-a"
        ],
+       "exception_closed_at": null,
+       "exception_closed_by": null,
+       "exception_raised_by": null,
        "id": "att_0000000000000001",
        "maker_checker": false,
        "opened_at": "2027-01-05T09:00:00+00:00",
+       "outcome": "effective",
        "owner_id": "owner-1",
        "payload_sha256": "8ead6444dfe50a5a628041cc823cdb3331ab9ca8a9ba12f221c13e161caed477",
        "period": "2026-Q4",
@@ -1553,7 +1651,9 @@
       "attestation_history": [
        {
         "checker_id": null,
+        "exception_closed_by": null,
         "id": "att_0000000000000001",
+        "outcome": "effective",
         "payload_sha256": "8ead6444dfe50a5a628041cc823cdb3331ab9ca8a9ba12f221c13e161caed477",
         "period": "2026-Q4",
         "signed_at": "2027-01-05T09:00:00+00:00",
@@ -1617,6 +1717,8 @@
      {
       "attestation": {
        "checker_id": null,
+       "closure_evidence": [],
+       "closure_note": "",
        "control_id": "ctl-200",
        "due": "2027-01-15",
        "escalation_level": 3,
@@ -1644,9 +1746,13 @@
         }
        ],
        "evidence_links": [],
+       "exception_closed_at": null,
+       "exception_closed_by": null,
+       "exception_raised_by": null,
        "id": "att_0000000000000002",
        "maker_checker": true,
        "opened_at": "2027-01-05T09:00:00+00:00",
+       "outcome": "effective",
        "owner_id": "owner-2",
        "payload_sha256": null,
        "period": "2026-Q4",
@@ -1662,7 +1768,9 @@
       "attestation_history": [
        {
         "checker_id": null,
+        "exception_closed_by": null,
         "id": "att_0000000000000002",
+        "outcome": "effective",
         "payload_sha256": null,
         "period": "2026-Q4",
         "signed_at": null,
@@ -1726,6 +1834,8 @@
      {
       "attestation": {
        "checker_id": null,
+       "closure_evidence": [],
+       "closure_note": "",
        "control_id": "ctl-300",
        "due": "2027-01-15",
        "escalation_level": 3,
@@ -1757,9 +1867,13 @@
         "ev-300-a",
         "ev-300-b"
        ],
+       "exception_closed_at": null,
+       "exception_closed_by": null,
+       "exception_raised_by": null,
        "id": "att_0000000000000003",
        "maker_checker": true,
        "opened_at": "2027-01-05T09:00:00+00:00",
+       "outcome": "effective",
        "owner_id": "owner-1",
        "payload_sha256": "f5c3e3a287d38dd068ff0286b6bdb2884cfe73152b86760d85f8aab77ac0f09b",
        "period": "2026-Q4",
@@ -1775,7 +1889,9 @@
       "attestation_history": [
        {
         "checker_id": null,
+        "exception_closed_by": null,
         "id": "att_0000000000000003",
+        "outcome": "effective",
         "payload_sha256": "f5c3e3a287d38dd068ff0286b6bdb2884cfe73152b86760d85f8aab77ac0f09b",
         "period": "2026-Q4",
         "signed_at": "2027-01-05T09:00:00+00:00",
@@ -1891,6 +2007,8 @@
      {
       "attestation": {
        "checker_id": null,
+       "closure_evidence": [],
+       "closure_note": "",
        "control_id": "ctl-500",
        "due": "2027-01-15",
        "escalation_level": 3,
@@ -1918,9 +2036,13 @@
         }
        ],
        "evidence_links": [],
+       "exception_closed_at": null,
+       "exception_closed_by": null,
+       "exception_raised_by": null,
        "id": "att_0000000000000004",
        "maker_checker": false,
        "opened_at": "2027-01-05T09:00:00+00:00",
+       "outcome": "effective",
        "owner_id": "owner-3",
        "payload_sha256": null,
        "period": "2026-H2",
@@ -1936,7 +2058,9 @@
       "attestation_history": [
        {
         "checker_id": null,
+        "exception_closed_by": null,
         "id": "att_0000000000000004",
+        "outcome": "effective",
         "payload_sha256": null,
         "period": "2026-H2",
         "signed_at": null,
@@ -1999,6 +2123,7 @@
   "summary": {
    "by_status": {
     "attested": 1,
+    "exception": 0,
     "gap": 1,
     "overdue": 3,
     "pending": 0,
@@ -2012,6 +2137,7 @@
   "as_of": "2027-01-30T09:00:00+00:00",
   "completeness": {
    "complete": false,
+   "controls_with_open_exception": [],
    "controls_without_current_attestation": [
     "ctl-200",
     "ctl-300",
@@ -2029,7 +2155,7 @@
     "obl-004"
    ]
   },
-  "content_sha256": "de6e8c12c208c953702072e1af208c6c104e2c189f601eacb2911333be9ac833",
+  "content_sha256": "149fdcd76471f9e79fe45ba13d73cb3f98463a5f0d7767936290617113174acf",
   "filters": {
    "regulation": null,
    "status": null,
@@ -2042,6 +2168,8 @@
      {
       "attestation": {
        "checker_id": null,
+       "closure_evidence": [],
+       "closure_note": "",
        "control_id": "ctl-100",
        "due": "2027-01-15",
        "escalation_level": 0,
@@ -2049,9 +2177,13 @@
        "evidence_links": [
         "ev-100-a"
        ],
+       "exception_closed_at": null,
+       "exception_closed_by": null,
+       "exception_raised_by": null,
        "id": "att_0000000000000001",
        "maker_checker": false,
        "opened_at": "2027-01-05T09:00:00+00:00",
+       "outcome": "effective",
        "owner_id": "owner-1",
        "payload_sha256": "8ead6444dfe50a5a628041cc823cdb3331ab9ca8a9ba12f221c13e161caed477",
        "period": "2026-Q4",
@@ -2067,7 +2199,9 @@
       "attestation_history": [
        {
         "checker_id": null,
+        "exception_closed_by": null,
         "id": "att_0000000000000001",
+        "outcome": "effective",
         "payload_sha256": "8ead6444dfe50a5a628041cc823cdb3331ab9ca8a9ba12f221c13e161caed477",
         "period": "2026-Q4",
         "signed_at": "2027-01-05T09:00:00+00:00",
@@ -2131,6 +2265,8 @@
      {
       "attestation": {
        "checker_id": null,
+       "closure_evidence": [],
+       "closure_note": "",
        "control_id": "ctl-200",
        "due": "2027-01-15",
        "escalation_level": 3,
@@ -2158,9 +2294,13 @@
         }
        ],
        "evidence_links": [],
+       "exception_closed_at": null,
+       "exception_closed_by": null,
+       "exception_raised_by": null,
        "id": "att_0000000000000002",
        "maker_checker": true,
        "opened_at": "2027-01-05T09:00:00+00:00",
+       "outcome": "effective",
        "owner_id": "owner-2",
        "payload_sha256": null,
        "period": "2026-Q4",
@@ -2176,7 +2316,9 @@
       "attestation_history": [
        {
         "checker_id": null,
+        "exception_closed_by": null,
         "id": "att_0000000000000002",
+        "outcome": "effective",
         "payload_sha256": null,
         "period": "2026-Q4",
         "signed_at": null,
@@ -2240,6 +2382,8 @@
      {
       "attestation": {
        "checker_id": null,
+       "closure_evidence": [],
+       "closure_note": "",
        "control_id": "ctl-300",
        "due": "2027-01-15",
        "escalation_level": 3,
@@ -2271,9 +2415,13 @@
         "ev-300-a",
         "ev-300-b"
        ],
+       "exception_closed_at": null,
+       "exception_closed_by": null,
+       "exception_raised_by": null,
        "id": "att_0000000000000003",
        "maker_checker": true,
        "opened_at": "2027-01-05T09:00:00+00:00",
+       "outcome": "effective",
        "owner_id": "owner-1",
        "payload_sha256": "f5c3e3a287d38dd068ff0286b6bdb2884cfe73152b86760d85f8aab77ac0f09b",
        "period": "2026-Q4",
@@ -2289,7 +2437,9 @@
       "attestation_history": [
        {
         "checker_id": null,
+        "exception_closed_by": null,
         "id": "att_0000000000000003",
+        "outcome": "effective",
         "payload_sha256": "f5c3e3a287d38dd068ff0286b6bdb2884cfe73152b86760d85f8aab77ac0f09b",
         "period": "2026-Q4",
         "signed_at": "2027-01-05T09:00:00+00:00",
@@ -2405,6 +2555,8 @@
      {
       "attestation": {
        "checker_id": null,
+       "closure_evidence": [],
+       "closure_note": "",
        "control_id": "ctl-500",
        "due": "2027-01-15",
        "escalation_level": 3,
@@ -2432,9 +2584,13 @@
         }
        ],
        "evidence_links": [],
+       "exception_closed_at": null,
+       "exception_closed_by": null,
+       "exception_raised_by": null,
        "id": "att_0000000000000004",
        "maker_checker": false,
        "opened_at": "2027-01-05T09:00:00+00:00",
+       "outcome": "effective",
        "owner_id": "owner-3",
        "payload_sha256": null,
        "period": "2026-H2",
@@ -2450,7 +2606,9 @@
       "attestation_history": [
        {
         "checker_id": null,
+        "exception_closed_by": null,
         "id": "att_0000000000000004",
+        "outcome": "effective",
         "payload_sha256": null,
         "period": "2026-H2",
         "signed_at": null,
@@ -2513,6 +2671,7 @@
   "summary": {
    "by_status": {
     "attested": 1,
+    "exception": 0,
     "gap": 1,
     "overdue": 3,
     "pending": 0,

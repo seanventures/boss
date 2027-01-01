@@ -104,7 +104,7 @@ export function ControlDetailView({ api, controlId, canAssign, onBack }: {
             {d.history.map((a) => (
               <tr key={a.id}>
                 <td data-label="Period">{a.period}</td>
-                <td data-label="Status"><AttBadge status={a.status} /></td>
+                <td data-label="Status"><AttBadge status={a.status} />{a.outcome === "exception" && a.status === "attested" && <span className="ra-tag">exception closed by {a.exception_closed_by}</span>}</td>
                 <td data-label="Due">{fmtDate(a.due)}</td>
                 <td data-label="Signed by">{a.signer_id ?? "–"}{a.signed_at && <span className="ra-muted"> {fmtDate(a.signed_at)}</span>}</td>
                 <td data-label="Checked by">{a.checker_id ?? (a.maker_checker ? "–" : "n/a")}</td>

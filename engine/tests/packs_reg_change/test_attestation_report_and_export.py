@@ -142,6 +142,7 @@ def test_bundle_attachments_are_named_for_the_evidence_bundle():
     rep = report.build_report(svc.register, svc, now=NOW)
     files = report.bundle_attachments(rep, svc.audit)
     assert sorted(files) == ["attachments/regulatory-change/attestation-audit.json",
+                             "attachments/regulatory-change/report.csv",
                              "attachments/regulatory-change/report.json",
                              "attachments/regulatory-change/report.pdf"]
     audit_doc = json.loads(files["attachments/regulatory-change/attestation-audit.json"])
@@ -156,3 +157,24 @@ def _pdf_text(blob: bytes) -> str:
     from pypdf import PdfReader
 
     return "\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(blob)).pages)
+
+
+def test_the_csv_has_one_row_per_obligation_and_control_and_is_formula_safe():
+    """Ported from the duplicate stream PR #686: an auditor opens the CSV in a spreadsheet, so a
+    register title that starts like a formula must not execute."""
+    import csv
+    import io
+
+    svc = _all_attested()
+    reg = svc.register
+    reg._obligations.append(Obligation("obl-960", "SYN-X", "1", "X 2", "=HYPERLINK(\"http://x\")"))
+    rep = report.build_report(reg, svc, now=NOW)
+    rows = list(csv.reader(io.StringIO(report.to_csv(rep).decode("utf-8"))))
+    assert tuple(rows[0]) == report.CSV_COLUMNS
+    body = rows[1:]
+    assert len(body) == sum(max(1, len(r["controls"])) for r in rep["rows"])
+    evil = next(r for r in body if r[3] == "obl-960")
+    assert evil[4].startswith("'=")
+    ctl300 = next(r for r in body if r[6] == "ctl-300")
+    assert ctl300[12] == "attested" and ctl300[14] == "owner-1" and ctl300[15] == "reviewer-1"
+    assert "gap-002:closed:crun_synthetic0001" in ctl300[-1]

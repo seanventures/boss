@@ -53,7 +53,7 @@
 
 .ra-badge, .ra-tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 0.8rem; border: 1px solid currentColor; white-space: nowrap; }
 .ra-tag { margin-left: 6px; color: var(--ra-muted); }
-.ra-s-gap, .ra-s-overdue, .ra-g-open { color: var(--ra-err); }
+.ra-s-gap, .ra-s-exception, .ra-s-overdue, .ra-a-exception, .ra-g-open { color: var(--ra-err); }
 .ra-s-unowned, .ra-s-pending, .ra-a-pending_review, .ra-a-returned, .ra-g-remediating { color: var(--ra-warn); }
 .ra-s-attested, .ra-a-attested, .ra-g-closed { color: var(--ra-ok); }
 .ra-a-open { color: var(--ra-muted); }

@@ -3,6 +3,7 @@ import type { AttestationStatus, RowStatus } from "./api/types";
 
 export const ROW_STATUS: Record<RowStatus, { label: string; tip: string }> = {
   gap: { label: "Gap", tip: "No approved control, or an open gap" },
+  exception: { label: "Exception", tip: "The owner attested the control did not operate; open until closed" },
   overdue: { label: "Overdue", tip: "The attestation is past its due date" },
   unowned: { label: "No owner", tip: "No control owner is assigned" },
   pending: { label: "Pending", tip: "Open for attestation, not yet due" },
@@ -10,7 +11,7 @@ export const ROW_STATUS: Record<RowStatus, { label: string; tip: string }> = {
 };
 
 export const ATT_STATUS: Record<AttestationStatus, string> = {
-  open: "Open", pending_review: "Awaiting review", returned: "Returned", attested: "Attested",
+  open: "Open", pending_review: "Awaiting review", returned: "Returned", exception: "Exception", attested: "Attested",
 };
 
 export const LEVEL_NAME: Record<number, string> = { 1: "Owner notified", 2: "Manager", 3: "Compliance lead" };

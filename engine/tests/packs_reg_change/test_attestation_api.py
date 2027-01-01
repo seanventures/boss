@@ -122,3 +122,32 @@ def test_the_audit_log_is_for_auditors_admins_and_the_lead(world):
     assert call("GET", "/audit", "owner-1").status_code == 403
     log = call("GET", "/audit", "auditor-1").json()
     assert log["verification"]["ok"] and log["events"][0]["action"] == "owner.assigned"
+
+
+def test_an_exception_is_raised_by_the_owner_and_closed_by_someone_else(world):
+    svc, _, call = world
+    call("POST", "/schedule/run", "lead-1")
+    hi = next(i for i in call("GET", "/attestations/inbox", "owner-1").json()["items"]
+              if i["attestation"]["control_id"] == "ctl-100")
+    aid = hi["attestation"]["id"]
+    r = call("POST", f"/attestations/{aid}/submit", "owner-1",
+             json={"statement": "The map review was skipped.", "outcome": "exception"})
+    assert r.status_code == 200 and r.json()["status"] == "exception"
+    assert call("POST", f"/attestations/{aid}/close", "owner-1",
+                json={"note": "done", "evidence_links": ["ev-100-a"]}).status_code == 403
+    assert [i["why"] for i in call("GET", "/attestations/inbox", "lead-1").json()["items"]
+            if i["attestation"]["id"] == aid] == ["close_exception"]
+    ok = call("POST", f"/attestations/{aid}/close", "lead-1",
+              json={"note": "Review ran late; map current.", "evidence_links": ["ev-100-a"]})
+    assert ok.status_code == 200 and ok.json()["exception_closed_by"] == "lead-1"
+    assert call("POST", f"/attestations/{aid}/close", "lead-1",
+                json={"note": "x", "evidence_links": ["ev-100-a"]}).status_code == 409
+
+
+def test_the_csv_export_carries_the_same_content_hash(world):
+    _, _, call = world
+    j = call("GET", "/report?download=1", "auditor-1")
+    c = call("GET", "/report.csv", "auditor-1")
+    assert c.status_code == 200 and c.headers["content-type"].startswith("text/csv")
+    assert c.headers["x-content-sha256"] == j.headers["x-content-sha256"]
+    assert c.text.splitlines()[0].startswith("regulation,version,citation,obligation_id")

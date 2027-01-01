@@ -24,7 +24,7 @@ EVENTS = frozenset({
     "owner.assigned", "owner.unassigned",
     "attestation.opened", "attestation.submitted", "attestation.approved",
     "attestation.returned", "attestation.escalated", "attestation.notified",
-    "attestation.refused",
+    "attestation.refused", "attestation.exception_raised", "attestation.exception_closed",
     "report.generated", "report.exported",
 })
 

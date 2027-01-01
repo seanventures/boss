@@ -6,7 +6,7 @@
  * exercised against realistic refusals too.
  */
 import fixture from "./fixture.json";
-import { ApiError, API_BASE, query, type RegApi } from "./client";
+import { ApiError, exportPath, type RegApi } from "./client";
 import type {
   Attestation, ControlDetail, Filters, Gap, Inbox, Me, Register, Report, ReportRow,
 } from "./types";
@@ -71,9 +71,10 @@ export function mockRegApi(user = "owner-2", opts: { delayMs?: number } = {}): R
       const box = data.inbox[user] ?? { items: [], min_evidence: 1 };
       return wait({ ...box, items: box.items.filter(({ why, attestation: a }) => a.status !== "attested"
         && (why === "attest" ? a.status === "open" || a.status === "returned"
-          : why === "review" ? a.status === "pending_review" && a.signer_id !== user : true)) });
+          : why === "review" ? a.status === "pending_review" && a.signer_id !== user
+          : why === "close_exception" ? a.status === "exception" : true)) });
     },
-    submit: async (id, statement, links) => {
+    submit: async (id, statement, links, outcome = "effective") => {
       const it = findItem(id);
       const a = it.attestation;
       if (a.owner_id !== user) refuse(403, "not_owner", "only the control owner signs its attestation");
@@ -82,10 +83,11 @@ export function mockRegApi(user = "owner-2", opts: { delayMs?: number } = {}): R
       const known = new Set(it.evidence_options.map((e) => e.id));
       const bad = links.find((l) => !known.has(l) && !SAFE_LINK.test(l));
       if (bad) refuse(422, "bad_evidence_link", `evidence must be an evidence id of this control, an https:// link or a boss:// reference: ${bad}`);
-      if (links.length < (data.inbox[user]?.min_evidence ?? 1)) refuse(422, "needs_evidence", "attach at least 1 evidence link(s)");
+      if (outcome === "effective" && links.length < (data.inbox[user]?.min_evidence ?? 1)) refuse(422, "needs_evidence", "attach at least 1 evidence link(s)");
       const now = new Date().toISOString();
       const next: Attestation = {
-        ...a, status: a.maker_checker ? "pending_review" : "attested", statement: statement.trim(),
+        ...a, status: outcome === "exception" ? "exception" : a.maker_checker ? "pending_review" : "attested",
+        outcome, exception_raised_by: outcome === "exception" ? user : null, statement: statement.trim(),
         evidence_links: [...new Set(links)], signer_id: user, signed_at: now, checker_id: null,
         reviewed_at: null, review_note: "", payload_sha256: "mock-" + id,
       };
@@ -102,8 +104,18 @@ export function mockRegApi(user = "owner-2", opts: { delayMs?: number } = {}): R
       update(next);
       return wait(next);
     },
+    closeException: async (id, note, links) => {
+      const a = findItem(id).attestation;
+      if (a.status !== "exception") refuse(409, "not_an_exception", `this attestation is ${a.status}`);
+      if (a.exception_raised_by === user) refuse(403, "self_closure", "the person who raised an exception cannot close it");
+      if (!note.trim()) refuse(422, "needs_reason", "say how the control was fixed");
+      if (links.length < 1) refuse(422, "needs_evidence", "attach the evidence of the fix");
+      const next: Attestation = { ...a, status: "attested", exception_closed_by: user, exception_closed_at: new Date().toISOString(), closure_note: note.trim(), closure_evidence: links };
+      update(next);
+      return wait(next);
+    },
     gaps: () => wait(data.gaps),
     report: (f) => wait({ ...data.report, filters: { regulation: f.regulation ?? null, version: f.version ?? null, status: f.status ?? null }, rows: filterRows(data.report.rows, f) }),
-    exportUrl: (kind, f) => API_BASE + (kind === "pdf" ? "/report.pdf" + query(f) : "/report" + query(f, { download: "1" })),
+    exportUrl: (kind, f) => exportPath(kind, f),
   };
 }

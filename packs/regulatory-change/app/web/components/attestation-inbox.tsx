@@ -4,12 +4,12 @@
 import { useState } from "react";
 
 import { ApiError, type RegApi } from "../lib/api/client";
-import type { InboxItem } from "../lib/api/types";
+import type { InboxItem, Outcome } from "../lib/api/types";
 import { daysLate, fmtDate, LEVEL_NAME } from "../lib/format";
 import { useLoad } from "../lib/use-load";
 import { AttBadge, Empty, Failed, Heading, Loading } from "./ui";
 
-const WHY = { attest: "To attest", review: "To review", escalated: "Escalated to you" } as const;
+const WHY = { attest: "To attest", review: "To review", escalated: "Escalated to you", close_exception: "Exception to close" } as const;
 
 export function AttestationInbox({ api, onOpenControl, today }: {
   api: RegApi; onOpenControl: (id: string) => void; today?: Date;
@@ -62,6 +62,7 @@ function InboxCard({ api, item, minEvidence, today, onOpenControl, onDone }: {
       {item.why === "attest" && <AttestForm api={api} item={item} minEvidence={minEvidence} onDone={onDone} />}
       {item.why === "review" && <ReviewForm api={api} item={item} onDone={onDone} />}
       {item.why === "escalated" && <p>Owner: {a.owner_id}. Chase the owner or reassign the control.</p>}
+      {item.why === "close_exception" && <CloseForm api={api} item={item} onDone={onDone} />}
     </article>
   );
 }
@@ -73,6 +74,7 @@ function AttestForm({ api, item, minEvidence, onDone }: {
   const [statement, setStatement] = useState(a.statement);
   const [picked, setPicked] = useState<string[]>(a.evidence_links.filter((l) => item.evidence_options.some((e) => e.id === l)));
   const [links, setLinks] = useState(a.evidence_links.filter((l) => !item.evidence_options.some((e) => e.id === l)).join("\n"));
+  const [outcome, setOutcome] = useState<Outcome>("effective");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const sid = `ra-st-${a.id}`;
@@ -83,12 +85,13 @@ function AttestForm({ api, item, minEvidence, onDone }: {
     e.preventDefault();
     const all = [...picked, ...links.split(/\s+/).filter(Boolean)];
     if (!statement.trim()) { setError("Write the attestation statement."); return; }
-    if (all.length < minEvidence) { setError(`Attach at least ${minEvidence} evidence link(s).`); return; }
+    if (outcome === "effective" && all.length < minEvidence) { setError(`Attach at least ${minEvidence} evidence link(s).`); return; }
     setBusy(true);
     setError(null);
     try {
-      const out = await api.submit(a.id, statement, all);
-      onDone(out.status === "pending_review" ? `${a.control_id} signed; sent for review.` : `${a.control_id} attested.`);
+      const out = await api.submit(a.id, statement, all, outcome);
+      onDone(out.status === "exception" ? `${a.control_id}: exception raised; the compliance lead is told.`
+        : out.status === "pending_review" ? `${a.control_id} signed; sent for review.` : `${a.control_id} attested.`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not submit.");
     } finally {
@@ -98,6 +101,11 @@ function AttestForm({ api, item, minEvidence, onDone }: {
 
   return (
     <form className="ra-form" onSubmit={submit} aria-describedby={error ? eid : undefined} noValidate>
+      <fieldset>
+        <legend>Outcome</legend>
+        <label className="ra-check"><input type="radio" name={`ra-oc-${a.id}`} checked={outcome === "effective"} onChange={() => setOutcome("effective")} /><span>Operated as designed</span></label>
+        <label className="ra-check"><input type="radio" name={`ra-oc-${a.id}`} checked={outcome === "exception"} onChange={() => setOutcome("exception")} /><span>Exception: it did not</span></label>
+      </fieldset>
       <label htmlFor={sid}><span>Statement</span></label>
       <textarea id={sid} value={statement} onChange={(e) => setStatement(e.target.value)} rows={3}
         required aria-invalid={error?.includes("statement") || undefined} maxLength={8000} />
@@ -118,7 +126,7 @@ function AttestForm({ api, item, minEvidence, onDone }: {
       {error && <p id={eid} role="alert" className="ra-err">{error}</p>}
       <div className="ra-actions">
         <button type="submit" className="ra-btn ra-btn-primary" disabled={busy}>
-          {a.maker_checker ? "Sign and send for review" : "Sign attestation"}
+          {outcome === "exception" ? "Raise exception" : a.maker_checker ? "Sign and send for review" : "Sign attestation"}
         </button>
       </div>
     </form>
@@ -154,5 +162,41 @@ function ReviewForm({ api, item, onDone }: { api: RegApi; item: InboxItem; onDon
         <button type="button" className="ra-btn" onClick={() => decide(false)}>Return</button>
       </div>
     </div>
+  );
+}
+
+function CloseForm({ api, item, onDone }: { api: RegApi; item: InboxItem; onDone: (t: string) => void }) {
+  const a = item.attestation;
+  const [note, setNote] = useState("");
+  const [links, setLinks] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const nid = `ra-cn-${a.id}`;
+  const lid = `ra-cl-${a.id}`;
+
+  async function close(e: React.FormEvent) {
+    e.preventDefault();
+    const all = links.split(/\s+/).filter(Boolean);
+    if (!note.trim()) { setError("Say how the control was fixed."); return; }
+    if (all.length === 0) { setError("Attach the evidence of the fix."); return; }
+    setError(null);
+    try {
+      await api.closeException(a.id, note, all);
+      onDone(`${a.control_id}: exception closed.`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not close the exception.");
+    }
+  }
+
+  return (
+    <form className="ra-form" onSubmit={close} noValidate>
+      <blockquote className="ra-quote">{a.statement}</blockquote>
+      <p className="ra-muted">Raised by {a.exception_raised_by} on {fmtDate(a.signed_at)}</p>
+      <label htmlFor={nid}><span>How it was fixed</span></label>
+      <textarea id={nid} value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={2000} />
+      <label htmlFor={lid}><span>Evidence of the fix <span className="ra-muted">(evidence id, https:// or boss://)</span></span></label>
+      <textarea id={lid} value={links} onChange={(e) => setLinks(e.target.value)} rows={2} />
+      {error && <p role="alert" className="ra-err">{error}</p>}
+      <div className="ra-actions"><button type="submit" className="ra-btn ra-btn-primary">Close exception</button></div>
+    </form>
   );
 }

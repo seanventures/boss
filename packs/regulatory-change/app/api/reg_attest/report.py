@@ -7,11 +7,13 @@ control, or with an open gap, is a `gap` row, never silently missing. `completen
 regulator would ask about first (unmapped obligations, controls with no owner, no evidence, no
 current attestation) and `complete` is true only when all of those are empty.
 
-Row status, worst first:  gap > overdue > unowned > pending > attested.
+Row status, worst first:  gap > exception > overdue > unowned > pending > attested.
+(`exception`: the owner attested the control did NOT operate; open until someone else closes it.)
 
 Exports:
   to_json(report)   canonical UTF-8 JSON (sorted keys), carrying `content_sha256` over the
                     content; verify_report_json() re-computes it (a changed byte is caught).
+  to_csv(report)    one row per obligation x control, formula-safe cells (ported from PR #686)
   to_pdf(report)    a deterministic PDF (reportlab, invariant): the same report -> the same bytes.
   bundle_attachments(report, audit)   the files the org's signed evidence bundle carries
                     (identity/audit_export.evidence_bundle(attachments=...), PR #667).
@@ -32,7 +34,7 @@ from .audit import AuditLog
 from .interface import RegisterSource
 
 FORMAT = "boss-regchange-report/1"
-STATUSES = ("gap", "overdue", "unowned", "pending", "attested")
+STATUSES = ("gap", "exception", "overdue", "unowned", "pending", "attested")
 _RANK = {s: i for i, s in enumerate(STATUSES)}
 ATTACHMENT_DIR = "attachments/regulatory-change/"
 
@@ -52,6 +54,8 @@ def control_status(service: AttestationService, control_id: str, now: datetime) 
         return "pending", None
     if current.status == "attested":
         return "attested", current.as_dict()
+    if current.status == "exception":
+        return "exception", current.as_dict()
     if now.date() > current.due:
         return "overdue", current.as_dict()
     return "pending", current.as_dict()
@@ -96,7 +100,8 @@ def build_report(register: RegisterSource, service: AttestationService, *, now: 
                 "attestation_history": [
                     {"id": a.id, "period": a.period, "status": a.status, "signer_id": a.signer_id,
                      "checker_id": a.checker_id, "signed_at": a.signed_at,
-                     "payload_sha256": a.payload_sha256}
+                     "payload_sha256": a.payload_sha256, "outcome": a.outcome,
+                     "exception_closed_by": a.exception_closed_by}
                     for a in service.history(c.id)],
                 "status": c_status,
             }
@@ -119,12 +124,14 @@ def build_report(register: RegisterSource, service: AttestationService, *, now: 
         "open_gaps": sorted(g["id"] for r in all_rows for g in r["gaps"] if g["status"] != "closed"),
         "controls_without_owner": sorted(c for c, e in seen_controls.items() if not e["owner_id"]),
         "controls_without_evidence": sorted(c for c, e in seen_controls.items() if not e["evidence"]),
+        "controls_with_open_exception": sorted(
+            c for c, e in seen_controls.items() if e["status"] == "exception"),
         "controls_without_current_attestation": sorted(
             c for c, e in seen_controls.items() if e["status"] != "attested"),
     }
     completeness["complete"] = not any(completeness[k] for k in (
         "unmapped_obligations", "open_gaps", "controls_without_owner", "controls_without_evidence",
-        "controls_without_current_attestation"))
+        "controls_with_open_exception", "controls_without_current_attestation"))
     by_status = {s: 0 for s in STATUSES}
     for r in all_rows:
         by_status[r["status"]] += 1
@@ -165,6 +172,44 @@ def verify_report_json(data: bytes) -> dict[str, Any]:
     if content_sha256(doc) != doc.get("content_sha256"):
         errors.append("content_sha256 does not re-compute: the report was changed")
     return {"ok": not errors, "errors": errors}
+
+
+# ---- CSV (formula-safe: a cell starting =, +, -, @, tab or CR gets a leading quote) ----------------
+
+CSV_COLUMNS = ("regulation", "version", "citation", "obligation_id", "obligation_title", "row_status",
+               "control_id", "control_name", "owner_id", "implementations", "evidence",
+               "attestation_period", "attestation_status", "outcome", "signer_id", "checker_id",
+               "exception_closed_by", "payload_sha256", "control_status", "gaps")
+_FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _cell(value: Any) -> str:
+    text = "" if value is None else str(value)
+    return "'" + text if text.startswith(_FORMULA_STARTS) else text
+
+
+def to_csv(report: Mapping[str, Any]) -> bytes:
+    import csv
+
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\n")
+    w.writerow(CSV_COLUMNS)
+    for row in report.get("rows") or []:
+        ob = row["obligation"]
+        gaps = ";".join(f"{g['id']}:{g['status']}" + (f":{g['remediation_build']}" if g.get("remediation_build") else "")
+                        for g in row["gaps"])
+        for e in row["controls"] or [None]:
+            c = (e or {}).get("control") or {}
+            att = (e or {}).get("attestation") or {}
+            w.writerow([_cell(v) for v in (
+                ob["regulation"], ob["version"], ob["citation"], ob["id"], ob["title"], row["status"],
+                c.get("id"), c.get("name"), (e or {}).get("owner_id"),
+                ";".join(f"{i['kind']}:{i['ref']}" for i in (e or {}).get("implementations", [])),
+                ";".join(v["id"] for v in (e or {}).get("evidence", [])),
+                att.get("period"), att.get("status"), att.get("outcome"), att.get("signer_id"),
+                att.get("checker_id"), att.get("exception_closed_by"), att.get("payload_sha256"),
+                (e or {}).get("status"), gaps)])
+    return out.getvalue().encode("utf-8")
 
 
 # ---- PDF --------------------------------------------------------------------------------------------
@@ -219,7 +264,7 @@ def to_pdf(report: Mapping[str, Any]) -> bytes:
                 p(f"{c['id']} {c['name']} (owner {e.get('owner_id') or 'none'})", small),
                 p("; ".join(f"{i['kind']}: {i['ref']}" for i in e["implementations"]) or "none", small),
                 p("; ".join(f"{v['id']} {v['title']}" for v in e["evidence"]) or "none", small),
-                p((f"{att.get('period')} {att.get('status')} signed {att.get('signer_id') or '-'} "
+                p((f"{att.get('period')} {att.get('status')} ({att.get('outcome', 'effective')}) signed {att.get('signer_id') or '-'} "
                    f"checked {att.get('checker_id') or '-'} sha {str(att.get('payload_sha256') or '-')[:16]}"
                    if att else "none") + f" [{e['status']}]", small),
             ])
@@ -243,6 +288,7 @@ def to_pdf(report: Mapping[str, Any]) -> bytes:
 def bundle_attachments(report: Mapping[str, Any], audit: Optional[AuditLog] = None) -> dict[str, bytes]:
     """The files the signed evidence bundle carries for this pack (names under ATTACHMENT_DIR)."""
     files = {ATTACHMENT_DIR + "report.json": to_json(report),
+             ATTACHMENT_DIR + "report.csv": to_csv(report),
              ATTACHMENT_DIR + "report.pdf": to_pdf(report)}
     if audit is not None:
         files[ATTACHMENT_DIR + "attestation-audit.json"] = json.dumps(

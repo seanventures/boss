@@ -10,12 +10,13 @@ import { useLoad } from "../lib/use-load";
 import { FilterBar } from "./filters";
 import { AttBadge, Empty, Failed, Heading, Loading, StatusBadge, Tip } from "./ui";
 
-type ListKey = "unmapped_obligations" | "open_gaps" | "controls_without_owner" | "controls_without_evidence" | "controls_without_current_attestation";
+type ListKey = "unmapped_obligations" | "open_gaps" | "controls_without_owner" | "controls_without_evidence" | "controls_with_open_exception" | "controls_without_current_attestation";
 const CHECKS: [ListKey, string][] = [
   ["unmapped_obligations", "Obligations with no control"],
   ["open_gaps", "Open gaps"],
   ["controls_without_owner", "Controls with no owner"],
   ["controls_without_evidence", "Controls with no evidence"],
+  ["controls_with_open_exception", "Controls with an open exception"],
   ["controls_without_current_attestation", "Controls not attested for the last period"],
 ];
 
@@ -30,6 +31,7 @@ export function ReportView({ api }: { api: RegApi }) {
       <div className="ra-actions">
         <a className="ra-btn" href={api.exportUrl("json", filters)} download>Export JSON</a>
         <a className="ra-btn" href={api.exportUrl("pdf", filters)} download>Export PDF</a>
+        <a className="ra-btn" href={api.exportUrl("csv", filters)} download>Export CSV</a>
       </div>
       {rep.state === "loading" && <Loading what="the report" />}
       {rep.state === "error" && <Failed message={rep.message} onRetry={rep.reload} />}

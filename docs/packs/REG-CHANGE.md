@@ -49,6 +49,11 @@ one new one. A graph-backed `RegisterSource` replaces the stub without any chang
 - **Maker-checker.** The overlay applies it to `all` controls, to `high_risk` ones (the default) or
   to `none`. The checker holds the checker role and is never the signer. Returning an attestation
   needs a reason, and the owner then signs again.
+- **Exceptions.** An owner can attest that the control did **not** work as designed
+  (`outcome: exception`). An exception needs no evidence, because the statement is the record. It
+  never counts as attested: the compliance lead is told at once, and it keeps escalating until it's
+  closed. Closing it takes someone other than the person who raised it, holding the checker or lead
+  role, with a note and evidence of the fix. The history keeps that the period had an exception.
 - **Escalation.** An overdue attestation escalates in three steps:
   1. on the due date, the owner is notified, or the checkers if the attestation is waiting on
      review;
@@ -87,17 +92,20 @@ the reason.
 `report.build_report` produces `boss-regchange-report/1`: one row per obligation, each carrying its
 controls, their implementations, the evidence, the current attestation and the attestation
 history. You can filter it by regulation, version and status. The statuses, worst first, are
-`gap`, `overdue`, `unowned`, `pending` and `attested`.
+`gap`, `exception`, `overdue`, `unowned`, `pending` and `attested`.
 
 - **Every live obligation in scope appears.** One with no control, or with an open gap, is a `gap`
   row; it's never left out. Retired obligations are counted but not listed.
 - **`completeness`** lists the unmapped obligations, open gaps, and controls with no owner, no
-  evidence or no current attestation. `complete` is true only when all of those lists are empty.
+  evidence, an open exception or no current attestation. `complete` is true only when all of those lists are empty.
 - **JSON export** is canonical and carries `content_sha256`. `verify_report_json` recomputes it, so
   a changed byte is caught.
+- **CSV export** has one row per obligation and control. Cells are formula-safe: a cell that starts
+  with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading quote.
 - **PDF export** is deterministic: the same report always gives the same bytes.
 - **The signed evidence bundle.** `bundle_attachments(report, audit)` produces
-  `attachments/regulatory-change/report.json`, `report.pdf` and `attestation-audit.json`. These go
+  `attachments/regulatory-change/report.json`, `report.csv`, `report.pdf` and
+  `attestation-audit.json`. These go
   into the org's signed evidence bundle (`boss-audit-evidence/1`, [audit export](../enterprise/AUDIT-EXPORT.md))
   through `evidence_bundle(attachments=...)`. Each attachment is listed in the manifest with its
   sha256 and size, so the Ed25519 signature covers it and the offline verifier checks it.
@@ -106,10 +114,11 @@ history. You can filter it by regulation, version and status. The statuses, wors
 
 | Route | Who |
 | --- | --- |
-| `GET /me`, `GET /obligations`, `GET /controls/{id}`, `GET /gaps`, `GET /report`, `GET /report.pdf` | any signed-in role (exports are audited) |
+| `GET /me`, `GET /obligations`, `GET /controls/{id}`, `GET /gaps`, `GET /report`, `GET /report.pdf`, `GET /report.csv` | any signed-in role (exports are audited) |
 | `GET /attestations/inbox` | anyone; it shows what that person has to attest, review or chase |
 | `POST /attestations/{id}/submit` | the control's owner |
 | `POST /attestations/{id}/review` | a checker who isn't the signer |
+| `POST /attestations/{id}/close` | a checker or the lead who didn't raise the exception |
 | `PUT /controls/{id}/owner`, `POST /schedule/run` | compliance admin or lead |
 | `GET /audit` | auditor, admin or lead |
 
@@ -136,8 +145,9 @@ and the report (the completeness check plus JSON and PDF exports).
 ### Tests
 
 - **Python:** `engine/tests/packs_reg_change/` (P1) covers schedules and escalation, the signer,
-  maker-checker and the audit chain, report completeness, filters and export integrity, the API,
-  the overlay keys and the web fixture. `engine/tests/test_evidence_bundle_attachments.py` covers
+  maker-checker and the audit chain, exceptions, report completeness, filters and export integrity, the API,
+  the overlay keys, the web fixture, and a scripted Phase 3 exit check (rule change, then gap, then
+  remediation build, then attestation, then the report). `engine/tests/test_evidence_bundle_attachments.py` covers
   attachments in the signed bundle.
 - **Web:** `packs/regulatory-change/app/web/tests/` runs through `scripts/pack-web-ci.sh` (the
   type check plus vitest) in the CI web job.

@@ -3,8 +3,9 @@
  * reg_attest/interface.py and attestation.py. Dates are ISO strings.
  */
 export type ObligationStatus = "active" | "new" | "changed" | "retired";
-export type RowStatus = "gap" | "overdue" | "unowned" | "pending" | "attested";
-export type AttestationStatus = "open" | "pending_review" | "returned" | "attested";
+export type RowStatus = "gap" | "exception" | "overdue" | "unowned" | "pending" | "attested";
+export type AttestationStatus = "open" | "pending_review" | "returned" | "exception" | "attested";
+export type Outcome = "effective" | "exception";
 
 export type Obligation = {
   id: string; regulation: string; version: string; citation: string; title: string;
@@ -31,10 +32,13 @@ export type Attestation = {
   statement: string; evidence_links: string[]; signer_id: string | null; signed_at: string | null;
   payload_sha256: string | null; checker_id: string | null; reviewed_at: string | null;
   review_note: string; escalation_level: number; escalations: Escalation[]; opened_at: string | null;
+  outcome: Outcome; exception_raised_by: string | null; exception_closed_by: string | null;
+  exception_closed_at: string | null; closure_note: string; closure_evidence: string[];
 };
 export type HistoryEntry = {
   id: string; period: string; status: AttestationStatus; signer_id: string | null;
   checker_id: string | null; signed_at: string | null; payload_sha256: string | null;
+  outcome: Outcome; exception_closed_by: string | null;
 };
 export type ReportControl = {
   control: Control; owner_id: string | null; mapping: { status: string; rationale: string };
@@ -48,7 +52,8 @@ export type Register = { rows: ReportRow[]; summary: Summary; regulations: { reg
 export type Completeness = {
   obligations_in_scope: number; obligations_listed: number; retired_excluded: number;
   unmapped_obligations: string[]; open_gaps: string[]; controls_without_owner: string[];
-  controls_without_evidence: string[]; controls_without_current_attestation: string[]; complete: boolean;
+  controls_without_evidence: string[]; controls_with_open_exception: string[];
+  controls_without_current_attestation: string[]; complete: boolean;
 };
 export type Report = {
   format: "boss-regchange-report/1"; as_of: string;
@@ -67,7 +72,7 @@ export type ControlDetail = {
   audit: AuditEvent[];
 };
 export type InboxItem = {
-  why: "attest" | "review" | "escalated"; attestation: Attestation; control: Control | null;
+  why: "attest" | "review" | "escalated" | "close_exception"; attestation: Attestation; control: Control | null;
   evidence_options: Evidence[];
 };
 export type Inbox = { items: InboxItem[]; min_evidence: number };

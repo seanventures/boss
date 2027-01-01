@@ -383,6 +383,8 @@ P1:
     # the web fixture held equal to the API, and pack attachments in the signed evidence bundle
     - engine/tests/packs_reg_change/test_attestation_schedule_and_escalation.py
     - engine/tests/packs_reg_change/test_attestation_signer_and_audit.py
+    - engine/tests/packs_reg_change/test_attestation_exceptions.py
+    - engine/tests/packs_reg_change/test_phase3_exit_check.py
     - engine/tests/packs_reg_change/test_attestation_report_and_export.py
     - engine/tests/packs_reg_change/test_attestation_api.py
     - engine/tests/packs_reg_change/test_attestation_config.py
