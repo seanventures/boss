@@ -95,3 +95,35 @@ def test_no_reading_means_nothing_is_believed() -> None:
             return _R()
     confirm = eb.readings_confirm(_C())
     assert confirm(eb.NETWORK_DOWN, "x") is None and confirm(eb.DNS, "x") is None
+
+
+def test_the_reaper_asks_for_the_test_server_only_with_a_test_database_to_judge(monkeypatch) -> None:
+    """Resolving `db-test` leaves the host when nothing answers the name; an install with no test
+    database on its server has nothing to decide, so it never asks."""
+    from boss_engine.services import resource_reaper as rr
+
+    asked: list = []
+    monkeypatch.setattr(rr, "test_server_present", lambda *a, **k: asked.append(1) or False)
+
+    class _Result:
+        def __init__(self, value):
+            self.value = value
+
+        def scalar(self):
+            return self.value
+
+        def all(self):
+            return self.value
+
+    class _C:
+        def execute(self, sql, *a, **k):
+            return _Result("boss" if "current_database()" in str(sql) and "pg_database" not in str(sql) else [])
+
+    class _E:
+        @contextmanager
+        def connect(self):
+            yield _C()
+
+    monkeypatch.delenv("BOSS_ENVIRONMENT", raising=False)
+    got = rr.reap_test_databases(_E())
+    assert got["dropped"] == [] and asked == []

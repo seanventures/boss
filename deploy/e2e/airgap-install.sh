@@ -142,6 +142,29 @@ if [[ "$attempts" -ne 0 ]]; then
   in_machine sh -c 'cat /work/tcpdump.err' >&2 || true
   echo "Which container each source address is:" >&2
   in_machine sh -c 'for c in $(docker ps -q); do printf "%s " "$(docker inspect -f "{{.Name}}" $c)"; docker inspect -f "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}" $c; done' >&2 || true
+  # WHICH CODE ASKED: restart the Python services with an audit hook that prints the stack of
+  # every name look-up that is not an address, then watch for 90 s.
+  echo "Which code asked (Python audit hook, api/worker/build-runner restarted, 90 s):" >&2
+  in_machine sh -c 'cat > /work/sitecustomize.py <<PY
+import sys, traceback
+def _boss_dns_audit(event, args):
+    if event == "socket.getaddrinfo" and args and args[0]:
+        host = args[0].decode() if isinstance(args[0], bytes) else str(args[0])
+        if any(ch.isalpha() for ch in host) and host not in ("localhost",):
+            sys.stderr.write("BOSS-DNS-AUDIT %s\n%s" % (host, "".join(traceback.format_stack(limit=14)[:-1])))
+sys.addaudithook(_boss_dns_audit)
+PY
+for svc in api worker build-runner; do
+  c=$(docker ps -q --filter label=com.docker.compose.service=$svc | head -1)
+  [ -n "$c" ] || continue
+  docker cp /work/sitecustomize.py $c:/usr/local/lib/python3.11/site-packages/sitecustomize.py && docker restart $c >/dev/null
+done
+sleep 90
+for svc in api worker build-runner; do
+  c=$(docker ps -q --filter label=com.docker.compose.service=$svc | head -1)
+  [ -n "$c" ] || continue
+  echo "--- $svc"; docker logs --since 95s $c 2>&1 | grep -A14 "BOSS-DNS-AUDIT" | grep -vE "^\s*$" | head -80
+done' >&2 || true
   exit 1
 fi
 echo "airgap-install: installed with no outbound attempt (0 packets counted), /health answered, offline-check passed"
