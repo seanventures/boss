@@ -110,6 +110,9 @@ probe="$(counter)"
 [[ "$probe" -ge 1 ]] || { echo "airgap-install: the counter did not see a deliberate outbound probe; the check would prove nothing" >&2; exit 1; }
 in_machine sh -c 'iptables -w -Z OUTPUT && iptables -w -Z DOCKER-USER && ip6tables -w -Z OUTPUT && ip6tables -w -Z FORWARD'
 # What tried to leave, for the report: each packet's source, destination and, for DNS, the name.
+# ... and every process BOSS's containers run, with when it was first seen: a look-up made by a
+# child process (a CLI) has no Python stack to name it.
+docker exec -d "$NAME" sh -c 'while true; do for c in $(docker ps -q 2>/dev/null); do n=$(docker inspect -f "{{.Name}}" $c 2>/dev/null); docker top $c -eo args 2>/dev/null | tail -n +2 | sed "s|^|$n |"; done | while IFS= read -r l; do grep -qxF "$l" /work/procs.seen 2>/dev/null || { printf "%s\n" "$l" >> /work/procs.seen; printf "%s %s\n" "$(date -u +%H:%M:%S.%N | cut -c1-12)" "$l" >> /work/procs.txt; }; done; sleep 0.3; done'
 docker exec -d "$NAME" sh -c "tcpdump -i any -n -l -s 512 -e udp port 53 or tcp port 53 > /work/outbound.txt 2>/work/tcpdump.err"
 echo "   a deliberate probe was counted and refused; counter reset to 0"
 
@@ -142,6 +145,9 @@ if [[ "$attempts" -ne 0 ]]; then
     grep -oE "BOSS-OUT6? |SRC=[^ ]+|DST=[^ ]+|PROTO=[^ ]+|DPT=[^ ]+" | paste -sd' ' | sed 's/BOSS-OUT/\nBOSS-OUT/g' |
     sort | uniq -c | sort -rn | head -40 >&2 || true
   in_machine sh -c 'cat /work/tcpdump.err' >&2 || true
+  echo "Processes first seen in the 6 s before each outside name was asked:" >&2
+  in_machine sh -c 'grep -E "A{1,4}\\? [^ ]*[a-z][^ ]*\\.[a-z]" /work/outbound.txt | cut -c1-8 | sort -u | while read -r at; do
+      echo "-- $at"; awk -v at="$at" "{ split(\$1,a,\":\"); split(at,b,\":\"); d=(b[1]*3600+b[2]*60+b[3])-(a[1]*3600+a[2]*60+a[3]); if (d>=0 && d<=6) print }" /work/procs.txt | cut -c1-220 | head -30; done' >&2 || true
   echo "Which container each source address is:" >&2
   in_machine sh -c 'for c in $(docker ps -q); do printf "%s " "$(docker inspect -f "{{.Name}}" $c)"; docker inspect -f "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}" $c; done' >&2 || true
   # WHICH CODE ASKED: restart the Python services with an audit hook that prints the stack of
