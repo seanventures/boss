@@ -98,17 +98,83 @@ def _cross_reference_errors(manifest: dict[str, Any]) -> list[str]:
     return errors
 
 
-def validate_manifest(manifest: dict[str, Any]) -> list[str]:
-    """Every finding against the manifest: schema first, then cross-references (which only
-    run once the schema holds, so they never chase a shape the schema already refused)."""
-    errors = _schema_errors(manifest)
+#: Top-level sections a manifest may keep in a file of their own:
+#: `ops: {include: ops/ops.yaml}` (path relative to the pack root; optional `sha256`).
+INCLUDABLE_SECTIONS = ("ops",)
+
+
+def _is_include(value: Any) -> bool:
+    return isinstance(value, dict) and set(value) <= {"include", "sha256"} \
+        and isinstance(value.get("include"), str)
+
+
+def resolve_includes(manifest: dict[str, Any], base_dir: Any = None
+                     ) -> tuple[dict[str, Any], list[str], list[str]]:
+    """(manifest with includes inlined, errors, warnings). A section written as
+    `{include: <path>}` is read from the pack directory. A file that is not there (yet) is a
+    WARNING, and the section's shape is then not checked; a path that leaves the pack, a file
+    that is not a YAML mapping, or one whose `sha256` does not match is an error. The checksum
+    (integrity.py) covers the include stub, and its optional sha256 pins the file."""
+    import hashlib
+    from pathlib import Path
+
+    out, errors, warnings = dict(manifest), [], []
+    for section in INCLUDABLE_SECTIONS:
+        ref = manifest.get(section)
+        if not _is_include(ref):
+            continue
+        rel = ref["include"]
+        where = f"$.{section}.include"
+        if rel.startswith(("/", "\\")) or ".." in Path(rel).parts:
+            errors.append(f"{where}: '{rel}' must stay inside the pack directory")
+            continue
+        path = Path(base_dir) / rel if base_dir is not None else None
+        if path is None or not path.is_file():
+            warnings.append(f"{where}: '{rel}' is not present"
+                            + ("" if base_dir is not None else " (no pack directory given)")
+                            + f"; the {section} section is not checked")
+            continue
+        data = path.read_bytes()
+        if ref.get("sha256") and hashlib.sha256(data).hexdigest() != ref["sha256"]:
+            errors.append(f"{where}: '{rel}' does not match its sha256")
+            continue
+        try:
+            body = yaml.safe_load(data.decode("utf-8"))
+        except (yaml.YAMLError, UnicodeDecodeError) as error:
+            errors.append(f"{where}: '{rel}' is not valid YAML ({error})")
+            continue
+        if not isinstance(body, dict):
+            errors.append(f"{where}: '{rel}' must hold a mapping")
+            continue
+        out[section] = body
+    return out, errors, warnings
+
+
+def validate_manifest(manifest: dict[str, Any], *, base_dir: Any = None,
+                      warnings: list[str] | None = None) -> list[str]:
+    """Every finding against the manifest: includes first, then the schema, then
+    cross-references (which only run once the schema holds, so they never chase a shape the
+    schema already refused). Pass `warnings=[]` to collect warnings (an include not present)."""
+    resolved, errors, warned = resolve_includes(manifest, base_dir)
+    if warnings is not None:
+        warnings.extend(warned)
     if errors:
         return errors
-    return _cross_reference_errors(manifest)
+    unresolved = [s for s in INCLUDABLE_SECTIONS if _is_include(resolved.get(s))]
+
+    def _inside(error: str, section: str) -> bool:
+        path = error.split(":", 1)[0]
+        return path == f"$.{section}" or path.startswith((f"$.{section}.", f"$.{section}["))
+
+    errors = [e for e in _schema_errors(resolved)
+              if not any(_inside(e, s) for s in unresolved)]
+    if errors:
+        return errors
+    return _cross_reference_errors({k: v for k, v in resolved.items() if k not in unresolved})
 
 
-def require_valid(manifest: dict[str, Any]) -> dict[str, Any]:
-    errors = validate_manifest(manifest)
+def require_valid(manifest: dict[str, Any], *, base_dir: Any = None) -> dict[str, Any]:
+    errors = validate_manifest(manifest, base_dir=base_dir)
     if errors:
         raise PackValidationError(errors)
     return manifest

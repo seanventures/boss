@@ -194,6 +194,9 @@ P0:
     - packs/case-management/tests/test_case_mgmt_pack_manifest.py
     - packs/case-management/tests/test_case_mgmt_ingest_and_queues.py
     - packs/case-management/tests/test_case_mgmt_audit_views_api.py
+    # A manifest section kept in its own file (ops: {include: ops/ops.yaml}): read from the
+    # pack, a missing file is a warning, an escaping path or a sha256 mismatch is an error
+    - engine/tests/packs/test_pack_section_include.py
   api:
     - apps/api/tests/test_api_e2e_smoke.py
     # Sign-in, step-up, CSRF

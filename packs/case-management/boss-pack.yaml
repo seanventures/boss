@@ -921,36 +921,7 @@ integrations:
   - key: mock_screening
     for_connector: screening
 ops:
-  metrics:
-  - name: case_mgmt_alerts_ingested_total
-    kind: counter
-    description: Alerts created by ingest, by type.
-  - name: case_mgmt_alerts_open
-    kind: gauge
-    description: Open alerts by queue and band.
-  - name: case_mgmt_sla_breaches_total
-    kind: counter
-    description: Alerts flagged breached.
-  dashboards:
-  - title: Case management
-    path: ops/dashboards/case-mgmt.json
-  alerts:
-  - name: unrouted-alerts
-    condition: case_mgmt_alerts_open{queue="unrouted"} > 0 for 1h
-    severity: warning
-  runbooks:
-  - title: Alerts stuck in Unrouted
-    path: docs/case-core.md#unrouted
-  vigil_tasks:
-  - name: sla-breach-risk
-    schedule: every 15m
-    description: Projected SLA breaches per queue at the current clearance rate.
-  - name: alert-volume-anomaly
-    schedule: hourly
-    description: Inflow per type against its seasonal baseline.
-  - name: ingest-stall
-    schedule: hourly
-    description: No file within a source's expected_every_hours.
+  include: ops/ops.yaml
 evidence:
   audit_trail:
     events:
@@ -1749,4 +1720,4 @@ overlay_schema:
         default: mock
         description: A real core is a governed build.
 integrity:
-  checksum: sha256:68e0884f29119a28d866684b968bb57664e8eecc8db347ae751e926744fef541
+  checksum: sha256:eee909f1614ecd8dc9b682bff278ba4e79f15f15104a9b583ba82207a9cc1fa4
