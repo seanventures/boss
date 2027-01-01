@@ -7,6 +7,7 @@ from decimal import Decimal
 from case_mgmt import CaseCore, PackConfig
 from case_mgmt.ingest import Ingester
 from case_mgmt.model import Customer
+from case_mgmt.store import MemoryStore
 
 T0 = datetime(2026, 12, 30, 6, 0, tzinfo=timezone.utc)
 
@@ -37,7 +38,8 @@ class Clock:
 
 
 def make_core(overlay=None, clock=None) -> CaseCore:
-    core = CaseCore(config=PackConfig.from_overlay(overlay), clock=clock or Clock())
+    core = CaseCore(MemoryStore(), config=PackConfig.from_overlay(overlay),
+                    clock=clock or Clock())
     for uid, (name, roles) in STAFF.items():
         core.upsert_user(uid, display_name=name, roles=roles)
     core.upsert_user(AGENT_ID, display_name="Investigator assistant", kind="agent")

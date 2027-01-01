@@ -255,6 +255,24 @@ CREATE TABLE IF NOT EXISTS cm_idempotency (
     PRIMARY KEY (tenant_id, scope, key)
 );
 
+-- Attachment bytes: content-addressed by SHA-256, immutable, shared by every API worker.
+CREATE TABLE IF NOT EXISTS cm_blobs (
+    tenant_id text NOT NULL,
+    sha256 text NOT NULL,
+    size bigint NOT NULL,
+    content bytea NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, sha256)
+);
+CREATE OR REPLACE FUNCTION cm_blobs_immutable() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'cm_blobs content is immutable';
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS cm_blobs_no_change ON cm_blobs;
+CREATE TRIGGER cm_blobs_no_change BEFORE UPDATE ON cm_blobs
+    FOR EACH ROW EXECUTE FUNCTION cm_blobs_immutable();
+
 -- The append-only, hash-chained audit log (SPEC 7.1). Text columns keep the hashed form exact.
 CREATE TABLE IF NOT EXISTS cm_audit_events (
     tenant text NOT NULL,
