@@ -1,0 +1,7 @@
+# Pinned to the versions BOSS's own API ships (apps/api/requirements.txt).
+fastapi==0.115.12
+uvicorn[standard]==0.34.3
+httpx==0.28.1
+PyYAML==6.0.2
+psycopg[binary]==3.2.9
+jsonschema>=4.18
