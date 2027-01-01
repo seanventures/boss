@@ -17,7 +17,8 @@
 # compose_files.sh) never call it, so they never touch Docker's info or .env.
 #
 # AN OPERATOR'S VALUE IS KEPT: a non-empty BOSS_WORKER_MEM_LIMIT line in .env (`export ` prefix
-# allowed) is never changed; with none, an exported BOSS_WORKER_MEM_LIMIT is what gets written.
+# allowed) is never changed here (host_mem_limits.sh re-sizes it only while it is the value this
+# helper recorded in .env.mem-auto, i.e. BOSS's own, when Docker's memory changes); with none, an exported BOSS_WORKER_MEM_LIMIT is what gets written.
 # When Docker's memory cannot be read nothing is written (compose's 512m stays, and Setup's system
 # doctor names it), so an unreadable Docker never seals the small default into .env.
 #
@@ -87,6 +88,35 @@ boss_worker_mem_limit_in() {
   raw="$(grep -E "$_BOSS_WML_KEY" "$1" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"
   raw="${raw%%#*}"
   printf '%s' "$raw" | tr -d "\"' \t\r"
+}
+
+# THE CAPS BOSS WROTE ARE RECORDED (fix/memory-caps-follow-docker): ENV_FILE.mem-auto lists each
+# cap a helper wrote as KEY=VALUE (no secret in it). A cap whose .env value is still the recorded
+# one is BOSS's, and host_mem_limits.sh re-sizes it to Docker's memory on every start, upgrade
+# and install; a cap edited by hand no longer matches and is the operator's, kept as it is.
+boss_mem_auto_file() { printf '%s.mem-auto' "$1"; }
+
+boss_mem_auto_value() {  # ENV_FILE KEY: the recorded value, or nothing
+  local raw
+  raw="$(grep -E "^$2=" "$(boss_mem_auto_file "$1")" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"
+  printf '%s' "$raw" | tr -d "\"' \t\r"
+}
+
+# ENV_FILE KEY=VALUE...: record these caps as BOSS's (replacing their earlier record). The
+# record holds no secret and is a few lines, so it is built first and written in one go (callers
+# hold the .env lock). 0 only when it landed.
+boss_mem_auto_record() {
+  local env_file="$1" file pair keys="" body=""
+  shift
+  [[ $# -gt 0 ]] || return 0
+  file="$(boss_mem_auto_file "$env_file")"
+  for pair in "$@"; do keys="$keys|${pair%%=*}"; done
+  [[ ! -f "$file" ]] || body="$(grep -Ev "^(${keys#|})=" "$file" 2>/dev/null || true)"
+  [[ -z "$body" ]] || body+=$'\n'
+  body+="$(printf '%s\n' "$@")"$'\n'
+  { printf '%s' "$body"; } 2>/dev/null > "$file" || return 1
+  chmod 600 "$file" 2>/dev/null || true
+  return 0
 }
 
 _boss_wml_append() {  # ENV_FILE VALUE: append only, never rewrite; 0 only when the line landed
@@ -177,6 +207,10 @@ boss_ensure_worker_mem_limit() {
   done
   [[ "$rc" -eq 0 ]] || { echo "BOSS_WORKER_MEM_LIMIT: could not hold the lock on $name; left as it is." >&2; return 0; }
   _boss_wml_append "$env_file" "$value" || rc=1
+  # Derived here (not the operator's exported value): BOSS's, so it follows Docker's memory.
+  if [[ "$rc" -eq 0 && -z "${BOSS_WORKER_MEM_LIMIT:-}" ]]; then
+    boss_mem_auto_record "$env_file" "BOSS_WORKER_MEM_LIMIT=$value" || true
+  fi
   _boss_wml_unlock "$lock" "$token"
   if [[ "$rc" -eq 0 ]]; then
     echo "BOSS_WORKER_MEM_LIMIT=$value written to $name ($how): the worker's cap for agents at once." >&2

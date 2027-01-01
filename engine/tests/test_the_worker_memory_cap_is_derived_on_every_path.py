@@ -215,7 +215,10 @@ def test_eight_runs_racing_to_clear_a_stale_lock_write_exactly_one_line(tmp_path
         lines = env_file.read_text().splitlines()
         assert lines[:500] == secrets.splitlines(), f"round {round_}: a line was lost"
         assert lines[500:] == ["BOSS_WORKER_MEM_LIMIT=3072m"], f"round {round_}: {lines[500:]}"
-        assert sorted(p.name for p in tmp_path.iterdir()) == [".env", "bin"], round_
+        # No copy, no lock left; the record of the cap BOSS wrote (no secret in it) beside it.
+        assert sorted(p.name for p in tmp_path.iterdir()) == [".env", ".env.mem-auto", "bin"], round_
+        assert (tmp_path / ".env.mem-auto").read_text() == "BOSS_WORKER_MEM_LIMIT=3072m\n"
+        (tmp_path / ".env.mem-auto").unlink()
 
 
 def test_a_lock_held_by_a_live_run_is_never_cleared(tmp_path: Path) -> None:

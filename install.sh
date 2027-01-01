@@ -1414,11 +1414,25 @@ BOSS_WORKER_MEM_LIMIT="${BOSS_WORKER_MEM_LIMIT:-}"
 if [ -f scripts/install/worker_mem_limit.sh ]; then
   # shellcheck source=scripts/install/worker_mem_limit.sh
   . scripts/install/worker_mem_limit.sh
+  _worker_mem_sized=0
   if [ -z "${BOSS_WORKER_MEM_LIMIT:-}" ] && [ -f "$ENV_FILE" ]; then
     BOSS_WORKER_MEM_LIMIT="$(boss_worker_mem_limit_in "$ENV_FILE")"
+    # A cap BOSS wrote (still its recorded value) follows Docker's memory now; a hand-set one stays.
+    if [ -n "$BOSS_WORKER_MEM_LIMIT" ] &&
+       [ "$BOSS_WORKER_MEM_LIMIT" = "$(boss_mem_auto_value "$ENV_FILE" BOSS_WORKER_MEM_LIMIT)" ]; then
+      _worker_mem_sized="$BOSS_WORKER_MEM_LIMIT"
+      BOSS_WORKER_MEM_LIMIT="$(BOSS_DOCKER_CMD="${DOCKER[*]}" boss_worker_mem_limit_derive)"
+      [ -n "$BOSS_WORKER_MEM_LIMIT" ] || BOSS_WORKER_MEM_LIMIT="$_worker_mem_sized"
+      if [ "$BOSS_WORKER_MEM_LIMIT" != "$_worker_mem_sized" ]; then
+        ui_info "Docker's memory changed: the worker's cap goes from $_worker_mem_sized to $BOSS_WORKER_MEM_LIMIT (BOSS sized it; a cap you set by hand is kept)."
+      fi
+      boss_mem_auto_record "$ENV_FILE" "BOSS_WORKER_MEM_LIMIT=$BOSS_WORKER_MEM_LIMIT" || true
+    fi
   fi
   if [ -z "${BOSS_WORKER_MEM_LIMIT:-}" ]; then
     BOSS_WORKER_MEM_LIMIT="$(BOSS_DOCKER_CMD="${DOCKER[*]}" boss_worker_mem_limit_derive)"
+    # Derived here: BOSS's own cap, recorded so a later start re-sizes it with Docker's memory.
+    [ -z "$BOSS_WORKER_MEM_LIMIT" ] || boss_mem_auto_record "$ENV_FILE" "BOSS_WORKER_MEM_LIMIT=$BOSS_WORKER_MEM_LIMIT" || true
   fi
 elif [ -z "${BOSS_WORKER_MEM_LIMIT:-}" ] && [ -f "$ENV_FILE" ]; then
   BOSS_WORKER_MEM_LIMIT="$(grep -E '^[[:space:]]*(export[[:space:]]+)?BOSS_WORKER_MEM_LIMIT=' "$ENV_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"
@@ -1615,7 +1629,11 @@ ui_ok "Wrote $ENV_FILE (mode 600)"
 # what is left), keeping an operator's value. A machine too small to build on is said here, in
 # the same words as the System Doctor, and BOSS still installs: packs and apps run.
 if [ -f scripts/install/host_mem_limits.sh ]; then
-  BOSS_DOCKER_CMD="${DOCKER[*]}" bash scripts/install/host_mem_limits.sh "$ENV_FILE" </dev/null 2>/dev/null || true
+  # Its own words are hidden, except the change it made to caps BOSS sized when Docker's memory
+  # moved since the last run ("Docker now has 12.0 GB; raised ...").
+  _mem_said="$(BOSS_DOCKER_CMD="${DOCKER[*]}" bash scripts/install/host_mem_limits.sh "$ENV_FILE" </dev/null 2>&1 >/dev/null || true)"
+  _mem_changed="$(printf '%s\n' "$_mem_said" | grep -m 1 '^Memory caps: Docker now has' || true)"
+  [ -z "$_mem_changed" ] || ui_info "${_mem_changed#Memory caps: }"
   # shellcheck source=scripts/install/host_mem_limits.sh
   _mem_verdict="$( . scripts/install/host_mem_limits.sh && BOSS_DOCKER_CMD="${DOCKER[*]}" boss_host_mem_verdict "$ENV_FILE" 2>/dev/null || true)"
   case "${_mem_verdict%%$'\t'*}" in
