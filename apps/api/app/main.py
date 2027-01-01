@@ -34883,6 +34883,9 @@ app.include_router(multi_org_router)
 from .routers.compliance_evidence import router as compliance_evidence_router  # noqa: E402  (Wave 5 v1.3.1)
 
 app.include_router(compliance_evidence_router)
+from .routers.regulatory_gaps import router as regulatory_gaps_router  # noqa: E402  (Phase 3 gaps)
+
+app.include_router(regulatory_gaps_router)
 
 paid_router = None
 mount_edition_routers(app, settings.boss_edition, paid_router=paid_router)

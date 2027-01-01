@@ -259,6 +259,9 @@ P0:
 
 P1:
   engine:
+    # Regulatory change to controls (Phase 3): gap analysis and governed remediation
+    - engine/tests/regulatory_gaps/test_gap_analysis_and_remediation.py
+    - apps/api/tests/test_regulatory_gaps_router_unit.py
     # Ran in no tier before test/no-orphan-tests: templates, connectors, plugins
     - engine/tests/templates/test_builtin_templates_apply.py
     - engine/tests/templates/test_template_gate.py

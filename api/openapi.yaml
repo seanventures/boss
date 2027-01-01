@@ -81552,7 +81552,9 @@ paths:
 
         call, a key): the console''s link /account/agents?consent=<id> opens the same sheet from it.
 
-        Only the person it was raised for reads it; another''s, an expired or an unknown id is 404.'
+        Only the person it was raised for reads it: another person''s of this org is 403
+
+        for_someone_else (nothing of it shown); an expired or unknown id is 404.'
       operationId: get_v1_identity_me_consent_requests_consent_id_6a8928ff
       parameters:
       - name: consent_id
@@ -88751,6 +88753,180 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/gaps/analyze:
+    post:
+      tags:
+      - regulatory-gaps
+      summary: Analyze Gaps
+      operationId: post_v1_regulatory_gaps_analyze_609d1138
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AnalyzeRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Analyze Gaps V1 Regulatory Gaps Analyze Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/gaps:
+    get:
+      tags:
+      - regulatory-gaps
+      summary: List Gaps
+      operationId: get_v1_regulatory_gaps_517466b2
+      parameters:
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: kind
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Kind
+      - name: severity
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Severity
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response List Gaps V1 Regulatory Gaps Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/gaps/{gap_id}:
+    get:
+      tags:
+      - regulatory-gaps
+      summary: Get Gap
+      operationId: get_v1_regulatory_gaps_gap_id_90dde06a
+      parameters:
+      - name: gap_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Gap Id
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Get Gap V1 Regulatory Gaps  Gap Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/gaps/{gap_id}/remediate:
+    post:
+      tags:
+      - regulatory-gaps
+      summary: Remediate
+      operationId: post_v1_regulatory_gaps_gap_id_remediate_6427073a
+      parameters:
+      - name: gap_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Gap Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RemediateRequest'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Remediate V1 Regulatory Gaps  Gap Id  Remediate Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/gaps/outcome:
+    post:
+      tags:
+      - regulatory-gaps
+      summary: Build Outcome
+      operationId: post_v1_regulatory_gaps_outcome_108321dd
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OutcomeRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Build Outcome V1 Regulatory Gaps Outcome Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
 components:
   schemas:
     A2AAcknowledgeRequest:
@@ -91449,6 +91625,51 @@ components:
       - produces
       - next
       title: AgreementStep
+    AnalyzeRequest:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        actor:
+          type: string
+          title: Actor
+          default: executive_console
+        use_synthetic:
+          type: boolean
+          title: Use Synthetic
+          default: false
+        obligations:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Obligations
+        diff:
+          additionalProperties: true
+          type: object
+          title: Diff
+        mappings:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Mappings
+        controls:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Controls
+        code_links:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Code Links
+      type: object
+      required:
+      - project_id
+      title: AnalyzeRequest
     AnomalyScanRequest:
       properties:
         project_id:
@@ -117893,6 +118114,38 @@ components:
       - project_id
       - dedupe_key
       title: OutboxQueueRequest
+    OutcomeRequest:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        actor:
+          type: string
+          title: Actor
+          default: executive_console
+        build_id:
+          type: string
+          title: Build Id
+        status:
+          type: string
+          title: Status
+        pr_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Pr Url
+        evidence:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Evidence
+      type: object
+      required:
+      - project_id
+      - build_id
+      - status
+      title: OutcomeRequest
     OutputBody:
       properties:
         project_id:
@@ -123612,6 +123865,29 @@ components:
       - start
       - end
       title: ReliabilityWindow
+    RemediateRequest:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        actor:
+          type: string
+          title: Actor
+          default: executive_console
+        change_kind:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Change Kind
+        paths:
+          items:
+            type: string
+          type: array
+          title: Paths
+      type: object
+      required:
+      - project_id
+      title: RemediateRequest
     RemediationCreateRequest:
       properties:
         actor:
@@ -133664,11 +133940,6 @@ components:
         type:
           type: string
           title: Error Type
-        input:
-          title: Input
-        ctx:
-          type: object
-          title: Context
       type: object
       required:
       - loc
