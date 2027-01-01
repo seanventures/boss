@@ -259,6 +259,8 @@ legend { font-weight: 700; font-size: var(--fs-meta); padding: 0 4px; }
   .cm-panel-title { display: none; }
   .cm-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .cm-charts { grid-template-columns: 1fr 1fr; }
+  /* Tablet: tighter cells, so a seven-column table fits the screen instead of widening the page. */
+  .cm-table th, .cm-table td { padding: 8px 6px; }
 }
 
 /* Phones: tables become stacked cards; touch targets grow. */
