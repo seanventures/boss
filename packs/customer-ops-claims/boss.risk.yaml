@@ -1,0 +1,34 @@
+# Which paths of the claims pack app are sensitive (the same format as the repository's own
+# boss.risk.yaml, read by change_risk.py). A customization or build that changes one of them is
+# high risk: a person signs the plan and two people review the merge. Configuration overlays
+# (limits, rules, branding) are risk tier 2 and never edit these files.
+version: 1
+roots:
+  - app/claims_app
+sensitive_areas:
+  # who may do what, and the rule that an agent identity never decides
+  authorization:
+    - app/claims_app/service.py
+    - app/claims_app/api.py
+  # delegated authority limits and the configuration that carries them
+  approvals:
+    - app/claims_app/config.py
+    - boss-pack.yaml
+  # money out: payouts and the payments connector
+  payments:
+    - app/claims_app/service.py
+    - app/claims_app/coverage.py
+  # the audit trail and the database that holds it
+  audit:
+    - app/claims_app/store.py
+    - app/claims_app/pg_store.py
+    - app/db/*.sql
+  # what a customer may see
+  customer_data:
+    - app/claims_app/portal.py
+    - app/claims_app/documents.py
+  # fraud rules and the AI assessment's citation checks
+  fraud_controls:
+    - app/claims_app/fraud.py
+    - app/claims_app/assessors.py
+    - app/claims_app/triage.py
