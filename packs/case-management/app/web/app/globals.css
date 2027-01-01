@@ -271,6 +271,11 @@ legend { font-weight: 700; font-size: var(--fs-meta); padding: 0 4px; }
   .cm-filters .cm-grow { grid-column: 1 / -1; }
   .cm-filters input, .cm-filters select { width: 100%; }
   .cm-btn, .cm-icon-btn, input, select { min-height: 44px; }
+  /* Every link and tip is a 44x44 px target (the central viewport check), and a tip's text never
+     pushes the page wider than the screen: on a phone it opens as a note along the bottom edge. */
+  .cm-skip, .cm-nav a, .cm-link { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
+  .cm-tip { position: static; min-width: 44px; min-height: 44px; align-items: center; justify-content: center; }
+  .cm-tip-body { position: fixed; left: 16px; right: 16px; bottom: 16px; top: auto; transform: none; width: auto; max-width: none; }
   .cm-case-head { grid-template-columns: 1fr; }
   .cm-clocks { flex-wrap: wrap; }
   .cm-table thead { display: none; }

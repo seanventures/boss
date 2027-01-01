@@ -17,6 +17,15 @@ app:
     runtime_contract: app-runtime/1
     start_command: cd api && python3 -m case_mgmt.serve
     health_path: /healthz
+  web:
+  # The central viewport check (.github/workflows/pack-viewport.yml) runs the screens on the
+  # mock API (synthetic personas and cases), so it needs no backend or database.
+  - path: app/web
+    start_command: npm run build && npm run start
+    env:
+      NEXT_PUBLIC_CASE_API_MODE: mock
+    params:
+      caseId: C-0004
 domain:
   entities:
   - name: customers
@@ -1720,4 +1729,4 @@ overlay_schema:
         default: mock
         description: A real core is a governed build.
 integrity:
-  checksum: sha256:b6b42d1a061e959af38c8ee95eae7f47db099473429c938c558775b979b95d5c
+  checksum: "sha256:2d05a5e77a20e334bc7fbe30c24ece484796d1371d49ac52868c08f58d248341"
