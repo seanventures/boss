@@ -39,10 +39,12 @@ _DEFAULT_QUEUES: list[dict[str, Any]] = [
      "owner": "mlro", "members": ["analyst", "investigator"], "assignment": "pull", "max_wip": 15},
     {"id": "fraud-card", "name": "Fraud – Card", "alert_types": ["fraud_card"], "rule": {},
      "sla_hours": {"low": 24, "medium": 12, "high": 8, "critical": 4},
-     "owner": "mlro", "members": ["analyst"], "assignment": "pull", "max_wip": 30},
+     "owner": "mlro", "members": ["analyst", "investigator"], "assignment": "pull",
+     "max_wip": 30},
     {"id": "fraud-payments", "name": "Fraud – Payments", "alert_types": ["fraud_payment"],
      "rule": {}, "sla_hours": {"low": 24, "medium": 12, "high": 4, "critical": 2},
-     "owner": "mlro", "members": ["analyst"], "assignment": "pull", "max_wip": 30},
+     "owner": "mlro", "members": ["analyst", "investigator"], "assignment": "pull",
+     "max_wip": 30},
     {"id": "kyc-reviews", "name": "KYC reviews", "alert_types": ["kyc_review", "screening"],
      "rule": {}, "sla_hours": {"low": 240, "medium": 120, "high": 72, "critical": 48},
      "owner": "mlro", "members": ["analyst", "investigator"], "assignment": "pull", "max_wip": 25},
@@ -50,7 +52,7 @@ _DEFAULT_QUEUES: list[dict[str, Any]] = [
 #: Not configurable: an alert no rule matches lands here, and that is itself a Vigil finding.
 UNROUTED_QUEUE: dict[str, Any] = {
     "id": "unrouted", "name": "Unrouted", "alert_types": [], "rule": None,
-    "sla_hours": {b: 24 for b in BANDS}, "owner": "admin", "members": ["analyst"],
+    "sla_hours": {b: 24 for b in BANDS}, "owner": "admin", "members": ["analyst", "investigator"],
     "assignment": "pull", "max_wip": 0,
 }
 #: Escalated cases go to the MLRO queue (case SLA applies, not an alert SLA).

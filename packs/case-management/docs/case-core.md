@@ -97,6 +97,24 @@ connector's JSON alert files are read. A file is idempotent on its SHA-256 and m
 `POST /v1/packs/case-mgmt/alerts` (at most 1,000 per batch, `Idempotency-Key` required), or a
 pull through `mock_rest` (`Ingester.pull_rest`). Counts reconcile on `ingest.file_processed`.
 
+## Seed
+
+`seed.generate_seed(seed=42, customers=200, days=120)` is the synthetic bank Northbank (sample).
+`seed.load_seed(core)` loads it through the real ingest and state machines on the seed's own
+clock. The result has 300 alerts in every type and band, and ALR-000123 is J1's alert: it scores
+82, routes to AML – High risk and stays queued. There are 41 cases, so J1's promotion is
+CASE-2026-0042: 26 closed and 15 open, two of them SAR cases. The seed also tags names for
+screening (Counterparty 7 `screen:sanction`, Customer F `screen:pep`) and plants one memo that
+gives instructions, which must be read as data. `samples/alerts_sample_100.csv` and
+`alerts_sample_98_2_bad.csv` are `seed.sample_csv()` output (AT-01, AT-02).
+
+## Running it
+
+`cd app/api && python3 -m case_mgmt.serve` reads `DATABASE_URL` (it falls back to the in-memory
+store), `CASE_MGMT_OVERLAY`, `CASE_MGMT_TOKEN_DIGESTS` (a file of SHA-256 digests mapped to user
+ids, never tokens) and `CASE_MGMT_SEED=42`. It binds the first internal port of the app runtime
+contract. The SLA scheduler calls `POST /v1/packs/case-mgmt/sla/tick` with a service identity.
+
 ## Unrouted
 
 An alert no queue takes lands in `Unrouted` (SLA 24 h). It is a Vigil finding: add a queue

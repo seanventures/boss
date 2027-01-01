@@ -150,6 +150,20 @@ def test_only_the_assignee_triages_and_the_queue_owner_can_reassign():
     assert "no role in this queue" in e.value.reason
 
 
+def test_the_assignee_or_the_queue_owner_releases_and_nobody_else():
+    core = make_core()
+    add_customer(core, "CUST-A")
+    a = _claimed(core)
+    with pytest.raises(TransitionRefused) as e:
+        core.transition_alert(a.alert_id, "release", core.actor("analyst-2"))
+    assert e.value.status == 403
+    a = core.transition_alert(a.alert_id, "release", core.actor("analyst-1"))
+    assert a.state == "queued" and a.assignee_id is None
+    a = core.transition_alert(a.alert_id, "claim", core.actor("analyst-2"))
+    a = core.transition_alert(a.alert_id, "release", core.actor("mlro-1"))   # queue owner
+    assert a.state == "queued"
+
+
 def test_mlro_reopens_a_closed_fp_alert_with_a_reason():
     core = make_core()
     add_customer(core, "CUST-A", kyc="low")

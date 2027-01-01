@@ -236,9 +236,10 @@ def _role_ok(t: Transition, record: Record, ctx: Context) -> bool:
     # "supervisor": the queue's owner (a user id or a role) may assign/release
     if "supervisor" in t.roles and ctx.queue is not None:
         owner = ctx.queue.get("owner")
-        return owner == actor.id or owner in actor.roles or owner in actor.groups
+        if owner == actor.id or owner in actor.roles or owner in actor.groups:
+            return True
     if "assignee" in t.roles and isinstance(record, Alert):
-        return record.assignee_id == actor.id
+        return record.assignee_id is not None and record.assignee_id == actor.id
     return False
 
 
