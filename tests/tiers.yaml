@@ -70,6 +70,9 @@ P0:
     - scripts/tests/test_runtime_extra_ca.py
     - scripts/tests/test_installer_enterprise_network.py
     - scripts/tests/test_installer_macos_runtime.py
+    # A machine that cannot lower a container's OOM score still installs (cloud boxes,
+    # nested Docker): the refusal is recovered, the overlay overrides only the negative values
+    - scripts/tests/test_installer_no_negative_oom.py
     # Build pipeline happy path. test_code_task_service.py was an empty file (pytest
     # "no tests ran"), which the P0 gate treated as a finished run (BOSSAPP-972).
     - engine/tests/test_a_build_proves_its_app_runs.py
@@ -153,6 +156,9 @@ P0:
     # streams through egress, and memory pressure is reported
     - engine/tests/test_no_build_process_outlives_its_command.py
     - engine/tests/test_memory_stays_bounded_on_a_small_host.py
+    # ...long-idle database sessions are advisory, never a memory level, and every shaped pool
+    # closes a connection left unused in it (soak 2026-12-30: 44 of 44 readings "elevated")
+    - engine/tests/test_idle_db_sessions_are_advisory_and_closed.py
     # Small-host sizing and cleanup (Phase 0b-B): every container's cap from the host's memory,
     # summing with headroom; leftovers cleaned with a dry run, never a live one; disk pressure
     - engine/tests/test_host_memory_is_sized_for_every_container.py
@@ -168,6 +174,9 @@ P0:
     # ...on a REAL docker compose up: enable removes, then creates, so a recreate cannot keep the
     # old CLI-home volume under the mask (skipped without Docker)
     - tests/soak/test_soak_masks_survive_a_real_recreate.py
+    # ...the local owner gives #642's consent once per soak project from the 409 alone, never as
+    # anyone else, and identical start failures stop the soak with the reason (soak 2026-12-30)
+    - tests/soak/test_soak_consents_once_and_stops_early.py
     # ...and a soak never marks the operator's real CLI login lost (soak_mode.py)
     - engine/tests/test_soak_mode_leaves_cli_logins_untouched.py
     # The release is what it says (v1.5.0-v1.5.5 were tagged with every stamp at 1.4.0, so Helm
@@ -257,6 +266,13 @@ P1:
     - engine/tests/templates/test_one_connector_policy.py
     - engine/tests/templates/test_a_large_template_reaches_the_build_whole.py
     - engine/tests/ticket_connectors/test_ticket_conformance.py
+    # Pack connectors (G12): the contract/registry conformance suite over every registered
+    # mock, seeded determinism, the vault-ref-only rule, screening scores, dispute deadlines
+    - engine/tests/pack_connectors/test_pack_connector_conformance.py
+    - engine/tests/pack_connectors/test_pack_connector_determinism.py
+    - engine/tests/pack_connectors/test_a_raw_secret_in_connector_config_is_refused.py
+    - engine/tests/pack_connectors/test_screening_scores_rank_sanely.py
+    - engine/tests/pack_connectors/test_card_dispute_deadlines.py
     - engine/tests/docs_connectors/test_confluence_grants.py
     - engine/tests/infra_plugins/test_platform_harness_on_official_plugins.py
     # What the onboarding-chain journey found (tests/e2e/gate/onboarding_chain.py).
@@ -369,6 +385,15 @@ P1:
     # data-residency tag, and the class guard that no credential appears in ANY export format
     - engine/tests/test_identity_audit_evidence_bundle.py
     - engine/tests/test_identity_audit_export_scrub.py
+    # Portable workflow export/import (G2): secrets travel only as vault ref names, a tampered
+    # document fails its checksum, preview reports every gap without writing, import is idempotent
+    - engine/tests/test_a_workflow_travels_as_a_portable_document.py
+    # Solution Packs (G1): the boss-pack.yaml schema on the shipped hello pack, the content
+    # checksum + optional signature (tampered packs refused), and the overlay 3-way merge whose
+    # conflicts are reported, never silently dropped (docs/packs/FORMAT.md)
+    - engine/tests/packs/test_pack_manifest_validates.py
+    - engine/tests/packs/test_pack_integrity.py
+    - engine/tests/packs/test_pack_overlay_merge.py
   api:
     # GETs are declared as reads; a read-permission POST says it writes nothing (BOSSAPP-1359)
     - apps/api/tests/test_identity_authz_read_only.py
@@ -408,6 +433,12 @@ P1:
     # Multi-app projects (R4): New work names its app; a feature builds onto its app
     - apps/api/tests/test_new_work_builds_onto_the_named_app.py
     - apps/api/tests/test_a_feature_builds_onto_its_app.py
+    # Portable workflow export/import over HTTP (G2): export, preview, idempotent import,
+    # tampered 422, blocked 409 with the preview
+    - apps/api/tests/test_workflow_io_api.py
+    # Solution Packs over HTTP (G1): install/upgrade/uninstall with retention, the reported
+    # merge conflict, tamper refusal, owner/admin-only writes, and the audit trail
+    - apps/api/tests/test_solution_packs_api.py
   web:
     - apps/web/tests/a-promised-deploy-is-always-asked.test.ts
     # Workflows and run card

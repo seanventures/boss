@@ -243,8 +243,12 @@ def verdict(machine: Mapping[str, int], stall: Mapping[str, float],
     if sandbox_orphans:
         note(1, f"{sandbox_orphans} build process(es) outlived their command (being reaped)")
     if idle_sessions:
-        note(1, f"{idle_sessions} database session(s) idle for over "
-                f"{IDLE_SESSION_SECONDS // 60} min hold memory in Postgres")
+        # ADVISORY, never a level (soak 2026-12-30): 4 long-idle sessions read "elevated" in 44 of
+        # 44 samples on a machine with 4.4 of 7.8 GB available, and elevated holds a second build.
+        # The level comes from real memory, stall time, swap and the container cap only; the pools
+        # close their own idle connections (db.IdleClosingPool), so this is a finding to look at.
+        reasons.append(f"{idle_sessions} database session(s) idle for over "
+                       f"{IDLE_SESSION_SECONDS // 60} min hold memory in Postgres (advisory)")
     return {"level": ("ok", "elevated", "critical")[level], "reasons": reasons, "oom": oom}
 
 
@@ -387,14 +391,17 @@ def disk_verdict(filesystems: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def idle_sessions(connection: Any) -> dict[str, int]:
-    """Postgres sessions of this database: total, idle, idle for over IDLE_SESSION_SECONDS."""
+    """Postgres sessions of this database: total, idle, idle for over IDLE_SESSION_SECONDS. A
+    LISTEN session (the event stream, the identity feed, egress's link and revocation feeds) waits
+    by design and is not counted as long-idle."""
     from sqlalchemy import text
 
     row = connection.execute(text(
         "SELECT count(*) AS total, count(*) FILTER (WHERE state = 'idle') AS idle, "
         "count(*) FILTER (WHERE state = 'idle' AND state_change < now() - make_interval("
-        "secs => :s)) AS idle_long FROM pg_stat_activity WHERE datname = current_database() "
-        "AND backend_type = 'client backend'"), {"s": IDLE_SESSION_SECONDS}).mappings().first()
+        "secs => :s) AND query NOT ILIKE 'LISTEN %') AS idle_long FROM pg_stat_activity "
+        "WHERE datname = current_database() AND backend_type = 'client backend'"),
+        {"s": IDLE_SESSION_SECONDS}).mappings().first()
     return {k: int(v or 0) for k, v in dict(row or {}).items()}
 
 
