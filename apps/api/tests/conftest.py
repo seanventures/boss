@@ -105,6 +105,13 @@ os.environ["BOSS_EDITION"] = "community"
 get_settings.cache_clear()
 api_main.settings.boss_edition = "community"
 
+# The identity admin router starts the shadow-report flusher unless PYTEST_CURRENT_TEST is set,
+# and it is not while conftest imports the app: a 60 s background thread then wrote audit events
+# and policy.extra behind every test (the h2 claim deadlock flake). Tests flush explicitly.
+from boss_engine.identity import shadow_report as _shadow_report  # noqa: E402
+
+_shadow_report.stop_flusher()
+
 
 @pytest.fixture(scope="session")
 def database_url() -> str:
