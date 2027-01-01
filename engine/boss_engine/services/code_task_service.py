@@ -1061,6 +1061,21 @@ def start_code_task(
         except Exception:  # noqa: BLE001
             logging.getLogger(__name__).warning("experiment arm not applied to %s", run_id,
                                                 exc_info=True)
+    if not simulated:
+        # PRE-WORK COST ESTIMATE (G10): what this build is likely to cost per stage, from the
+        # cost ledger (else the static pricing table), stored on the run BEFORE any model call
+        # and judged against the budgets' own semantics — a hard stop the expected cost would
+        # pass refuses a FRESH start here, in words (cost_estimates.EstimateRefused), before
+        # anything is written; a warn threshold crossed is recorded, never a refusal.
+        from . import cost_estimates as _cost_estimates
+
+        _estimate = _cost_estimates.on_code_task_create(
+            connection, settings, project_id, title=title, instructions=instructions,
+            workflow_key=str((run_finalize.get("workflow") or {}).get("workflow_key") or "") or None,
+            fresh_start=not (automatic_retry or continuation or supersedes
+                             or str(run_finalize.get("parent_run_id") or "").strip()))
+        if _estimate:
+            run_finalize["cost_estimate"] = _estimate
     if hasattr(connection, "save_run"):
         connection.save_run(
             run_id,
