@@ -95,6 +95,21 @@ def _target(connection: Connection, settings: Any, project_id: str, repo: str) -
             "(a GitHub repository binding), or name a registered one as repository.") from error
 
 
+def _known_profile(value: Any) -> Optional[str]:
+    """A build profile BOSS defines (pipeline_profiles.PROFILES), as BOSS's own constant — never
+    the caller's string, which reached the build's log lines (CodeQL py/log-injection)."""
+    if value in (None, ""):
+        return None
+    from ..pipeline_profiles import PROFILES
+
+    wanted = str(value).strip().lower()
+    for name in PROFILES:
+        if name == wanted:
+            return name
+    raise RemediationRefused(f"There is no build profile by that name; use one of "
+                             f"{', '.join(PROFILES)}.")
+
+
 def brief(gap: Mapping[str, Any], obligation: Mapping[str, Any],
           control: Optional[Mapping[str, Any]]) -> dict[str, Any]:
     """The build's title, instructions and acceptance criteria, from the gap and its sources."""
@@ -145,6 +160,7 @@ def remediate(connection: Connection, settings: Any, jobs: Any, project_id: str,
     from ..code_task_service import start_code_task
     from ..core import emit_event
 
+    profile = _known_profile(profile or dict(build_options or {}).get("profile"))
     gap = get_result(connection, project_id, gap_id)
     if gap is None:
         raise RemediationRefused(f"There is no gap {gap_id!r} in this project.")
@@ -172,7 +188,7 @@ def remediate(connection: Connection, settings: Any, jobs: Any, project_id: str,
             "obligation_id": gap["obligation_id"],
             "obligation_version": gap["obligation_version"],
             "control_id": gap.get("control_id"), "outcome": gap["outcome"]}
-    opts = dict(build_options or {})
+    opts = {k: v for k, v in dict(build_options or {}).items() if k != "profile"}
     run_id = start_code_task(
         connection, project_id=project_id, task_id=None, title=made["title"],
         instructions=made["instructions"], acceptance_criteria=made["acceptance_criteria"],
@@ -180,7 +196,7 @@ def remediate(connection: Connection, settings: Any, jobs: Any, project_id: str,
         base_branch=base_branch or None,
         finalize_ctx={FCTX_KEY: link, "direct_change": True,
                       **({"binding_id": target["binding_id"]} if target.get("binding_id") else {})},
-        jobs=jobs, profile=profile or opts.pop("profile", None),
+        jobs=jobs, profile=profile,
         risk_tier=int(gap.get("risk_tier") or 2),
         reference_links=[f"boss://reg-change/gaps/{gap_id}",
                          f"boss://reg-change/obligations/{gap['obligation_id']}"],

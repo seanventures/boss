@@ -110,6 +110,10 @@ def test_only_a_gap_on_a_registered_repository_is_built(client, engine, judge):
                           json={"project_id": project})
     assert refused.status_code == 422
     assert "example-bank/ledger-service" in refused.json()["error"]
+    odd = client.post(f"/v1/reg-change/gaps/{gap['id']}/remediate",
+                      json={"project_id": project, "repository": "example-bank/ledger-service",
+                            "profile": "turbo\nFAKE log line"})
+    assert odd.status_code == 422 and "profile" in odd.json()["error"]
     unknown = client.post("/v1/reg-change/gaps/rgap_nope/remediate", json={"project_id": project})
     assert unknown.status_code == 422
 
