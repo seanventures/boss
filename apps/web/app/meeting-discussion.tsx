@@ -95,6 +95,7 @@ function nameOf(seat: string): string {
 }
 
 function SeatBubble({ b }: { b: Extract<Bubble, { who: "seat" | "facilitator" }> }) {
+  useIdentityVersion(); // the seat's callsign is read here
   const [open, setOpen] = useState(false);
   const seat = b.who === "seat" ? b.seat : "Facilitator";
   return (
@@ -127,6 +128,7 @@ function YouBubble({ t }: { t: MeetingPersonTurn }) {
 }
 
 function AnswerBubble({ t, live }: { t: MeetingPersonTurn; live: boolean }) {
+  useIdentityVersion(); // the answering seat's callsign is read here
   if (!t.reply_body) {
     return (
       <div className="md-row" data-who="seat" data-testid="md-answer-pending">
