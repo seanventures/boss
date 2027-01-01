@@ -598,10 +598,12 @@ def budget(connection: Any, sample: Mapping[str, Any]) -> dict[str, Any]:
         "upgrade_backups": host_backups,
         "sandboxes": _sandboxes_gb(),
     }
-    test_server = test_server_present()
     tv = _f(host.get("budget_test_volumes"))
     if tv is not None:
         measured["test_data"] = (measured["test_data"] or 0.0) + tv
+    # Asked only when there is test data to place: the look-up leaves the host when nothing
+    # answers the name (resource_reaper.reap_test_databases says why).
+    test_server = test_server_present() if measured["test_data"] else False
     rows = disk_budget.evaluate(measured, test_server=test_server,
                                 rollback_age_hours=_f(host.get("rollback_age_hours")),
                                 keep_hours=_f(host.get("rollback_keep_hours")) or disk_budget.ROLLBACK_KEEP_HOURS_DEFAULT)
