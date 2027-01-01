@@ -635,6 +635,10 @@ def mount_platform_routers(app: FastAPI) -> None:
     app.include_router(gap_roster_bulk_router)
     app.include_router(gap_task_voice_router)
     app.include_router(gap_trace_export_router)
+    # Regulatory change → controls: gap analysis and remediation (Phase 3, p3-gaps).
+    from .reg_change import router as reg_change_router
+
+    app.include_router(reg_change_router)
 
     # Solution Packs (G1): the boss-pack.yaml install surface — install, upgrade (3-way overlay
     # merge with reported conflicts), uninstall with a retention choice (docs/packs/FORMAT.md).
@@ -642,7 +646,3 @@ def mount_platform_routers(app: FastAPI) -> None:
     from .solution_packs import router as solution_packs_router
 
     app.include_router(solution_packs_router)
-    # Regulatory change → controls: gap analysis and remediation (Phase 3, p3-gaps).
-    from .reg_change import router as reg_change_router
-
-    app.include_router(reg_change_router)
