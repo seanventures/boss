@@ -292,6 +292,10 @@ P0:
 
 P1:
   engine:
+    # Phase 3, regulatory mapping: the control library, the deterministic obligation-to-control-to-code
+    # mapper, confirmation with an audit row, and traceability both ways (synthetic data, no model)
+    - engine/tests/test_regulatory_mapping_scoring.py
+    - engine/tests/test_regulatory_mapping_graph.py
     # Ran in no tier before test/no-orphan-tests: templates, connectors, plugins
     - engine/tests/templates/test_builtin_templates_apply.py
     - engine/tests/templates/test_template_gate.py
@@ -461,6 +465,8 @@ P1:
     - packs/case-management/tests/investigator/test_case_investigator_api.py
     - packs/case-management/tests/investigator/test_case_investigator_vigil_tasks.py
   api:
+    # Phase 3 regulatory mapping over HTTP: step-up on every write, the verified actor on a decision
+    - apps/api/tests/test_regulatory_mapping_api.py
     # GETs are declared as reads; a read-permission POST says it writes nothing (BOSSAPP-1359)
     - apps/api/tests/test_identity_authz_read_only.py
     # The harness score per change (BOSSAPP-959)
