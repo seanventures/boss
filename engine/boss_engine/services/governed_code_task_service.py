@@ -8339,6 +8339,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
             from . import app_scope as _which_app
             from . import build_checkout as _build_checkout
 
+            _way_on: dict = {}
             with _transaction(engine) as c:
                 # THIS APP'S builds (app_scope): a declared new app is never stopped by
                 # another app's unmerged branch (ENT-FEAT-01).
@@ -8347,14 +8348,22 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     base_branch=str(base_branch or ""),
                     app_id=str(fctx.get("app_id") or ""),
                     new_app=_which_app.declared_new_app(fctx),
-                    branch_exists=getattr(sf.github, "branch_exists", None))
+                    branch_exists=getattr(sf.github, "branch_exists", None), into=_way_on)
             if _no_app:
                 with _transaction(engine) as c:
                     _release(budget, c, project_id, reservation_id, "no app in the checkout",
                              run_id=run_id)
                     emit_event(c, project_id, "code_task.wrong_tree", "boss",
                                "code_task_run", run_id,
-                               {"branch": base_branch, "why": _no_app})
+                               {"branch": base_branch, "why": _no_app, **_way_on})
+                    # THE WAY ON, STRUCTURED (build_checkout.merge_card): the merge card to
+                    # approve, for the console, the API and any script reading the run.
+                    if _way_on:
+                        c.execute(sql(
+                            "UPDATE code_task_runs SET finalize_ctx = COALESCE(finalize_ctx, "
+                            "'{}'::jsonb) || jsonb_build_object('waits_on_merge', "
+                            "CAST(:w AS jsonb)) WHERE id = :r"),
+                            {"w": json.dumps(_way_on), "r": run_id})
                     return _fail(c, run_id, project_id, _no_app, failure_class="infra",
                                  reason_code="app_missing")
         # BOSS-410: with the docker command runtime selected, agent-authored commands run in

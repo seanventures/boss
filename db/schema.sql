@@ -19627,28 +19627,6 @@ UPDATE mcp_servers m SET headers_policy = jsonb_set(m.headers_policy, '{secret_h
 UPDATE mcp_gateway_tokens SET last4 = '' WHERE last4 <> '';
 -- END v1.5.3 secret parts ----------------------------------------------------------------------
 
--- Solution Pack installs (G1, docs/packs/FORMAT.md): one row per (project, pack). The sealed
--- manifest, the customer's configuration overlay and the last upgrade's reported conflicts live
--- on the row, so an upgrade can 3-way merge (base pack, new pack, overlay) and never silently
--- drop a customization. Uninstall with retention 'keep' keeps the row (status 'uninstalled');
--- 'purge' deletes it — the audit event in `events` stays either way.
-CREATE TABLE IF NOT EXISTS solution_pack_installs (
-  id TEXT PRIMARY KEY,
-  project_id TEXT NOT NULL REFERENCES projects(id),
-  pack_id TEXT NOT NULL,
-  pack_version TEXT NOT NULL,
-  manifest JSONB NOT NULL DEFAULT '{}'::jsonb,
-  overlay JSONB NOT NULL DEFAULT '{}'::jsonb,
-  checksum TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'installed',
-  conflicts JSONB NOT NULL DEFAULT '[]'::jsonb,
-  installed_by TEXT NOT NULL,
-  installed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE(project_id, pack_id)
-);
-CREATE INDEX IF NOT EXISTS idx_solution_pack_installs_project
-  ON solution_pack_installs(project_id, status);
 -- ── ENTERPRISE BASICS (P1): org data residency and audit evidence keys ──────────────────────────
 -- Org data residency (docs/enterprise/AUDIT-EXPORT.md): a per-org region TAG, stored and surfaced,
 -- recorded on every audit export and evidence bundle. A label, not an enforcement boundary:
@@ -19678,6 +19656,29 @@ CREATE TABLE IF NOT EXISTS identity_audit_evidence_keys (
 );
 CREATE INDEX IF NOT EXISTS identity_audit_evidence_keys_org
   ON identity_audit_evidence_keys (org_id, status);
+
+-- Solution Pack installs (G1, docs/packs/FORMAT.md): one row per (project, pack). The sealed
+-- manifest, the customer's configuration overlay and the last upgrade's reported conflicts live
+-- on the row, so an upgrade can 3-way merge (base pack, new pack, overlay) and never silently
+-- drop a customization. Uninstall with retention 'keep' keeps the row (status 'uninstalled');
+-- 'purge' deletes it — the audit event in `events` stays either way.
+CREATE TABLE IF NOT EXISTS solution_pack_installs (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  pack_id TEXT NOT NULL,
+  pack_version TEXT NOT NULL,
+  manifest JSONB NOT NULL DEFAULT '{}'::jsonb,
+  overlay JSONB NOT NULL DEFAULT '{}'::jsonb,
+  checksum TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'installed',
+  conflicts JSONB NOT NULL DEFAULT '[]'::jsonb,
+  installed_by TEXT NOT NULL,
+  installed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE(project_id, pack_id)
+);
+CREATE INDEX IF NOT EXISTS idx_solution_pack_installs_project
+  ON solution_pack_installs(project_id, status);
 
 -- ── THE BACKUP ROLE RUNS NO SECURITY DEFINER FUNCTION (keep this block LAST) ─────────────────────
 -- boss_backup (engine/boss_engine/db_roles.py) dumps the database: it reads every row (BYPASSRLS,

@@ -28,9 +28,15 @@ def test_the_manifest_validates_and_its_checksum_holds():
     from boss_engine.packs.validator import validate_manifest
 
     m = _manifest()
-    assert validate_manifest(m) == []
+    warnings: list[str] = []
+    assert validate_manifest(m, base_dir=PACK, warnings=warnings) == []
     integrity.verify(m)
-    assert m["pack"]["id"] == "case-mgmt-aml"
+    assert m["ops"] == {"include": "ops/ops.yaml"}     # referenced, never copied in
+    if (PACK / "ops" / "ops.yaml").is_file():
+        assert warnings == []
+    else:                                            # until the ops stream (#683) lands
+        assert warnings and "ops/ops.yaml" in warnings[0]
+    assert m["pack"]["id"] == "case-management"
 
 
 def test_the_manifest_is_generated_from_the_code():

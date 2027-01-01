@@ -1,4 +1,4 @@
-"""Case Management pack (pack id `case-mgmt-aml`): the case-core domain.
+"""Case Management pack (pack id `case-management`): the case-core domain.
 
 Public surface for the other streams and the web app:
 

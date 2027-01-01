@@ -1,0 +1,16 @@
+# Sensitive areas of the disputes app (change_risk.py reads this; it can only add to the
+# generic defaults, which already cover **/payments/**, **/auth/** and **/migrations/**).
+# A governed build whose plan or diff touches one of these is tier 3: a person signs the plan
+# and two people approve the merge. Configuration overlays stay tier 2.
+version: 1
+sensitive_areas:
+  payments:
+    - app/disputes_app/payments/**
+  auth:
+    - app/disputes_app/auth/**
+  governance:
+    - app/disputes_app/approvals/**
+    - app/disputes_app/domain.py
+    - boss.risk.yaml
+  migrations:
+    - app/migrations/**

@@ -148,7 +148,7 @@ def test_notes_and_attachments_are_hashed_classified_and_audited():
     att = core.add_attachment(inv, filename="kyc.pdf", content=b"%PDF-1.4 synthetic",
                               mime="application/pdf", data_class="P", case_id=case_id)
     assert att.sha256 == __import__("hashlib").sha256(b"%PDF-1.4 synthetic").hexdigest()
-    assert core.blobs.get(att.storage_uri) == b"%PDF-1.4 synthetic"
+    assert core.attachment_content(att.attachment_id) == b"%PDF-1.4 synthetic"
     with pytest.raises(TransitionRefused):
         core.add_attachment(core.actor(AGENT_ID), filename="x", content=b"x", case_id=case_id)
     assert {"note.added", "attachment.uploaded"} <= {e["action"]
@@ -255,6 +255,47 @@ def test_the_api_cases_attachments_and_tipping_off():
     assert [c["state"] for c in listed] == ["pending_closure"]
 
 
+def test_two_workers_on_one_store_see_the_same_attachment():
+    """Two CaseCore instances (two API workers) over one store: what one stores, the other
+    reads. The bytes live in the store, never in a worker's memory."""
+    from case_mgmt import PackConfig
+    from case_mgmt.store import MemoryStore
+
+    shared = MemoryStore()
+    one = make_core()
+    one.store = shared
+    for uid in ("investigator-1",):
+        one.upsert_user(uid, roles=("investigator",))
+    two = CaseCore(shared, PackConfig())
+    add_customer(one, "CUST-A")
+    a = ingest_one(one)
+    inv = one.actor("investigator-1")
+    one.transition_alert(a.alert_id, "claim", inv)
+    case_id = one.transition_alert(a.alert_id, "promote", inv).case_id
+    att = one.add_attachment(inv, filename="id.pdf", content=b"synthetic id", case_id=case_id)
+    assert two.attachment_content(att.attachment_id) == b"synthetic id"
+
+
+def test_the_app_refuses_to_start_without_a_database(monkeypatch):
+    from case_mgmt import serve
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with pytest.raises(SystemExit) as e:
+        serve.build()
+    assert "DATABASE_URL is not set" in str(e.value)
+    with pytest.raises(ValueError):
+        CaseCore(None)                         # no store is never silently a memory store
+
+
+def test_nothing_outside_the_tests_builds_a_memory_store():
+    from pathlib import Path
+
+    api = Path(__file__).resolve().parents[1] / "app" / "api" / "case_mgmt"
+    users = [p.name for p in api.glob("*.py") if p.name != "store.py"
+             and "MemoryStore(" in p.read_text(encoding="utf-8")]
+    assert users == []
+
+
 # ---- Postgres ---------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -321,3 +362,12 @@ def test_the_postgres_store_runs_the_same_flow(pg_store):
     core.transition_alert(aid2, "claim", inv)
     case_id = core.transition_alert(aid2, "promote", inv).case_id
     assert isinstance(core.case(case_id), Case) and core.case(case_id).linked_alert_ids == [aid2]
+    # two workers: a second store instance (its own connection) reads the same attachment
+    from case_mgmt.store import PgStore
+
+    att = core.add_attachment(inv, filename="stmt.pdf", content=b"synthetic statement",
+                              case_id=case_id)
+    worker_two = CaseCore(PgStore(pg_store.conninfo), PackConfig())
+    assert worker_two.attachment_content(att.attachment_id) == b"synthetic statement"
+    with pytest.raises(psycopg.errors.RaiseException):
+        pg_store._exec("UPDATE cm_blobs SET content = 'x'")
