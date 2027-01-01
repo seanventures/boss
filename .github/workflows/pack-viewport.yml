@@ -1,0 +1,172 @@
+# The central viewport check for every Solution Pack's web app (scripts/pack_viewport.py).
+#
+#   discover    every packs/**/web folder with a package.json or index.html, and every app.web
+#               path a boss-pack.yaml declares, as the matrix; merging a pack brings it in
+#   apps        one runner per app, in parallel: start it in its mock or seeded mode, visit every
+#               route at 375, 768 and 1280 px in Chromium; no horizontal scroll, no console error,
+#               a visible main landmark, tap targets >= 44 px at 375; screenshots as artifacts
+#   self-check  the checker against its own fixtures (scripts/tests/fixtures/pack_viewport): the
+#               good fixture passes, the broken one fails each of the four checks
+#   pack-viewport  the one status to require: green only when every app and the self-check are
+#
+# No paths filter: a pack cannot fall outside it. With no packs on the branch, discover returns an
+# empty matrix and only the self-check runs.
+name: Pack viewport
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pack-viewport-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PLAYWRIGHT_VERSION: "1.60.0"
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.find.outputs.matrix }}
+      count: ${{ steps.find.outputs.count }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+      - run: python -m pip install PyYAML==6.0.2
+      - id: find
+        name: Every pack web app
+        run: |
+          matrix="$(python scripts/pack_viewport.py discover --matrix)"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "count=$(echo "$matrix" | python -c 'import json,sys; print(len(json.load(sys.stdin)["include"]))')" >> "$GITHUB_OUTPUT"
+          python scripts/pack_viewport.py discover
+
+  apps:
+    needs: discover
+    if: needs.discover.outputs.count != '0'
+    # Playwright 1.60 has no Chromium for ubuntu-latest (26.04); pinned like ci.yml's bench job
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
+    name: app (${{ matrix.dir }})
+    # The app runtime contract gives every preview a Postgres of its own (DATABASE_URL); a pack app
+    # that keeps its work there (no in-memory fallback, by design) starts against this one. One per
+    # matrix job, so no two apps share a database.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: boss
+          POSTGRES_PASSWORD: boss
+          POSTGRES_DB: viewport
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U boss" --health-interval 5s --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://boss:boss@localhost:5432/viewport
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            engine/requirements.txt
+            packs/**/requirements.txt
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: The checker's dependencies and Chromium
+        run: |
+          python -m pip install "playwright==$PLAYWRIGHT_VERSION" PyYAML==6.0.2 "jsonschema>=4.18"
+          python -m playwright install --with-deps chromium
+      - name: The app's own dependencies
+        run: python scripts/pack_viewport.py setup --app "${{ matrix.app }}"
+      - name: 375, 768 and 1280 px on every route
+        run: python scripts/pack_viewport.py run --app "${{ matrix.app }}" --out "viewport-out/${{ matrix.app }}"
+      - name: Screenshots and the server log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pack-viewport-${{ matrix.app }}
+          path: viewport-out/${{ matrix.app }}
+          if-no-files-found: ignore
+          retention-days: 14
+
+  self-check:
+    # Playwright 1.60 has no Chromium for ubuntu-latest (26.04); pinned like ci.yml's bench job
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+      - name: The checker's dependencies and Chromium
+        run: |
+          python -m pip install "playwright==$PLAYWRIGHT_VERSION" PyYAML==6.0.2
+          python -m playwright install --with-deps chromium
+      - name: The good fixture passes every check
+        run: >
+          python scripts/pack_viewport.py run --root scripts/tests/fixtures/pack_viewport
+          --app fixture-pack-app-web --out viewport-out/fixture-pack
+      - name: The broken fixture fails each of the four checks
+        run: |
+          set +e
+          python scripts/pack_viewport.py run --root scripts/tests/fixtures/pack_viewport \
+            --app fixture-bad-pack-app-web --out viewport-out/fixture-bad-pack --port 4311
+          code=$?
+          set -e
+          test "$code" = "1" || { echo "expected the broken fixture to fail, got exit $code"; exit 1; }
+          python - <<'EOF'
+          import json
+          failures = json.load(open("viewport-out/fixture-bad-pack/result.json"))["failures"]
+          text = "\n".join(failures)
+          for width in (375, 768, 1280):
+              for needle in ("the page scrolls horizontally", "no visible main landmark", "console error"):
+                  assert f"@ {width}px: {needle}" in text, (width, needle, text)
+          assert "@ 375px:" in text and "tap target(s) under 44x44" in text, text
+          assert "tap target" not in "\n".join(f for f in failures if "@ 375px" not in f), text
+          assert "not at device width" not in text, text  # the meta tag is there; overflow is not a missing tag
+          print("the broken fixture failed every check, as it must")
+          EOF
+      - name: Screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pack-viewport-self-check
+          path: viewport-out
+          if-no-files-found: ignore
+          retention-days: 7
+
+  pack-viewport:
+    needs: [discover, apps, self-check]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Every pack web app and the self-check passed
+        run: |
+          echo "discover=${{ needs.discover.result }} apps=${{ needs.apps.result }} self-check=${{ needs.self-check.result }}"
+          test "${{ needs.discover.result }}" = "success"
+          test "${{ needs.self-check.result }}" = "success"
+          case "${{ needs.apps.result }}" in success|skipped) ;; *) exit 1 ;; esac
+          if [ "${{ needs.apps.result }}" = "skipped" ] && [ "${{ needs.discover.outputs.count }}" != "0" ]; then exit 1; fi

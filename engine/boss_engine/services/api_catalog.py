@@ -226,6 +226,7 @@ API_DOMAINS: dict[str, dict[str, Any]] = {
         "description": "Context packing, knowledge graph, learning loop, feature catalog.",
         "prefixes": [
             "/v1/knowledge",
+            "/v1/regulatory",
             "/v1/learning",
             "/v1/features",
             "/v1/capability-manifest",

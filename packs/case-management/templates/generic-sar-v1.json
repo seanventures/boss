@@ -1,0 +1,18 @@
+{
+  "id": "generic-sar-v1",
+  "title": "Suspicious activity report (generic template)",
+  "note": "A jurisdiction-neutral template. v1 exports a file only; nothing is transmitted to a regulator. A jurisdiction template or e-filing is a governed build (SPEC section 9).",
+  "fields": [
+    {"key": "report_type", "label": "Report type", "required": true, "source": "decision.outcome"},
+    {"key": "subject", "label": "Subject", "required": true, "source": "case.subject_customer_ids + kyc snapshot"},
+    {"key": "activity_period", "label": "Activity period", "required": true, "source": "flagged transactions (first and last booked_at)"},
+    {"key": "amount", "label": "Total suspicious amount", "required": true, "source": "sum of flagged transaction amounts"},
+    {"key": "currency", "label": "Currency", "required": true, "source": "case.currency"},
+    {"key": "typologies", "label": "Typologies", "required": true, "source": "case.typology_ids"},
+    {"key": "transactions", "label": "Transactions", "required": true, "source": "flagged transactions"},
+    {"key": "narrative", "label": "Narrative", "required": true, "source": "the approved narrative version"},
+    {"key": "linked_alerts", "label": "Linked alerts", "required": false, "source": "case.linked_alert_ids"},
+    {"key": "filer", "label": "Filing institution", "required": true, "source": "overlay org.name + the MLRO"},
+    {"key": "case_reference", "label": "Internal case reference", "required": true, "source": "case.case_id"}
+  ]
+}

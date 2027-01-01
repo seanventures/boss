@@ -1,0 +1,17 @@
+# A fixture for the pack viewport check (scripts/pack_viewport.py): only the app section is read.
+# Synthetic; not an installable pack.
+pack:
+  id: viewport-fixture
+  name: Viewport fixture
+  version: 0.1.0
+  description: A static web app that passes every viewport check.
+app:
+  starter:
+    path: app/
+    runtime_contract: app-runtime/1
+    start_command: sh boss.preview.command
+    health_path: /
+  web:
+    - path: app/web
+      routes: [/, /about.html]
+      env: {FIXTURE_MODE: mock}
