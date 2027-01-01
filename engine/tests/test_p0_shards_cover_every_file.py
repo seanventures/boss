@@ -1,12 +1,15 @@
-"""THE P0 SHARDS RUN THE WHOLE TIER, EACH FILE ONCE (ci/shard-p0).
+"""THE P0 SHARDS RUN THE WHOLE TIER, EACH TEST ONCE (ci/shard-p0).
 
 CI runs P0 as a matrix of shards (.github/workflows/ci.yml `p0-shard`) behind one aggregate job
 named `p0`. A file that no shard takes would never run, and a green `p0` would hide it, the same
 blind spot test_every_test_file_runs_somewhere.py closes for the tiers: so the union of the
-shards' files must be exactly the unsharded tier, with no file in two shards.
+shards' units (files, and the parts of a file cut by test) must be exactly the unsharded tier,
+with none in two shards; and a cut file's parts, collected through scripts/pytest_plugins/
+pytest_p0_parts.py, must together keep every one of its tests exactly once.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -109,16 +112,75 @@ def test_a_bad_shard_spec_is_refused(spec):
         p0_shards.parse_shard(spec)
 
 
-def test_verify_catches_a_missing_and_a_doubled_file(tmp_path):
-    for name, ran in (("a", ["x.py", "y.py"]), ("b", ["y.py"])):
+def test_verify_catches_a_missing_and_a_doubled_unit(tmp_path):
+    every = "x.py\ny.py::part=1/2\ny.py::part=2/2\nz.py\n"
+    for name, units in (("a", ["x.py", "y.py::part=1/2"]), ("b", ["y.py::part=1/2"])):
         d = tmp_path / name
         d.mkdir()
-        (d / "all.files").write_text("x.py\ny.py\nz.py\n")
-        (d / "ran.txt").write_text("".join(f"{f}\n" for f in ran))
+        (d / "all.units").write_text(every)
+        (d / "units.txt").write_text("".join(f"{u}\n" for u in units))
+        (d / "ran.txt").write_text("".join(f"{p0_shards.file_of_unit(u)}\n" for u in units))
     assert p0_shards.main(["verify", str(tmp_path / "a"), str(tmp_path / "b")]) == 1
-    (tmp_path / "b" / "ran.txt").write_text("z.py\n")
-    (tmp_path / "a" / "ran.txt").write_text("x.py\ny.py\n")
+    (tmp_path / "b" / "units.txt").write_text("y.py::part=2/2\nz.py\n")
+    (tmp_path / "b" / "ran.txt").write_text("y.py\nz.py\n")
     assert p0_shards.main(["verify", str(tmp_path / "a"), str(tmp_path / "b"), "--shards", "2"]) == 0
+    # A shard that was given a file but did not run it is caught too.
+    (tmp_path / "b" / "ran.txt").write_text("y.py\n")
+    assert p0_shards.main(["verify", str(tmp_path / "a"), str(tmp_path / "b")]) == 1
+
+
+def test_a_slow_file_is_cut_by_test_and_a_baselined_one_never():
+    f, g = "apps/api/tests/test_slow.py", "apps/api/tests/test_listed.py"
+    durations = {f: 700.0, g: 700.0, "engine/tests/test_a.py": 5.0}
+    tests = {**{f"{f}::test_{i}": 70.0 for i in range(10)},
+             **{f"{g}::test_{i}": 70.0 for i in range(10)}}
+    units = p0_shards.plan_units(list(durations), durations, tests, keep_whole={g})
+    assert [u for u in units if u.startswith(f)] == [f"{f}::part={k}/4" for k in range(1, 5)]
+    assert units[g] == 700.0 and units["engine/tests/test_a.py"] == 5.0
+    # Never more parts than recorded tests; no recorded tests, no cut.
+    few = p0_shards.plan_units([f], durations, {f"{f}::a": 1.0, f"{f}::b": 1.0})
+    assert sorted(few) == [f"{f}::part=1/2", f"{f}::part=2/2"]
+    assert list(p0_shards.plan_units([f], durations, {})) == [f]
+
+
+def test_the_parts_of_a_cut_file_keep_every_test_once(tmp_path):
+    src = tmp_path / "test_cut_file.py"
+    src.write_text(
+        "import pytest\n\n"
+        "@pytest.mark.parametrize('chunk', range(6))\n"
+        "def test_sweep(chunk):\n    pass\n\n"
+        "class TestGroup:\n    def test_one(self):\n        pass\n\n"
+        "    def test_two(self):\n        pass\n\n"
+        "def test_alone():\n    pass\n")
+    key = src.resolve().as_posix()
+    tests = {f"{key}::test_sweep[{i}]": 50.0 for i in range(6)}
+    m = 3
+
+    def collect(keep: list[int] | None) -> list[str]:
+        env = dict(os.environ, PYTHONPATH=str(ROOT / "scripts" / "pytest_plugins"))
+        args = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
+                "--rootdir", str(tmp_path), str(src)]
+        if keep is not None:
+            parts = tmp_path / f"parts{keep}.json"
+            parts.write_text(json.dumps({key: {"of": m, "keep": keep, "tests": tests}}))
+            env["P0_PARTS"] = str(parts)
+            args[3:3] = ["-p", "pytest_p0_parts"]
+        out = subprocess.run(args, cwd=tmp_path, env=env, capture_output=True, text=True,
+                             timeout=120)
+        assert out.returncode == 0, out.stdout + out.stderr
+        return [line for line in out.stdout.splitlines() if "::" in line]
+
+    whole = collect(None)
+    assert len(whole) == 9
+    parts = [collect([k]) for k in range(1, m + 1)]
+    flat = [n for p in parts for n in p]
+    assert sorted(flat) == sorted(whole), "the parts together must be the whole file"
+    assert len(flat) == len(set(flat)), "a test in two parts"
+    assert all(parts), "an empty part"
+    # Two parts in one shard keep both parts' tests.
+    assert sorted(collect([1, 3])) == sorted(parts[0] + parts[2])
+    # The slow, recorded tests spread evenly: two of the six sweeps per part.
+    assert [sum("test_sweep" in n for n in p) for p in parts] == [2, 2, 2]
 
 
 def test_a_shard_over_budget_fails_and_names_the_slowest(tmp_path, capsys):

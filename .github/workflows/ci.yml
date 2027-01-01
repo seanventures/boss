@@ -1,6 +1,6 @@
 # CI that runs tests (BOSSAPP-959, phase 0 of BOSSAPP-958).
 #
-#   p0              (the aggregate of the p0-shard matrix: 4 shards, scripts/p0_shards.py)
+#   p0              (the aggregate of the p0-shard matrix: 6 shards, scripts/p0_shards.py)
 #                   ruff's real-bug subset (E9,F63,F7,F82) over engine/ and apps/, then
 #                   the P0 tier of tests/tiers.yaml on Postgres with pgvector, through
 #                   scripts/test-tier.sh: engine, API, worker, scripts, tools and runner (worker
@@ -41,7 +41,8 @@ concurrency:
 
 jobs:
   # P0 runs in shards (scripts/p0_shards.py): one job ran it in ~24m50s of a 25-minute timeout.
-  # Each shard takes its files by a deterministic, duration-balanced split (tests/p0-durations.json)
+  # Each shard takes its files (and, for a file recorded over 180 s, its part of that file's tests)
+  # by a deterministic, duration-balanced split (tests/p0-durations.json)
   # on its own Postgres; the aggregate `p0` job below keeps the required check's name.
   p0-shard:
     runs-on: ubuntu-latest
@@ -49,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -105,7 +106,7 @@ jobs:
         run: |
           mkdir -p "$TEST_TIER_OUT"
           t0=$(date +%s)
-          rc=0; scripts/test-tier.sh P0 --shard "${{ matrix.shard }}/4" || rc=$?
+          rc=0; scripts/test-tier.sh P0 --shard "${{ matrix.shard }}/6" || rc=$?
           echo "$(( $(date +%s) - t0 ))" > "$TEST_TIER_OUT/elapsed.txt"
           exit $rc
       - name: The shard's time against its budget, and its slowest tests
@@ -144,7 +145,7 @@ jobs:
           SHARDS_RESULT: ${{ needs.p0-shard.result }}
         run: |
           ls shards
-          python3 scripts/p0_shards.py verify shards/p0-logs-* --shards 4 || exit 1
+          python3 scripts/p0_shards.py verify shards/p0-logs-* --shards 6 || exit 1
           for d in shards/p0-logs-*; do echo "$d: $(cat "$d/elapsed.txt" 2>/dev/null)s"; done
           [ "$SHARDS_RESULT" = success ] || { echo "::error::a P0 shard is $SHARDS_RESULT"; exit 1; }
 

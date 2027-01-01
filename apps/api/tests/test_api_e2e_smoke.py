@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+import pytest
+
 
 
 PROJECT_ID = "boss-dogfood"
@@ -141,12 +143,20 @@ def test_meta_catalog_and_openapi_json(client):
     assert len(oa.json()["paths"]) >= 100
 
 
-def test_all_v1_gets_do_not_500(client):
+# The GET sweep took ~620 s as one test, a floor no shard split could lower (scripts/p0_shards.py
+# splits a slow file by test, never inside one). Each chunk takes every GET_CHUNKS-th route of the
+# sorted list, so the chunks together call every route exactly once.
+GET_CHUNKS = 8
+
+
+@pytest.mark.parametrize("chunk", range(GET_CHUNKS))
+def test_all_v1_gets_do_not_500(client, chunk):
     """Smoke every GET /v1/* route — allow 2xx/3xx/4xx/503, never 5xx (except 503)."""
     from apps.api.app.main import app
 
-    paths = _collect_get_routes(app)
-    assert len(paths) >= 100, f"expected broad surface, got {len(paths)}"
+    every = _collect_get_routes(app)
+    assert len(every) >= 100, f"expected broad surface, got {len(every)}"
+    paths = every[chunk::GET_CHUNKS]
 
     failures: list[str] = []
     client_errors = 0
@@ -177,8 +187,9 @@ def test_all_v1_gets_do_not_500(client):
             client_errors += 1
 
     assert not failures, "GET smoke failures:\n" + "\n".join(failures[:40])
-    # At least some GETs should succeed against seeded dogfood project
-    assert successes >= 20, f"too few successful GETs: {successes} (4xx={client_errors})"
+    # At least some GETs should succeed against seeded dogfood project (20 across the chunks).
+    floor = -(-20 // GET_CHUNKS)
+    assert successes >= floor, f"too few successful GETs: {successes} (4xx={client_errors})"
 
 
 def test_core_control_plane_e2e(client):

@@ -6,10 +6,12 @@
 #   scripts/test-tier.sh major               P0 then P1 (a major release's gate)
 #   scripts/test-tier.sh changed [--since R] P0 + the tests of what changed since R (a minor's gate)
 #   scripts/test-tier.sh P2                  everything not in tests/tiers.yaml (on demand / nightly)
-#   ... --shard i/n                          only shard i of n (by file, balanced on
-#                                            tests/p0-durations.json; scripts/p0_shards.py):
-#                                            CI's p0-shard matrix. Every file is in exactly one shard.
-#   ... --list                               print the files the run would take, then stop
+#   ... --shard i/n                          only shard i of n (by file, and by test for a file
+#                                            recorded over 180 s; balanced on tests/p0-durations.json;
+#                                            scripts/p0_shards.py): CI's p0-shard matrix. Every test
+#                                            runs in exactly one shard.
+#   ... --list                               print the units (files, and parts of cut files) the
+#                                            run would take, then stop
 #
 # Red is not normal (BOSSAPP-1429, scripts/known_failures.py): a failure listed in the suite's
 # baseline (tests/known-failures/<suite>.txt) is reported, not counted; any other failure fails the
@@ -45,7 +47,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
 boss_test_home_enter || exit 2
 OUT="${TEST_TIER_OUT:-$(mktemp -d -t boss-tier-XXXX)}"
 # A reused TEST_TIER_OUT must not judge an earlier run's logs.
-rm -f "$OUT"/*.log "$OUT"/*.xml "$OUT"/*.files "$OUT"/api.shard* "$OUT"/shard.txt "$OUT"/failed.txt "$OUT"/passed.txt \
+rm -f "$OUT"/*.log "$OUT"/*.xml "$OUT"/*.files "$OUT"/api.shard* "$OUT"/shard.txt \
+  "$OUT"/parts.json "$OUT"/units.txt "$OUT"/all.units "$OUT"/failed.txt "$OUT"/passed.txt \
   "$OUT"/ran.txt "$OUT"/unfinished.txt "$OUT"/judge.txt 2>/dev/null
 DBC="${BOSS_TEST_DB_CONTAINER:-boss-community-db-test-1}"
 # The test databases: <prefix> for the engine suite, <prefix>_t1..tN for the API shards.
@@ -158,12 +161,18 @@ N="${TEST_TIER_SHARDS:-$N}"
 # ---- one shard of the tier (CI's p0-shard matrix) ---------------------------------------------
 # By file, after every addition above (baselines, security guards, the whole worker suite), so
 # the shards together run exactly what one unsharded run would. OUT/all.files keeps the whole.
+# A file cut by test (OUT/parts.json) runs whole-collected in each shard holding a part of it;
+# the pytest_p0_parts plugin keeps this shard's tests and deselects the rest.
+PARTS_ARGS=""; PARTS_PATH=""
 if [ -n "$SHARD" ]; then
   python3 scripts/p0_shards.py split --shard "$SHARD" --dir "$OUT" --api-shards "$N" || exit 2
+  if [ "$(tr -d ' \n{}' < "$OUT/parts.json")" != "" ]; then
+    export P0_PARTS="$OUT/parts.json"
+    PARTS_ARGS="-p pytest_p0_parts"; PARTS_PATH=":$ROOT/scripts/pytest_plugins"
+  fi
 fi
 if [ "$LIST_ONLY" -eq 1 ]; then
-  cat "$OUT"/engine.files "$OUT"/api.files "$OUT"/worker.files "$OUT"/scripts.files \
-    "$OUT"/tools.files "$OUT"/runner.files "$OUT"/web.files 2>/dev/null | sort -u
+  if [ -n "$SHARD" ]; then cat "$OUT/units.txt"; else python3 scripts/p0_shards.py units --dir "$OUT"; fi
   exit 0
 fi
 
@@ -213,8 +222,8 @@ if [ -s "$OUT/engine.files" ]; then
   # DATABASE_URL too: a test that falls back to the default engine (ensure_schema) must reach the
   # same test database, never whatever answers on localhost:5432 on this machine.
   BOSS_TEST_DATABASE_URL="postgresql+psycopg://$PGU:$PW@$PGHOSTNAME:$PORT/$DBP" \
-  DATABASE_URL="postgresql+psycopg://$PGU:$PW@$PGHOSTNAME:$PORT/$DBP" PYTHONPATH=.:engine \
-    perl -e 'alarm shift; exec @ARGV' "$RUN_TIMEOUT" python3 -m pytest -q -p no:cacheprovider -W ignore --junit-xml="$OUT/engine.xml" $(cat "$OUT/engine.files") -rA > "$OUT/engine.log" 2>&1
+  DATABASE_URL="postgresql+psycopg://$PGU:$PW@$PGHOSTNAME:$PORT/$DBP" PYTHONPATH=.:engine$PARTS_PATH \
+    perl -e 'alarm shift; exec @ARGV' "$RUN_TIMEOUT" python3 -m pytest -q -p no:cacheprovider -W ignore $PARTS_ARGS --junit-xml="$OUT/engine.xml" $(cat "$OUT/engine.files") -rA > "$OUT/engine.log" 2>&1
   summary+=("engine $(( $(secs) - t0 ))s: $(tail -1 "$OUT/engine.log")")
 fi
 
@@ -224,9 +233,9 @@ fi
 for s in worker scripts tools runner; do
   [ -s "$OUT/$s.files" ] || continue
   t0=$(secs)
-  BOSS_TEST_DATABASE_URL="postgresql+psycopg://$PGU:$PW@$PGHOSTNAME:$PORT/$DBP" PYTHONPATH=.:engine:apps/worker \
+  BOSS_TEST_DATABASE_URL="postgresql+psycopg://$PGU:$PW@$PGHOSTNAME:$PORT/$DBP" PYTHONPATH=.:engine:apps/worker$PARTS_PATH \
     perl -e 'alarm shift; exec @ARGV' "$RUN_TIMEOUT" \
-    python3 -m pytest -q -p no:cacheprovider -W ignore --junit-xml="$OUT/$s.xml" $(cat "$OUT/$s.files") -rA > "$OUT/$s.log" 2>&1
+    python3 -m pytest -q -p no:cacheprovider -W ignore $PARTS_ARGS --junit-xml="$OUT/$s.xml" $(cat "$OUT/$s.files") -rA > "$OUT/$s.log" 2>&1
   summary+=("$s $(( $(secs) - t0 ))s: $(tail -1 "$OUT/$s.log")")
 done
 
@@ -237,8 +246,8 @@ if [ -s "$OUT/api.files" ]; then
   python3 scripts/p0_shards.py api-split --dir "$OUT" --n "$N" || exit 2
   for i in $(seq 0 $(( N - 1 ))); do
     [ -s "$OUT/api.shard$i" ] || continue
-    ( DATABASE_URL="$APISCHEME://$PGU:$PW@$PGHOSTNAME:$PORT/${DBP}_t$(( i + 1 ))" PYTHONPATH=.:engine \
-        perl -e 'alarm shift; exec @ARGV' "$RUN_TIMEOUT" python3 -m pytest -q -p no:cacheprovider -W ignore --junit-xml="$OUT/api$i.xml" $(cat "$OUT/api.shard$i") -rA > "$OUT/api$i.log" 2>&1 ) &
+    ( DATABASE_URL="$APISCHEME://$PGU:$PW@$PGHOSTNAME:$PORT/${DBP}_t$(( i + 1 ))" PYTHONPATH=.:engine$PARTS_PATH \
+        perl -e 'alarm shift; exec @ARGV' "$RUN_TIMEOUT" python3 -m pytest -q -p no:cacheprovider -W ignore $PARTS_ARGS --junit-xml="$OUT/api$i.xml" $(cat "$OUT/api.shard$i") -rA > "$OUT/api$i.log" 2>&1 ) &
   done
 fi
 if [ -s "$OUT/web.files" ]; then
