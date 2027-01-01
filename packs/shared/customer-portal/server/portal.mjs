@@ -60,7 +60,8 @@ export function createPortal({
   if (typeof secret !== "string" || secret.length < 32) {
     throw new Error("createPortal needs a secret of at least 32 characters (PORTAL_SECRET)");
   }
-  const base = String(baseUrl || "").replace(/\/+$/, "");
+  let base = String(baseUrl || "");
+  while (base.endsWith("/")) base = base.slice(0, -1); // no regex: a run of slashes stays linear
   if (!/^https?:\/\/[^\s]+$/i.test(base)) throw new Error("createPortal needs an http(s) baseUrl");
   const cfg = portalConfig(effectiveConfig);
   const templates = portalTemplates(provider);

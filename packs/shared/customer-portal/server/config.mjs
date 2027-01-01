@@ -57,7 +57,7 @@ export function safeLogoUrl(value) {
 
 function safeEmail(value) {
   const v = String(value || "").trim();
-  return /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(v) ? v : "";
+  return v.length <= 254 && /^[^\s@<>"]{1,64}@[^\s@<>".]{1,63}(\.[^\s@<>".]{1,63}){1,8}$/.test(v) ? v : "";
 }
 
 export function portalConfig(effectiveConfig = {}) {
