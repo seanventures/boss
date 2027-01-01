@@ -62,6 +62,22 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
     name: app (${{ matrix.dir }})
+    # The app runtime contract gives every preview a Postgres of its own (DATABASE_URL); a pack app
+    # that keeps its work there (no in-memory fallback, by design) starts against this one. One per
+    # matrix job, so no two apps share a database.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: boss
+          POSTGRES_PASSWORD: boss
+          POSTGRES_DB: viewport
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U boss" --health-interval 5s --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://boss:boss@localhost:5432/viewport
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

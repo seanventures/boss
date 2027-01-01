@@ -18,6 +18,8 @@ What counts as a pack web app:
 A manifest `app.web` entry adds only what cannot be inferred: `env` (the mock mode, e.g.
 NEXT_PUBLIC_CASE_API_MODE=mock), `start_command`, `ready_path`, `routes`, and `params` (values for
 dynamic route segments such as [caseId]). Every app also gets BOSS_PACK_MOCK=1 and PORT.
+In CI every app job also has a Postgres of its own and DATABASE_URL pointing at it, as a preview does
+(docs/community/APP_RUNTIME_CONTRACT.md); an app that needs a database starts against it.
 
 How an app starts (first that applies):
   the manifest's start_command > the folder's boss.preview.command (the app runtime contract) >
