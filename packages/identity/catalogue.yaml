@@ -163,6 +163,20 @@ passport_presets:
                   memory:read, spend:reserve, meeting:read, ticket:read,
                   agent:read, decision:read, deployment:read, host:read, observability:read, project:read, sandbox:read, system:read, workflow:read]
     external_ceiling: {github: {contents: read, pull_requests: read}}
+  # The onboarding agent (compass, onboarding-agent stream): the baseline reads, its skills
+  # (skill:invoke covers the overlay preview/apply, acceptance run and customization routing),
+  # and work_item:manage for the governed tasks it files. No GitHub reach: it never touches
+  # the repository — governed builds do.
+  - key: onboarder
+    name: Onboarder
+    agents: [compass]
+    permissions: [knowledge:read, code_task:read, repository:read, github:read, preview:read,
+                  artifact:read, workflow_run:read, skill:read, skill:invoke,
+                  memory:read, spend:reserve, meeting:read, ticket:read, work_item:read,
+                  work_item:manage,
+                  agent:read, decision:read, deployment:read, host:read, observability:read,
+                  project:read, sandbox:read, system:read, workflow:read]
+    external_ceiling: {}
   - key: planner
     name: Planner
     agents: [juno, atlas, keystone, rally, vector, cadence, marshal]
