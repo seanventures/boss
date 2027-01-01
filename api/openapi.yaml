@@ -81552,7 +81552,9 @@ paths:
 
         call, a key): the console''s link /account/agents?consent=<id> opens the same sheet from it.
 
-        Only the person it was raised for reads it; another''s, an expired or an unknown id is 404.'
+        Only the person it was raised for reads it: another person''s of this org is 403
+
+        for_someone_else (nothing of it shown); an expired or unknown id is 404.'
       operationId: get_v1_identity_me_consent_requests_consent_id_6a8928ff
       parameters:
       - name: consent_id
@@ -87351,6 +87353,72 @@ paths:
             application/json:
               schema:
                 title: Response Remove Scoped Budget V1 Budget Policies Scoped  Policy Id  Delete
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/estimates:
+    post:
+      tags:
+      - budget
+      summary: Estimate Work
+      operationId: post_v1_estimates_b0bff9d3
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkEstimateBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Estimate Work V1 Estimates Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/estimates/variance:
+    get:
+      tags:
+      - budget
+      summary: Estimate Variance
+      operationId: get_v1_estimates_variance_7447ebac
+      parameters:
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: run_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Run Id
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Estimate Variance V1 Estimates Variance Get
         '422':
           description: Validation Error
           content:
@@ -133664,11 +133732,6 @@ components:
         type:
           type: string
           title: Error Type
-        input:
-          title: Input
-        ctx:
-          type: object
-          title: Context
       type: object
       required:
       - loc
@@ -134996,6 +135059,32 @@ components:
       - requested_autonomy_level
       - estimated_cost_usd_micros
       title: WorkAdmissionRequest
+    WorkEstimateBody:
+      properties:
+        project_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Project Id
+        title:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Title
+        instructions:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Instructions
+        workflow_key:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workflow Key
+      additionalProperties: true
+      type: object
+      title: WorkEstimateBody
+      description: 'POST /v1/estimates (G10): a described piece of work to price before it runs.'
     WorkItemUpsertRequest:
       properties:
         project_id:
