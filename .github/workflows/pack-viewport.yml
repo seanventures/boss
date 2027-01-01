@@ -55,7 +55,8 @@ jobs:
   apps:
     needs: discover
     if: needs.discover.outputs.count != '0'
-    runs-on: ubuntu-latest
+    # Playwright 1.60 has no Chromium for ubuntu-latest (26.04); pinned like ci.yml's bench job
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -89,7 +90,8 @@ jobs:
           retention-days: 14
 
   self-check:
-    runs-on: ubuntu-latest
+    # Playwright 1.60 has no Chromium for ubuntu-latest (26.04); pinned like ci.yml's bench job
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
