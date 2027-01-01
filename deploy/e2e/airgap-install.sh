@@ -48,7 +48,8 @@ mkdir -p "$WORK/docker" "$WORK/home"
 
 in_machine() { docker exec -i -e HOME=/work/home "$NAME" "$@"; }
 counter() {  # packets that tried to leave through the boundary interface
-  in_machine sh -c 'for c in OUTPUT DOCKER-USER; do iptables -w -L $c -v -n -x; done 2>/dev/null |
+  in_machine sh -c '{ for c in OUTPUT DOCKER-USER; do iptables -w -L $c -v -n -x; done
+    for c in OUTPUT FORWARD; do ip6tables -w -L $c -v -n -x; done; } 2>/dev/null |
     awk "\$3 == \"BOSS_OUT\" {n += \$1} END {print n+0}"'
 }
 cleanup() {
@@ -94,11 +95,15 @@ in_machine sh -c "printf 'nameserver $NOBODY_DNS\noptions timeout:1 attempts:1\n
 # (the installer, dockerd) and forwarded from the containers BOSS starts. Nothing else is there.
 in_machine sh -c "iptables -w -N BOSS_OUT && iptables -w -A BOSS_OUT -j LOG --log-prefix BOSS-OUT && iptables -w -A BOSS_OUT -m comment --comment BOSS-OUT -j DROP"
 # DOCKER-USER: the chain Docker evaluates first for forwarded traffic and never reorders.
-in_machine sh -c "iptables -w -I OUTPUT 1 -o $IFACE -j BOSS_OUT && iptables -w -I DOCKER-USER 1 -o $IFACE -j BOSS_OUT"
+# Multicast is left out: an interface coming up sends IGMP/MLD reports and router solicitations to
+# its own link (224.0.0.0/4, ff00::/8). They are kernel link chatter, never a connection; the first
+# run counted 12 of them and nothing else. IPv6 unicast is counted too (ip6tables).
+in_machine sh -c "iptables -w -I OUTPUT 1 -o $IFACE ! -d 224.0.0.0/4 -j BOSS_OUT && iptables -w -I DOCKER-USER 1 -o $IFACE ! -d 224.0.0.0/4 -j BOSS_OUT"
+in_machine sh -c "ip6tables -w -N BOSS_OUT && ip6tables -w -A BOSS_OUT -j DROP && ip6tables -w -I OUTPUT 1 -o $IFACE ! -d ff00::/8 -j BOSS_OUT && ip6tables -w -I FORWARD 1 -o $IFACE ! -d ff00::/8 -j BOSS_OUT"
 in_machine sh -c 'if curl -s --max-time 5 https://example.com >/dev/null 2>&1; then exit 1; fi'
 probe="$(counter)"
 [[ "$probe" -ge 1 ]] || { echo "airgap-install: the counter did not see a deliberate outbound probe; the check would prove nothing" >&2; exit 1; }
-in_machine sh -c 'iptables -w -Z OUTPUT && iptables -w -Z DOCKER-USER'
+in_machine sh -c 'iptables -w -Z OUTPUT && iptables -w -Z DOCKER-USER && ip6tables -w -Z OUTPUT && ip6tables -w -Z FORWARD'
 # What tried to leave, for the report: each packet's source, destination and, for DNS, the name.
 docker exec -d "$NAME" sh -c "tcpdump -i $IFACE -n -l -s 512 not arp > /work/outbound.txt 2>/dev/null"
 echo "   a deliberate probe was counted and refused; counter reset to 0"
