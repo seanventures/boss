@@ -144,6 +144,9 @@ jobs:
       - name: The Solution Packs' screen suites (packs/*/app/web, on apps/web's vitest)
         if: always()
         run: scripts/pack-tests.sh web
+      - name: The shared customer portal (packs/shared/customer-portal; vitest on apps/web's modules)
+        if: always()
+        run: apps/web/node_modules/.bin/vitest run --config packs/shared/customer-portal/vitest.config.mjs
 
   packs:
     # Every Solution Pack's own tests (packs/<name>/tests): the pack apps' services, APIs,

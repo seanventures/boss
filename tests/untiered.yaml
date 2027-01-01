@@ -28,6 +28,10 @@ elsewhere:
     job: .github/workflows/ci.yml
     runs: cd packages/create-boss && node --test
     why: "the create-boss installer's node:test suite, in the web job"
+  - path: packs/shared/customer-portal/
+    job: .github/workflows/ci.yml
+    runs: vitest run --config packs/shared/customer-portal/vitest.config.mjs
+    why: "the shared customer portal's server and web suites (auth, access, notifications, a11y), in the web job"
   - path: services/sandbox-service/
     job: .github/workflows/ci.yml
     runs: make go-test
