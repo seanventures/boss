@@ -259,6 +259,10 @@ P0:
 
 P1:
   engine:
+    # The reference deployments (Phase 6, docs/deploy/): sizing from host_sizing.py, the Helm chart
+    # covers every compose service with Secret references only, the air-gap scripts make no
+    # outbound call, install.sh's preloaded mode. Also run by CI's deploy job, with helm.
+    - scripts/tests/test_reference_deployments.py
     # Ran in no tier before test/no-orphan-tests: templates, connectors, plugins
     - engine/tests/templates/test_builtin_templates_apply.py
     - engine/tests/templates/test_template_gate.py

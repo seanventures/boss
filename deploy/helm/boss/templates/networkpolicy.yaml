@@ -57,6 +57,7 @@ spec:
         - protocol: TCP
           port: {{ .Values.externalRedis.port }}
     {{- end }}
+    {{- if not .Values.componentNetworkPolicy.egressProxyOnly }}
     # Outbound HTTPS (object storage, KMS, provider adapters)
     - to:
         - ipBlock:
@@ -64,6 +65,7 @@ spec:
       ports:
         - protocol: TCP
           port: 443
+    {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -114,6 +116,7 @@ spec:
         - protocol: TCP
           port: {{ .Values.externalRedis.port }}
     {{- end }}
+    {{- if not .Values.componentNetworkPolicy.egressProxyOnly }}
     # Outbound HTTPS
     - to:
         - ipBlock:
@@ -121,4 +124,5 @@ spec:
       ports:
         - protocol: TCP
           port: 443
+    {{- end }}
 {{- end }}

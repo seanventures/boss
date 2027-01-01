@@ -1,0 +1,6 @@
+apiVersion: v2
+name: postgres
+description: The Postgres BOSS runs on (pgvector + Apache AGE, the installer's boss-community-db image), for a cluster without a managed Postgres.
+type: application
+version: 0.1.0
+appVersion: "16.16"

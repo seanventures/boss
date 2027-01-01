@@ -36,6 +36,7 @@ spec:
         app.kubernetes.io/component: worker
         boss.ai/pool: "default"
         boss.ai/code-version: {{ include "boss.codeVersion" . | quote }}
+        boss.ai/database-client: "true"
         {{- with .Values.worker.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -111,6 +112,7 @@ spec:
                   name: {{ .Values.externalRedis.existingSecret | quote }}
                   key: {{ .Values.externalRedis.existingSecretUrlKey | quote }}
             {{- end }}
+            {{- include "boss.secretEnv" (dict "root" . "entries" (.Values.workerSecretEnv | default list)) | trim | nindent 12 }}
             {{- with .Values.worker.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -148,6 +150,7 @@ spec:
               mountPath: /var/lib/boss/workspace
             - name: tmp
               mountPath: /tmp
+            {{- include "boss.sharedVolumeMounts" (dict "root" . "names" (.Values.workerSharedVolumes | default list)) | trim | nindent 12 }}
       volumes:
         - name: master-key
           secret:
@@ -157,6 +160,7 @@ spec:
           emptyDir: {}
         - name: tmp
           emptyDir: {}
+        {{- include "boss.sharedVolumes" (dict "root" . "names" (.Values.workerSharedVolumes | default list)) | trim | nindent 8 }}
       {{- with .Values.worker.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
