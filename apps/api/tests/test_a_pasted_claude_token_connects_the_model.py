@@ -188,3 +188,10 @@ def test_remove_forgets_it(client, engine, pasted):
             "SELECT count(*) FROM secret_refs WHERE ref_key LIKE '%CLAUDE_CODE_OAUTH_TOKEN%' "
             "AND status = 'active'")).scalar()
     assert held == 0
+
+
+def test_an_unknown_project_is_refused_before_anything_is_stored(client, pasted):
+    answer = client.post("/v1/setup/claude-token", headers=AUTH,
+                         json={"project_id": "no-such-project", "token": GOOD})
+    assert answer.status_code in (403, 404), answer.text
+    assert pasted == [] and GOOD not in answer.text

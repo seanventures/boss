@@ -14961,14 +14961,6 @@ paths:
         schema:
           type: string
           title: Project Id
-      - name: actor
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Actor
       responses:
         '200':
           description: Successful Response

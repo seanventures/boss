@@ -38,8 +38,10 @@ PROVIDER = "claude_code"
 #: What Setup's one field is called, everywhere it is named.
 LABEL = "Connect Claude: paste your token"
 
-#: A Claude subscription token `claude setup-token` prints.
-_SETUP_TOKEN = re.compile(r"^sk-ant-oat[0-9]{2}-[A-Za-z0-9_\-]{40,}$")
+#: A Claude subscription token `claude setup-token` prints: the allowed character set and a
+#: length bound (the real ones are ~108 characters; 512 leaves room and stops a pasted file).
+MAX_TOKEN_LENGTH = 512
+_SETUP_TOKEN = re.compile(r"^(sk-ant-oat[0-9]{2}-)([A-Za-z0-9_\-]{40,490})$")
 #: An Anthropic API key: a real credential, but metered, and connected under API key instead.
 _API_KEY = re.compile(r"^sk-ant-api[0-9]{2}-")
 
@@ -71,16 +73,36 @@ class PasteRefused(Exception):
         self.detail = {"state": state, "headline": headline, "fix": fix}
 
 
-def shape_verdict(value: str) -> str:
+def shape_verdict(value: Any) -> str:
     """ok | empty | api_key | not_a_token. Presence and shape only."""
-    token = (value or "").strip()
+    token = value.strip() if isinstance(value, str) else ""
     if not token:
         return VERDICT_EMPTY
+    if len(token) > MAX_TOKEN_LENGTH:
+        return VERDICT_NOT_A_TOKEN
     if _API_KEY.match(token):
         return VERDICT_API_KEY
-    if _SETUP_TOKEN.match(token):
+    if _SETUP_TOKEN.fullmatch(token):
         return VERDICT_OK
     return VERDICT_NOT_A_TOKEN
+
+
+def normalize_token(value: Any) -> str:
+    """THE BOUNDARY: the pasted value, validated and rebuilt from the allowed pattern, or a
+    PasteRefused. Nothing past this function ever sees the raw request value: the token that
+    goes deeper is assembled from the pattern's own groups (prefix and body), so it holds only
+    the allowed characters and is within the length bound."""
+    verdict = shape_verdict(value)
+    if verdict != VERDICT_OK:
+        raise _refuse_shape(verdict)
+    found = _SETUP_TOKEN.fullmatch(value.strip())
+    if found is None:  # unreachable: shape_verdict said ok
+        raise _refuse_shape(VERDICT_NOT_A_TOKEN)
+    prefix, body = found.group(1), found.group(2)
+    return "".join(ch for ch in prefix + body if ch in _TOKEN_CHARS)
+
+
+_TOKEN_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
 
 
 def _base_url() -> str:
@@ -134,6 +156,21 @@ def _refuse_shape(verdict: str) -> PasteRefused:
                         "stored.")
 
 
+#: A project id as BOSS makes them; anything else is never looked up.
+_PROJECT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:\-]{0,127}")
+
+
+def known_project_id(connection: Any, value: Any) -> Optional[str]:
+    """The id of the project `value` names, AS THE DATABASE HOLDS IT, or None. The request's
+    string is held to the id shape and used only as a lookup key; callers carry the returned
+    id, so no request value reaches a secret key, a store path or a log."""
+    if not isinstance(value, str) or not _PROJECT_ID.fullmatch(value.strip()):
+        return None
+    row = connection.execute(text("SELECT id FROM projects WHERE id = :p"),
+                             {"p": value.strip()}).first()
+    return str(row[0]) if row else None
+
+
 def _mark_source(connection: Any, settings: Any, project_id: str, *, actor: str,
                  checked: dict[str, Any]) -> None:
     """The Claude Code subscription source, connected (the same record Connect writes), and
@@ -169,10 +206,7 @@ def connect(connection: Any, settings: Any, project_id: str, token: str, *, acto
     comes back; a refusal raises PasteRefused before anything is written."""
     import time
 
-    verdict = shape_verdict(token)
-    if verdict != VERDICT_OK:
-        raise _refuse_shape(verdict)
-    token = token.strip()
+    token = normalize_token(token)
     try:
         from ..identity.redaction import register_secrets
 
@@ -276,5 +310,6 @@ def status(connection: Any, project_id: str) -> dict[str, Any]:
     return out
 
 
-__all__ = ["LABEL", "PasteRefused", "auth_check", "connect", "remove", "shape_verdict",
+__all__ = ["LABEL", "PasteRefused", "auth_check", "connect", "normalize_token", "remove",
+           "shape_verdict",
            "status", "TOKEN_NAME"]

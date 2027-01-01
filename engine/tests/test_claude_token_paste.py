@@ -125,3 +125,51 @@ def test_a_pasted_token_is_never_the_retired_import():
     and its reference's origin is one the long-lived readers accept."""
     assert cc.ORIGIN_PASTED_TOKEN in cc.LONG_LIVED_ORIGINS
     assert cc.ORIGIN_BOSS_SETUP_TOKEN in cc.LONG_LIVED_ORIGINS
+
+
+# ── the boundary: only validated, rebuilt values go deeper ─────────────────────────────────
+
+def test_normalize_rebuilds_the_token_from_the_allowed_pattern():
+    assert paste.normalize_token(f"  {TOKEN}\n") == TOKEN
+
+
+@pytest.mark.parametrize("value", [
+    None, 42, ["x"], {"token": TOKEN}, "",
+    TOKEN + "\n" + TOKEN,                      # two lines
+    TOKEN + "/../../etc",                       # a path
+    TOKEN.replace("_", "%2F", 1),               # an encoded slash
+    "sk-ant-oat01-" + "a" * 600,                # over the length bound
+    "sk-ant-oat01-" + "é" * 50,                 # outside the character set
+])
+def test_normalize_refuses_anything_outside_the_pattern(value):
+    with pytest.raises(paste.PasteRefused) as refused:
+        paste.normalize_token(value)
+    assert set(refused.value.detail) == {"state", "headline", "fix"}
+
+
+class _Rows:
+    def __init__(self, ids):
+        self.ids, self.asked = ids, []
+
+    def execute(self, _sql, params):
+        self.asked.append(params["p"])
+        found = params["p"] in self.ids
+
+        class _R:
+            def first(self_inner):
+                return (params["p"],) if found else None
+        return _R()
+
+
+@pytest.mark.parametrize("value", [None, 7, "", "../etc/passwd", "a b", "p\nq", "x" * 200,
+                                   "proj;drop"])
+def test_a_project_outside_the_id_shape_is_never_looked_up(value):
+    rows = _Rows({"boss-dogfood"})
+    assert paste.known_project_id(rows, value) is None
+    assert rows.asked == []
+
+
+def test_only_the_databases_id_is_returned():
+    rows = _Rows({"boss-dogfood"})
+    assert paste.known_project_id(rows, " boss-dogfood ") == "boss-dogfood"
+    assert paste.known_project_id(rows, "no-such-project") is None
