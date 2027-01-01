@@ -202,6 +202,16 @@ P0:
     - engine/tests/test_distribution_contract.py
     # A time-boxed cargo-deny waiver fails the build on its expiry date (metatron/deny.toml)
     - scripts/tests/test_deny_waivers_expire.py
+    # Case Management pack (case-mgmt-aml), case-core: the pack's own acceptance tests, in the
+    # pack (packs/case-management/tests), in-memory and seconds long. P0 because they guard
+    # what a bank relies on first: no agent decides, four-eyes, the audit chain, ingest counts
+    - packs/case-management/tests/test_case_mgmt_state_machines.py
+    - packs/case-management/tests/test_case_mgmt_pack_manifest.py
+    - packs/case-management/tests/test_case_mgmt_ingest_and_queues.py
+    - packs/case-management/tests/test_case_mgmt_audit_views_api.py
+    # A manifest section kept in its own file (ops: {include: ops/ops.yaml}): read from the
+    # pack, a missing file is a warning, an escaping path or a sha256 mismatch is an error
+    - engine/tests/packs/test_pack_section_include.py
   api:
     - apps/api/tests/test_api_e2e_smoke.py
     # A fresh install gets past its first build (soak 2026-12-30, AR-54): first build -> the
