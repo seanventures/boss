@@ -7,8 +7,8 @@ on its own Postgres, behind one aggregate job that keeps the required check name
 
 The split is by FILE and deterministic: longest-processing-time first over the recorded
 durations (tests/p0-durations.json, seconds per file; a file it does not name weighs the median
-of its suite, or 1 s with no data). An API file weighs its time over the API suite's internal
-shards, since those run in parallel inside a shard. Every file lands in exactly one shard; the
+of its suite, or 1 s with no data). A shard's cost is its serial suites plus the makespan of its
+API files over the API suite's parallel runs inside it (shard_cost): one slow file is a floor. Every file lands in exactly one shard; the
 P0 guard engine/tests/test_p0_shards_cover_every_file.py proves it on the real tier, and the
 aggregate job checks the shards' own ran.txt files the same way.
 
@@ -107,11 +107,37 @@ def _write(p: Path, lines: list[str]) -> None:
     p.write_text("".join(f"{x}\n" for x in lines), encoding="utf-8")
 
 
+def shard_cost(files: list[str], durations: dict[str, float], api_shards: int) -> float:
+    """A shard's expected wall time: its serial suites one after another, then its API files
+    spread over the API suite's parallel runs (a file never splits, so one slow file is a floor)."""
+    w = weights(files, durations)
+    serial = sum(w[f] for f in files if suite_of(f) != "api")
+    api = [f for f in files if suite_of(f) == "api"]
+    bins = partition(api, max(api_shards, 1), w)
+    return serial + max((sum(w[f] for f in b) for b in bins), default=0.0)
+
+
+def partition_tier(files: list[str], n: int, durations: dict[str, float],
+                   api_shards: int = 1) -> list[list[str]]:
+    """Split a whole tier into n shards: heaviest file first, each into the shard whose cost
+    (shard_cost) grows least-high (lowest index on a tie). Deterministic; each file once."""
+    if n < 1:
+        raise ValueError("n must be >= 1")
+    unique = sorted(set(files))
+    w = weights(unique, durations)
+    bins: list[list[str]] = [[] for _ in range(n)]
+    for f in sorted(unique, key=lambda f: (-w[f], f)):
+        costs = [shard_cost(b + [f], durations, api_shards) for b in bins]
+        i = min(range(n), key=lambda j: (costs[j], len(bins[j]), j))
+        bins[i].append(f)
+    return [sorted(b) for b in bins]
+
+
 def split(out: Path, i: int, n: int, api_shards: int, durations: dict[str, float]) -> list[str]:
     lists = {s: _read(out / f"{s}.files") for s in SUITES}
     every = sorted({f for fs in lists.values() for f in fs})
     _write(out / "all.files", every)
-    mine = set(partition(every, n, weights(every, durations, api_shards))[i - 1])
+    mine = set(partition_tier(every, n, durations, api_shards)[i - 1])
     for s, fs in lists.items():
         _write(out / f"{s}.files", [f for f in fs if f in mine])
     (out / "shard.txt").write_text(f"{i}/{n}\n", encoding="utf-8")
@@ -128,6 +154,9 @@ def junit_cases(dirs: list[Path]) -> list[tuple[str, str, float]]:
     """(file, test id, seconds) for every testcase in the dirs' *.xml (pytest --junit-xml)."""
     out = []
     for d in dirs:
+        # pytest's classname is relative to its rootdir (engine/ has its own: "tests.test_x"), so
+        # it is matched against the files the run took (<suite>.files), by path suffix.
+        known = sorted({f for p in d.glob("*.files") for f in _read(p)})
         for x in sorted(d.rglob("*.xml")):
             try:
                 tree = ET.parse(x)
@@ -136,16 +165,19 @@ def junit_cases(dirs: list[Path]) -> list[tuple[str, str, float]]:
             for tc in tree.iter("testcase"):
                 cls, name = tc.get("classname") or "", tc.get("name") or ""
                 t = float(tc.get("time") or 0)
-                f = tc.get("file") or _file_of(cls)
+                f = tc.get("file") or _file_of(cls, known)
                 out.append((f, f"{f}::{name}" if f else f"{cls}::{name}", t))
     return out
 
 
-def _file_of(classname: str) -> str:
-    # pytest's classname is the dotted module path (plus a class): engine.tests.test_x.TestY.
-    parts = classname.split(".")
+def _file_of(classname: str, known: list[str] = ()) -> str:
+    # The dotted module path plus any class: tests.test_x.TestY -> .../tests/test_x.py.
+    parts = [p for p in classname.split(".") if p]
     for k in range(len(parts), 0, -1):
         cand = "/".join(parts[:k]) + ".py"
+        hits = [f for f in known if f == cand or f.endswith("/" + cand)]
+        if len(hits) == 1:
+            return hits[0]
         if (ROOT / cand).is_file():
             return cand
     return ""

@@ -86,6 +86,17 @@ def test_partition_is_deterministic_and_balanced():
     assert max(loads) - min(loads) <= max(w.values())
 
 
+def test_one_slow_api_file_is_a_floor_not_a_third():
+    # An API file never splits across the suite's parallel runs: a 600 s file alone costs 600 s.
+    d = {"apps/api/tests/test_slow.py": 600.0,
+         **{f"engine/tests/test_{i:02d}.py": 20.0 for i in range(30)}}
+    shards = p0_shards.partition_tier(list(d), 4, d, api_shards=3)
+    assert ["apps/api/tests/test_slow.py"] in shards
+    assert p0_shards.shard_cost(["apps/api/tests/test_slow.py"], d, 3) == 600.0
+    assert sorted(f for b in shards for f in b) == sorted(d)
+    assert shards == p0_shards.partition_tier(list(reversed(list(d))), 4, d, api_shards=3)
+
+
 def test_an_unrecorded_file_weighs_its_suites_median():
     d = {"engine/tests/test_a.py": 2.0, "engine/tests/test_b.py": 10.0, "engine/tests/test_c.py": 4.0}
     assert p0_shards.weights(["engine/tests/test_new.py"], d)["engine/tests/test_new.py"] == 4.0
