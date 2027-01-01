@@ -970,6 +970,9 @@ class AgentChatResponse(BaseModel):
     #: [{kind: pr|run|file|doc|issue|env|place, ref, label, href, external, title}].
     proposal: Optional[dict[str, Any]] = None
     citations: list[dict[str, Any]] = Field(default_factory=list)
+    #: The running build's conversation this turn was posted into ({run_id, message_id}): an Ask
+    #: BOSS answer about a running build links to it (services/build_conversation.py).
+    build_conversation: Optional[dict[str, Any]] = None
 
 
 class AgentProposalOutcomeRequest(BaseModel):

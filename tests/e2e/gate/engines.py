@@ -406,7 +406,7 @@ def main() -> int:
     world = None
     try:
         world = World(pg_url, work)
-        names = args.scenario or list(SCENARIOS)
+        names = [n for n in (args.scenario or list(SCENARIOS)) if n in SCENARIOS]
         for name in names:
             seen: dict[str, dict[str, Any]] = {}
             for profile, caps in PROFILES.items():
@@ -439,6 +439,11 @@ def main() -> int:
                     return "status, PR, gates, events, profile fields and tool names identical"
 
                 compare()
+        if not args.scenario or "build_chat" in args.scenario:
+            # THE BUILD CONVERSATION (build_chat.py): ask a running build, guide it, see "applied".
+            from build_chat import build_chat_row
+
+            build_chat_row(world)
     except Exception as exc:  # noqa: BLE001
         RESULTS.append({"check": "gate set-up", "bug": "", "status": "FAIL", "seconds": 0,
                         "detail": f"{type(exc).__name__}: {exc}"[:500]})
