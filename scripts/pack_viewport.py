@@ -192,6 +192,17 @@ def _node_start(web: Path) -> str:
     return ""
 
 
+def _imports_the_engine(start_dir: Path) -> bool:
+    for dirpath, _dirs, files in _walk(start_dir):
+        if "tests" in dirpath.relative_to(start_dir).parts:
+            continue
+        for name in files:
+            if name.endswith(".py") and re.search(r"^\s*(from|import)\s+boss_engine\b",
+                                                 _read(dirpath / name), re.M):
+                return True
+    return False
+
+
 def _build(root: Path, web: Path, entry: Dict[str, Any], pack_root: Optional[Path],
            manifest: Dict[str, Any], manifest_error: str) -> WebApp:
     rel = web.relative_to(root).as_posix()
@@ -240,6 +251,10 @@ def _build(root: Path, web: Path, entry: Dict[str, Any], pack_root: Optional[Pat
     routes = declared + [r for r in found if r not in declared]
     app.routes = routes or ["/"]
     if (start_dir / "requirements.txt").is_file():
+        if _imports_the_engine(start_dir) and (root / "engine" / "requirements.txt").is_file():
+            # A pack app that imports BOSS's public pack interfaces (boss_engine.packs, ...) runs
+            # on the engine's dependencies too, as it does inside BOSS.
+            app.python_requirements.append("engine/requirements.txt")
         app.python_requirements.append(
             Path(os.path.relpath((start_dir / "requirements.txt").resolve(), root.resolve())).as_posix())
     return app

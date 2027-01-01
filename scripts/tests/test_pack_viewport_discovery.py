@@ -107,6 +107,21 @@ def test_a_declared_path_that_is_missing_fails(tmp_path):
     assert "not a folder" in app.error
 
 
+def test_a_pack_app_that_imports_the_engine_gets_the_engine_requirements(tmp_path):
+    app_dir = tmp_path / "packs" / "p" / "app"
+    _write(tmp_path / "engine" / "requirements.txt", "PyYAML\n")
+    _write(tmp_path / "packs" / "p" / "boss-pack.yaml", yaml.safe_dump(
+        {"app": {"starter": {"path": "app/", "runtime_contract": "r", "start_command": "python3 -m x"}}}))
+    _write(app_dir / "requirements.txt", "fastapi\n")
+    _write(app_dir / "web" / "index.html", "<main></main>")
+    _write(app_dir / "x" / "config.py", "def f():\n    from boss_engine.packs import load_manifest_yaml\n")
+    (app,) = pv.discover(tmp_path)
+    assert app.python_requirements == ["engine/requirements.txt", "packs/p/app/requirements.txt"]
+    (app_dir / "x" / "config.py").write_text("import yaml\n", encoding="utf-8")
+    (app,) = pv.discover(tmp_path)
+    assert app.python_requirements == ["packs/p/app/requirements.txt"]
+
+
 def test_no_packs_folder_means_no_apps(tmp_path):
     assert pv.discover(tmp_path) == []
 
