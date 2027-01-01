@@ -14,7 +14,7 @@ const { renderQueue } = await import("../queue.js");
 const { renderFnol, precheckFile } = await import("../fnol.js");
 const { renderWorkspace } = await import("../workspace.js");
 const { renderApprovals } = await import("../approvals.js");
-const { money, toMinor } = await import("../lib.js");
+const { apiUrl, money, toMinor } = await import("../lib.js");
 
 const CONFIG = {
   branding: { product_name: "Claims Desk", accent_color: "#1f5fbf" },
@@ -101,6 +101,12 @@ describe("routing and formatting", () => {
     expect(route("#/approvals").name).toBe("approvals");
     expect(route("").name).toBe("queue");
     expect(route("#/claims/../../x").name).toBe("queue");
+  });
+  it("only ever calls this app's own API", () => {
+    expect(apiUrl("/api/claims/claim_1?x=1")).toBe("/api/claims/claim_1?x=1");
+    expect(() => apiUrl("https://elsewhere.example.com/api/claims")).toThrow();
+    expect(() => apiUrl("//elsewhere.example.com/api/claims")).toThrow();
+    expect(() => apiUrl("/web/app.js")).toThrow();
   });
   it("parses money exactly, never by float rounding", () => {
     expect(toMinor("1,250.5")).toBe(125050);

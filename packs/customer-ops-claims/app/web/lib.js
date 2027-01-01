@@ -108,6 +108,16 @@ export class ApiError extends Error {
   }
 }
 
+// Only this app's own API, on this page's origin: a path built from a route or a record can
+// never send the session to another host or outside /api/.
+export function apiUrl(path) {
+  const url = new URL(String(path), window.location.origin);
+  if (url.origin !== window.location.origin || !url.pathname.startsWith("/api/")) {
+    throw new ApiError(0, "bad_path", "That address is not part of this app.");
+  }
+  return url.pathname + url.search;
+}
+
 export async function api(path, { method = "GET", body, form } = {}) {
   const headers = {};
   const token = session.get() || session.memory;
@@ -118,7 +128,7 @@ export async function api(path, { method = "GET", body, form } = {}) {
     headers["Content-Type"] = "application/json";
     payload = JSON.stringify(body);
   }
-  const response = await fetch(path, { method, headers, body: payload });
+  const response = await fetch(apiUrl(path), { method, headers, body: payload });
   const text = await response.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = { message: text }; }

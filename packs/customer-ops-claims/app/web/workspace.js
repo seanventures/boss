@@ -2,7 +2,7 @@
 // documents, notes, audit), the work on the right (assign, contact, reserve, payout, decide).
 // A button shows only when the server says this person may press it (`allowed`); the server
 // refuses anything else regardless.
-import { api, chip, clear, day, h, money, QUEUE_LABELS, session, slaChip, toMinor, when, words } from "./lib.js";
+import { api, chip, clear, day, h, money, QUEUE_LABELS, apiUrl, session, slaChip, toMinor, when, words } from "./lib.js";
 
 const ASSIGNABLE = ["adjuster", "senior_adjuster", "claims_manager", "claims_director", "siu_investigator"];
 
@@ -59,7 +59,7 @@ function miniForm({ label, fields, submit, run, tone = "btn" }) {
 export async function renderWorkspace(ctx, claimId) {
   const root = h("div", { class: "workspace" });
   const redraw = async () => {
-    const ws = await api(`/api/claims/${claimId}`);
+    const ws = await api(`/api/claims/${encodeURIComponent(claimId)}`);
     if (ws.allowed["claim.assign"] && !ctx.staffOptions) {
       const people = await api("/api/staff");
       ctx.staffOptions = people.filter((p) => p.kind === "user" && ASSIGNABLE.includes(p.role))
@@ -314,7 +314,7 @@ function uploadForm(ctx, claim, redraw) {
 }
 
 async function openDocument(doc) {
-  const response = await fetch(`/api/documents/${doc.id}/content`, {
+  const response = await fetch(apiUrl(`/api/documents/${encodeURIComponent(doc.id)}/content`), {
     headers: { Authorization: `Bearer ${session.get() || session.memory}` } });
   const blob = await response.blob();
   window.open(URL.createObjectURL(blob), "_blank", "noopener");

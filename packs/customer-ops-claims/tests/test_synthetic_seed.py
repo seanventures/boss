@@ -39,7 +39,7 @@ def test_at_synthetic_seed():
     assert queues == {"fast_track", "standard", "complex", "siu_review", "coverage_review"}
     text = json.dumps(claims_a + a.store.list("staff"))
     for email in re.findall(r"[\w.+-]+@([\w.-]+)", text):
-        assert email.endswith("example.com"), email
+        assert email in ("example.com", "claims.example.com"), email
     for ip in re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text):
         assert ip.startswith("192.0.2."), ip
     for claim in claims_a:
