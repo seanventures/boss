@@ -46,7 +46,7 @@ export async function renderQueue(ctx, filters = {}) {
       )))));
   };
 
-  const tabs = h("div", { class: "tabs", role: "tablist", "aria-label": "Queues" },
+  const tabs = h("div", { class: "tabs scroll-x", role: "tablist", "aria-label": "Queues" },
     [["", "All open"], ...Object.entries(QUEUE_LABELS)].map(([key, label]) => h("button", {
       type: "button", role: "tab", class: "tab", "aria-selected": String(state.queue === key),
       "data-queue": key,

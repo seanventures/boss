@@ -146,8 +146,9 @@ jobs:
         run: scripts/pack-tests.sh web
 
   packs:
-    # Every Solution Pack's own tests (packs/<name>/tests): the pack apps' services, APIs and
-    # acceptance tests, with a Postgres for the ones that need the app's real database.
+    # Every Solution Pack's own tests (packs/<name>/tests): the pack apps' services, APIs,
+    # acceptance tests and browser viewport checks, with a Postgres for the ones that need the
+    # app's real database. Generic over packs/*: a new pack needs no change here.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -163,6 +164,9 @@ jobs:
           --health-retries 20
     env:
       CLAIMS_TEST_DATABASE_URL: postgresql://boss:boss@localhost:5432/postgres
+      # a pack's browser tests (viewports) fail here rather than skip
+      PACKS_REQUIRE_BROWSER: "1"
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.pw-browsers
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -176,6 +180,8 @@ jobs:
             engine/requirements.txt
       - name: Install the Python dependencies
         run: python -m pip install -r apps/api/requirements.txt -r engine/requirements.txt
+      - name: Chromium for the packs' browser tests (Playwright, pinned in apps/api requirements)
+        run: python -m playwright install --with-deps chromium
       - name: The packs' sealed manifests
         run: for p in packs/*/; do python scripts/seal_pack.py --check "$p"; done
       - name: The packs' own suites

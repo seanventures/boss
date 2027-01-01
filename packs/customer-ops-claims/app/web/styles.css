@@ -160,7 +160,7 @@ legend { font-weight: 700; font-size: 1.05rem; margin-bottom: .5rem; }
 
 @media (max-width: 1023px) {
   .ws-grid { grid-template-columns: 1fr; }
-  .ws-work { position: static; order: -1; }
+  .ws-work { position: static; }
 }
 @media (max-width: 720px) {
   .grid-2 { grid-template-columns: 1fr; }
@@ -174,3 +174,14 @@ legend { font-weight: 700; font-size: 1.05rem; margin-bottom: .5rem; }
   .facts { grid-template-columns: 1fr; }
   .facts dt { margin-top: .35rem; }
 }
+
+/* Touch: every control and link is at least 44 px tall (checked at 375 and 768 px by
+   tests/test_viewports.py). Wide rows scroll inside their own box (.scroll-x), never the page. */
+.btn, .tab, .nav a, .result, select,
+input:not([type=checkbox]):not([type=radio]) { min-height: 44px; }
+.nav a, .tab { display: inline-flex; align-items: center; }
+.brand, .check, .toggles label, .table td a, .approval a, .ws-head a, .file a {
+  min-height: 44px; display: inline-flex; align-items: center; }
+.scroll-x { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+input[type=checkbox] { width: 20px; height: 20px; }
+pre, code { max-width: 100%; }
