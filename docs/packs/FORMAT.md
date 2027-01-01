@@ -23,6 +23,7 @@ exercises every part of the manifest; `overlay.example.yaml` beside it is a cust
 | --- | --- |
 | `pack` | `id`, `name`, semver `version`, `description`; optional `publisher`, `license`, `min_boss_version` |
 | `app.starter` | the app starter: `path`, `runtime_contract`, optional `start_command`, `health_path` |
+| `app.web` (optional) | the pack's web apps for the central viewport check (`.github/workflows/pack-viewport.yml`): each a `path`, optional `env` (its mock mode), `start_command`, `ready_path`, `routes`, `params` (values for dynamic route segments). A `web/` folder with a package.json or index.html is checked without an entry; an entry adds only what the check cannot infer |
 | `domain` | `entities` (fields may name a `data_class`) and `seed_data` — synthetic rows only, never real customer, company or person data |
 | `workflows` | each with an `export` of a versioned `format` (`boss-workflow-export/vN`) and a `path` or inline `definition` |
 | `agents.roles` | role agents: `key`, `name`, `skills`, `mcp_grants` (`server`, `scopes`) |

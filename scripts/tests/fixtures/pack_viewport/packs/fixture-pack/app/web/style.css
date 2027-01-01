@@ -1,0 +1,5 @@
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 60rem; margin: 0 auto; padding: 16px; }
+nav { display: flex; flex-wrap: wrap; gap: 8px; }
+nav a, button { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; padding: 0 12px; }
