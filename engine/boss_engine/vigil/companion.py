@@ -476,7 +476,7 @@ class Companion:
                 return False
             if state not in BUILD_PASSED:
                 return False                     # building, or the PR waits for a person
-            rec(inc, "build_passed", summary=f"the build passed its gates ({state})",
+            rec(inc, "build_passed", summary=f"the governed build is {state}: ready to deploy",
                 evidence={"kind": "remediation", "build": inc["build"]})
             return True
         if stage == "build_passed":

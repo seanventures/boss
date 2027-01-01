@@ -124,10 +124,8 @@ def test_boss_renders_the_dashboard_and_the_alert_rules():
     assert rule["expr"].endswith("> 0.01") and rule["labels"]["severity"] == "critical"
 
 
-def test_the_case_ops_name_no_real_product_or_person():
-    text = CASE_OPS.read_text().lower()
-    for word in ("kaappu", "amex", "visa", "mastercard", "aws", "azure", "okta"):
-        assert word not in text
+def test_every_declared_runbook_ships():
+    # Real names are kept out centrally (test_the_public_tree_names_no_private_infrastructure).
     for p in Path(CASE_OPS.parent / "runbooks").glob("*.md"):
         assert p.read_text().startswith("# ")
     assert {r["path"].split("/")[-1] for r in case_ops()["runbooks"]} == {
