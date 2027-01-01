@@ -71,3 +71,6 @@ tmp/
 .claude/
 enterprise-lane-report.md
 sbom-out/
+
+# the claims pack sandbox preview's generated state (its session signing key)
+packs/*/app/.claims-state/
