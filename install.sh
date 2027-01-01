@@ -173,6 +173,24 @@ if [ "${BOSS_API_BIND+x}" = x ]; then
   API_BIND="${BOSS_API_BIND}"
   API_BIND_EXPLICIT=1
 fi
+# BUILT-IN TLS (THREAT_MODEL R9; docs/community/tls.md). Off by default: HTTP on loopback is
+# right for a localhost install. --tls serves the console (and the API on BOSS_TLS_API_PORT)
+# over HTTPS through a bundled Caddy with its own local certificate authority; --tls-cert and
+# --tls-key serve your certificate instead. A rerun keeps the previous TLS settings unless this
+# run passed a TLS flag or exported BOSS_TLS.
+TLS_MODE=""
+TLS_CERT=""
+TLS_KEY=""
+TLS_BIND=""
+TLS_API_PORT=""
+TLS_EXPLICIT=0
+if [ -n "${BOSS_TLS+x}" ]; then
+  TLS_MODE="${BOSS_TLS}"; TLS_EXPLICIT=1
+  TLS_CERT="${BOSS_TLS_CERT_FILE:-}"; TLS_KEY="${BOSS_TLS_KEY_FILE:-}"
+fi
+# The bind and the API port are kept from the previous .env unless this run set them.
+TLS_BIND="${BOSS_TLS_BIND:-}"
+TLS_API_PORT="${BOSS_TLS_API_PORT:-}"
 # DEV AUTONOMY (BOSSAPP-1441): dev | prod. In development BOSS answers its own approval cards and
 # logs them; in production it asks a person before it deploys or merges. Unset here, a laptop
 # (macOS, Colima) is dev and everything else is prod (default_install_tier). A rerun keeps the
@@ -266,6 +284,16 @@ Options:
   --api-bind ADDRESS      Address that accepts API connections (default 127.0.0.1).
                           127.0.0.1, 0.0.0.0, or one IPv4/IPv6 address. See docs/community/hostname.md
   --api-port N            Host port for API (default 8000)
+  --tls                   Serve Mission Control (and the API) over HTTPS through a bundled
+                          Caddy with its own local certificate authority. Needs
+                          --console-origin https://HOST (the name the certificate is for).
+                          Off by default; localhost installs stay plain HTTP on 127.0.0.1.
+                          See docs/community/tls.md
+  --tls-cert FILE         Serve your own certificate (PEM, full chain) instead; implies --tls
+  --tls-key FILE          The certificate's private key (PEM); needed with --tls-cert
+  --tls-bind ADDRESS      Address the HTTPS ports are published on (default 0.0.0.0)
+  --tls-api-port N        Host port for the API over HTTPS (default 8443; 0 turns it off)
+  --no-tls                Turn the built-in TLS proxy off again
   --web-port N            Host port for web (default 3000)
   --postgres-port N       Host port for Postgres (default 5432)
   --ref REF               Release tag, branch, or full commit SHA to install. Default: the
@@ -387,6 +415,20 @@ while [[ $# -gt 0 ]]; do
       API_BIND_EXPLICIT=1
       API_BIND_FROM_FLAG=1
       shift 2 ;;
+    --tls) TLS_MODE="${TLS_CERT:+files}"; TLS_MODE="${TLS_MODE:-internal}"; TLS_EXPLICIT=1; shift ;;
+    --tls-cert)
+      [[ $# -ge 2 && -n "${2:-}" ]] || die "--tls-cert takes a certificate file"
+      TLS_CERT="$2"; TLS_MODE=files; TLS_EXPLICIT=1; shift 2 ;;
+    --tls-key)
+      [[ $# -ge 2 && -n "${2:-}" ]] || die "--tls-key takes a private key file"
+      TLS_KEY="$2"; TLS_MODE=files; TLS_EXPLICIT=1; shift 2 ;;
+    --tls-bind)
+      [[ $# -ge 2 && -n "${2:-}" ]] || die "--tls-bind takes an IP address such as 0.0.0.0"
+      TLS_BIND="$2"; shift 2 ;;
+    --tls-api-port)
+      [[ "${2:-}" =~ ^[0-9]+$ ]] || die "--tls-api-port takes a port number (0 turns it off)"
+      TLS_API_PORT="$2"; shift 2 ;;
+    --no-tls) TLS_MODE=off; TLS_CERT=""; TLS_KEY=""; TLS_EXPLICIT=1; shift ;;
     --bind-address) die "--bind-address is no longer supported; Community binds API/web to loopback. Use an SSH tunnel or HTTPS reverse proxy." ;;
     --api-port) API_PORT="$2"; API_PORT_EXPLICIT=1; shift 2 ;;
     --web-port) WEB_PORT="$2"; WEB_PORT_EXPLICIT=1; shift 2 ;;
@@ -423,6 +465,18 @@ fi
 if [[ "$API_BIND_FROM_FLAG" -eq 0 && "$API_BIND_EXPLICIT" -eq 1 ]]; then
   API_BIND="$(normalize_api_bind "$API_BIND")" || exit $?
 fi
+# TLS flags, checked before anything is installed. The certificate files are referenced, not
+# copied (a renewal replaces them in place), so they must be absolute paths that exist here.
+if [[ "$TLS_MODE" == files ]]; then
+  [[ -n "$TLS_CERT" && -n "$TLS_KEY" ]] || die "--tls-cert and --tls-key go together (docs/community/tls.md)"
+  for _tls_f in "$TLS_CERT" "$TLS_KEY"; do
+    [[ -f "$_tls_f" && -r "$_tls_f" ]] || die "TLS file not found or not readable: $_tls_f"
+  done
+  TLS_CERT="$(cd "$(dirname "$TLS_CERT")" && pwd -P)/$(basename "$TLS_CERT")"
+  TLS_KEY="$(cd "$(dirname "$TLS_KEY")" && pwd -P)/$(basename "$TLS_KEY")"
+  unset _tls_f
+fi
+[[ "$TLS_MODE" != off ]] || TLS_MODE=""
 
 # A ref reaches git as an argument. Refuse option-looking or odd names before any action.
 ref_is_valid() {
@@ -1521,6 +1575,12 @@ BOSS_EMAIL_DEV_INBOX_URL=${MAIL_DEV_INBOX_URL}
 BOSS_COMMUNITY_SECRET_STORE=${SECRET_STORE}
 BOSS_BIND_ADDRESS=${BIND_ADDRESS}
 BOSS_CONSOLE_PUBLIC_ORIGIN=${CONSOLE_ORIGIN}
+# Built-in TLS (docs/community/tls.md): empty is off. internal = Caddy's local CA; files = yours.
+BOSS_TLS=${TLS_MODE}
+BOSS_TLS_CERT_FILE=${TLS_CERT}
+BOSS_TLS_KEY_FILE=${TLS_KEY}
+BOSS_TLS_BIND=${TLS_BIND}
+BOSS_TLS_API_PORT=${TLS_API_PORT}
 # dev | prod (BOSSAPP-1441): development acts and logs; production asks before deploys and merges.
 BOSS_INSTALL_TIER=${INSTALL_TIER}
 # The worker container's memory cap; its thinking agents are admitted against it (BOSSAPP-1512).
@@ -1554,6 +1614,7 @@ if [ -n "${_ENV_SNAPSHOT:-}" ]; then
   if ! BOSS_PUBLIC_URL_EXPLICIT="$PUBLIC_URL_EXPLICIT" \
       BOSS_CONSOLE_ORIGIN_EXPLICIT="$CONSOLE_ORIGIN_EXPLICIT" \
       BOSS_API_BIND_EXPLICIT="$API_BIND_EXPLICIT" \
+      BOSS_TLS_EXPLICIT="$TLS_EXPLICIT" \
       BOSS_INSTALL_TIER_EXPLICIT="$INSTALL_TIER_EXPLICIT" \
       BOSS_API_PORT_EXPLICIT="$API_PORT_EXPLICIT" \
       BOSS_WEB_PORT_EXPLICIT="$WEB_PORT_EXPLICIT" \
@@ -1634,6 +1695,25 @@ PUBLIC_API_URL="$(env_value NEXT_PUBLIC_BOSS_API_URL)"
 API_BIND="$(env_value BOSS_API_BIND)"
 CONSOLE_ORIGIN="$(env_value BOSS_CONSOLE_PUBLIC_ORIGIN)"
 API_URL="$(local_api_url "$API_BIND" "$API_PORT")"
+# TLS as this install will run it (this run's flags, or what the previous .env held). A setting
+# the proxy cannot serve stops here, before any container starts.
+TLS_STATE=off
+if [[ -f scripts/install/tls_proxy.py ]]; then
+  TLS_STATE="$(python3 scripts/install/tls_proxy.py check "$ENV_FILE" </dev/null)" ||
+    die "fix the BOSS_TLS settings in $ENV_FILE (above), or rerun with --no-tls"
+fi
+if [[ "$TLS_STATE" != off && "$WITH_WEB" -ne 1 ]]; then
+  ui_warn "TLS is on but Mission Control is skipped (--no-web): only the API's HTTPS port answers."
+fi
+# A listener published beyond loopback in plain HTTP is allowed (the operator may run their own
+# TLS proxy) but never silent. The same check runs on every upgrade (it runs this installer)
+# and in \`boss doctor\`.
+if [[ -f scripts/install/tls_proxy.py ]]; then
+  while IFS= read -r _tls_warn; do
+    [[ -z "$_tls_warn" ]] || ui_warn "$_tls_warn"
+  done < <(python3 scripts/install/tls_proxy.py warn-binds "$ENV_FILE" </dev/null 2>/dev/null || true)
+  unset _tls_warn
+fi
 
 # Local helper for humans. BOSS_API_URL is the address that answers on this machine.
 cat > "$INSTALL_DIR/boss-community.env.sh" <<EOF
@@ -2497,7 +2577,11 @@ if [[ "$API_BIND" != "127.0.0.1" ]]; then
   echo -e "  ${BOLD}API bind${NC}         ${API_BIND}"
 fi
 echo -e "  ${BOLD}Health${NC}           ${API_URL}/health"
-if [[ "$WITH_WEB" -eq 1 && -n "$CONSOLE_ORIGIN" ]]; then
+if [[ "$WITH_WEB" -eq 1 && -n "$CONSOLE_ORIGIN" && "$TLS_STATE" != off ]]; then
+  echo -e "  ${BOLD}Console origin${NC}   ${CONSOLE_ORIGIN}  (BOSS's TLS proxy, ${TLS_STATE} certificate)"
+  [[ "$TLS_STATE" != internal ]] ||
+    echo -e "  ${MUTED}Browsers warn until they trust the proxy's local root: docs/community/tls.md#trust-the-local-certificate${NC}"
+elif [[ "$WITH_WEB" -eq 1 && -n "$CONSOLE_ORIGIN" ]]; then
   echo -e "  ${BOLD}Console origin${NC}   ${CONSOLE_ORIGIN}"
   echo -e "  ${MUTED}It answers only after a TLS proxy on this machine forwards to 127.0.0.1:${WEB_PORT} and overwrites Host, X-Forwarded-Host, and X-Forwarded-Proto.${NC}"
 fi

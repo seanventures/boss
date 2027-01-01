@@ -445,6 +445,20 @@ if [ -f "$_budget" ] && [ "${#DOCKER[@]}" -gt 0 ]; then
   done < <(python3 "$_budget" report --install-dir "$(dirname "$ENV_FILE")" ${_sudo[@]+"${_sudo[@]}"} 2>/dev/null)
 fi
 
+# 12. TLS (THREAT_MODEL R9; docs/community/tls.md). A listener published beyond loopback in plain
+# HTTP is a warning, never a failure: the operator may run their own TLS proxy in front.
+_tls="$HERE/tls_proxy.py"
+if [ -f "$_tls" ]; then
+  if _tls_mode="$(python3 "$_tls" check "$ENV_FILE" 2>&1 </dev/null)"; then
+    [ "$_tls_mode" = off ] || ok "TLS: BOSS's proxy serves the console over HTTPS ($_tls_mode certificate)"
+  else
+    warn "$_tls_mode"
+  fi
+  while IFS= read -r _line; do
+    [ -z "$_line" ] || warn "$_line"
+  done < <(python3 "$_tls" warn-binds "$ENV_FILE" 2>/dev/null </dev/null)
+fi
+
 printf "\n"
 if [ "$fail" -ne 0 ]; then printf "  ${R}${B}Not ready.${N} Fix the FAIL lines above, then run this again.\n\n"
 elif [ "$warns" -eq 0 ]; then printf "  ${G}${B}BOSS is ready.${N}  Mission Control: %s\n\n" "$CONSOLE_URL"

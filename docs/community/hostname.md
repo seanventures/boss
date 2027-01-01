@@ -32,6 +32,9 @@ The web port, Postgres, and Infisical (if you use it) all remain bound to `127.0
 
 ## 3. Run a TLS proxy
 
+!!! tip "Let BOSS run the proxy"
+    `./install.sh --console-origin https://console.example --tls` starts a bundled Caddy that does all of this for you, with its own local certificate or yours. See [HTTPS built in](tls.md). The rest of this section is for running your own proxy.
+
 Run the proxy on the install machine. [Caddy](https://caddyserver.com) is the quickest option because it obtains and renews certificates automatically:
 
 ```caddy

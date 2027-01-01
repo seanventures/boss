@@ -62,6 +62,7 @@ nav:
   - Start:
       - The path: QUICKSTART.md
       - Your hostname: hostname.md
+      - HTTPS built in: tls.md
   - Do the work:
       - First change: FIRST_USEFUL_CHANGE.md
       - Review a result: RESULT_REVIEW.md

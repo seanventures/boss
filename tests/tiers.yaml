@@ -73,6 +73,9 @@ P0:
     # A machine that cannot lower a container's OOM score still installs (cloud boxes,
     # nested Docker): the refusal is recovered, the overlay overrides only the negative values
     - scripts/tests/test_installer_no_negative_oom.py
+    # Built-in TLS (THREAT_MODEL R9): opt-in pinned Caddy overlay, header overwrite, and the
+    # plain-HTTP-beyond-loopback warning (docs/community/tls.md)
+    - scripts/tests/test_builtin_tls.py
     # Build pipeline happy path. test_code_task_service.py was an empty file (pytest
     # "no tests ran"), which the P0 gate treated as a finished run (BOSSAPP-972).
     - engine/tests/test_a_build_proves_its_app_runs.py
