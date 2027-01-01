@@ -41,7 +41,9 @@ concurrency:
 jobs:
   p0:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # 30, not 25: the tier ran green and was cancelled at 25 once the Phase 3 exit check (a real
+    # scripted build, ~70 s) joined the engine suite (PR #691, run 53117495064: problems 0).
+    timeout-minutes: 30
     services:
       postgres:
         image: pgvector/pgvector:pg16
