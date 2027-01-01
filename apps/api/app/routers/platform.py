@@ -302,6 +302,14 @@ def mount_platform_routers(app: FastAPI) -> None:
     except ImportError:
         pass
 
+    # Phase 3 — the regulatory obligation register (rulebook ingestion, versions, diff)
+    try:
+        from .regulatory_obligations import router as regulatory_obligations_router
+
+        app.include_router(regulatory_obligations_router)
+    except ImportError:
+        pass
+
     # BOSSAPP-768 — a knowledge-graph project's guided setup (import, team, first scan, review)
     try:
         from .knowledge_setup import router as knowledge_setup_router

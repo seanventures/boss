@@ -41143,6 +41143,258 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/obligations:
+    get:
+      tags:
+      - regulatory
+      summary: List Obligations Route
+      operationId: get_v1_regulatory_obligations_d415921c
+      parameters:
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: actor
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Actor
+      - name: rulebook_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rulebook Id
+      - name: version
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Version
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+      - name: type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Type
+      - name: data_class
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Data Class
+      - name: q
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Q
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 1000
+          minimum: 1
+          default: 200
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response List Obligations Route V1 Regulatory Obligations Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/obligations/rulebooks:
+    get:
+      tags:
+      - regulatory
+      summary: List Rulebooks Route
+      operationId: get_v1_regulatory_obligations_rulebooks_b4879d21
+      parameters:
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: actor
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Actor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response List Rulebooks Route V1 Regulatory Obligations Rulebooks Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/obligations/diff:
+    get:
+      tags:
+      - regulatory
+      summary: Diff Route
+      operationId: get_v1_regulatory_obligations_diff_87e9b923
+      parameters:
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: actor
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Actor
+      - name: rulebook_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Rulebook Id
+      - name: from_version
+        in: query
+        required: true
+        schema:
+          type: string
+          title: From Version
+      - name: to_version
+        in: query
+        required: true
+        schema:
+          type: string
+          title: To Version
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Diff Route V1 Regulatory Obligations Diff Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/obligations/{obligation_id}:
+    get:
+      tags:
+      - regulatory
+      summary: Get Obligation Route
+      operationId: get_v1_regulatory_obligations_obligation_id_7c881794
+      parameters:
+      - name: obligation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Obligation Id
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      - name: actor
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Actor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Get Obligation Route V1 Regulatory Obligations  Obligation Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/regulatory/obligations/ingest:
+    post:
+      tags:
+      - regulatory
+      summary: Ingest Route
+      operationId: post_v1_regulatory_obligations_ingest_b14343ec
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IngestBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Ingest Route V1 Regulatory Obligations Ingest Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/knowledge/setup:
     get:
       tags:
@@ -110345,6 +110597,71 @@ components:
       required:
       - status
       title: InfraTerminationResponse
+    IngestBody:
+      properties:
+        project_id:
+          type: string
+          title: Project Id
+        actor:
+          type: string
+          title: Actor
+        step_up:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Step Up
+        filename:
+          type: string
+          title: Filename
+        content_base64:
+          type: string
+          title: Content Base64
+        version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Version
+        rulebook_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rulebook Id
+        title:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Title
+        regulator:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Regulator
+        effective_date:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Effective Date
+        source_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source Url
+          default: ''
+        replace:
+          type: boolean
+          title: Replace
+          default: false
+        model_assist:
+          type: boolean
+          title: Model Assist
+          default: false
+      type: object
+      required:
+      - project_id
+      - actor
+      - filename
+      - content_base64
+      title: IngestBody
     IngestTickBody:
       properties:
         sweep:
