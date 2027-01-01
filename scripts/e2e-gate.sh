@@ -32,7 +32,7 @@
 #       (scripts/install/compose_files.sh): BOSS's seccomp profile, plus AppArmor `boss-engine`
 #       (loaded on the host first: scripts/sandbox/load_apparmor.sh). The enterprise lane
 #       (scripts/enterprise-lane.sh) runs both tiers this way. Default: Docker's own profiles.
-#   --enterprise-env FILE  (plumbing, engines) give the gate the company network an install's .env
+#   --enterprise-env FILE  give the gate containers the company network an install's .env
 #       names: the package mirrors, the outbound proxy and the extra CA (docs/community/
 #       ENTERPRISE_NETWORK.md). Only those settings are read; nothing else in FILE is used. Without
 #       it, a box whose only way out is a proxy fails the gate's dependency installs.
@@ -245,10 +245,15 @@ if [ -n "$ENT_ENV" ]; then
   done
   proxy="$(grep -m 1 '^BOSS_UPSTREAM_PROXY=' "$ENT_ENV" | cut -d= -f2- || true)"
   if [ -n "$proxy" ]; then
-    no_proxy="localhost,127.0.0.1,$PG"
+    no_proxy="localhost,127.0.0.1,$PG,$GATE"
     extra="$(grep -m 1 '^BOSS_UPSTREAM_NO_PROXY=' "$ENT_ENV" | cut -d= -f2- || true)"
     [ -z "$extra" ] || no_proxy="$no_proxy,$extra"
-    ENTERPRISE+=(-e "HTTPS_PROXY=$proxy" -e "https_proxy=$proxy" -e "NO_PROXY=$no_proxy" -e "no_proxy=$no_proxy")
+    # with-extra-ca REBUILDS NO_PROXY from its own service list + BOSS_UPSTREAM_NO_PROXY when
+    # BOSS_UPSTREAM_PROXY is set, clobbering a plain -e NO_PROXY. The gate's throwaway names
+    # ($GATE is the worker's control plane, $PG its Postgres) must survive that rebuild, or the
+    # worker's own polls leave through the company proxy and die (first proxy-only-box run).
+    ENTERPRISE+=(-e "HTTPS_PROXY=$proxy" -e "https_proxy=$proxy" -e "NO_PROXY=$no_proxy" -e "no_proxy=$no_proxy"
+                 -e "BOSS_UPSTREAM_NO_PROXY=${extra:+$extra,}$PG,$GATE")
   fi
   ca="$(grep -m 1 '^BOSS_EXTRA_CA_FILE=' "$ENT_ENV" | cut -d= -f2- || true)"
   if [ -n "$ca" ] && [ -s "$ca" ]; then
@@ -295,11 +300,15 @@ if [ "$TIER" = onboarding_chain ]; then
   [ -n "$WORKER_IMAGE" ] || WORKER_IMAGE="boss-community-worker:boss-community"
   docker volume create --label boss-e2egate=1 "$GATE-work" >/dev/null
   docker run --rm --entrypoint "" -u 0:0 -v "$GATE-work":/w "$IMAGE" chown boss:boss /w
+  # The worker runs the jobs that fetch dependencies (a sandboxed build's npm, pip, git), so on
+  # a box whose only way out is the enterprise proxy it needs the same network block and CA the
+  # gate container gets; with-extra-ca is a no-op when none is given.
   docker run -d --name "$GATE-worker" --network "$NET" --label boss-e2egate=1 --init \
+    ${ENTERPRISE[@]+"${ENTERPRISE[@]}"} \
     -e PYTHONPATH=/boss:/boss/engine -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONUNBUFFERED=1 \
     -e BOSS_SANDBOX_ISOLATION=required \
     -v "$BOSS_ROOT":/boss:ro ${MASK_ENV[@]+"${MASK_ENV[@]}"} -v "$GATE-work":/tmp/boss-onboarding \
-    "$WORKER_IMAGE" sh -c 'until [ -f /tmp/boss-onboarding/worker.env.ready ]; do sleep 1; done
+    "$WORKER_IMAGE" ${ENTRY[@]+"${ENTRY[@]}"} sh -c 'until [ -f /tmp/boss-onboarding/worker.env.ready ]; do sleep 1; done
       . /tmp/boss-onboarding/worker.env.ready; cd /boss; exec python -m apps.worker.boss_worker.main' \
     >/dev/null || { echo "e2e-gate: could not start the worker container" >&2; exit 2; }
   RUNMODE=(--cap-add NET_ADMIN -u 0:0 --init -e BOSS_SANDBOX_NETWORK=enforce
@@ -307,6 +316,10 @@ if [ "$TIER" = onboarding_chain ]; then
            -e BOSS_ONBOARDING_WORKER=container -e "BOSS_ONBOARDING_API_HOST=$GATE"
            -e "BOSS_ONBOARDING_IMAGE=$IMAGE" -e "BOSS_ONBOARDING_WORKER_IMAGE=$WORKER_IMAGE"
            -e "BOSS_ONBOARDING_STEPS=${ONB_STEPS:-1,2,3,4,5}" -e "BOSS_ONBOARDING_KNOWN=$ONB_KNOWN")
+  # A slower box finishes the same work later, not differently: the caller may give each
+  # workflow run more time than the default 180 s before the harness calls it stuck.
+  [ -z "${BOSS_ONBOARDING_RUN_TIMEOUT_S:-}" ] ||
+    RUNMODE+=(-e "BOSS_ONBOARDING_RUN_TIMEOUT_S=$BOSS_ONBOARDING_RUN_TIMEOUT_S")
 fi
 docker run --name "$GATE" --network "$NET" --label boss-e2egate=1 ${SECURITY[@]+"${SECURITY[@]}"} ${ENTERPRISE[@]+"${ENTERPRISE[@]}"} \
   "${RUNMODE[@]}" -w /tmp --env-file "$WORK/gate.env" \

@@ -23,6 +23,18 @@ THE OUTCOME of every build is one `build` row in the timeline: status, last phas
   parked      waiting on a person (a decision, a grant): the soak cannot answer it
   cancelled   cancelled
   harness     the harness could not start it (an API error; the start's status is recorded)
+
+CONSENT (#642). The owners of a project consent to the agents working on it: a start that no
+grant covers answers `409 consent_required` with the agents, permissions, projects and
+repositories it needs. The harness signs in as the install's local owner, so for ITS OWN soak
+project it answers that request the way the console's one-click consent card does ("Allow for N
+days", POST /v1/identity/me/delegations, built from the 409 body alone) and sends the same start
+again. Once per project, never per build (a standing grant covers the rest), logged as a
+`harness` `consent` row; only ever from the owner session, never with a key or as anyone else.
+
+STOPPING EARLY. A start that fails the same way ABORT_AFTER times in a row will fail every time:
+the harness records an `aborted` row with the reason and stops, rather than retry for the whole
+window (the first live soak, 2026-12-30, sent 59 starts that all answered 409).
 """
 from __future__ import annotations
 
@@ -56,6 +68,57 @@ CRITERIA = ["GET /api/products answers the seeded catalogue from PostgreSQL",
             "apps/web renders the catalogue at / from the API",
             "packages/shared formatPrice is used by the API",
             "a root boss.preview.command starts the storefront on $PORT"]
+
+
+#: Identical start failures in a row after which the soak stops with the reason.
+ABORT_AFTER = 3
+
+
+def consent_ask(status: int, body: Any) -> Optional[dict[str, Any]]:
+    """The consent request of a 409 start (flat, or under `detail` / `consent`), else None. Pure."""
+    if status != 409 or not isinstance(body, dict):
+        return None
+    for k in ("detail", "consent"):
+        inner = body.get(k)
+        if isinstance(inner, dict) and inner.get("error") == "consent_required":
+            return inner
+    return body if body.get("error") == "consent_required" else None
+
+
+def consent_grant(ask: dict[str, Any]) -> dict[str, Any]:
+    """The grant the console's consent card creates for "Allow for N days" (apps/web
+    lib/identity/consent.ts grantBodyFor), from the 409 body alone. Pure. Raises ValueError when
+    the body cannot make one (no agents, or no standing choice and no max_days)."""
+    agents = [str(a["id"]) for a in ask.get("agents") or [] if isinstance(a, dict) and a.get("id")]
+    if not agents:
+        raise ValueError("the consent request names no agents")
+    standing = [d for d in ask.get("durations") or []
+                if isinstance(d, dict) and d.get("kind") == "standing"]
+    days = next((d.get("days") for d in standing if isinstance(d.get("days"), int)), None)
+    if days is None and isinstance(ask.get("max_days"), int) and ask["max_days"] >= 1:
+        days = 1                                    # the shortest standing grant the policy allows
+    if not days:
+        raise ValueError("the consent request offers no standing duration")
+    grant: dict[str, Any] = {"agents": list(dict.fromkeys(agents)),
+                             "permissions": [str(p) for p in ask.get("permissions") or []],
+                             "projects": [str(p) for p in ask.get("projects") or []],
+                             "kind": "standing", "days": int(days),
+                             "purpose": str(ask.get("task") or "soak builds")[:200]}
+    github, local = ask.get("github") or {}, ask.get("local") or {}
+    if isinstance(github, dict) and github.get("repos"):
+        grant["github"] = {"repos": list(github["repos"]), **(github.get("permissions") or {})}
+    if isinstance(local, dict) and local.get("repos"):
+        grant["local"] = {"repos": list(local["repos"])}
+    return grant
+
+
+def failure_key(status: Any, body: Any) -> str:
+    """What makes two failed starts "the same": the status and the API's error code. Pure."""
+    code = ""
+    if isinstance(body, dict):
+        inner = body.get("detail") if isinstance(body.get("detail"), dict) else body
+        code = str(inner.get("error") or inner.get("code") or "")
+    return f"{status}:{code}"
 
 
 def phase_rank(phase: Optional[str]) -> int:
@@ -111,6 +174,15 @@ class Driver:
         self.stop = threading.Event()
         self.inflight: dict[str, dict[str, Any]] = {}
         self.started = 0
+        #: project -> the grant id the owner gave for it (once per project).
+        self.consented: dict[str, str] = {}
+        self.consent_tried: set[str] = set()
+        self._streak: tuple[str, int] = ("", 0)
+        self.abort_after = ABORT_AFTER
+        #: Seconds between a failed start and the next try.
+        self.start_backoff = 30.0
+        #: Why the soak stopped early (None while it runs).
+        self.aborted: Optional[str] = None
 
     # -- the project ----------------------------------------------------------------------------
     def ensure_project(self) -> dict[str, Any]:
@@ -156,20 +228,75 @@ class Driver:
         t0 = time.monotonic()
         try:
             status, resp = self.api.post("/v1/code-tasks", body, timeout=120)
+            ask = consent_ask(status, resp)
+            if ask is not None and self.project not in self.consent_tried:
+                self.consent_tried.add(self.project)        # once per project, given or refused
+                refusal = self.consent(ask)
+                if refusal is None:
+                    status, resp = self.api.post("/v1/code-tasks", body, timeout=120)
+                else:
+                    status, resp = status, {**ask, "harness": refusal}
         except ApiDown as exc:
             self.record({"kind": "build", "at": now(), "tag": tag, "class": "harness",
                          "detail": f"start: {exc}"})
+            self._failed("api_down", f"start: {exc}")
             return None
         run_id = resp.get("run_id") if isinstance(resp, dict) else None
         if status not in (200, 201) or not run_id:
+            detail = f"start {status}: {str(resp)[:300]}"
             self.record({"kind": "build", "at": now(), "tag": tag, "class": "harness",
-                         "detail": f"start {status}: {str(resp)[:300]}"})
+                         "detail": detail})
+            self._failed(failure_key(status, resp), detail)
             return None
+        self._streak = ("", 0)
         self.started += 1
         self.inflight[run_id] = {"run_id": run_id, "tag": tag, "t0": t0, "started_at": now(),
                                  "max_rank": -1, "phases": [], "regressed": False}
         self.record({"kind": "build_started", "at": now(), "run_id": run_id, "tag": tag})
         return run_id
+
+    def consent(self, ask: dict[str, Any]) -> Optional[str]:
+        """Give the owner's consent for this soak project, as the console's one-click card does.
+        None when given (a `consent` row is recorded), else why not (the start stays refused)."""
+        mode = getattr(self.api, "mode", None)
+        if mode != "owner-session":
+            # Never a consent filled with a key or as anyone but the signed-in local owner.
+            return f"consent needs the local owner's session; this harness runs as {mode or 'unknown'}"
+        projects = [str(p) for p in ask.get("projects") or []]
+        if projects and projects != [self.project]:
+            return f"the consent request names {projects}, not the soak project {self.project}"
+        try:
+            grant = consent_grant(ask)
+        except ValueError as exc:
+            return f"cannot consent from the 409 alone: {exc}"
+        grant["projects"] = [self.project]
+        status, out = self.api.post("/v1/identity/me/delegations", grant)
+        grant_id = str((out or {}).get("id") or "") if isinstance(out, dict) else ""
+        if status not in (200, 201) or not grant_id:
+            return f"consent refused {status}: {str(out)[:200]}"
+        self.consented[self.project] = grant_id
+        self.record({"kind": "harness", "at": now(), "event": "consent", "project": self.project,
+                     "grant_id": grant_id, "principal": self.api.principal, "days": grant["days"],
+                     "agents": [a.get("name") or a.get("id") for a in ask.get("agents") or []
+                                if isinstance(a, dict)],
+                     "permissions": grant["permissions"],
+                     "repos": (grant.get("local") or {}).get("repos", [])
+                     + (grant.get("github") or {}).get("repos", []),
+                     "detail": f"the local owner consented for {grant['days']} days to "
+                               f"{len(grant['agents'])} agents on {self.project}"})
+        return None
+
+    def _failed(self, key: str, detail: str) -> None:
+        """Count identical start failures in a row; ABORT_AFTER of them stop the soak."""
+        same, n = self._streak
+        n = n + 1 if key == same else 1
+        self._streak = (key, n)
+        if n >= self.abort_after and self.aborted is None:
+            self.aborted = (f"{n} builds in a row could not start ({key}); stopping the soak: "
+                            f"{detail[:400]}")
+            self.record({"kind": "harness", "at": now(), "event": "aborted",
+                         "detail": self.aborted})
+            self.stop.set()
 
     def fetch(self, run_id: str) -> tuple[int, Optional[dict[str, Any]]]:
         status, run = self.api.get(f"/v1/code-tasks/{run_id}")
@@ -235,7 +362,7 @@ class Driver:
             while time.monotonic() < deadline and len(self.inflight) < self.concurrency:
                 n += 1
                 if not self.start_build(tag=f"soak-{n}"):
-                    self.stop.wait(30)      # an unstartable build is recorded; do not spin
+                    self.stop.wait(self.start_backoff)  # recorded; do not spin
                     break
             self.poll_once()
             if time.monotonic() >= deadline and not self.inflight:

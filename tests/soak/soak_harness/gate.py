@@ -37,7 +37,14 @@ def judge(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
     builds = [r for r in rows if r.get("kind") == "build"]
     previews = [r for r in rows if r.get("kind") == "preview"]
     drills = [r for r in rows if r.get("kind") == "drill"]
+    harness = [r for r in rows if r.get("kind") == "harness"]
     out: list[dict[str, str]] = []
+
+    # -- the harness stopped early (a start that fails the same way every time) ---------------
+    aborted = next((r for r in harness if r.get("event") == "aborted"), None)
+    if aborted:
+        out.append(_crit("the harness kept starting builds", FAIL,
+                         str(aborted.get("detail") or "aborted")[:300]))
 
     planned = float(meta.get("duration_s") or 0)
     if planned:
@@ -141,7 +148,10 @@ def judge(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
     context = {"pg_connections": {"first": pg[0], "max": max(pg), "last": pg[-1]} if pg else None,
                "disk_free_gb": {"min": min(disk), "last": disk[-1]} if disk else None,
                "vm_swap_used_mb": {"max": max(swap), "last": swap[-1]} if swap else None,
-               "peak_rss_mb": _peaks(samples)}
+               "peak_rss_mb": _peaks(samples),
+               # The owner's one-click consent for the soak project (driver.Driver.consent).
+               "consent": [{k: r.get(k) for k in ("at", "project", "grant_id", "days", "agents")}
+                           for r in harness if r.get("event") == "consent"] or None}
     if pg and pg[-1] > pg[0] + 10:
         out.append(_crit("database connections do not grow", FAIL,
                          f"{pg[0]} at the start, {pg[-1]} at the end (max {max(pg)})"))
