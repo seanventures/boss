@@ -1,0 +1,28 @@
+{
+  "//": "The overlay keys the shared customer portal reads. A pack that embeds the portal merges these into its boss-pack.yaml overlay_schema (README, 'Embedding'); the onboarding agent then customizes them like any other key. Every key is prefixed portal_ so it never collides with the pack's own keys.",
+  "branding": {
+    "keys": {
+      "portal_org_name": {"type": "string", "default": "Customer services", "description": "The name the portal and its emails sign with."},
+      "portal_logo_url": {"type": "string", "default": "", "description": "An https logo URL; empty shows the name only."},
+      "portal_primary_color": {"type": "string", "default": "#1e4f8c", "description": "A hex colour for buttons and links; checked for AA contrast against white."},
+      "portal_support_email": {"type": "string", "default": "", "description": "Where the portal tells customers to write if they need help."}
+    }
+  },
+  "limits": {
+    "keys": {
+      "portal_link_ttl_minutes": {"type": "integer", "default": 15, "description": "How long a sign-in link or code works (1-60)."},
+      "portal_code_max_attempts": {"type": "integer", "default": 5, "description": "Wrong codes before the challenge is burned (1-10)."},
+      "portal_session_idle_minutes": {"type": "integer", "default": 30, "description": "A session ends after this long without a request (5-240)."},
+      "portal_session_max_hours": {"type": "integer", "default": 12, "description": "A session ends this long after sign-in, used or not (1-72)."},
+      "portal_sign_in_per_contact_per_15min": {"type": "integer", "default": 5, "description": "Sign-in emails one address may ask for per 15 minutes."},
+      "portal_sign_in_per_ip_per_15min": {"type": "integer", "default": 30, "description": "Sign-in requests one network address may make per 15 minutes."},
+      "portal_email_per_item_per_hour": {"type": "integer", "default": 3, "description": "Notification emails per customer per item per hour; the rest stay in-app."},
+      "portal_upload_max_mb": {"type": "integer", "default": 10, "description": "The largest document a customer may upload (1-25)."}
+    }
+  },
+  "rules": {
+    "keys": {
+      "portal_email_notifications": {"type": "boolean", "default": true, "description": "Send notification emails; in-app notifications are always kept."}
+    }
+  }
+}

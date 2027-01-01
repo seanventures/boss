@@ -181,6 +181,9 @@ jobs:
         run: |
           pnpm --filter @boss/api-client test
           (cd packages/create-boss && node --test)
+      - name: The shared customer portal (packs/shared/customer-portal; vitest on apps/web's modules)
+        if: always()
+        run: apps/web/node_modules/.bin/vitest run --config packs/shared/customer-portal/vitest.config.mjs
 
   go:
     runs-on: ubuntu-latest
