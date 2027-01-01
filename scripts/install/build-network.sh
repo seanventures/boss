@@ -17,7 +17,8 @@
 #     carrying a credential is refused HERE, at build time, as well as by the installer;
 #   * the outbound proxy: BOSS_UPSTREAM_PROXY as HTTPS_PROXY, BOSS_UPSTREAM_HTTP_PROXY as
 #     HTTP_PROXY, BOSS_UPSTREAM_NO_PROXY as NO_PROXY (exported only when set, so an empty value
-#     never reaches a tool);
+#     never reaches a tool); with an https proxy and no plain-http one, the image's Debian apt
+#     sources move to the same mirror over https, since plain http has no way out at all;
 #   * the extra CA (the company's root, for a TLS-intercepting gateway): ADDED to the system
 #     trust, never replacing it, for OpenSSL/Python/urllib (SSL_CERT_FILE), requests and pip
 #     (REQUESTS_CA_BUNDLE, PIP_CERT), curl (CURL_CA_BUNDLE), git (GIT_SSL_CAINFO), apt (its own
@@ -99,6 +100,22 @@ if [ -n "${BOSS_UPSTREAM_NO_PROXY:-}" ] && [ -n "${BOSS_UPSTREAM_PROXY:-}${BOSS_
   export NO_PROXY="$BOSS_UPSTREAM_NO_PROXY" no_proxy="$BOSS_UPSTREAM_NO_PROXY"
 fi
 
+# A network whose only way out is an https (CONNECT) proxy — a cloud dev box, a locked-down
+# egress — cannot fetch apt's plain-http Debian mirror at all, through the proxy or around it.
+# deb.debian.org and security.debian.org serve the same signed archive over https, so point the
+# image's apt sources there. Only in that network shape (an https proxy and no plain-http one),
+# and only for those two Debian hosts; apt's signature checks are unchanged either way.
+if [ -n "${HTTPS_PROXY:-}" ] && [ -z "${HTTP_PROXY:-}" ]; then
+  _bbn_apt="${BOSS_BUILD_APT_SOURCES_DIR:-/etc/apt}"
+  for _bbn_src in "$_bbn_apt/sources.list" "$_bbn_apt"/sources.list.d/*.sources; do
+    [ -f "$_bbn_src" ] && [ -w "$_bbn_src" ] || continue
+    if grep -Eq 'http://(deb|security)\.debian\.org' "$_bbn_src" 2>/dev/null; then
+      sed -i 's|http://deb\.debian\.org|https://deb.debian.org|g; s|http://security\.debian\.org|https://security.debian.org|g' \
+        "$_bbn_src" || _bbn_fail "cannot point apt at the https Debian mirror"
+    fi
+  done
+fi
+
 _bbn_ca="${BOSS_BUILD_CA_SECRET:-/run/secrets/boss_build_ca}"
 if [ -f "$_bbn_ca" ] && [ -s "$_bbn_ca" ]; then
   if grep -q "PRIVATE KEY" "$_bbn_ca"; then
@@ -108,25 +125,36 @@ if [ -f "$_bbn_ca" ] && [ -s "$_bbn_ca" ]; then
   # Node reads its extra roots from a file and keeps its own: the CA file alone is right.
   export NODE_EXTRA_CA_CERTS="$_bbn_ca"
   _bbn_system=""
-  for _bbn_f in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
-    if [ -s "$_bbn_f" ]; then _bbn_system="$_bbn_f"; break; fi
-  done
+  # BOSS_BUILD_SYSTEM_CA_FILE replaces the probe (tests exercise the no-store image shape with
+  # it; pointing it at a missing file means "this image has no system trust store").
+  if [ -n "${BOSS_BUILD_SYSTEM_CA_FILE:-}" ]; then
+    if [ -s "$BOSS_BUILD_SYSTEM_CA_FILE" ]; then _bbn_system="$BOSS_BUILD_SYSTEM_CA_FILE"; fi
+  else
+    for _bbn_f in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
+      if [ -s "$_bbn_f" ]; then _bbn_system="$_bbn_f"; break; fi
+    done
+  fi
   # Everything else REPLACES its trust with the file it is given: give it system + extra, never
-  # the extra CA alone. An image without a system bundle (node slim) keeps its tools' defaults.
+  # the extra CA alone. An image without a system bundle (node slim) keeps its tools' defaults —
+  # except apt: such an image has NO trust store at all (ca-certificates is not installed), so
+  # when its sources moved to https above, apt gets the extra CA alone. Behind a TLS-inspecting
+  # proxy that is exactly what every connection presents; without one, set
+  # BOSS_UPSTREAM_HTTP_PROXY (or BOSS_EXTRA_CA_FILE to a public-root bundle).
+  _bbn_dir="${BOSS_BUILD_NETWORK_DIR:-/run/boss-build-network}"
+  if ! { mkdir -p "$_bbn_dir" 2>/dev/null && [ -w "$_bbn_dir" ]; }; then
+    _bbn_dir="$(mktemp -d)" || _bbn_fail "cannot write the combined CA bundle"
+  fi
+  { if [ -n "$_bbn_system" ]; then cat "$_bbn_system"; echo; fi; cat "$_bbn_ca"; } > "$_bbn_dir/ca-bundle.pem" ||
+    _bbn_fail "cannot write the combined CA bundle"
+  printf 'Acquire::https::CAInfo "%s";\n' "$_bbn_dir/ca-bundle.pem" > "$_bbn_dir/apt.conf"
+  export APT_CONFIG="$_bbn_dir/apt.conf"
   if [ -n "$_bbn_system" ]; then
-    _bbn_dir="${BOSS_BUILD_NETWORK_DIR:-/run/boss-build-network}"
-    if ! { mkdir -p "$_bbn_dir" 2>/dev/null && [ -w "$_bbn_dir" ]; }; then
-      _bbn_dir="$(mktemp -d)" || _bbn_fail "cannot write the combined CA bundle"
-    fi
-    { cat "$_bbn_system"; echo; cat "$_bbn_ca"; } > "$_bbn_dir/ca-bundle.pem" ||
-      _bbn_fail "cannot write the combined CA bundle"
-    printf 'Acquire::https::CAInfo "%s";\n' "$_bbn_dir/ca-bundle.pem" > "$_bbn_dir/apt.conf"
     export SSL_CERT_FILE="$_bbn_dir/ca-bundle.pem" REQUESTS_CA_BUNDLE="$_bbn_dir/ca-bundle.pem" \
       CURL_CA_BUNDLE="$_bbn_dir/ca-bundle.pem" PIP_CERT="$_bbn_dir/ca-bundle.pem" \
-      GIT_SSL_CAINFO="$_bbn_dir/ca-bundle.pem" APT_CONFIG="$_bbn_dir/apt.conf"
+      GIT_SSL_CAINFO="$_bbn_dir/ca-bundle.pem"
   fi
 fi
-unset _bbn_ok _bbn_s _bbn_rest _bbn_auth _bbn_ca _bbn_npmrc _bbn_pipconf _bbn_system _bbn_f _bbn_dir
+unset _bbn_ok _bbn_s _bbn_rest _bbn_auth _bbn_ca _bbn_npmrc _bbn_pipconf _bbn_system _bbn_f _bbn_dir _bbn_apt _bbn_src
 
 if [ "$#" -gt 0 ]; then
   exec "$@"
