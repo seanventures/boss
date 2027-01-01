@@ -79,6 +79,9 @@ def _env(tmp_path, ca: Path, **extra) -> dict:
         environment.pop(name, None)
     environment["BOSS_BUILD_CA_SECRET"] = str(ca)
     environment["BOSS_BUILD_NETWORK_DIR"] = str(tmp_path / "net")
+    # Never the machine's own /etc/apt: with an https proxy and no plain-http one the wrapper
+    # moves Debian apt sources to https, and a test sourcing it as root must redirect that.
+    environment["BOSS_BUILD_APT_SOURCES_DIR"] = str(tmp_path / "apt")
     environment.update(extra)
     return environment
 
@@ -336,3 +339,107 @@ def test_the_coding_clis_come_from_a_lockfile_with_integrity_for_every_package()
             if path:
                 assert entry.get("integrity", "").startswith("sha512-"), path
                 assert entry.get("resolved", "").startswith("https://registry.npmjs.org/"), path
+
+
+# ---- apt over https when plain http has no way out ----------------------------------------------
+
+DEB822 = """Types: deb
+URIs: http://deb.debian.org/debian
+Suites: bookworm bookworm-updates
+Components: main
+
+Types: deb
+URIs: http://deb.debian.org/debian-security
+Suites: bookworm-security
+Components: main
+"""
+
+CLASSIC = """deb http://deb.debian.org/debian bookworm main
+deb http://security.debian.org/debian-security bookworm-security main
+deb http://third-party.example.com/apt stable main
+"""
+
+
+def _apt_dir(tmp_path) -> Path:
+    apt = tmp_path / "apt"
+    (apt / "sources.list.d").mkdir(parents=True)
+    (apt / "sources.list").write_text(CLASSIC)
+    (apt / "sources.list.d" / "debian.sources").write_text(DEB822)
+    return apt
+
+
+def test_an_https_only_proxy_moves_debian_apt_to_https_and_touches_nothing_else(tmp_path):
+    """A cloud box or locked-down egress whose only way out is an https (CONNECT) proxy cannot
+    fetch apt's plain-http mirror at all: the wrapper moves the DEBIAN sources to the same mirror
+    over https — never a third party's repository — and doing it twice changes nothing."""
+    apt = _apt_dir(tmp_path)
+    env = _env(tmp_path, tmp_path / "none", BOSS_UPSTREAM_PROXY="http://proxy.example.com:8080")
+    expected_classic = """deb https://deb.debian.org/debian bookworm main
+deb https://security.debian.org/debian-security bookworm-security main
+deb http://third-party.example.com/apt stable main
+"""
+    for _ in range(2):  # idempotent
+        result = subprocess.run(["sh", str(WRAPPER), "true"], env=env, text=True,
+                                capture_output=True, timeout=10)
+        assert result.returncode == 0, result.stderr
+        # Byte-for-byte: the two Debian hosts move to https, the third party is not ours to change.
+        assert (apt / "sources.list").read_text() == expected_classic
+        assert (apt / "sources.list.d" / "debian.sources").read_text() == \
+            DEB822.replace("http://deb", "https://deb")
+
+
+@pytest.mark.parametrize("extra", [
+    {},                                                                  # no proxy at all
+    {"BOSS_UPSTREAM_PROXY": "http://proxy.example.com:8080",             # a plain-http proxy too:
+     "BOSS_UPSTREAM_HTTP_PROXY": "http://proxy.example.com:8080"},       # the operator chose it
+    {"BOSS_UPSTREAM_HTTP_PROXY": "http://proxy.example.com:8080"},
+])
+def test_apt_sources_are_kept_when_plain_http_has_a_way_out(tmp_path, extra):
+    apt = _apt_dir(tmp_path)
+    result = subprocess.run(["sh", str(WRAPPER), "true"],
+                            env=_env(tmp_path, tmp_path / "none", **extra),
+                            text=True, capture_output=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert (apt / "sources.list").read_text() == CLASSIC
+    assert (apt / "sources.list.d" / "debian.sources").read_text() == DEB822
+
+
+def test_the_apt_rewrite_never_reaches_the_machines_own_etc(tmp_path):
+    """Sourced outside an image build (a test, a curious shell), the wrapper takes the apt
+    sources directory from BOSS_BUILD_APT_SOURCES_DIR; the test harness always sets it."""
+    text = WRAPPER.read_text()
+    assert 'BOSS_BUILD_APT_SOURCES_DIR:-/etc/apt' in text
+    assert "s|http://deb\\.debian\\.org|https://deb.debian.org|g" in text
+
+
+def test_apt_gets_the_extra_ca_even_without_a_system_store(tmp_path):
+    """node-slim ships no trust store at all (ca-certificates is not installed): once its apt
+    sources moved to https, apt must still verify. The extra CA alone becomes apt's CAInfo —
+    behind a TLS-inspecting proxy that is what every connection presents — while the other
+    tools keep their own defaults exactly as before."""
+    ca = tmp_path / "ca.pem"
+    ca.write_text("-----BEGIN CERTIFICATE-----\nMIIFixtureOnly\n-----END CERTIFICATE-----\n")
+    script = f'. "{WRAPPER}" && echo "${{APT_CONFIG-unset}}|${{SSL_CERT_FILE-unset}}|${{CURL_CA_BUNDLE-unset}}"'
+    env = _env(tmp_path, ca, BOSS_BUILD_SYSTEM_CA_FILE=str(tmp_path / "no-such-store"))
+    result = subprocess.run(["sh", "-c", script], env=env, text=True, capture_output=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    apt_config, ssl_file, curl_bundle = result.stdout.strip().split("|")
+    assert apt_config != "unset"
+    assert ssl_file == "unset" and curl_bundle == "unset"    # tools keep their defaults
+    bundle = Path(re.search(r'"(.+)"', Path(apt_config).read_text()).group(1))
+    assert bundle.read_text().strip() == ca.read_text().strip()
+
+
+def test_with_a_system_store_apt_and_every_tool_get_system_plus_extra(tmp_path):
+    ca = tmp_path / "ca.pem"
+    ca.write_text("-----BEGIN CERTIFICATE-----\nMIIFixtureOnly\n-----END CERTIFICATE-----\n")
+    system = tmp_path / "system.pem"
+    system.write_text("-----BEGIN CERTIFICATE-----\nMIISystemRoots\n-----END CERTIFICATE-----\n")
+    script = f'. "{WRAPPER}" && echo "${{APT_CONFIG-unset}}|${{SSL_CERT_FILE-unset}}"'
+    env = _env(tmp_path, ca, BOSS_BUILD_SYSTEM_CA_FILE=str(system))
+    result = subprocess.run(["sh", "-c", script], env=env, text=True, capture_output=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    apt_config, ssl_file = result.stdout.strip().split("|")
+    assert apt_config != "unset" and ssl_file != "unset"
+    text = Path(ssl_file).read_text()
+    assert "MIISystemRoots" in text and "MIIFixtureOnly" in text

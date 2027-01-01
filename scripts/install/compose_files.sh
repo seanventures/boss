@@ -57,6 +57,28 @@ boss_compose_files() {
     [[ -f "$personal" ]] || { echo "Configured host companion overlay is missing: $personal" >&2; return 1; }
     BOSS_COMPOSE_FILES+=(-f "$personal")
   fi
+  # A runtime that cannot LOWER a container's OOM score (nested Docker, rootless and hardened
+  # setups: the write to /proc/self/oom_score_adj needs CAP_SYS_RESOURCE the runtime does not
+  # have) refuses to create every service community-compose.yml protects with a negative
+  # oom_score_adj. The installer detects that exact refusal at first start and records
+  # BOSS_NO_NEGATIVE_OOM=1 in .env; from then on every lifecycle command overrides the negative
+  # values to 0 (positive ones still apply: builds die before BOSS's own services). The trade is
+  # reduced OOM protection for db/api on such a machine, never a failed install.
+  if [[ -f "$env_file" ]] && grep -qx 'BOSS_NO_NEGATIVE_OOM=1' "$env_file"; then
+    local oom_abs oom_tmp
+    oom_abs="$(cd "$dir" && pwd -P)" || return 1
+    mkdir -p "$oom_abs/.boss" || return 1
+    oom_tmp="$oom_abs/.boss/.no-negative-oom.compose.yml.$$"
+    awk 'BEGIN { print "# Generated from BOSS_NO_NEGATIVE_OOM=1 in .env by scripts/install/compose_files.sh:"
+                 print "# this machine cannot lower a container'\''s OOM score, so the negative oom_score_adj"
+                 print "# values are overridden to 0. Rewritten on every lifecycle command; edit .env, not this."
+                 print "services:" }
+         /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { svc=$1; sub(/:$/, "", svc) }
+         /^    oom_score_adj:[[:space:]]*-/ { if (svc != "") { print "  " svc ":"; print "    oom_score_adj: 0" } }
+    ' "$oom_abs/scripts/install/community-compose.yml" > "$oom_tmp" &&
+      mv -f "$oom_tmp" "$oom_abs/.boss/no-negative-oom.compose.yml" || { rm -f "$oom_tmp"; return 1; }
+    BOSS_COMPOSE_FILES+=(-f "${prefix}.boss/no-negative-oom.compose.yml")
+  fi
   # Host folders "This machine" config targets write into (BOSS_CONFIG_TARGET_DIRS, opt-in):
   # config_target_dirs.sh validates them and writes the overlay; unset, nothing is added.
   local ct_abs ct_out
