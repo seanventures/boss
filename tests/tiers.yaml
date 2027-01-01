@@ -378,6 +378,16 @@ P1:
     # data-residency tag, and the class guard that no credential appears in ANY export format
     - engine/tests/test_identity_audit_evidence_bundle.py
     - engine/tests/test_identity_audit_export_scrub.py
+    # Regulatory change pack (Phase 3, feat/p3-attest): attestation schedules and escalation, the
+    # signer and the audit chain, the report's completeness and export integrity, the pack API,
+    # the web fixture held equal to the API, and pack attachments in the signed evidence bundle
+    - engine/tests/packs_reg_change/test_attestation_schedule_and_escalation.py
+    - engine/tests/packs_reg_change/test_attestation_signer_and_audit.py
+    - engine/tests/packs_reg_change/test_attestation_report_and_export.py
+    - engine/tests/packs_reg_change/test_attestation_api.py
+    - engine/tests/packs_reg_change/test_attestation_config.py
+    - engine/tests/packs_reg_change/test_web_fixture_matches_the_api.py
+    - engine/tests/test_evidence_bundle_attachments.py
   api:
     # GETs are declared as reads; a read-permission POST says it writes nothing (BOSSAPP-1359)
     - apps/api/tests/test_identity_authz_read_only.py

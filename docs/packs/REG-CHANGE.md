@@ -1,0 +1,154 @@
+# Pack 2: Regulatory change to controls
+
+Phase 3 of the [Solution Packs roadmap](ROADMAP.md). A rule change comes in; the pack shows which
+obligations changed, which controls cover them, what is missing, how each gap is remediated
+through a governed BOSS build, and who attested that each control works.
+
+The pack is built in four streams, each with its own section below:
+
+| Stream | Builds |
+| --- | --- |
+| `feat/p3-ingest` | rulebook PDF/HTML ingestion into the obligation register (knowledge graph) |
+| `feat/p3-mapping` | obligations to the control library, and controls to systems and code (code graph) |
+| `feat/p3-gaps` | gap analysis, and remediation of each gap as a governed BOSS build |
+| `feat/p3-attest` | attestation, the regulator-ready report, and the pack's UI (this section) |
+
+## Attestation, report and UI (`feat/p3-attest`)
+
+Code: `packs/regulatory-change/app/api/reg_attest/` (Python, the pack API) and
+`packs/regulatory-change/app/web/` (React views).
+
+### The interface it reads
+
+Attestation only reads the register, the control library and the gaps, through
+`reg_attest/interface.py`:
+
+- `RegisterSource`: `obligations()`, `controls()`, `mappings()`, `implementations(control_id)`,
+  `evidence(control_id)` and `gaps()`. It returns frozen records (`Obligation`, `Control`,
+  `Implementation`, `Evidence`, `Mapping`, `Gap`).
+- `Directory`: `manager_of(user)`, `users_with_role(role)` and `display_name(user)`, used for
+  escalation.
+
+Until the ingest, mapping and gaps streams land, `StubRegister` and `StubDirectory` stand in, seeded
+by `samples.py`. That seed is a fictional regulation with two versions, one changed obligation and
+one new one. A graph-backed `RegisterSource` replaces the stub without any change to attestation.
+
+### Attestation workflow
+
+- **Owners.** A compliance admin or the compliance lead assigns one owner per control. An open
+  attestation follows its control to a new owner.
+- **Schedule.** Periods follow the calendar. The default cadence is quarterly, the overlay can
+  change it, and a control can set its own. An attestation opens for the period that has just
+  ended, and it's due `attestation_due_days` after that period ends. Opening is idempotent.
+- **Signing.** Only the owner can sign. A signature records:
+  - the statement, which is always required;
+  - at least `attestation_min_evidence` evidence links, each an evidence id of this control, an
+    `https://` link or a `boss://` reference (anything else is refused);
+  - the signer and the time;
+  - a SHA-256 digest over all of the above.
+- **Maker-checker.** The overlay applies it to `all` controls, to `high_risk` ones (the default) or
+  to `none`. The checker holds the checker role and is never the signer. Returning an attestation
+  needs a reason, and the owner then signs again.
+- **Escalation.** An overdue attestation escalates in three steps:
+  1. on the due date, the owner is notified, or the checkers if the attestation is waiting on
+     review;
+  2. after `escalation_manager_days`, the owner's manager is told, or the fallback role if the owner
+     has no manager;
+  3. after `escalation_lead_days`, the compliance lead is told.
+
+  Each step fires once, in order, and a late run fires every step it missed. A step with nobody to
+  tell falls through to the compliance lead, so no escalation is dropped.
+- **Audit.** Every action, refusals included, is one event in an append-only, hash-chained log
+  (`audit.py`). A changed, dropped or reordered event breaks `verify_events`.
+
+### Overlay keys
+
+The keys are declared in `packs/regulatory-change/overlay-fragment.attestation.json`, which the
+pack's `boss-pack.yaml` merges into its `overlay_schema`. A test holds that file equal to the code.
+
+| Key | Default |
+| --- | --- |
+| `rules.attestation_cadence` (monthly, quarterly, semiannual, annual) | quarterly |
+| `rules.attestation_due_days` | 15 |
+| `rules.attestation_min_evidence` | 1 |
+| `rules.escalation_manager_days` / `rules.escalation_lead_days` | 7 / 14 |
+| `rules.attestation_maker_checker` (all, high_risk, none) | high_risk |
+| `roles.attestation_checker_role` | compliance_reviewer |
+| `roles.compliance_lead_role` | compliance_lead |
+| `roles.owner_manager_fallback_role` | control_owner_manager |
+| `roles.attestation_admin_role` | compliance_admin |
+
+**Frozen rules.** No overlay can make the statement optional, let the signer review their own
+attestation, switch off the lead step or switch off auditing. An overlay that tries is refused with
+the reason.
+
+### The regulator-ready report
+
+`report.build_report` produces `boss-regchange-report/1`: one row per obligation, each carrying its
+controls, their implementations, the evidence, the current attestation and the attestation
+history. You can filter it by regulation, version and status. The statuses, worst first, are
+`gap`, `overdue`, `unowned`, `pending` and `attested`.
+
+- **Every live obligation in scope appears.** One with no control, or with an open gap, is a `gap`
+  row; it's never left out. Retired obligations are counted but not listed.
+- **`completeness`** lists the unmapped obligations, open gaps, and controls with no owner, no
+  evidence or no current attestation. `complete` is true only when all of those lists are empty.
+- **JSON export** is canonical and carries `content_sha256`. `verify_report_json` recomputes it, so
+  a changed byte is caught.
+- **PDF export** is deterministic: the same report always gives the same bytes.
+- **The signed evidence bundle.** `bundle_attachments(report, audit)` produces
+  `attachments/regulatory-change/report.json`, `report.pdf` and `attestation-audit.json`. These go
+  into the org's signed evidence bundle (`boss-audit-evidence/1`, [audit export](../enterprise/AUDIT-EXPORT.md))
+  through `evidence_bundle(attachments=...)`. Each attachment is listed in the manifest with its
+  sha256 and size, so the Ed25519 signature covers it and the offline verifier checks it.
+
+### API (`/v1/packs/reg-change`)
+
+| Route | Who |
+| --- | --- |
+| `GET /me`, `GET /obligations`, `GET /controls/{id}`, `GET /gaps`, `GET /report`, `GET /report.pdf` | any signed-in role (exports are audited) |
+| `GET /attestations/inbox` | anyone; it shows what that person has to attest, review or chase |
+| `POST /attestations/{id}/submit` | the control's owner |
+| `POST /attestations/{id}/review` | a checker who isn't the signer |
+| `PUT /controls/{id}/owner`, `POST /schedule/run` | compliance admin or lead |
+| `GET /audit` | auditor, admin or lead |
+
+A refusal returns `{code, reason}`: 403 for a role or four-eyes refusal, 404 when the thing is
+missing, 409 for a wrong state and 422 for invalid input. The app runtime authenticates the caller;
+`build_app(state, resolve_actor)` takes that resolver as a parameter.
+
+### UI
+
+The views are the inbox, the obligation register, the control detail (its mapping, implementation,
+evidence, attestation history with signer, checker and digest, and the audit trail), the gap list
+and the report (the completeness check plus JSON and PDF exports).
+
+- **Layout.** Mobile first. At 375 px, tables read as labelled cards; from 768 px they're real
+  tables; at 1280 px the frame widens. Touch targets are 44 px, the focus ring is visible, and the
+  views support dark mode and reduced motion.
+- **Accessibility.** The shell has a skip link and `aria-current` on the open view, and focus moves
+  to the new view's heading after each navigation. Every control has a label, every table has a
+  caption and column headers, and errors are announced with `role=alert`.
+- **Data in tests.** The web mock's data is the real API's answers: `lib/api/fixture.json` is
+  generated by driving the API, and a Python test fails when the two drift. To regenerate it, run
+  `REGEN_WEB_FIXTURE=1 pytest engine/tests/packs_reg_change/test_web_fixture_matches_the_api.py`.
+
+### Tests
+
+- **Python:** `engine/tests/packs_reg_change/` (P1) covers schedules and escalation, the signer,
+  maker-checker and the audit chain, report completeness, filters and export integrity, the API,
+  the overlay keys and the web fixture. `engine/tests/test_evidence_bundle_attachments.py` covers
+  attachments in the signed bundle.
+- **Web:** `packs/regulatory-change/app/web/tests/` runs through `scripts/pack-web-ci.sh` (the
+  type check plus vitest) in the CI web job.
+
+### Not done yet
+
+- **Persistence.** The service keeps its state in memory behind `AttestationService`. A Postgres
+  store (owners, attestations, escalations and the audit chain in the pack DB) is the next step
+  before a multi-worker deployment.
+- **Notifications.** They go to a `Notifier` (`MemoryNotifier` in tests); the BOSS notification
+  channel adapter plugs in there.
+- **The bundle route.** The org evidence route (`POST /v1/identity/audit/evidence`) doesn't call
+  the pack yet. The pack's export passes `bundle_attachments(...)` to `evidence_bundle`; a
+  per-pack contributor hook on that route comes once pack apps register with BOSS.

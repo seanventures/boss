@@ -16,6 +16,10 @@ elsewhere:
     job: .github/workflows/ci.yml
     runs: python scripts/web-unit-ci.py
     why: "the web job runs vitest over all of apps/web (no vitest config, so the default include)"
+  - path: packs/regulatory-change/app/web/tests/
+    job: .github/workflows/ci.yml
+    runs: bash scripts/pack-web-ci.sh
+    why: "the regulatory-change pack's web views (vitest on happy-dom, borrowing apps/web's modules), in the web job"
   - path: packages/api-client/
     job: .github/workflows/ci.yml
     runs: pnpm --filter @boss/api-client test

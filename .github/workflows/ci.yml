@@ -139,6 +139,9 @@ jobs:
         run: |
           pnpm --filter @boss/api-client test
           (cd packages/create-boss && node --test)
+      - name: The Solution Packs' web suites (type check + vitest, borrowing apps/web's modules)
+        if: always()
+        run: bash scripts/pack-web-ci.sh
 
   go:
     runs-on: ubuntu-latest

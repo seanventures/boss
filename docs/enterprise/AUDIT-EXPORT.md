@@ -33,7 +33,7 @@ user agent cannot run in Excel.
 
 ## The evidence bundle
 
-`POST /v1/identity/audit/evidence` answers a zip (`boss-audit-evidence/1`) of exactly four files:
+`POST /v1/identity/audit/evidence` answers a zip (`boss-audit-evidence/1`) of these four files:
 
 | File | Holds |
 | --- | --- |
@@ -41,6 +41,14 @@ user agent cannot run in Excel.
 | `audit.csv` | the CSV above |
 | `manifest.json` | org, period, event count, `truncated`, the chain verification as of export, the chain anchor, the org's **data-residency** tag, a `sha256` + size for each payload file, and the signing key (`kid` + public Ed25519 JWK) |
 | `manifest.sig` | base64 Ed25519 signature over `manifest.json`'s exact bytes |
+
+**Attachments.** A caller can add its own files under `attachments/<lowercase path>` with
+`evidence_bundle(..., attachments={name: bytes})`. For example, a Solution Pack adds its
+regulator report (see [Regulatory change](../packs/REG-CHANGE.md)). Each attachment is listed
+in `manifest.json` (`files` with sha256 and size, plus `attachments`), so the signature covers
+it and the verifier checks it like the core files. A name outside `attachments/`, a `..`
+segment or an upper-case name is refused. With no attachments the bundle is the four files
+above.
 
 Each org has one active **evidence signing key** (Ed25519), created at the first evidence export
 and reused after that; the private half is vault ciphertext, in its own table
