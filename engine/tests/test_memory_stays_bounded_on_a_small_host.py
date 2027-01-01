@@ -33,21 +33,20 @@ def test_a_pool_keeps_its_peak_but_few_idle_sessions(monkeypatch):
     assert shape["pool_size"] + shape["max_overflow"] == 20, "the peak is unchanged"
     assert shape["pool_size"] == db.POOL_KEEP
     assert shape["pool_recycle"] == db.POOL_RECYCLE_SECONDS
-    assert db.pool_shape(1, 0) == {"pool_size": 1, "max_overflow": 0,
+    assert db.pool_shape(1, 0) == {"poolclass": db.IdleClosingPool, "pool_size": 1, "max_overflow": 0,
                                    "pool_recycle": db.POOL_RECYCLE_SECONDS}
     monkeypatch.setenv("BOSS_DB_POOL_KEEP", "2")
     monkeypatch.setenv("BOSS_DB_POOL_RECYCLE_SECONDS", "0")
-    assert db.pool_shape(5, 10) == {"pool_size": 2, "max_overflow": 13, "pool_recycle": -1}
+    assert db.pool_shape(5, 10) == {"poolclass": db.IdleClosingPool, "pool_size": 2, "max_overflow": 13,
+                                    "pool_recycle": -1}
 
 
 def test_a_burst_is_handed_back_down_to_the_kept_few(tmp_path):
     """A real QueuePool shaped by pool_shape: after a 12-connection burst, only POOL_KEEP stay
     open while idle (the rest were overflow, closed when handed back)."""
     from sqlalchemy import create_engine, text
-    from sqlalchemy.pool import QueuePool
 
-    engine = create_engine(f"sqlite:///{tmp_path / 'p.db'}", poolclass=QueuePool,
-                           **db.pool_shape(18, 2))
+    engine = create_engine(f"sqlite:///{tmp_path / 'p.db'}", **db.pool_shape(18, 2))
     held = [engine.connect() for _ in range(12)]
     for c in held:
         c.execute(text("SELECT 1"))
@@ -124,7 +123,8 @@ def test_the_laptops_exhausted_swap_is_said_but_is_not_critical(tmp_path):
     assert machine["SwapFree"] == 1160 * 1024 and stall["full_avg60"] == pytest.approx(0.3)
     assert container == {"current": 2777493504, "max": None, "events_max": 69, "events_oom_kill": 2}
     out = mp.verdict(machine, stall, container, idle_sessions=72)
-    assert out["level"] == "elevated" and out["oom"] is False
+    # Long-idle sessions are advisory (soak 2026-12-30): said, never the level.
+    assert out["level"] == "ok" and out["oom"] is False
     assert any("swap is 100% used" in r for r in out["reasons"]), out
     assert any("72 database session" in r for r in out["reasons"]), out
     low = _fake_root(tmp_path / "low", avail_kb=300_000, swap_free_kb=1160, full60=0.3)

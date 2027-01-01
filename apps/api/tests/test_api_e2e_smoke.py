@@ -10,7 +10,10 @@ This does not fully exercise every state machine — it ensures:
 from __future__ import annotations
 
 import re
+import time
 from typing import Any
+
+import pytest
 
 
 
@@ -141,12 +144,36 @@ def test_meta_catalog_and_openapi_json(client):
     assert len(oa.json()["paths"]) >= 100
 
 
-def test_all_v1_gets_do_not_500(client):
+# The GET sweep took ~620 s as one test, a floor no shard split could lower (scripts/p0_shards.py
+# splits a slow file by test, never inside one). Each chunk takes every GET_CHUNKS-th route of the
+# sorted list, so the chunks together call every route exactly once.
+GET_CHUNKS = 8
+# A held GET (a server-sent stream, a long poll) waits out its own bound: /v1/events/stream held
+# the sweep for its default 600 s, which was 97% of the whole sweep. Every bound a route declares
+# is set to its smallest here, and any GET slower than GET_SECONDS fails, so a new held route is
+# named instead of silently adding minutes to every CI run.
+GET_BOUNDS = {"max_seconds": 1, "timeout_ms": 100, "timeout": 1}
+GET_SECONDS = 30.0
+
+
+def _bounds(route) -> dict[str, Any]:
+    dependant = getattr(route, "dependant", None)
+    names = {q.name for q in getattr(dependant, "query_params", None) or []}
+    return {k: v for k, v in GET_BOUNDS.items() if k in names}
+
+
+@pytest.mark.parametrize("chunk", range(GET_CHUNKS))
+def test_all_v1_gets_do_not_500(client, chunk):
     """Smoke every GET /v1/* route — allow 2xx/3xx/4xx/503, never 5xx (except 503)."""
     from apps.api.app.main import app
 
-    paths = _collect_get_routes(app)
-    assert len(paths) >= 100, f"expected broad surface, got {len(paths)}"
+    every = _collect_get_routes(app)
+    assert len(every) >= 100, f"expected broad surface, got {len(every)}"
+    paths = every[chunk::GET_CHUNKS]
+    bounds: dict[str, dict[str, Any]] = {}
+    for route in app.routes:
+        if "GET" in (getattr(route, "methods", None) or set()) and getattr(route, "path", None):
+            bounds.setdefault(route.path, {}).update(_bounds(route))
 
     failures: list[str] = []
     client_errors = 0
@@ -159,12 +186,18 @@ def test_all_v1_gets_do_not_500(client):
             params["project_id"] = PROJECT_ID
         elif "{project_id}" not in path and "project_id=" not in concrete:
             params.setdefault("project_id", PROJECT_ID)
+        params.update(bounds.get(path, {}))
 
+        started = time.monotonic()
         try:
             response = client.get(concrete, params=params or None)
         except Exception as exc:  # noqa: BLE001
             failures.append(f"{path} raised {type(exc).__name__}: {exc}")
             continue
+        took = time.monotonic() - started
+        if took > GET_SECONDS:
+            failures.append(f"GET {concrete} took {took:.0f}s (over {GET_SECONDS:.0f}s): bound it "
+                            "(a held stream or poll: add its parameter to GET_BOUNDS)")
 
         code = response.status_code
         if 200 <= code < 400:
@@ -177,8 +210,9 @@ def test_all_v1_gets_do_not_500(client):
             client_errors += 1
 
     assert not failures, "GET smoke failures:\n" + "\n".join(failures[:40])
-    # At least some GETs should succeed against seeded dogfood project
-    assert successes >= 20, f"too few successful GETs: {successes} (4xx={client_errors})"
+    # At least some GETs should succeed against seeded dogfood project (20 across the chunks).
+    floor = -(-20 // GET_CHUNKS)
+    assert successes >= floor, f"too few successful GETs: {successes} (4xx={client_errors})"
 
 
 def test_core_control_plane_e2e(client):

@@ -53,6 +53,10 @@ installs:
     # evidence (epic BOSSAPP-1213): separate from QA, so who writes the tests is not who
     # accepts the work.
     - acceptance_agent
+    # Walks a new customer through Solution Pack setup (onboarding-agent stream): writes only
+    # the configuration overlay, previewed and confirmed; routes later customization to the
+    # overlay or a governed build at its risk tier.
+    - onboarding_guide
   workflows:
     - ceo_command_to_pr
     - decision_inbox
@@ -87,5 +91,6 @@ installs:
     - work_tracker
     - mattermost
     - acceptance
+    - onboarding
   canaries: []
 status: planned

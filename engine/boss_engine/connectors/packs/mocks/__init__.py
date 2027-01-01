@@ -7,8 +7,9 @@ from .card_network import CardNetworkMock
 from .core_banking import CoreBankingMock
 from .file_drop import FileDropMock
 from .insurance import InsurancePolicyAdminMock
+from .payments import PaymentsSandboxMock
 from .rest import GenericRestMock
 from .screening import SanctionsScreeningMock
 
 __all__ = ["CardNetworkMock", "CoreBankingMock", "FileDropMock", "GenericRestMock",
-           "InsurancePolicyAdminMock", "SanctionsScreeningMock"]
+           "InsurancePolicyAdminMock", "PaymentsSandboxMock", "SanctionsScreeningMock"]

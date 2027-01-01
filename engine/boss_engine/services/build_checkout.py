@@ -17,12 +17,20 @@ on its branch), was refused here because the search looked at every build of the
 build that declares a new app now starts from the default branch beside the other apps; a build of
 the same recorded app is still refused; only a build that names no app is checked against every
 app of the repository (the AR-54 case).
+
+THE WAY ON, NAMED (soak 2026-12-30, run 3: 155 of 156 builds refused on a fresh install). The
+guard is right: the first build's app waits, unmerged, on its branch. What was missing was the
+exact step that unblocks it. When that build's change has a merge card still open, the refusal
+names the card and links it (`merge_card`), in the words and in a structured record the run
+keeps (finalize_ctx.waits_on_merge), so the console, the API and a script all point at the one
+card to approve. Approving it merges the app into the default branch; the next build then clones
+an app and the guard lets it through. Nothing here approves anything.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from sqlalchemy import text
 
@@ -67,6 +75,7 @@ def _existing(rows, branch_exists) -> list[dict[str, Any]]:
 
 
 _BUILT = ("SELECT id, COALESCE(finalize_ctx->>'root_run_id', id) AS root, pull_request_url, "
+          "pull_request_number, "
           "finalize_ctx->>'app_id' AS app_id "
           "FROM code_task_runs WHERE id <> :r AND status = 'completed' "
           "AND COALESCE(finalize_ctx->>'root_run_id', id) <> :root "
@@ -109,10 +118,48 @@ def repository_builds(connection, *, owner: str, repo: str, run_id: str, root: s
         {"r": run_id, "root": root, "o": owner, "n": repo}).mappings().all()
 
 
+def merge_card(connection, build: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """The OPEN merge card of an earlier build's change: {decision_id, project_id, run_id,
+    pull_request_url, pull_request_number, href, label}, or None (no change, or its card is
+    answered). The card is the change's `review_pull_request` decision (change_review), found by
+    the change's URL; the link is the console's decision card, where its owner approves it."""
+    from .project_experience.common import href
+    from .repo_links import change_ref
+
+    url = str(build.get("pull_request_url") or "")
+    if not url:
+        return None
+    try:
+        with connection.begin_nested():
+            card = connection.execute(text(
+                "SELECT id, project_id FROM decisions WHERE status = 'pending' "
+                "AND recommendation->>'pull_request_url' = :u "
+                "AND recommendation->>'action' = 'review_pull_request' "
+                "ORDER BY created_at DESC LIMIT 1"), {"u": url}).mappings().first()
+    except Exception:  # noqa: BLE001 — the refusal still stands, in its own words
+        return None
+    if card is None:
+        return None
+    number = build.get("pull_request_number")
+    if number is None and "/pull/" in url:
+        tail = url.rstrip("/").rsplit("/", 1)[-1]
+        number = int(tail) if tail.isdigit() else None
+    ref = change_ref(url, number, lower=True)
+    return {"decision_id": str(card["id"]), "project_id": str(card["project_id"]),
+            "run_id": str(build.get("id") or ""), "pull_request_url": url,
+            "pull_request_number": number,
+            "href": href(str(card["project_id"]), area="decisions", decision=str(card["id"])),
+            "label": f"Approve the merge of {ref}"}
+
+
 def problem(connection, root: Path | str, *, owner: str, repo: str, run_id: str,
             base_branch: str, root_run: str = "", app_id: str = "", new_app: bool = False,
-            branch_exists: Optional[Callable[[str], bool]] = None) -> Optional[str]:
+            branch_exists: Optional[Callable[[str], bool]] = None,
+            into: Optional[dict[str, Any]] = None) -> Optional[str]:
     """Why this checkout cannot be built on, or None. Words a person can act on.
+
+    `into`, when given, receives the structured way on: `branches` and, when the earlier
+    build's change has an open merge card, `merge_card` (see merge_card).
 
     Follow-ups (not handled here): a micro-VM stage clones inside its guest, and a multi-repo
     change set clones several repositories; neither runs this check yet."""
@@ -133,17 +180,31 @@ def problem(connection, root: Path | str, *, owner: str, repo: str, run_id: str,
         if branch not in roots:
             roots.append(branch)
     where = base_branch or "the default branch"
+    card = None
+    for row in earlier:
+        card = merge_card(connection, row)
+        if card:
+            break
+    if into is not None:
+        into["branches"] = roots[:3]
+        if card:
+            into["merge_card"] = card
+    step = ""
+    if card:
+        step = (f" The quickest way on: {card['label'][0].lower()}{card['label'][1:]} "
+                f"(merge card {card['decision_id']}, {card['href']}); once it is merged into "
+                f"{where}, builds start from the app.")
     if app_id and any(str(row.get("app_id") or "") == app_id for row in earlier):
         return (f"The checkout of {repo} (branch {base_branch or 'default'}) holds no application "
                 "files, but BOSS has already built this app in this repository: its code is on "
                 f"{', '.join(roots[:3])}, not merged into {where}. "
                 "Building here would write a second app from scratch beside it, so this build "
                 "stopped before planning. Merge that change, or start this work as a follow-up of "
-                "that build (it builds on its branch).")
+                "that build (it builds on its branch)." + step)
     return (f"The checkout of {repo} (branch {base_branch or 'default'}) holds no application "
             "files, but BOSS has already built an app in this repository: its code is on "
             f"{', '.join(roots[:3])}, not merged into {where}, and this build names no app. "
             "Building here could write a second app from scratch beside it, so this build "
             "stopped before planning. To change that app, start this work as a follow-up of "
             "that build (it builds on its branch); to build a different app, start it as a new "
-            "app.")
+            "app." + step)

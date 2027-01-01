@@ -1,0 +1,18 @@
+# A bank's configuration overlay for the disputes pack: the ONLY way a customer customizes it
+# (docs/packs/FORMAT.md). Every key must be declared in boss-pack.yaml's overlay_schema.
+roles:
+  sso_group_map:
+    disputes-analysts: analyst
+    disputes-supervisors: supervisor
+    disputes-managers: manager
+limits:
+  approval_limit_analyst_usd: 500
+  approval_limit_supervisor_usd: 5000
+fields:
+  intake_extra_fields:
+    - {key: branch_code, label: Branch code, required: false}
+rules:
+  resolution_days: 60
+branding:
+  product_name: Card Disputes Desk
+  bank_name: Example Savings Bank
