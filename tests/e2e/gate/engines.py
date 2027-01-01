@@ -43,6 +43,9 @@ from typing import Any, Callable
 # identity runs in shadow, with a fixed test-only server key. The gate tests the pipeline's
 # behaviour per engine, not who may start it (the plumbing gate's approval checks do that).
 os.environ.setdefault("BOSS_AUTHZ_MODE", "shadow")
+# The build-chat row (build_chat.py) calls BOSS's API app in process with claimed actors and no
+# credential, as the journeys gate does: transport auth is opted out EXPLICITLY.
+os.environ.setdefault("BOSS_REQUIRE_API_AUTH", "false")
 os.environ.setdefault("BOSS_IDENTITY_SERVER_KEY",
                       "dGVzdC1vbmx5LWlkZW50aXR5LXNlcnZlci1rZXktLS0tLS0tLS0tLS0tLS0=")
 

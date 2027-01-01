@@ -66,6 +66,14 @@ def build_chat_row(world: World) -> None:
         real_run = code_task_service.run_code_task
 
         def talk_then_run(engine, settings, jobs, run_id, *a, **kw):
+            try:
+                talk(run_id)
+            except CheckFailed as failed:
+                holder["failed"] = failed
+                raise
+            return real_run(engine, settings, jobs, run_id, *a, **kw)
+
+        def talk(run_id):
             # The build is queued and live: ask it, then guide it, through the API.
             asked = http.post(f"/v1/code-tasks/{run_id}/conversation",
                               json={"actor": ACTOR, "kind": "question",
@@ -86,13 +94,14 @@ def build_chat_row(world: World) -> None:
             if ack["intent"] != "will_apply" or not ack["body"].startswith("I'll apply this at "):
                 raise CheckFailed(f"the guidance was not acknowledged with intent: {ack}")
             holder["answer"], holder["ack"] = answer["body"], ack["body"]
-            return real_run(engine, settings, jobs, run_id, *a, **kw)
 
         code_task_service.run_code_task = talk_then_run
         try:
             b = run_build(world, faults="", caps="", tag="build-chat")
         finally:
             code_task_service.run_code_task = real_run
+        if holder.get("failed"):
+            raise holder["failed"]
         if b["run"].get("status") != "completed":
             raise CheckFailed(f"the build did not complete: {b['run'].get('status')} "
                               f"{str(b['run'].get('error') or '')[:200]}")
