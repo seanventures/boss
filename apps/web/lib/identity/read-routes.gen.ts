@@ -903,6 +903,7 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["system-doctor/findings", "system:read"],
   ["system/deploy-readiness", "system:read"],
   ["system/health", "system:read"],
+  ["system/queries", "instance:read"],
   ["system/resources", "system:read"],
   ["tasks", "work_item:read"],
   ["tasks/{}", "work_item:read"],

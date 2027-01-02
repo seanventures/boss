@@ -1,0 +1,27 @@
+# THE PERFORMANCE BUDGETS the perf_budget tier holds the console to (tests/e2e/perf_budget/run.py,
+# scripts/e2e-gate.sh perf_budget). Measured on the scripted-engine stack with the seeded dataset
+# (about 30 projects, a few thousand jobs, ~1M kg_edges), once idle and once while a repository
+# index and two scripted builds run.
+#
+#   page_ms      a page's time to interactive: navigation start until its area is on screen with no
+#                "Loading…", skeleton or aria-busy left. The MEDIAN of its loads in a pass is judged
+#                (one GC pause on a shared runner is not a regression; a slow page is slow every time).
+#   api_p95_ms   the p95 of a read route the pages call (every GET the browser made while loading
+#                them, plus replays of each), per route: ids in the path are folded to {id}.
+#
+# A per-page or per-route line overrides the default; say why beside it. A budget is raised only
+# with a reason a reviewer can check, never to make a red run green.
+#
+# KNOWN: an item over its budget on main today, with the fix that owns it. It is printed
+# KNOWN-OVER and does not fail the tier; the day it comes in under budget the run says so, and the
+# line comes off. The budget itself is never relaxed for it. Keys: `page:<name>` or
+# `api:GET <route>`.
+defaults:
+  page_ms: 2500
+  api_p95_ms: 400
+
+pages: {}
+
+routes: {}
+
+known: {}

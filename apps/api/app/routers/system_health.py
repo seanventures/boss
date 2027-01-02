@@ -70,6 +70,25 @@ def get_system_resources() -> dict[str, Any]:
             return memory_pressure.report(connection)
 
 
+@router.get("/v1/system/queries")
+@permit(P.INSTANCE_READ, scope=Scope.org())
+def get_system_queries(limit: int = 20, order: str = "total") -> dict[str, Any]:
+    """The database's slowest statements (pg_stat_statements, read-only): the top `limit` by
+    total, mean or calls, normalised and scrubbed of literals (services/query_stats). For the
+    instance's Owner and Admin (instance:read): statement text describes the whole install.
+    `available: false` with a reason when the server does not preload the extension."""
+    from fastapi import HTTPException
+
+    from boss_engine.services import query_stats
+
+    if order not in query_stats.ORDERS:
+        raise HTTPException(status_code=422,
+                            detail=f"order must be one of {', '.join(query_stats.ORDERS)}")
+    with background():
+        with begin(get_engine()) as connection:
+            return query_stats.top_queries(connection, limit=limit, order=order)
+
+
 @router.put("/v1/projects/{project_id}/settings/builds_at_once")
 @permit(P.PROJECT_UPDATE, scope=Scope.org())
 def put_builds_at_once(project_id: str, payload: BuildsAtOnceBody) -> dict[str, Any]:

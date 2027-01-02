@@ -47,7 +47,7 @@ def test_the_one_database_image_is_alpine_with_pgvector_and_age():
     assert re.search(r"^ARG PG_IMAGE=postgres:16\.\d+-alpine3\.23@sha256:[0-9a-f]{64}$", dockerfile, re.M)
     assert "PGVECTOR_VERSION=0.8.1" in dockerfile and "AGE_VERSION=1.6.0" in dockerfile
     assert 'OPTFLAGS=""' in dockerfile                      # no -march=native: portable
-    assert "shared_preload_libraries = 'age'" in dockerfile
+    assert "shared_preload_libraries = 'age,pg_stat_statements'" in dockerfile
     assert "bookworm" not in dockerfile and "debian" not in dockerfile.lower()
     assert not (ROOT / "infra/postgres/Dockerfile").exists()
     community = (ROOT / "scripts/install/community-compose.yml").read_text()

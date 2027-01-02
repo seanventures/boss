@@ -17,6 +17,12 @@ P0:
     # Every pack web app comes under the central 375/768/1280 px check by discovery alone
     # (scripts/pack_viewport.py, .github/workflows/pack-viewport.yml)
     - scripts/tests/test_pack_viewport_discovery.py
+    # The perf budget tier bites (a slow page or read route fails, a known one is shown, not
+    # hidden) and every gate runs it: e2e-gate.sh, the cloud gate, the release list, CI
+    - scripts/tests/test_perf_budget_tier.py
+    # Statement statistics on in every deployment shape; what GET /v1/system/queries shows
+    # carries no literal, no role DDL, no secret
+    - engine/tests/test_system_queries_are_read_only_and_scrubbed.py
     # First run and install
     - engine/tests/test_schema_applies_clean.py
     - engine/tests/test_first_run_setup.py
@@ -327,6 +333,11 @@ P0:
     # ports, honest gates, the preview's app/database/health, Playwright, host sleep, context
     # overflow, orphans). Also in the merge queue and nightly CI (e2e-nightly.yml).
     - scripts/e2e-gate.sh complex_app
+    # SPEED (ci/perf-budget-tier): the key console pages' time to interactive and the p95 of the
+    # read APIs they call, on a seeded dataset (~1M kg_edges), idle and while a repository index
+    # and two scripted builds run, against tests/e2e/perf_budget/budgets.yaml. Also in the cloud
+    # gate and on every PR (core-smoke.yml perf-budget).
+    - scripts/e2e-gate.sh perf_budget
     - scripts/enterprise-lane.sh
 
 P1:

@@ -397,7 +397,11 @@ class LocalStack:
                         f"volume-label={teardown.LABEL_KEY}={self.state.run_id}",
              "-e", "POSTGRES_USER=boss", "-e", f"POSTGRES_PASSWORD={self.state.db_password}",
              "-e", f"POSTGRES_DB={DB_NAME}",
-             "-p", f"127.0.0.1:{self.state.pg_port}:5432", PG_IMAGE],
+             "-p", f"127.0.0.1:{self.state.pg_port}:5432", PG_IMAGE,
+             # Statement statistics, as the install's db service has them (compose `db`): the
+             # perf_budget tier reads the slowest statements through GET /v1/system/queries.
+             "postgres", "-c", "shared_preload_libraries=pg_stat_statements",
+             "-c", "pg_stat_statements.track_utility=off"],
             check=True, stdout=subprocess.DEVNULL)
         self.state.save()
         import psycopg
