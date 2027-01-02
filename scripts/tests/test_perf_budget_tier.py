@@ -61,14 +61,49 @@ def test_a_slow_read_route_fails_on_its_p95_and_overrides_apply():
     assert allowed.status == "PASS" and code == 1
 
 
-def test_a_known_item_is_reported_not_hidden_and_said_when_it_recovers():
-    b = _budgets(known={"page:project": "perf-fix", "api:GET /v1/fast": "perf-fix"})
+def test_a_known_item_is_reported_not_hidden():
+    b = _budgets(known={"page:project": "#1 (measured 9000 ms)"})
     slow = bud.judge_page("project", "idle", [9000, 9000, 9000], b)
+    fine_elsewhere = bud.judge_page("project", "load", [900, 900, 900], b)
+    code, lines = bud.verdict([slow, fine_elsewhere], b)
+    assert code == 0 and slow.status == "KNOWN-OVER" and fine_elsewhere.status == "PASS"
+    assert not lines and "KNOWN-OVER" in bud.table([slow, fine_elsewhere])
+
+
+def test_a_known_item_within_budget_everywhere_is_stale_and_fails():
+    """The fix that brings an item under budget must delete its line: the list only shrinks."""
+    b = _budgets(known={"api:GET /v1/fast": "#2 (measured 900 ms)",
+                        "api:GET /v1/gone": "#3 (measured 800 ms)"})
     fast = bud.judge_route("/v1/fast", "idle", [10.0] * 10, b)
-    code, notes = bud.verdict([slow, fast], b)
-    assert code == 0 and slow.status == "KNOWN-OVER" and fast.status == "PASS"
-    assert any("take it off the list" in n and "api:GET /v1/fast" in n for n in notes)
-    assert "KNOWN-OVER" in bud.table([slow, fast])
+    code, lines = bud.verdict([fast], b)
+    assert code == 1 and fast.status == "STALE"
+    assert any("api:GET /v1/fast" in l and "delete its line" in l for l in lines)
+    assert any("api:GET /v1/gone" in l and "not measured" in l for l in lines)
+
+
+def test_a_new_overage_fails_even_beside_known_ones():
+    b = _budgets(known={"page:project": "#1 (measured 9000 ms)"})
+    known = bud.judge_page("project", "idle", [9000] * 3, b)
+    new = bud.judge_page("setup", "idle", [3000] * 3, b)
+    code, _ = bud.verdict([known, new], b)
+    assert code == 1 and new.status == "FAIL"
+
+
+#: THE KNOWN LIST ONLY SHRINKS. Its length on main when the tier landed (ci/perf-budget-tier). A
+#: fix deletes its line (the tier fails a stale one), and this number comes down with it; adding
+#: an overage means raising it here, in review, with the reason.
+KNOWN_CAP = 0
+
+
+def test_the_known_list_is_capped_and_every_entry_names_its_time_and_fix():
+    raw = yaml.safe_load(bud.BUDGETS_FILE.read_text())
+    known = raw.get("known") or {}
+    assert len(known) <= KNOWN_CAP, (
+        f"budgets.yaml lists {len(known)} known overages; the cap is {KNOWN_CAP}. A new overage "
+        f"fails the tier: fix it, do not list it.")
+    for key, entry in known.items():
+        assert isinstance(entry, dict) and entry.get("measured_ms") and str(entry.get("fix", "")).strip(), key
+    bud.load_budgets()          # and the loader accepts the file (it refuses an entry without both)
 
 
 def test_routes_fold_ids_and_keep_words():

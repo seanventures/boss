@@ -164,20 +164,38 @@ class Meter:
         seen, self._seen = self._seen, []
         return seen
 
+    #: A replay is the page's own fetch (same cookies, Origin, Sec-Fetch headers and CSRF the
+    #: console sends), timed in the page: Playwright's context.request is answered 401 by the
+    #: session guard (CI run 2, 2027-01-02: every replay was a 401, so the p95s timed refusals).
+    _REPLAY_JS = """async ([url, times]) => {
+        const out = [];
+        for (let i = 0; i < times; i++) {
+            const ctl = new AbortController();
+            const timer = setTimeout(() => ctl.abort(), 30000);
+            const t0 = performance.now();
+            let status = 0, stream = false;
+            try {
+                const r = await fetch(url, {credentials: "same-origin", cache: "no-store", signal: ctl.signal,
+                                            headers: {Accept: "application/json"}});
+                status = r.status;
+                stream = (r.headers.get("content-type") || "").includes("text/event-stream");
+                if (stream) { ctl.abort(); } else { await r.arrayBuffer(); }
+            } catch (e) { status = status || 0; }
+            clearTimeout(timer);
+            out.push([performance.now() - t0, status, stream]);
+            if (stream) break;
+        }
+        return out;
+    }"""
+
     def replay(self, url: str, times: int) -> tuple[list[float], set[int]]:
-        out, statuses = [], set()
-        for _ in range(times):
-            t0 = time.perf_counter()
-            try:
-                res = self.b.context.request.get(url, timeout=30_000)
-                statuses.add(res.status)
-                if "text/event-stream" in (res.headers.get("content-type") or ""):
-                    return [], statuses
-                res.body()
-            except Exception:  # noqa: BLE001 — a timeout is 30 s, and it is recorded as such
-                statuses.add(0)
-            out.append((time.perf_counter() - t0) * 1000)
-        return out, statuses
+        try:
+            got = self.b.page.evaluate(self._REPLAY_JS, [url, times])
+        except Exception:  # noqa: BLE001 — the page navigated away, or the evaluation itself failed
+            return [], {0}
+        if any(stream for _, _, stream in got):
+            return [], set()
+        return [float(ms) for ms, _, _ in got], {int(st) for _, st, _ in got}
 
 
 def run_pass(name: str, meter: Meter, values: dict[str, str],
@@ -203,6 +221,9 @@ def run_pass(name: str, meter: Meter, values: dict[str, str],
     for url, route in res.urls.items():
         by_route.setdefault(route, url)
     ranked = sorted(by_route.items(), key=lambda kv: -max(res.calls.get(kv[0], [0])))
+    # Replays are fetched from a loaded console page (same origin as the console's own calls).
+    meter.load(PAGES[0], values)
+    meter.take_calls()
     for route, url in ranked[:MAX_REPLAY_URLS]:
         samples, statuses = meter.replay(url, REPLAYS)
         res.calls.setdefault(route, []).extend(samples)
@@ -470,14 +491,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         code, notes = bud.verdict(items, budgets)
         print("\n── the slowest items (value = a page's median load / a route's p95)")
         print(bud.table(items, limit=40))
-        over = [it for it in items if it.status in ("FAIL", "NO-DATA")]
+        over = [it for it in items if it.status in ("FAIL", "NO-DATA", "STALE")]
         if over:
             print(f"\nOVER BUDGET ({len(over)}):")
             for it in over:
                 print(f"  {it.key} [{it.passname}] {it.value_ms:.0f} ms > {it.budget_ms:.0f} ms"
                       + (f" ({it.note})" if it.note else ""))
         for line in notes:
-            print(f"NOTE: {line}")
+            print(line)
         if holder_q.get("lines"):
             print("\n── the database's slowest statements (GET /v1/system/queries, by total time)")
             for line in holder_q["lines"]:
@@ -510,6 +531,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     verdict = "PASS" if max(code, checks) == 0 else "FAIL"
     print(f"{verdict}: perf budget — {sum(it.status == 'PASS' for it in items)} within budget, "
           f"{sum(it.status in ('FAIL', 'NO-DATA') for it in items)} over, "
+          f"{sum(it.status == 'STALE' for it in items)} stale known, "
           f"{sum(it.status == 'KNOWN-OVER' for it in items)} known; {int(time.time() - started)}s in all")
     return max(code, checks)
 

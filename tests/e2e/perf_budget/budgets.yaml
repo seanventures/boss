@@ -12,10 +12,12 @@
 # A per-page or per-route line overrides the default; say why beside it. A budget is raised only
 # with a reason a reviewer can check, never to make a red run green.
 #
-# KNOWN: an item over its budget on main today, with the fix that owns it. It is printed
-# KNOWN-OVER and does not fail the tier; the day it comes in under budget the run says so, and the
-# line comes off. The budget itself is never relaxed for it. Keys: `page:<name>` or
-# `api:GET <route>`.
+# KNOWN: an item over its budget on main when the tier landed, with what it measured and the PR or
+# issue that fixes it:   "api:GET /v1/route": {measured_ms: 1936, fix: "#714"}   (or page:<name>).
+# It prints KNOWN-OVER and does not fail the tier; an overage NOT listed fails. A known item that
+# is within budget in every pass is STALE and FAILS the tier: the fix deletes its line. The list
+# only shrinks: scripts/tests/test_perf_budget_tier.py (P0) caps its length. The budget itself is
+# never relaxed for an item on it.
 defaults:
   page_ms: 2500
   api_p95_ms: 400

@@ -51,7 +51,19 @@ def load_budgets(path: Path = BUDGETS_FILE) -> Budgets:
                    api_p95_ms=float(defaults.get("api_p95_ms", 400)),
                    pages=numbers(raw.get("pages"), "page_ms"),
                    routes=numbers(raw.get("routes"), "api_p95_ms"),
-                   known={str(k): str(v) for k, v in (raw.get("known") or {}).items()})
+                   known=_known(raw.get("known"), path))
+
+
+def _known(section: Any, path: Path) -> dict[str, str]:
+    """Each known item names what it measured on main and the PR or issue that fixes it."""
+    out: dict[str, str] = {}
+    for key, value in (section or {}).items():
+        if not isinstance(value, dict) or not value.get("measured_ms") or not str(value.get("fix") or "").strip():
+            raise ValueError(f"{path.name}: known item {key!r} must give measured_ms and fix (a PR or issue)")
+        if not re.match(r"^(page:[a-z_]+|api:GET /\S+)$", str(key)):
+            raise ValueError(f"{path.name}: known item {key!r} is not page:<name> or api:GET <route>")
+        out[str(key)] = f"{value['fix']} (measured {float(value['measured_ms']):.0f} ms)"
+    return out
 
 
 # ---- routes -------------------------------------------------------------------------------------
@@ -143,25 +155,36 @@ def judge_route(route: str, passname: str, samples_ms: list[float], budgets: Bud
 
 
 def verdict(items: list[Item], budgets: Budgets) -> tuple[int, list[str]]:
-    """Set each item's status; returns (exit code, the lines to print about known items).
-    An over-budget item fails unless its key is in `known`; a known item under budget passes,
-    with a loud line to take it off the list. A page that never loaded (NaN) fails."""
-    notes: list[str] = []
+    """Set each item's status; returns (exit code, lines to print about the known list).
+
+    * an item over budget (or a page that never loaded) FAILS, unless its key is known;
+    * a known key over budget in some pass is KNOWN-OVER in that pass (its other passes PASS);
+    * a known key under budget in EVERY pass, or not measured at all, is STALE and FAILS: the
+      fix that brought it under must delete its line, so the list only shrinks."""
+    lines: list[str] = []
     failed = False
+    by_key: dict[str, list[Item]] = {}
     for it in items:
-        known = budgets.known.get(it.key)
-        if math.isnan(it.value_ms):
-            it.status = "KNOWN-OVER" if known else "NO-DATA"
-            failed = failed or not known
-        elif it.over:
-            it.status = "KNOWN-OVER" if known else "FAIL"
-            failed = failed or not known
-        else:
-            it.status = "PASS"
-            if known:
-                notes.append(f"{it.key} ({it.passname}) is listed as KNOWN in budgets.yaml but came in at "
-                             f"{it.value_ms:.0f} ms, under its {it.budget_ms:.0f} ms budget: take it off the list")
-    return (1 if failed else 0), notes
+        by_key.setdefault(it.key, []).append(it)
+    for key, group in by_key.items():
+        known = budgets.known.get(key)
+        for it in group:
+            bad = math.isnan(it.value_ms) or it.over
+            it.status = ("KNOWN-OVER" if known else ("NO-DATA" if math.isnan(it.value_ms) else "FAIL")) if bad else "PASS"
+            failed = failed or (bad and not known)
+        if known and all(it.status == "PASS" for it in group):
+            for it in group:
+                it.status = "STALE"
+            failed = True
+            lines.append(f"STALE: {key} is listed as known ({known}) but is within budget in every pass "
+                         f"({', '.join(f'{it.passname} {it.value_ms:.0f} ms' for it in group)}): delete its "
+                         f"line from budgets.yaml")
+    for key, known in budgets.known.items():
+        if key not in by_key:
+            failed = True
+            lines.append(f"STALE: {key} is listed as known ({known}) but was not measured at all: delete "
+                         f"its line from budgets.yaml (or fix the route name)")
+    return (1 if failed else 0), lines
 
 
 def table(items: list[Item], limit: Optional[int] = None) -> str:
