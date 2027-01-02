@@ -89,8 +89,9 @@ SYSTEM = (
 #: workflows sit after the words: at 14000 a long brief cut the workflow list (BOSSAPP-1570).
 #: Words (8000) + every offered workflow with its capabilities (~9000) + the rest fit in it.
 CONTEXT_LIMIT = 32000
-#: What the person sees in place of the rewrite when no model answered in time.
-WAIT_S = 45
+#: Helm's budget for the rewrite: the one HELM_READ_SECONDS every brief box uses (understanding.py
+#: says why it is sized as it is). Past it the person sees their own words, with Try again.
+WAIT_S = 60
 #: The person's words (the API refuses longer: routers/add_project.py, max_length=8000).
 MAX_TEXT = 8000
 #: THE BRIEF IS NEVER CUT MID-REQUIREMENT (BOSSAPP-1212). shape_brief cut each must-have at 200

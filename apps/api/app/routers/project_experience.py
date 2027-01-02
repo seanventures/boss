@@ -287,7 +287,7 @@ def project_work_understand(project_id: str, payload: UnderstandBody,
     draft = _re.sub(r"[^A-Za-z0-9_-]", "", payload.draft or "")[:40]
     from boss_engine.services import chat_turns
 
-    # NEVER A TRANSACTION ACROSS THE MODEL'S 15-40 s (re-walk 2, N-4): what the turn wrote before
+    # NEVER A TRANSACTION ACROSS THE MODEL'S 3-60 s (re-walk 2, N-4): what the turn wrote before
     # the model is asked (an agent's acting events hold the org's audit lock) is committed first,
     # so a start card's read, a sign-in or any audited write in the org never waits on Helm.
     from apps.api.app.request_metrics import left_of, request_age_s
@@ -303,7 +303,7 @@ def project_work_understand(project_id: str, payload: UnderstandBody,
         with _engine.connect() as connection:
             _require_project(connection, project_id)
             workflows = new_work.options(connection, project_id, kind)
-            # THE 15 S BOUND RUNS FROM THE REQUEST'S ARRIVAL (re-walk 4, Q-2): the queue for a
+            # THE BOUND RUNS FROM THE REQUEST'S ARRIVAL (re-walk 4, Q-2): the queue for a
             # worker, the identity check and the reads above spend it too.
             with chat_turns.committing_before_model_calls(connection):
                 out = understanding.understand(

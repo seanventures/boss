@@ -203,7 +203,9 @@ describe("Q-1: the Task card and Start follow the words in the box", () => {
 
 describe("Q-2: Helm's read has a visible deadline", () => {
   it("counts against the deadline, and past it says Start uses the words", () => {
-    expect(READ_DEADLINE_S).toBeLessThanOrEqual(15);
+    // Sized for a real model on a loaded laptop (understanding.HELM_READ_SECONDS says why):
+    // a CLI engine's structured brief took up to 43 s there, so 15 s failed every slow read.
+    expect(READ_DEADLINE_S).toBeGreaterThanOrEqual(60);
     expect(READ_GIVE_UP_MS).toBeLessThanOrEqual((READ_DEADLINE_S + 5) * 1000);
     expect(readingWords(6)).toBe(`Writing the brief · 6s of ${READ_DEADLINE_S}s`);
     expect(readingWords(READ_DEADLINE_S)).toMatch(/Start uses your words as written/);
@@ -213,7 +215,8 @@ describe("Q-2: Helm's read has a visible deadline", () => {
   });
   it("the engine bounds the read at the same number, from the read's start", () => {
     const py = read("../../engine/boss_engine/services/project_experience/understanding.py");
-    expect(py).toContain(`READ_SECONDS = ${READ_DEADLINE_S}.0`);
+    expect(py).toContain(`HELM_READ_SECONDS = ${READ_DEADLINE_S}.0`);
+    expect(py).toContain("READ_SECONDS = HELM_READ_SECONDS");
     expect(py).toMatch(/seconds: float = READ_SECONDS\) -> dict\[str, Any\]:/);
     expect(py).toContain("seconds=max(1.0, deadline - time.monotonic())");
   });

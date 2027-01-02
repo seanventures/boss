@@ -298,6 +298,18 @@ export function repoCheckFix(check: { ok: boolean; full_name?: string; reason?: 
   return null;
 }
 
+/** HELM'S BUDGET FOR THE REWRITE (seconds): the engine's add_project.WAIT_S, the one
+ *  HELM_READ_SECONDS every brief box uses (a test keeps them equal). */
+export const HELM_WAIT_S = 60;
+/** The reading line, counted against the budget: a long read is progress, never a silent
+ *  spinner, and past a few seconds it says the words alone are enough to continue. */
+export function helmReadingWords(lines: number, seconds: number): string {
+  const what = `Helm is reading your ${lines} line${lines === 1 ? "" : "s"}…`;
+  if (seconds < 4) return what;
+  if (seconds < HELM_WAIT_S) return `${what} · ${seconds}s of ${HELM_WAIT_S}s. You can continue now: your words go as written.`;
+  return "Helm is out of time: your words go as written. Try again to ask once more.";
+}
+
 export const addProjectApi = {
   understand: (projectId: string, body: { words: string; hint?: string; previous?: Brief | null; pinned?: Partial<Record<BriefField, unknown>> }) =>
     idPost<Understanding>(`/v1/projects/${enc(projectId)}/add-project/understand`, body),

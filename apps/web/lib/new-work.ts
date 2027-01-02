@@ -90,14 +90,14 @@ export type ChatMsg = { from: "you" | "helm" | "sys"; text: string; ask?: boolea
 export type UnderstandBody = { kind: WorkKind; text: string; chat: ChatMsg[]; brief: Brief | null; hint?: string; draft: string; workflow_key?: string };
 
 /**
- * HELM'S READ HAS A VISIBLE DEADLINE (re-walk 3, Q-2). The brief is ~1,000 written tokens: a
- * read that answers takes 9-15 s. The engine bounds the whole read at
+ * HELM'S READ HAS A VISIBLE DEADLINE (re-walk 3, Q-2). The brief is ~1,000 written tokens: on
+ * a laptop routed to a coding CLI a read took 3-43 s (understanding.HELM_READ_SECONDS). The engine bounds the whole read at
  * understanding.READ_SECONDS (READ_DEADLINE_S here; a test keeps the two equal) and then answers
  * `no_model`; the console gives up a few seconds after that. Before, a read waited the turn's
  * 45 s and the card only counted up, so 43-45 s of "Still writing" read as hung. The card counts
  * against the deadline ("· 7s of 15s"), and past READ_PATIENCE_S says Start does not need it.
  */
-export const READ_DEADLINE_S = 15;
+export const READ_DEADLINE_S = 60;
 /** The console's own bound on one read: the engine's deadline plus the trip there and back. */
 export const READ_GIVE_UP_MS = (READ_DEADLINE_S + 5) * 1000;
 export const READ_PATIENCE_S = 8;
