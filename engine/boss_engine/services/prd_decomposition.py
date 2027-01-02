@@ -80,14 +80,26 @@ def repository_has_code(github) -> bool:
     import httpx
 
     try:
-        branch, _sha = github.default_branch_sha()
+        branch, sha = github.default_branch_sha()
     except httpx.HTTPStatusError as error:
         if error.response is not None and error.response.status_code in (404, 409):
             return False
         raise
-    payload = github._request("GET", f"/repos/{github.repository_full_name}/git/trees/{branch}")
-    entries = [str(t.get("path") or "").lower() for t in (payload or {}).get("tree") or []
-               if isinstance(t, dict)]
+    from .local_repo_host import LocalGitAdapter
+
+    if isinstance(github, LocalGitAdapter):
+        # A repository on this machine answers no GitHub call (a tree request raised
+        # LocalHostUnsupported, so an approved PRD on a first-run project built nothing). Read
+        # its top-level entries through the adapter's own file listing; no commit is an empty
+        # repository.
+        if not sha:
+            return False
+        entries = sorted({str(p).split("/", 1)[0].lower() for p in github.list_paths(branch)})
+    else:
+        payload = github._request(
+            "GET", f"/repos/{github.repository_full_name}/git/trees/{branch}")
+        entries = [str(t.get("path") or "").lower() for t in (payload or {}).get("tree") or []
+                   if isinstance(t, dict)]
     return any(e not in _NEW_REPO_FILES for e in entries)
 
 

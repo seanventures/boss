@@ -21,6 +21,9 @@ P0:
     - engine/tests/test_schema_applies_clean.py
     - engine/tests/test_first_run_setup.py
     - engine/tests/test_a_fresh_install_can_press_build.py
+    # An approved PRD on a project whose code is on this machine starts its build (the has-code
+    # check asked GitHub, which a local repository cannot answer)
+    - engine/tests/test_an_approved_prd_builds_or_says_why.py
     # The minutes to a PR come from history (the install's for a new app), else an honest range
     # (first-run walk 2027-01-01: "≈ 140 min to PR" for a small app)
     - engine/tests/test_the_build_estimate_is_calibrated.py
