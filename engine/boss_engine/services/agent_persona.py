@@ -635,12 +635,12 @@ def trusted_persona(persona: Any) -> dict[str, Any]:
     try:
         canonical = json.dumps(persona, sort_keys=True, default=str)
     except (TypeError, ValueError):
-        return _trusted_persona(persona)
+        return _linted_persona(persona)
     with _LINTED_LOCK:
         if canonical in _LINTED:
             _LINTED.move_to_end(canonical)
             return copy.deepcopy(_LINTED[canonical])
-    out = _trusted_persona(persona)
+    out = _linted_persona(persona)
     with _LINTED_LOCK:
         _LINTED[canonical] = copy.deepcopy(out)
         while len(_LINTED) > _LINTED_CAP:
@@ -654,7 +654,7 @@ _LINTED: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
 _LINTED_LOCK = threading.Lock()
 
 
-def _trusted_persona(persona: dict[str, Any]) -> dict[str, Any]:
+def _linted_persona(persona: dict[str, Any]) -> dict[str, Any]:
     errors, _ = lint_persona(persona)
     if errors:
         return {k: v for k, v in persona.items() if k not in _PERSONA_TEXT_FIELDS}
