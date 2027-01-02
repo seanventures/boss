@@ -129,8 +129,10 @@ def world(pg_engine, tmp_path):
         c.execute(text("INSERT INTO github_connections (id, project_id, connection_label, auth_method, "
                        "credential_ref, status, created_by) VALUES (:c, :p, 'token', 'personal_access_token', "
                        "'secret:none', 'active', 'test')"), {"c": f"ghconn_{tag}", "p": pid})
+    # The install-wide cap on indexes in flight has its own tests (test_kg_index_fair_share_db.py);
+    # here other tests' queued jobs in the shared database must not hold this one back.
     settings = get_settings().model_copy(update={"kg_index_dir": str(tmp_path / "work"),
-                                                 "kg_repo_index": 1})
+                                                 "kg_repo_index": 1, "kg_index_concurrency": 10_000})
     return {"tag": tag, "project": pid, "connection": f"ghconn_{tag}", "settings": settings}
 
 

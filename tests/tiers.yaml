@@ -331,6 +331,11 @@ P0:
 
 P1:
   engine:
+    # Background indexing never starves the console (8 GB laptop: 20 whole-tree KG indexes after
+    # an upgrade, Projects page ~1 min): an upgrade that loses the checkout indexes incrementally,
+    # admission control runs the host's share, console reads keep p95 < 500 ms beside an index.
+    - engine/tests/test_kg_index_fair_share_db.py
+
     # Connect Claude: paste your token — shape verdict, cheap auth check, nothing stored on a refusal
     - engine/tests/test_claude_token_paste.py
     # The reference deployments (Phase 6, docs/deploy/): sizing from host_sizing.py, the Helm chart

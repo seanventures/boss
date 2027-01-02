@@ -27,11 +27,22 @@ call into it):
   checkout kept between runs, and indexes it in a CHILD PROCESS: memory is returned when it
   ends, and the timeout kills it. A head that did not move is not indexed again. A head that
   moved by a few files is indexed incrementally (``index_files`` for what changed, the deleted
-  files' nodes closed); otherwise the whole tree (``index_repository``, which re-parses only
-  files whose content changed).
+  files' nodes closed), even when the checkout is gone (an upgrade recreates the API container
+  and the checkout with it): the graph's per-file content hashes say what changed. Only an older
+  ``INDEXER_VERSION``, no graph yet, or a large change indexes the whole tree
+  (``index_repository``, which re-parses only files whose content changed).
+* BACKGROUND WORK NEVER STARVES THE CONSOLE (the 8 GB laptop: 20 whole-tree indexes after an
+  upgrade, Postgres at 140% CPU, the Projects page a minute to load). At most
+  ``index_slots`` indexes are in flight install-wide (``BOSS_KG_INDEX_CONCURRENCY``, by default
+  the host_sizing profile: 1 on 8 GB); the rest stay due and queue as a slot frees. The child
+  has its own two-connection pool; a whole-tree index commits after every batch and pauses
+  between batches (``BOSS_KG_INDEX_YIELD_MS``); its session carries a statement and an
+  idle-in-transaction limit. tests/perf/test_kg_index_beside_console_reads.py holds console
+  reads' p95 under budget while an index runs.
 * Bounded: files, source bytes, one file's size and the time are settings
   (``BOSS_KG_INDEX_*``). Idempotent: an index of the same tree changes nothing. A failed or
-  killed run writes nothing (one transaction) and the previous graph stays.
+  killed incremental run writes nothing (one transaction); a failed whole-tree run closes
+  nothing, so the previous graph stays readable and the next run converges it.
 * Every run ends in a receipt (``knowledge.repository.index``) and an event. No model is called:
   this is parsing; embeddings follow through the budgeted ``embed_due`` tick.
 
@@ -73,6 +84,10 @@ class Limits:
     timeout_seconds: int = 1800
     recheck_minutes: int = 60
     work_dir: str = ""
+    concurrency: int = 0                 # 0: by the host's size (index_slots)
+    yield_ms: int = 100
+    statement_timeout_seconds: int = 900
+    idle_in_transaction_seconds: int = 120
 
     @classmethod
     def from_settings(cls, settings: Any) -> "Limits":
@@ -88,7 +103,43 @@ class Limits:
                    max_total_bytes=num("kg_index_max_total_bytes", cls.max_total_bytes),
                    timeout_seconds=num("kg_index_timeout_seconds", cls.timeout_seconds),
                    recheck_minutes=num("kg_index_recheck_minutes", cls.recheck_minutes),
-                   work_dir=str(getattr(settings, "kg_index_dir", "") or ""))
+                   work_dir=str(getattr(settings, "kg_index_dir", "") or ""),
+                   concurrency=max(0, num("kg_index_concurrency", cls.concurrency)),
+                   yield_ms=max(0, num("kg_index_yield_ms", cls.yield_ms)),
+                   statement_timeout_seconds=max(0, num("kg_index_statement_timeout_seconds",
+                                                        cls.statement_timeout_seconds)),
+                   idle_in_transaction_seconds=max(0, num("kg_index_idle_in_transaction_seconds",
+                                                          cls.idle_in_transaction_seconds)))
+
+
+# --- how many at once ---------------------------------------------------------------------------
+#: Repository indexes at once by host_sizing profile (Docker memory): the 8 GB laptop ran 20 at
+#: once after an upgrade and its Projects page took a minute to load (Postgres at 140% CPU on
+#: kg_edges inserts, every console read queued behind them).
+CONCURRENCY_BY_PROFILE = {"8": 1, "16": 2, "32": 3}
+
+
+def host_concurrency(total_mb: Optional[float] = None) -> int:
+    """Indexes at once on this host: by its host_sizing profile; 1 when the memory is unknown."""
+    from ..host_sizing import profile_for
+
+    if total_mb is None:
+        from ..memory_pressure import meminfo
+
+        total_mb = (meminfo().get("MemTotal") or 0) / 2 ** 20
+    if not total_mb:
+        return 1
+    return CONCURRENCY_BY_PROFILE.get(profile_for(float(total_mb)), 1)
+
+
+def index_slots(connection: Connection, limits: Limits) -> int:
+    """How many more index jobs may be queued now, install-wide (admission control: a job in
+    flight anywhere counts against the cap)."""
+    cap = limits.concurrency or host_concurrency()
+    live = connection.execute(text(
+        "SELECT count(*) FROM jobs WHERE kind = :k AND status = ANY(:live)"),
+        {"k": JOB_KIND, "live": list(_LIVE_JOB)}).scalar()
+    return max(0, cap - int(live or 0))
 
 
 # --- what is due --------------------------------------------------------------------------------
@@ -206,7 +257,7 @@ def _due_rows(connection: Connection, *, project_id: Optional[str], limit: int,
         WHERE r.due AND (CAST(:p AS TEXT) IS NULL OR r.project_id = :p)
           AND """ + projects_archive.live_sql("r.project_id") + """
           AND (CAST(:bs AS TEXT[]) IS NULL OR r.binding_id = ANY(CAST(:bs AS TEXT[])))
-        ORDER BY r.updated_at LIMIT :n FOR UPDATE OF r SKIP LOCKED
+        ORDER BY (r.reason = 'requested') DESC, r.updated_at LIMIT :n FOR UPDATE OF r SKIP LOCKED
         """), {"p": project_id, "n": limit, "bs": bindings}).mappings().all()]
 
 
@@ -215,7 +266,7 @@ def enqueue_due(engine: Any, settings: Any = None, *, project_id: Optional[str] 
     """The worker tick: queue an index job for each due repository (one in flight per
     repository). On a sweep, first mark what may have moved."""
     from .. import projects_archive
-    from ..jobs import JOB_PRIORITY_BACKGROUND
+    from ..jobs import JOB_PRIORITY_BACKGROUND, JOB_PRIORITY_REQUESTED
 
     limits = Limits.from_settings(settings) if settings is not None else Limits()
     out = {"observed": 0, "stale": 0, "queued": 0}
@@ -230,11 +281,20 @@ def enqueue_due(engine: Any, settings: Any = None, *, project_id: Optional[str] 
         if sweep:
             out["stale"] = mark_stale(connection, recheck_minutes=limits.recheck_minutes,
                                       project_id=project_id)
+        # Admission control (back-pressure): never more indexes in flight than the host holds.
+        # What is left stays due and is queued on a later tick, as a slot frees.
+        slots = index_slots(connection, limits)
+        out["held"] = 0
         for row in _due_rows(connection, project_id=project_id, limit=limit):
             if _in_flight(connection, row):
                 continue       # stays due: queued again once the job in flight ends
-            if _enqueue(connection, row, priority=JOB_PRIORITY_BACKGROUND):
+            if slots <= 0:
+                out["held"] += 1
+                continue
+            priority = JOB_PRIORITY_REQUESTED if row.get("reason") == "requested" else JOB_PRIORITY_BACKGROUND
+            if _enqueue(connection, row, priority=priority):
                 out["queued"] += 1
+                slots -= 1
     return out
 
 
@@ -270,16 +330,23 @@ def request(connection: Connection, settings: Any, *, project_id: str, actor: st
         "UPDATE kg_repo_index SET due = true, reason = 'requested', force = (force OR :f), "
         "requested_by = :a, updated_at = now() WHERE project_id = :p AND binding_id = ANY(:bs)"),
         {"f": bool(force), "a": actor, "p": project_id, "bs": bindings})
-    queued, running = [], []
+    queued, running, waiting = [], [], []
+    slots = index_slots(connection, limits)
     for row in _due_rows(connection, project_id=project_id, limit=len(bindings), bindings=bindings):
         if _in_flight(connection, row):
             running.append(row["repo"])
+        elif slots <= 0:
+            waiting.append(row["repo"])      # stays due, first in line at the next tick
         elif _enqueue(connection, row, priority=JOB_PRIORITY_REQUESTED):
             queued.append(row["repo"])
+            slots -= 1
     message = "; ".join(part for part in (
         f"Indexing {', '.join(queued)}" if queued else "",
-        f"already indexing {', '.join(running)} (queued again when it ends)" if running else "") if part)
-    return {**status(connection, project_id), "queued": queued, "in_flight": running, "message": message + "."}
+        f"already indexing {', '.join(running)} (queued again when it ends)" if running else "",
+        f"{', '.join(waiting)} next, as soon as a running index ends (this host indexes "
+        f"{limits.concurrency or host_concurrency()} at a time)" if waiting else "") if part)
+    return {**status(connection, project_id), "queued": queued, "in_flight": running, "waiting": waiting,
+            "message": message + "."}
 
 
 def status(connection: Connection, project_id: str) -> dict[str, Any]:
@@ -471,8 +538,21 @@ def index_tree(engine: Any, *, project_id: str, repo: str, root: Path, limits: L
 
 def index_tree_unlocked(engine: Any, *, project_id: str, repo: str, root: Path, limits: Limits,
                         previous: str = "", head: str = "") -> dict[str, Any]:
-    """Index one checkout into the project's graph, in ONE transaction (all or nothing).
-    Incremental when `previous` is the commit last indexed and few files changed."""
+    """Index one checkout into the project's graph.
+
+    INCREMENTAL whenever the graph is current: `previous` is the commit the graph was last indexed
+    at by this indexer version. git names the changed files when the checkout still holds that
+    commit; when it does not (the checkout lived in the API container and went with it on an
+    upgrade, so every repository whose head had moved was rewritten whole, 20 at once on an 8 GB
+    laptop), the graph's own per-file content hashes name them. Only an older indexer, no graph,
+    or a large change indexes the whole tree.
+
+    NEVER STARVES THE CONSOLE: a small change is one short transaction; a whole-tree index commits
+    after every batch and pauses `limits.yield_ms` between batches, so no transaction is held
+    (idle or not) for the whole run, and its session ends any statement past
+    `statement_timeout_seconds` and any transaction idle past `idle_in_transaction_seconds`. A
+    failed whole-tree run closes nothing: the graph it leaves is the previous one plus what it
+    re-observed, and the next run converges it."""
     from .code_index import index_files, index_repository
     from .code_parse import language_for
     from .store import PostgresKnowledgeStore
@@ -487,43 +567,119 @@ def index_tree_unlocked(engine: Any, *, project_id: str, repo: str, root: Path, 
         store.ensure_schema(connection)
     bounds = plan(root, limits)
     started = time.monotonic()
-    diff = _changed(root, previous, head) if previous and head and previous != head else None
-    with engine.begin() as connection:
-        if diff is not None and len(diff[0]) + len(diff[1]) <= INCREMENTAL_MAX_FILES:
-            from .code_index import indexable
-            changed = []
-            for path in diff[0]:
-                target = root / path
-                if not indexable(path) or not target.is_file() or target.stat().st_size > limits.max_file_bytes:
-                    continue
-                changed.append({"path": path, "language": _language(language_for(path)),
-                                "source": target.read_text(errors="replace")})
-            run = index_files(connection, store, project_id=project_id, files=changed, repo=repo) \
-                if changed else {"indexed": 0}
-            closed = store.close_unseen_code(connection, project_id=project_id, repo=repo,
-                                             before=_now(), paths=diff[1]) if diff[1] else {"nodes": 0}
-            run = {**run, "mode": "incremental", "changed": len(diff[0]), "deleted": len(diff[1]),
-                   "closed_deleted": closed}
-        else:
-            run = index_repository(connection, store, project_id=project_id, root=root, repo=repo,
-                                   max_file_bytes=limits.max_file_bytes, paths=bounds["paths"])
-        counts = connection.execute(text(
-            """
-            SELECT (SELECT count(*) FROM kg_nodes WHERE project_id = :p AND repo = :r
-                      AND source = 'code_index' AND valid_to IS NULL),
-                   (SELECT count(*) FROM kg_nodes WHERE project_id = :p AND repo = :r
-                      AND kind = 'file' AND source = 'code_index' AND valid_to IS NULL)
-            """), {"p": project_id, "r": repo}).one()
-        edges = connection.execute(text(
-            "SELECT count(*) FROM kg_edges e WHERE e.project_id = :p AND e.valid_to IS NULL "
-            "AND e.source = 'code_index' AND e.src_id IN (SELECT id FROM kg_nodes WHERE project_id = :p "
-            "AND repo = :r AND valid_to IS NULL)"), {"p": project_id, "r": repo}).scalar()
+    with engine.connect() as connection:
+        _limit_session(connection, limits)
+        try:
+            diff, by = None, ""
+            if previous and head and previous != head:
+                diff, by = _changed(root, previous, head), "git"
+                if diff is None:
+                    diff, by = _changed_by_content(connection, project_id=project_id, repo=repo,
+                                                   root=root, paths=bounds["paths"], limits=limits), "content"
+                    connection.commit()
+            if diff is not None and len(diff[0]) + len(diff[1]) <= INCREMENTAL_MAX_FILES:
+                from .code_index import indexable
+                changed = []
+                for path in diff[0]:
+                    target = root / path
+                    if not indexable(path) or not target.is_file() or target.stat().st_size > limits.max_file_bytes:
+                        continue
+                    changed.append({"path": path, "language": _language(language_for(path)),
+                                    "source": target.read_text(errors="replace")})
+                run = index_files(connection, store, project_id=project_id, files=changed, repo=repo) \
+                    if changed else {"indexed": 0}
+                closed = store.close_unseen_code(connection, project_id=project_id, repo=repo,
+                                                 before=_now(), paths=diff[1]) if diff[1] else {"nodes": 0}
+                run = {**run, "mode": "incremental", "by": by, "changed": len(diff[0]),
+                       "deleted": len(diff[1]), "closed_deleted": closed}
+            else:
+                run = index_repository(connection, store, project_id=project_id, root=root, repo=repo,
+                                       max_file_bytes=limits.max_file_bytes, paths=bounds["paths"],
+                                       checkpoint=lambda: _checkpoint(connection, limits))
+            counts = connection.execute(text(
+                """
+                SELECT (SELECT count(*) FROM kg_nodes WHERE project_id = :p AND repo = :r
+                          AND source = 'code_index' AND valid_to IS NULL),
+                       (SELECT count(*) FROM kg_nodes WHERE project_id = :p AND repo = :r
+                          AND kind = 'file' AND source = 'code_index' AND valid_to IS NULL)
+                """), {"p": project_id, "r": repo}).one()
+            edges = connection.execute(text(
+                "SELECT count(*) FROM kg_edges e WHERE e.project_id = :p AND e.valid_to IS NULL "
+                "AND e.source = 'code_index' AND e.src_id IN (SELECT id FROM kg_nodes WHERE project_id = :p "
+                "AND repo = :r AND valid_to IS NULL)"), {"p": project_id, "r": repo}).scalar()
+            connection.commit()
+        finally:
+            _unlimit_session(connection)
     run.pop("unparsed", None)
     run.pop("too_large_paths", None)
     return {**{k: v for k, v in run.items() if isinstance(v, (int, float, str, dict))},
             "nodes": int(counts[0]), "files": int(counts[1]), "edges": int(edges or 0),
             "parsed": int(run.get("parsed", run.get("indexed", 0)) or 0),
             "source_files": bounds["source_files"], "seconds": round(time.monotonic() - started, 1)}
+
+
+#: The indexer's sessions are named, so pg_stat_activity (and the soak check) can tell them apart.
+APPLICATION_NAME = "boss-kg-index"
+
+
+def _limit_session(connection: Connection, limits: Limits) -> None:
+    """The indexer's own session limits (reset before the connection goes back to a pool)."""
+    connection.execute(text("SELECT set_config('application_name', :a, false), "
+                            "set_config('statement_timeout', :s, false), "
+                            "set_config('idle_in_transaction_session_timeout', :i, false)"),
+                       {"a": APPLICATION_NAME, "s": f"{int(limits.statement_timeout_seconds) * 1000}",
+                        "i": f"{int(limits.idle_in_transaction_seconds) * 1000}"})
+    connection.commit()
+
+
+def _unlimit_session(connection: Connection) -> None:
+    try:
+        connection.rollback()
+        for name in ("application_name", "statement_timeout", "idle_in_transaction_session_timeout"):
+            connection.execute(text(f"RESET {name}"))
+        connection.commit()
+    except Exception:  # noqa: BLE001 — a session that cannot reset is not given back as it is
+        try:
+            connection.invalidate()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _checkpoint(connection: Connection, limits: Limits) -> None:
+    """Between two batches of a whole-tree index: commit (no transaction outlives a batch) and
+    pause, so interactive requests get the database between batches."""
+    connection.commit()
+    if limits.yield_ms:
+        time.sleep(limits.yield_ms / 1000.0)
+
+
+def _changed_by_content(connection: Connection, *, project_id: str, repo: str, root: Path,
+                        paths: list[str], limits: Limits) -> tuple[list[str], list[str]]:
+    """(added or modified, deleted) between the tree and the graph, from the per-file content
+    hash the graph keeps on each file node: no git history needed."""
+    import hashlib
+
+    from .code_index import indexable
+
+    known = {r[0]: r[1] or "" for r in connection.execute(text(
+        "SELECT path, attrs->>'content_hash' FROM kg_nodes WHERE project_id = :p AND kind = 'file' "
+        "AND source = 'code_index' AND repo = :r AND valid_to IS NULL AND path IS NOT NULL"),
+        {"p": project_id, "r": repo}).all()}
+    changed, present = [], set()
+    for path in paths:
+        if not indexable(path):
+            continue
+        target = root / path
+        try:
+            if target.stat().st_size > limits.max_file_bytes:
+                continue
+            digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        except OSError:
+            continue
+        present.add(path)
+        if known.get(path) != digest:
+            changed.append(path)
+    return changed, sorted(set(known) - present)
 
 
 def _language(lang: Optional[str]) -> str:
@@ -680,7 +836,9 @@ def execute_job(engine: Any, settings: Any, *, job_id: str, worker_id: str, leas
             _finish(engine, row, job_id, state="indexed", head=head, run=run)
             return {"status": "succeeded", "mode": "unchanged", "head": head}
         # An older indexer's graph is redone whole: an incremental run re-parses only what changed.
-        since = last if last and previous == last and current else ""
+        # A checkout that no longer holds the last indexed commit (gone with the container on an
+        # upgrade) is still incremental: index_tree diffs the tree against the graph's hashes.
+        since = last if last and current else ""
         if inline:
             run = index_tree(engine, project_id=row["project_id"], repo=row["repo"], root=dest,
                              limits=limits, previous=since, head=head)
@@ -712,19 +870,36 @@ def _checkout_for(engine: Any, settings: Any) -> Callable[..., tuple[str, str]]:
     return run
 
 
+def indexer_engine(settings: Any) -> Any:
+    """The child's OWN pool, capped at two connections (the index lock's holder and the writer),
+    so an index never takes connections the API's requests need, whatever BOSS_DB_POOL_SIZE says."""
+    from sqlalchemy import create_engine
+
+    from ...db import pool_shape
+
+    url = str(settings.database_url)
+    kwargs: dict[str, Any] = {"future": True, "pool_pre_ping": True}
+    if url.startswith("postgres"):
+        kwargs.update(pool_shape(2, 0))
+    return create_engine(url, **kwargs)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     """The child process: index one checkout, print one JSON line."""
     import argparse
 
     from ...config import get_settings
-    from ...db import get_engine
 
     parser = argparse.ArgumentParser()
     for name in ("--project", "--repo", "--root", "--previous", "--head", "--limits"):
         parser.add_argument(name, default="")
     args = parser.parse_args(argv)
     limits = Limits(**json.loads(args.limits or "{}"))
-    engine = get_engine(get_settings())
+    try:
+        os.nice(10)        # parsing yields the CPU to the API's own work
+    except (AttributeError, OSError):
+        pass
+    engine = indexer_engine(get_settings())
     try:
         out = index_tree(engine, project_id=args.project, repo=args.repo, root=Path(args.root),
                          limits=limits, previous=args.previous, head=args.head)

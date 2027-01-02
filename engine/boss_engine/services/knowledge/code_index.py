@@ -37,7 +37,7 @@ import os
 import re
 import subprocess
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1172,10 +1172,13 @@ def _write(
     seen_at,
     extra_nodes: Sequence[dict] = (),
     batch: int = WRITE_BATCH_FILES,
+    checkpoint: Callable[[], None] | None = None,
 ) -> dict[str, int]:
     """Nodes of every batch first, then the edges of every batch: an edge may point at a node a
     later batch defines, so edges are resolved only once every node is written. The graph of a
-    batch is computed again for its edges rather than kept, which is what bounds memory."""
+    batch is computed again for its edges rather than kept, which is what bounds memory.
+    `checkpoint` runs after every batch (repo_index: commit and pause, so a whole-tree index never
+    holds one transaction, or the database, for its whole run)."""
     parts = [files[i:i + batch] for i in range(0, len(files), max(1, batch))] or [[]]
     seen: set[tuple[str, str]] = set()
     for number, part in enumerate(parts):
@@ -1193,6 +1196,8 @@ def _write(
             seen.add((node["kind"], node["key"]))
         store.upsert_code_nodes(connection, project_id=project_id, rows=rows, seen_at=seen_at)
         del rows, nodes, _edges
+        if checkpoint is not None:
+            checkpoint()
     if len(parts) > 1:
         # Thousands of nodes just written in this transaction: the edge upsert joins them by id,
         # and planned on statistics from before the write it nested-looped over the whole table.
@@ -1206,6 +1211,8 @@ def _write(
                     if e["src"] in by_key and e["dst"] in by_key]
         written += store.upsert_code_edges(connection, project_id=project_id, rows=resolved, seen_at=seen_at)
         del _nodes, edges, resolved, by_key
+        if checkpoint is not None:
+            checkpoint()
     return {"nodes": len(seen), "edges": written}
 
 
@@ -1265,10 +1272,11 @@ def index_repository(
     repo: str | None = None,
     max_file_bytes: int | None = None,
     paths: Sequence[str] | None = None,
+    checkpoint: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Index a whole tree. Re-running it on the same tree changes nothing. A file larger than
     ``max_file_bytes`` is left out (generated code); ``paths`` is the tree's file list when the
-    caller already listed it."""
+    caller already listed it. ``checkpoint`` runs before parsing and after every write batch."""
     import hashlib
 
     seen_at = now_utc()
@@ -1276,6 +1284,8 @@ def index_repository(
     paths = list(paths) if paths is not None else repository_paths(root)
     too_big: list[str] = []
     cached = _cached(connection, store, project_id=project_id, repo=repo)
+    if checkpoint is not None:
+        checkpoint()        # never parse the tree inside an open transaction
     files: list[FileFacts] = []
     parsed = 0
     config: dict[str, str] = {}
@@ -1309,7 +1319,7 @@ def index_repository(
                            "unparsed": sorted(f.path for f in files if f.error)[:50],
                            "too_large": len(too_big), "too_large_paths": too_big[:20]}
     wrote = _write(connection, store, project_id=project_id, index=index, files=files, seen_at=seen_at,
-                   extra_nodes=[_repo_node(repo, workspace, go_prefix, run)])
+                   extra_nodes=[_repo_node(repo, workspace, go_prefix, run)], checkpoint=checkpoint)
     closed = store.close_unseen_code(connection, project_id=project_id, repo=repo or "", before=seen_at)
     _relink(connection, store, project_id)
     return {**run, **wrote, "closed": closed}
