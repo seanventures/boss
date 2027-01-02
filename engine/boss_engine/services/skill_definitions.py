@@ -1183,7 +1183,12 @@ def assign_skill_to_role(
     # A NEW GRANT IS A NEW VERSION of the agent (agent_identity; once per request when batched).
     from .agent_identity import quietly, seal_identity
 
-    quietly(connection, seal_identity, project_id, role, "grant", actor)
+    # One seal per agent per sync (the seal is deferred to the batch's end anyway): asking it
+    # for every grant cost three statements a grant.
+    if not syncing or _read(("sealed", id(connection), project_id, role), lambda: False) is False:
+        if syncing:
+            _SYNCING.get()[("sealed", id(connection), project_id, role)] = True  # type: ignore[index]
+        quietly(connection, seal_identity, project_id, role, "grant", actor)
     # SAY NOW WHAT THE RUN WOULD SAY LATER. A skill that calls an MCP tool runs only for an
     # agent that also holds the server (agents.mcp_reach_gap). The grant is kept — a person
     # may be about to give the server next — but the answer names the missing half.
