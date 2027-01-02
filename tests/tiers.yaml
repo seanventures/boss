@@ -541,6 +541,9 @@ P1:
     - apps/api/tests/test_reg_change_api.py
     # Connect Claude: paste your token — vault only, scrubbed, readiness flips, expired, two instances
     - apps/api/tests/test_a_pasted_claude_token_connects_the_model.py
+    # Hot reads can each use an index (perf/hot-query-plans): the expired-hold sweep every budget
+    # read runs never seq-scans events/receipts, Easy Mode reads narrow receipts by effect_kind
+    - apps/api/tests/test_hot_reads_use_an_index.py
     # The build conversation over HTTP: a question answered through the one agent turn, guidance
     # acknowledged with the plan (and through POST …/steer), a finished build refused with the
     # retry, and a second API process reading the thread the first wrote
