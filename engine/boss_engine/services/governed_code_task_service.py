@@ -60,6 +60,7 @@ from .checks_failing import wait_for_person as _checks_failing_wait
 from . import quality_bar as _quality_bar
 from . import plan_coverage as _plan_coverage
 from . import build_coverage as _build_coverage
+from . import deploy_manifest_gate as _deploy_manifest_gate
 from . import fix_rounds as _fix_rounds
 from . import acceptance_gate as _acceptance_gate
 from . import seat_policy as _seat_policy
@@ -987,7 +988,7 @@ _TEST_GATES = frozenset({
 # Every gate the pipeline can report. Used to detect a gate name this build does not know.
 _ALL_GATE_NAMES = _TEST_GATES | frozenset({
     "code_written", "code_review_passed", "security_clean", "nothing_broke", "consistent",
-    "app_serves", "stayed_in_app",
+    "app_serves", "stayed_in_app", "deploy_manifest_valid",
 })
 
 
@@ -1119,7 +1120,9 @@ _FAIL_CLOSED_TEST_GATES = ("written_tests_pass", "nothing_broke", "coder_did_not
 _ADVISORY_HARD_FLOOR = ("code_written", "app_serves", "template_tests", "no_committed_secrets",
                         *_FAIL_CLOSED_TEST_GATES, "acceptance_met",
                         # Another app's files in the diff are a fact, not a reviewer's opinion.
-                        "stayed_in_app")
+                        "stayed_in_app",
+                        # A manifest the deploy refuses is a fact too (deploy_manifest_gate).
+                        _deploy_manifest_gate.GATE)
 
 # Gates no autonomy setting may ship past. `app_serves` is not a reviewer's opinion: BOSS
 # started the build's own run command and nothing answered HTTP. The Lead Triage Inbox build
@@ -1589,7 +1592,8 @@ _JUDGMENT_GATES = frozenset({"code_review_passed", "security_clean", "consistent
 #: tests written after the code) is not a finding a warm round fixes: the legacy paths judge it.
 _CONVERGEABLE = _JUDGMENT_GATES | frozenset({"written_tests_pass", "nothing_broke",
                                              "web_package_honest", "app_serves",
-                                             "acceptance_met", _build_coverage.GATE})
+                                             "acceptance_met", _build_coverage.GATE,
+                                             _deploy_manifest_gate.GATE})
 
 
 #: What a template gate's `because` names as the gate it is a consequence of.
@@ -12499,6 +12503,40 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                                 "words": _rec["words"]})
 
         _judge_plan_complete()
+
+        #: THE DEPLOY'S OWN VALIDATOR ON THE MANIFESTS THIS CHANGE WRITES (deploy_manifest_gate).
+        _manifest_record: dict = {}
+
+        def _judge_deploy_manifest() -> None:
+            """Every boss.deploy.yaml the pull request adds or changes parses exactly as Infra ›
+            Deploy will parse it. No manifest in the change, no gate."""
+            if use_microvm:
+                return
+            try:
+                _paths = _whole_change_paths()
+                if _paths is None:
+                    _paths = ([fc.path for fc in sandbox.diff()] if sandbox is not None
+                              else list(changed_files))
+                _rec = _deploy_manifest_gate.check(root, _paths)
+            except Exception:  # noqa: BLE001 — a check that cannot run never invents a failure
+                _log_caught(logger)
+                return
+            _manifest_record.clear()
+            if not _rec["checked"]:
+                gates.pop(_deploy_manifest_gate.GATE, None)
+                return
+            _manifest_record.update(_rec)
+            gates[_deploy_manifest_gate.GATE] = bool(_rec["ok"])
+            try:
+                evidence[_deploy_manifest_gate.GATE] = dict(_rec)
+            except NameError:  # the first judgement runs before `evidence` exists (below)
+                pass
+            if not _rec["ok"]:
+                with _transaction(engine) as c:
+                    emit_event(c, project_id, "code_task.deploy_manifest_invalid", "boss",
+                               "code_task_run", run_id, {"invalid": _rec["invalid"][:10]})
+
+        _judge_deploy_manifest()
         _brief_missing: list[str] = []
         if _named_tests and not _recheck:
             # HELD TO ITS OWN BRIEF (BOSSAPP-1330): every test the brief or its plan names exists
@@ -13061,6 +13099,8 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                         finding_bits.append(_other_app_note())
                     if _build_coverage.GATE in failing and _coverage_record:
                         finding_bits.insert(0, _build_coverage.repair_brief(_coverage_record))
+                    if _deploy_manifest_gate.GATE in failing and _manifest_record:
+                        finding_bits.append(_deploy_manifest_gate.repair_brief(_manifest_record))
                     if "app_serves" in failing:
                         # The app's OWN error, not "preview timed out": this is what lets the
                         # implementer fix an ImportError instead of guessing at a port.
@@ -13203,6 +13243,7 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                         _set_nothing_broke(tests_passed)
                     _judge_stayed_in_app()
                     _judge_plan_complete()
+                    _judge_deploy_manifest()
                     if tests_passed and "app_serves" in gates:
                         # Green again: re-prove the app against the code as it now stands.
                         app_serves_record = _check_app_serves(
@@ -14030,6 +14071,9 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                     _details[_build_coverage.GATE] = (
                         _build_coverage.words(_coverage_record) + ". "
                         + _build_coverage.repair_brief(_coverage_record))[:700]
+                if _deploy_manifest_gate.GATE in failing and _manifest_record:
+                    _details[_deploy_manifest_gate.GATE] = _deploy_manifest_gate.words(
+                        _manifest_record)[:700]
                 if "existing_tests_intact" in failing and _weakened:
                     # "Old tests broke" NAMES the tests: a file deleted, or fewer tests in it.
                     _details["existing_tests_intact"] = "; ".join(_weakened[:5])
@@ -14174,6 +14218,10 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                               # The planned packages still missing, by name (G20).
                               + ("\n\n" + _build_coverage.repair_brief(_coverage_record)
                                  if _build_coverage.GATE in failing and _coverage_record else "")
+                              # The manifest errors, exactly as the deploy words them.
+                              + ("\n\n" + _deploy_manifest_gate.repair_brief(_manifest_record)
+                                 if _deploy_manifest_gate.GATE in failing and _manifest_record
+                                 else "")
                               # The must-haves the acceptance check found undelivered.
                               + ("\n\nMUST-HAVES NOT DELIVERED (the acceptance check read the "
                                  "whole branch; deliver each one for real):\n"

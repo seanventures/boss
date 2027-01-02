@@ -27,6 +27,7 @@ _GATE_WORDS = {
     "no_committed_secrets": "No secrets", "acceptance_met": "Must-haves met",
     "input_fidelity": "Derived from input", "stayed_in_app": "Stayed in app",
     "plan_complete": "Plan complete",
+    "deploy_manifest_valid": "Deploy manifest valid",
 }
 
 

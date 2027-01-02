@@ -30,6 +30,7 @@ export const GATE_LABELS: Record<string, string> = {
   no_committed_secrets: "No secrets",
   stayed_in_app: "Stayed in app",
   plan_complete: "Plan complete",
+  deploy_manifest_valid: "Deploy manifest valid",
 };
 
 /** A failed gate as what went wrong. THE SAME TABLE as engine plain_words.FAILED_WORDS. */
@@ -53,6 +54,7 @@ export const FAILED_WORDS: Record<string, string> = {
   no_committed_secrets: "A secret was committed",
   stayed_in_app: "Changed another app",
   plan_complete: "Planned parts missing",
+  deploy_manifest_valid: "Deploy manifest not valid",
 };
 
 /** "Review asked for changes", never "Review passed" beside a ✗. */

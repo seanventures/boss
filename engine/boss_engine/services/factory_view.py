@@ -382,6 +382,8 @@ GATE_LABELS: dict[str, tuple[str, str]] = {
     "stayed_in_app": ("Stayed in app", "build"),
     # Every package the approved plan lists was built; every removal made (build_coverage).
     "plan_complete": ("Plan complete", "build"),
+    # Every boss.deploy.yaml the change writes is one the deploy accepts (deploy_manifest_gate).
+    "deploy_manifest_valid": ("Deploy manifest valid", "build"),
 }
 #: Gates a waiver can never open a PR past: the app must start, and an applied template's own
 #: tests must pass and its diff must hold no secret (governed_code_task_service.TEMPLATE_GATES).
@@ -428,6 +430,7 @@ GATE_NOUNS: dict[str, str] = {
     "no_committed_secrets": "secrets",
     "stayed_in_app": "app scope",
     "plan_complete": "planned parts",
+    "deploy_manifest_valid": "deploy manifest",
 }
 def gate_noun(name: str) -> str:
     """A failing gate in one or two lower-case words ("review", "must-haves", "infra: vpc")."""
