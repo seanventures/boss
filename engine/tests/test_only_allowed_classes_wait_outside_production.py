@@ -191,6 +191,8 @@ PINNED_PERSON_FORCING_WRITERS = {
     "engine/boss_engine/identity/approval_delegations.py",
     "engine/boss_engine/services/agent_loop.py", "engine/boss_engine/services/autonomy_gate.py",
     "engine/boss_engine/services/ci_gate.py", "engine/boss_engine/services/meeting_service.py",
+    # A redrafted PRD version's card waits for the person who asked for it (feat/prd-iteration).
+    "engine/boss_engine/services/prd_iteration.py",
     "engine/boss_engine/services/ruleset_changes.py",
     # A self-fix's protected-path PR is a person's review (requires_person_approval, BOSSAPP-777).
     "engine/boss_engine/services/self_fix_build.py",

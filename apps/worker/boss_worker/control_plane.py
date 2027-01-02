@@ -241,6 +241,11 @@ class ControlPlaneClient:
         response.raise_for_status()
         return response.json()
 
+    def run_prd_turn(self, payload: dict[str, Any]) -> dict[str, Any]:
+        response = self._client.post(f"/v1/prd-turns/{payload['turn_id']}/run", json={})
+        response.raise_for_status()
+        return response.json()
+
     def run_meeting_step(self, payload: dict[str, Any]) -> dict[str, Any]:
         response = self._client.post("/v1/meetings/step", json=payload)
         response.raise_for_status()

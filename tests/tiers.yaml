@@ -320,6 +320,8 @@ P0:
     - scripts/e2e-gate.sh core
     # "Onboard a config file" end to end (bad file, corrected file, cancel, unsafe file) on the
     # real API, worker and sealed sandbox: every class the eight laptop runs found (#436-#446).
+    # Step 7 (prd_iteration_step.py): a PRD question answered, Request changes redrafted to v2,
+    # v1 and v2 compared, and v2 approved with the build carrying exactly its text.
     - scripts/e2e-gate.sh onboarding_chain
     # A realistic multi-package app (Next.js web, a Node API on Postgres with migrations and seed
     # data, a root boss.preview.command, Playwright) through a full governed build on the scripted
@@ -533,6 +535,9 @@ P1:
     - packs/case-management/tests/investigator/test_case_investigator_graph.py
     - packs/case-management/tests/investigator/test_case_investigator_api.py
     - packs/case-management/tests/investigator/test_case_investigator_vigil_tasks.py
+    # PRD iteration: the author agent redrafts from the discussion on the scripted engine, asks
+    # one question when a request is ambiguous, the version chain, the diff and the approval pin
+    - engine/tests/test_a_prd_is_redrafted_from_the_discussion.py
     # Pack ops schema (Phase 5): the Case Management ops and every template validate under
     # boss-pack-ops/v1, archetypes only, broken references named, dashboards + rules rendered
     - engine/tests/packs/test_pack_ops_schema.py
@@ -595,6 +600,9 @@ P1:
     # Solution Packs over HTTP (G1): install/upgrade/uninstall with retention, the reported
     # merge conflict, tamper refusal, owner/admin-only writes, and the audit trail
     - apps/api/tests/test_solution_packs_api.py
+    # PRD iteration over HTTP: the thread, Request changes -> redraft, versions, the diff,
+    # approve-pins-version, and a turn run by a second instance read back by the first
+    - apps/api/tests/test_a_prd_is_discussed_redrafted_and_approved_by_version.py
   web:
     # Connect Claude: paste your token — masked field, states, works at 375/768/1280 px
     - apps/web/tests/a-claude-token-is-pasted-once-and-never-shown.test.tsx
@@ -641,6 +649,8 @@ P1:
     - apps/web/tests/factory-app-menu-links-to-its-alerts.test.tsx
     # Pre-work cost estimates (G10): the start card's "Estimated: $low–$high" line
     - apps/web/tests/start-card-estimate-range.test.ts
+    # PRD iteration on the card: Update PRD sent once, BOSS writing, the new version, Compare
+    - apps/web/tests/a-prd-is-discussed-and-redrafted-on-its-card.test.tsx
   # The rest of the worker suite (R3): job slots on a small host drain, never kill; the
   # stall clock, the ticks, the runtime ceiling, completion acks, credentials
   worker:

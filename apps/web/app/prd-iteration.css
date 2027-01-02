@@ -1,0 +1,40 @@
+/* DISCUSS & REVISE A PRD (app/prd-iteration.tsx): the PRD, its versions and the discussion.
+   One column on a phone (375) and a narrow card (768); the discussion moves beside the PRD once
+   the card itself is wide enough (a container query, so it fits wherever the card is drawn). */
+.prdi { container-type: inline-size; border: 1px solid var(--border); border-radius: 8px;
+        padding: 8px 10px; background: var(--surface-2); min-width: 0; }
+.prdi > summary { cursor: pointer; font-size: var(--fs-ui); color: var(--ink-soft); }
+.prdi-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 8px; }
+@container (min-width: 760px) {
+  .prdi-grid { grid-template-columns: minmax(0, 1fr) minmax(16rem, 34%); }
+  .prdi-talk { border-left: 1px solid var(--border); padding-left: 12px; }
+}
+.prdi-doc, .prdi-talk { min-width: 0; display: grid; gap: 8px; align-content: start; }
+.prdi-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.prdi-md { max-height: 480px; overflow: auto; font-size: var(--fs-body); overflow-wrap: anywhere; }
+.prdi-meta { font-size: var(--fs-meta); color: var(--muted); margin: 0; }
+.prdi-tag { display: inline-flex; align-items: center; font-size: var(--fs-tag); padding: 1px 7px;
+            border-radius: 999px; border: 1px solid var(--border); margin-left: 6px;
+            background: transparent; color: inherit; }
+.prdi-link { cursor: pointer; }
+.prdi-ok { border-color: var(--green); color: var(--green); }
+.prdi-changed > summary { cursor: pointer; font-size: var(--fs-ui); }
+.prdi-thread { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px;
+               max-height: 360px; overflow: auto; }
+.prdi-msg { display: grid; gap: 2px; padding: 6px 8px; border-radius: 8px; max-width: 92%;
+            font-size: var(--fs-body); overflow-wrap: anywhere; }
+.prdi-me { justify-self: end; background: var(--accent-soft); }
+.prdi-boss { justify-self: start; background: var(--surface-3); }
+.prdi-who { font-size: var(--fs-meta); color: var(--muted); }
+.prdi-typing { color: var(--muted); font-style: italic; }
+.prdi-failed { color: var(--red); font-size: var(--fs-meta); margin: 0; }
+.prdi-talk textarea { width: 100%; box-sizing: border-box; }
+.prdi-send { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.prdi-diff { display: grid; gap: 8px; max-height: 480px; overflow: auto; }
+.prdi-sec { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+.prdi-sec h5 { margin: 0 0 4px; font-size: var(--fs-ui); }
+.prdi-sec pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-meta); }
+.prdi-add { display: block; background: var(--green-soft); }
+.prdi-del { display: block; background: var(--red-soft); text-decoration: line-through; }
+.prdi-added { border-color: var(--green); }
+.prdi-removed { border-color: var(--red); }
