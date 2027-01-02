@@ -450,6 +450,14 @@ async def _enforce_access(conn: HTTPConnection) -> None:
 # names (shepherd, metatron, system) and holds no person's identity to substitute.
 
 ACTOR_FIELD = "actor"
+#: EVERY request field whose value says WHO IS ACTING. One policy for all of them, no exceptions
+#: per route: the value a client sends is ACCEPTED AND REPLACED by the principal's actor (never a
+#: 400, so older clients that still send `actor` keep working); a difference is recorded as
+#: `legacy.claimed_actor_ignored` and decides nothing. A field that names ANOTHER person (an
+#: assignee, an approver, a sponsor) is not in this list: the route authorises it against the
+#: principal's rights, and scripts/tests/test_no_acting_identity_from_the_request.py holds the allowlist
+#: of those, each with its reason. A new acting-identity field is added HERE, never read raw.
+ACTING_FIELDS: tuple[str, ...] = (ACTOR_FIELD, "submitted_by")
 REQUEST_ACTOR: ContextVar[Optional[str]] = ContextVar("boss_request_actor", default=None)
 #: A name the client sent that is not this principal and not its legacy member. The guard still
 #: replaces it (R6). Read handlers that must refuse a second actor pass it to the binding check.
@@ -534,6 +542,30 @@ def _route_takes_actor(route: Any) -> tuple[bool, bool]:
     return in_body, in_query
 
 
+def _route_acting_fields(route: Any) -> tuple[frozenset[str], frozenset[str]]:
+    """(body fields, query parameters) of ACTING_FIELDS a route declares; cached. A route marked
+    `actor_is_a_filter` declares none in its query (there `actor` selects rows)."""
+    cached = getattr(route, "_boss_acting_fields", None)
+    if cached is not None:
+        return cached
+    in_body: set[str] = set()
+    in_query: set[str] = set()
+    dependant = getattr(route, "dependant", None)
+    if dependant is not None:
+        if not getattr(getattr(route, "endpoint", None), "_boss_actor_is_filter", False):
+            in_query = {p.alias or p.name for p in dependant.query_params} & set(ACTING_FIELDS)
+        for p in dependant.body_params:
+            fields = getattr(getattr(p.field_info, "annotation", None), "model_fields", None) or {}
+            names = {p.alias or p.name} | {f.alias or k for k, f in fields.items()}
+            in_body |= names & set(ACTING_FIELDS)
+    result = (frozenset(in_body), frozenset(in_query))
+    try:
+        route._boss_acting_fields = result
+    except Exception:  # noqa: BLE001
+        pass
+    return result
+
+
 def _same_principal(ctx: Any, actor: str) -> set[str]:
     principal = ctx.principal
     same = {str(actor), str(principal.id)}
@@ -549,21 +581,28 @@ def _bind_actor(conn: HTTPConnection, route: Any, ctx: Any, body: Any) -> None:
     if is_worker_principal(ctx):
         return
     claimed: list[str] = []
-    body_field, query_param = _route_takes_actor(route)
-    if isinstance(body, dict) and (ACTOR_FIELD in body or body_field):
-        if body.get(ACTOR_FIELD) not in (None, actor):
-            claimed.append(str(body.get(ACTOR_FIELD)))
-        body[ACTOR_FIELD] = actor            # the same dict FastAPI validates the handler's body from
+    body_fields, query_fields = _route_acting_fields(route)
+    if isinstance(body, dict):
+        for name in ACTING_FIELDS:
+            if name in body or name in body_fields:
+                if body.get(name) not in (None, actor):
+                    claimed.append(str(body.get(name)))
+                body[name] = actor       # the same dict FastAPI validates the handler's body from
     query_string = conn.scope.get("query_string", b"") or b""
     if getattr(getattr(route, "endpoint", None), "_boss_actor_is_filter", False):
-        return                                    # `actor` here is a filter, not a claim
-    if query_param or b"actor=" in query_string:
+        query_fields = frozenset(query_fields - {ACTOR_FIELD})   # `actor` there is a filter
+        named = ()
+    else:
+        named = tuple(n for n in ACTING_FIELDS if (n + "=").encode() in query_string)
+    if query_fields or named:
         from urllib.parse import parse_qsl, urlencode
 
         pairs = parse_qsl(query_string.decode("latin-1"), keep_blank_values=True)
-        claimed += [v for k, v in pairs if k == ACTOR_FIELD and v != actor]
-        if query_param or any(k == ACTOR_FIELD for k, _v in pairs):
-            pairs = [(k, v) for k, v in pairs if k != ACTOR_FIELD] + [(ACTOR_FIELD, actor)]
+        replace = set(query_fields) | {k for k, _v in pairs if k in named}
+        if replace:
+            claimed += [v for k, v in pairs if k in replace and v != actor]
+            pairs = [(k, v) for k, v in pairs if k not in replace] + [(n, actor) for n in
+                                                                      sorted(replace)]
             conn.scope["query_string"] = urlencode(pairs).encode("latin-1")
             if hasattr(conn, "_query_params"):
                 del conn._query_params       # Starlette caches it; FastAPI reads it after us

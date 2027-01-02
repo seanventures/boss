@@ -157,3 +157,16 @@ def test_p1_outside_agents_doc_covers_the_required_sections():
     text_lower = doc.read_text(encoding="utf-8").lower()
     for term in ("token", "scope", "suspend", "revoke", "sample_external_agent", "a2a"):
         assert term in text_lower, f"{doc} is missing coverage of {term!r}"
+
+
+def test_p0_a_sponsor_nobody_verified_is_refused(client):
+    """The sponsor names ANOTHER person, so it is authorised, not trusted: a name that is not the
+    caller and not an active person of their organization is 422, and nothing is registered."""
+    secret_ref_id = _make_secret_ref(secrets.token_urlsafe(24))
+    refused = client.post("/v1/external-agents", json={
+        "project_id": PROJECT, "display_name": "unsponsored", "endpoint_url":
+        "http://localhost:8765/agent", "secret_ref_id": secret_ref_id,
+        "sponsor_principal_id": "usr_nobody_" + secrets.token_hex(4), "actor": ACTOR})
+    assert refused.status_code == 422, refused.text
+    listed = client.get("/v1/external-agents", params={"project_id": PROJECT}).json()["items"]
+    assert "unsponsored" not in {item["display_name"] for item in listed}

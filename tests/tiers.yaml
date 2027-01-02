@@ -14,6 +14,9 @@ P0:
     - engine/tests/test_honest_gates_one_source.py
     - engine/tests/test_build_discipline_ws4.py
     - scripts/tests/test_typed_request_bodies.py
+    # Who acts is the signed-in principal, never a request field (actor, submitted_by, ...);
+    # fields naming ANOTHER person are allowlisted with the reason they are authorised
+    - scripts/tests/test_no_acting_identity_from_the_request.py
     # Every pack web app comes under the central 375/768/1280 px check by discovery alone
     # (scripts/pack_viewport.py, .github/workflows/pack-viewport.yml)
     - scripts/tests/test_pack_viewport_discovery.py
