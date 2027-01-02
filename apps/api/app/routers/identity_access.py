@@ -237,6 +237,11 @@ COMPOSITE_SECTIONS: dict[str, dict[str, str]] = {
         "etag": "project:read",
         "generated_at": "project:read",
         "tz": "project:read",
+        # `include=` parts (services/command_center_page): each as its own endpoint permits it.
+        "apps": "code_task:read",
+        "ambient": "work_item:read",
+        "environment_blockers": "system:read",
+        "resources": "system:read",
     },
     "/v1/console/v2/overview": {
         "company": "project:read",

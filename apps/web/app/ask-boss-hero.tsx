@@ -31,6 +31,7 @@ import { notifyChanged } from "./changed";
 import { facetsOf } from "./template-brief";
 import { CRAFT, DETAILS, buildBrief } from "./template-details";
 import { DefaultAgentPicker } from "./default-agent-picker";
+import { useComposerShown } from "../lib/composer-shown";
 import { SplitAction } from "./split-action";
 import { HelpTip } from "./help-tip";
 import { askBossAction, runAgentActionAction } from "./actions";
@@ -1001,8 +1002,11 @@ export function DefaultWorkflowPicker({ projectId }: { projectId: string }) {
   // The default workflow is applied to new work (POST /v1/delivery-workflows/apply: workflow:publish).
   const applyGate = useGate("workflow:publish");
   const { stepUp } = useIdentity();
+  // Read once the composer can be seen (lib/composer-shown.ts), not for a closed disclosure.
+  const shown = useComposerShown();
 
   useEffect(() => {
+    if (!shown) return undefined;
     let alive = true;
     (async () => {
       try {
@@ -1013,7 +1017,7 @@ export function DefaultWorkflowPicker({ projectId }: { projectId: string }) {
       } catch { /* the hero still works without it */ }
     })();
     return () => { alive = false; };
-  }, [projectId]);
+  }, [projectId, shown]);
 
   const apply = async (key: string) => {
     if (!key) return;

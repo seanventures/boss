@@ -60,10 +60,13 @@ export type EnvironmentBanner = HostAdvice & { key?: string; since?: string; wai
 /** The Command Center's blockers: ONE banner per blocker, however many runs wait on it. Read
  *  again when the live stream says a blocker was raised or cleared (never on a timer while the
  *  stream is up; tests/polling-sites-only-go-down.test.ts). */
-export function useEnvironmentBlockers(projectId: string): EnvironmentBanner[] {
+/** The banners' read. `fed` (the Command Center's view carried them, `environment_blockers`):
+ *  no read of its own (console perf audit 2027-01-01). */
+export function useEnvironmentBlockers(projectId: string, fed?: { part: unknown } | null): EnvironmentBanner[] {
   const [blockers, setBlockers] = useState<EnvironmentBanner[]>([]);
-  const onScreen = useOnScreen();
+  const onScreen = useOnScreen() && !fed;
   const load = useCallback(async () => {
+    if (fed) return;
     try {
       const res = await fetch(`/api/environment-blockers?project_id=${encodeURIComponent(projectId)}`,
                               { cache: "no-store" });
@@ -73,13 +76,15 @@ export function useEnvironmentBlockers(projectId: string): EnvironmentBanner[] {
     } catch {
       /* a hint about the environment never breaks the page */
     }
-  }, [projectId]);
+  }, [projectId, fed]);
   useEffect(() => { void load(); }, [load]);
   useLiveRefetch(load, {
     sources: ["event"], enabled: onScreen,
     match: (row) => ENVIRONMENT_EVENT.test(String(row.event_type ?? "")),
   });
-  return blockers;
+  const part = fed?.part;
+  const fromView = React.useMemo(() => (Array.isArray(part) ? (part as EnvironmentBanner[]) : []), [part]);
+  return fed ? fromView : blockers;
 }
 
 /** The events that raise, clear or keep a blocker (environment_blockers, work_hold). */

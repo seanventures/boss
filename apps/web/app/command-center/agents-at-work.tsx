@@ -22,11 +22,15 @@ import "../agent-ops/agent-ops.css";
 
 export const AAW_POLL_MS = 20_000;
 
-export function useAmbientToday(projectId: string): ListView | null {
+/** The strip's read. `fed` (the Command Center's view carried it, `ambient`): no poll of its own,
+ *  the part is parsed instead, one read for the page (console perf audit 2027-01-01). */
+export function useAmbientToday(projectId: string, fed?: { part: unknown } | null): ListView | null {
   const live = useConsoleLive();
   const r = usePolledRead({ key: listPath(projectId, "all", 50), read: polled(listPath(projectId, "all", 50), parseList),
-                            pollMs: AAW_POLL_MS, paused: !live, enabled: !!projectId });
-  return r.data;
+                            pollMs: AAW_POLL_MS, paused: !live, enabled: !!projectId && !fed });
+  const part = fed?.part;
+  const fromView = React.useMemo(() => (part ? parseList(part) : null), [part]);
+  return fed ? fromView : r.data;
 }
 
 const sameDay = (iso: string | null, now: Date) => !!iso && new Date(iso).toDateString() === now.toDateString();

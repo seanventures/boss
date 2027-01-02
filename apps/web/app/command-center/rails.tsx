@@ -99,7 +99,7 @@ function TemplateCard({ idea, scope }: { idea: IdeaItem; scope: string }) {
   );
 }
 
-const GALLERY_PARAM = "templates";
+export const GALLERY_PARAM = "templates";
 
 /** ALL THE TEMPLATES ON THEIR OWN PAGE (independent test: "All 16" opened a cramped popover
  *  under the top bar). A page with a URL (`?templates=all`), Back and Escape close it, and a

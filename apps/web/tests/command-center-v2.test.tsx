@@ -35,6 +35,13 @@ const page = (initial: CommandCenterView | null, over: Record<string, unknown> =
 );
 const text = (sel: string) => $(sel)?.textContent ?? "";
 const tid = (id: string) => $(`[data-testid="${id}"]`);
+/** Ideas and connectors is a closed disclosure; its shelves read only once it is opened
+ *  (console perf audit 2027-01-01), so a test of the shelves opens it first. */
+async function openIdeas() {
+  const d = document.querySelector<HTMLDetailsElement>('[data-testid="cc-template-details"]')!;
+  await act(async () => { d.open = true; d.dispatchEvent(new Event("toggle")); });
+  await settle();
+}
 
 let fetchMock: ReturnType<typeof vi.fn>;
 function stubFetch(appsBody: Wire | null = apps()) {
@@ -358,6 +365,8 @@ describe("health", () => {
 describe("the shelves", () => {
   it("templates: one scrolling row of all sixteen with cover art; a card opens its page", async () => {
     await mount(page(V(view())));
+    expect(tid("cc-templates")).toBeNull();   // closed: nothing read, nothing drawn
+    await openIdeas();
     const cards = $$('[data-testid="cc-tpl"]');
     expect(cards.length).toBe(16);
     expect(cards[0].querySelector("svg")).not.toBeNull();
@@ -369,6 +378,7 @@ describe("the shelves", () => {
 
   it("All 16 opens the templates on their own page; Back closes it", async () => {
     await mount(page(V(view())));
+    await openIdeas();
     await click(tid("cc-templates-all"));
     expect(window.location.search).toContain("templates=all");
     expect($$('[data-testid="cc-gallery"] [data-testid="cc-tpl"]').length).toBe(16);
@@ -463,6 +473,7 @@ describe("re-test (independent tester)", () => {
     expect(tid("cc-next-go")).toBeNull();
     expect(tid("cc-compose-disclosure")?.hasAttribute("open")).toBe(true);
     expect(tid("cc-pulse")).toBeNull();
+    await openIdeas();
     expect(tid("cc-templates")).not.toBeNull();
     expect(tid("askboss-ideas")).toBeNull();   // never inline in the composer any more
   });

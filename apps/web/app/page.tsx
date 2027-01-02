@@ -149,7 +149,7 @@ import { fetchAiSreCapabilities } from "../lib/ai-sre";
 import { AiSreHome } from "./ai-sre-ui";
 import { FoundationsScreen, ComponentsScreen } from "./design-system-showcase";
 import { buildAgentRoster } from "../lib/roster";
-import { TZ_COOKIE, fetchCommandCenterApps, fetchCommandCenterView } from "../lib/command-center-view-server";
+import { TZ_COOKIE, fetchCommandCenterView } from "../lib/command-center-view-server";
 import { CommandCenter } from "./command-center-ui";
 import { BuildHome } from "./build-home";
 import { ReliabilityHome } from "./reliability-ui";
@@ -745,13 +745,12 @@ export default async function HomePage({ searchParams }: HomePageProps) {
     // from the view below (command-center spec §4.12), so the position holds a settled value
     // rather than a second request.
     Promise.resolve(null),
-    // The Command Center's ONE call (command-center spec §6.2), in this wave rather than after
-    // it: an await on its own is a round trip every other feed waits behind. The zone is the
-    // viewer's (the cookie the page writes), so the first paint's day is their day.
-    fetchCommandCenterView(activeProjectId, ccZone, undefined, needs("overview")),
-    // The Factory's apps for the hero's numbers and the shelf, in the same wave (cc v2).
-    fetchCommandCenterApps(activeProjectId, needs("overview")),
   ] as const);
+  // The Command Center's ONE call (command-center spec §6.2), STREAMED, never awaited here
+  // (console perf audit 2027-01-01): the page's first byte and the shell never wait for it. The
+  // promise goes to the client, which shows it when it lands (its apps part included: no second
+  // read of the Factory). The zone is the viewer's (the cookie the page writes).
+  const commandCenterSeed = fetchCommandCenterView(activeProjectId, ccZone, undefined, needs("overview"));
 
   const [workforceData, orgChartData] = await Promise.all([workforceP, orgChartP]);
 
@@ -937,7 +936,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   // page paid for them one after the other: reliability ~0.8s THEN ai-sre ~4.5s. Nothing
   // depends on the first, and /v1/ai-sre/capabilities is the slowest endpoint the console
   // calls, so serialising it was pure waste on every single render.
-  const [reliabilityFeed, aiSreFeed, , commandCenter, commandCenterApps] = await reliabilityWaveP;
+  const [reliabilityFeed, aiSreFeed] = await reliabilityWaveP;
   // Platform ops panels nested into existing Mission Control areas (no new nav).
   const [
     identityProvidersFeed,
@@ -1183,8 +1182,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
                            projectType={activeProject?.projectType} />
           <CommandCenter key={`${activeOrgId}:${activeProjectId}`} projectId={activeProjectId}
             orgId={activeOrgId} actor={activeActorId} viewer={activeActorId}
-            initial={null} initialWire={commandCenter.wire} initialError={commandCenter.error} tz={ccZone}
-            initialApps={commandCenterApps}
+            initial={null} initialWireP={commandCenterSeed} tz={ccZone}
             composer={
               <AskBossHero projectId={activeProjectId} actor={activeActorId}
                 orgId={activeOrgId} deploymentAvailable={true} layout="hero" />

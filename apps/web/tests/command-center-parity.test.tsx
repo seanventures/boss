@@ -8,10 +8,10 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import React from "react";
+import React, { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { $, $$, click, mount, unmount } from "./_helpers/live-render";
+import { $, $$, click, mount, settle, unmount } from "./_helpers/live-render";
 import { apps, failed, freshView, gate, mission, view } from "./_helpers/command-center-view-fixture";
 import { parseCommandCenterView, viewerZone } from "../lib/command-center-view";
 import { codeOnly } from "./_helpers/source";
@@ -46,6 +46,13 @@ async function show(w: Wire = busy(), firstRun = false) {
   );
 }
 const tid = (id: string) => $(`[data-testid="${id}"]`);
+/** Ideas and connectors is a closed disclosure; its shelves read only once it is opened
+ *  (console perf audit 2027-01-01), so a test of the shelves opens it first. */
+async function openIdeas() {
+  const d = document.querySelector<HTMLDetailsElement>('[data-testid="cc-template-details"]')!;
+  await act(async () => { d.open = true; d.dispatchEvent(new Event("toggle")); });
+  await settle();
+}
 const src = (p: string) => codeOnly(resolve(__dirname, "..", p));
 
 beforeEach(() => {
@@ -96,9 +103,9 @@ const ROWS: Row[] = [
     dom: async () => { await show(); expect(tid("askboss-agents-toggle")).not.toBeNull(); },
     covered: "apps/web/tests/command-center-picks-the-team.test.ts" },
   { row: 12, before: "Ideas (examples, research seeds, the 16 templates, See all grid)", now: "Ideas chip kept; the templates are a shelf; All 16 ↗ opens them on their own page", status: "Kept",
-    dom: async () => { await show(); await click(tid("askboss-examples")); expect(tid("askboss-ideas")).not.toBeNull(); await click(tid("cc-templates-all")); expect(tid("cc-gallery")).not.toBeNull(); } },
+    dom: async () => { await show(); await click(tid("askboss-examples")); expect(tid("askboss-ideas")).not.toBeNull(); await openIdeas(); await click(tid("cc-templates-all")); expect(tid("cc-gallery")).not.toBeNull(); } },
   { row: 13, before: "Template page at ?template=<slug> (deep link; Back closes it)", now: "The same page; a template card opens it", status: "Kept",
-    dom: async () => { await show(); await click($$('[data-testid="cc-tpl"]')[2]); expect(window.location.search).toContain("template="); expect(tid("askboss-sheet")).not.toBeNull(); } },
+    dom: async () => { await show(); await openIdeas(); await click($$('[data-testid="cc-tpl"]')[2]); expect(window.location.search).toContain("template="); expect(tid("askboss-sheet")).not.toBeNull(); } },
   { row: 14, before: "First run: help rows under the composer, Ideas inline", now: "Same, under the hero composer", status: "Kept",
     dom: async () => { await show(freshView(), true); expect($(".cc-help-rows")).not.toBeNull(); } },
   { row: 15, before: "The Floor: every agent in its team, with its state; You at the centre", now: "Your team: nine tiles of real faces; working glows, waiting on you wears amber", status: "Removed as asked, content moved",

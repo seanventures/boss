@@ -290,6 +290,14 @@ export function usePolled<T>(url: string | null, parse: (w: unknown) => T,
   // one cadence instead of re-reading what the server just sent.
   const seeded = useRef(seed?.initial ?? null);
   const seededEtag = useRef(seed?.etag ?? null);
+  // A LATE SEED (a streamed first paint, the Command Center's): while no url has been asked
+  // yet, the seed given now is the one the first url starts from.
+  const hadUrl = useRef(false);
+  if (url) hadUrl.current = true;
+  else if (!hadUrl.current && seed?.initial != null && seeded.current !== seed.initial) {
+    seeded.current = seed.initial;
+    seededEtag.current = seed.etag ?? null;
+  }
   const [data, setData] = useState<T | null>(seeded.current);
   const [error, setErrorState] = useState<string | null>(null);
   const [errorStatus, setErrorStatus] = useState<number | null>(null);
@@ -327,6 +335,9 @@ export function usePolled<T>(url: string | null, parse: (w: unknown) => T,
   useEffect(() => { if (shown) kick.current(); }, [shown]);
 
   useEffect(() => {
+    // No url yet (a caller still working out what to ask, the Command Center's zone): nothing
+    // is read and the seed waits for the first real url (its ETag makes that read a 304).
+    if (!url && seeded.current !== null) return undefined;
     // The seed belongs to the first url only: a later url starts empty, as it always did.
     const initial = seeded.current;
     seeded.current = null;

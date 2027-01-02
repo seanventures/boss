@@ -4,7 +4,7 @@
  * apps built, PRs ready to review, spent on builds — and the "Built by your team" shelf are
  * counted from these rows, so they are the Factory's numbers, never a second count.
  */
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { usePolled, type Polled } from "./factory-floor";
 
@@ -115,8 +115,20 @@ export function shelfOrder(apps: CcApp[], needOf: (a: CcApp) => AppNeed | null =
 export const APPS_POLL_MS = 15_000;
 
 /** The poll, seeded with the server's first paint (and its ETag) when there is one. */
-export function useCcApps(projectId: string, initial?: { wire: unknown; etag: string | null } | null): Polled<CcApp[]> {
+export function useCcApps(projectId: string, initial?: { wire: unknown; etag: string | null } | null,
+                          fed?: { part: unknown; refresh: () => void } | null): Polled<CcApp[]> {
   const [seed] = useState(() => (initial?.wire ? { initial: parseCcApps(initial.wire), etag: initial.etag } : undefined));
-  return usePolled(projectId ? `/v1/factory/apps?project_id=${encodeURIComponent(projectId)}` : null,
-                   parseCcApps, () => APPS_POLL_MS, seed);
+  // FED BY THE VIEW (the Command Center's `apps` part, console perf audit 2027-01-01): no poll
+  // of its own; the view's poll is the one read, and a refresh asks the view.
+  const own = usePolled(projectId && !fed ? `/v1/factory/apps?project_id=${encodeURIComponent(projectId)}` : null,
+                        parseCcApps, () => APPS_POLL_MS, seed);
+  const part = fed?.part;
+  const refresh = fed?.refresh;
+  const fromView = useMemo(() => (part ? parseCcApps(part) : null), [part]);
+  return useMemo<Polled<CcApp[]>>(() => (fed
+    ? { ...own, data: fromView ?? own.data, error: part === null ? "The Factory's apps could not be read." : null,
+        loading: false, refresh: refresh ?? own.refresh }
+    : own),
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `fed` is read through its parts
+  [!!fed, own, fromView, part, refresh]);
 }
