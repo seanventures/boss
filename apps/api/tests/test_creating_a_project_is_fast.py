@@ -100,10 +100,14 @@ def test_create_answers_within_its_budget_and_the_job_seeds_the_rest(engine, wor
         jobs = db.execute(text("SELECT status FROM jobs WHERE project_id = :p AND kind = :k"),
                           {"p": fast, "k": bootstrap.PROJECT_SEED_JOB}).scalars().all()
     assert jobs == ["queued"], jobs
-    # What a first run needs is there before the job runs: its agents, their skills, the
-    # delivery catalogue and the built-in MCP servers.
-    assert _rows(engine, SEEDED["roles"], fast) == _rows(engine, SEEDED["roles"], whole)
-    assert _rows(engine, SEEDED["role_skills"], fast) == _rows(engine, SEEDED["role_skills"], whole)
+    # What a first run needs is there before the job runs: the core pack's agents and their
+    # skills, the delivery catalogue and the built-in MCP servers.
+    roles = {r for (r,) in _rows(engine, SEEDED["roles"], fast)}
+    assert roles <= {r for (r,) in _rows(engine, SEEDED["roles"], whole)}
+    assert {"engineering_captain", "pm"} <= roles, roles
+    assert _rows(engine, SEEDED["role_skills"], fast) <= _rows(engine, SEEDED["role_skills"], whole)
+    assert _rows(engine, SEEDED["role_skills"], fast)
+    assert _rows(engine, SEEDED["mcp_servers"], fast)
     assert {k for k, _s in _rows(engine, SEEDED["workflows"], fast)} >= {
         "standard_product_delivery", "minor_feature"}
 

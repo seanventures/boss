@@ -436,7 +436,9 @@ def _seed_project_defaults(
         )
     if not later:
         _seed_connected(connection, settings, project_id, actor=actor)
-    _seed_shipped_cast(connection, settings, project_id, specpack=specpack, actor=actor)
+        # (Later, the shipped cast's archetypes and their grants: the roles a first run staffs
+        # were born with the core pack above.)
+        _seed_shipped_cast(connection, settings, project_id, specpack=specpack, actor=actor)
     seed_default_event_subscriptions(connection, project_id)
     FeatureCatalog(settings).seed_from_traceability(connection, project_id)
     if not later:
