@@ -6,6 +6,9 @@
 # Docker engine's memory the way worker_mem_limit.sh does and APPENDS to .env the cap of every
 # container that has none yet: db, build-services, egress, model-gateway, mcp-tools, kg-mcp, web,
 # db-test and the API. The worker's own line stays worker_mem_limit.sh's (run it first).
+# POSTGRES'S OWN MEMORY follows its cap the same way (perf/postgres-sizing): BOSS_PG_SHARED_BUFFERS,
+# _EFFECTIVE_CACHE_SIZE, _WORK_MEM, _MAINTENANCE_WORK_MEM and _MAX_CONNECTIONS (host_sizing.
+# postgres_settings), recorded, re-sized and kept exactly like the caps; compose's `db` reads them.
 #
 # BOSS'S CAPS FOLLOW DOCKER'S MEMORY (fix/memory-caps-follow-docker): the caps a helper writes
 # are recorded in ENV_FILE.mem-auto (worker_mem_limit.sh's boss_mem_auto_*). A cap whose value
@@ -30,7 +33,7 @@ _BOSS_HML_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/install/worker_mem_limit.sh
 . "$_BOSS_HML_DIR/worker_mem_limit.sh"
 BOSS_HOST_SIZING_PY="${BOSS_HOST_SIZING_PY:-$_BOSS_HML_DIR/../../engine/boss_engine/services/host_sizing.py}"
-BOSS_HOST_MEM_KEYS="BOSS_DB_MEM_LIMIT BOSS_WORKER_MEM_LIMIT BOSS_BUILD_SERVICES_MEM_LIMIT BOSS_EGRESS_MEM_LIMIT BOSS_MODEL_GATEWAY_MEM_LIMIT BOSS_MCP_TOOLS_MEM_LIMIT BOSS_KG_MCP_MEM_LIMIT BOSS_WEB_MEM_LIMIT BOSS_TEST_DB_MEM_LIMIT BOSS_API_MEM_LIMIT"
+BOSS_HOST_MEM_KEYS="BOSS_DB_MEM_LIMIT BOSS_WORKER_MEM_LIMIT BOSS_BUILD_SERVICES_MEM_LIMIT BOSS_EGRESS_MEM_LIMIT BOSS_MODEL_GATEWAY_MEM_LIMIT BOSS_MCP_TOOLS_MEM_LIMIT BOSS_KG_MCP_MEM_LIMIT BOSS_WEB_MEM_LIMIT BOSS_TEST_DB_MEM_LIMIT BOSS_API_MEM_LIMIT BOSS_PG_SHARED_BUFFERS BOSS_PG_EFFECTIVE_CACHE_SIZE BOSS_PG_WORK_MEM BOSS_PG_MAINTENANCE_WORK_MEM BOSS_PG_MAX_CONNECTIONS"
 
 _boss_hml_value_in() {  # ENV_FILE KEY: the last value, quotes and spaces stripped
   local raw
@@ -210,8 +213,9 @@ _boss_hml_cmp() {  # NEW OLD: "up" when NEW is the larger cap (0, no cap, is the
   if [[ "$n" -eq 0 ]] || { [[ "$o" -ne 0 ]] && [[ "$n" -gt "$o" ]]; }; then echo up; else echo down; fi
 }
 
-_boss_hml_mb() {  # a compose value written by the plan ("3072m", "0") in MB
-  local v="${1%m}"
+_boss_hml_mb() {  # a value written by the plan ("3072m", "512MB", "200", "0") in MB or a count
+  local v="${1%MB}"
+  v="${v%m}"
   [[ "$v" =~ ^[0-9]+$ ]] && echo "$v" || echo 0
 }
 

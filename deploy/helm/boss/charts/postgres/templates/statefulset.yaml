@@ -57,6 +57,14 @@ spec:
             - idle_in_transaction_session_timeout={{ .Values.idleInTransactionSessionTimeout }}
             - -c
             - max_connections={{ .Values.maxConnections }}
+            - -c
+            - shared_buffers={{ .Values.sharedBuffers }}
+            - -c
+            - effective_cache_size={{ .Values.effectiveCacheSize }}
+            - -c
+            - work_mem={{ .Values.workMem }}
+            - -c
+            - maintenance_work_mem={{ .Values.maintenanceWorkMem }}
           securityContext:
             seccompProfile:
               type: RuntimeDefault

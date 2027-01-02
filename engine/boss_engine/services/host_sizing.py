@@ -77,6 +77,75 @@ API_BUILD_MIN_MB = 3072
 WORKER_MIN_MB = 512
 WORKER_MAX_MB = 8192
 
+# ------------------------------------------------------------------------------------------ #
+# Postgres's own memory, from its cap (perf/postgres-sizing, 2027-01-01)
+# ------------------------------------------------------------------------------------------ #
+#
+# The laptop's Postgres ran with the server defaults (shared_buffers 128 MB) inside a 2 GB cap,
+# against 1.6 GB of knowledge-graph tables and 1.5 GB of events: every read went back to the
+# page cache or the disk (console performance audit, cause 9). Its settings now follow the
+# `db` cap of the profile (or the operator's cap), written to .env beside the caps by
+# scripts/install/host_mem_limits.sh and read by compose's `db` command and the Helm subchart.
+
+#: The .env key of each Postgres setting, in the order they are written.
+PG_KEYS: dict[str, str] = {
+    "shared_buffers": "BOSS_PG_SHARED_BUFFERS",
+    "effective_cache_size": "BOSS_PG_EFFECTIVE_CACHE_SIZE",
+    "work_mem": "BOSS_PG_WORK_MEM",
+    "maintenance_work_mem": "BOSS_PG_MAINTENANCE_WORK_MEM",
+    "max_connections": "BOSS_PG_MAX_CONNECTIONS",
+}
+#: max_connections per profile. db_sizing's demand: the API's budget (96 for several worker
+#: processes), the build runner's pool and ~25 for the rest; 32 GB hosts run more API workers.
+PG_MAX_CONNECTIONS = {"8": 200, "16": 200, "32": 300}
+#: The share of the db cap each memory setting takes. shared_buffers a quarter (Postgres's own
+#: guidance, and the page cache inside the same cgroup holds the rest); effective_cache_size is a
+#: planner hint only (buffers + page cache, three quarters); maintenance_work_mem a sixteenth
+#: (three autovacuum workers may each use it). work_mem: what is left after the buffers, over
+#: max_connections, as a power of two, so every connection sorting at once still fits.
+PG_SHARED_BUFFERS_SHARE = 0.25
+PG_EFFECTIVE_CACHE_SHARE = 0.75
+PG_MAINTENANCE_DIVISOR = 16
+PG_WORK_MEM_MB = (4, 64)
+PG_MAINTENANCE_MB = (64, 1024)
+
+
+def _pow2_floor(n: int) -> int:
+    out = 1
+    while out * 2 <= n:
+        out *= 2
+    return out
+
+
+def postgres_settings(db_mb: int, profile: str,
+                      kept: Optional[Mapping[str, object]] = None) -> dict[str, str]:
+    """Postgres's settings for a `db` cap of `db_mb` (0, no cap: the profile's cap) as
+    {setting: value}. `kept`: .env key or setting -> the operator's value, kept as it is."""
+    by_key = {v: k for k, v in PG_KEYS.items()}
+    mine: dict[str, str] = {}
+    for key, raw in (kept or {}).items():
+        name = by_key.get(str(key), str(key))
+        if name in PG_KEYS and str(raw).strip():
+            mine[name] = str(raw).strip()
+    mem = int(db_mb) if db_mb else PROFILES[profile]["db"]
+    try:
+        max_conn = max(1, int(mine.get("max_connections", "")))
+    except ValueError:
+        max_conn = PG_MAX_CONNECTIONS[profile]
+    shared = parse_mb(mine["shared_buffers"]) if "shared_buffers" in mine else None
+    shared = shared or max(128, int(mem * PG_SHARED_BUFFERS_SHARE))
+    cache = max(shared, int(mem * PG_EFFECTIVE_CACHE_SHARE))
+    low, high = PG_WORK_MEM_MB
+    work = min(high, max(low, _pow2_floor(max(1, (mem - shared) // max_conn))))
+    low, high = PG_MAINTENANCE_MB
+    maintenance = min(high, max(low, mem // PG_MAINTENANCE_DIVISOR))
+    out = {"shared_buffers": f"{shared}MB", "effective_cache_size": f"{cache}MB",
+           "work_mem": f"{work}MB", "maintenance_work_mem": f"{maintenance}MB",
+           "max_connections": str(PG_MAX_CONNECTIONS[profile])}
+    out.update(mine)
+    return out
+
+
 _VALUE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([kmgt]?)i?b?\s*$", re.IGNORECASE)
 
 
@@ -128,6 +197,7 @@ class Plan:
     fits_builds: bool = True
     notes: list[str] = field(default_factory=list)
     room_mb: int = 0                           # what the API and its builds can really use
+    postgres: dict[str, str] = field(default_factory=dict)  # setting -> value (postgres_settings)
 
     @property
     def api_mb(self) -> int:
@@ -136,6 +206,10 @@ class Plan:
     def env_lines(self) -> list[str]:
         return [f"{KEYS[name]}={value}m" if value else f"{KEYS[name]}=0"
                 for name, value in self.limits_mb.items()]
+
+    def postgres_lines(self) -> list[str]:
+        """Postgres's settings as .env lines (BOSS_PG_*), for compose's `db` command."""
+        return [f"{PG_KEYS[name]}={value}" for name, value in self.postgres.items()]
 
     def verdict(self) -> str:
         """One sentence a person reads at install and in the System Doctor."""
@@ -167,6 +241,7 @@ class Plan:
                 "headroom_mb": self.headroom_mb, "limits_mb": dict(self.limits_mb),
                 "kept": list(self.kept), "sum_mb": self.sum_mb, "fits_run": self.fits_run,
                 "fits_builds": self.fits_builds, "room_mb": self.room_mb, "notes": list(self.notes),
+                "postgres": dict(self.postgres),
                 "verdict": self.verdict()}
 
 
@@ -230,7 +305,8 @@ def plan(total_mb: float, *, kept: Optional[Mapping[str, object]] = None, dev: b
     plan_ = Plan(total_mb=total, profile=name, headroom_mb=head, limits_mb=limits,
                  kept=sorted(operator), counted=counted, sum_mb=total_sum,
                  fits_run=room >= API_RUN_MIN_MB, fits_builds=room >= API_BUILD_MIN_MB,
-                 notes=notes, room_mb=max(0, room))
+                 notes=notes, room_mb=max(0, room),
+                 postgres=postgres_settings(limits.get("db", 0), name, kept))
     return plan_
 
 
@@ -252,6 +328,18 @@ def _written(mb: int) -> str:
 
 def _profile_values(container: str) -> set[str]:
     return {_written(values[container]) for values in PROFILES.values() if container in values}
+
+
+def _pg_profile_values(key: str) -> set[str]:
+    """Every value a profile writes for a Postgres key (BOSS's, on an install before the record)."""
+    name = {v: k for k, v in PG_KEYS.items()}[key]
+    return {postgres_settings(values["db"], profile)[name] for profile, values in PROFILES.items()}
+
+
+def _same(key: str, old: str, new: str) -> bool:
+    if key in PG_KEYS.values():
+        return old.strip().lower() == new.strip().lower()
+    return parse_mb(old) == parse_mb(new)
 
 
 def _api_was_planned(api: str, others_migrated: bool) -> bool:
@@ -280,15 +368,17 @@ def resize(total_mb: float, *, auto: Mapping[str, str], legacy: Mapping[str, str
         container = by_key.get(key)
         if container and container != "api" and value.strip() in _profile_values(container):
             migrated.add(key)
+        elif key in PG_KEYS.values() and value.strip() in _pg_profile_values(key):
+            migrated.add(key)
     api_key = KEYS["api"]
     if api_key in legacy:
-        others = [k for k in legacy if k != api_key]
+        others = [k for k in legacy if k != api_key and k in KEYS.values()]
         if _api_was_planned(legacy[api_key], all(k in migrated for k in others)):
             migrated.add(api_key)
     hand = {k: v for k, v in current.items() if k not in auto and k not in migrated}
     got = plan(total_mb, kept=hand, dev=dev, monitoring=monitoring, secret_store=secret_store)
     out: list[tuple[str, str, str, str]] = []
-    for line in got.env_lines():
+    for line in got.env_lines() + got.postgres_lines():
         key, _, new = line.partition("=")
         old = current.get(key, "")
         if key in hand:
@@ -299,7 +389,7 @@ def resize(total_mb: float, *, auto: Mapping[str, str], legacy: Mapping[str, str
             continue
         if key not in auto and key not in migrated:
             out.append((key, new, "", "new"))
-        elif parse_mb(old) != parse_mb(new):
+        elif not _same(key, old, new):
             out.append((key, new, old, "resize"))
         elif key in migrated:
             out.append((key, old, old, "mark"))
@@ -351,7 +441,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     got = plan(args.docker_mb, kept=_kept_from(args.kept), dev=args.dev,
                monitoring=not args.no_monitoring, secret_store=args.secret_store)
     if args.cmd == "env":
-        for line in got.env_lines():
+        for line in got.env_lines() + got.postgres_lines():
             print(line)
     else:
         print(("ok" if got.fits_builds else "run-only" if got.fits_run else "too-small")

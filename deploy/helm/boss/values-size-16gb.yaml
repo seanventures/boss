@@ -87,11 +87,16 @@ pdb:
   worker:
     enabled: false
 postgres:
+  effectiveCacheSize: 1920MB
+  maintenanceWorkMem: 160MB
+  maxConnections: 200
   resources:
     limits:
       memory: 2560Mi
     requests:
       memory: 1280Mi
+  sharedBuffers: 640MB
+  workMem: 8MB
 worker:
   replicaCount: 1
   resources:
