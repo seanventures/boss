@@ -64,6 +64,86 @@ def _phases(stats: pstats.Stats) -> dict[str, float]:
     return out
 
 
+#: Each seeding step, wrapped where bootstrap finds it: (module, attribute) or (module, class, method).
+STEPS = (
+    ("boss_engine.services.members", "MemberDirectoryService", "seed_default_members"),
+    ("boss_engine.services.specpack", "SpecPackService", "install_pack"),
+    ("boss_engine.services.specpack", "SpecPackService", "install_default_agent_modules"),
+    ("boss_engine.services.workflow_catalogue", "seed"),
+    ("boss_engine.services.entitlements", "EntitlementBrokerService", "seed_default_sources"),
+    ("boss_engine.services.entitlements", "EntitlementBrokerService", "list_skills"),
+    ("boss_engine.bootstrap", "seed_system_skills"),
+    ("boss_engine.services.skill_definitions", "drop_unrunnable_grants"),
+    ("boss_engine.services.skill_definitions", "sync_role_skills"),
+    ("boss_engine.services.toolchain_registry", "ToolchainRegistryService", "seed_sources"),
+    ("boss_engine.services.meeting_service", "seed_roles"),
+    ("boss_engine.bootstrap", "ensure_mcp_server"),
+    ("boss_engine.services.connector_catalog", "sync_project"),
+    ("boss_engine.services.agents", "sync_role_mcp"),
+    ("boss_engine.services.shipped_cast", "sync_project"),
+    ("boss_engine.bootstrap", "seed_default_event_subscriptions"),
+    ("boss_engine.services.feature_catalog", "FeatureCatalog", "seed_from_traceability"),
+    ("boss_engine.bootstrap", "seed_specpack_workflows"),
+    ("boss_engine.services.agent_studio", "AgentStudioService", "seed_catalog"),
+    ("boss_engine.services.agent_templates", "map_agents"),
+    ("boss_engine.services.work_orchestration", "WorkOrchestrationService", "seed_defaults"),
+    ("boss_engine.services.agent_bus", "A2AService", "create_channel"),
+    ("boss_engine.services.org_models", "sync_for"),
+    ("boss_engine.identity.captain_authority", "ensure_for_project"),
+)
+
+
+def _wrap_steps(monkeypatch, counter):
+    import importlib
+
+    took: dict[str, list] = {}
+
+    def wrap(label, fn):
+        def inner(*a, **k):
+            n0, t0 = counter["n"], time.perf_counter()
+            try:
+                return fn(*a, **k)
+            finally:
+                got = took.setdefault(label, [0.0, 0])
+                got[0] += time.perf_counter() - t0
+                got[1] += counter["n"] - n0
+        return inner
+
+    for target in STEPS:
+        module = importlib.import_module(target[0])
+        owner = getattr(module, target[1]) if len(target) == 3 else module
+        name = target[-1]
+        label = ".".join(target[1:])
+        monkeypatch.setattr(owner, name, wrap(label, getattr(owner, name)))
+    return took
+
+
+def test_making_a_project_steps(engine, record_property, monkeypatch):
+    """Time and SQL statements per seeding step (no profiler overhead)."""
+    world = IdentityWorld.create(engine)
+    settings = get_settings()
+    counter = {"n": 0}
+
+    def count(*_a, **_k):
+        counter["n"] += 1
+
+    event.listen(engine, "before_cursor_execute", count)
+    took = _wrap_steps(monkeypatch, counter)
+    started = time.perf_counter()
+    try:
+        with engine.begin() as db:
+            bootstrap.create_project(
+                db, settings, org_id=world.org, name=f"Seed steps {uuid.uuid4().hex[:6]}",
+                actor="test", entitlements=EntitlementBrokerService(settings),
+                members=MemberDirectoryService(settings), specpack=SpecPackService(settings))
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+    record_property("create_project_plain_s", round(time.perf_counter() - started, 3))
+    record_property("create_project_plain_statements", counter["n"])
+    for label, (secs, n) in sorted(took.items(), key=lambda kv: -kv[1][0]):
+        record_property(f"step_{label}", f"{secs:.3f}s/{n}")
+
+
 def test_making_a_project_profile(engine, record_property):
     world = IdentityWorld.create(engine)
     settings = get_settings()
