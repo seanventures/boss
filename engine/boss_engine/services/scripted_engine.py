@@ -99,6 +99,21 @@ def register_stage_script(stage: str, script: Callable[[str, set], str]) -> None
         raise ValueError("a stage script needs a stage name")
     STAGE_SCRIPTS[key] = script
 
+
+#: CHAT SCRIPTS OTHER MODULES OWN: marker -> ``script(prompt, faults) -> reply``. The chat half of
+#: STAGE_SCRIPTS: an agent that speaks through a chat adapter (a meeting seat, the PRD author's
+#: turn in services/prd_iteration.py) rather than a coding session registers its scripted answer
+#: beside its prompt, keyed on a marker line its prompt always carries, so ScriptedChatAdapter
+#: plays it with no model, no spend and the same kernel path as a real engine.
+CHAT_SCRIPTS: dict[str, Callable[[str, set], str]] = {}
+
+
+def register_chat_script(marker: str, script: Callable[[str, set], str]) -> None:
+    key = str(marker or "").strip()
+    if not key:
+        raise ValueError("a chat script needs the marker its prompt carries")
+    CHAT_SCRIPTS[key] = script
+
 _DESIGN = (
     "=== STANDARDS ===\n- ESM, Node >= 20, no dependencies; tests under node --test.\n"
     "=== SPEC ===\n- slug(text) lowercases, joins words with single hyphens and trims them.\n"
@@ -779,7 +794,8 @@ class ScriptedChatAdapter:
 
     def create_text_response(self, prompt: str, system: str = "",
                              model: Optional[str] = None, *,
-                             system_prompt: Optional[str] = None) -> tuple[str, str, dict[str, Any]]:
+                             system_prompt: Optional[str] = None,
+                             **_kwargs: Any) -> tuple[str, str, dict[str, Any]]:
         # THE ENGINE CONTRACT'S TEXT CALL is `create_text_response(prompt, system_prompt=...)`
         # (kernel.TextEngine, every meeting seat): accepted under both names.
         system = system_prompt if system_prompt is not None else system
@@ -793,6 +809,14 @@ class ScriptedChatAdapter:
             return (f"scripted-{uuid.uuid4().hex[:12]}", said,
                     {"model": MODEL, "input_tokens": len(prompt or "") // 4,
                      "output_tokens": len(said) // 4, "cost_usd_micros": 0})
+        for marker, script in CHAT_SCRIPTS.items():
+            if marker in (prompt or ""):
+                # A REGISTERED CHAT SCRIPT (register_chat_script): its owner's scripted answer.
+                text = script(prompt or "", _flags("BOSS_SCRIPTED_FAULTS"))
+                return (f"scripted-{uuid.uuid4().hex[:12]}", text,
+                        {"model": MODEL, "input_tokens": len(prompt or "") // 4,
+                         "output_tokens": len(text) // 4, "prompt_tokens": len(prompt or "") // 4,
+                         "completion_tokens": len(text) // 4, "cost_usd_micros": 0})
         if "OPERATION VIGIL" in (prompt or ""):
             # OPERATION VIGIL's agents (vigil/agents.py): the validator, the root-cause agent
             # and the health-skill author, played deterministically beside their code.

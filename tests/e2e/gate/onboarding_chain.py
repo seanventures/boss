@@ -1549,12 +1549,19 @@ def journey(args: argparse.Namespace, work: Path, out: Path) -> int:
             Chain.step5 = _step5  # type: ignore[attr-defined]
             Chain.step6 = _step6  # type: ignore[attr-defined]
             steps = {s.strip() for s in args.steps.split(",") if s.strip()}
-            # Step 6 rides with step 5 (the gate script's default step list predates it).
+            # Steps 6 and 7 ride with step 5 (the gate script's default step list predates them).
             if "5" in steps:
-                steps.add("6")
+                steps.update({"6", "7"})
             for n in ("1", "2", "3", "4", "5", "6"):
                 if n in steps:
                     getattr(chain, f"step{n}")()
+            # Step 7, a PRD talked through and approved by version (prd_iteration_step.py):
+            # last, because its approval starts a build of its own.
+            if "7" in steps:
+                from prd_iteration_step import step7
+
+                step7(chain, row=row, need=need, fail=CheckFailed, project=PROJECT,
+                      timeout=RUN_TIMEOUT_S)
     finally:
         if stack is not None:
             stack.down()
@@ -1569,7 +1576,7 @@ def main() -> int:
     global LOG
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
-    ap.add_argument("--steps", default=os.environ.get("BOSS_ONBOARDING_STEPS") or "1,2,3,4,5,6")
+    ap.add_argument("--steps", default=os.environ.get("BOSS_ONBOARDING_STEPS") or "1,2,3,4,5,6,7")
     ap.add_argument("--known", action="append", default=[])
     ap.add_argument("--faults", default="unrequested_edit,loosen_cors")
     args = ap.parse_args()

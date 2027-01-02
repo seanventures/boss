@@ -184,6 +184,8 @@ P0:
     # Small-host sizing and cleanup (Phase 0b-B): every container's cap from the host's memory,
     # summing with headroom; leftovers cleaned with a dry run, never a live one; disk pressure
     - engine/tests/test_host_memory_is_sized_for_every_container.py
+    # ...and the caps BOSS wrote follow Docker's memory when it changes; hand-set caps stay
+    - engine/tests/test_memory_caps_follow_docker.py
     - engine/tests/test_leftovers_are_cleaned_never_a_live_one.py
     # The Phase 0 soak gate's own judge (tests/soak/soak.py): an OOM kill, an API worker
     # restart, a lost build, an orphan left behind or one critical memory reading each fail it,
@@ -318,6 +320,8 @@ P0:
     - scripts/e2e-gate.sh core
     # "Onboard a config file" end to end (bad file, corrected file, cancel, unsafe file) on the
     # real API, worker and sealed sandbox: every class the eight laptop runs found (#436-#446).
+    # Step 7 (prd_iteration_step.py): a PRD question answered, Request changes redrafted to v2,
+    # v1 and v2 compared, and v2 approved with the build carrying exactly its text.
     - scripts/e2e-gate.sh onboarding_chain
     # A realistic multi-package app (Next.js web, a Node API on Postgres with migrations and seed
     # data, a root boss.preview.command, Playwright) through a full governed build on the scripted
@@ -329,6 +333,8 @@ P0:
 
 P1:
   engine:
+    # Connect Claude: paste your token — shape verdict, cheap auth check, nothing stored on a refusal
+    - engine/tests/test_claude_token_paste.py
     # The reference deployments (Phase 6, docs/deploy/): sizing from host_sizing.py, the Helm chart
     # covers every compose service with Secret references only, the air-gap scripts make no
     # outbound call, install.sh's preloaded mode. Also run by CI's deploy job, with helm.
@@ -532,6 +538,9 @@ P1:
     - packs/case-management/tests/investigator/test_case_investigator_graph.py
     - packs/case-management/tests/investigator/test_case_investigator_api.py
     - packs/case-management/tests/investigator/test_case_investigator_vigil_tasks.py
+    # PRD iteration: the author agent redrafts from the discussion on the scripted engine, asks
+    # one question when a request is ambiguous, the version chain, the diff and the approval pin
+    - engine/tests/test_a_prd_is_redrafted_from_the_discussion.py
     # Pack ops schema (Phase 5): the Case Management ops and every template validate under
     # boss-pack-ops/v1, archetypes only, broken references named, dashboards + rules rendered
     - engine/tests/packs/test_pack_ops_schema.py
@@ -543,6 +552,8 @@ P1:
     # answers each point by name, the minutes and the PRD say what came from them, then the PRD
     # decision builds onto the app; "Run it" never waits; a second instance reads the first
     - apps/api/tests/test_a_person_takes_part_in_the_panel.py
+    # Connect Claude: paste your token — vault only, scrubbed, readiness flips, expired, two instances
+    - apps/api/tests/test_a_pasted_claude_token_connects_the_model.py
     # The build conversation over HTTP: a question answered through the one agent turn, guidance
     # acknowledged with the plan (and through POST …/steer), a finished build refused with the
     # retry, and a second API process reading the thread the first wrote
@@ -597,10 +608,15 @@ P1:
     # Solution Packs over HTTP (G1): install/upgrade/uninstall with retention, the reported
     # merge conflict, tamper refusal, owner/admin-only writes, and the audit trail
     - apps/api/tests/test_solution_packs_api.py
+    # PRD iteration over HTTP: the thread, Request changes -> redraft, versions, the diff,
+    # approve-pins-version, and a turn run by a second instance read back by the first
+    - apps/api/tests/test_a_prd_is_discussed_redrafted_and_approved_by_version.py
   web:
     # The person takes part in a panel: speaker bubbles, the input box and its chips, Continue,
     # "Discuss with me" / "Run it" (meeting-discussion.tsx)
     - apps/web/tests/a-person-takes-part-in-the-panel.test.tsx
+    # Connect Claude: paste your token — masked field, states, works at 375/768/1280 px
+    - apps/web/tests/a-claude-token-is-pasted-once-and-never-shown.test.tsx
     # The build chat on the running-build screen: thinking…, the answer's files into the code
     # browser, Ask and Guide, no guidance once the build ended
     - apps/web/tests/the-build-chat-answers-while-it-builds.test.tsx
@@ -644,6 +660,8 @@ P1:
     - apps/web/tests/factory-app-menu-links-to-its-alerts.test.tsx
     # Pre-work cost estimates (G10): the start card's "Estimated: $low–$high" line
     - apps/web/tests/start-card-estimate-range.test.ts
+    # PRD iteration on the card: Update PRD sent once, BOSS writing, the new version, Compare
+    - apps/web/tests/a-prd-is-discussed-and-redrafted-on-its-card.test.tsx
   # The rest of the worker suite (R3): job slots on a small host drain, never kill; the
   # stall clock, the ticks, the runtime ceiling, completion acks, credentials
   worker:

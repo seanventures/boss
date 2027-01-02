@@ -72,6 +72,10 @@ const OPS: Record<string, Op> = {
   // Add model › Subscription › Sign in (BOSSAPP-769): the provider's own login runs on the BOSS
   // server. Start answers the session (URL + one-time code); a pasted-back code goes to the
   // provider's CLI, never stored; Cancel kills the login.
+  // Models › Connect Claude: paste your token. The token travels in the body to the API, which
+  // checks it and stores it in the vault only; Remove forgets it.
+  claude_token: { method: "POST", path: () => "/v1/setup/claude-token" },
+  claude_token_remove: { method: "DELETE", path: () => "/v1/setup/claude-token", query: ["project_id"] },
   sign_in_start: { method: "POST", path: () => "/v1/setup/sign-in" },
   sign_in_code: { method: "POST", path: (b) => `/v1/setup/sign-in/${enc(b.sign_in_id)}/code`,
                   pathOnly: ["sign_in_id"] },

@@ -1543,6 +1543,9 @@ def _build(connection: Connection, settings: Any, project_id: str, *,
         # Which credential Claude Code runs on, and the operator's order (subscription first or
         # API key first) — never a secret, only which kind is active (claude_credential.describe).
         "claude_credential": _claude_credential(connection, settings, project_id),
+        # Setup › Models › Connect Claude: paste your token (claude_token_paste.status): its
+        # state, origin and expiry — a reference's metadata, never the value.
+        "claude_token": _claude_token(connection, project_id),
         "generated_at": now.isoformat(),
     }
 
@@ -1671,6 +1674,16 @@ def build_speed(connection: Connection, settings: Any, project_id: str) -> dict[
             "asks": dict(project_settings.BUILD_SPEED_PARALLELISM),
             "source": "project" if "build_speed" in chosen else "default",
             "permission": "settings:update"}
+
+
+def _claude_token(connection: Connection, project_id: str) -> Optional[dict[str, Any]]:
+    try:
+        from .claude_token_paste import status
+
+        with connection.begin_nested():
+            return status(connection, project_id)
+    except Exception:  # noqa: BLE001 — the rest of Setup still renders
+        return None
 
 
 def _routing(connection: Connection, settings: Any, project_id: str) -> Optional[dict[str, Any]]:

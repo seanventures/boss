@@ -235,6 +235,78 @@ def plan(total_mb: float, *, kept: Optional[Mapping[str, object]] = None, dev: b
 
 
 # ------------------------------------------------------------------------------------------ #
+# auto caps follow Docker's memory (fix/memory-caps-follow-docker, 2027-01-01)
+# ------------------------------------------------------------------------------------------ #
+#
+# A student raised Docker Desktop's memory after the install and BOSS kept the old caps: every
+# line the installer had appended to .env read as the operator's own. The helpers now record the
+# caps THEY write (host_mem_limits.sh keeps a list next to .env, no secret in it); a cap whose
+# value is still the recorded one is BOSS's and follows Docker's memory on every start, upgrade
+# and install. A cap edited by hand no longer matches the record and is kept as it is.
+#
+# Installs from before the record: a cap equal to what a profile writes is BOSS's (the migration).
+
+def _written(mb: int) -> str:
+    return f"{mb}m" if mb else "0"
+
+
+def _profile_values(container: str) -> set[str]:
+    return {_written(values[container]) for values in PROFILES.values() if container in values}
+
+
+def _api_was_planned(api: str, others_migrated: bool) -> bool:
+    """An older install's API cap: the plan wrote "the rest" as `<N>m`, beside caps that are all
+    the profile's. Any share is possible, so the form and its neighbours decide: an explicit 0
+    (no cap), a hand-written form ("4g") or a set with a hand-set cap beside it stays the
+    operator's (capping differently could stop builds that run today)."""
+    target = parse_mb(api)
+    return bool(target) and _written(target or 0) == api.strip() and others_migrated
+
+
+def resize(total_mb: float, *, auto: Mapping[str, str], legacy: Mapping[str, str],
+           kept: Mapping[str, str], dev: bool = False, monitoring: bool = True,
+           secret_store: bool = False) -> list[tuple[str, str, str, str]]:
+    """What .env needs for Docker's `total_mb` now: (key, new, old, kind) per line to write.
+
+    `auto`: caps BOSS wrote (their value is still the recorded one); `legacy`: caps in .env with
+    no record (an install from before it); `kept`: the operator's (hand-set, or exported).
+    kind: "new" (no line yet), "resize" (BOSS's cap, changed to fit Docker now), "mark" (a legacy
+    cap found to be BOSS's and unchanged: only recorded), "kept" (a legacy cap that is the
+    operator's: named, never written)."""
+    current = {**legacy, **auto, **kept}
+    migrated: set[str] = set()
+    by_key = {v: k for k, v in KEYS.items()}
+    for key, value in legacy.items():
+        container = by_key.get(key)
+        if container and container != "api" and value.strip() in _profile_values(container):
+            migrated.add(key)
+    api_key = KEYS["api"]
+    if api_key in legacy:
+        others = [k for k in legacy if k != api_key]
+        if _api_was_planned(legacy[api_key], all(k in migrated for k in others)):
+            migrated.add(api_key)
+    hand = {k: v for k, v in current.items() if k not in auto and k not in migrated}
+    got = plan(total_mb, kept=hand, dev=dev, monitoring=monitoring, secret_store=secret_store)
+    out: list[tuple[str, str, str, str]] = []
+    for line in got.env_lines():
+        key, _, new = line.partition("=")
+        old = current.get(key, "")
+        if key in hand:
+            # The operator's: never changed. One exported with no line in .env yet is written as
+            # it is ("new"; the helper skips a key .env already holds, and names it kept).
+            out.append((key, hand[key], hand[key], "kept") if key in legacy
+                       else (key, hand[key], "", "new"))
+            continue
+        if key not in auto and key not in migrated:
+            out.append((key, new, "", "new"))
+        elif parse_mb(old) != parse_mb(new):
+            out.append((key, new, old, "resize"))
+        elif key in migrated:
+            out.append((key, old, old, "mark"))
+    return out
+
+
+# ------------------------------------------------------------------------------------------ #
 # the command line (scripts/install/host_mem_limits.sh, worker_mem_limit.sh)
 # ------------------------------------------------------------------------------------------ #
 
@@ -250,7 +322,7 @@ def _kept_from(pairs: list[str]) -> dict[str, str]:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for cmd in ("env", "verdict", "worker"):
+    for cmd in ("env", "verdict", "worker", "resize"):
         p = sub.add_parser(cmd)
         p.add_argument("--docker-mb", type=float, required=True)
         p.add_argument("--kept", action="append", default=[],
@@ -258,11 +330,23 @@ def main(argv: Optional[list[str]] = None) -> int:
         p.add_argument("--dev", action="store_true")
         p.add_argument("--no-monitoring", action="store_true")
         p.add_argument("--secret-store", action="store_true")
+        if cmd == "resize":
+            p.add_argument("--auto", action="append", default=[],
+                           help="KEY=VALUE BOSS wrote (still the recorded value)")
+            p.add_argument("--legacy", action="append", default=[],
+                           help="KEY=VALUE in .env with no record (an older install)")
     args = parser.parse_args(argv)
     if args.docker_mb <= 0:
         return 2
     if args.cmd == "worker":
         print(f"{worker_mb(args.docker_mb)}m")
+        return 0
+    if args.cmd == "resize":
+        for key, new, old, kind in resize(
+                args.docker_mb, auto=_kept_from(args.auto), legacy=_kept_from(args.legacy),
+                kept=_kept_from(args.kept), dev=args.dev, monitoring=not args.no_monitoring,
+                secret_store=args.secret_store):
+            print(f"{key}|{new}|{old}|{kind}")
         return 0
     got = plan(args.docker_mb, kept=_kept_from(args.kept), dev=args.dev,
                monitoring=not args.no_monitoring, secret_store=args.secret_store)
