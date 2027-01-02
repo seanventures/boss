@@ -91,6 +91,9 @@ MAX_ITEMS_PER_SURFACE = 300
 PERSON_GRACE_MINUTES = 30
 #: A model connection's re-checks that may die on BOSS's side before it is a person's item.
 PROOF_REPEATS = 3
+#: A run a person is working (they pressed Try again or Skip on one of its steps) is theirs
+#: for PERSON_GRACE_MINUTES: BOSS does not retry under their hands (WorkflowRuns.held).
+BY_ITS_PERSON = "its person"
 #: Who owns failures: the Shepherd, BOSS's agent for work that stopped moving (stuck_work).
 AGENT = "Shepherd"
 ACTOR = "agent:shepherd"
@@ -165,6 +168,17 @@ class Said:
     by: str = ""
     decision_id: Optional[str] = None
     reason: str = ""
+
+
+class Moved(Exception):
+    """THE FAILURE BOSS JUDGED IS NOT THERE ANY MORE. The loop reads every failed item first and
+    acts on each later, outside that read; by then a person may have skipped the step, retried
+    it, or stopped the run. Acting on the stale read would undo them (core-smoke, 2027-01-02:
+    the operator skipped a failed step, the run went on, and BOSS's retry of the failure it had
+    read a moment before un-skipped the step and dead-lettered the run again). An attempt
+    re-checks, in its own transaction, that the item is still the failure it judged, and raises
+    this when it is not: nothing was done, no attempt is counted, and the next tick judges the
+    item as it is then."""
 
 
 class NeedsPerson(Exception):
@@ -730,6 +744,34 @@ class WorkflowRuns(Surface):
         if card:
             return Said(NEEDS_PERSON, "Its own card asks you what to do.", by="its card",
                         decision_id=str(card), reason="It is waiting on your answer on its card.")
+        return self._a_person_is_on_it(c, item)
+
+    @staticmethod
+    def _a_person_is_on_it(c, item) -> Optional[Said]:
+        """A PERSON WORKING THE RUN OWNS IT. They pressed Try again or Skip on one of its steps
+        within PERSON_GRACE_MINUTES: their next press is theirs to make, and a BOSS retry in
+        between would be refused under them ("'probe' is leased") or undo what they chose."""
+        from .agent_identity import is_person
+
+        acts = c.execute(text(
+            "SELECT actor, event_type, data->>'step_id' AS step_id, created_at FROM events "
+            "WHERE project_id = :p AND entity_type = 'workflow_run' AND entity_id = :r "
+            "AND event_type IN ('workflow.step_retried', 'workflow.step_skipped') "
+            "AND actor <> :me AND created_at > now() - make_interval(mins => :g) "
+            "ORDER BY created_at DESC LIMIT 5"),
+            {"p": item.project_id, "r": item.id, "me": ACTOR, "g": PERSON_GRACE_MINUTES}
+        ).mappings().all()
+        for act in acts:
+            if not is_person(act["actor"], c, item.project_id):
+                continue
+            did = "skipped" if act["event_type"] == "workflow.step_skipped" else "retried"
+            at = _aware(act["created_at"])
+            until = at + timedelta(minutes=PERSON_GRACE_MINUTES) if at else None
+            return Said(FIXING, (f"A person is working on this run: they {did} "
+                                 f"'{act['step_id'] or 'a step'}'"
+                                 + (f" at {at:%H:%M} UTC; BOSS takes it back if it is still "
+                                    f"failed at {until:%H:%M} UTC." if at and until else ".")),
+                        by=BY_ITS_PERSON)
         return None
 
     def classify(self, c, item):
@@ -780,7 +822,7 @@ class WorkflowRuns(Surface):
         if remedy is not None:
             return renewed + remedy
         return renewed + self._retry(engine, item.project_id, item.id, item.hints.get("step_id"),
-                                     actor=ACTOR, note=note)
+                                     actor=ACTOR, note=note, judged=item)
 
     def _remedy(self, engine, settings, jobs, item, note) -> Optional[str]:
         """A step whose failure an agent can diagnose and FIX (not just re-run): a contract test's
@@ -817,7 +859,7 @@ class WorkflowRuns(Surface):
             names = ", ".join(d["name"] for d in plan["drop"])
             why = plan["drop"][0]["reason"]
             self._retry(engine, item.project_id, item.id, step_id, actor=ACTOR,
-                        note=f"BOSS dropped {names}: {why}")
+                        note=f"BOSS dropped {names}: {why}", judged=item)
             return f"dropped the case it can never pass ({names}) with the reason, and is " \
                    f"running '{step_id}' again"
         build = _workflow_build(engine, item.project_id, item.id)
@@ -836,7 +878,7 @@ class WorkflowRuns(Surface):
                 f"'{step_id}' runs again after it")
 
     @staticmethod
-    def _retry(engine, project_id, run_id, step_id, *, actor, note):
+    def _retry(engine, project_id, run_id, step_id, *, actor, note, judged: Optional[Item] = None):
         from . import workflows
 
         if not step_id:
@@ -845,6 +887,8 @@ class WorkflowRuns(Surface):
                               exit="workflow_step_unknown")
         try:
             with engine.begin() as c:
+                if judged is not None:
+                    WorkflowRuns._still_as_judged(c, judged, str(step_id))
                 workflows.retry_failed_step(c, project_id=str(project_id), run_id=str(run_id),
                                             step_id=str(step_id), actor=actor, note=note[:900])
         except workflows.WorkflowError as refused:
@@ -856,6 +900,25 @@ class WorkflowRuns(Surface):
                                   exit="workflow_retry_consent") from None
             raise
         return f"running its '{step_id}' step again"
+
+    @staticmethod
+    def _still_as_judged(c, item: Item, step_id: str) -> None:
+        """Under the run's lock (taken first, as every run operation takes it), in the retry's
+        own transaction: the run is still the failure BOSS read (same status, not touched since)
+        and its step is still failed. Otherwise `Moved` — see there."""
+        run = c.execute(text("SELECT status, updated_at FROM workflow_runs WHERE id = :r "
+                             "FOR UPDATE"), {"r": item.id}).mappings().first()
+        if run is None or run["status"] not in ("failed", "deadlettered"):
+            raise Moved(f"the run is {run['status'] if run else 'gone'} now")
+        judged_at, now_at = _aware(item.failed_at), _aware(run["updated_at"])
+        if judged_at is not None and now_at is not None and now_at != judged_at:
+            raise Moved("the run changed after BOSS read its failure")
+        step = c.execute(text(
+            "SELECT status FROM workflow_step_runs WHERE workflow_run_id = :r AND step_id = :s "
+            "ORDER BY created_at DESC, iteration DESC LIMIT 1"), {"r": item.id, "s": step_id}
+        ).scalar()
+        if step not in ("failed", "deadlettered"):
+            raise Moved(f"its '{step_id}' step is {step or 'gone'} now")
 
     def person_retry(self, engine, settings, jobs, ref, actor):
         return self._retry(engine, ref.get("project_id"), ref["id"],
@@ -2003,6 +2066,8 @@ def _own(engine: Any, settings: Any, jobs: Any, surface: Surface, item: Item, no
             if said.state == FIXING and row and row.get("owned_by") == "failure_owner" and \
                     int(row.get("attempts") or 0) > 0:
                 words = fixing_words(int(row["attempts"]), said.words)
+            elif said.state == FIXING and said.by == BY_ITS_PERSON:
+                words = said.words              # a person is on it, not BOSS
             elif said.state == FIXING:
                 words = f"BOSS is fixing this: {said.words}."
             _write(c, item, state=said.state, words=words, by=said.by,
@@ -2091,6 +2156,9 @@ def _own(engine: Any, settings: Any, jobs: Any, surface: Surface, item: Item, no
     try:
         doing = surface.retry(engine, settings, jobs, item, cls=act_cls, attempt=attempt,
                               note=note)
+    except Moved:
+        budget.acts += 1                        # nothing was started: the attempt is not spent
+        return FIXING                           # judged again, as it is then, on the next tick
     except NeedsPerson as np:
         with begin(engine) as c:
             return _hand_over(c, item, cls=cls, cause_code=f"{cause_code}:withheld", cause=cause,

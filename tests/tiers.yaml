@@ -167,6 +167,10 @@ P0:
     - engine/tests/test_a_streamed_transaction_survives_a_context_switch.py
     # Every failure says what happened and what to do (BOSSAPP-1428)
     - engine/tests/test_every_failure_says_what_and_what_to_do.py
+    # BOSS's automatic retry of a failed step never acts under a person's hands: it acts only on
+    # the failure it judged (Skip/Try again in between: judged again), and a run a person is
+    # working is theirs (core-smoke retry_failed_step flake, 2026-12-30..2027-01-02)
+    - engine/tests/test_boss_never_retries_a_step_under_a_person.py
     # No mocked last mile (R5, BOSSAPP-1433): a P0/P1 test may mock the model, never the step
     # that fails for users; each preview declaration kind is started for real
     - engine/tests/test_gate_tests_never_mock_the_last_mile.py
