@@ -61,7 +61,8 @@ _SYMPTOM_GATES = frozenset({"code_written"})
 #: come first: a reviewer or the must-haves read a red suite, never the other way round.
 _CAUSE_ORDER = ("no_committed_secrets", "template_tests", "iac_verify", "app_serves",
                 "written_tests_pass", "existing_tests_intact", "nothing_broke",
-                "coder_did_not_edit_tests", "stayed_in_app", "plan_complete", "web_package_honest",
+                "coder_did_not_edit_tests", "stayed_in_app", "plan_complete", "deploy_manifest_valid",
+                "web_package_honest",
                 "security_clean", "brief_tests_written", "tests_written_first",
                 "tests_strong_enough", "acceptance_met", "code_review_passed", "consistent",
                 "input_fidelity", "code_written")

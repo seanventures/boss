@@ -72,6 +72,7 @@ _BLOCKS: dict[str, tuple[bool, bool, bool]] = {
     "input_fidelity": (True, True, True),            # a remediation's output comes from its input
     "stayed_in_app": (True, True, True),             # another app's files are not this change's
     "plan_complete": (True, True, True),             # every planned package built (build_coverage)
+    "deploy_manifest_valid": (True, True, True),     # the deploy accepts the manifest (deploy_manifest_gate)
 }
 
 

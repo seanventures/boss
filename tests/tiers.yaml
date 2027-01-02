@@ -24,6 +24,10 @@ P0:
     # The install's model/CLI credentials read on the system path: after an upgrade every
     # Claude call was refused ("legacy system material…") while Setup said Working
     - engine/tests/test_system_credential_read_path.py
+    # A boss.deploy.yaml a build writes, and every one BOSS ships, passes the deploy's own
+    # validator in the build: an agent's `metrics:`-only fragment merged and Infra › Deploy
+    # refused it ("version must be 1"); the refusal names the whole fix in one line
+    - engine/tests/test_an_agent_written_deploy_manifest_is_one_the_deploy_accepts.py
     # Every built-in template validates and is offered: a test fixture tripping the secret scan
     # silently dropped transactional-email from the catalog (G13, PR #635); this file was in no
     # tier, so CI never ran it

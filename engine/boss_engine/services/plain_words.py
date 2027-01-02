@@ -66,6 +66,7 @@ FAILED_WORDS: dict[str, str] = {
     "no_committed_secrets": "A secret was committed",
     "stayed_in_app": "Changed another app",
     "plan_complete": "Planned parts missing",
+    "deploy_manifest_valid": "Deploy manifest not valid",
 }
 
 

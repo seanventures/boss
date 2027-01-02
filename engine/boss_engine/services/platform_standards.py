@@ -82,11 +82,26 @@ DECLARE IT IN boss.deploy.yaml — OR BOSS NEVER SCRAPES IT
 After every deploy BOSS scrapes the path the app DECLARES, through the same route its health
 probe uses, and turns it into request rate, error rate (5xx / total) and p50/p95 latency in
 Observability, with an alert when more than 5% of requests fail over 5 minutes. An undeclared
-endpoint is invisible. Add to the repository's boss.deploy.yaml:
+endpoint is invisible. Add this key to the app's boss.deploy.yaml:
 
     metrics: {path: /metrics}
     # optional: interval: 60 (15..3600 s), via: auto|public|host,
     #           alert: {error_rate_percent: 5, window_minutes: 5, min_requests: 20}
+
+A boss.deploy.yaml is a WHOLE manifest, never a fragment: keep every field it already has, and
+if the app has none yet, write the whole thing, not `metrics:` alone. The deploy refuses a file
+without `version: 1`, a `name` and `install` — the smallest valid one is:
+
+    version: 1
+    name: <the app's short name, lower-case-with-dashes>
+    kind: commands
+    install: [<install dependencies and start the app in the background on $PORT>]
+    health: [{url: "{target.public_url}/health", expect: 200}]
+    metrics: {path: /metrics}
+
+`health` entries are URLs (`{target.public_url}/<route>`), never a bare path like `/`. BOSS's
+`deploy_manifest_valid` check reads every boss.deploy.yaml the change writes with the deploy's
+own validator and fails the build on one the deploy would refuse.
 
 The path is a path only (no scheme or host). BOSS reads `http_requests_total` with a
 `status` (or `code`) label and the `http_request_duration_seconds` histogram; the
@@ -193,7 +208,8 @@ invisible the moment it is live. Include these cases:
   app, so it is worth a test of its own.
 - A scrape does not appear in the app's own request counters.
 - When the repository has a boss.deploy.yaml, it declares `metrics: {path: /metrics}` — the
-  path the test scrapes. Without it BOSS never scrapes the endpoint after deploy.
+  path the test scrapes. Without it BOSS never scrapes the endpoint after deploy. It stays a
+  whole version-1 manifest (`version: 1`, `name`, `install`), never `metrics:` alone.
 
 If the app cannot serve `/metrics` at all, say so plainly in your summary rather than writing
 tests that pass around the gap.

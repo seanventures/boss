@@ -2356,9 +2356,10 @@ def plan_stack_deploy(engine, settings: Settings, *, project_id: str, target_id:
                                            commit))
             rendered = render(manifest, _deployment_ctx(target, host, commit, ref))
         except ManifestError as exc:
+            from .deploy_manifest_gate import fix_line
+
             raise StackDeployError(f"{path} at {commit[:12]} is not valid: {exc}",
-                                   f"Fix {path} in the repository and deploy again.",
-                                   cause=CAUSE_APP)
+                                   fix_line(path, exc), cause=CAUSE_APP)
 
         with engine.begin() as connection:
             # THE APP'S DEPLOY ENVIRONMENT, by name — the same set the one-container deploy
