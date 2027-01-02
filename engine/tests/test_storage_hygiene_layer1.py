@@ -326,7 +326,9 @@ def test_every_boss_service_caps_its_container_log():
 def test_the_database_caps_temp_files_and_idle_transactions_but_never_times_out_migrations():
     command = COMPOSE["services"]["db"]["command"]
     flags = [command[i + 1] for i, part in enumerate(command) if part == "-c"]
-    assert "shared_preload_libraries=age" in flags                 # unchanged
+    # AGE, and statement statistics (GET /v1/system/queries; perf-budget-tier)
+    assert "shared_preload_libraries=age,pg_stat_statements" in flags
+    assert "pg_stat_statements.track_utility=off" in flags
     assert "temp_file_limit=${BOSS_PG_TEMP_FILE_LIMIT:-5GB}" in flags
     assert "idle_in_transaction_session_timeout=${BOSS_PG_IDLE_IN_TRANSACTION_TIMEOUT:-15min}" in flags
     assert not any(f.startswith("statement_timeout") for f in flags)

@@ -8,8 +8,9 @@
 #   * the P0 and web tiers of tests/tiers.yaml (scripts/test-tier.sh P0, every suite CI's two
 #     jobs run: engine, api, worker, scripts, tools, runner, and web — the PR's OWN tiers.yaml
 #     and known-failures baselines judge it, as CI's would);
-#   * the end-to-end gate tiers (scripts/e2e-gate.sh): plumbing, engines, onboarding_chain and
-#     complex_app — the PR's checkout under test (--boss-root / --under-test), in a throwaway
+#   * the end-to-end gate tiers (scripts/e2e-gate.sh): plumbing, engines, onboarding_chain,
+#     complex_app and perf_budget (the console's speed on a seeded dataset, idle and under load;
+#     it runs on this machine, not in a container) — the PR's checkout under test (--boss-root / --under-test), in a throwaway
 #     container of the local install's images, on the scripted engine (no model, no spend).
 #     The HARNESS (e2e-gate.sh and tests/e2e/gate) is THIS checkout's, like the operator's
 #     merge gate running from the operator's own checkout: the gate's machinery is pinned,
@@ -37,14 +38,14 @@
 #                         next to this script. A failure matching the baseline is reported as
 #                         ENV-SKIP, not a gate failure; anything else still fails.
 #   --only LIST           comma-separated subset of: tiers,plumbing,engines,onboarding_chain,
-#                         complex_app (default: all of them)
+#                         complex_app,perf_budget (default: all of them)
 set -uo pipefail
 
 PR="${1:-}"; shift || true
 case "$PR" in ''|*[!0-9]*) echo "usage: scripts/ci/cloud_gate.sh PR_NUMBER [--repo OWNER/NAME] [--keep] [--only LIST]" >&2; exit 2 ;; esac
 REPO="seanventures/boss"
 KEEP=0
-ONLY="tiers,plumbing,engines,onboarding_chain,complex_app"
+ONLY="tiers,plumbing,engines,onboarding_chain,complex_app,perf_budget"
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) REPO="${2:?--repo needs OWNER/NAME}"; shift 2 ;;
@@ -144,7 +145,7 @@ fi
 # the gate's own, as the operator's merge gate runs from the operator's checkout), while the BOSS
 # under test is the PR worktree: --boss-root for the tiers that take it, --under-test for
 # onboarding_chain (which deliberately ignores --boss-root and tests the named checkout).
-for TIER in plumbing engines onboarding_chain complex_app; do
+for TIER in plumbing engines onboarding_chain complex_app perf_budget; do
   wants "$TIER" || continue
   if [ "$TIER" = onboarding_chain ]; then
     EXTRA=(--under-test "$WT")

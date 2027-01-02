@@ -131,7 +131,8 @@ def test_a_populated_alpine_volume_opens_on_the_new_image_intact(names):
     _docker("rm", names["old"])
 
     port = _port()
-    _start(names["new"], NEW, names["volume"], port, "postgres", "-c", "shared_preload_libraries=age")
+    _start(names["new"], NEW, names["volume"], port, "postgres", "-c",
+           "shared_preload_libraries=age,pg_stat_statements")
     new_engine = _engine(port)
     try:
         assert _counts(new_engine) == before
@@ -139,6 +140,15 @@ def test_a_populated_alpine_volume_opens_on_the_new_image_intact(names):
         ensure_schema(new_engine)        # the upgrade's schema step
         assert _extensions_load(new_engine) == {"vector": "0.8.1", "age": "1.6.0"}
         assert _counts(new_engine) == before
+        # ... and statement statistics are on after the upgrade (perf-budget-tier): the recreated
+        # server preloads pg_stat_statements, the schema step created the extension, and the
+        # read-only top-queries read names statements.
+        from boss_engine.services import query_stats
+
+        with new_engine.begin() as c:
+            assert query_stats.availability(c) == (True, "")
+            got = query_stats.top_queries(c, limit=5)
+        assert got["available"] and got["queries"]
     finally:
         new_engine.dispose()
 
@@ -151,6 +161,6 @@ def test_a_fresh_install_on_the_new_image_has_both_extensions(names):
         ensure_schema(engine)
         assert _extensions_load(engine) == {"vector": "0.8.1", "age": "1.6.0"}
         with engine.connect() as c:
-            assert c.execute(text("SHOW shared_preload_libraries")).scalar_one() == "age"
+            assert c.execute(text("SHOW shared_preload_libraries")).scalar_one() == "age,pg_stat_statements"
     finally:
         engine.dispose()

@@ -244,6 +244,43 @@ judged on what it gathered (a stuck run is detected after 60 s with nothing pend
 #445's revert-before-gate makes step 2 fail on its merge card (`tests_failed`), its base failure
 (blamed on the change), staging, contract tests, Acceptance and production rows.
 
+## The performance budget (`scripts/e2e-gate.sh perf_budget`)
+
+Every other gate checks that features **work**. This one checks that the console is **fast**: a
+change that made a page take 60 s passed every gate until it existed (2027-01-01).
+
+```bash
+scripts/e2e-gate.sh perf_budget                    # this checkout (~15 min; CI and the cloud gate)
+scripts/e2e-gate.sh perf_budget --boss-root ../old # the BOSS under test from another checkout
+scripts/perf-budget.sh --stack latest --no-load    # against a stack `scripts/e2e.sh up` left up
+```
+
+**What runs.** The e2e harness's disposable stack with the console (`next build`), on the scripted
+engine (no model, no spend). The core smoke's setup (the Owner signs in, takes the approval seats,
+connects the GitHub fake's repository, one fast_fix build to its PR), then a realistic dataset
+written with set-based SQL (`tests/e2e/perf_budget/seed.py`: about 30 projects, a few thousand jobs,
+panels, and about 1M `kg_edges`). Then two passes over the key pages (home, Projects, the project
+page, a build, Setup, Panels, Approvals, the code browser), each loaded three times in headless
+Chromium and timed to interactive, with every read API call the browser made timed and replayed:
+
+| Pass | While |
+|---|---|
+| idle | nothing else runs |
+| load | a forced `knowledge.repository.index` job (asked again when it ends) and two scripted builds (restarted as they finish); each page sample records what was running |
+
+**Budgets** live in `tests/e2e/perf_budget/budgets.yaml`: 2.5 s a page (its median load in a
+pass), 400 ms a read route (its p95; ids in the path folded to `{id}`), per-item overrides with a
+reason. An item over budget fails the tier. An item that is over on main today, with the fix that
+owns it, goes under `known:` and prints KNOWN-OVER (the budget itself is never relaxed); the day it
+comes in under budget the run says so. The run ends with a table of the slowest items and the
+database's slowest statements from `GET /v1/system/queries`.
+
+**Statement statistics.** The db service preloads `pg_stat_statements` (compose `db`, the db
+image's `postgresql.conf`, the Helm chart; utility statements untracked), `db/schema.sql` creates
+the extension on the next API start (so an upgrade turns it on), and `GET /v1/system/queries?limit=20&order=total|mean|calls`
+lists the top statements to the instance's Owner and Admin (`instance:read`), normalised, with
+every literal replaced and role DDL never listed (`engine/boss_engine/services/query_stats.py`).
+
 ## Adding a test to a tier
 
 Add its path to `tests/tiers.yaml` under `P0` or `P1` (`engine`, `api` or `web`). Anything not

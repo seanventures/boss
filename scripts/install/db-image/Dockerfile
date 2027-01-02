@@ -73,6 +73,7 @@ RUN --mount=type=secret,id=boss_build_ca \
 LABEL org.opencontainers.image.title="boss-community-db" \
       org.boss.pgvector="${PGVECTOR_VERSION}" org.boss.age="${AGE_VERSION}"
 COPY --from=build /out/usr/local/ /usr/local/
-# AGE is loaded at server start. Compose also passes -c shared_preload_libraries=age, which
-# covers a data directory whose postgresql.conf predates this image.
-RUN printf "\nshared_preload_libraries = 'age'\n" >> /usr/local/share/postgresql/postgresql.conf.sample
+# AGE and pg_stat_statements (statement statistics, GET /v1/system/queries) are loaded at server
+# start. Compose also passes -c shared_preload_libraries=age,pg_stat_statements, which covers a data
+# directory whose postgresql.conf predates this image.
+RUN printf "\nshared_preload_libraries = 'age,pg_stat_statements'\npg_stat_statements.track_utility = off\n" >> /usr/local/share/postgresql/postgresql.conf.sample

@@ -50,7 +50,9 @@ spec:
           args:
             - postgres
             - -c
-            - shared_preload_libraries=age
+            - shared_preload_libraries=age,pg_stat_statements
+            - -c
+            - pg_stat_statements.track_utility=off
             - -c
             - temp_file_limit={{ .Values.tempFileLimit }}
             - -c

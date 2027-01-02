@@ -57,6 +57,14 @@
 #       (approval, retry, cancel), a build to its PR, statements per page and the latency budget,
 #       and every main console page loaded in a headless browser within its budget — Identity on
 #       an org with 1,100 agent identities. Runs on this machine, not in the gate container.
+#   scripts/e2e-gate.sh perf_budget [--boss-root DIR] [--report FILE]
+#       Tier A, no model calls, ~15 min: SPEED, which no other tier checks. On a disposable stack
+#       seeded with a realistic dataset (~30 projects, thousands of jobs, a ~1M-edge knowledge
+#       graph), the key console pages' time to interactive in headless Chromium and the p95 of the
+#       read APIs they call, idle and again while a repository index and two scripted builds run,
+#       against tests/e2e/perf_budget/budgets.yaml (2.5 s a page, 400 ms a read route); a table of
+#       the slowest items and the database's slowest statements (pg_stat_statements). Runs on
+#       this machine (scripts/perf-budget.sh), not in the gate container.
 #   scripts/e2e-gate.sh agent [--brief <name>] [--with-connector] [--budget-min N] [--keep]
 #       Tier B: ONE real, model-driven build of a known-good brief (tests/e2e/briefs/), started
 #       on the local install as the test owner through BOSS's API, watched to an opened PR,
@@ -81,7 +89,8 @@ case "$TIER" in
   agent) exec python3 "$ROOT/scripts/e2e_gate_agent.py" "$@" ;;
   large-repo) exec python3 "$ROOT/scripts/e2e_gate_large_repo.py" "$@" ;;
   core) exec "$ROOT/scripts/core-smoke.sh" "$@" ;;
-  *) echo "usage: scripts/e2e-gate.sh plumbing|engines|journeys|onboarding_chain|complex_app|core [--boss-root DIR] [--image IMAGE] [--keep] [--inner-sandbox MODE]" >&2
+  perf_budget) exec "$ROOT/scripts/perf-budget.sh" "$@" ;;
+  *) echo "usage: scripts/e2e-gate.sh plumbing|engines|journeys|onboarding_chain|complex_app|core|perf_budget [--boss-root DIR] [--image IMAGE] [--keep] [--inner-sandbox MODE]" >&2
      echo "       scripts/e2e-gate.sh agent [--brief <name>] [--with-connector] [--budget-min N] [--keep]" >&2
      echo "       scripts/e2e-gate.sh large-repo [--project ID] [--binding-branch BRANCH] [--budget-min 20] [--self-check]" >&2; exit 2 ;;
 esac

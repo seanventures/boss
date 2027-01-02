@@ -19847,3 +19847,19 @@ UPDATE secret_material
         OR ref_key LIKE 'BOSS\_LLM\_GATEWAY\_%'
         OR ref_key = 'boss_host_jobs_seed'
         OR ref_key LIKE 'trace\_payload/%');
+
+-- perf-budget-tier (ci/perf-budget-tier): STATEMENT STATISTICS. The db service preloads
+-- pg_stat_statements (compose `db`, the db image's postgresql.conf, the Helm chart), so Postgres
+-- counts every statement's calls and time; this creates the extension that reads them, and
+-- GET /v1/system/queries (services/query_stats.py) shows the top statements to the instance's
+-- Owner. On an upgrade the recreated db service loads it and this step creates it. A server that
+-- does not ship it (a stock test image without contrib) skips this; a role that may not create it
+-- says so and the schema step goes on.
+DO $pgss_ext$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_stat_statements') THEN
+    CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+  END IF;
+EXCEPTION WHEN insufficient_privilege THEN
+  RAISE NOTICE 'pg_stat_statements not created: % (statement statistics stay off)', SQLERRM;
+END $pgss_ext$;
