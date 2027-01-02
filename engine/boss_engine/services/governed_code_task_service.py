@@ -641,7 +641,32 @@ def take_pending_guidance(engine, run_id: str, stage: Optional[str] = None) -> l
             "  'applied_guidance', COALESCE(finalize_ctx->'applied_guidance','[]'::jsonb) "
             "                      || CAST(:g AS JSONB)), updated_at=now() WHERE id=:id"),
             {"g": json.dumps(pending), "id": run_id})
+        if stage:
+            # THE BUILD CONVERSATION: the agent says, in the guidance's thread, that this stage
+            # is applying it (build_conversation.guidance_read). Never blocks the guidance.
+            try:
+                from .build_conversation import guidance_read
+
+                with c.begin_nested():
+                    guidance_read(c, run_id, pending, stage)
+            except Exception:  # noqa: BLE001
+                _log_caught(logger)
     return pending
+
+
+def report_guidance_applied(engine, run_id: str, items: list[dict], stage: str,
+                            files: list[str]) -> None:
+    """The pass that read operator guidance ended: say what changed in the build's conversation
+    (build_conversation.guidance_applied). Never raises — bookkeeping never fails a run."""
+    if not items:
+        return
+    try:
+        from .build_conversation import guidance_applied
+
+        with _transaction(engine) as c:
+            guidance_applied(c, run_id, items, stage, files)
+    except Exception:  # noqa: BLE001
+        _log_caught(logger)
 
 
 def carry_pending_guidance(connection, *, parent_run_id: str, child_run_id: str) -> int:
@@ -10926,6 +10951,16 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
                 if not tests_passed:
                     fail_output = _contract_refused(fail_output)
 
+            if _steer:
+                # The guidance this pass read, answered in the build's conversation with what the
+                # pass changed (build_conversation.guidance_applied).
+                try:
+                    _steer_files = list(dict.fromkeys([*impl_files, *(test_files or [])]))
+                except NameError:  # no tests listed on this path
+                    _steer_files = list(impl_files)
+                report_guidance_applied(
+                    engine, run_id, _steer, "implement" if do_separate_tests else "solo",
+                    _steer_files)
             # Executable gate for handing this attempt to the frontier panel: an
             # implementation exists, the tests were untouched, and they pass. Anything else
             # is repairable with concrete feedback (a plain test failure, a tamper, or an
