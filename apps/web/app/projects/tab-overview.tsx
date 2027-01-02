@@ -15,7 +15,7 @@ import {
 
 import { GatedButton } from "../../components/gated";
 import { enc, idPost } from "../../lib/identity/api";
-import { InlineConsent, useInlineConsentStart } from "../../components/identity/inline-consent";
+import { InlineConsent, useInlineConsentStart } from "./inline-consent";
 import { KIND_WORDS, WORK_ORDER, WORK_WORDS, navigateTo, needsYouCards, pageV2, pxHref, runName, runStatus, waitingSinceWords, runAccept, startOnboarding, workWhen, writePxUrl, type NextItem, type WorkItem } from "../../lib/project-experience";
 import { Empty, Face, Flow, HEALTH_WORD, Ico, Journey, PxLink, REC_KIND_WORDS, Ring, Said, Spark, Stations, Tag, Timeline, Cost, CardFailed } from "./kit";
 import { notifyChanged } from "../changed";
@@ -106,7 +106,7 @@ function goHref(ctx: PxCtx, href: string, fallback: () => void) {
 function AwaitingConsentCard({ ctx, accept }: { ctx: PxCtx; accept: NonNullable<PxCtx["overview"]["project"]["awaiting_consent"]> }) {
   // EASY MODE'S KEPT LAUNCH (made before "starting your own work is the consent"): one Start
   // resumes it with no sheet for its maker and for an Owner or Admin; a member starting someone
-  // else's project is asked inline, here (components/identity/inline-consent.tsx).
+  // else's project is asked inline, here (app/projects/inline-consent.tsx).
   const { start, allow, asked, busy, error, notNow } = useInlineConsentStart(
     () => idPost(accept.href || `/v1/projects/${enc(ctx.projectId)}/factory/resume`, accept.body),
     () => { ctx.refreshOverview?.(); ctx.refreshWork(); });

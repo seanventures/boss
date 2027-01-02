@@ -14,7 +14,7 @@ import React, { useState } from "react";
 
 import { IdentityError, idPost, refusalSentence } from "../../lib/identity/api";
 import { consentFromError, grantBodyFor, type ConsentRequest } from "../../lib/identity/consent";
-import { useGuardedCall } from "./identity-provider";
+import { useGuardedCall } from "../../components/identity/identity-provider";
 
 type Duration = ConsentRequest["durations"][number];
 

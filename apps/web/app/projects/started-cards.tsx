@@ -19,7 +19,7 @@ import React, { useEffect, useState } from "react";
 import { Check, CursorClick, FileText, Hand, Plus, Sliders, Rocket } from "@phosphor-icons/react";
 
 import { enc, idGet, idPost } from "../../lib/identity/api";
-import { InlineConsent, useInlineConsentStart } from "../../components/identity/inline-consent";
+import { InlineConsent, useInlineConsentStart } from "./inline-consent";
 import { GatedButton } from "../../components/gated";
 import type { Brief } from "../../lib/add-project";
 import { consoleHref } from "../console-href";
