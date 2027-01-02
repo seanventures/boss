@@ -135,6 +135,112 @@ def _remember_shared(session_id: Optional[str], shared: str) -> None:
         _log.debug("session %s: shared context not kept", session_id, exc_info=True)
 
 
+# ── NO TASK TEXT ON THE AGENT'S COMMAND LINE ───────────────────────────────────────────────
+#
+# A process's argv is what `pkill -f`, `pgrep -f` and `killall -r` match. The stage prompt and the
+# shared TASK CONTEXT (title, spec, acceptance criteria) used to ride on the `claude` command line,
+# so every word of the spec was a pattern that matched the agent itself. Measured on
+# crun_292e6a16 (word-of-the-day, 2027-01-02 03:19): the implement agent restarted its own
+# server with `pkill -f "app.main"` (the regex `.` matched "app/main" in its prompt) and the
+# SIGTERM went to its own `claude` process: "claude code agent exited 143", partial work shipped,
+# a whole retry spent. Codex and ACP already read their prompt on stdin. Now Claude does too: the
+# prompt goes on stdin and the TASK CONTEXT is read from a file (--append-system-prompt-file), so
+# nothing an agent runs can match the session that runs it by the task's own words.
+
+#: The prompt files this `_invoke` made (removed when it returns; one list per call).
+_PROMPT_FILES: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
+    "code_agent_prompt_files", default=None)
+
+
+def _system_prompt_file(text_: str) -> Optional[str]:
+    """`text_` in a 0600 file only the agent's own uid can read; None when it cannot be made (the
+    caller then passes it inline, as before: a build never fails over this).
+
+    In a sandboxed run the agent's CLI runs as the run's uid, so the file is created BY that uid
+    (through the sandbox helper, never as BOSS), with umask 077 and noclobber (O_EXCL), at a
+    random name in the run's own directory: owner-only, whatever the directory's mode. BOSS
+    removes it when the stage returns (_removes_prompt_files; the run directory's boss group may
+    unlink in it). Without an identity it is a mkstemp file (0600, BOSS's own uid runs the CLI)."""
+    import tempfile
+
+    data = (text_ or "").encode("utf-8", "ignore")
+    try:
+        from . import sandbox_identity
+
+        ident = sandbox_identity.current()
+    except Exception:  # noqa: BLE001 — no identity: an ordinary temp file
+        ident = None
+    try:
+        if ident is not None:
+            from . import owned_process
+
+            helper = sandbox_identity.helper_path()
+            if helper is None:
+                return None
+            path = str(Path(str(ident.run_dir)) / f".boss-task-context-{os.urandom(8).hex()}.md")
+            proc = owned_process.run(
+                [str(helper), "run", str(ident.uid), "--", "/bin/sh", "-c",
+                 'umask 077 && set -C && cat > "$1"', "sh", path],
+                input=data, capture_output=True, timeout=60, sandboxed=False, cwd="/")
+            if proc.returncode != 0:
+                with contextlib.suppress(OSError):
+                    Path(path).unlink(missing_ok=True)
+                return None
+        else:
+            fd, path = tempfile.mkstemp(prefix="boss-task-context-", suffix=".md")
+            try:
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view):]
+            finally:
+                os.close(fd)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        _log.warning("task context file not made (%s); it is passed inline",
+                     type(error).__name__)
+        return None
+    made = _PROMPT_FILES.get()
+    if made is not None:
+        made.append(path)
+    return path
+
+
+def _drop_prompt_file(path: str) -> None:
+    """Remove a task context file: BOSS unlinks it (the run directory's boss group may), else the
+    run's uid that made it does, through the sandbox helper. Never raises."""
+    target = Path(path)
+    try:
+        target.unlink(missing_ok=True)
+        return
+    except OSError:
+        pass
+    try:
+        from . import sandbox_identity
+        from .workspace_perms import _as_run_uid
+
+        ident = sandbox_identity.current()
+        if ident is not None:
+            _as_run_uid(ident, 'rm -f -- "$1"', str(target))
+    except Exception:  # noqa: BLE001 — a leftover goes with the run directory
+        _log.info("task context file not removed: %s", target.name)
+
+
+def _removes_prompt_files(fn):
+    """The prompt files one `_invoke` made are removed when it returns, however it ends."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        token = _PROMPT_FILES.set([])
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            for path in _PROMPT_FILES.get() or []:
+                _drop_prompt_file(path)
+            _PROMPT_FILES.reset(token)
+
+    return wrapper
+
+
 #: How long a code agent may say NOTHING before it is treated as stalled.
 #:
 #: Generous on purpose: a big install or a long model turn can be quiet for a while, and killing
@@ -777,6 +883,9 @@ _WRITING_RULE = (
     "- Run the full test/build commands when a chunk of work is finished (a whole module, a "
     "group of routes, a screen), not after every change. To check one thing, run only that "
     "test file. Fix all failures a run shows before running it again.\n"
+    "- Stop a process you started by its PID (save `$!` when you start it, then `kill <pid>`). "
+    "Never `pkill -f`, `pgrep -f | xargs kill` or `killall`: a pattern can match this session's "
+    "own processes and end your work.\n"
 )
 
 
@@ -1273,6 +1382,7 @@ class ClaudeCodeAgent:
 
     @_model_proxy_scoped
     @delivers_kit
+    @_removes_prompt_files
     def _invoke(
         self, prompt: str, cwd: Path, *, read_only: bool = False, model: Optional[str] = None,
         allowed_tools: Optional[str] = None, resume_session_id: Optional[str] = None,
@@ -1347,6 +1457,8 @@ class ClaudeCodeAgent:
         # never runs past the stage's deadline, whatever the per-session timeout says.
         timeout = _cap_to_deadline(timeout, read_only=read_only)
         shared_ctx, own_prompt = _shared_for(_argv_safe(prompt), resume_session_id)
+        # The TASK CONTEXT from a file, never on the command line (see _system_prompt_file).
+        shared_file = _system_prompt_file(shared_ctx) if shared_ctx else None
 
         def base_cmd(stream: bool) -> list[str]:
             """The argv for one attempt. Rebuilt per attempt so capture can be dropped."""
@@ -1387,22 +1499,21 @@ class ClaudeCodeAgent:
             # One cached prefix for every stage (SHARED_CONTEXT_START): static system prompt,
             # then the run's shared task context.
             argv += ["--exclude-dynamic-system-prompt-sections"]
-            if shared_ctx:
+            if shared_file:
+                argv += ["--append-system-prompt-file", shared_file]
+            elif shared_ctx:
                 argv += ["--append-system-prompt", shared_ctx]
-            # `--` ends option parsing: a prompt that BEGINS with a dash (e.g. a
-            # "--- SECTION ---" header) must never be read as a CLI option.
             # Single choke point: every stage (build AND review) goes through _invoke, so the
             # batching rule is applied uniformly here rather than in each prompt builder.
             # THE SAME 128 KiB ARGV CEILING. A repo-context pack plus a long spec crosses it,
             # and the whole command is then rejected before the process starts — measured on the
-            # chat path as `OSError: [Errno 7] Argument list too long: 'nice'`. Over the limit
-            # the prompt goes on stdin; under it, nothing changes.
+            # chat path as `OSError: [Errno 7] Argument list too long: 'nice'`.
             body = (own_prompt + _PARALLEL_TOOLS_RULE
                     + ("" if read_only else _WRITING_RULE + sandbox_facts())
                     + (sub_agent_rule(fan_out) if fan_out else ""))
-            if len(body.encode("utf-8", "ignore")) > 96_000:
-                return argv, body
-            return argv + ["--", body], None
+            # AND THE PROMPT ALWAYS GOES ON STDIN, whatever its size: on the command line every
+            # word of it was a `pkill -f` pattern that matched this very agent (crun_292e6a16).
+            return argv, body
         last_error = ""
         # Whether a refused login has already been asked about once (model_failures.
         # confirm_login_rejection): one "Not logged in" is a report, two are a verdict.

@@ -39,8 +39,8 @@ def test_a_missing_browser_dir_is_not_claimed(monkeypatch, tmp_path):
 
 def test_writing_stages_get_the_facts_and_reviewers_do_not(monkeypatch, tmp_path):
     facts = code_agent.sandbox_facts()
-    assert facts in _launch(monkeypatch, tmp_path)["cmd"][-1]
-    assert facts not in _launch(monkeypatch, tmp_path, read_only=True)["cmd"][-1]
+    assert facts in _launch(monkeypatch, tmp_path)["prompt"]
+    assert facts not in _launch(monkeypatch, tmp_path, read_only=True)["prompt"]
 
 
 def test_the_runtime_image_has_curl_and_node_22():

@@ -25,8 +25,8 @@ def test_the_rule_says_each_thing_once_and_briefly():
 
 
 def test_a_writing_stage_gets_the_rule_and_a_reviewer_does_not(monkeypatch, tmp_path):
-    assert RULE in _launch(monkeypatch, tmp_path)["cmd"][-1]
-    assert RULE not in _launch(monkeypatch, tmp_path, read_only=True)["cmd"][-1]
+    assert RULE in _launch(monkeypatch, tmp_path)["prompt"]
+    assert RULE not in _launch(monkeypatch, tmp_path, read_only=True)["prompt"]
 
 
 def test_no_writing_prompt_asks_for_a_run_after_every_change():

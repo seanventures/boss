@@ -20,19 +20,19 @@ from boss_engine.services import code_agent
 from boss_engine.services import governed_code_task_service as g
 from boss_engine.services.code_agent import (SHARED_CONTEXT_END, ClaudeCodeAgent,
                                              split_shared_context)
-from tests.test_a_build_fans_out_inside_its_sandbox import _Spawned, _flag
+from tests.test_a_build_fans_out_inside_its_sandbox import _Spawned, spawned_child
 
 CRITERIA = ["Customers file tickets", "Agents reply"]
 
 
-def _launch(monkeypatch, tmp_path: Path, prompt: str, **kwargs) -> list[str]:
+def _launch(monkeypatch, tmp_path: Path, prompt: str, **kwargs) -> dict:
     seen: dict = {}
 
     def fake_popen(cmd, **kw):
-        seen["cmd"] = list(cmd)
-        raise _Spawned()
+        return spawned_child(seen, cmd, kw)
 
     monkeypatch.setattr(code_agent.owned_process, "popen", fake_popen)
+    monkeypatch.setattr(code_agent, "register_seat", lambda *a, **k: None)
     monkeypatch.setenv("BOSS_CAPTURE_AGENT_TURNS", "0")
     # No Anthropic credential: the one resolution every `claude` child uses (claude_credential).
     from boss_engine.services import claude_credential
@@ -40,7 +40,7 @@ def _launch(monkeypatch, tmp_path: Path, prompt: str, **kwargs) -> list[str]:
                         lambda settings, **_k: claude_credential.ClaudeCredential("none"))
     with pytest.raises(_Spawned):
         ClaudeCodeAgent(get_settings())._invoke(prompt, tmp_path, **kwargs)
-    return seen["cmd"]
+    return seen
 
 
 def test_the_block_is_split_off_only_when_the_prompt_starts_with_it():
@@ -52,23 +52,24 @@ def test_the_block_is_split_off_only_when_the_prompt_starts_with_it():
 
 def test_the_cli_gets_the_block_as_system_prompt_and_a_static_default(monkeypatch, tmp_path):
     block = g._ctx_block("HelpDesk", "Build it.", CRITERIA)
-    cmd = _launch(monkeypatch, tmp_path, block + "Write the tests.")
-    assert "--exclude-dynamic-system-prompt-sections" in cmd
-    assert _flag(cmd, "--append-system-prompt") == block
-    assert cmd[-1].startswith("Write the tests.") and "TASK CONTEXT" not in cmd[-1]
+    seen = _launch(monkeypatch, tmp_path, block + "Write the tests.")
+    assert "--exclude-dynamic-system-prompt-sections" in seen["cmd"]
+    assert seen["system"] == block
+    assert seen["prompt"].startswith("Write the tests.") and "TASK CONTEXT" not in seen["prompt"]
 
 
 def test_a_prompt_without_the_block_is_sent_as_before(monkeypatch, tmp_path):
-    cmd = _launch(monkeypatch, tmp_path, "Summarise this.")
-    assert "--append-system-prompt" not in cmd and cmd[-1].startswith("Summarise this.")
+    seen = _launch(monkeypatch, tmp_path, "Summarise this.")
+    assert not any(a.startswith("--append-system-prompt") for a in seen["cmd"])
+    assert seen["prompt"].startswith("Summarise this.")
 
 
 def test_a_resumed_session_sends_the_block_it_started_with(monkeypatch, tmp_path):
     block = g._ctx_block("HelpDesk", "Build it.", CRITERIA)
     code_agent._remember_shared("sess-1", block)
-    cmd = _launch(monkeypatch, tmp_path, "Fix the failing test.", resume_session_id="sess-1")
-    assert _flag(cmd, "--append-system-prompt") == block
-    assert cmd[-1].startswith("Fix the failing test.")
+    seen = _launch(monkeypatch, tmp_path, "Fix the failing test.", resume_session_id="sess-1")
+    assert seen["system"] == block
+    assert seen["prompt"].startswith("Fix the failing test.")
 
 
 def test_every_stage_of_one_task_renders_the_same_block():

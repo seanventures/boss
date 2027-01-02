@@ -77,6 +77,9 @@ P0:
     # 127.0.0.1 while every other uid's, the control plane's and 5432 stay refused (G22)
     - engine/tests/test_sandbox_ephemeral_loopback_on_a_real_kernel.py
     - engine/tests/test_a_build_fans_out_inside_its_sandbox.py
+    # ... and no word of the task is on the agent's command line: a `pkill -f` pattern from the
+    # spec cannot SIGTERM the agent's own CLI (crun_292e6a16, exit 143)
+    - engine/tests/test_an_agent_cannot_pkill_itself_by_its_task_words.py
     # The enterprise install lane, tier 1 (docs/community/ENTERPRISE_NETWORK.md): the one settings
     # block and every consumer of it, no credential in a build argument, the extra CA trusted at
     # build and run time against a real private-CA TLS server, no TLS-off switch, the fence's

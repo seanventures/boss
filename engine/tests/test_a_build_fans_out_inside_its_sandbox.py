@@ -25,14 +25,43 @@ class _Spawned(BaseException):
     """Stops _invoke at the moment it would start the CLI."""
 
 
+class _Stdin:
+    """The child's stdin: records the prompt, then stops _invoke when it is closed."""
+
+    def __init__(self, seen: dict):
+        self.seen = seen
+
+    def write(self, text: str) -> None:
+        self.seen["prompt"] = self.seen.get("prompt", "") + text
+
+    def close(self) -> None:
+        raise _Spawned()
+
+
+class _Child:
+    def __init__(self, seen: dict):
+        self.pid = 0
+        self.stdin = _Stdin(seen)
+
+
+def spawned_child(seen: dict, cmd, kw) -> _Child:
+    """What every launch test records: the argv, cwd, env, the TASK CONTEXT file's text (read
+    while it exists) and, when the child's stdin is written, the prompt."""
+    seen["cmd"] = list(cmd)
+    seen["cwd"] = kw.get("cwd")
+    seen["env"] = dict(kw.get("env") or {})
+    if "--append-system-prompt-file" in cmd:
+        seen["system"] = Path(_flag(list(cmd), "--append-system-prompt-file")).read_text()
+    return _Child(seen)
+
+
 def _launch(monkeypatch, tmp_path: Path, **kwargs) -> dict:
     seen: dict = {}
 
     def fake_popen(cmd, **kw):
-        seen["cmd"] = list(cmd)
-        seen["cwd"] = kw.get("cwd")
-        seen["env"] = dict(kw.get("env") or {})
-        raise _Spawned()
+        return spawned_child(seen, cmd, kw)
+
+    monkeypatch.setattr(code_agent, "register_seat", lambda *a, **k: None)
 
     monkeypatch.setattr(code_agent.owned_process, "popen", fake_popen)
     monkeypatch.setenv("BOSS_CAPTURE_AGENT_TURNS", "0")
@@ -59,7 +88,7 @@ def test_a_writing_stage_fans_out_and_the_rule_says_how_many(monkeypatch, tmp_pa
     seen = _launch(monkeypatch, tmp_path, parallel_agents=3)
     allowed = _flag(seen["cmd"], "--allowedTools").split(",")
     assert SUB_AGENT_TOOL in allowed
-    assert "up to 3 parallel sub-agents" in seen["cmd"][-1]
+    assert "up to 3 parallel sub-agents" in seen["prompt"]
 
 
 def test_a_sub_agent_cannot_reach_what_the_parent_cannot(monkeypatch, tmp_path):
@@ -85,7 +114,7 @@ def test_a_reviewer_never_fans_out(monkeypatch, tmp_path):
     seen = _launch(monkeypatch, tmp_path, read_only=True, parallel_agents=6)
     assert SUB_AGENT_TOOL not in _flag(seen["cmd"], "--allowedTools").split(",")
     assert "--disallowedTools" not in seen["cmd"]
-    assert "PARALLEL SUB-AGENTS" not in seen["cmd"][-1]
+    assert "PARALLEL SUB-AGENTS" not in seen["prompt"]
 
 
 def test_no_fan_out_is_exactly_the_old_command(monkeypatch, tmp_path):
