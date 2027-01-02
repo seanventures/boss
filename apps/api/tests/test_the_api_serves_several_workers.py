@@ -55,7 +55,9 @@ def test_the_server_answers_from_the_workers_the_setting_asks_for(setting, expec
     port = _free_port()
     env = {k: v for k, v in os.environ.items() if k not in ("WEB_CONCURRENCY", "DATABASE_URL")}
     env.update({"BOSS_API_WORKERS": setting, "PYTHONPATH": f"{ROOT}{os.pathsep}{ROOT / 'engine'}",
-                "BOSS_API_DB_CONNECTIONS": "", "BOSS_PREVIEW_PORT": str(_free_port())})
+                "BOSS_API_DB_CONNECTIONS": "", "BOSS_PREVIEW_PORT": str(_free_port()),
+                # the stand-in app serves; no background loops in this check
+                "BOSS_API_SCHEDULER": "inline"})
     proc = subprocess.Popen([sys.executable, "-c", LAUNCH, "--host", "127.0.0.1",
                              "--port", str(port)], cwd=ROOT, env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
