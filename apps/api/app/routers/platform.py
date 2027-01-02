@@ -662,3 +662,9 @@ def mount_platform_routers(app: FastAPI) -> None:
     from .solution_packs import router as solution_packs_router
 
     app.include_router(solution_packs_router)
+
+    # The build conversation (stream build-chat): ask the building agent a question or give it
+    # guidance while it builds; its answers land in the build's thread (services/build_conversation.py).
+    from .build_conversation import router as build_conversation_router
+
+    app.include_router(build_conversation_router)

@@ -1167,6 +1167,13 @@ class AgentService:
                   message_id=assistant["id"], reply=turn.reply, tool_calls=turn.tool_calls,
                   agent_role=speaker["agent_role"])
 
+        # THE BUILD CONVERSATION (build_conversation.after_agent_turn): a turn the build's
+        # conversation asked lands there; an Ask BOSS turn about a running build is posted there
+        # too, so everyone watching the build sees it and the answer links to it.
+        in_build = self._into_build_conversation(
+            connection, project_id=project_id, actor=actor,
+            external_ref=thread.get("external_ref"), context=context, question=user_content,
+            reply=turn.reply)
         pending = turn.pending_confirmation
         # A dispatched OR explicitly dismissed plan clears the thread's pending state (a dismissed
         # plan must not keep jamming every future message with "confirm the pending plan").
@@ -1236,6 +1243,8 @@ class AgentService:
             # records the reply named, as chips (turn_cards).
             "proposal": cards.get("proposal"),
             "citations": cards.get("citations") or [],
+            # The running build's conversation this turn is now in ({run_id, message_id}).
+            "build_conversation": in_build,
         }
         if chat_turns.mark_done(connection, turn_id, reply_message_id=assistant["id"],
                                 result=result):
@@ -1245,6 +1254,17 @@ class AgentService:
             result = {**result, "reply": late, "late": True,
                       "messages": [*messages, {**assistant, "content": late}]}
         return result
+
+    @staticmethod
+    def _into_build_conversation(connection: Connection, **kwargs: Any) -> Optional[dict[str, Any]]:
+        from .build_conversation import after_agent_turn
+
+        try:
+            with connection.begin_nested():
+                return after_agent_turn(connection, **kwargs)
+        except Exception:  # noqa: BLE001 — the answer reaches the person whatever happens here
+            LOGGER.info("build conversation: turn not recorded", exc_info=True)
+            return None
 
     @staticmethod
     def _turn_cards(connection: Connection, *, project_id: str, turn: Any, message: str,

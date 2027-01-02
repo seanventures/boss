@@ -203,6 +203,7 @@ export const READ_ROUTES: ReadonlyArray<readonly [string, Permission]> = [
   ["code-tasks/{}/acts", "code_task:read"],
   ["code-tasks/{}/chain", "code_task:read"],
   ["code-tasks/{}/cockpit", "code_task:read"],
+  ["code-tasks/{}/conversation", "code_task:read"],
   ["code-tasks/{}/deployments", "deployment:read"],
   ["code-tasks/{}/feedback", "code_task:read"],
   ["code-tasks/{}/gates", "code_task:read"],

@@ -43,6 +43,9 @@ from typing import Any, Callable
 # identity runs in shadow, with a fixed test-only server key. The gate tests the pipeline's
 # behaviour per engine, not who may start it (the plumbing gate's approval checks do that).
 os.environ.setdefault("BOSS_AUTHZ_MODE", "shadow")
+# The build-chat row (build_chat.py) calls BOSS's API app in process with claimed actors and no
+# credential, as the journeys gate does: transport auth is opted out EXPLICITLY.
+os.environ.setdefault("BOSS_REQUIRE_API_AUTH", "false")
 os.environ.setdefault("BOSS_IDENTITY_SERVER_KEY",
                       "dGVzdC1vbmx5LWlkZW50aXR5LXNlcnZlci1rZXktLS0tLS0tLS0tLS0tLS0=")
 
@@ -406,7 +409,7 @@ def main() -> int:
     world = None
     try:
         world = World(pg_url, work)
-        names = args.scenario or list(SCENARIOS)
+        names = [n for n in (args.scenario or list(SCENARIOS)) if n in SCENARIOS]
         for name in names:
             seen: dict[str, dict[str, Any]] = {}
             for profile, caps in PROFILES.items():
@@ -439,6 +442,11 @@ def main() -> int:
                     return "status, PR, gates, events, profile fields and tool names identical"
 
                 compare()
+        if not args.scenario or "build_chat" in args.scenario:
+            # THE BUILD CONVERSATION (build_chat.py): ask a running build, guide it, see "applied".
+            from build_chat import build_chat_row
+
+            build_chat_row(world)
     except Exception as exc:  # noqa: BLE001
         RESULTS.append({"check": "gate set-up", "bug": "", "status": "FAIL", "seconds": 0,
                         "detail": f"{type(exc).__name__}: {exc}"[:500]})
