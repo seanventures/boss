@@ -1410,11 +1410,11 @@ def start_recipe(directory: Path, command: str) -> str:
         scripts = manifest.get("scripts") if isinstance(manifest.get("scripts"), dict) else {}
         deps = {**(manifest.get("dependencies") or {}), **(manifest.get("devDependencies") or {})}
         manager = node_package_manager(directory)
-        # A package.json with nothing to install (a stub beside a Python app, scripts only)
-        # gets no install: it is not what this app needs prepared.
-        installs_something = bool(deps) or bool(manifest.get("optionalDependencies")) \
-            or bool(manifest.get("workspaces"))
-        if installs_something and not _INSTALLS.search(command):
+        # A Python start beside a package.json with nothing to install (a stub, scripts only)
+        # gets no npm install: that manifest is not what this app needs prepared.
+        stub_beside_python = bool(_RUNS_PYTHON.search(command)) and not (
+            deps or manifest.get("optionalDependencies") or manifest.get("workspaces"))
+        if not stub_beside_python and not _INSTALLS.search(command):
             steps.append(_node_install(manager))
         start_script = str(scripts.get("start") or "")
         through_script = bool(_RUNS_START_SCRIPT.search(command))
