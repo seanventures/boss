@@ -29,7 +29,7 @@ from boss_engine.identity.permissions_gen import (
     CATALOGUE_VERSION,
     PERMISSION_META,
 )
-from boss_engine.identity.principal import AuthContext
+from boss_engine.identity.principal import AuthContext, PrincipalKind
 from boss_engine.identity.roles import AccessError
 from boss_engine.identity.scope import ResolvedScope
 
@@ -347,6 +347,10 @@ def readable_projects(request: Request, project_ids: list[str]) -> Optional[set[
         return None
     org = ctx.principal.org_id
     authz.note_projects_in_org(org, project_ids)    # one statement for the list, not one per project
+    if ctx.run_token is None and ctx.principal.kind != PrincipalKind.SYSTEM:
+        # what the caller holds in each project: one binding read for the list, even cold (the
+        # first list after any identity change misses the epoch-keyed cache for every project)
+        authz.prefetch_held(org, ctx.principal.id, project_ids)
     return {pid for pid in dict.fromkeys(project_ids)
             if P.PROJECT_READ in authz.effective_permissions(
                 ctx, ResolvedScope.in_project(org, pid)).permissions}

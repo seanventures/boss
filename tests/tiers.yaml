@@ -265,6 +265,9 @@ P0:
     - apps/api/tests/test_identity_claim_lock_order.py
     # Authz core
     - apps/api/tests/test_identity_authz_matrix.py
+    # A projects list asks access of every project in one read, even cold (after any identity
+    # change): core-smoke statements_per_page, 30 projects cost 64 statements
+    - apps/api/tests/test_a_project_list_reads_access_once_even_cold.py
     # Secrets
     - apps/api/tests/test_no_secret_leaves_the_log.py
     - apps/api/tests/test_a_host_deploy_passes_the_apps_deploy_secrets.py
