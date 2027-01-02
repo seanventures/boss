@@ -99,7 +99,7 @@ describe("only the requested area is fetched", () => {
   });
 
   it("the main wave gates the feeds that only one area reads", () => {
-    const start = PAGE.indexOf("await Promise.all([\n      fetchStatus(activeProjectId)");
+    const start = PAGE.indexOf("await Promise.all([\n      statusP,");
     expect(start).toBeGreaterThan(-1);
     const wave = PAGE.slice(start, PAGE.indexOf("\n    ]);", start));
     // The expensive ones, named individually so a regression says which feed came unstuck.
@@ -150,7 +150,7 @@ describe("only the requested area is fetched", () => {
   });
 
   it("the feeds still fetched everywhere are the ones read everywhere", () => {
-    const start = PAGE.indexOf("await Promise.all([\n      fetchStatus(activeProjectId)");
+    const start = PAGE.indexOf("await Promise.all([\n      statusP,");
     const wave = PAGE.slice(start + "await Promise.all([".length, PAGE.indexOf("\n    ]);", start));
     // One entry per position (split at top-level commas), so a feed wrapped in
     // `gate(needs(...), () => fetchX(...), ...)` is seen as the gated entry it is.
@@ -164,7 +164,15 @@ describe("only the requested area is fetched", () => {
       current += ch;
     }
     if (current.trim()) entries.push(current);
-    const ungated = entries
+    // The shell's own reads start before the streamed areas (`const statusP = fetchStatus(…)`)
+    // and hold their positions here by name: each is read as the call that defines it.
+    const resolved = entries.map((entry) => {
+      const name = entry.trim();
+      const def = /^[a-zA-Z]+P$/.test(name)
+        ? new RegExp(`const ${name} = ([^;]*);`).exec(PAGE)?.[1] : undefined;
+      return def ?? entry;
+    });
+    const ungated = resolved
       .filter((entry) => !entry.includes("needs("))
       .map((entry) => entry.match(/(fetch[A-Za-z]+)\(/)?.[1])
       .filter((fn): fn is string => Boolean(fn))

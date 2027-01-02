@@ -1972,6 +1972,10 @@ h1, h2, h3, h4, h5, h6 {
   background: var(--surface-2, var(--boss-c-0f1830));
 }
 .bx-skel-line { height: 11px; }
+/* An area streaming in under a drawn shell (app/area-streaming.tsx). */
+.bx-area-streaming { display: grid; gap: 14px; padding: 22px 28px; max-width: 960px; }
+.bx-area-streaming .ag-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (max-width: 600px) { .bx-area-streaming { padding: 16px; } }
 .bx-skel-navitem { height: 9px; width: 64%; }
 .bx-skel-navitem:nth-child(2) { width: 78%; }
 .bx-skel-navitem:nth-child(4) { width: 55%; }

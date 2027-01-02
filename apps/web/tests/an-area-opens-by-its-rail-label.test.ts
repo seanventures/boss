@@ -82,6 +82,7 @@ describe("the shell's control-plane line", () => {
   });
   it("the page hands the shell controlPlaneOnline(status), not apiReachable alone", () => {
     const page = readFileSync(join(process.cwd(), "app/page.tsx"), "utf8");
-    expect(page).toMatch(/apiReachable: controlPlaneOnline\(status\)/);
+    // The shell's own status read (shellStatus: the shell paints before the areas' feeds).
+    expect(page).toMatch(/apiReachable: controlPlaneOnline\(shellStatus\)/);
   });
 });

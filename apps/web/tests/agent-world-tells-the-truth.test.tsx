@@ -25,7 +25,7 @@ const { AgentDetail } = await import("../app/agent-detail-ui");
 const { AgentAvatar } = await import("../app/agent-avatar");
 const { PassportWork, actHref } = await import("../app/agents/passport-work");
 const { PassportLineage, actsAcross } = await import("../app/agents/passport-lineage");
-const { resetLiveStores, subscribeLive } = await import("../lib/agents-live");
+const { POLL_MS, resetLiveStores, subscribeLive } = await import("../lib/agents-live");
 const { identityOf, toAct, toLineage } = await import("../lib/agent-world");
 const { CAST_BY_KEY } = await import("../lib/avatar-kit/cast");
 const { PASSPORT_FACE_PX } = await import("../app/agents/passport-header");
@@ -207,8 +207,8 @@ describe("presence: one shared poll, whatever the tab does", () => {
     release(Response.json({ items: [] }));
     await vi.advanceTimersByTimeAsync(0);
     expect(vi.getTimerCount()).toBe(1);
-    for (let i = 0; i < 3; i += 1) await vi.advanceTimersByTimeAsync(4000);
-    expect(n).toBe(4); // one fetch per 4s, not two
+    for (let i = 0; i < 3; i += 1) await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(n).toBe(4); // one fetch per POLL_MS, not two
     expect(vi.getTimerCount()).toBe(1);
     stop();
   });

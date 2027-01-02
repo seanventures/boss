@@ -3,7 +3,7 @@
  *
  * One poll per project, however many components ask: the top-bar pill, the Roster zones and the
  * crew view all read the same store, so they can never disagree about who is working. It polls
- * `/v1/agents/live` every 4s ONLY while the tab is visible (§5.4), with If-None-Match so an
+ * `/v1/agents/live` ONLY while the tab is visible (§5.4), asked by the event stream (POLL_MS below), with If-None-Match so an
  * unchanged answer is a 304 and no re-render. A missing endpoint (an API from before S-acts)
  * backs off to once a minute rather than hammering a 404.
  *
@@ -20,11 +20,23 @@ import { toPresence } from "./agent-world";
 import { parseAttentionSummary, type AttentionSummary } from "./agents-live-board";
 import { isConsoleLive, subscribeConsoleLive } from "./console-live";
 import { onChanged } from "../app/changed";
+import { liveHub } from "./live-stream";
 
 export type LivePresence = Presence & { inPanel?: boolean };
 export type LiveMap = Map<string, LivePresence>;
 
-export const POLL_MS = 4000;
+/** THE TOP BAR'S CADENCE (console perf audit 2027-01-01: every page read this every 4 s, 15
+ *  calls a minute, queuing behind the page's own reads). The browser's one event stream
+ *  (lib/live-stream.ts) now says when something happened: while it is up, a row in the project
+ *  asks now (debounced) and a slow safety read catches anything that emitted no event; while it
+ *  is down, this is the poll. A hidden tab reads nothing and backs off. */
+export const POLL_MS = 20_000;
+/** With the stream up: the safety read, for a change that emitted no event. */
+export const STREAM_SAFETY_MS = 30_000;
+/** A hidden tab's timer (it reads nothing; this only bounds the wake-ups). */
+export const HIDDEN_MS = 60_000;
+/** Rows arriving within this window are one read. */
+export const ROW_DEBOUNCE_MS = 1_500;
 const MISSING_MS = 60_000;
 const EMPTY: LiveMap = new Map();
 
@@ -35,6 +47,8 @@ type Store = {
   /** Bumped whenever the chain is restarted. A tick schedules its successor only while its own
    *  generation is current, so a restart during a pending fetch can never leave two chains. */
   gen: number;
+  /** The event stream's subscription (ends with the store) and whether it is up. */
+  offLive: (() => void) | null; streamUp: boolean; debounce: ReturnType<typeof setTimeout> | null;
 };
 const stores = new Map<string, Store>();
 
@@ -76,7 +90,7 @@ const hidden = () => typeof document !== "undefined" && document.visibilityState
 
 async function tick(projectId: string, store: Store, gen = store.gen): Promise<void> {
   if (store.stopped || gen !== store.gen) return;
-  let wait = POLL_MS;
+  let wait = hidden() ? HIDDEN_MS : store.streamUp ? STREAM_SAFETY_MS : POLL_MS;
   if (!hidden() && isConsoleLive() && !store.inflight) {
     store.inflight = true;
     try {
@@ -129,8 +143,34 @@ function storeFor(projectId: string): Store {
   let store = stores.get(projectId);
   if (!store) {
     store = { value: EMPTY, etag: null, listeners: new Set(), attention: null, attentionListeners: new Set(),
-              timer: null, stopped: false, inflight: false, gen: 0 };
+              timer: null, stopped: false, inflight: false, gen: 0, offLive: null, streamUp: false, debounce: null };
     stores.set(projectId, store);
+    const s = store;
+    const restart = () => {
+      if (s.stopped || hidden() || !isConsoleLive()) return;
+      if (s.timer) clearTimeout(s.timer);
+      s.timer = null;
+      s.gen += 1;
+      void tick(projectId, s, s.gen);
+    };
+    // Only where a stream can exist (a browser with EventSource); elsewhere the poll alone.
+    if (typeof window !== "undefined" && typeof window.EventSource === "function") try {
+      const hub = liveHub();
+      s.streamUp = hub.connected();
+      s.offLive = hub.subscribe({
+        sources: ["event"],
+        match: (row) => !row.project_id || row.project_id === projectId,
+        onRow: () => {
+          if (s.debounce === null) s.debounce = setTimeout(() => { s.debounce = null; restart(); }, ROW_DEBOUNCE_MS);
+        },
+        onState: (up) => {
+          if (up === s.streamUp) return;
+          s.streamUp = up;
+          // Down: the poll's cadence from now. Up: the next read schedules the safety read.
+          if (!up) restart();
+        },
+      });
+    } catch { /* no stream (a server render, an old browser): the poll alone */ }
     if (stores.size === 1) {
       if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
       unsubscribeChanged = onChanged(() => refreshLive());
@@ -145,6 +185,8 @@ function release(projectId: string, s: Store): void {
   if (s.listeners.size || s.attentionListeners.size) return;
   s.stopped = true;
   if (s.timer) clearTimeout(s.timer);
+  if (s.debounce) clearTimeout(s.debounce);
+  s.offLive?.();
   stores.delete(projectId);
   if (!stores.size) {
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible);
@@ -192,7 +234,9 @@ export function useAttention(projectId: string): AttentionSummary | null {
 
 /** For tests: forget every store. */
 export function resetLiveStores(): void {
-  for (const s of stores.values()) { s.stopped = true; if (s.timer) clearTimeout(s.timer); }
+  for (const s of stores.values()) {
+    s.stopped = true; if (s.timer) clearTimeout(s.timer); if (s.debounce) clearTimeout(s.debounce); s.offLive?.();
+  }
   stores.clear();
   unsubscribeChanged?.(); unsubscribeChanged = null;
   unsubscribePause?.(); unsubscribePause = null;

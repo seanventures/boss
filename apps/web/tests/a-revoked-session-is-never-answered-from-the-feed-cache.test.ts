@@ -248,6 +248,8 @@ describe("a person's kept read, under this request's proof that the session is l
     expect(page.slice(page.indexOf("const enrolment = await identityFirstP;"), proof))
       .toMatch(/needsEnrolment[\s\S]*signInAgainHref[\s\S]*enrolment\.me && enrolment\.org && !enrolment\.problem/);
     // …and before the first feed.
-    expect(proof).toBeLessThan(page.indexOf("await Promise.all([\n      fetchStatus(activeProjectId)"));
+    // (The first feed is the shell's own status read, started before the streamed areas.)
+    expect(page.indexOf("const statusP = fetchStatus(activeProjectId)")).toBeGreaterThan(-1);
+    expect(proof).toBeLessThan(page.indexOf("const statusP = fetchStatus(activeProjectId)"));
   });
 });
