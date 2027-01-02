@@ -15,7 +15,7 @@ the end of its token's TTL — the fail-closed guarantee the PRD's open question
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import urlparse
 
 import httpx
@@ -53,6 +53,31 @@ def _require_actor(connection, project_id: str, actor: str, permission: str) -> 
     from apps.api.app.main import require_project_write_actor
 
     return require_project_write_actor(connection, project_id, actor, permission)
+
+
+def _sponsor(connection, sponsor: str, actor: str) -> str:
+    """THE SPONSOR NAMES ANOTHER PERSON, SO IT IS AUTHORISED, NOT TRUSTED. The caller may sponsor
+    the agent themselves (their actor, principal id or legacy member id), or name an ACTIVE PERSON
+    (a user principal) of their own organization. Anything else is 422: an agent never goes on
+    the books under a name nobody verified."""
+    from apps.api.app import identity_guard
+    from boss_engine.identity.principal import PrincipalKind, PrincipalStatus
+    from boss_engine.identity.users import load_principal
+
+    sponsor = (sponsor or "").strip()
+    ctx = identity_guard.REQUEST_IDENTITY.get()
+    own = {actor}
+    if ctx is not None:
+        own |= identity_guard._same_principal(ctx, identity_guard.actor_for(ctx))  # noqa: SLF001
+    if not sponsor or sponsor in own:
+        return actor if not sponsor else sponsor
+    principal = load_principal(connection, sponsor)
+    if (principal is None or principal.kind != PrincipalKind.USER
+            or principal.status != PrincipalStatus.ACTIVE
+            or (ctx is not None and principal.org_id != ctx.principal.org_id)):
+        raise HTTPException(status_code=422, detail="sponsor_principal_id must name an active "
+                                                    "person in your organization")
+    return principal.id
 
 
 def _get_or_404(connection, project_id: str, agent_id: str) -> dict[str, Any]:
@@ -102,8 +127,9 @@ def register_external_agent(body: RegisterExternalAgentRequest) -> dict[str, Any
             agent = external_agents.register(
                 connection, body.project_id,
                 display_name=body.display_name, endpoint_url=body.endpoint_url,
-                secret_ref=body.secret_ref_id, sponsor_principal_id=body.sponsor_principal_id,
-                created_by=actor, secret_written_as=body.actor,
+                secret_ref=body.secret_ref_id,
+                sponsor_principal_id=_sponsor(connection, body.sponsor_principal_id, actor),
+                created_by=actor, secret_written_as=actor,
             )
         except external_agents.ExternalAgentError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error

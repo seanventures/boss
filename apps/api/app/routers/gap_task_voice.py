@@ -6,7 +6,7 @@ stored row, not a second receipt.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -27,12 +27,27 @@ class AttachVoiceBody(BaseModel):
     transcript_id: str = Field(min_length=1, max_length=200)
     source: Literal["browser", "phone"]
     body: str = Field(min_length=1, max_length=20000)
-    submitted_by: str = Field(min_length=1, max_length=200)
+    #: WHO FILED THE WORDS IS THE SIGNED-IN PRINCIPAL. Accepted for older clients and replaced by
+    #: the guard's actor rule (identity_guard.ACTING_FIELDS); never read as who acts.
+    submitted_by: Optional[str] = Field(default=None, max_length=200)
 
 
 def _http(exc: TaskVoiceError) -> HTTPException:
     status = 404 if exc.code in _NOT_FOUND else 422
     return HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)})
+
+
+def _submitter(_payload: AttachVoiceBody) -> str:
+    """The principal's actor when identity is enforced (the guard has already put it in the body);
+    the legacy console member otherwise (identity off). Never a name the request carries."""
+    from apps.api.app import identity_guard
+
+    actor = identity_guard.request_actor()
+    if actor:
+        return actor
+    from apps.api.app.main import current_api_principal
+
+    return str(current_api_principal.get() or "operator")
 
 
 @router.post("/v1/tasks/{task_id}/voice")
@@ -48,7 +63,7 @@ def attach_voice(task_id: str, payload: AttachVoiceBody) -> dict:
                 transcript_id=payload.transcript_id,
                 source=payload.source,
                 body=payload.body,
-                submitted_by=payload.submitted_by,
+                submitted_by=_submitter(payload),
             )
         except TaskVoiceError as exc:
             raise _http(exc) from exc
