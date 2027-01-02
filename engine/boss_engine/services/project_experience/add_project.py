@@ -1023,12 +1023,16 @@ def started(connection: Connection, project_id: str) -> dict[str, Any]:
             picks = seed.get("picks") or {}
             refused = picks.get("start_refused") if isinstance(picks.get("start_refused"), dict) \
                 else {}
-            why = ("it waits for your consent to the agents"
-                   if refused.get("error") == "consent_required"
-                   else str(refused.get("message") or "").strip() or "its start was not finished")
+            # CREATING THE PROJECT IS THE CONSENT (identity/consent_by_creation.py): a start
+            # refused only for consent (projects made before that rule) starts on one press,
+            # with no sheet, for its creator and for an Owner or Admin. Never "waits for your
+            # consent": a person who must still consent sees it inline when they press Start.
+            consent = refused.get("error") == "consent_required"
+            why = str(refused.get("message") or "").strip() or "its start was not finished"
             out["not_started"] = {"resumable": bool(picks.get("start_request")),
                                   "reason": refused.get("error") or None,
-                                  "words": f"Made, not started: {why}. Start sends it again."}
+                                  "words": "Made, not started yet. Start builds it now." if consent
+                                  else f"Made, not started: {why}. Start sends it again."}
         return out
     spec = as_json(connection.execute(text("SELECT spec FROM workflow_versions WHERE id = :v"),
                                       {"v": run["workflow_version_id"]}).scalar(), {}) or {}

@@ -185,6 +185,9 @@ NOT_READERS = {
         "a guard: a rollback's authority is its own pending or approved mitigation decision",
     ("engine/boss_engine/services/workflows.py", "advance_run"):
         "a writer: takes back an approval a separation-of-duties gate forbids (sets pending)",
+    ("engine/boss_engine/services/decisions.py", "retire_unwaited"):
+        "a writer: expires, with a recorded reason, an open question nothing waits on any more "
+        "(its runs closed, its build ended, or old with nothing asking), so no reader counts it",
     ("engine/boss_engine/services/decisions.py", "hold_plan_gates"):
         "a writer: keeps a build's plan question open (pending, no deadline) while its build "
         "waits at the plan, so every reader counts it",

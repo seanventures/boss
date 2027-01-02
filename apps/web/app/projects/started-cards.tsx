@@ -18,9 +18,8 @@
 import React, { useEffect, useState } from "react";
 import { Check, CursorClick, FileText, Hand, Plus, Sliders, Rocket } from "@phosphor-icons/react";
 
-import { enc, idGet, idPost, IdentityError, refusalSentence } from "../../lib/identity/api";
-import { withConsent } from "../../lib/identity/consent";
-import { useGuardedCall } from "../../components/identity/identity-provider";
+import { enc, idGet, idPost } from "../../lib/identity/api";
+import { InlineConsent, useInlineConsentStart } from "./inline-consent";
 import { GatedButton } from "../../components/gated";
 import type { Brief } from "../../lib/add-project";
 import { consoleHref } from "../console-href";
@@ -143,26 +142,22 @@ export function StartedCards({ ctx }: { ctx: PxCtx }) {
   );
 }
 
-/** MADE, NOT STARTED (BOSSAPP-946): one Start sends the kept start again; a consent still owed
- *  opens the consent sheet, and once given the same Start goes once more. */
+/** MADE, NOT STARTED (BOSSAPP-946): one Start sends the kept start again. Creating the project
+ *  is its maker's consent (identity/consent_by_creation.py), so for them and for an Owner or
+ *  Admin it simply starts. Only a person whose own consent is still owed (someone else's project
+ *  on a shared install) is asked, and INLINE, here on the card: the agents, "Allow for this run"
+ *  and "Allow for N days", then the same Start once more. Never a sheet to hunt for, never a
+ *  dead end: "Not now" leaves the Start in place. */
 function NotStarted({ ctx, said, onStarted }: { ctx: PxCtx; said: NonNullable<Started["not_started"]>; onStarted: () => void }) {
-  const guarded = useGuardedCall();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const start = async () => {
-    setBusy(true); setError("");
-    try {
-      await guarded("Start the project.", () => withConsent(() => idPost(`/v1/projects/${enc(ctx.projectId)}/add-project/start`, {})));
-      onStarted();
-    } catch (e) {
-      setError(e instanceof IdentityError && e.code === "step_up_cancelled" ? "Not started: you cancelled the check."
-        : e instanceof IdentityError && e.body.error === "consent_required" ? "Not started: the agents need your consent first."
-        : refusalSentence(e));
-    } finally { setBusy(false); }
-  };
+  const { start, allow, asked, busy, error, notNow } = useInlineConsentStart(
+    () => idPost(`/v1/projects/${enc(ctx.projectId)}/add-project/start`, {}), onStarted);
+  if (asked) {
+    return <InlineConsent asked={asked} busy={busy} error={error} onAllow={(d) => void allow(d)} onNotNow={notNow}
+                          testId="px-started-consent" icon={<Ico icon={Rocket} c="amber" />} />;
+  }
   return (
     <section className="px-card" data-you aria-labelledby="px-st-not" data-testid="px-started-not-started">
-      <div className="px-card-h"><Ico icon={Rocket} c="amber" /><h2 id="px-st-not">Not started yet</h2><Tag tone="amber">one press</Tag></div>
+      <div className="px-card-h"><Ico icon={Rocket} c="amber" /><h2 id="px-st-not">Ready to start</h2><Tag tone="amber">one press</Tag></div>
       <p className="px-faint" style={{ margin: "0 0 10px" }} data-testid="px-started-not-started-words">{said.words}</p>
       {said.resumable ? (
         <GatedButton permission="workflow_run:start" projectId={ctx.projectId} className="px-btn" data-kind="primary" disabled={busy}

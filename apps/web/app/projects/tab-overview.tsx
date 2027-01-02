@@ -14,9 +14,8 @@ import {
 } from "@phosphor-icons/react";
 
 import { GatedButton } from "../../components/gated";
-import { useGuardedCall } from "../../components/identity/identity-provider";
-import { enc, idPost, IdentityError, refusalSentence } from "../../lib/identity/api";
-import { withConsent } from "../../lib/identity/consent";
+import { enc, idPost } from "../../lib/identity/api";
+import { InlineConsent, useInlineConsentStart } from "./inline-consent";
 import { KIND_WORDS, WORK_ORDER, WORK_WORDS, navigateTo, needsYouCards, pageV2, pxHref, runName, runStatus, waitingSinceWords, runAccept, startOnboarding, workWhen, writePxUrl, type NextItem, type WorkItem } from "../../lib/project-experience";
 import { Empty, Face, Flow, HEALTH_WORD, Ico, Journey, PxLink, REC_KIND_WORDS, Ring, Said, Spark, Stations, Tag, Timeline, Cost, CardFailed } from "./kit";
 import { notifyChanged } from "../changed";
@@ -105,34 +104,29 @@ function goHref(ctx: PxCtx, href: string, fallback: () => void) {
 
 
 function AwaitingConsentCard({ ctx, accept }: { ctx: PxCtx; accept: NonNullable<PxCtx["overview"]["project"]["awaiting_consent"]> }) {
-  const guarded = useGuardedCall();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const start = async () => {
-    setBusy(true); setError("");
-    try {
-      await guarded("Start the project.", () => withConsent(() => idPost(accept.href || `/v1/projects/${enc(ctx.projectId)}/factory/resume`, accept.body)));
-      ctx.refreshOverview?.();
-      ctx.refreshWork();
-    } catch (e) {
-      setError(e instanceof IdentityError && e.code === "step_up_cancelled" ? "Not started: you cancelled the check."
-        : e instanceof IdentityError && e.body.error === "consent_required" ? "Not started: the agents need your consent first."
-        : refusalSentence(e));
-    } finally { setBusy(false); }
-  };
+  // EASY MODE'S KEPT LAUNCH (made before "starting your own work is the consent"): one Start
+  // resumes it with no sheet for its maker and for an Owner or Admin; a member starting someone
+  // else's project is asked inline, here (app/projects/inline-consent.tsx).
+  const { start, allow, asked, busy, error, notNow } = useInlineConsentStart(
+    () => idPost(accept.href || `/v1/projects/${enc(ctx.projectId)}/factory/resume`, accept.body),
+    () => { ctx.refreshOverview?.(); ctx.refreshWork(); });
+  if (asked) {
+    return <InlineConsent asked={asked} busy={busy} error={error} onAllow={(d) => void allow(d)} onNotNow={notNow}
+                          testId="px-ov-consent" icon={<Ico icon={Key} c="amber" />} />;
+  }
   return (
     <section className="px-card" data-you aria-labelledby="px-ov-consent-h" data-testid="px-ov-awaiting-consent">
       <div className="px-card-h">
         <Ico icon={Key} c="amber" />
-        <h2 id="px-ov-consent-h">Waiting for your consent</h2>
+        <h2 id="px-ov-consent-h">Ready to start</h2>
         <Tag tone="amber">Easy Mode</Tag>
       </div>
       <p className="px-faint" style={{ margin: "0 0 10px" }}>
-        This project was created and waits for your consent to the agents before its build starts.
+        This project was created and its build has not started yet. Start builds it now.
       </p>
       <GatedButton permission="workflow_run:start" projectId={ctx.projectId} className="px-btn" data-kind="primary"
                    disabled={busy} data-testid="px-ov-consent-start" onClick={() => void start()}>
-        {busy ? "Starting…" : "Waiting for your consent — Start"}
+        {busy ? "Starting…" : "Start"}
       </GatedButton>
       {error ? <p role="alert" className="px-faint" style={{ margin: "8px 0 0" }} data-testid="px-ov-consent-error">{error}</p> : null}
     </section>

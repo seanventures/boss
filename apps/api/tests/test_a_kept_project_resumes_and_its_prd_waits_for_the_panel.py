@@ -81,7 +81,8 @@ def test_an_unanswered_consent_leaves_a_project_one_start_away(client, world, en
     assert view["run"] is None
     assert view["not_started"]["resumable"] is True
     assert view["not_started"]["reason"] == "consent_required"
-    assert "consent" in view["not_started"]["words"]
+    # Never "waits for your consent" (creating the project is the consent): one press starts it.
+    assert view["not_started"]["words"] == "Made, not started yet. Start builds it now."
     with engine.connect() as db:
         kept = add_project.seed_of(db, pid)["picks"]["start_request"]
     assert kept["words"] == WORDS and kept["inputs"] == {"notify_channel": "email:lead@example.com"}

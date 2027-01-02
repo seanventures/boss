@@ -335,6 +335,9 @@ P1:
   engine:
     # Connect Claude: paste your token — shape verdict, cheap auth check, nothing stored on a refusal
     - engine/tests/test_claude_token_paste.py
+    # Identity compares principals, never raw actor strings (the made project's Start refused
+    # its Owner, 2027-01-01)
+    - engine/tests/test_identity_compares_principals_not_strings.py
     # The reference deployments (Phase 6, docs/deploy/): sizing from host_sizing.py, the Helm chart
     # covers every compose service with Secret references only, the air-gap scripts make no
     # outbound call, install.sh's preloaded mode. Also run by CI's deploy job, with helm.
@@ -542,6 +545,12 @@ P1:
     # boss-pack-ops/v1, archetypes only, broken references named, dashboards + rules rendered
     - engine/tests/packs/test_pack_ops_schema.py
   api:
+    # Creating a project is the consent; its Start is decided by principal and permission
+    - apps/api/tests/test_creating_a_project_is_the_consent.py
+    # Easy Mode: starting your own work is the consent (no separate consent card)
+    - apps/api/tests/test_easy_mode_start_is_the_consent.py
+    # The bell counts only what someone can still act on (a laptop's bell said 72)
+    - apps/api/tests/test_the_bell_counts_only_what_you_can_act_on.py
     # Regulatory change → controls over HTTP (Phase 3): gap list, refusals, the chain
     - apps/api/tests/test_reg_change_api.py
     # Connect Claude: paste your token — vault only, scrubbed, readiness flips, expired, two instances
@@ -606,6 +615,9 @@ P1:
   web:
     # Connect Claude: paste your token — masked field, states, works at 375/768/1280 px
     - apps/web/tests/a-claude-token-is-pasted-once-and-never-shown.test.tsx
+    # A made project starts on one press; a consent still owed is asked inline on the card
+    - apps/web/tests/a-kept-project-starts-with-one-press-and-its-prd-waits-for-the-panel.test.tsx
+    - apps/web/tests/easy-mode-consent-project-resume.test.tsx
     # The build chat on the running-build screen: thinking…, the answer's files into the code
     # browser, Ask and Guide, no guidance once the build ended
     - apps/web/tests/the-build-chat-answers-while-it-builds.test.tsx

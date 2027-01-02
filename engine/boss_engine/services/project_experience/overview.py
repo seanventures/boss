@@ -663,7 +663,7 @@ def view(connection: Connection, project_id: str, *, now: Optional[datetime] = N
                     "deploy": _chip(moving),
                     "health": worst(envs)[0], "health_reason": worst(envs)[1],
                     "status_label": (failed["word"] if failed is not None and not failed["beside"]
-                                     else "Waiting for your consent" if awaiting_consent is not None
+                                     else "Ready to start" if awaiting_consent is not None
                                      else status_label_of(stage, items)),
                     "awaiting_consent": awaiting_consent,
                     "build_failed": failed,
@@ -923,7 +923,7 @@ def summary(connection: Connection, project_ids: Iterable[str], *,
         if stage == "working" and not moving:
             status = "Idle"
         if awaiting_consent is not None:
-            status = "Waiting for your consent"
+            status = "Ready to start"
         if stage == "onboarding" and not onboarding_active:
             status = "Not onboarded" if onb.get("state") in (None, "not_started", "failed") \
                 else "Ready for work"

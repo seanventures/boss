@@ -134,7 +134,9 @@ def approve_request(
     """), {"project_id": project_id, "id": confirmation_id}).mappings().first()
     if not row:
         raise ConfirmationError("confirmation_not_found")
-    if row["requested_by"] == approver:
+    from ..identity.principal_ids import same_principal
+
+    if same_principal(connection, row["requested_by"], approver):
         raise ConfirmationError("separate_human_approver_required")
     if row["status"] != "pending":
         raise ConfirmationError("confirmation_not_pending")

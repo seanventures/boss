@@ -116,6 +116,7 @@ class DecisionService:
             project_filter = "AND project_id = :project_id"
         self.hold_plan_gates(connection, project_id)
         self.reopen_boundary_decisions(connection, project_id)
+        self.retire_unwaited(connection, project_id)
 
         rows = connection.execute(
             text(
@@ -302,6 +303,59 @@ class DecisionService:
                        {"was": "expired",
                         "why": ("Only a person decides this and its run is still waiting on "
                                 "it: nothing was applied, so it waits for an answer again.")})
+        return out
+
+    def retire_unwaited(self, connection: Connection, project_id: Optional[str] = None,
+                        now: Any = None) -> list[str]:
+        """THE BELL COUNTS ONLY WHAT SOMEONE CAN STILL ACT ON (2027-01-01: a laptop's bell and
+        Approvals said 72, most of them November questions whose work had ended long before).
+
+        An open question nothing waits on any more is expired, with a recorded reason
+        (`decision.retired`), never silently:
+          * a question workflow steps asked, once every run that asked it has closed, and a
+            question a build asked, once that build completed or was cancelled;
+          * a question no step asked (a merge to decide, a job's failure, a PRD to publish)
+            once it is older than decision_actions.UNWAITED_AFTER_DAYS with no deadline ahead.
+        Nothing is applied: a hold-default one stays answerable in Approvals' Expired view, and
+        reopen_boundary_decisions brings it back if a waiting step ever references it again.
+        A question whose build has not ended (a plan gate, a failed build's merge) is never touched.
+        Runs on every sweep (expire_overdue). Returns the ids retired."""
+        from datetime import timedelta
+
+        from .run_decisions import _closed_run_states
+
+        now = now or now_utc()
+        scope = "AND d.project_id = :project_id" if project_id else ""
+        params: dict[str, Any] = {"closed": sorted(_closed_run_states()), "now": now,
+                                  "builds_ended": ["completed", "cancelled"],
+                                  "cutoff": now - timedelta(days=decision_actions.UNWAITED_AFTER_DAYS)}
+        if project_id:
+            params["project_id"] = project_id
+        waits = ("(s.decision_id = d.id OR s.output->'await'->>'decision_id' = d.id)")
+        rows = connection.execute(text(
+            "SELECT d.id, d.project_id FROM decisions d "
+            f"WHERE d.status IN ('pending', 'delegated') {scope} "
+            "AND (d.deadline_at IS NULL OR d.deadline_at <= :now) "
+            "AND NOT EXISTS (SELECT 1 FROM code_task_runs c WHERE c.decision_id = d.id "
+            "  AND NOT (c.status = ANY(:builds_ended))) "
+            "AND NOT EXISTS (SELECT 1 FROM workflow_step_runs s JOIN workflow_runs r "
+            f"  ON r.id = s.workflow_run_id WHERE {waits} AND NOT (r.status = ANY(:closed))) "
+            "AND (EXISTS (SELECT 1 FROM workflow_step_runs s WHERE " + waits + ") "
+            "     OR EXISTS (SELECT 1 FROM code_task_runs c WHERE c.decision_id = d.id) "
+            "     OR d.created_at < :cutoff)"), params).mappings().all()
+        out: list[str] = []
+        for row in rows:
+            updated = connection.execute(text(
+                "UPDATE decisions SET status = 'expired', resolution_note = COALESCE("
+                "resolution_note, :note), updated_at = :now WHERE id = :id "
+                "AND status IN ('pending', 'delegated')"),
+                {"id": row["id"], "now": now, "note": decision_actions.UNWAITED_NOTE})
+            if updated.rowcount != 1:
+                continue
+            out.append(str(row["id"]))
+            emit_event(connection, row["project_id"], "decision.retired", "system", "decision",
+                       row["id"], {"was": "pending", "why": decision_actions.UNWAITED_NOTE,
+                                   "still_answerable": True})
         return out
 
     def hold_plan_gates(self, connection: Connection, project_id: Optional[str] = None) -> list[str]:

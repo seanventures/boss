@@ -94,7 +94,7 @@ _LABELS = {
     "delegation.created": "Allowed to act for someone", "delegation.used_first": "First used a delegation",
     "delegation.narrowed": "Delegation narrowed", "delegation.revoked": "Delegation revoked",
     "delegation.expired": "Delegation expired", "delegation.suspended": "Delegation paused",
-    "delegation.extended": "Delegation extended", "token.issued": "Started a run",
+    "delegation.extended": "Delegation extended", "delegation.consent_by_creation": "Consent given by creating the project", "token.issued": "Started a run",
     "token.exchanged": "Handed work to a sub-agent", "token.denied": "Refused a token",
     "credential.handed_out": "Used a credential", "egress.denied": "Outbound call refused",
     "agent.ambient_launch": "Launched a squad's decided work",
