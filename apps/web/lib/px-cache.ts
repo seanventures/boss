@@ -32,6 +32,7 @@ import { fetchRsc } from "./rsc-guard";
 import { dropLearned, dropWarm, isWarming, noteRead, noteReadTook, setWarmScope, takeWarm } from "./area-warm";
 import { onChanged } from "../app/changed";
 import { WRITING_GET_TWIN_HEADER, WRITING_GET_TWIN_SUFFIX } from "./writing-get";
+import { asksForStream } from "./long-lived";
 
 export const KEEP_MAX_AGE_MS = 30 * 60_000;
 /** One entry larger than this is kept in memory only. */
@@ -160,6 +161,65 @@ export function oldestInFlightMs(now = Date.now()): number {
   return oldest;
 }
 
+// ── NO READ WAITS FOREVER (operator, 2027-01-02: the run page "loads forever") ──────────────────
+//
+// A console read the API never answers (a worker wedged, the host asleep, a proxy holding the
+// socket) left its area on "Loading…" with nothing to press. Every same-origin GET the console
+// sends through fetch now has a deadline for its ANSWER TO BEGIN: past READ_TIMEOUT_MS it is
+// aborted and rejects with a `TimeoutError`, which every area's read already turns into its error
+// state (and its Retry). Only the wait for the headers is bounded, never a body being streamed; a
+// caller that passes its own `signal` keeps its own rule, and a streamed reply (lib/long-lived.ts asksForStream), the
+// router's page requests (lib/rsc-guard.ts) and prefetches are left alone.
+// tests/no-area-loads-forever.test.tsx pins it.
+
+/** How long a console read may wait for its answer to begin. */
+export const READ_TIMEOUT_MS = 30_000;
+let readTimeoutMs = READ_TIMEOUT_MS;
+/** Tests: a shorter deadline (restored with no argument). */
+export function setReadTimeoutForTests(ms?: number): void { readTimeoutMs = ms ?? READ_TIMEOUT_MS; }
+
+/** The error a read past its deadline rejects with (`name` is "TimeoutError", like
+ *  AbortSignal.timeout's). */
+export class ReadTimeoutError extends Error {
+  constructor(seconds: number) {
+    super(`BOSS did not answer within ${seconds} s`);
+    this.name = "TimeoutError";
+  }
+}
+
+function boundedRead(input: RequestInfo | URL, init: RequestInit | undefined): boolean {
+  try {
+    const method = String(init?.method ?? (typeof Request !== "undefined" && input instanceof Request
+      ? input.method : "GET")).toUpperCase();
+    if (method !== "GET" && method !== "HEAD") return false;
+    if (init?.signal || (typeof Request !== "undefined" && input instanceof Request)) return false;
+    if (hasHeader(input, init, "rsc") || hasHeader(input, init, PREFETCH_HEADER)) return false;
+    if (asksForStream(init?.headers)) return false;
+    const here = typeof window !== "undefined" ? window.location.href : "http://localhost/";
+    return new URL(urlOf(input), here).origin === new URL(here).origin;
+  } catch {
+    return false;
+  }
+}
+
+/** `send(init)`, aborted with a ReadTimeoutError when its answer has not begun by the deadline. */
+async function withReadDeadline(send: (init: RequestInit | undefined) => Promise<Response>,
+                                input: RequestInfo | URL, init: RequestInit | undefined): Promise<Response> {
+  if (!boundedRead(input, init) || typeof AbortController === "undefined") return send(init);
+  const ms = readTimeoutMs;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, ms);
+  try {
+    return await send({ ...(init ?? {}), signal: controller.signal });
+  } catch (e) {
+    if (timedOut) throw new ReadTimeoutError(Math.round(ms / 1000));
+    throw e;
+  } finally {
+    clearTimeout(timer);       // the answer has begun: its body is never cut off
+  }
+}
+
 /** Wrap the current fetch (once per fetch function) so its writes end the kept answers, and count
  *  what is in flight. */
 export function watchWrites(): void {
@@ -192,7 +252,7 @@ export function watchWrites(): void {
       if (rsc) rscFlights.set(mine || (flightSeq += 1), urlOf(input));
       response = rsc
         ? await fetchRsc((i, n) => current.call(globalThis, i, n), input, init)
-        : await current.call(globalThis, input, init);
+        : await withReadDeadline((n) => current.call(globalThis, input, n), input, init);
     } finally {
       rscFlights.delete(mine);
       if (counted) { flying = Math.max(0, flying - 1); flights.delete(mine); }

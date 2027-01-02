@@ -328,15 +328,20 @@ async def _enforce_access(conn: HTTPConnection) -> None:
     _approval_delegations.CURRENT_ROUTE.set(
         ((conn.scope.get("method") or "WS").upper(), getattr(route, "path", None) or ""))
 
+    resolved: list[Any] = []
     outcome: Outcome = await run_in_threadpool(
         evaluate, access,
         authenticate=lambda: _authenticate(creds, conn),
         values=lambda: RequestValues(path_params=path_params, query=query, body=body),
         org_id=lambda ctx: ctx.principal.org_id,
         check=lambda ctx, permission, scope: authz.check(ctx, permission, scope),
-        resolve=lambda spec, values, org: scope_module.resolve(spec, values, org_id=org),
+        resolve=lambda spec, values, org: _resolved_here(
+            scope_module.resolve(spec, values, org_id=org), resolved),
     )
     conn.state.identity_mode = mode.value
+    derived = resolved[0] if resolved else None
+    if derived is not None and derived.derived_from is not None and isinstance(access, Permit):
+        _hand_derived_project(conn, access, derived, body)
     ctx = getattr(conn.state, "identity", None)
     IDENTITY_MODE.set(mode.value)
     REQUEST_IDENTITY.set(ctx)
@@ -434,6 +439,33 @@ async def _enforce_access(conn: HTTPConnection) -> None:
         if conn.scope.get("type") == "websocket":
             raise WebSocketException(code=1008, reason=outcome.error_body().get("error", ""))
         raise AccessRefused(outcome)
+
+
+def _resolved_here(scope: Any, box: list[Any]) -> Any:
+    box[:] = [scope]
+    return scope
+
+
+def _hand_derived_project(conn: HTTPConnection, access: Permit, scope: Any, body: Any) -> None:
+    """THE PROJECT THE OBJECT NAMED, HANDED TO THE HANDLER (scope.from_path_object). A request
+    that left its `project_id` out was checked at the project of the object its path names; the
+    handler reads that same project, in the query string or the body FastAPI validates from, so
+    it answers instead of refusing 422 for a value the guard already knows."""
+    location = access.scope.location
+    if location is None or not scope.project_id:
+        return
+    where, name = location
+    if where == "query":
+        from urllib.parse import parse_qsl, urlencode
+
+        query_string = conn.scope.get("query_string", b"") or b""
+        pairs = [(k, v) for k, v in parse_qsl(query_string.decode("latin-1"), keep_blank_values=True)
+                 if k != name]
+        conn.scope["query_string"] = urlencode(pairs + [(name, scope.project_id)]).encode("latin-1")
+        if hasattr(conn, "_query_params"):
+            del conn._query_params       # Starlette caches it; FastAPI reads it after us
+    elif where == "body" and isinstance(body, dict):
+        body[name] = scope.project_id    # the same dict FastAPI validates the handler's body from
 
 
 # ---- THE ACTOR RULE (F2 / H7): under enforce, who acts is the verified principal, always ----------

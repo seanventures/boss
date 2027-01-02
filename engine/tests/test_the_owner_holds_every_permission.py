@@ -39,7 +39,12 @@ def test_the_owner_holds_every_permission_but_the_documented_exclusions():
     assert "workflow_run:control" in ROLE_PERMISSIONS["owner"]
 
 
-def test_an_unresolvable_scope_is_a_422_not_a_missing_permission():
+def test_an_unresolvable_scope_is_a_422_not_a_missing_permission(monkeypatch):
+    # The path's run names no row here, so there is no project to take from it
+    # (scope.from_path_object); a run that exists is checked at its own project instead.
+    from boss_engine.identity import scope as scope_module
+    for kind in scope_module.registered_object_kinds():
+        monkeypatch.setitem(scope_module._OBJECT_LOADERS, kind, lambda db, oid: None)  # noqa: SLF001
     owner = Principal("usr_owner", PrincipalKind.USER, "org_boss", PrincipalStatus.ACTIVE, "Owner")
     access = Permit("workflow_run:control", Scope.project(body="project_id"))
     checked: list[str] = []

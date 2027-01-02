@@ -102,6 +102,9 @@ class ResolvedScope:
     project_id: Optional[str] = None
     object_kind: Optional[str] = None
     object_id: Optional[str] = None
+    #: Where the project came from when the request left its `project_id` out: the object its path
+    #: names (`from_path_object`). The enforcement point hands that project to the handler.
+    derived_from: Optional[tuple[str, str]] = None
 
     def label(self) -> str:
         """`org` or `project:<id>`: the binding-scope notation used by `explain()` and audit rows."""
@@ -196,6 +199,14 @@ def resolve(spec: ScopeSpec, values: RequestValues, *, org_id: str, db: Any = No
     value = _read(values, where, name)
     if value is None and spec.org_when_absent:
         return ResolvedScope.org_level(org_id)
+    if value is None and spec.source == ScopeSource.PROJECT:
+        # THE OBJECT SAYS WHERE IT LIVES. `GET /v1/workflow-runs/{run_id}` without `?project_id=`
+        # used to be refused 422 (the run page then never left "Loading"): the run names its own
+        # project, so the check runs there. A supplied project_id is never replaced: the central
+        # confinement (object_rules.check_named) answers a path id from another project 404.
+        derived = from_path_object(values, org_id=org_id, db=db)
+        if derived is not None:
+            return derived
     if value is None:
         raise ScopeUnresolved(f"{where} value {name!r} is missing")
     if spec.source == ScopeSource.PROJECT:
@@ -210,3 +221,39 @@ def resolve(spec: ScopeSpec, values: RequestValues, *, org_id: str, db: Any = No
         # An object that lives at org level (an org-wide access request): decided at the org.
         return ResolvedScope(ScopeKind.ORG, org_id, None, spec.object_kind, value)
     return ResolvedScope.in_project(org_id, found[1], object_kind=spec.object_kind, object_id=value)
+
+
+def from_path_object(values: RequestValues, *, org_id: str, db: Any = None) -> Optional[ResolvedScope]:
+    """The project of the object the request's PATH names, for a project-scoped route whose
+    `project_id` was left out. Every path id with a known kind (object_kinds.ID_PARAM_KINDS) is
+    looked up; the scope is that object's project when every object found in the caller's org
+    lives in ONE project. None when nothing is found in the caller's org, an object is org-level,
+    or the path's objects disagree (then the request must name its project). An id found only in
+    another org is not found (404), never a hint that it exists."""
+    from .object_kinds import kinds_for_id    # lazy: object_kinds registers its loaders on import
+
+    found: dict[str, tuple[str, str]] = {}
+    elsewhere = False
+    for param, raw in (values.path_params or {}).items():
+        if raw is None or not str(raw).strip():
+            continue
+        for kind in kinds_for_id(str(param)):
+            loader = _OBJECT_LOADERS.get(kind)
+            if loader is None:
+                continue
+            hit = _call_loader(loader, db, str(raw), org_id=org_id)
+            if hit is None:
+                continue
+            if hit[0] != org_id:
+                elsewhere = True
+                continue
+            if hit[1] is None:
+                return None            # an org-level object: the route must name its project
+            found.setdefault(str(hit[1]), (kind, str(raw)))
+    if len(found) == 1:
+        project_id, (kind, object_id) = next(iter(found.items()))
+        return ResolvedScope(ScopeKind.PROJECT, org_id, project_id, kind, object_id,
+                             derived_from=(kind, object_id))
+    if not found and elsewhere:
+        raise ScopeNotFound("the object the path names")
+    return None
