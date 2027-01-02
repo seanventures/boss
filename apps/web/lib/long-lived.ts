@@ -28,6 +28,13 @@ import type { EventSourceLike } from "./console-refresh";
 /** The Accept header of a streamed reply. */
 export const STREAM_ACCEPT = "text/event-stream";
 
+/** Does a request with these headers ask for a streamed reply? (lib/px-cache.ts never puts its
+ *  read deadline on one.) */
+export function asksForStream(headers: HeadersInit | undefined): boolean {
+  try { return (new Headers(headers ?? undefined).get("accept") ?? "").includes(STREAM_ACCEPT); }
+  catch { return false; }
+}
+
 /** Requests in flight at or above this, with a stream open, look like a starved pool. */
 export const STARVED_IN_FLIGHT = 4;
 

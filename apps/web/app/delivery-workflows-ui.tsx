@@ -60,6 +60,7 @@ import { CaptainCanRunIt } from "./workflows/captain-can-run-it";
 import { Library, type Schedule } from "./workflows/library";
 import { OperationsLibrary } from "./workflows/operations-library";
 import { get, post } from "./workflows/delivery-api";
+import { AreaLoadError } from "../components/area-load-error";
 import { useIdentity } from "../components/identity/identity-provider";
 import { NewProjectComposer } from "./workflows/new-project-composer";
 import { DossierCompact } from "./discoveries-ui";
@@ -942,6 +943,9 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId, embed = nul
 
   const orgScope = Boolean(homeProjectId && projectId === homeProjectId);
   const load = useCallback(async () => {
+    // NEVER "LOADING" FOREVER (operator, 2027-01-02): a read that throws, not only one that
+    // answers an error, ends on the error state with Retry (components/area-load-error.tsx).
+    const loadOnce = async () => {
     const [caps, cat, inst, live, mine, sched] = await Promise.all([
       get<{ capabilities: Capability[]; manual_approval_risk_floor: number }>(
         "capabilities", projectId),
@@ -971,6 +975,11 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId, embed = nul
     setCustomSteps((mine as { steps?: CustomStep[] }).steps ?? []);
     setState("ready");
     setError(null);
+    };
+    try { await loadOnce(); } catch (e) {
+      setState("failed");
+      setError(String((e as Error)?.message ?? e));
+    }
   }, [projectId, showTests, runTags]);
 
   useEffect(() => { void load(); }, [load]);
@@ -1255,9 +1264,8 @@ export function DeliveryWorkflows({ projectId, actor, homeProjectId, embed = nul
   }
   if (state === "failed") {
     return (
-      <p className="detail" style={{ color: "var(--red)" }} data-testid="dw-error">
-        Could not load workflows, {error}
-      </p>
+      <AreaLoadError what="workflows" error={error} testId="dw-error"
+                     onRetry={async () => { setState("loading"); await load(); }} />
     );
   }
 

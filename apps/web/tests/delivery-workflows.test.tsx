@@ -42,8 +42,8 @@ describe("the screen never claims an empty project", () => {
     expect(UI).toContain('useState<"loading" | "ready" | "failed">');
   });
 
-  it("shows the reason it failed", () => {
-    expect(UI).toContain("Could not load workflows, {error}");
+  it("shows the reason it failed, with Retry (tests/no-area-loads-forever.test.tsx)", () => {
+    expect(UI).toContain('<AreaLoadError what="workflows" error={error}');
   });
 });
 

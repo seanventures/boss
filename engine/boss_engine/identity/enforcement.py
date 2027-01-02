@@ -131,6 +131,32 @@ def is_person_session(ctx: AuthContext) -> bool:
     return ctx.principal.kind == PrincipalKind.USER and ctx.session is not None
 
 
+def dropped_connection(exc: BaseException) -> bool:
+    """A database error on a connection the server had already ended (an idle-in-transaction
+    timeout after the host slept, a restart): SQLAlchemy marks it `connection_invalidated` and the
+    pool replaces it. Asking again on a fresh connection is safe; every identity read is a read."""
+    return bool(getattr(exc, "connection_invalidated", False))
+
+
+def once_more_if_dropped(fn: Callable[[], Any]) -> Any:
+    """Run `fn`; on a dropped connection, run it once more (the pool hands out a fresh one). The
+    guard failed closed on such a connection ("object rules error: InternalError", 503) though
+    nothing about the request was wrong."""
+    try:
+        return fn()
+    except Exception as exc:  # noqa: BLE001 — only a dropped connection is asked again
+        if not dropped_connection(exc):
+            raise
+    return fn()
+
+
+def _error_detail(exc: BaseException) -> str:
+    """The class, and the SQLSTATE of a database error: enough to tell a dropped connection from
+    a broken query in the log, never a value."""
+    code = getattr(getattr(exc, "orig", None), "sqlstate", None)
+    return f"{type(exc).__name__} {code}" if code else type(exc).__name__
+
+
 def _not_evaluated(access: Access, detail: str, permission: str = "") -> Outcome:
     return Outcome(False, DenyReason.NOT_EVALUATED, permission, access.describe(), detail=detail)
 
@@ -181,7 +207,7 @@ def evaluate(
         return Outcome(True, None, declaration=access.describe(), principal_kind=kind)
     assert isinstance(access, Permit)
     try:
-        scope = resolve(access.scope, values(), org_id(ctx))
+        scope = once_more_if_dropped(lambda: resolve(access.scope, values(), org_id(ctx)))
     except ScopeNotFound:
         return Outcome(False, DenyReason.NOT_FOUND, access.permission, access.describe(), kind)
     except ScopeUnresolved as exc:
@@ -195,13 +221,13 @@ def evaluate(
     except NotImplementedError as exc:
         return _not_evaluated(access, f"scope: {exc}", access.permission)
     except Exception as exc:  # noqa: BLE001
-        return _not_evaluated(access, f"scope error: {type(exc).__name__}", access.permission)
+        return _not_evaluated(access, f"scope error: {_error_detail(exc)}", access.permission)
     try:
-        decision = check(ctx, access.permission, scope)
+        decision = once_more_if_dropped(lambda: check(ctx, access.permission, scope))
     except NotImplementedError as exc:
         return _not_evaluated(access, f"authz: {exc}", access.permission)
     except Exception as exc:  # noqa: BLE001
-        return _not_evaluated(access, f"authz error: {type(exc).__name__}", access.permission)
+        return _not_evaluated(access, f"authz error: {_error_detail(exc)}", access.permission)
     return Outcome(decision.allowed, decision.reason, access.permission, access.describe(), kind,
                    decision=decision)
 
@@ -220,7 +246,20 @@ def evaluate_object_rules(
     """The declaration's object rules, after its permission was allowed (object_rules.py):
     every confined id must be in the scope's project (else 404), and a production target needs
     deployment:production at the target's project. None when both hold; a deny Outcome otherwise.
-    Never raises: an error is NOT_EVALUATED (enforce refuses it, fail closed)."""
+    Never raises: an error is NOT_EVALUATED (enforce refuses it, fail closed). A dropped
+    connection is asked once more on a fresh one (once_more_if_dropped)."""
+    try:
+        return once_more_if_dropped(lambda: _object_rules_once(
+            access, ctx, scope, values, check=check, db=db, named_skip=named_skip,
+            org_locations=org_locations))
+    except Exception as exc:  # noqa: BLE001 — a second dropped connection fails closed
+        return _not_evaluated(access, f"object rules error: {_error_detail(exc)}", access.permission)
+
+
+def _object_rules_once(access: Permit, ctx: AuthContext, scope: ResolvedScope, values: RequestValues,
+                       *, check: Callable[[AuthContext, str, ResolvedScope], Decision], db: Any,
+                       named_skip: Optional[Iterable[tuple[str, str]]],
+                       org_locations: Iterable[str]) -> Optional[Outcome]:
     from .epoch import connection
     from .object_rules import Confined, check_confined, check_named, production_projects
     from .permissions_gen import P
@@ -253,7 +292,9 @@ def evaluate_object_rules(
     except NotImplementedError as exc:
         return _not_evaluated(access, f"object rules: {exc}", access.permission)
     except Exception as exc:  # noqa: BLE001
-        return _not_evaluated(access, f"object rules error: {type(exc).__name__}", access.permission)
+        if dropped_connection(exc):
+            raise                    # asked once more on a fresh connection (once_more_if_dropped)
+        return _not_evaluated(access, f"object rules error: {_error_detail(exc)}", access.permission)
     return None
 
 
