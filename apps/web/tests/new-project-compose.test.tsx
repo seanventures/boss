@@ -95,6 +95,8 @@ let posts: Posted[] = [];
 let costs: Record<string, unknown> = {};
 /** GET /v1/delivery-workflows/asks, or null for an API without it. */
 let asks: Record<string, unknown> | null = null;
+/** How many panels this project has held (GET /v1/meeting-rooms totals), or null: not answered. */
+let panelsSoFar: number | null = null;
 
 function stubApi() {
   posts = [];
@@ -107,6 +109,9 @@ function stubApi() {
       return json({ run: { id: "wfr_started" } });
     }
     if (url.pathname === "/v1/factory/apps") return json(APPS);
+    if (url.pathname === "/v1/meeting-rooms" && panelsSoFar !== null) {
+      return json({ items: [], totals: { panels: panelsSoFar, prds: 0 } });
+    }
     if (url.pathname === "/v1/infra/deploys") return json({ counts: {}, rows: url.searchParams.get("app") === "Lead-Triage Inbox" ? [
       { ref: "stack:sd_1", kind: "stack", app: "Lead-Triage Inbox", env: "staging", host: { id: "h1", name: "box-1" },
         state: "healthy", word: "Live", phase: "live", sentence: "Live at http://box-1:8000. Health check passed.",
@@ -139,6 +144,7 @@ beforeEach(() => {
   proposed.length = 0; confirmed.length = 0; convened.length = 0; started.length = 0;
   costs = {};
   asks = null;
+  panelsSoFar = null;
   try { window.localStorage.clear(); } catch { /* none */ }
 });
 afterEach(() => {
@@ -191,8 +197,15 @@ describe("the plan's rules", () => {
   it("offers the five paths for a new app, Standard recommended, and four ways to add a feature", () => {
     expect(plan.pathCards("new", keys).map((p) => p.short)).toEqual(["Fast fix", "Small", "Standard", "Major", "Discovery"]);
     expect(plan.defaultPath("new", keys)).toBe("standard_product_delivery");
-    expect(plan.pathCards("add", keys).map((p) => p.short)).toEqual(["Quick change", "Small", "Spec it first", "Major"]);
+    expect(plan.pathCards("add", keys).map((p) => p.short)).toEqual(["Quick change", "Small", "Discuss it first", "Major"]);
     expect(plan.defaultPath("add", keys)).toBe("minor_feature");
+    // THE PERSONA DECIDES: a first-time person discusses a feature with the agents first; an
+    // experienced one (or one not yet known) keeps the recommended path. A new app is unchanged.
+    expect(plan.defaultPath("add", keys, { firstTime: true })).toBe(plan.SPEC);
+    expect(plan.defaultPath("add", [], { firstTime: true })).toBe(plan.SPEC);
+    expect(plan.defaultPath("add", keys, { firstTime: false })).toBe("minor_feature");
+    expect(plan.defaultPath("add", keys, { firstTime: null })).toBe("minor_feature");
+    expect(plan.defaultPath("new", keys, { firstTime: true })).toBe("standard_product_delivery");
     // A project without the workflows still has the two routes that are not workflows.
     expect(plan.pathCards("add", []).map((p) => p.key)).toEqual([plan.QUICK, plan.SPEC]);
     expect(plan.defaultPath("add", [])).toBe(plan.QUICK);
@@ -498,7 +511,35 @@ describe("adding a feature to an app that exists", () => {
     expect(started).toEqual(["wfr_change"]);
   });
 
-  it("Spec it first convenes the panel onto this app's branch", async () => {
+  it("a first-time person adding a feature discusses it first, with every other path one click away", async () => {
+    panelsSoFar = 0;
+    await mount({ mode: "add", appKey: "crun_cal" });
+    await click($('[data-testid="np-all-paths"]'));
+    expect($('[data-testid="np-path-spec"]')?.getAttribute("aria-checked")).toBe("true");
+    expect($('[data-testid="np-path-minor_feature"]')?.getAttribute("aria-checked")).toBe("false");
+    expect($('[data-testid="dw-new-start"]')?.textContent).toContain("Convene the panel");
+    // Start now: one click on another path, and it stays picked.
+    await click($('[data-testid="np-path-quick"]'));
+    expect($('[data-testid="np-path-quick"]')?.getAttribute("aria-checked")).toBe("true");
+    await settle();
+    expect($('[data-testid="np-path-spec"]')?.getAttribute("aria-checked")).toBe("false");
+    // The discussion it convenes paces with the person.
+    await click($('[data-testid="np-path-spec"]'));
+    await type($('[data-testid="np-gain"]'), "Recurring changes that repeat weekly.");
+    await click($('[data-testid="dw-new-start"]'));
+    expect(convened).toHaveLength(1);
+    expect(convened[0].get("pacing")).toBe("discuss");
+  });
+
+  it("an experienced person keeps today's default for adding a feature", async () => {
+    panelsSoFar = 4;
+    await mount({ mode: "add", appKey: "crun_cal" });
+    await click($('[data-testid="np-all-paths"]'));
+    expect($('[data-testid="np-path-minor_feature"]')?.getAttribute("aria-checked")).toBe("true");
+    expect($('[data-testid="np-path-spec"]')?.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("Discuss it first convenes the panel onto this app's branch", async () => {
     await mount({ mode: "add", appKey: "crun_cal" });
     await click($('[data-testid="np-all-paths"]'));
     await click($('[data-testid="np-path-spec"]'));

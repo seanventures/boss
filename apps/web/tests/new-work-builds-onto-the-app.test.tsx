@@ -158,8 +158,12 @@ describe("every link into New work carries the project, and the app when it is a
 const LOCAL_CHANGE = `http://boss-local/${P}/northgate-gateway/changes/4`;
 const ANCHOR = { run_id: RUN, app: "Northgate Gateway", branch: "boss/code/crun_root1", pr_number: 4, pr_url: LOCAL_CHANGE };
 
-function engine(plan: Record<string, unknown> = { anchor: ANCHOR }) {
+function engine(plan: Record<string, unknown> = { anchor: ANCHOR }, panelsSoFar: number | null = null) {
   return stubFetch((c: Call) => {
+    // How many panels the project held (lib/first-time-person): null leaves it unanswered.
+    if (c.method === "GET" && c.path === "/v1/meeting-rooms" && panelsSoFar !== null) {
+      return { body: { items: [], totals: { panels: panelsSoFar, prds: 0 } } };
+    }
     if (c.method === "POST" && c.path === `/v1/projects/${P}/work/understand`) return { body: { status: "no_model" } };
     if (c.method === "GET" && c.path === `/v1/projects/${P}/work/plan`) {
       const q = new URLSearchParams(c.search);
@@ -201,6 +205,35 @@ describe("New work opened from an app's door builds onto that app", () => {
     const sent = workPosts(calls);
     expect(sent).toHaveLength(1);
     expect((sent[0].body as { app?: string }).app).toBe(RUN);
+  });
+
+  it("a first-time person adding a feature gets Discuss it first as the primary press, Start now one click away", async () => {
+    const calls = engine({ anchor: ANCHOR }, 0);
+    await open(`&tab=work&compose=1&app=${RUN}`);
+    await type(box(), "Add a /healthz route that reports the upstream pool.");
+    const discuss = tid("px-nw-discuss") as HTMLButtonElement | null;
+    expect(discuss?.textContent).toContain("Discuss it first");
+    expect(discuss?.dataset.kind).toBe("primary");
+    expect(discuss?.dataset.default).toBe("true");
+    expect(startBtn()?.textContent).toContain("Start now");
+    expect(startBtn()?.dataset.kind).toBeUndefined();
+    // Start now still builds it, in one click.
+    await press(startBtn());
+    const sent = workPosts(calls);
+    expect(sent).toHaveLength(1);
+    expect((sent[0].body as { app?: string }).app).toBe(RUN);
+  });
+
+  it("an experienced person keeps Start as the primary press, Discuss it first beside it", async () => {
+    engine({ anchor: ANCHOR }, 5);
+    await open(`&tab=work&compose=1&app=${RUN}`);
+    await type(box(), "Add a /healthz route that reports the upstream pool.");
+    expect(startBtn()?.dataset.kind).toBe("primary");
+    expect(startBtn()?.textContent).toContain("Start");
+    expect(startBtn()?.textContent).not.toContain("Start now");
+    const discuss = tid("px-nw-discuss") as HTMLButtonElement | null;
+    expect(discuss?.textContent).toContain("Discuss it first");
+    expect(discuss?.dataset.kind).toBeUndefined();
   });
 
   it("an app that is not this project's holds Start and says why — never a quiet build on main", async () => {

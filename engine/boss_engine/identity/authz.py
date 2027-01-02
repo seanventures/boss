@@ -246,9 +246,19 @@ def _held(conn: Any, org_id: str, principal_id: str, scope: ResolvedScope, epoch
     hit = HELD_CACHE.get(key)
     if hit is not None and (hit.valid_until is None or hit.valid_until > _now()):
         return hit
-    why: dict[str, list[Why]] = {}
     rows = conn.execute(_HELD_SQL, {"org": org_id, "pid": principal_id,
                                     "project": project or ""}).mappings().all()
+    from . import instance_admin
+
+    held = _held_from_rows(rows, instance_admin.layer(conn, principal_id), principal_id)
+    HELD_CACHE.put(key, held)
+    return held
+
+
+def _held_from_rows(rows: Any, layer: Any, principal_id: str) -> _Held:
+    """What one principal holds at one scope, from its binding rows (_HELD_SQL's shape) and the
+    instance layer — the one fold both the single read and the list prefetch use."""
+    why: dict[str, list[Why]] = {}
     valid_until: Optional[datetime] = None
     for r in rows:
         exp = r["expires_at"]
@@ -269,10 +279,46 @@ def _held(conn: Any, org_id: str, principal_id: str, scope: ResolvedScope, epoch
     # org role no longer confers it (identity/instance_admin.py).
     from . import instance_admin
 
-    instance_admin.apply(why, conn, principal_id, Why)
-    held = _Held(frozenset(why), {k: tuple(v) for k, v in why.items()}, valid_until)
-    HELD_CACHE.put(key, held)
-    return held
+    instance_admin.fold(why, layer, principal_id, Why)
+    return _Held(frozenset(why), {k: tuple(v) for k, v in why.items()}, valid_until)
+
+
+_HELD_MANY_SQL = text(_HELD_SQL.text.replace(
+    "OR (b.scope_type = 'project' AND b.scope_id = :project))",
+    "OR (b.scope_type = 'project' AND b.scope_id = ANY(:projects)))"))
+
+
+def prefetch_held(org_id: str, principal_id: str, project_ids: list[str], *, db: Any = None) -> None:
+    """Fill HELD_CACHE for one principal across a LIST of projects in one binding read and one
+    instance-layer read — for a list that then asks the PDP about each project (readable_projects).
+    Without it, the first list after any identity mutation (every epoch bump misses the cache)
+    costs two statements per project. Projects already cached at this epoch are not re-read."""
+    ids = list(dict.fromkeys(str(p) for p in project_ids if p))
+    if not ids:
+        return
+    with _LazyConnection(db) as conn:
+        epoch = _epoch.read(org_id, db=conn)
+        now = _now()
+        missing = []
+        for pid in ids:
+            hit = HELD_CACHE.get((org_id, principal_id, pid, epoch))
+            if hit is None or (hit.valid_until is not None and hit.valid_until <= now):
+                missing.append(pid)
+        if not missing:
+            return
+        rows = conn.execute(_HELD_MANY_SQL, {"org": org_id, "pid": principal_id,
+                                             "projects": missing}).mappings().all()
+        from . import instance_admin
+
+        layer = instance_admin.layer(conn, principal_id)
+        org_rows = [r for r in rows if r["scope_type"] == "org"]
+        by_project: dict[str, list[Any]] = {}
+        for r in rows:
+            if r["scope_type"] == "project":
+                by_project.setdefault(str(r["scope_id"]), []).append(r)
+        for pid in missing:
+            HELD_CACHE.put((org_id, principal_id, pid, epoch),
+                           _held_from_rows(org_rows + by_project.get(pid, []), layer, principal_id))
 
 
 def permanent_permissions(org_id: str, principal_id: str, scope: ResolvedScope, *,

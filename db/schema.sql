@@ -19746,6 +19746,33 @@ CREATE TABLE IF NOT EXISTS solution_pack_installs (
 CREATE INDEX IF NOT EXISTS idx_solution_pack_installs_project
   ON solution_pack_installs(project_id, status);
 
+-- ── MEETING PARTICIPATION (stream: meeting-participation) ─────────────────────────────────────
+-- The person who asked takes part in the panel (services/meeting_discussion.py): each message is a
+-- row in the meeting's transcript, marked as theirs, with the answer of the seat it was about.
+-- A discussing panel waits for them at meeting_runs.status = 'awaiting_person'.
+CREATE TABLE IF NOT EXISTS meeting_person_turns (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  run_id TEXT NOT NULL REFERENCES meeting_runs(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL CHECK (seq >= 1),
+  actor TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'note'
+       CHECK (kind IN ('question', 'pushback', 'idea', 'constraint', 'note')),
+  body TEXT NOT NULL CHECK (length(trim(body)) > 0),
+  after_phase TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'answering', 'answered')),
+  claimed_at TIMESTAMPTZ,
+  reply_role_key TEXT,
+  reply_seat TEXT,
+  reply_body TEXT,
+  reply_model TEXT,
+  answered_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (run_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_meeting_person_turns_pending
+  ON meeting_person_turns(run_id) WHERE status <> 'answered';
+
 -- PRD iteration (feat/prd-iteration, services/prd_iteration.py): a person who is not satisfied
 -- with a PRD discusses it with its author agent, which answers, asks, or redrafts it. One row per
 -- PRD (a meeting run's, else its first decision's); every version is kept whole (the diff is

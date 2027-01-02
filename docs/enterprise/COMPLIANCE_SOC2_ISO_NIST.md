@@ -1,6 +1,6 @@
 # Automated Enterprise Compliance & Assurance Evidence Pack
 
-> **Target Release:** `v1.3.1` · **Schema:** `1.0.0` · **Overall Status:** `verified` · **Evidence Fingerprint (SHA-256):** `65a80338b5c6858f003c3350d5a2efe6f6c5cf8b82c29362bd9f8e78348059c9`
+> **Target Release:** `v1.3.1` · **Schema:** `1.0.0` · **Overall Status:** `verified` · **Evidence Fingerprint (SHA-256):** `eed7125ac7471bcf548445ccde3297083b6e2db87fbdc393853084ef8c5e4779`
 
 **Disclaimer:** BOSS holds no third-party security certification (no SOC 2 Type II report and no ISO/IEC 27001 certificate). This living evidence pack verifies software-enforced controls, live RBAC operation coverage, and SHA-256 digests of on-disk automated proof suites so self-hosted operators can attach auditable software evidence inside their own compliance programs.
 
@@ -25,9 +25,9 @@ Computed directly from committed repository truth (zero hand-edited counts):
 
 | Metric | Live Value |
 |---|---|
-| Matrix SHA-256 | `49f4a44931a8301673ac1f2254c2b6d09341915fcfb77ab1eb46b64a15743529` |
-| Total HTTP Operations | **2713** |
-| Permission-Gated (`permit`) | **2516** |
+| Matrix SHA-256 | `fbf3c63376c9439125bdc677fc3ef34b18ffd45e3a53d1b2a0432e9074b24f37` |
+| Total HTTP Operations | **2754** |
+| Permission-Gated (`permit`) | **2557** |
 | Explicitly Public (`public:*`) | **118** |
 | Session-Authenticated (`authenticated`) | **79** |
 | Undeclared Operations | **0** |
@@ -37,11 +37,11 @@ Computed directly from committed repository truth (zero hand-edited counts):
 
 | Metric | Live Value |
 |---|---|
-| Catalogue SHA-256 | `9ce8bda2e480f3604be28423de9cd82bd456e55ccd412e2fca857c2a0cfcdbb0` |
+| Catalogue SHA-256 | `7d06b7af0eb4a65250d9f047741ec8448e2e8b2c626d3685e03d4b5ea2f4a14b` |
 | Built-in Access Roles (Total) | **10** (5 human: `owner, admin, operator, viewer, auditor`; 5 system: `system_worker, system_collector, system_scim, system_self_installer, system_host`) |
 | MFA-Required Built-in Human Roles | `owner, admin, auditor` |
 | Fixed System Principals | **7** |
-| Agent Passport Ceiling Presets | **12** |
+| Agent Passport Ceiling Presets | **13** |
 | Permission Categories | **11** |
 | Total Typed Permissions | **220** |
 | Critical Permissions (Non-Delegable) | **51** |
@@ -148,7 +148,7 @@ Every proof test suite, enterprise control document, RBAC matrix, identity catal
 | `enterprise_doc` | `docs/enterprise/GUIDED_PREVIEW_API_ONBOARDING.md` | `verified` | 13360 | `73f2fed2a2d45e6ecccd706e291949c099c5d7d1857b99a258961beef2b3ae76` |
 | `enterprise_doc` | `docs/enterprise/ITSM_IAM_TURNKEY_CONNECTORS.md` | `verified` | 7770 | `ba58d6302db48711366ca88c1a6f9d393af9fe8ef2b963a9d031d7650f0aebd1` |
 | `enterprise_doc` | `docs/enterprise/QUESTIONNAIRE_CAIQ_V4.md` | `verified` | 15579 | `6edc789490d239df1f44656a1d0d4fac88caef82f9020da4a612bff25a7b2328` |
-| `enterprise_doc` | `docs/enterprise/SBOM_AND_RELEASE_INTEGRITY.md` | `verified` | 6965 | `20917b157ecb753d0829a67bca9be3cb845d16cef611d963cbb852c3d808295e` |
+| `enterprise_doc` | `docs/enterprise/SBOM_AND_RELEASE_INTEGRITY.md` | `verified` | 7290 | `f7c1201e3a0b2aff2778583c530462753a27766efa3f65ee790e6325829177f0` |
 | `enterprise_doc` | `docs/enterprise/SUPPORT_AND_SLA.md` | `verified` | 4618 | `35c6836f2776fb2e70ff30d003e80cbae4ca8a9ffd06afd5eb05fc6608da3b3f` |
 | `enterprise_doc` | `docs/enterprise/THREAT_MODEL.md` | `verified` | 31690 | `2b8fd98ee8ea23794aa88f1ca22706385b57a8c465a6b0ce8898f7ce087dad68` |
 | `enterprise_doc` | `docs/enterprise/VULNERABILITY_DISCLOSURE.md` | `verified` | 3293 | `06d8bbb09e8e0167c4f58339ac02af50f080b84586bae833357a203e03d8f816` |
@@ -156,7 +156,7 @@ Every proof test suite, enterprise control document, RBAC matrix, identity catal
 | `implementation` | `engine/boss_engine/identity/api_keys.py` | `verified` | 19279 | `f2409753ab25726e143a2f396fa2916aafec974d292d7c059587cc4161ffa315` |
 | `implementation` | `engine/boss_engine/identity/approval_delegations.py` | `verified` | 37751 | `c344ab53368bd4b9ba5d7502f297c66d38af8da7be16c0496972c18ecc62359f` |
 | `implementation` | `engine/boss_engine/identity/approvals.py` | `verified` | 27649 | `b94461c16fa5e100c45c2632728c7fc0ed3bf00c12168a1321253c76d216d59a` |
-| `implementation` | `engine/boss_engine/identity/audit.py` | `verified` | 47332 | `ee5f56abe109faf9137f4780eccaccaed1735b6993133a9243d992a5a56afc18` |
+| `implementation` | `engine/boss_engine/identity/audit.py` | `verified` | 47723 | `dda90947b668c0d7723a58934db2e681a70cf2979aa1610b66001bb942a8baea` |
 | `implementation` | `engine/boss_engine/identity/authn.py` | `verified` | 22458 | `b00a86afd5c46aae534b254072dd2412435213144687a6d7c52d6134f00b3e06` |
 | `implementation` | `engine/boss_engine/identity/authz.py` | `verified` | 49255 | `de33ed3affb0a29cd75aadd8ee49d24966310972fe4063807adce0321d3ecfd7` |
 | `implementation` | `engine/boss_engine/identity/bindings.py` | `verified` | 26749 | `8a1652137961bf3f9de137ebe9b4e123afdec2e25c3b69116a9e2d2579d65c22` |
@@ -165,7 +165,7 @@ Every proof test suite, enterprise control document, RBAC matrix, identity catal
 | `implementation` | `engine/boss_engine/identity/hygiene.py` | `verified` | 12716 | `01a226d587592f7f861fb81f17e0653b744bcabb6e8f3b0dc34ccfbdda8753fc` |
 | `implementation` | `engine/boss_engine/identity/passports.py` | `verified` | 39262 | `fb019304a131cc319021ab4b49953743c54c2b862fa1cdd744885c5bf54cac62` |
 | `implementation` | `engine/boss_engine/identity/passwords.py` | `verified` | 12979 | `f3738a465d4bfeae849b26e244be1a53638828874a7cb56541b82ebe10fa93ef` |
-| `implementation` | `engine/boss_engine/identity/permissions_gen.py` | `verified` | 112433 | `2fecfe5228424a1615bd5d68223f942d50257f87ba769fc5d795e5d14ee91180` |
+| `implementation` | `engine/boss_engine/identity/permissions_gen.py` | `verified` | 112961 | `5ed590d44681f457c7d3efb0784b9ba11c5d8f84a27619cb6a98674809618891` |
 | `implementation` | `engine/boss_engine/identity/redaction.py` | `verified` | 21345 | `678a1daf520efd8085b2b428b92e8114545d0fa3cb0806e1fa45203984deff8f` |
 | `implementation` | `engine/boss_engine/identity/roles.py` | `verified` | 18527 | `141c496cad9bd20113b0f0fbfbe13ccadb3d39664921c6506e204d7bb76bb783` |
 | `implementation` | `engine/boss_engine/identity/run_data_keys.py` | `verified` | 39090 | `38c266db4b925a65ba10719583ad3468986ba0e74ea526c7c97c23bd8432920e` |
@@ -277,7 +277,7 @@ Every proof test suite, enterprise control document, RBAC matrix, identity catal
 | `proof_test` | `engine/tests/test_unknown_outcome_never_blind_retries.py` | `verified` | 21302 | `4671a3a49c162e26c959caaa11e277a94e86f2d7974d92729d1f709f096e6ce3` |
 | `proof_test` | `engine/tests/test_workflow_concurrency_limits_1521.py` | `verified` | 26292 | `f961b235558176ff6985ac185a53f5cf29d56db56528910d0b6e2851aadad99e` |
 | `proof_test` | `engine/tests/test_workflows_sdk_and_inspector_1517.py` | `verified` | 32486 | `13b7a8b427410c0a6f4caf7732c69f1d739ce112514eb336f7d47aa73281ad4b` |
-| `identity_catalogue` | `packages/identity/catalogue.yaml` | `verified` | 71051 | `9ce8bda2e480f3604be28423de9cd82bd456e55ccd412e2fca857c2a0cfcdbb0` |
+| `identity_catalogue` | `packages/identity/catalogue.yaml` | `verified` | 71923 | `7d06b7af0eb4a65250d9f047741ec8448e2e8b2c626d3685e03d4b5ea2f4a14b` |
 | `implementation` | `packages/specpack/policies/default_safety.yaml` | `verified` | 2255 | `82449eb2fec6b3823d7c9e16164c9111ce851dfca0f58f5073badf61085ce7a6` |
 | `implementation` | `packages/specpack/policies/resource_plane_policy.yaml` | `verified` | 1406 | `716977beab21b629883ce711fb2aa78e10f019f95103f673dbf42afce0801c13` |
 | `implementation` | `packages/specpack/policies/self_fix_paths.yaml` | `verified` | 6731 | `f0f2cb25e62f28deb2fc03988485fe92ee5dbb4f6c3fcff292ad71d2acafb24f` |
@@ -289,7 +289,7 @@ Every proof test suite, enterprise control document, RBAC matrix, identity catal
 | `implementation` | `scripts/sbom.sh` | `verified` | 7172 | `3204a41d9a666bbbc12a8396ef39dc0923d3c92dc27bbc58637576b604b3a8d9` |
 | `proof_test` | `scripts/tests/test_boss_merge_gate_1547.py` | `verified` | 20623 | `503162d63396bcb6bf08f2c92b16810dde03924bb9edb078753e84424ea04f57` |
 | `proof_test` | `scripts/tests/test_encrypted_backups_1530.py` | `verified` | 32631 | `bec54060c844def0e0c26003814590f6e56228d662fcf2bc392e77a0c7c27279` |
-| `rbac_matrix` | `tests/identity/matrix.yaml` | `verified` | 259569 | `49f4a44931a8301673ac1f2254c2b6d09341915fcfb77ab1eb46b64a15743529` |
+| `rbac_matrix` | `tests/identity/matrix.yaml` | `verified` | 263746 | `fbf3c63376c9439125bdc677fc3ef34b18ffd45e3a53d1b2a0432e9074b24f37` |
 
 ## Regeneration & CI Drift Detection
 

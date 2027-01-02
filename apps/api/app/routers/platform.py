@@ -456,6 +456,14 @@ def mount_platform_routers(app: FastAPI) -> None:
     except ImportError:
         pass
 
+    # The person takes part in a PRD panel: messages, Continue, pacing (meeting_discussion)
+    try:
+        from .meeting_discussion import router as meeting_discussion_router
+
+        app.include_router(meeting_discussion_router)
+    except ImportError:
+        pass
+
     # Community go/no-go meeting fixture (no LLM)
     try:
         from .meetings_go_no_go import router as meetings_go_no_go_router

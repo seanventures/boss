@@ -28,6 +28,7 @@
  */
 // React by name: the suite renders with renderToStaticMarkup (classic runtime).
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useFirstTimePerson } from "../../lib/first-time-person";
 import { createPortal } from "react-dom";
 
 import { AgentAvatar } from "../agent-avatar";
@@ -564,7 +565,15 @@ export function NewProjectComposer({ projectId, actor, workflows, catalogue, onS
     return () => { alive = false; };
   }, [example, projectId]);
   /** The path chosen in add mode: a workflow key, or QUICK / SPEC. */
-  const [addPath, setAddPath] = useState<string>(() => defaultPath("add", installedKeys));
+  const [addPath, setAddPathState] = useState<string>(() => defaultPath("add", installedKeys));
+  // A FIRST-TIME PERSON discusses a feature idea with the agents before it is built (SPEC);
+  // once that is known, it becomes the default unless they already picked a path themselves.
+  const firstTime = useFirstTimePerson(projectId);
+  const pathPicked = useRef(false);
+  const setAddPath = (key: string) => { pathPicked.current = true; setAddPathState(key); };
+  useEffect(() => {
+    if (firstTime && !pathPicked.current) setAddPathState(defaultPath("add", installedKeys, { firstTime }));
+  }, [firstTime, installedKeys]);
   const setMode = (m: ComposeMode) => {
     setModeState(m);
     rememberMode(m);
@@ -968,6 +977,8 @@ export function NewProjectComposer({ projectId, actor, workflows, catalogue, onS
     // STRUCTURED, NOT A MARKER: the app travels as constraints.extends_run_id, which the PRD's
     // approval reads to build onto the app (the text marker stays for old panels only).
     form.set("extends_run_id", baseRun);
+    // DISCUSSED WITH YOU FIRST: the panel pauses after each round for the person.
+    form.set("pacing", "discuss");
     const r = await callAction(conveneFeaturePanelAction, undefined, "meeting:convene")(form);
     if (!r || r.ok === false) { setError(r?.error ?? "The panel could not be convened."); return; }
     notifyChanged("meetings");

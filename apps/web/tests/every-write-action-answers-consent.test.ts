@@ -34,7 +34,8 @@ const FIELDS = [...new Set([
 const NUMBER = /(^approve$|^reject$|^abstain$|_value|_usd_micros|_minutes|_workers|_depth|_hour|limit|quorum|depth|port|max_|min_|outcome_index|required_approvals|tier_)/;
 /** Fields an action checks against a fixed set of words. */
 const CHOSEN: Record<string, string> = { auth_method: "personal_access_token", role: "primary", operation: "enable",
-  backend: "local_runner", secret_value: "x1-long-enough-secret", action: "approve", remediation_action: "retry" };
+  backend: "local_runner", secret_value: "x1-long-enough-secret", action: "approve", remediation_action: "retry",
+  pacing: "discuss" };
 function valueOf(field: string): string {
   if (CHOSEN[field]) return CHOSEN[field];
   if (field.endsWith("_json")) return /operations|points|checks|resources/.test(field) ? "[{}]" : "{}";

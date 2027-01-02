@@ -724,7 +724,7 @@ def prd_state_of(connection: Connection, *, run_status: Optional[str], decision_
         return {"prd_state": state, "prd_label": PRD_STATE_LABELS[state]}
 
     status = (run_status or "").lower()
-    if status == "running":
+    if status in ("running", "awaiting_person"):   # a discussing panel waiting for its person
         return _out("running")
     if status == "failed":
         return _out("failed")
@@ -818,10 +818,11 @@ def meeting_fingerprint(project_id: str, directive: str, url: str = "", meeting_
 
 
 def active_duplicate_meeting(connection, project_id: str, fingerprint: str):
-    """A meeting on the same subject that is STILL RUNNING, if there is one."""
+    """A meeting on the same subject that is STILL RUNNING (or waiting for its person in a
+    discussion, meeting_discussion.AWAITING), if there is one."""
     row = connection.execute(
         text("SELECT id, task_id FROM meeting_runs "
-             "WHERE project_id = :p AND status = 'running' "
+             "WHERE project_id = :p AND status IN ('running', 'awaiting_person') "
              "  AND finalize_ctx->>'meeting_fingerprint' = :fp "
              "ORDER BY created_at ASC LIMIT 1"),
         {"p": project_id, "fp": fingerprint}).mappings().first()
@@ -1153,6 +1154,12 @@ def convene_prd_meeting_core(
         constraints.pop("spec_approval")
     constraints.setdefault("meeting_type", DEFAULT_MEETING_TYPE)
     constraints["meeting_type"] = normalize_meeting_type(constraints.get("meeting_type"))
+    # "DISCUSS WITH ME" OR "RUN IT" (meeting_discussion): kept only when it is one of the two.
+    from .meeting_discussion import normalize_pacing
+
+    pacing = normalize_pacing(constraints.pop("pacing", None))
+    if pacing:
+        constraints["pacing"] = pacing
     # WHAT THE PERSON ASKED, kept apart from the prompt BOSS built around it (meeting_brief):
     # the console shows this, never the scaffolding.
     if str(brief or "").strip():
@@ -1276,7 +1283,12 @@ def advance_meeting_run(engine, settings: Settings, jobs, run_id: str) -> dict:
         run = load_meeting_run(c, run_id)
     if run is None:
         return {"status": "not_found", "done": True}
-    if run["status"] != "running":
+    from . import meeting_discussion as discussion
+
+    # A DISCUSSING PANEL WAITING FOR ITS PERSON (meeting_discussion): a step queued by their
+    # message answers it, in the voice of the seat it is about, and the panel stays paused.
+    replies_only = run["status"] == discussion.AWAITING
+    if run["status"] != "running" and not replies_only:
         return {"status": run["status"], "done": True, "phase": run["phase"]}
 
     phase = run["phase"]
@@ -1286,6 +1298,8 @@ def advance_meeting_run(engine, settings: Settings, jobs, run_id: str) -> dict:
         from .workflow_design import advance
 
         return advance(engine, settings, jobs, run)
+    if replies_only and (phase in ("finalize", "done") or _is_simulated_run(run)):
+        return {"status": run["status"], "done": False, "phase": phase}
     if phase in ("finalize", "done"):
         with begin(engine) as c:
             res = _finalize_meeting(c, settings, run_id)
@@ -1296,6 +1310,8 @@ def advance_meeting_run(engine, settings: Settings, jobs, run_id: str) -> dict:
             return _advance_simulated_phase(c, settings, jobs, run)
 
     try:
+        if replies_only:
+            return _advance_phase(engine, settings, jobs, run, run_id, phase, replies_only=True)
         return _advance_phase(engine, settings, jobs, run, run_id, phase)
     except Exception as error:  # noqa: BLE001 — a usage limit waits; the person's setup is theirs
         wait = usage_limit_wait(error)
@@ -1438,8 +1454,13 @@ def _wait_for_model(engine, jobs, run: dict, run_id: str, wait: dict) -> dict:
             "resets_at": wait["resets_at"], "words": wait["words"]}
 
 
-def _advance_phase(engine, settings: Settings, jobs, run: dict, run_id: str, phase: str) -> dict:
-    """One real phase of a meeting (advance_meeting_run), persisted with its next step."""
+def _advance_phase(engine, settings: Settings, jobs, run: dict, run_id: str, phase: str,
+                   *, replies_only: bool = False) -> dict:
+    """One real phase of a meeting (advance_meeting_run), persisted with its next step.
+
+    THE PERSON'S POINTS FIRST (meeting_discussion): every message the person posted since the
+    last phase is answered by the seat it is about before the phase runs, and the phase's seats
+    read them all. `replies_only`: the panel is waiting for its person — answer, stay paused."""
     with begin(engine) as c:
         personas = run_personas(c, run["project_id"], run["role_keys"], run.get("constraints"))
         # Each seat in the voice of the agent behind it (agent_persona.seat_voices).
@@ -1499,6 +1520,28 @@ def _advance_phase(engine, settings: Settings, jobs, run: dict, run_id: str, pha
     add_cost = 0
     model = (run["usage"] or {}).get("model")
 
+    from . import meeting_discussion as discussion
+
+    fac_sys = (f"You are the {FACILITATOR_TITLE}. You ran a cross-functional meeting and must reconcile "
+               "the team's debate into a single agreed direction. Be decisive, resolve conflicts explicitly, "
+               "and surface genuine open questions rather than papering over them.")
+    answered_cost, answered_model, _answered = discussion.answer_pending(
+        engine, run, personas, adapter, seats, ask=_ask, persona_system=_persona_system,
+        facilitator_system=fac_sys,
+        base=_make_base(run["directive"], run["constraints"], state.get("research") or {}, run["url"]),
+        panel_so_far=_panel_blob(personas, state.get("round2") or state.get("round1") or {})
+        if (state.get("round2") or state.get("round1")) else "")
+    if replies_only:
+        with begin(engine) as c:
+            discussion.add_usage(c, run_id, answered_cost, answered_model)
+        return {"status": discussion.AWAITING, "done": False, "phase": phase,
+                "answered": _answered}
+    with begin(engine) as c:
+        person_turns = discussion.turns(c, run_id)
+    # What every seat of this phase reads: the person's points, each with its answer, and the
+    # instruction to respond to each one explicitly ('' when the person said nothing).
+    person = discussion.person_block(person_turns, phase)
+
     if phase == "research":
         # Look up the web-intel server in a quick txn, then crawl WITHOUT holding a
         # DB connection during the (slow) Playwright render.
@@ -1508,7 +1551,7 @@ def _advance_phase(engine, settings: Settings, jobs, run: dict, run_id: str, pha
         state["research"] = _study_site(settings, run["url"], server)
         next_phase = "round1"
     elif phase == "round1":
-        base = _make_base(run["directive"], run["constraints"], state.get("research") or {}, run["url"])
+        base = _make_base(run["directive"], run["constraints"], state.get("research") or {}, run["url"]) + person
         r1, add_cost, model = _ask_panel(adapter, personas, seats=seats, make_prompt=
             lambda p: base + f"\nAs the {p['title']}, give your initial perspective on building this. "
                              "List your top priorities, requirements, and concerns from your lens."
@@ -1519,7 +1562,7 @@ def _advance_phase(engine, settings: Settings, jobs, run: dict, run_id: str, pha
         # A compact panel has one round: its facilitator reconciles round 1 directly.
         next_phase = "synthesis" if is_compact(run.get("constraints")) else "round2"
     elif phase == "round2":
-        base = _make_base(run["directive"], run["constraints"], state.get("research") or {}, run["url"])
+        base = _make_base(run["directive"], run["constraints"], state.get("research") or {}, run["url"]) + person
         r1_blob = _panel_blob(personas, state.get("round1") or {})
         r2, add_cost, model = _ask_panel(adapter, personas, seats=seats, make_prompt=
             lambda p: base + f"\nHere is what the whole panel said in round 1:\n\n{r1_blob}\n\n"
@@ -1529,11 +1572,8 @@ def _advance_phase(engine, settings: Settings, jobs, run: dict, run_id: str, pha
         state["round2"], state["round2_gists"] = with_gists(r2)
         next_phase = "synthesis"
     elif phase == "synthesis":
-        base = _make_base(run["directive"], run["constraints"], state.get("research") or {}, run["url"])
+        base = _make_base(run["directive"], run["constraints"], state.get("research") or {}, run["url"]) + person
         r2_blob = _panel_blob(personas, state.get("round2") or state.get("round1") or {})
-        fac_sys = (f"You are the {FACILITATOR_TITLE}. You ran a cross-functional meeting and must reconcile "
-                   "the team's debate into a single agreed direction. Be decisive, resolve conflicts explicitly, "
-                   "and surface genuine open questions rather than papering over them.")
         synth, add_cost, model = _ask(adapter, fac_sys,
             base + f"\nThe panel's refined positions after debate:\n\n{r2_blob}\n\n"
                    "Produce the meeting's CONVERGED OUTPUT: (1) agreed problem & goals, (2) the agreed "
@@ -1542,7 +1582,7 @@ def _advance_phase(engine, settings: Settings, jobs, run: dict, run_id: str, pha
         state["synthesis"] = synth
         next_phase = "draft"
     elif phase == "draft":
-        base = _make_base(run["directive"], run["constraints"], state.get("research") or {}, run["url"])
+        base = _make_base(run["directive"], run["constraints"], state.get("research") or {}, run["url"]) + person
         prd, add_cost, model = _ask(adapter,
             f"You are the {FACILITATOR_TITLE} writing the final PRD on behalf of the whole panel. "
             "Write a complete, professional PRD in clean markdown. Reflect the team's agreed synthesis and "
@@ -1581,7 +1621,10 @@ def _advance_phase(engine, settings: Settings, jobs, run: dict, run_id: str, pha
         state["build_readiness_question"] = question if readiness == READINESS_ASK else None
         if readiness == READINESS_ASSUMED:
             prd = prd.rstrip() + f"\n\n> {ASSUMED_READY_NOTE}\n"
-        state["prd_markdown"] = ensure_stack_line(prd, str(run.get("directive") or ""))
+        # The PRD says, in the person's own words, what they said in the meeting and how the
+        # panel answered (deterministic, whatever the model wrote).
+        state["prd_markdown"] = discussion.with_person_section(
+            ensure_stack_line(prd, str(run.get("directive") or "")), person_turns)
         next_phase = "finalize"
     else:
         with begin(engine) as c:
@@ -1601,7 +1644,14 @@ def _advance_phase(engine, settings: Settings, jobs, run: dict, run_id: str, pha
                 if model_routing.call_is_included(c, settings, run["project_id"], None)
                 else BILLING_METERED
             )
-        _save_phase(c, run_id, state, add_cost, model, next_phase, billing=phase_billing)
+        # The phase's own cost, plus what answering the person's points cost before it.
+        _save_phase(c, run_id, state, add_cost + answered_cost, model or answered_model, next_phase,
+                    billing=phase_billing)
+        # "DISCUSS WITH ME": the panel waits for its person after each debating phase; their
+        # Continue queues the next step (meeting_discussion.continue_meeting).
+        if discussion.pauses_after(run, phase, next_phase):
+            discussion.pause(c, {**run, "id": run_id}, phase)
+            return {"status": discussion.AWAITING, "done": False, "phase": next_phase}
         jobs.create_job(c, project_id=run["project_id"], task_id=run["task_id"],
                         kind="meeting.step", priority=JOB_PRIORITY_INTERACTIVE, payload={"run_id": run_id})
     return {"status": "running", "done": False, "phase": next_phase}
@@ -1736,6 +1786,18 @@ def _finalize_meeting(connection, settings, run_id) -> dict:
         "model": (run["usage"] or {}).get("model"),
         "output_text": state.get("synthesis"),
     }
+    # THE PERSON TOOK PART (meeting_discussion): their points, in order and marked as theirs,
+    # each with the seat that answered it, are part of the minutes.
+    from . import meeting_discussion as discussion
+
+    person_turns = discussion.turns(connection, run_id)
+    if person_turns:
+        minutes["person_turns"] = [
+            {"label": t["label"], "from": "person", "actor": t["actor"], "kind": t["kind"],
+             "said": t["body"], "after_phase": t["after_phase"],
+             "answered_by": t.get("reply_seat"), "answer": t.get("reply_body")}
+            for t in person_turns]
+        minutes["pacing"] = discussion.pacing_of(run.get("constraints"))
     minutes_artifact_id = create_artifact(connection, settings, project_id, task_id, "meeting_minutes",
         "PRD meeting — minutes & debate", minutes, created_by_job_id=fctx.get("created_by_job_id"))
     meeting_id = make_id("mtg")

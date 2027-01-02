@@ -35,12 +35,16 @@ export const ADD_PATHS: PathCard[] = [
   { key: QUICK, short: "Quick change", tip: "An agent scopes it; you confirm the proposal before anything runs." },
   { key: "minor_feature", short: "Small", tip: "A panel scopes it, then it is built on the app's branch.",
     recommended: true },
-  { key: SPEC, short: "Spec it first", tip: "A panel writes a spec for this feature, then it is built onto the app." },
+  { key: SPEC, short: "Discuss it first", tip: "You talk it through with the agent panel, it writes a spec for this feature, then it is built onto the app." },
   { key: "major_feature", short: "Major", tip: "A big change, fully reviewed, on the app's branch." },
 ];
 
-/** The default path for a mode: the recommended one when this project has it installed. */
-export function defaultPath(mode: ComposeMode, installed: readonly string[]): string {
+/** The default path for a mode: the recommended one when this project has it installed.
+ *  A FIRST-TIME PERSON adding a feature discusses it with the agents first (SPEC, "Discuss it
+ *  first"); every other path stays one click away. Experienced people keep the recommended one. */
+export function defaultPath(mode: ComposeMode, installed: readonly string[],
+                            who: { firstTime?: boolean | null } = {}): string {
+  if (mode === "add" && who.firstTime === true) return SPEC;
   const rec = (mode === "new" ? NEW_PATHS : ADD_PATHS).find((p) => p.recommended)!;
   if (rec.key.startsWith("@") || installed.includes(rec.key)) return rec.key;
   return mode === "add" ? QUICK : "";

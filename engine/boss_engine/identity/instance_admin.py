@@ -55,7 +55,11 @@ def layer(conn: Any, principal_id: str) -> Layer:
 
 def apply(why: dict, conn: Any, principal_id: str, why_type: Any) -> None:
     """Fold the layer into a holding being computed (authz._held), in place."""
-    found = layer(conn, principal_id)
+    fold(why, layer(conn, principal_id), principal_id, why_type)
+
+
+def fold(why: dict, found: Layer, principal_id: str, why_type: Any) -> None:
+    """Fold an already-read layer into a holding (authz's list prefetch reads it once per list)."""
     if found.separated:
         for key in [k for k in why if k.startswith("instance:")]:
             why.pop(key, None)

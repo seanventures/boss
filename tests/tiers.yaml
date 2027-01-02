@@ -265,6 +265,9 @@ P0:
     - apps/api/tests/test_identity_claim_lock_order.py
     # Authz core
     - apps/api/tests/test_identity_authz_matrix.py
+    # A projects list asks access of every project in one read, even cold (after any identity
+    # change): core-smoke statements_per_page, 30 projects cost 64 statements
+    - apps/api/tests/test_a_project_list_reads_access_once_even_cold.py
     # Secrets
     - apps/api/tests/test_no_secret_leaves_the_log.py
     - apps/api/tests/test_a_host_deploy_passes_the_apps_deploy_secrets.py
@@ -339,6 +342,9 @@ P1:
     # covers every compose service with Secret references only, the air-gap scripts make no
     # outbound call, install.sh's preloaded mode. Also run by CI's deploy job, with helm.
     - scripts/tests/test_reference_deployments.py
+    # The person in the panel as rules: when it pauses, what each seat is told of their points,
+    # the PRD section, which seat answers, and the scripted engine playing a whole discussion
+    - engine/tests/test_the_person_speaks_in_the_panel.py
     # The build conversation (stream build-chat): a running build answers from its live record
     # (stage, plan, turns, changed files) in the one first call; guidance acknowledged with the
     # stage that reads it, read and applied; replies finished by any instance; Ask BOSS handoff
@@ -544,6 +550,11 @@ P1:
   api:
     # Regulatory change → controls over HTTP (Phase 3): gap list, refusals, the chain
     - apps/api/tests/test_reg_change_api.py
+    # E2E ROW: the person takes part in the panel. An existing app, Add a feature, "Discuss with me",
+    # the person pushes back and asks, the seat it is about answers, Continue, every next phase
+    # answers each point by name, the minutes and the PRD say what came from them, then the PRD
+    # decision builds onto the app; "Run it" never waits; a second instance reads the first
+    - apps/api/tests/test_a_person_takes_part_in_the_panel.py
     # Connect Claude: paste your token — vault only, scrubbed, readiness flips, expired, two instances
     - apps/api/tests/test_a_pasted_claude_token_connects_the_model.py
     # The build conversation over HTTP: a question answered through the one agent turn, guidance
@@ -604,6 +615,9 @@ P1:
     # approve-pins-version, and a turn run by a second instance read back by the first
     - apps/api/tests/test_a_prd_is_discussed_redrafted_and_approved_by_version.py
   web:
+    # The person takes part in a panel: speaker bubbles, the input box and its chips, Continue,
+    # "Discuss with me" / "Run it" (meeting-discussion.tsx)
+    - apps/web/tests/a-person-takes-part-in-the-panel.test.tsx
     # Connect Claude: paste your token — masked field, states, works at 375/768/1280 px
     - apps/web/tests/a-claude-token-is-pasted-once-and-never-shown.test.tsx
     # The build chat on the running-build screen: thinking…, the answer's files into the code

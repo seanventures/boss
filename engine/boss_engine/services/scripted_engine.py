@@ -793,10 +793,22 @@ class ScriptedChatAdapter:
     model = MODEL
 
     def create_text_response(self, prompt: str, system: str = "",
-                             model: Optional[str] = None, *, system_prompt: str = "",
+                             model: Optional[str] = None, *,
+                             system_prompt: Optional[str] = None,
                              **_kwargs: Any) -> tuple[str, str, dict[str, Any]]:
-        # `system_prompt` is how the kernel's TextEngine asks every adapter (kernel/engine.py).
-        del system, model, system_prompt
+        # THE ENGINE CONTRACT'S TEXT CALL is `create_text_response(prompt, system_prompt=...)`
+        # (kernel.TextEngine, every meeting seat): accepted under both names.
+        system = system_prompt if system_prompt is not None else system
+        del model
+        # A PANEL (meeting_service / meeting_discussion): the seats, the facilitator, the answer
+        # to the person and the PRD, played deterministically beside the code that asks.
+        from .meeting_discussion import scripted_reply as meeting_reply
+
+        said = meeting_reply(prompt or "", system or "")
+        if said is not None:
+            return (f"scripted-{uuid.uuid4().hex[:12]}", said,
+                    {"model": MODEL, "input_tokens": len(prompt or "") // 4,
+                     "output_tokens": len(said) // 4, "cost_usd_micros": 0})
         for marker, script in CHAT_SCRIPTS.items():
             if marker in (prompt or ""):
                 # A REGISTERED CHAT SCRIPT (register_chat_script): its owner's scripted answer.

@@ -4,7 +4,7 @@
   "certification_disclaimer": "BOSS holds no third-party security certification (no SOC 2 Type II report and no ISO/IEC 27001 certificate). This living evidence pack verifies software-enforced controls, live RBAC operation coverage, and SHA-256 digests of on-disk automated proof suites so self-hosted operators can attach auditable software evidence inside their own compliance programs.",
   "overall_status": "verified",
   "all_verified": true,
-  "evidence_fingerprint_sha256": "65a80338b5c6858f003c3350d5a2efe6f6c5cf8b82c29362bd9f8e78348059c9",
+  "evidence_fingerprint_sha256": "eed7125ac7471bcf548445ccde3297083b6e2db87fbdc393853084ef8c5e4779",
   "summary": {
     "frameworks_total": 3,
     "controls_total": 48,
@@ -22,10 +22,10 @@
   "rbac_matrix": {
     "path": "tests/identity/matrix.yaml",
     "exists": true,
-    "sha256": "49f4a44931a8301673ac1f2254c2b6d09341915fcfb77ab1eb46b64a15743529",
-    "bytes": 259569,
-    "total": 2713,
-    "permit": 2516,
+    "sha256": "fbf3c63376c9439125bdc677fc3ef34b18ffd45e3a53d1b2a0432e9074b24f37",
+    "bytes": 263746,
+    "total": 2754,
+    "permit": 2557,
     "public": 118,
     "authenticated": 79,
     "undeclared": 0,
@@ -34,8 +34,8 @@
   "identity_catalogue": {
     "path": "packages/identity/catalogue.yaml",
     "exists": true,
-    "sha256": "9ce8bda2e480f3604be28423de9cd82bd456e55ccd412e2fca857c2a0cfcdbb0",
-    "bytes": 71051,
+    "sha256": "7d06b7af0eb4a65250d9f047741ec8448e2e8b2c626d3685e03d4b5ea2f4a14b",
+    "bytes": 71923,
     "version": 1,
     "total_roles": 10,
     "human_roles": 5,
@@ -60,7 +60,7 @@
       "auditor"
     ],
     "system_principals": 7,
-    "passport_presets": 12,
+    "passport_presets": 13,
     "permission_categories": 11,
     "total_permissions": 220,
     "critical_permissions": 51,
@@ -391,8 +391,8 @@
             {
               "path": "engine/boss_engine/identity/permissions_gen.py",
               "exists": true,
-              "sha256": "2fecfe5228424a1615bd5d68223f942d50257f87ba769fc5d795e5d14ee91180",
-              "bytes": 112433
+              "sha256": "5ed590d44681f457c7d3efb0784b9ba11c5d8f84a27619cb6a98674809618891",
+              "bytes": 112961
             },
             {
               "path": "engine/boss_engine/identity/tokens.py",
@@ -901,8 +901,8 @@
             {
               "path": "docs/enterprise/SBOM_AND_RELEASE_INTEGRITY.md",
               "exists": true,
-              "sha256": "20917b157ecb753d0829a67bca9be3cb845d16cef611d963cbb852c3d808295e",
-              "bytes": 6965
+              "sha256": "f7c1201e3a0b2aff2778583c530462753a27766efa3f65ee790e6325829177f0",
+              "bytes": 7290
             },
             {
               "path": "docs/enterprise/VULNERABILITY_DISCLOSURE.md",
@@ -933,8 +933,8 @@
             {
               "path": "engine/boss_engine/identity/audit.py",
               "exists": true,
-              "sha256": "ee5f56abe109faf9137f4780eccaccaed1735b6993133a9243d992a5a56afc18",
-              "bytes": 47332
+              "sha256": "dda90947b668c0d7723a58934db2e681a70cf2979aa1610b66001bb942a8baea",
+              "bytes": 47723
             },
             {
               "path": "engine/boss_engine/identity/siem_forward.py",
@@ -1062,8 +1062,8 @@
             {
               "path": "engine/boss_engine/identity/audit.py",
               "exists": true,
-              "sha256": "ee5f56abe109faf9137f4780eccaccaed1735b6993133a9243d992a5a56afc18",
-              "bytes": 47332
+              "sha256": "dda90947b668c0d7723a58934db2e681a70cf2979aa1610b66001bb942a8baea",
+              "bytes": 47723
             },
             {
               "path": "engine/boss_engine/services/ai_sre.py",
@@ -1614,8 +1614,8 @@
             {
               "path": "docs/enterprise/SBOM_AND_RELEASE_INTEGRITY.md",
               "exists": true,
-              "sha256": "20917b157ecb753d0829a67bca9be3cb845d16cef611d963cbb852c3d808295e",
-              "bytes": 6965
+              "sha256": "f7c1201e3a0b2aff2778583c530462753a27766efa3f65ee790e6325829177f0",
+              "bytes": 7290
             },
             {
               "path": "docs/enterprise/ITSM_IAM_TURNKEY_CONNECTORS.md",
@@ -1684,8 +1684,8 @@
             {
               "path": "engine/boss_engine/identity/permissions_gen.py",
               "exists": true,
-              "sha256": "2fecfe5228424a1615bd5d68223f942d50257f87ba769fc5d795e5d14ee91180",
-              "bytes": 112433
+              "sha256": "5ed590d44681f457c7d3efb0784b9ba11c5d8f84a27619cb6a98674809618891",
+              "bytes": 112961
             },
             {
               "path": "apps/api/app/identity_guard.py",
@@ -2234,8 +2234,8 @@
             {
               "path": "engine/boss_engine/identity/audit.py",
               "exists": true,
-              "sha256": "ee5f56abe109faf9137f4780eccaccaed1735b6993133a9243d992a5a56afc18",
-              "bytes": 47332
+              "sha256": "dda90947b668c0d7723a58934db2e681a70cf2979aa1610b66001bb942a8baea",
+              "bytes": 47723
             },
             {
               "path": "engine/boss_engine/identity/hygiene.py",
@@ -2562,8 +2562,8 @@
             {
               "path": "engine/boss_engine/identity/audit.py",
               "exists": true,
-              "sha256": "ee5f56abe109faf9137f4780eccaccaed1735b6993133a9243d992a5a56afc18",
-              "bytes": 47332
+              "sha256": "dda90947b668c0d7723a58934db2e681a70cf2979aa1610b66001bb942a8baea",
+              "bytes": 47723
             },
             {
               "path": "engine/boss_engine/services/secret_backends.py",
@@ -2744,8 +2744,8 @@
             {
               "path": "docs/enterprise/SBOM_AND_RELEASE_INTEGRITY.md",
               "exists": true,
-              "sha256": "20917b157ecb753d0829a67bca9be3cb845d16cef611d963cbb852c3d808295e",
-              "bytes": 6965
+              "sha256": "f7c1201e3a0b2aff2778583c530462753a27766efa3f65ee790e6325829177f0",
+              "bytes": 7290
             }
           ],
           "missing_artifacts": []
@@ -3145,8 +3145,8 @@
             {
               "path": "engine/boss_engine/identity/audit.py",
               "exists": true,
-              "sha256": "ee5f56abe109faf9137f4780eccaccaed1735b6993133a9243d992a5a56afc18",
-              "bytes": 47332
+              "sha256": "dda90947b668c0d7723a58934db2e681a70cf2979aa1610b66001bb942a8baea",
+              "bytes": 47723
             },
             {
               "path": "engine/boss_engine/kernel/ledger.py",
@@ -3379,8 +3379,8 @@
             {
               "path": "engine/boss_engine/identity/permissions_gen.py",
               "exists": true,
-              "sha256": "2fecfe5228424a1615bd5d68223f942d50257f87ba769fc5d795e5d14ee91180",
-              "bytes": 112433
+              "sha256": "5ed590d44681f457c7d3efb0784b9ba11c5d8f84a27619cb6a98674809618891",
+              "bytes": 112961
             },
             {
               "path": "engine/boss_engine/identity/delegation.py",
@@ -3580,8 +3580,8 @@
             {
               "path": "docs/enterprise/SBOM_AND_RELEASE_INTEGRITY.md",
               "exists": true,
-              "sha256": "20917b157ecb753d0829a67bca9be3cb845d16cef611d963cbb852c3d808295e",
-              "bytes": 6965
+              "sha256": "f7c1201e3a0b2aff2778583c530462753a27766efa3f65ee790e6325829177f0",
+              "bytes": 7290
             },
             {
               "path": "docs/enterprise/ITSM_IAM_TURNKEY_CONNECTORS.md",
@@ -3995,8 +3995,8 @@
             {
               "path": "docs/enterprise/SBOM_AND_RELEASE_INTEGRITY.md",
               "exists": true,
-              "sha256": "20917b157ecb753d0829a67bca9be3cb845d16cef611d963cbb852c3d808295e",
-              "bytes": 6965
+              "sha256": "f7c1201e3a0b2aff2778583c530462753a27766efa3f65ee790e6325829177f0",
+              "bytes": 7290
             }
           ],
           "missing_artifacts": []
@@ -4019,8 +4019,8 @@
             {
               "path": "engine/boss_engine/identity/audit.py",
               "exists": true,
-              "sha256": "ee5f56abe109faf9137f4780eccaccaed1735b6993133a9243d992a5a56afc18",
-              "bytes": 47332
+              "sha256": "dda90947b668c0d7723a58934db2e681a70cf2979aa1610b66001bb942a8baea",
+              "bytes": 47723
             },
             {
               "path": "engine/boss_engine/services/ledger_retention.py",
@@ -4939,8 +4939,8 @@
     "docs/enterprise/SBOM_AND_RELEASE_INTEGRITY.md": {
       "path": "docs/enterprise/SBOM_AND_RELEASE_INTEGRITY.md",
       "exists": true,
-      "sha256": "20917b157ecb753d0829a67bca9be3cb845d16cef611d963cbb852c3d808295e",
-      "bytes": 6965,
+      "sha256": "f7c1201e3a0b2aff2778583c530462753a27766efa3f65ee790e6325829177f0",
+      "bytes": 7290,
       "kind": "enterprise_doc"
     },
     "docs/enterprise/SUPPORT_AND_SLA.md": {
@@ -4995,8 +4995,8 @@
     "engine/boss_engine/identity/audit.py": {
       "path": "engine/boss_engine/identity/audit.py",
       "exists": true,
-      "sha256": "ee5f56abe109faf9137f4780eccaccaed1735b6993133a9243d992a5a56afc18",
-      "bytes": 47332,
+      "sha256": "dda90947b668c0d7723a58934db2e681a70cf2979aa1610b66001bb942a8baea",
+      "bytes": 47723,
       "kind": "implementation"
     },
     "engine/boss_engine/identity/authn.py": {
@@ -5058,8 +5058,8 @@
     "engine/boss_engine/identity/permissions_gen.py": {
       "path": "engine/boss_engine/identity/permissions_gen.py",
       "exists": true,
-      "sha256": "2fecfe5228424a1615bd5d68223f942d50257f87ba769fc5d795e5d14ee91180",
-      "bytes": 112433,
+      "sha256": "5ed590d44681f457c7d3efb0784b9ba11c5d8f84a27619cb6a98674809618891",
+      "bytes": 112961,
       "kind": "implementation"
     },
     "engine/boss_engine/identity/redaction.py": {
@@ -5842,8 +5842,8 @@
     "packages/identity/catalogue.yaml": {
       "path": "packages/identity/catalogue.yaml",
       "exists": true,
-      "sha256": "9ce8bda2e480f3604be28423de9cd82bd456e55ccd412e2fca857c2a0cfcdbb0",
-      "bytes": 71051,
+      "sha256": "7d06b7af0eb4a65250d9f047741ec8448e2e8b2c626d3685e03d4b5ea2f4a14b",
+      "bytes": 71923,
       "kind": "identity_catalogue"
     },
     "packages/specpack/policies/default_safety.yaml": {
@@ -5926,8 +5926,8 @@
     "tests/identity/matrix.yaml": {
       "path": "tests/identity/matrix.yaml",
       "exists": true,
-      "sha256": "49f4a44931a8301673ac1f2254c2b6d09341915fcfb77ab1eb46b64a15743529",
-      "bytes": 259569,
+      "sha256": "fbf3c63376c9439125bdc677fc3ef34b18ffd45e3a53d1b2a0432e9074b24f37",
+      "bytes": 263746,
       "kind": "rbac_matrix"
     }
   }
