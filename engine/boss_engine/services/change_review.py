@@ -146,7 +146,8 @@ def _lines_of(diff: str) -> int:
 
 # ── runs, the agent and the chat (both sources) ───────────────────────────────────────────────
 
-def queue_guidance(c: Any, run_id: str, guidance: str, actor: str) -> dict[str, Any]:
+def queue_guidance(c: Any, run_id: str, guidance: str, actor: str,
+                   via: str = "steer") -> dict[str, Any]:
     """Steer a RUNNING task: the guidance is read at its next stage boundary. The steer endpoint
     (POST /v1/code-tasks/{id}/steer) and the PR agent's chat both come here."""
     entry = {"text": str(guidance)[:4000], "actor": actor, "at": _now().isoformat()}
@@ -157,6 +158,17 @@ def queue_guidance(c: Any, run_id: str, guidance: str, actor: str) -> dict[str, 
     if row["status"] in ("completed", "failed", "cancelled"):
         raise ChangeReviewError(f"The task is {row['status']}; steering only applies to a running "
                                 "task.", 409, "not_running")
+    # THE BUILD CONVERSATION (build_conversation.py): the guidance is in the build's thread, and
+    # the agent answers at once with the stage that will read it. The entry carries its message
+    # id, so the stage that reads it answers "Applied" there.
+    from .build_conversation import guidance_queued
+
+    try:
+        with c.begin_nested():
+            entry = guidance_queued(c, project_id=row["project_id"], run_id=run_id, entry=entry,
+                                    via=via)
+    except Exception:  # noqa: BLE001 — the thread is a courtesy; the steer is what was asked for
+        log.warning("build conversation: guidance for %s not recorded", run_id, exc_info=True)
     c.execute(text(
         "UPDATE code_task_runs SET finalize_ctx = COALESCE(finalize_ctx,'{}'::jsonb) "
         "|| jsonb_build_object('pending_guidance', "
@@ -1530,7 +1542,7 @@ def send_message(c: Any, src: Any, *, body: str, author: str, actor: str) -> dic
     run = _run_view(c, src.agent_run_id())
     delivery = "queued"
     if run and run["running"]:
-        queue_guidance(c, run["run_id"], words, actor)
+        queue_guidance(c, run["run_id"], words, actor, via="pr_chat")
         delivery = "steered"
     mid = int(c.execute(text(
         "INSERT INTO change_review_chat (project_id, change_key, author, author_kind, body, "

@@ -17,8 +17,23 @@ they run in **Git for Windows' bash**, through a small Windows host layer in
 | Docker Desktop, WSL 2 backend (the default) | `winget install Docker.DockerDesktop` |
 | Python 3.9 or newer from python.org. The Microsoft Store alias does not count | `winget install Python.Python.3.12` |
 | About 21 GB free for the first build; about 100 GB of working room is recommended | |
+| Virtualization turned on in the BIOS/UEFI (Docker Desktop says so if it is off) | |
 
-Docker Desktop's memory setting must allow the build. The defaults on a 16 GB machine are enough.
+Docker needs about 8 GB of memory to run BOSS and 10 GB to build apps with agents (16 GB
+recommended). With the WSL 2 backend, Windows gives Docker **half** of the machine's memory by
+default, so a 16 GB laptop gets about 8 GB: enough to run, not to build. Docker Desktop's
+Resources page has no memory slider on WSL 2. Set it in `%USERPROFILE%\.wslconfig` (create the
+file if it is not there) **before you install**:
+
+```ini
+[wsl2]
+memory=12GB
+```
+
+Then run `wsl --shutdown` in PowerShell and start Docker Desktop again. `install.ps1` prints
+Docker's memory in GB and warns when it is under 10 GB. BOSS sizes each container from Docker's
+memory when it installs and keeps those sizes. If you raise the memory after installing, delete
+the `BOSS_*_MEM_LIMIT=` lines from the install's `.env` and run `boss update`.
 
 ## Install
 

@@ -5098,6 +5098,17 @@ def _register_governance_tools(reg: ToolRegistry) -> None:
 
                 return late_steer_response(c, run_id=run_id, project_id=project_id,
                                             guidance=guidance, actor=actor)
+            # THE BUILD CONVERSATION (services/build_conversation.py): the guidance lands in the
+            # build's thread, where the building agent says which stage reads it. A thread that
+            # cannot be written never blocks the steer itself.
+            try:
+                from ..services.build_conversation import guidance_queued
+
+                with c.begin_nested():
+                    entry = guidance_queued(c, project_id=project_id, run_id=run_id,
+                                            entry=entry, via="ask_boss")
+            except Exception:  # noqa: BLE001 — the steer is what was asked for
+                pass
             c.execute(_text(
                 "UPDATE code_task_runs SET finalize_ctx = COALESCE(finalize_ctx,'{}'::jsonb) "
                 "|| jsonb_build_object('pending_guidance', "
@@ -5105,7 +5116,8 @@ def _register_governance_tools(reg: ToolRegistry) -> None:
                 "updated_at=now() WHERE id=:id AND project_id=:p"),
                 {"e": _json.dumps([entry]), "id": run_id, "p": project_id})
         return {"ok": True, "run_id": run_id,
-                "applies": "at the next stage boundary"}
+                "applies": "at the next stage boundary",
+                "conversation_id": entry.get("conversation_id")}
 
     @reg.tool(
         "detect_coding_agents",

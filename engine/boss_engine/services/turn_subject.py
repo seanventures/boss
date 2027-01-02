@@ -189,6 +189,11 @@ class SubjectEvidence:
     findings: list[str] = field(default_factory=list)
     #: What the record leaves open, each with the tool that settles it.
     open_points: list[tuple[str, str]] = field(default_factory=list)
+    #: A build that is RUNNING, with its live record (build_conversation.live_facts): the stage
+    #: it is at, its plan, its recent turns and the files it has changed. That record is the
+    #: answer to "what are you doing?" and "why did you choose X?", so a question about it is
+    #: answered from it in one call (subject_answer.context_holds_the_cause).
+    live: bool = False
 
     def render(self, question: str = "") -> str:
         """The SUBJECT block. Error first; the operator's words above it."""
@@ -874,6 +879,14 @@ def _resolve_code_task(connection, project_id: str, ref: SubjectRef) -> SubjectE
         ev.linked.append(f"preview {p['id']} — {p.get('status')}"
                          + (f", failure_kind={p['failure_kind']}" if p.get("failure_kind") else ""))
     ev.findings = _crash_findings(ev.error)
+    # A RUNNING BUILD IS ASKED ABOUT WHAT IT IS DOING (the build conversation): its live record
+    # travels with it — the stage, the plan, the recent turns, the files changed so far.
+    from .build_conversation import live_facts
+
+    live = live_facts(connection, project_id, str(row["id"]))
+    if live:
+        ev.live = True
+        ev.facts.update(live)
     ev.open_points = [
         ("the PRD, acceptance criteria and review notes", f"read_spec(run_id={row['id']})"),
         ("what the build did and where it stopped", f"diagnose_run(run_id={row['id']})"),
