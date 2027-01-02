@@ -36,7 +36,7 @@ _RENAMED = {
 _SAME = ("mfa_required_roles", "session_idle_minutes", "session_absolute_hours",
          "password_min_length", "key_max_days", "delegation_max_days", "public_origin")
 #: IdentityPolicy keys S4's shape does not carry; served and accepted as-is
-_EXTRA = ("step_up_minutes", "email_magic_link", "email_code", "key_default_days",
+_EXTRA = ("step_up_minutes", "step_up_routine_minutes", "email_magic_link", "email_code", "key_default_days",
           "key_auto_revoke_unused_days", "delegation_default_days", "github_jit_credentials",
           "github_ci_opt_in_grants_workflows",
           "single_operator_waiver", "legacy_cutoff_days", "network_bridge_enabled")

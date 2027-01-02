@@ -88,7 +88,8 @@ Legacy credentials are also listed on their own, with their cutoffs (`GET /v1/id
 | --- | --- | --- |
 | `mfa_required_roles` | owner, admin, auditor | Roles whose holders must enrol MFA. |
 | `session_idle_minutes` / `session_absolute_hours` | 720 / 168 | Session lifetimes. |
-| `step_up_minutes` | 10 | How long a step-up stays fresh. |
+| `step_up_minutes` | 10 | How long a step-up stays fresh for critical and identity-administration actions. |
+| `step_up_routine_minutes` | 720 | How long it stays fresh for routine work (merge, approve, letting your own agents act for you, editing a project, workflow or agent). Never shorter than `step_up_minutes`. |
 | `password_min_length` | 12 | |
 | `email_magic_link` / `email_code` | on | Email sign-in, effective only with SMTP. |
 | `signup_enabled` / `signup_domains` | off / none | Self sign-up and its domain allow-list. |

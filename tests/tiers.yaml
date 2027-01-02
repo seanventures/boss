@@ -261,6 +261,7 @@ P0:
     # Sign-in, step-up, CSRF
     - apps/api/tests/test_identity_authn_signin.py
     - apps/api/tests/test_identity_fxd_step_up.py
+    - apps/api/tests/test_step_up_once_per_session_window.py
     - apps/api/tests/test_identity_f3_authn_security.py
     - apps/api/tests/test_identity_claim_lock_order.py
     # Authz core
@@ -285,6 +286,7 @@ P0:
     - apps/web/tests/every-failure-says-what-to-do.test.ts
     - apps/web/tests/console-routes-answer-what-the-console-asks.test.ts
     - apps/web/tests/sign-in-shows-every-option-and-says-why.test.tsx
+    - apps/web/tests/step-up-once-per-session-window.test.ts
     - apps/web/tests/sign-in-keeps-your-place-and-you-can-sign-out.test.ts
     - apps/web/tests/step-up-only-on-a-press.test.tsx
     - apps/web/tests/identity-mirroring.test.ts

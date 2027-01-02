@@ -338,11 +338,19 @@ def build_identity_me_router() -> APIRouter:
                 eff = authz.effective_permissions(ctx, scope, db=db)
                 if project_id and "project:read" not in eff.permissions:
                     return error(404, "not_found")     # an invisible project: no existence oracle
-                fresh_until = (sessions.step_up_fresh_until(ctx.session, window_seconds=STEP_UP_WINDOW_SECONDS)
-                               if ctx.session else None)
+                # The PDP's own windows (the org's step_up_minutes, and step_up_routine_minutes
+                # for a routine step-up permission), so the console's "You'll confirm it's you
+                # first" agrees with what the API will refuse.
+                now = utcnow()
+
+                def _live(until):
+                    return until if (ctx.session and until is not None and until > now) else None
+
                 body = MePermissionsResponse(
                     epoch=eff.epoch, scope=scope.label(), permissions=sorted(eff.permissions),
-                    step_up_fresh_until=fresh_until, catalogue_fingerprint=CATALOGUE_FINGERPRINT)
+                    step_up_fresh_until=_live(eff.step_up_fresh_until),
+                    routine_step_up_fresh_until=_live(eff.routine_step_up_fresh_until),
+                    catalogue_fingerprint=CATALOGUE_FINGERPRINT)
             return JSONResponse(body.model_dump(mode="json"), headers={"Cache-Control": "no-store"})
         except AuthnError as exc:
             return refusal(exc)

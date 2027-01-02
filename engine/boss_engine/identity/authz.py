@@ -111,6 +111,8 @@ class EffectivePermissions:
     scope: ResolvedScope
     epoch: int
     step_up_fresh_until: Optional[datetime] = None
+    #: When a second factor stops being fresh for a ROUTINE_STEP_UP permission (the longer window).
+    routine_step_up_fresh_until: Optional[datetime] = None
     why: dict[str, tuple[Why, ...]] = field(default_factory=dict)  # filled only when asked
 
 
@@ -381,11 +383,17 @@ class _LazyConnection:
             self._conn = None
 
 
-def _step_up_window_seconds(org_id: str, conn: Any) -> int:
+def _step_up_window_seconds(org_id: str, conn: Any, *, routine: bool = False) -> int:
+    """How long a second factor stays fresh: `step_up_minutes`, or for a routine step-up
+    permission (ROUTINE_STEP_UP) the org's `step_up_routine_minutes`, never less."""
     try:
         from .policy import get_policy
 
-        return int(get_policy(org_id, db=conn).step_up_minutes) * 60
+        policy = get_policy(org_id, db=conn)
+        short = int(policy.step_up_minutes) * 60
+        if routine:
+            return max(short, int(policy.step_up_routine_minutes) * 60)
+        return short
     except NotImplementedError:
         return DEFAULT_STEP_UP_SECONDS
     except Exception:  # noqa: BLE001 — a broken policy row must not widen the window
@@ -398,6 +406,22 @@ def _step_up_window_seconds(org_id: str, conn: Any) -> int:
 KEY_NEVER_STEPS_UP: frozenset[str] = frozenset(
     k for k, m in PERMISSION_META.items()
     if m.step_up and (m.category == "Identity and access" or k in ("approval_rule:manage", "owner:assign")))
+
+
+#: STEP-UP ONCE PER SESSION WINDOW (first-run issues 6 and 23, 2027-01-01): the step-up permissions
+#: a person uses in ordinary work — merge, approve a decision, let their own agents act for them,
+#: edit a project, a workflow or an agent — honour a second factor given within the org's
+#: `step_up_routine_minutes` (default: the session's idle window). A solo owner recording a build
+#: was asked for a 6-digit code at the merge and again at a feature's consent, each time the
+#: 10-minute window had passed. What stays on the short window (`step_up_minutes`): every
+#: critical permission (secrets, hosts, production, providers, deleting, the approval rules) and
+#: the identity administration (who exists, who may do what, credentials, sessions), except
+#: `delegation:grant`, which only lends a person's own access to their own agents, inside the
+#: agent's ceiling. Pinned by test_step_up_once_per_session_window.
+ROUTINE_STEP_UP: frozenset[str] = frozenset(
+    k for k, m in PERMISSION_META.items()
+    if m.step_up and not m.critical
+    and (m.category != "Identity and access" or k == "delegation:grant"))
 
 
 #: (reviewer principal id, permission): set by the API for the ONE replay of an MCP request a
@@ -736,7 +760,9 @@ def _check(ctx: AuthContext, permission: str, scope: ResolvedScope, *, db: Any =
             if confirmed is not None and confirmed[1] == meta.key and ctx.session is None:
                 pass        # this exact request was confirmed by a person who stepped up (§6.13)
             else:
-                fresh = step_up_fresh_until(ctx, window_seconds=_step_up_window_seconds(p.org_id, conn))
+                fresh = step_up_fresh_until(
+                    ctx, window_seconds=_step_up_window_seconds(
+                        p.org_id, conn, routine=meta.key in ROUTINE_STEP_UP))
                 if fresh is None or fresh <= _now():
                     return _finish(ctx, deny(meta.key, scope, DenyReason.STEP_UP_REQUIRED))
         return _finish(ctx, Decision.allow(meta.key, scope, base.why.get(meta.key, ())))  # 5.
@@ -783,8 +809,9 @@ def effective_permissions(subject: AuthContext | Principal, scope: ResolvedScope
             return EffectivePermissions(frozenset(), scope, epoch)
         if principal.kind == PrincipalKind.SYSTEM:
             perms = system_permissions(principal.id, db=conn)
-            return EffectivePermissions(perms, scope, epoch,
-                                        datetime.max.replace(tzinfo=timezone.utc))
+            forever = datetime.max.replace(tzinfo=timezone.utc)
+            return EffectivePermissions(perms, scope, epoch, forever,
+                                        routine_step_up_fresh_until=forever)
         if isinstance(subject, AuthContext):
             base = _base(conn, subject, scope, epoch)
             perms = frozenset() if base.deny else base.permissions
@@ -796,14 +823,17 @@ def effective_permissions(subject: AuthContext | Principal, scope: ResolvedScope
             why = base.why
             fresh = step_up_fresh_until(
                 subject, window_seconds=_step_up_window_seconds(principal.org_id, conn))
+            routine_fresh = step_up_fresh_until(
+                subject, window_seconds=_step_up_window_seconds(principal.org_id, conn, routine=True))
         else:
             held = _held(conn, principal.org_id, principal.id, scope, epoch)
-            perms, why, fresh = held.permissions, held.why, None
+            perms, why, fresh, routine_fresh = held.permissions, held.why, None, None
         if scope.kind == ScopeKind.PROJECT:
             perms = frozenset(k for k in perms if not PERMISSION_META[k].org_only
                               or any(w.binding_scope == "org" for w in why.get(k, ())))
     return EffectivePermissions(
         permissions=perms, scope=scope, epoch=epoch, step_up_fresh_until=fresh,
+        routine_step_up_fresh_until=routine_fresh,
         why={k: why.get(k, ()) for k in sorted(perms)} if with_why else {})
 
 

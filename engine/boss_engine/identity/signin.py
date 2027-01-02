@@ -846,7 +846,8 @@ def step_up_finish(db: Any, user: users.UserRow, facts: RequestFacts, *, method:
     issued = sessions.issue(db, principal_id=user.principal_id, org_id=user.org_id,
                             methods=[*row.auth_methods, method], mfa_at=utcnow(), ip=facts.ip,
                             user_agent=facts.user_agent, device_id_hash=row.device_id_hash,
-                            replaces=row.id, absolute_expires_at=row.absolute_expires_at)
+                            replaces=row.id, absolute_expires_at=row.absolute_expires_at,
+                            stepped_up=True)
     from . import sso_logout
 
     sso_logout.carry(db, old_session_id=row.id, old_token=facts.session, new_session_id=issued.session_id,
