@@ -55,6 +55,9 @@ def test_the_command_line_says_what_runs(capsys, monkeypatch):
         "held to one, and said on the command line"
     assert "4 requested; serving with 1" in capsys.readouterr().out
     monkeypatch.setattr(serve, "MULTI_WORKER_READY", True)
+    # A 32 GB host (its profile serves 8): the cores are what hold it here, whatever this machine is.
+    monkeypatch.setattr(serve, "host_memory", lambda: (32 * 1024 ** 3, 24 * 1024 ** 3))
+    monkeypatch.setattr(serve, "container_memory_limit", lambda: None)
     # A budget that holds six processes (BOSSAPP-1644: never more than the connections fit).
     monkeypatch.setenv("BOSS_API_DB_CONNECTIONS", "200")
     assert serve.with_workers(["--port", "8000"], "auto") == ["--port", "8000", "--workers", "6"]
@@ -239,33 +242,49 @@ def test_no_limiter_keeps_its_count_in_this_process():
 
 
 
-# ── auto is held to the memory (BOSSAPP-1642 #536 review) ────────────────────────────────────────
+# ── auto follows the host profile, held to the memory (BOSSAPP-1642 #536 review; perf audit) ───
 
 def test_auto_is_held_to_the_memory_and_says_why(monkeypatch, capsys):
     """On upgrade every install goes from one worker to `auto`: never more workers than the
-    memory holds at WORKER_MEMORY_BYTES each (the container's limit, else the host's available),
-    whatever the cores and connections allow. An explicit count is the operator's word."""
-    gb = 1024 ** 3
+    memory reasons hold (the host profile, a container limit, the memory available), whatever
+    the cores and connections allow. An explicit count is the operator's word."""
     monkeypatch.setenv("BOSS_API_DB_CONNECTIONS", "400")       # connections never the limit here
-    assert serve.capped_workers(8, auto=True, memory=5 * gb, memory_from="the container's limit") == 2
+    assert serve.capped_workers(8, auto=True, caps=[(2, "the container's limit")]) == 2
     said = capsys.readouterr().out
     assert "serving with 2 worker(s)" in said and "the container's limit holds 2" in said
-    assert serve.capped_workers(8, auto=True, memory=1 * gb, memory_from="x") == 1, "at least one"
-    assert serve.capped_workers(3, auto=True, memory=64 * gb, memory_from="x") == 3, "cores first"
-    assert serve.capped_workers(8, auto=False, memory=1 * gb, memory_from="x") == 8, \
+    assert serve.capped_workers(8, auto=True, caps=[(1, "x")]) == 1, "at least one"
+    assert serve.capped_workers(3, auto=True, caps=[(8, "x")]) == 3, "cores first"
+    assert serve.capped_workers(8, auto=False, caps=[(1, "x")]) == 8, \
         "a number set by the operator is not second-guessed on memory"
     assert serve.workers_by_memory(None) is None
 
 
 def test_the_memory_figure_is_read_from_somewhere():
-    memory, source = serve.memory_for_workers()
-    assert memory is None or memory > 0
-    assert source
+    total, available = serve.host_memory()
+    assert total is None or total > 0
+    assert available is None or available > 0
+    limit = serve.container_memory_limit()
+    assert limit is None or limit > 0
 
 
-def test_with_workers_applies_the_memory_cap_to_auto(monkeypatch, capsys):
+@pytest.mark.parametrize("docker_gb, workers", [(7.65, 2), (8, 2), (16, 4), (32, 8)])
+def test_the_command_line_serves_the_host_profiles_count(monkeypatch, capsys, docker_gb, workers):
+    """perf audit 2027-01-01: BOSS_API_WORKERS=auto served ONE process on the 8 GB laptop (the
+    host's memory less 4 GB, at 2 GB a worker). `auto` is now the #644 profile's count."""
+    gb = 1024 ** 3
+    monkeypatch.setattr(serve, "available_cores", lambda: 12)
+    monkeypatch.setattr(serve, "host_memory", lambda: (int(docker_gb * gb), int(docker_gb * gb * 0.6)))
+    monkeypatch.setattr(serve, "container_memory_limit", lambda: None)
+    monkeypatch.setenv("BOSS_API_DB_CONNECTIONS", "400")
+    assert serve.with_workers(["--port", "8000"], "auto")[-2:] == ["--workers", str(workers)]
+    assert f"holds {workers}" in capsys.readouterr().out
+    assert serve.with_workers(["--port", "8000"], "1")[-2:] == ["--workers", "1"], "the rollback"
+
+
+def test_with_workers_applies_a_container_limit_to_auto(monkeypatch, capsys):
     monkeypatch.setattr(serve, "available_cores", lambda: 8)
-    monkeypatch.setattr(serve, "memory_for_workers", lambda: (4 * 1024 ** 3, "the test's memory"))
+    monkeypatch.setattr(serve, "host_memory", lambda: (32 * 1024 ** 3, 20 * 1024 ** 3))
+    monkeypatch.setattr(serve, "container_memory_limit", lambda: int(1.6 * 1024 ** 3))
     monkeypatch.setenv("BOSS_API_DB_CONNECTIONS", "400")
     assert serve.with_workers(["--port", "8000"], "auto")[-2:] == ["--workers", "2"]
-    assert "the test's memory holds 2" in capsys.readouterr().out
+    assert "the container's memory limit (1638 MB) at 768 MB each holds 2" in capsys.readouterr().out

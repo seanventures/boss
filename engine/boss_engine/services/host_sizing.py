@@ -66,6 +66,19 @@ PROFILES: dict[str, dict[str, int]] = {
 #: share grows with the machine (it takes what is left).
 PROFILE_FROM_MB = {"8": 0, "16": 15 * 1024, "32": 28 * 1024}
 
+#: API worker processes per profile (apps/api/serve.py, BOSS_API_WORKERS=auto). The API serves
+#: requests only (its background loops run in the worker service, perf/loops-off-api), and reads
+#: are CPU-bound under the GIL, so one process queued every concurrent read behind the one before
+#: (perf audit 2027-01-01). `auto` is also held to the cores, the database connection budget
+#: (db_sizing) and the memory a container limit holds (serve.memory_caps).
+API_WORKERS: dict[str, int] = {"8": 2, "16": 4, "32": 8}
+
+
+def api_workers(total_mb: float) -> int:
+    """API worker processes on a machine of `total_mb` of Docker memory."""
+    return API_WORKERS[profile_for(total_mb)]
+
+
 HEADROOM_SHARE = 0.10
 HEADROOM_MIN_MB = 768
 #: The API's control plane: one worker process (~600-700 MB) and a preview beside it.

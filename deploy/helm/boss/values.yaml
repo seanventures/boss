@@ -100,10 +100,11 @@ serviceAccount:
 # ==============================================================================
 api:
   replicaCount: 2
-  # Worker processes in each API pod (apps/api/serve.py BOSS_API_WORKERS): "auto" is the pod's CPU
-  # limit in whole cores (cgroup cpu.max; 1 with the 1000m limit below), or a number. Served with
-  # ONE until every piece of state the API keeps in memory has moved to the database
-  # (BOSSAPP-1640). Each process is ~400-600 MiB: raise resources.limits.memory with it.
+  # Worker processes in each API pod (apps/api/serve.py BOSS_API_WORKERS): "auto" is the host
+  # profile's count (2/4/8 on 8/16/32 GB, engine/boss_engine/services/host_sizing.py), held to the
+  # pod's CPU limit in whole cores (cgroup cpu.max; 1 with the 1000m limit below), the connection
+  # budget and the pod's memory limit at 768 MiB a worker; or a number. Raise
+  # resources.limits.cpu and .memory to serve more per pod, or scale replicaCount.
   workers: "auto"
   # Each API pod's ONE database connection budget, divided among its worker processes
   # (engine/boss_engine/db_sizing.py, BOSSAPP-1644). Empty: what one process holds with the pool

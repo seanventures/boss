@@ -623,9 +623,10 @@ services:
       # The API container's ONE connection budget, divided among its worker processes
       # (engine/boss_engine/db_sizing.py; empty: 48 for one process, 96 for several).
       BOSS_API_DB_CONNECTIONS: ${BOSS_API_DB_CONNECTIONS:-}
-      # API WORKER PROCESSES (apps/api/serve.py): `auto` is this container's cores, held to what
-      # the connection budget above fits and to ~2 GB of memory per worker (the container's limit,
-      # else the host's available memory); or a number. Since BOSSAPP-1642 the API runs several
+      # API WORKER PROCESSES (apps/api/serve.py): `auto` is the host profile's count (2 on 8 GB,
+      # 4 on 16 GB, 8 on 32 GB of Docker memory: engine/boss_engine/services/host_sizing.py), held
+      # to this container's cores, what the connection budget above fits, a container memory
+      # limit at 768 MB a worker and the memory available at start; or a number. Since BOSSAPP-1642 the API runs several
       # workers; set BOSS_API_WORKERS=1 to go back to one. serve.py says at start what it serves
       # and why. Each process holds its own pool above (~45 connections at peak with the
       # advancer's), and its memory is inside the container's BOSS_API_MEM_LIMIT envelope.

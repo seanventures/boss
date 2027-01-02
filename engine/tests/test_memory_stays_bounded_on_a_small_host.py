@@ -3,7 +3,8 @@
 Measured on the laptop install (8 GB Docker VM, 1 GB swap 99.9% used):
   * 90 idle `boss_app` Postgres sessions held 950 MB resident + 462 MB swapped (~15.7 MB each),
     idle 80 minutes on average: pools kept their busiest size forever (db.pool_shape);
-  * `auto` started two ~600 MB API workers sized on a start-time MemAvailable (serve.host_share);
+  * `auto` started two ~600 MB API workers sized on a start-time MemAvailable (now the host
+    profile: serve.memory_caps, host_sizing.api_workers);
   * egress reached its 384 MiB limit 69 times: a clone's 157 MB pack was read whole, ~2x
     (proxy._streaming_upstream), and CONNECT tunnels never timed out (connect._pipe);
   * nothing reported the pressure in one place (memory_pressure, GET /v1/system/resources).
@@ -79,20 +80,26 @@ def test_every_long_lived_pool_is_shaped():
     assert not bad, "pass **db.pool_shape(size, overflow) instead of pool_size=: " + ", ".join(bad)
 
 
-# ── `auto` workers are sized on the host's memory less what the rest of BOSS needs ────────────────
+# ── `auto` workers follow the host profile, held to a container limit and what is free ───────────
 
-def test_auto_sizes_workers_on_the_host_less_a_reserve(monkeypatch):
+def test_auto_sizes_workers_by_the_host_profile(monkeypatch):
+    """The #644 profiles give the API 2 workers on 8 GB, 4 on 16 GB, 8 on 32 GB (perf audit
+    2027-01-01: on the laptop's 7.6 GB VM the old 4 GB reserve at 2 GB a worker served ONE, so
+    every concurrent read queued behind the one before). A container limit and the memory
+    available at start still hold it."""
     from apps.api import serve
 
-    monkeypatch.delenv("BOSS_API_MEMORY_RESERVE_MB", raising=False)
-    laptop, _why = serve.host_share(int(5 * GB), int(7.65 * GB), {})
-    assert serve.workers_by_memory(laptop) == 1, "an 8 GB VM serves one worker, not two"
-    big, _ = serve.host_share(int(14 * GB), int(16 * GB), {})
-    assert serve.workers_by_memory(big) == 6
-    tight, why = serve.host_share(int(1 * GB), int(32 * GB), {})
-    assert tight == 1 * GB and "available" in why, "never more than is available"
-    loose, _ = serve.host_share(int(7 * GB), int(7.65 * GB), {"BOSS_API_MEMORY_RESERVE_MB": "1024"})
-    assert serve.workers_by_memory(loose) == 3
+    def held(total_gb, available_gb, limit_gb=None, asked=64):
+        caps = serve.memory_caps(total=int(total_gb * GB), available=int(available_gb * GB),
+                                 limit=int(limit_gb * GB) if limit_gb else None)
+        return min([asked] + [n for n, _ in caps])
+
+    assert held(7.65, 3.7) == 2, "the laptop's 8 GB VM serves two workers"
+    assert held(16, 10) == 4 and held(32, 20) == 8
+    assert held(64, 50) == 8, "above 32 GB the 32 GB profile's count"
+    assert held(32, 1) == 1, "never more than the memory available at start holds"
+    assert held(32, 20, limit_gb=1.6) == 2, "a container limit holds it at 768 MB a worker"
+    assert held(7.65, 3.7, asked=1) == 1
 
 
 # ── memory pressure, in one read ──────────────────────────────────────────────────────────────────

@@ -62,7 +62,8 @@ def test_serve_holds_the_count_to_what_fits_and_hands_each_process_its_share(mon
     monkeypatch.setattr(serve, "MULTI_WORKER_READY", True)
     monkeypatch.setattr(serve, "available_cores", lambda: 12)
     # memory is never the limit here (the memory cap: test_api_workers_and_shared_limits)
-    monkeypatch.setattr(serve, "memory_for_workers", lambda: (64 * 1024 ** 3, "the test's memory"))
+    monkeypatch.setattr(serve, "host_memory", lambda: (64 * 1024 ** 3, 64 * 1024 ** 3))
+    monkeypatch.setattr(serve, "container_memory_limit", lambda: None)
     for k, v in COMPOSE_API.items():
         monkeypatch.setenv(k, v)
     monkeypatch.delenv("BOSS_API_DB_CONNECTIONS", raising=False)
