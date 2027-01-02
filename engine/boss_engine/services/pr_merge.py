@@ -96,6 +96,35 @@ def merged_shas(connection: Any, project_id: str,
     return {str(r["d"]): str(r["sha"]) for r in rows}
 
 
+def merged_shas_by_project(connection: Any, asked: dict[str, Iterable[str]]
+                           ) -> dict[str, dict[str, str]]:
+    """`merged_shas` for many projects in ONE query: {project id: {decision id: merged sha}}.
+    A decision counts only under the project it was asked for, as `merged_shas` scopes it."""
+    want = {str(p): {str(d) for d in ds if d} for p, ds in asked.items()}
+    want = {p: ds for p, ds in want.items() if ds}
+    out: dict[str, dict[str, str]] = {p: {} for p in asked}
+    if not want:
+        return out
+    try:
+        with connection.begin_nested():
+            rows = connection.execute(
+                text("SELECT project_id AS p, content->>'decision_id' AS d, "
+                     "content->>'merged_sha' AS sha "
+                     "FROM artifacts WHERE project_id = ANY(:ps) AND artifact_type = 'merge_result' "
+                     "AND content->>'decision_id' = ANY(:ids) "
+                     "AND COALESCE(content->>'merged', 'true') <> 'false' "
+                     "AND COALESCE(content->>'merged_sha', '') <> ''"),
+                {"ps": sorted(want), "ids": sorted({d for ds in want.values() for d in ds})}
+            ).mappings().all()
+    except Exception:  # noqa: BLE001 — unread, nothing is claimed merged
+        return out
+    for r in rows:
+        p, d = str(r["p"]), str(r["d"])
+        if d in want.get(p, ()):
+            out.setdefault(p, {})[d] = str(r["sha"])
+    return out
+
+
 def manual_merge_pending(connection: Any, project_id: str, decision_id: Optional[str]) -> bool:
     """Whether the approval of this merge question asked a person to merge by hand."""
     if not decision_id:

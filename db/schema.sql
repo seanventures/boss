@@ -8108,6 +8108,33 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_stack_deployments_live_commit
 CREATE INDEX IF NOT EXISTS idx_cost_receipts_project_created
   ON cost_receipts (project_id, created_at);
 
+-- THE PROJECTS SUMMARY READS A FIXED NUMBER OF STATEMENTS, EACH ON AN INDEX (perf/projects-summary,
+-- console perf P0 2027-01-01; GET /v1/projects/summary is read on every console page).
+-- A card's week of money sums every receipt of 14 days for all cards at once
+-- (included_spend.ledger_money_windows): an index-only scan over the money columns, not the heap.
+CREATE INDEX IF NOT EXISTS idx_cost_receipts_project_created_money
+  ON cost_receipts (project_id, created_at)
+  INCLUDE (included_in_subscription, actual_usd_micros, estimated_usd_micros);
+-- The same week's model calls (builds' money, the plan's list price): index-only as well.
+CREATE INDEX IF NOT EXISTS idx_llm_calls_project_created_money
+  ON llm_calls (project_id, created_at)
+  INCLUDE (code_task_run_id, included_in_subscription, cost_usd_micros);
+-- What each build settled, all time, for the builds that spent in the window: by its receipt key.
+CREATE INDEX IF NOT EXISTS idx_cost_receipts_project_skill
+  ON cost_receipts (project_id, skill_or_model_id)
+  INCLUDE (actual_usd_micros, estimated_usd_micros);
+-- Your app's card (project_experience/your_app.py): a project's latest completed builds with a
+-- pull request, apps only. The predicate is the query's own, so no build's `state` (kilobytes of
+-- JSON each) is read to rule it out.
+CREATE INDEX IF NOT EXISTS idx_code_task_runs_app_builds
+  ON code_task_runs (project_id, created_at DESC)
+  WHERE status = 'completed' AND (pull_request_url IS NOT NULL OR pull_request_number IS NOT NULL)
+    AND COALESCE(state->'app_kind'->>'kind', '') <> 'library';
+-- The card's "N merged" (cards.extras): only the builds that recorded a merge are read.
+CREATE INDEX IF NOT EXISTS idx_code_task_runs_merged
+  ON code_task_runs (project_id)
+  WHERE COALESCE(finalize_ctx->'merge'->>'sha', '') <> '';
+
 -- Requests the burst cap made wait, so the longest-waiting one is served first when the
 -- window has room again (FIFO, no starvation). One row per waiting request, keyed by its
 -- category and reason (stable across the request's retries, even when each retry is a fresh

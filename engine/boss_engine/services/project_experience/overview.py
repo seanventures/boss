@@ -221,85 +221,79 @@ def still_answerable(connection: Connection, project_id: str, *, now: Any = None
 
 # ── tiles ───────────────────────────────────────────────────────────────────────────────────
 
-#: A finished day's spend, per project, for this long: a past day's money barely moves, and the
-#: sparkline would otherwise cost 8 ledger reads on every Overview load.
-_DAY_TTL_S = 600.0
-_DAY_CACHE: dict[tuple[str, str, str], tuple[float, float]] = {}
+def cost_weeks(connection: Connection, project_ids: Iterable[str], now: datetime
+               ) -> dict[str, dict[str, Any]]:
+    """Each project's week of spend (the Overview's cost tile, every Projects card): the last 7
+    days' money one day at a time, the 7 days before as one window (the delta), the week cap
+    and the plan's list price, in FIVE statements for any number of projects. The money is
+    ledger_spend's, window by window (included_spend.ledger_money_windows); nothing is kept in
+    the process (a per-process day cache was here: stateless API rule)."""
+    from ..included_spend import ledger_money_windows
 
-
-def _money(connection: Connection, project_id: str, start: datetime, end: Optional[datetime],
-           now: datetime) -> float:
-    """ledger_spend's money for [start, end), in dollars; a window that ended is cached."""
-    import time as _time
-
-    from ..included_spend import ledger_spend
-
-    closed = end is not None and end <= now
-    key = (project_id, start.isoformat(), end.isoformat() if end else "")
-    hit = _DAY_CACHE.get(key) if closed else None
-    if hit and _time.monotonic() - hit[1] < _DAY_TTL_S:
-        return hit[0]
-    value = ledger_spend(connection, project_id, start, end,
-                         with_calls=False)["money_usd_micros"] / 1_000_000
-    if closed:
-        if len(_DAY_CACHE) > 5000:
-            _DAY_CACHE.clear()
-        _DAY_CACHE[key] = (value, _time.monotonic())
-    return value
-
-
-def _cost_week(connection: Connection, project_id: str, now: datetime) -> dict[str, Any]:
+    ids = list(dict.fromkeys(str(p) for p in project_ids if p))
+    if not ids:
+        return {}
     day0 = now.replace(hour=0, minute=0, second=0, microsecond=0)
     days = [day0 - timedelta(days=i) for i in range(6, -1, -1)]
-    series = []
-    for i, start in enumerate(days):
-        end = days[i + 1] if i + 1 < len(days) else None
-        series.append(round(_money(connection, project_id, start, end, now), 2))
-    week = round(sum(series), 2)
-    before = _money(connection, project_id, days[0] - timedelta(days=7), days[0], now)
-    delta = round((week - before) * 100.0 / before) if before > 0 else None
-    policy = connection.execute(text(
-        "SELECT daily_cap_usd_micros, monthly_cap_usd_micros FROM budget_policies "
-        "WHERE scope_type = 'project' AND scope_id = :p ORDER BY created_at DESC LIMIT 1"),
-        {"p": project_id}).mappings().first()
-    cap = None
-    if policy:
-        daily = int(policy["daily_cap_usd_micros"] or 0)
-        monthly = int(policy["monthly_cap_usd_micros"] or 0)
-        micros = daily * 7 if daily else (monthly * 7 // 30 if monthly else 0)
-        cap = round(micros / 1_000_000, 2) if micros else None
+    before_start = days[0] - timedelta(days=7)
+    money = ledger_money_windows(connection, ids, [before_start, *days])
+    policies = {str(r["scope_id"]): r for r in connection.execute(text(
+        "SELECT DISTINCT ON (scope_id) scope_id, daily_cap_usd_micros, monthly_cap_usd_micros "
+        "FROM budget_policies WHERE scope_type = 'project' AND scope_id = ANY(:ids) "
+        "ORDER BY scope_id, created_at DESC"), {"ids": ids}).mappings()}
     # ON A SUBSCRIPTION the week costs no money, but the work still has a list price: say so
-    # ("On subscription · ≈ $57.55 at list price"), never a bare $0.00 (PX-10).
-    included = [0.0] * 7
+    # ("On subscription · ≈ $57.55 at list price"), never a bare $0.00 (PX-10). Last week's
+    # list price (the subscription delta, 04-15) is the same read's window before.
+    included: dict[str, list[float]] = {pid: [0.0] * 7 for pid in ids}
+    list_before: dict[str, float] = {}
     for r in connection.execute(text(
-            "SELECT date_trunc('day', created_at) AS d, sum(cost_usd_micros) AS m FROM llm_calls "
-            "WHERE project_id = :p AND included_in_subscription AND created_at >= :s "
-            "GROUP BY 1"), {"p": project_id, "s": days[0]}).mappings():
+            "SELECT project_id AS p, date_trunc('day', created_at) AS d, "
+            "sum(cost_usd_micros) AS m FROM llm_calls "
+            "WHERE project_id = ANY(:ids) AND included_in_subscription AND created_at >= :a "
+            "GROUP BY 1, 2"), {"ids": ids, "a": before_start}).mappings():
         at = r["d"] if r["d"].tzinfo else r["d"].replace(tzinfo=timezone.utc)
+        m = float(r["m"] or 0) / 1_000_000
         i = (at.date() - days[0].date()).days
         if 0 <= i < 7:
-            included[i] += round(float(r["m"] or 0) / 1_000_000, 2)
-    on_plan = week == 0 and sum(included) > 0
-    # 04-15 the delta on a subscription week is the LIST price against last week's list price
-    # (the money is $0 both weeks, so the money delta says nothing).
-    list_delta = None
-    if on_plan:
-        row = connection.execute(text(
-            "SELECT COALESCE(sum(cost_usd_micros), 0) AS m FROM llm_calls WHERE project_id = :p "
-            "AND included_in_subscription AND created_at >= :a AND created_at < :b"),
-            {"p": project_id, "a": days[0] - timedelta(days=7), "b": days[0]}).mappings().first()
-        list_before = float((row or {}).get("m") or 0) / 1_000_000
-        list_delta = (round((sum(included) - list_before) * 100.0 / list_before)
-                      if list_before > 0 else None)
-    return {"usd": week, "delta_pct": delta, "cap_usd": cap, "series": series,
+            included[str(r["p"])][i] += round(m, 2)
+        elif at < days[0]:
+            list_before[str(r["p"])] = list_before.get(str(r["p"]), 0.0) + m
+    out: dict[str, dict[str, Any]] = {}
+    for pid in ids:
+        windows = [w / 1_000_000 for w in money.get(pid) or [0] * 8]
+        series = [round(v, 2) for v in windows[1:]]
+        week = round(sum(series), 2)
+        before = windows[0]
+        delta = round((week - before) * 100.0 / before) if before > 0 else None
+        policy = policies.get(pid)
+        cap = None
+        if policy:
+            daily = int(policy["daily_cap_usd_micros"] or 0)
+            monthly = int(policy["monthly_cap_usd_micros"] or 0)
+            micros = daily * 7 if daily else (monthly * 7 // 30 if monthly else 0)
+            cap = round(micros / 1_000_000, 2) if micros else None
+        inc = included[pid]
+        on_plan = week == 0 and sum(inc) > 0
+        list_delta = None
+        if on_plan:
+            prior = list_before.get(pid, 0.0)
+            list_delta = round((sum(inc) - prior) * 100.0 / prior) if prior > 0 else None
+        out[pid] = {
+            "usd": week, "delta_pct": delta, "cap_usd": cap, "series": series,
             # "first week": nothing was spent last week, so there is no % to compare with.
             "first_week": (before <= 0 and week > 0) if not on_plan else list_delta is None,
             "list_delta_pct": list_delta,
             "cap_pct": (round(week * 100.0 / cap) if cap else None),
             "on_subscription": on_plan,
-            "list_usd": round(sum(included), 2) if sum(included) else None,
-            "list_series": [round(v, 2) for v in included],
-            "href": href(project_id, area="budget", tab="limits")}
+            "list_usd": round(sum(inc), 2) if sum(inc) else None,
+            "list_series": [round(v, 2) for v in inc],
+            "href": href(pid, area="budget", tab="limits")}
+    return out
+
+
+def _cost_week(connection: Connection, project_id: str, now: datetime) -> dict[str, Any]:
+    """One project's week of spend (cost_weeks for one id)."""
+    return cost_weeks(connection, [project_id], now)[str(project_id)]
 
 
 POLISHING_WORDS = "BOSS is polishing (follow-up)"
@@ -731,19 +725,22 @@ def _your_app(connection: Connection, project_id: str, live_url: Optional[str]
 
 # ── the projects list (§1), batched across projects ─────────────────────────────────────────
 
-def _card_cost(connection: Connection, project_id: str, now: datetime) -> dict[str, Any]:
-    """A card's week of spend (the Overview's cost tile, the same numbers): `cost_week` dollars
-    and its 7-day `series`. Past days come from the day cache; a card never fails on money."""
+def _card_costs(connection: Connection, project_ids: list[str], now: datetime
+                ) -> dict[str, dict[str, Any]]:
+    """Every card's week of spend (the Overview's cost tile, the same numbers): `cost_week`
+    dollars and its 7-day `series`, one batched read for all cards. A card never fails on money:
+    the ledger unreadable, every card shows no cost rather than an error."""
     try:
         with connection.begin_nested():
-            cost = _cost_week(connection, project_id, now)
-    except Exception:  # noqa: BLE001 — the ledger unreadable: the card shows no cost, not an error
-        return {"cost_week": None, "series": []}
+            costs = cost_weeks(connection, project_ids, now)
+    except Exception:  # noqa: BLE001 — the ledger unreadable: the cards show no cost, not an error
+        return {pid: {"cost_week": None, "series": []} for pid in project_ids}
     # One presentation everywhere (cost_words): on a subscription the card says so, with the
     # list price, never a bare $0.00.
-    return {"cost_week": cost["usd"], "series": cost["series"],
-            "on_subscription": cost.get("on_subscription", False),
-            "list_week": cost.get("list_usd"), "list_series": cost.get("list_series") or []}
+    return {pid: {"cost_week": c["usd"], "series": c["series"],
+                  "on_subscription": c.get("on_subscription", False),
+                  "list_week": c.get("list_usd"), "list_series": c.get("list_series") or []}
+            for pid, c in costs.items()}
 
 
 def is_placeholder(project_id: str, *, repo: Any, worked: bool, targets: bool,
@@ -758,8 +755,28 @@ def is_placeholder(project_id: str, *, repo: Any, worked: bool, targets: bool,
                                                             or onboarded)
 
 
+def _as_list(value: Any) -> list[Any]:
+    """A JSONB array as the driver hands it back (a list, or its text)."""
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str) and value:
+        import json
+
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return []
+        return parsed if isinstance(parsed, list) else []
+    return []
+
+
 def summary(connection: Connection, project_ids: Iterable[str], *,
-            now: Optional[datetime] = None) -> list[dict[str, Any]]:
+            now: Optional[datetime] = None,
+            live: Optional[Mapping[str, Mapping[str, Any]]] = None) -> list[dict[str, Any]]:
+    """Every card of the Projects list, in a FIXED number of statements however many projects
+    there are (apps/api/tests/test_the_projects_summary_is_a_fixed_cost.py): one read per fact
+    for all cards. `live` is cards.live_work for these ids when the caller already read it
+    (the route reads it once for this and cards.extras)."""
     ids = list(dict.fromkeys(str(p) for p in project_ids))
     if not ids:
         return []
@@ -791,6 +808,8 @@ def summary(connection: Connection, project_ids: Iterable[str], *,
     targets: dict[str, list[dict[str, Any]]] = {}
     for r in connection.execute(text(
             "SELECT t.project_id, t.id, t.environment, t.domains, t.public_url, "
+            "(SELECT h.name FROM deployment_hosts h WHERE h.id = t.host_id) AS host_name, "
+            "(SELECT h.address FROM deployment_hosts h WHERE h.id = t.host_id) AS host_address, "
             "(SELECT ok FROM counted_health_samples s WHERE s.deployment_target_id = t.id "
             " ORDER BY checked_at DESC LIMIT 1) AS ok, "
             "(SELECT open_url FROM stack_deployments s WHERE s.target_id = t.id "
@@ -804,10 +823,15 @@ def summary(connection: Connection, project_ids: Iterable[str], *,
 
     states = target_states(connection, [str(t["id"]) for tl in targets.values() for t in tl
                                         if t["deployed"]], now=now)
-    onboarding = {str(r["project_id"]): dict(r) for r in connection.execute(text(
-        "SELECT DISTINCT ON (project_id) project_id, state, jsonb_array_length(backlog) AS backlog "
-        "FROM project_onboarding_runs WHERE project_id = ANY(:ids) "
-        "ORDER BY project_id, started_at DESC"), {"ids": ids}).mappings()}
+    # The latest onboarding run of every card, whole: its state and backlog for the stage, and
+    # the row itself for its "only you" items (onboarding.only_you(row=...)), never re-read.
+    onboarding_rows = {str(r["project_id"]): dict(r) for r in connection.execute(text(
+        "SELECT DISTINCT ON (project_id) * FROM project_onboarding_runs "
+        "WHERE project_id = ANY(:ids) ORDER BY project_id, started_at DESC"),
+        {"ids": ids}).mappings()}
+    onboarding = {pid: {"state": row["state"],
+                        "backlog": len(_as_list(row.get("backlog")))}
+                  for pid, row in onboarding_rows.items()}
     recs = {str(r[0]) for r in connection.execute(text(
         "SELECT DISTINCT project_id FROM ambient_recommendations WHERE project_id = ANY(:ids)"),
         {"ids": ids}).all()}
@@ -828,7 +852,7 @@ def summary(connection: Connection, project_ids: Iterable[str], *,
             "avatar": avatar_of(spec, str(r["role_key"])), "lifecycle": r["lifecycle"] or "active"}
     from .cards import live_work
 
-    moving_now = live_work(connection, ids)
+    moving_now = live if live is not None else live_work(connection, ids)
     failed_now = build_failure.latest_failures(connection, ids, now=now)
     from . import your_app
     from .. import factory_launch
@@ -850,6 +874,7 @@ def summary(connection: Connection, project_ids: Iterable[str], *,
     from .needs import prod_waits_by_project, samples_of, setup_cards
 
     waiting_by = waiting_on_operator_by_project(connection, ids, now=now)
+    money = _card_costs(connection, ids, now)
     waits_by = prod_waits_by_project(connection, ids)
     samples = samples_of(connection, ids)
     out = []
@@ -862,15 +887,23 @@ def summary(connection: Connection, project_ids: Iterable[str], *,
         onb = onboarding.get(pid, {})
         # The same count as the project's Needs-you bar and the bell: decisions waiting on a
         # person plus what only a person can set up (needs.setup_cards).
-        try:
-            with connection.begin_nested():
-                setup_n = len(setup_cards(
-                    connection, pid,
-                    onboarding={"only_you": onboarding_service.only_you(connection, pid)}
-                    if onb else {},
-                    production_waits=waits_by.get(pid, False), sample=pid in samples))
-        except Exception:  # noqa: BLE001 — a card never fails over its setup line
-            setup_n = 0
+        # A project that never ran onboarding has no "only you" items: its line is the facts
+        # read above, no statement (and no savepoint) of its own.
+        if not onb:
+            setup_n = len(setup_cards(connection, pid, onboarding={},
+                                      production_waits=waits_by.get(pid, False),
+                                      sample=pid in samples))
+        else:
+            try:
+                with connection.begin_nested():
+                    setup_n = len(setup_cards(
+                        connection, pid,
+                        onboarding={"only_you": onboarding_service.only_you(
+                            connection, pid, row=onboarding_rows[pid],
+                            target=onboarding_service.target_of(tgs))},
+                        production_waits=waits_by.get(pid, False), sample=pid in samples))
+            except Exception:  # noqa: BLE001 — a card never fails over its setup line
+                setup_n = 0
         decided = len(waiting_by.get(pid, []))
         failed = failed_now.get(pid) if build_failure.is_failure(failed_now.get(pid)) else None
         # The project page's Needs you leads with a failed latest build (build_failure.needs_card): the
@@ -956,7 +989,7 @@ def summary(connection: Connection, project_ids: Iterable[str], *,
                     # project anyone added — first run, the rail and Command Center skip it.
                     "placeholder": is_placeholder(pid, repo=primary.get(pid), worked=worked,
                                                   targets=bool(tgs), onboarded=bool(onb)),
-                    **_card_cost(connection, pid, now),
+                    **money.get(pid, {"cost_week": None, "series": []}),
                     # The rail keeps the person's newest project in view (apps/web projects/nav.tsx).
                     "created_at": iso(p["created_at"]),
                     "updated_at": iso(updated), "href": project_href(pid)})

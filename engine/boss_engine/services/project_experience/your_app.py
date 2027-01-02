@@ -122,9 +122,10 @@ def _cards(connection: Connection, ids: list[str]) -> dict[str, dict[str, Any]]:
     for r in rows:
         by_project.setdefault(str(r["project_id"]), []).append(r)
     shas: dict[str, str] = {}
-    for pid, runs in by_project.items():
-        shas.update(pr_merge.merged_shas(connection, pid, [r["decision_id"] for r in runs
-                                                           if r.get("decision_id")]))
+    for found in pr_merge.merged_shas_by_project(connection, {
+            pid: [r["decision_id"] for r in runs if r.get("decision_id")]
+            for pid, runs in by_project.items()}).values():
+        shas.update(found)
     picked = {pid: chosen for pid, runs in by_project.items()
               if (chosen := _pick(runs, shas)) is not None}
     if not picked:

@@ -228,6 +228,65 @@ def runs_split(connection: Any, run_ids: list[str]) -> dict[str, dict[str, Any]]
     return out
 
 
+def ledger_money_windows(connection: Any, project_ids: Any, bounds: list[Any]
+                         ) -> dict[str, list[int]]:
+    """`ledger_spend(...)["money_usd_micros"]` for MANY projects over MANY windows in two
+    statements, not 3 x projects x windows (the Projects summary read 8 windows a card: 630
+    statements for 35 projects; console perf P0, 2027-01-01).
+
+    `bounds` are ascending window starts: window i is [bounds[i], bounds[i+1]) and the last one
+    is open-ended, exactly `ledger_spend(p, bounds[i], bounds[i+1] if any else None)`. Returns
+    {project id: [micros per window]}. The same rules, per (project, window): receipts settled in
+    the window, plus each build's metered calls in the window less what it settled ALL TIME
+    (never negative; in flight or not under a cap alike), plus its calls from before it was
+    metered. A build's `metered_since` is read once per build, not once per call (its
+    finalize_ctx is the biggest value in the table). apps/api/tests/
+    test_the_projects_summary_is_a_fixed_cost.py holds it equal to ledger_spend window by
+    window. Raises on a read error: the caller decides how a card degrades."""
+    from sqlalchemy import text
+
+    from .build_budget import CALLS_METERED_SQL
+
+    ids = list(dict.fromkeys(str(p) for p in project_ids if p))
+    out = {pid: [0] * len(bounds) for pid in ids}
+    if not ids or not bounds:
+        return out
+    params = {"ids": ids, "b": list(bounds), "b0": bounds[0]}
+    for r in connection.execute(text(
+            "SELECT project_id AS p, width_bucket(created_at, CAST(:b AS timestamptz[])) AS w, "
+            f"COALESCE(SUM({MONEY_SQL}), 0) AS money FROM cost_receipts "
+            "WHERE project_id = ANY(:ids) AND created_at >= :b0 GROUP BY 1, 2"),
+            params).mappings():
+        out[str(r["p"])][int(r["w"]) - 1] += int(r["money"] or 0)
+    for r in connection.execute(text(
+            "WITH l AS (SELECT project_id, created_at, code_task_run_id, "
+            "                  included_in_subscription, cost_usd_micros FROM llm_calls "
+            "           WHERE project_id = ANY(:ids) AND created_at >= :b0 "
+            "           AND code_task_run_id IS NOT NULL), "
+            "cr AS (SELECT id, CAST(finalize_ctx->>'metered_since' AS timestamptz) AS metered_since "
+            "       FROM code_task_runs WHERE id IN (SELECT DISTINCT code_task_run_id FROM l)), "
+            "calls AS (SELECT l.project_id AS p, "
+            "                 width_bucket(l.created_at, CAST(:b AS timestamptz[])) AS w, "
+            f"                l.code_task_run_id AS r, {LLM_MONEY_SQL} AS money, "
+            f"                {CALLS_METERED_SQL} AS metered "
+            "          FROM l LEFT JOIN cr ON cr.id = l.code_task_run_id), "
+            "runs AS (SELECT p, w, r, SUM(money) FILTER (WHERE metered) AS m, "
+            "                SUM(money) FILTER (WHERE NOT metered) AS before "
+            "         FROM calls GROUP BY 1, 2, 3), "
+            "settled AS (SELECT project_id AS p, substr(skill_or_model_id, 11) AS r, "
+            "                   SUM(COALESCE(actual_usd_micros, estimated_usd_micros, 0)) AS s "
+            "            FROM cost_receipts WHERE project_id = ANY(:ids) "
+            "            AND skill_or_model_id IN (SELECT DISTINCT 'code_task:' || r FROM runs) "
+            "            GROUP BY 1, 2) "
+            "SELECT runs.p, runs.w, "
+            "       COALESCE(SUM(GREATEST(COALESCE(runs.m, 0) - COALESCE(settled.s, 0), 0)), 0) "
+            "       + COALESCE(SUM(runs.before), 0) AS money "
+            "FROM runs LEFT JOIN settled ON settled.p = runs.p AND settled.r = runs.r "
+            "GROUP BY 1, 2"), params).mappings():
+        out[str(r["p"])][int(r["w"]) - 1] += int(r["money"] or 0)
+    return out
+
+
 def ledger_spend(connection: Any, project_id: str, start: Any, end: Any = None, *,
                  with_calls: bool = True) -> dict[str, int]:
     """Money spent over [start, end) and how it splits:

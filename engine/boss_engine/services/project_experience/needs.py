@@ -384,10 +384,13 @@ def prod_waits_by_project(connection: Connection, project_ids: list[str]) -> dic
     ids = list(dict.fromkeys(str(p) for p in project_ids if p))
     if not ids:
         return {}
+    # CASE, so the Easy Mode probe (it reads runs and receipts) runs only for a project whose
+    # staging is live and production is not: most projects answer on two target lookups.
     rows = connection.execute(text(
-        f"SELECT p.id, {_EASY_MODE_SQL} AS easy, {_STAGED_SQL} AS staged, {_PROD_SQL} AS prod "
-        "FROM unnest(CAST(:ids AS TEXT[])) AS p(id)"), {"ids": ids}).mappings().all()
-    return {str(r["id"]): bool(not r["easy"] and r["staged"] and not r["prod"]) for r in rows}
+        f"SELECT p.id, CASE WHEN {_STAGED_SQL} AND NOT {_PROD_SQL} THEN NOT {_EASY_MODE_SQL} "
+        "ELSE false END AS waits FROM unnest(CAST(:ids AS TEXT[])) AS p(id)"),
+        {"ids": ids}).mappings().all()
+    return {str(r["id"]): bool(r["waits"]) for r in rows}
 
 
 def samples_of(connection: Connection, project_ids: list[str]) -> set[str]:
