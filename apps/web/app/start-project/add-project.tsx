@@ -55,6 +55,7 @@ import {
   addProjectApi, bringChoices, creatingOwners, helmReadingWords, defaultWhere, detect, doorOf, estimateTip, estimateWords, hostPort, lineCount, nameFromTitle, newAppDots, nextFreeName, repoSlug,
   type Brief, type BriefField, type Bring, type Door, type Kind, type LocalFolder, type OwnerCredential, type Preview, type RepoCheck, type RepoRead, type Understanding,
 } from "../../lib/add-project";
+import { useSecondsWhile } from "../../lib/use-seconds-while";
 import { normalizeChannel } from "../workflows/compose-plan";
 import { ReadinessPanel, asReadiness, startAnywayHint, unaccepted, type Readiness } from "../workflow-readiness-ui";
 import { useRegistry } from "./import-repo";
@@ -373,13 +374,7 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
   const [u, setU] = useState<Understanding | null>(null);
   const [reading, setReading] = useState(false);
   // HOW LONG HELM HAS BEEN READING, shown against its budget (HELM_WAIT_S).
-  const [readSecs, setReadSecs] = useState(0);
-  useEffect(() => {
-    if (!reading) { setReadSecs(0); return undefined; }
-    const began = Date.now();
-    const t = window.setInterval(() => setReadSecs(Math.floor((Date.now() - began) / 1000)), 1000);
-    return () => window.clearInterval(t);
-  }, [reading]);
+  const readSecs = useSecondsWhile(reading);
   const [ok, setOk] = useState(false);
   const [fix, setFix] = useState<Brief | null>(null);
   const [pinned, setPinned] = useState<Partial<Record<BriefField, unknown>>>({});

@@ -20,7 +20,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { ProjectPage } from "../app/projects/project-page";
-import { READ_PATIENCE_S, readingWords } from "../lib/new-work";
+import { READ_DEADLINE_S, READ_PATIENCE_S, readingWords } from "../lib/new-work";
 import {
   FX_DEPLOYMENTS, FX_HEALTH, FX_KNOWLEDGE, FX_ONBOARDING, FX_OVERVIEW, FX_SETTINGS, FX_WORK, FX_WORK_PLAN,
 } from "../lib/project-experience-fixtures";
@@ -87,9 +87,9 @@ afterEach(() => { unmount(); vi.unstubAllGlobals(); });
 describe("the reading line moves", () => {
   it("says how long it has read, and past the patience bound that Start works now", () => {
     expect(readingWords(0)).toBe("Reading your words and the code graph…");
-    expect(readingWords(6)).toBe("Writing the brief · 6s of 15s");
-    expect(readingWords(READ_PATIENCE_S)).toMatch(/^Still writing the brief · 8s of 15s\. Start works now/);
-    expect(readingWords(15)).toBe("Helm is out of time: Start uses your words as written.");
+    expect(readingWords(6)).toBe(`Writing the brief · 6s of ${READ_DEADLINE_S}s`);
+    expect(readingWords(READ_PATIENCE_S)).toMatch(new RegExp(`^Still writing the brief · 8s of ${READ_DEADLINE_S}s\\. Start works now`));
+    expect(readingWords(READ_DEADLINE_S)).toBe("Helm is out of time: Start uses your words as written.");
     expect(readingWords(30, { starting: true })).toMatch(/^Starting with your words as written/);
   });
 });
