@@ -118,6 +118,10 @@ def context_holds_the_cause(evidence: Any) -> bool:
         return True
     if not evidence.found:
         return False
+    if evidence.live:
+        # A running build's live record (stage, plan, turns, changed files) is what a question
+        # about it is answered from (the build conversation).
+        return True
     if str(evidence.error or "").strip():
         return True
     if evidence.findings:
@@ -147,7 +151,11 @@ def wants_first_answer(message: str, evidence: Optional[SubjectEvidence],
         return False
     if evidence is None or not evidence.found:
         return False
-    if asks_for_a_live_read(message):
+    if asks_for_a_live_read(message) and not (
+            isinstance(evidence, SubjectEvidence) and evidence.live
+            and not asks_about_the_machine(message)):
+        # "What are you doing right now?" about a RUNNING build is answered from its live
+        # record; the app's logs or the host still need the loop's tools.
         return False
     if live_look:
         return False
@@ -163,6 +171,17 @@ _LIVE_READ = re.compile(
     r"\b(logs?|docker|container|journalctl|tail|stdout|stderr|running (on|now)|right now|"
     r"currently|disk|df -h|memory|cpu|process(es)?|sar|vmstat|iostat|mpstat|sysstat|"
     r"diagnostics|iowait)\b", re.IGNORECASE)
+
+
+#: The machine, as opposed to the build's own progress: only the loop's tools read these.
+_MACHINE_READ = re.compile(
+    r"\b(logs?|docker|container|journalctl|stdout|stderr|disk|df -h|memory|cpu|process(es)?|"
+    r"sar|vmstat|iostat|mpstat|sysstat|iowait)\b", re.IGNORECASE)
+
+
+def asks_about_the_machine(message: str) -> bool:
+    """Does the question ask about the host or the app's output, not the build's progress?"""
+    return bool(_MACHINE_READ.search(message or ""))
 
 
 def asks_for_a_live_read(message: str) -> bool:
@@ -202,11 +221,30 @@ _SYSTEM = (
 )
 
 
+#: A RUNNING build's question (the build conversation): the person watching asks the building
+#: agent what it is doing, why, or how it will apply their guidance. Not a failure to diagnose.
+_LIVE_BUILD_SYSTEM = (
+    "You are the agent building this change in BOSS{role}, answering a person who is watching "
+    "the build while it runs — they may be new to software. Everything known about the build "
+    "is in the RECORD in the next message: the stage it is at now, its plan, its recent turns, "
+    "the files changed so far and any guidance it was given. You have no tools, so answer from "
+    "the record.\n"
+    "\n"
+    "Reply in plain, friendly words, in the first person, under 120 words. Answer the question "
+    "in the first sentence. Name the files and steps you mean exactly as the record writes them, "
+    "in backticks (`src/app.js`, the `implement` stage), so the person can open them. When "
+    "asked why, give the reason the plan or the brief records. When asked how you will apply "
+    "guidance, say which stage reads it and what you will change. Never claim work is done that "
+    "the record does not show, never invent a file, and do not ask the person anything."
+)
+
+
 def first_answer_prompt(evidence: SubjectEvidence, question: str,
                         history: Optional[list[dict]] = None,
                         role: Optional[str] = None) -> tuple[str, str]:
     """(system, user) for the one call. The record and the literal question; nothing else."""
-    system = _SYSTEM.format(role=f", as its {role}" if role else "")
+    shape = _LIVE_BUILD_SYSTEM if getattr(evidence, "live", False) else _SYSTEM
+    system = shape.format(role=f", as its {role}" if role else "")
     parts = []
     recent = [m for m in (history or []) if isinstance(m, dict)
               and m.get("role") in ("user", "assistant") and m.get("content")]
@@ -243,6 +281,13 @@ def record_only_answer(evidence: SubjectEvidence, reason: str,
     lines = []
     lead = (f"The model did not answer within {int(seconds)}s"
             if timed_out and seconds is not None else f"The model could not answer ({reason})")
+    if getattr(evidence, "live", False):
+        # A running build: what it is doing, from its live record, in plain words.
+        lines.append(lead + ", so this is what the build's own record says.")
+        for key in ("now", "changed files", "guidance"):
+            if evidence.facts.get(key):
+                lines.append(f"{key[:1].upper()}{key[1:]}: {evidence.facts[key]}")
+        return "\n".join(lines)
     lines.append(lead + ", so this is what the record of "
                  f"{evidence.ref.label} itself says.")
     if evidence.findings:

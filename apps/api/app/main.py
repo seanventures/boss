@@ -9231,8 +9231,15 @@ def code_task_steer_endpoint(run_id: str, payload: CodeTaskSteerBody):
         from boss_engine.services.change_review import queue_guidance
 
         entry = queue_guidance(connection, run_id, guidance, actor)
+    # THE BUILD CONVERSATION: the agent says where and how it will apply it, in the build's
+    # thread (routers/build_conversation.py), so a steer is answered, not only "queued".
+    from .routers.build_conversation import acknowledge_with_plan
+
+    reply = acknowledge_with_plan(project_id=str(row["project_id"]), run_id=run_id, actor=actor,
+                                  entry=entry)
     return {"status": "queued", "run_id": run_id,
-            "applies": "at the next stage boundary", "guidance": guidance[:200]}
+            "applies": "at the next stage boundary", "guidance": guidance[:200],
+            "conversation_id": entry.get("conversation_id"), "reply": reply}
 
 
 @app.get("/v1/code-tasks/{run_id}/live")
