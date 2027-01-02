@@ -333,6 +333,10 @@ P0:
 
 P1:
   engine:
+    # Stop ends the build and gives back its slot: the stop watch runs where the build runs,
+    # the stop takes the job row before the run row (no deadlock with the heartbeat), is
+    # honoured through lock contention, and a redelivery never restarts a stopped build
+    - engine/tests/test_a_stop_frees_the_build_slot.py
     # Connect Claude: paste your token — shape verdict, cheap auth check, nothing stored on a refusal
     - engine/tests/test_claude_token_paste.py
     # The reference deployments (Phase 6, docs/deploy/): sizing from host_sizing.py, the Helm chart

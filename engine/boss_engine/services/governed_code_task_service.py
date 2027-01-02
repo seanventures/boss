@@ -8188,9 +8188,10 @@ def _run_governed_code_task(engine, settings: Settings, jobs, run_id: str,
         try:
             # The stop that was only a request becomes the run's status, now that nothing of
             # this executor holds the row.
-            from .code_task_service import honour_stop_request
-            with _transaction(engine) as c:
-                honour_stop_request(c, run_id)
+            # Durably: a deadlock with the heartbeat is tried again, never swallowed
+            # (code_task_service.honour_stop_durably).
+            from .code_task_service import honour_stop_durably
+            honour_stop_durably(engine, run_id)
         except Exception:  # noqa: BLE001 — the executor has stopped either way
             _log_caught(logger)
             pass
