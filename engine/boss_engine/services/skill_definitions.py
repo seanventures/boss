@@ -36,6 +36,8 @@ customer's command on the control plane's own host.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import re
 from typing import Any, Iterable, Mapping, Optional
@@ -1086,6 +1088,63 @@ def drop_unrunnable_grants(connection: Connection, project_id: str,
     return removed
 
 
+#: Inside `sync_role_skills`: what one sync already read ({key: answer}), so three hundred grants
+#: read the roles, each skill's source, whether it can run and the policy rules once each, not
+#: once per grant (3,369 statements, 1.2 s of a new project's seed on CI; first-run walk
+#: 2027-01-01). None outside a sync: every single grant reads afresh.
+_SYNCING: "contextvars.ContextVar[Optional[dict[Any, Any]]]" = contextvars.ContextVar(
+    "boss_skill_sync_reads", default=None)
+
+
+@contextlib.contextmanager
+def granting_once() -> Any:
+    """A seed's grants (skills and MCP servers, by spec and by ability) read what they check once:
+    the roles, each skill's source and runnability, each server, the policy rules; one seal per
+    agent; no exclusion lifted (a seed never grants an excluded one). For a caller that changes
+    no role, skill or server meanwhile. Nested uses share the outer one."""
+    from . import skill_policy
+
+    token = _SYNCING.set({}) if _SYNCING.get() is None else None
+    try:
+        with skill_policy.rules_read_once():
+            yield
+    finally:
+        if token is not None:
+            _SYNCING.reset(token)
+
+
+def granting() -> bool:
+    """Inside `granting_once`."""
+    return _SYNCING.get() is not None
+
+
+def read_once(key: Any, fn: Any) -> Any:
+    """`fn()` once per key inside `granting_once`; every time outside it."""
+    return _read(key, fn)
+
+
+def seal_once(connection: Connection, project_id: str, role: str, actor: str) -> None:
+    """The agent's seal for a grant: once per agent inside `granting_once`."""
+    from .agent_identity import quietly, seal_identity
+
+    memo = _SYNCING.get()
+    key = ("sealed", id(connection), project_id, role)
+    if memo is not None:
+        if memo.get(key):
+            return
+        memo[key] = True
+    quietly(connection, seal_identity, project_id, role, "grant", actor)
+
+
+def _read(key: Any, fn: Any) -> Any:
+    memo = _SYNCING.get()
+    if memo is None:
+        return fn()
+    if key not in memo:
+        memo[key] = fn()
+    return memo[key]
+
+
 def assign_skill_to_role(
     connection: Connection,
     *,
@@ -1102,7 +1161,11 @@ def assign_skill_to_role(
     if not skill:
         raise SkillDefinitionError("skill_id is required.")
 
-    known = connection.execute(
+    syncing = _SYNCING.get() is not None
+    known = role in _read(("roles", id(connection), project_id), lambda: {
+        str(r) for r in connection.execute(
+            text("SELECT role_key FROM roles WHERE project_id = :p"), {"p": project_id},
+        ).scalars()}) if syncing else connection.execute(
         text("SELECT 1 FROM roles WHERE project_id = :p AND role_key = :r"),
         {"p": project_id, "r": role},
     ).first()
@@ -1116,7 +1179,8 @@ def assign_skill_to_role(
         raise SkillDefinitionError(
             f"no agent {role!r} on this project. Available: {', '.join(available) or 'none'}.")
 
-    source = _skill_exists(connection, project_id, skill)
+    source = _read(("source", id(connection), project_id, skill),
+                   lambda: _skill_exists(connection, project_id, skill))
     if source is None:
         raise SkillDefinitionError(
             f"no skill {skill!r} in this project — author one, or enable a built-in first.")
@@ -1124,15 +1188,17 @@ def assign_skill_to_role(
         # A SKILL NOTHING CAN RUN IS NOT GIVEN TO AN AGENT (BOSSAPP-1366): held, it was offered,
         # chosen for a workflow and approved by a person before failing at the call. The role
         # spec may still NAME it (scope for governance); sync_role_skills reports it unavailable.
-        why = cannot_run_here(connection, project_id, skill)
+        why = _read(("why", id(connection), project_id, skill),
+                    lambda: cannot_run_here(connection, project_id, skill))
         if why:
             raise SkillDefinitionError(why)
     # WHICH ROLES MAY HOLD WHICH SKILLS, AS DATA (BOSSAPP-890): the role checked is the one being
     # given the skill; who is giving it is the actor.
     from . import skill_policy
 
-    skill_policy.check(connection, project_id, action="hold", skill_key=skill, role_key=role,
-                       actor=actor)
+    with skill_policy.rules_read_once() if syncing else contextlib.nullcontext():
+        skill_policy.check(connection, project_id, action="hold", skill_key=skill, role_key=role,
+                           actor=actor)
 
     row = connection.execute(
         text(
@@ -1146,22 +1212,25 @@ def assign_skill_to_role(
     ).mappings().first()
     # GIVEN BACK BY HAND, so a seed exclusion from an earlier removal no longer applies: the
     # newer decision wins. (sync_role_skills never reaches here for an excluded grant.)
+    # (A sync never grants an excluded skill, so it has no exclusion to lift.)
     from . import seed_exclusions
 
-    seed_exclusions.lift(connection, project_id, "role_skill",
-                         seed_exclusions.role_skill_subject(role, skill))
+    if not syncing:
+        seed_exclusions.lift(connection, project_id, "role_skill",
+                             seed_exclusions.role_skill_subject(role, skill))
     emit_event(connection, project_id, "skill.assigned_to_agent", actor, "role_skill",
                str(row["id"]), {"role_key": role, "skill_id": skill, "source": source})
     # A NEW GRANT IS A NEW VERSION of the agent (agent_identity; once per request when batched).
-    from .agent_identity import quietly, seal_identity
-
-    quietly(connection, seal_identity, project_id, role, "grant", actor)
+    # One seal per agent per sync (the seal is deferred to the batch's end anyway): asking it
+    # for every grant cost three statements a grant.
+    seal_once(connection, project_id, role, actor)
     # SAY NOW WHAT THE RUN WOULD SAY LATER. A skill that calls an MCP tool runs only for an
     # agent that also holds the server (agents.mcp_reach_gap). The grant is kept — a person
     # may be about to give the server next — but the answer names the missing half.
     from .agents import mcp_reach_gap
 
-    gap = mcp_reach_gap(connection, project_id, role, skill)
+    # A sync reads no warning (it keeps only what was assigned): not asked per grant there.
+    gap = None if syncing else mcp_reach_gap(connection, project_id, role, skill)
     return {"role_key": role, "skill_id": skill, "source": source, "assigned": True,
             **({"needs_mcp_server": {k: gap[k] for k in ("mcp_server_id", "server", "tool")},
                 "warning": gap["message"]} if gap else {})}
@@ -1239,7 +1308,16 @@ def sync_role_skills(
     # ONE CATALOGUE BUILD FOR THE WHOLE SYNC (skill_catalogue.one_pass): each grant checked the
     # skill exists and its MCP reach by rebuilding the catalogue, and a grant writes only
     # role_skills, never a skill or a server the catalogue is built from.
-    from . import skill_catalogue
+    with granting_once():
+        _sync_grants(connection, project_id, actor, roles, held, removed, assigned, missing, kept_off)
+    return {"assigned": assigned, "assigned_count": len(assigned),
+            "unavailable": missing, "unavailable_count": len(missing),
+            "kept_off_by_operator": kept_off}
+
+
+def _sync_grants(connection: Connection, project_id: str, actor: str, roles: Any, held: set,
+                 removed: set, assigned: list, missing: list, kept_off: list) -> None:
+    from . import seed_exclusions, skill_catalogue
 
     with skill_catalogue.one_pass(connection):
         for row in roles:
@@ -1272,9 +1350,6 @@ def sync_role_skills(
                 except SkillDefinitionError as error:
                     missing.append({"role_key": row["role_key"], "skill_id": skill_id,
                                     "reason": str(error)})
-    return {"assigned": assigned, "assigned_count": len(assigned),
-            "unavailable": missing, "unavailable_count": len(missing),
-            "kept_off_by_operator": kept_off}
 
 
 def unassign_skill_from_role(

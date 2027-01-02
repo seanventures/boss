@@ -898,6 +898,10 @@ class Settings(BaseSettings):
         default=False, alias="BOSS_MOBILE_DEVICE_RUNNER_ENABLED"
     )
     core_pack_id: str = Field(default="core_v1", alias="BOSS_CORE_PACK_ID")
+    # A NEW PROJECT'S SEED, SPLIT (first-run walk 2027-01-01: Create waited 8.9 s on CI for it):
+    # what a first run needs is seeded in the request, the rest by the `project.seed` job
+    # (bootstrap.seed_project_later). Off: everything in the request, as before.
+    project_seed_in_background: bool = Field(default=True, alias="BOSS_PROJECT_SEED_IN_BACKGROUND")
     # Standalone/pip installs don't have the monorepo layout, so let them point
     # at a spec pack directly instead of relying on repo_root discovery.
     specpack_root_override: str = Field(default="", alias="BOSS_SPECPACK_ROOT")

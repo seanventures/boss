@@ -281,6 +281,9 @@ P0:
     - apps/api/tests/test_a_stalled_api_worker_is_not_killed.py
     # Every in-memory cache evicts or has a fixed key set (WS1, 2026-12-28)
     - apps/api/tests/test_caches_stay_bounded.py
+    # Making a project is fast: the synchronous seed stays within its budget (first-run walk
+    # 2027-01-01, "Creating…" for four minutes), with its profile recorded
+    - apps/api/tests/test_creating_a_project_is_fast.py
   web:
     - apps/web/tests/every-failure-says-what-to-do.test.ts
     - apps/web/tests/console-routes-answer-what-the-console-asks.test.ts

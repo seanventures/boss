@@ -425,6 +425,8 @@ STATE: dict[str, tuple[str, str, str, str]] = {
         ''),
     'engine/boss_engine/services/workflow_precheck_behaviour.py:RUN_CHECKS': ('registry', '', 'run checks registered from code',
         ''),
+    'engine/boss_engine/services/agent_persona.py:_LINTED': ('cache', '', 'linted personas by their canonical JSON (the lint is pure), LRU of 512',
+        ''),
     'engine/boss_engine/services/yaml_files.py:_cache': ('cache', '', 'parsed YAML files',
         ''),
     'engine/boss_engine/templates/run_ref.py:_ENV': ('process', '', 'template env per run this process executes',

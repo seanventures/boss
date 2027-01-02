@@ -286,6 +286,15 @@ class ControlPlaneClient:
         response.raise_for_status()
         return response.json()
 
+    def run_project_seed(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Ask the API container to run one leased `project.seed` job (the rest of a new
+        project's seed, bootstrap.seed_project_later)."""
+        response = self._client.post(
+            "/v1/projects/seed/execute",
+            json={key: payload[key] for key in ("job_id", "worker_id", "lease_token")})
+        response.raise_for_status()
+        return response.json()
+
     def run_staffing_judgment(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Ask the API container to run one leased step-staffing judgment (re-staff a run that
         started plain, or judge a saved schedule's prompt; step_staffing.execute_job)."""

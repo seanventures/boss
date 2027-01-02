@@ -16,3 +16,9 @@ from boss_engine.dev import test_home as _test_home  # noqa: E402
 
 _test_home.activate(_REPO_ROOT)
 from boss_engine.dev.test_home import *  # noqa: E402,F401,F403
+
+# A PROJECT MADE IN A TEST IS SEEDED WHOLE in the request: no worker runs the `project.seed` job
+# here (bootstrap.seed_project_later). test_creating_a_project_is_fast.py asks for the split.
+import os as _os  # noqa: E402
+
+_os.environ.setdefault("BOSS_PROJECT_SEED_IN_BACKGROUND", "0")

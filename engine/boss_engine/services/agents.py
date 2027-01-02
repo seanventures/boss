@@ -199,11 +199,20 @@ def _resolve_server(connection: Connection, project_id: str, server: str) -> dic
 def grant_mcp(connection: Connection, project_id: str, *, actor: str, role_key: str,
               mcp_server_id: str, tools: Optional[list[str]] = None) -> dict[str, Any]:
     """Give one MCP server (optionally only some of its tools) to one agent. Idempotent."""
+    from .skill_definitions import granting, read_once, seal_once
+
     role = str(role_key or "").strip().lower()
-    _require_role(connection, project_id, role)
-    server = _resolve_server(connection, project_id, str(mcp_server_id or "").strip())
-    connection.execute(text("SELECT id FROM mcp_servers WHERE project_id=:p AND id=:s FOR UPDATE"),
-                       {"p": project_id, "s": server["id"]})
+    seeding = granting()
+    # Inside a seed's grants (skill_definitions.granting_once) each role, server and lock is
+    # read once, not once per grant.
+    read_once(("mcp_role", id(connection), project_id, role),
+              lambda: _require_role(connection, project_id, role) or True)
+    sid = str(mcp_server_id or "").strip()
+    server = read_once(("mcp_server", id(connection), project_id, sid),
+                       lambda: _resolve_server(connection, project_id, sid))
+    read_once(("mcp_lock", id(connection), project_id, server["id"]), lambda: connection.execute(
+        text("SELECT id FROM mcp_servers WHERE project_id=:p AND id=:s FOR UPDATE"),
+        {"p": project_id, "s": server["id"]}).first() or True)
     allow = sorted({str(t).strip() for t in (tools or []) if str(t).strip()})
     row = connection.execute(
         text(
@@ -218,13 +227,13 @@ def grant_mcp(connection: Connection, project_id: str, *, actor: str, role_key: 
          "tools": json.dumps(allow), "by": actor},
     ).scalar()
     # GIVEN BY HAND, so an earlier removal no longer keeps the seed from granting it.
-    seed_exclusions.lift(connection, project_id, "role_skill",
-                         role_mcp_subject(role, server["name"]))
+    if not seeding:
+        seed_exclusions.lift(connection, project_id, "role_skill",
+                             role_mcp_subject(role, server["name"]))
     emit_event(connection, project_id, "mcp.assigned_to_agent", actor, "role_mcp_server",
                str(row), {"role_key": role, "mcp_server_id": server["id"],
                           "server": server["name"], "tools": allow})
-    agent_identity.quietly(connection, agent_identity.seal_identity, project_id, role,
-                           "grant", actor)
+    seal_once(connection, project_id, role, actor)
     return {"role_key": role, "mcp_server_id": server["id"], "server": server["name"],
             "tools": allow, "assigned": True,
             "enabled": bool(server["enabled"])}

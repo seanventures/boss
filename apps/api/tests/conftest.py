@@ -101,6 +101,9 @@ from apps.api.app.services.specpack import SpecPackService
 from apps.api.app.services.toolchain_registry import ToolchainRegistryService
 
 # Keep the test app on the Community route surface during import and seeding.
+# A project made in a test is seeded whole in the request (no worker runs the `project.seed`
+# job here); test_creating_a_project_is_fast.py asks for the background split itself.
+os.environ.setdefault("BOSS_PROJECT_SEED_IN_BACKGROUND", "0")
 os.environ["BOSS_EDITION"] = "community"
 get_settings.cache_clear()
 api_main.settings.boss_edition = "community"

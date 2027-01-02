@@ -31,8 +31,10 @@ THE SEAMS (each calls `check`, which raises SkillPolicyDenied with the rule and 
 from __future__ import annotations
 
 import fnmatch
+import contextlib
+import contextvars
 import json
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -107,9 +109,37 @@ def list_rules(connection: Connection, project_id: str, *,
     return [public(r) for r in rows]
 
 
+_RULES_ONCE: "contextvars.ContextVar[Optional[dict[Any, Any]]]" = contextvars.ContextVar(
+    "boss_skill_policy_rules_once", default=None)
+
+
+@contextlib.contextmanager
+def rules_read_once() -> Iterator[None]:
+    """Inside it, the active rules are read once per (connection, project): for a caller that
+    checks many grants and writes no rule meanwhile (sync_role_skills)."""
+    if _RULES_ONCE.get() is not None:
+        yield
+        return
+    token = _RULES_ONCE.set({})
+    try:
+        yield
+    finally:
+        _RULES_ONCE.reset(token)
+
+
 def _active_rules(connection: Connection, project_id: str) -> list[dict[str, Any]]:
     """Active rules, or [] when the table is not there (an older schema, a SQLite stub): no rules
     is the default, never an error at a seam."""
+    memo = _RULES_ONCE.get()
+    if memo is not None:
+        key = (id(connection), project_id)
+        if key not in memo:
+            memo[key] = _read_active_rules(connection, project_id)
+        return list(memo[key])
+    return _read_active_rules(connection, project_id)
+
+
+def _read_active_rules(connection: Connection, project_id: str) -> list[dict[str, Any]]:
     try:
         with connection.begin_nested():
             return [r for r in list_rules(connection, project_id) if r["status"] == "active"]
