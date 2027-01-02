@@ -171,6 +171,8 @@ def clean_tables(engine):
         # Missing tables in partial Community schemas are skipped.
         for tbl in [
             "api_idempotency_keys",
+            # Kept composite answers (services/command_center_page): derived, never carried over.
+            "read_cache",
             # What a step's recovery agent recorded for BOSS's developers (step_recovery).
             "boss_recommendations",
             # Run scorecards, experiments, person feedback, Improve BOSS (client and collector).

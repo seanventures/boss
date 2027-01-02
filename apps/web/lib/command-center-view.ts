@@ -146,7 +146,19 @@ export type CommandCenterView = {
   /** Each subscription account's headroom, worst first (BOSSAPP-1342): Govern's own numbers,
    *  for the header chip. null when the project has no subscription. */
   subscriptions?: HeadroomChipView | null;
+  /** The panels' own answers, when the view was asked for them (`include=`, VIEW_INCLUDE), as
+   *  the API sent them: each panel parses its part with its own parser. A key is present only
+   *  when the API sent it (an older API sends none, and the panels poll for themselves); a
+   *  part the API could not read, or the caller may not read, is null. */
+  parts: ViewParts;
 };
+
+export type ViewParts = { apps?: unknown; ambient?: unknown; blockers?: unknown; resources?: unknown };
+
+/** Which of the view's parts the API sent (present, even if null). */
+export function hasPart(view: CommandCenterView | null, key: keyof ViewParts): boolean {
+  return !!view && key in view.parts;
+}
 
 export type HeadroomState = "plenty" | "tight" | "near_limit" | "exhausted";
 export type HeadroomAccount = {
@@ -298,6 +310,13 @@ export function parseCommandCenterView(w: unknown): CommandCenterView {
     systems: arr(o.systems).map(parseSystem),
     ...("infra_incident" in o ? { infraIncident: parseIncident(o.infra_incident) } : {}),
     ...("subscriptions" in o ? { subscriptions: parseHeadroomChip(o.subscriptions) } : {}),
+    parts: {
+      ...("apps" in o ? { apps: o.apps ?? null } : {}),
+      ...("ambient" in o ? { ambient: o.ambient ?? null } : {}),
+      // Withheld (no system:read) is "not sent": the same as the banner's own read refusing.
+      ...("environment_blockers" in o ? { blockers: o.environment_blockers ?? null } : {}),
+      ...("resources" in o ? { resources: o.resources ?? null } : {}),
+    },
     budgetRefusal: (() => {
       const r = obj(o.budget_refusal);
       return o.budget_refusal ? {
@@ -335,9 +354,11 @@ export function viewerZone(): string {
 
 
 /** The poll, seeded with the server's first paint so nothing flashes and the first poll is a 304. */
-export function useCommandCenterView(projectId: string, tz: string, initial: CommandCenterView | null,
+export function useCommandCenterView(projectId: string, tz: string | null, initial: CommandCenterView | null,
                                      viewer?: string | null): Polled<CommandCenterView> {
-  return usePolled(projectId ? viewUrl(projectId, tz, viewer) : null, parseCommandCenterView,
+  // `tz` null: the viewer's zone is not known yet (before the first effect), so nothing is read;
+  // the one read is in the right zone (never UTC first, then the viewer's: audit 2027-01-01).
+  return usePolled(projectId && tz ? viewUrl(projectId, tz, viewer) : null, parseCommandCenterView,
                    () => VIEW_POLL_MS, { initial, etag: initial?.etag ?? null });
 }
 

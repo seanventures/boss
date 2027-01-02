@@ -6,11 +6,12 @@
  * real counts, the team that works on it, and the one next thing (continue the setup, review the
  * rules waiting, or open the graph). One read: GET /v1/knowledge/setup, the stepper's own.
  */
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 
 import { AgentAvatar } from "../agent-avatar";
 import { consoleHref } from "../console-href";
 import { getSetup, hasIndexedCode, SETUP_STEPS, stepsLeftWords, type KgSetupResponse } from "../../lib/kg-setup";
+import { useInView } from "../../lib/use-in-view";
 import "./kg.css";
 
 function n(v: number): string { return v.toLocaleString("en-US"); }
@@ -23,24 +24,31 @@ export function KgLifecycleCard({ projectId, actor, orgId, projectType }: {
   const w = useMemo(() => ({ projectId, actor }), [projectId, actor]);
   const [setup, setSetup] = useState<KgSetupResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // READ WHEN ABOUT TO BE SEEN (console perf audit 2027-01-01): on the Command Center this card
+  // sits under the Build box, and its read is one of the console's slowest.
+  const spot = useRef<HTMLElement | null>(null);
+  const near = useInView(spot);
   useEffect(() => {
+    if (!near) return undefined;
     const ctl = new AbortController();
     void getSetup(w, ctl.signal).then((r) => {
       if (ctl.signal.aborted) return;
       if (r.ok) setSetup(r.data); else if (r.status !== -1) setError(r.error);
     });
     return () => ctl.abort();
-  }, [w]);
+  }, [w, near]);
   const href = (params: Record<string, string | undefined>) =>
     consoleHref({ area: "knowledge", kg_tab: undefined, ...(orgId ? { org: orgId } : {}), ...params });
 
   // SHOWN FOR ANY PROJECT WITH A CODE GRAPH (tester round 2: NorthPeak Bank had 51k nodes and no
   // card): a knowledge-graph project always, an app project once something is indexed.
   const isKg = (setup?.project_type ?? projectType) === "knowledge_graph";
+  // Not read yet: a marker where the card would be, so its place can be seen coming.
+  if (!near && !isKg) return <span ref={spot} className="kg-life-spot" aria-hidden data-testid="kg-lifecycle-spot" />;
   if (setup ? !(isKg || hasIndexedCode(setup)) : !isKg) return null;
   if (!setup) {
     return (
-      <section className="kg-life" data-testid="kg-lifecycle" aria-busy={!error}>
+      <section className="kg-life" data-testid="kg-lifecycle" aria-busy={!error} ref={spot}>
         <header className="kg-life-head"><h2>Knowledge graph</h2></header>
         {error ? <p className="kg-inline-err" role="alert">Couldn&apos;t read the knowledge graph: {error}</p>
           : <div className="kg-shimmer kg-life-loading" aria-hidden />}

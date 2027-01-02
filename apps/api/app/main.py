@@ -16729,22 +16729,43 @@ def command_center_clean_up_endpoint(payload: open_bodies.CommandCenterCleanUpBo
 @app.get("/v1/command-center/view")
 @permit(P.PROJECT_READ, scope=Scope.project(query="project_id"))
 def command_center_view_endpoint(project_id: str, request: Request, response: Response,
-                                 tz: Optional[str] = None, viewer: Optional[str] = None):
+                                 tz: Optional[str] = None, viewer: Optional[str] = None,
+                                 include: Optional[str] = None):
     """The Command Center in one read (command-center spec §6.2): Agents › Live's board plus
     today by hour, the LAST 24H strip, the week, the budget, the host and seven system dots.
     ETag'd: the page polls it every 10s while it is visible and Live, and an unchanged view is
     a 304. `tz` is the viewer's zone (validated; unknown → UTC, and the body says which).
-    Composition only — see boss_engine.services.command_center_view."""
-    from boss_engine.services import command_center_view
+
+    `include=apps,ambient,blockers,resources` adds the panels' own reads to the same answer
+    (`apps`, `ambient`, `environment_blockers`, `resources`; console perf audit 2027-01-01): read
+    at the same time on their own connections, each withheld unless the caller could read it on
+    its own, and the whole answer shared for a few seconds through Postgres until the project's
+    next event (services/command_center_page). Composition only — see
+    boss_engine.services.command_center_view."""
+    from boss_engine.services import command_center_page, command_center_view
 
     project_id = _acts_reader(project_id)
     started = time.perf_counter()
     with begin(engine) as connection:
         require_project_reader(connection, project_id)
-        body = command_center_view.build(connection, settings, project_id, tz=tz,
-                                         viewer=_acts_viewer(viewer))
+        zone = command_center_view.resolve_zone(connection, tz)
+    who = _acts_viewer(viewer)
+    sections = command_center_page.wanted(include)
+
+    def _compute() -> dict:
+        return command_center_page.compose(
+            engine, lambda c: command_center_view.build(c, settings, project_id, tz=zone,
+                                                        viewer=who),
+            project_id, sections, viewer=who)
+
+    # The page's aggregate poll (`include=`) is shared through read_cache; a bare view read (the
+    # MCP tools, older consoles) is computed each time, as it always was.
+    body, hit = (command_center_page.cached(
+        engine, command_center_page.cache_key(project_id, zone, who, sections), project_id,
+        _compute) if sections else (_compute(), False))
     body = _withhold_sections(request, project_id, body, "/v1/command-center/view")
-    response.headers["Server-Timing"] = f"view;dur={(time.perf_counter() - started) * 1000:.1f}"
+    response.headers["Server-Timing"] = (f"view;dur={(time.perf_counter() - started) * 1000:.1f}"
+                                         f";desc={'kept' if hit else 'read'}")
     if request.headers.get("if-none-match") == body["etag"]:
         return Response(status_code=304, headers={"ETag": body["etag"],
                                                   "Server-Timing": response.headers["Server-Timing"]})

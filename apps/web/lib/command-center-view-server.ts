@@ -9,19 +9,32 @@
 /** The cookie the page writes so the server's first paint uses the viewer's zone too. */
 export const TZ_COOKIE = "boss_tz";
 
-export function viewUrl(projectId: string, tz: string, viewer?: string | null): string {
+/**
+ * THE PANELS' READS RIDE THE VIEW (console perf audit 2027-01-01: 133-142 reads in 20 s): the
+ * Factory's apps, the agents-at-work strip, the environment blockers and the machine reading
+ * come back in the view's answer (`apps`, `ambient`, `environment_blockers`, `resources`), one
+ * poll for the page (services/command_center_page).
+ */
+export const VIEW_INCLUDE = "apps,ambient,blockers,resources";
+
+export function viewUrl(projectId: string, tz: string, viewer?: string | null,
+                        include: string | null = VIEW_INCLUDE): string {
   return `/v1/command-center/view?project_id=${encodeURIComponent(projectId)}&tz=${encodeURIComponent(tz)}`
-    + (viewer ? `&viewer=${encodeURIComponent(viewer)}` : "");
+    + (viewer ? `&viewer=${encodeURIComponent(viewer)}` : "")
+    + (include ? `&include=${encodeURIComponent(include)}` : "");
 }
 
 /** Server-side first paint: the view as the API sent it (unparsed), or why it could not be read. */
 /**
- * THE MOST THE PAGE WAITS FOR ITS FIRST PAINT OF THE VIEW (console navigation perf, 2026-12-08).
- * GET /v1/command-center/view took 1.1-5.2 s on the laptop install, and the whole page's first
- * byte waited for it on every Command Center load. Past this, the page renders without it and the
- * client's poll (useCommandCenterView) fills it in moments later — never a slower page than now.
+ * THE MOST THE STREAMED FIRST PAINT OF THE VIEW WAITS (console perf audit 2027-01-01). Nothing
+ * awaits it any more: page.tsx hands the promise to the client, the page and the shell paint at
+ * once, and the view shows when it lands. Past this the client's own poll reads it instead.
+ * (It was a 700 ms time box on the page's first byte, console navigation perf 2026-12-08.)
  */
-export const VIEW_FIRST_PAINT_MS = 700;
+export const VIEW_FIRST_PAINT_MS = 8_000;
+
+/** What the server's read of the view settled to (page.tsx streams it to the client). */
+export type ViewSeed = { wire: unknown; everRan: boolean | null; error: string | null };
 
 export async function fetchCommandCenterView(projectId: string, tz: string, viewer?: string | null,
                                              enabled = true, waitMs = VIEW_FIRST_PAINT_MS):
@@ -37,7 +50,9 @@ export async function fetchCommandCenterView(projectId: string, tz: string, view
       try { said = String(((await r.json()) as { detail?: unknown }).detail ?? ""); } catch { /* none */ }
       return { wire: null, everRan: null, error: said || `The API answered ${r.status}.` };
     }
-    const wire = (await r.json()) as { today?: { ever_ran?: unknown } } | null;
+    const read = (await r.json()) as { today?: { ever_ran?: unknown }; apps?: unknown } | null;
+    // The apps part ships slim into the HTML, as the old separate first paint of it did.
+    const wire = read && read.apps ? { ...read, apps: slimCcAppsWire(read.apps) } : read;
     return { wire, everRan: wire?.today?.ever_ran === true, error: null };
   } catch (e) {
     // Time-boxed out: not an error, the client's first poll answers it.

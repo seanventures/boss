@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 
 import {
   TZ_COOKIE,
+  hasPart,
   parseCommandCenterView,
   statusOf,
   useCommandCenterView,
@@ -13,6 +14,7 @@ import {
   type MotionMode,
 } from "../lib/command-center-view";
 import { useCcApps } from "../lib/command-center-apps";
+import type { ViewSeed } from "../lib/command-center-view-server";
 import { useConsoleLive } from "../lib/console-live";
 import type { AttentionItem } from "../lib/agents-live-board";
 import { splitAttention } from "./agents/live-board";
@@ -21,7 +23,8 @@ import { FlightCard, HealthCard, NeedsCard } from "./command-center/cards";
 import { AgentsAtWorkCard, useAmbientToday } from "./command-center/agents-at-work";
 import { Go, Proof, TeamGrid, proofOf } from "./command-center/hero";
 import { PulseRow } from "./command-center/pulse";
-import { AppsShelf, TemplatesShelf } from "./command-center/rails";
+import { AppsShelf, GALLERY_PARAM, TemplatesShelf } from "./command-center/rails";
+import { ComposerShownContext } from "../lib/composer-shown";
 import { ConnectorsShelf } from "./command-center/connectors-shelf";
 import { HostAdviceBanner, useHostAdvice } from "./host-advice";
 import { EnvironmentBanners, useEnvironmentBlockers } from "../components/environment-wait";
@@ -134,6 +137,9 @@ export type CommandCenterProps = {
   initialWire?: unknown;
   /** Why the server could not read it. */
   initialError?: string | null;
+  /** The server's first paint, STREAMED (page.tsx never awaits it): the page draws at once, the
+   *  view shows when this lands, and the poll starts from it (its ETag: the next read a 304). */
+  initialWireP?: Promise<ViewSeed> | null;
   /** The zone the server read in (the `boss_tz` cookie, else UTC). */
   tz?: string;
   viewer?: string | null;
@@ -148,6 +154,14 @@ export type CommandCenterProps = {
   initialApps?: { wire: unknown; etag: string | null } | null;
 };
 
+/** A panel fed by the view's part (stable while the part is), or null when the API sent none:
+ *  the panel then reads for itself. Before any view, the panel waits for it. */
+function useFed(view: CommandCenterView | null, key: "apps" | "ambient" | "blockers" | "resources"): { part: unknown } | null {
+  const fed = !view || hasPart(view, key);
+  const part = view?.parts[key];
+  return useMemo(() => (fed ? { part } : null), [fed, part]);
+}
+
 /** The last view this tab read, per project (memory only, this document): a soft navigation back
  *  to the Command Center draws it at once while the poll refreshes it. Bounded. */
 const KEPT_VIEWS = new Map<string, CommandCenterView>();
@@ -157,39 +171,73 @@ function keepView(projectId: string, view: CommandCenterView): void {
   while (KEPT_VIEWS.size > 8) KEPT_VIEWS.delete(KEPT_VIEWS.keys().next().value as string);
 }
 
-export function CommandCenter({ projectId, orgId, actor, initial: given, initialWire, initialError = null,
-                                tz = "UTC", viewer, composer, help, initialApps, startCard = false }: CommandCenterProps) {
+export function CommandCenter({ projectId, orgId, actor, initial: given, initialWire, initialError: givenError = null,
+                                initialWireP = null, tz = "UTC", viewer, composer, help, initialApps,
+                                startCard = false }: CommandCenterProps) {
+  // THE STREAMED FIRST PAINT: until it lands the poll waits (one read, not the server's and the
+  // poll's at once); when it does, it is what the page shows and what the poll starts from.
+  const [streamed, setStreamed] = useState<ViewSeed | null>(null);
+  useEffect(() => {
+    if (!initialWireP) return undefined;
+    let alive = true;
+    initialWireP.then((s) => { if (alive) setStreamed(s); },
+                      () => { if (alive) setStreamed({ wire: null, everRan: null, error: null }); });
+    return () => { alive = false; };
+  }, [initialWireP]);
+  const seedOnItsWay = !!initialWireP && streamed === null;
+  const initialError = givenError ?? streamed?.error ?? null;
   // THE LAST VIEW FIRST: a Command Center mounting after hydration (a soft navigation back to it)
   // draws the view this tab last read and refreshes it; never before hydration (the server's).
   const [initial] = useState<CommandCenterView | null>(
     () => given ?? (initialWire ? parseCommandCenterView(initialWire) : null)
       ?? (isHydrated() && !initialError ? KEPT_VIEWS.get(projectId) ?? null : null));
-  // THE VIEWER'S ZONE: the browser knows it; remembered for the next server paint.
-  const [zone, setZone] = useState(tz);
+  // THE VIEWER'S ZONE: the browser knows it from the first client render (the zone is never
+  // drawn, so the server's differing guess is no hydration mismatch), so the view is read in ONE
+  // zone, never UTC first and then the viewer's (perf audit 2027-01-01). Remembered in a cookie
+  // for the next server paint.
+  const [zone] = useState(() => (typeof window === "undefined" ? tz : viewerZone()));
   useEffect(() => {
-    const mine = viewerZone();
-    if (mine !== tz) {
-      try { document.cookie = `${TZ_COOKIE}=${encodeURIComponent(mine)}; path=/; max-age=31536000; samesite=lax`; } catch { /* none */ }
-      setZone(mine);
+    if (zone !== tz) {
+      try { document.cookie = `${TZ_COOKIE}=${encodeURIComponent(zone)}; path=/; max-age=31536000; samesite=lax`; } catch { /* none */ }
     }
-  }, [tz]);
+  }, [tz, zone]);
+  // A first paint read in another zone still shows at once, but is not the poll's seed: its ETag
+  // is another zone's, so the poll reads now rather than a cadence later.
+  const [seed] = useState(() => (initial && tz === zone ? initial : null));
+  const late = useMemo(() => (streamed?.wire ? parseCommandCenterView(streamed.wire) : null), [streamed]);
 
-  const polled = useCommandCenterView(projectId, zone, initial, viewer);
+  const polled = useCommandCenterView(projectId, seedOnItsWay ? null : zone,
+                                      seed ?? (late && tz === zone ? late : null), viewer);
   // THE LAST GOOD VIEW STAYS: a failed read leaves what BOSS last said on screen, dimmed.
   const [view, setView] = useState<CommandCenterView | null>(initial);
   const [readAt, setReadAt] = useState<number | null>(null);
   useEffect(() => {
     if (polled.data) { setView(polled.data); setReadAt(Date.now()); keepView(projectId, polled.data); }
   }, [polled.data, projectId]);
+  // The streamed paint is shown unless the poll already answered.
+  useEffect(() => { if (late) setView((v) => v ?? late); }, [late]);
   const error = polled.error ?? (view ? null : initialError);
   const reachable = !error && !!view;
   // STILL READING, NOT UNREACHABLE: no view yet and nothing has failed — the server's first paint
   // was time-boxed out (VIEW_FIRST_PAINT_MS) and the poll has not answered. Never "Can't reach
   // BOSS" for a read that is merely on its way.
   const pending = !view && !error;
-  const apps = useCcApps(projectId, initialApps);
-  const ambient = useAmbientToday(projectId);
+  // ONE READ FOR THE PAGE (perf audit 2027-01-01): the view carries the panels' parts. Until a
+  // view is here the panels wait for it; an API that sends no part leaves that panel to poll.
+  const refreshView = polled.refresh;
+  const appsFed = useFed(view, "apps");
+  const ambientFed = useFed(view, "ambient");
+  const resourcesFed = useFed(view, "resources");
+  const blockersFed = useFed(view, "blockers");
+  const apps = useCcApps(projectId, initialApps ?? (hasPart(initial, "apps") && initial ? { wire: initial.parts.apps, etag: null } : null),
+                         useMemo(() => (appsFed ? { part: appsFed.part, refresh: refreshView } : null), [appsFed, refreshView]));
+  const ambient = useAmbientToday(projectId, ambientFed);
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  // A link to the whole gallery (?templates=all) opens it, so the shelf is drawn for it.
+  const [galleryAsked, setGalleryAsked] = useState(false);
+  useEffect(() => {
+    try { setGalleryAsked(new URL(window.location.href).searchParams.get(GALLERY_PARAM) === "all"); } catch { /* none */ }
+  }, []);
 
   const live = useConsoleLive();
   const visible = useVisible();
@@ -200,16 +248,17 @@ export function CommandCenter({ projectId, orgId, actor, initial: given, initial
   // line says so (between budget_stopped and host_critical), and the page's motion stops.
   // The view carries it (contract §9); an API without the field yet falls back to the shell's one
   // poll of /incidents/current (useInfraIncident reads the shared provider, never a second poll).
-  const infra = useInfraIncident(projectId);
+  // The view carries the incident (contract §9): no read of its own unless the API sends none.
+  const infra = useInfraIncident(view && view.infraIncident === undefined ? projectId : null);
   const fromView = view?.infraIncident;
   const open = fromView !== undefined ? fromView : infra.incident;
   const infraIncident = open && open.status !== "resolved" ? open : null;
   const motion = motionOf({ paused: !live, hidden: !visible, reachable, hostCritical, reduced, infraIncident: !!infraIncident });
   const host = useHostAdvice(projectId, 60_000, view?.host ?? { show: false });
   // ADMISSION CONTROL (back-pressure): the machine's memory level and what BOSS holds for it.
-  const resources = useSystemResources(60_000);
+  const resources = useSystemResources(60_000, resourcesFed);
   // WHAT PARKED WORK WAITS ON (BOSSAPP-1561): one banner per blocker, with since and the fix.
-  const blockers = useEnvironmentBlockers(projectId);
+  const blockers = useEnvironmentBlockers(projectId, blockersFed);
   const now = useNow(30_000);
 
   const status = pending
@@ -266,11 +315,13 @@ export function CommandCenter({ projectId, orgId, actor, initial: given, initial
   const { lead, olderStopped } = needsOrder(view, shownAttention);
   const waiting = useMemo(() => waitingOn(attention), [attention]);
   const working = useMemo(() => new Set<string>(), []);
-  const refresh = useCallback(() => { polled.refresh(); apps.refresh(); }, [polled, apps]);
+  const refresh = useCallback(() => { polled.refresh(); if (!appsFed) apps.refresh(); }, [polled, apps, appsFed]);
 
   const composeRef = useRef<HTMLDetailsElement>(null);
+  const [composerOpen, setComposerOpen] = useState(false);
   const startWork = useCallback(() => {
     if (composeRef.current) composeRef.current.open = true;
+    setComposerOpen(true);
     const box = document.querySelector<HTMLTextAreaElement>('[data-testid="askboss-input"]');
     box?.scrollIntoView({ block: "center" });
     box?.focus();
@@ -351,11 +402,14 @@ export function CommandCenter({ projectId, orgId, actor, initial: given, initial
               <button type="button" className="cc-btn primary" data-testid="cc-next-go" onClick={refresh}>{action.label}</button>
             ) : null}
           </div>}
-          <details className="cc-compose-disclosure" ref={composeRef} open={!startCard && action.kind === "empty"} data-testid="cc-compose-disclosure">
+          <details className="cc-compose-disclosure" ref={composeRef} open={!startCard && action.kind === "empty"} data-testid="cc-compose-disclosure"
+                   onToggle={(e) => setComposerOpen((e.currentTarget as HTMLDetailsElement).open)}>
             <summary>{startCard ? "Ask BOSS" : action.kind === "empty" ? "Your task" : "Describe another task"}</summary>
           <div className="cc-compose" id="cc-compose">
             {/* Keyed: it is an element the server page made, rendered here among siblings. */}
-            <React.Fragment key="composer">{composer}</React.Fragment>
+            <ComposerShownContext.Provider value={composerOpen || (!startCard && action.kind === "empty")}>
+              <React.Fragment key="composer">{composer}</React.Fragment>
+            </ComposerShownContext.Provider>
             {firstRun ? <OnboardingHelpRows onMore={(opener) => setHelpOpener(opener)} expanded={helpOpen} controls={helpId} /> : null}
           </div>
           </details>
@@ -374,8 +428,8 @@ export function CommandCenter({ projectId, orgId, actor, initial: given, initial
         <summary title="Ideas start a new app; connectors add a capability such as sign-in or payments to any app">Ideas and connectors</summary>
         {/* BOTH KINDS, GROUPED: the briefs (a whole app) and the app connectors (code templates
             such as login-oauth or Stripe), which were only under New build › From a template. */}
-        <TemplatesShelf />
         {/* Read only once opened: a closed section fetches nothing (console latency budget). */}
+        {templatesOpen || galleryAsked ? <TemplatesShelf /> : null}
         {templatesOpen ? <ConnectorsShelf projectId={projectId} /> : null}
       </details>
       {view ? (

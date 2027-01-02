@@ -23,6 +23,7 @@ import { AgentAvatar } from "./agent-avatar";
 import { AgentChip } from "./agent-chip";
 import { notifyChanged } from "./changed";
 import { apiWrite } from "../lib/api-write";
+import { useComposerShown } from "../lib/composer-shown";
 
 const PROJECT_DEFAULT = "*";
 
@@ -65,7 +66,10 @@ export function DefaultAgentPicker({ projectId, actor, faces = false }: {
     } catch { /* the picker is unavailable; BOSS still uses its built-in team */ }
   }, [projectId]);
 
-  useEffect(() => { void load(); }, [load]);
+  // Read once the composer can be seen (lib/composer-shown.ts), or when the picker is opened.
+  const shown = useComposerShown();
+  const want = shown || open;
+  useEffect(() => { if (want) void load(); }, [load, want]);
 
   const assignGate = useGate("work_item:manage");
   const act = useCallback(async (body: Record<string, unknown>) => {

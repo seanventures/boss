@@ -542,6 +542,9 @@ P1:
     # boss-pack-ops/v1, archetypes only, broken references named, dashboards + rules rendered
     - engine/tests/packs/test_pack_ops_schema.py
   api:
+    # The Command Center in one round trip (perf audit 2027-01-01): the panels' parts ride the
+    # view, one ETag, kept in Postgres across instances until the project's next event
+    - apps/api/tests/test_the_command_center_is_one_round_trip.py
     # Regulatory change → controls over HTTP (Phase 3): gap list, refusals, the chain
     - apps/api/tests/test_reg_change_api.py
     # Connect Claude: paste your token — vault only, scrubbed, readiness flips, expired, two instances
@@ -604,6 +607,8 @@ P1:
     # approve-pins-version, and a turn run by a second instance read back by the first
     - apps/api/tests/test_a_prd_is_discussed_redrafted_and_approved_by_version.py
   web:
+    # The Command Center loads in at most ten calls over its first 20 s (perf audit 2027-01-01)
+    - apps/web/tests/the-command-center-loads-in-ten-calls.test.tsx
     # Connect Claude: paste your token — masked field, states, works at 375/768/1280 px
     - apps/web/tests/a-claude-token-is-pasted-once-and-never-shown.test.tsx
     # The build chat on the running-build screen: thinking…, the answer's files into the code

@@ -19863,6 +19863,20 @@ CREATE TABLE IF NOT EXISTS pack_ops_objects (
 );
 CREATE INDEX IF NOT EXISTS idx_pack_ops_objects_pack ON pack_ops_objects(project_id, pack_id);
 
+-- READ CACHE (perf/console-calls, console perf audit 2027-01-01): a composite read's answer kept
+-- for a few seconds so every API instance, tab and first paint share one computation
+-- (services/command_center_page.py). Valid while younger than its TTL AND the project's newest
+-- event equals `watermark`: a write that emits an event invalidates it at once. Derived data
+-- only, never truth: losing the table loses nothing. Rows unasked for an hour are pruned.
+CREATE TABLE IF NOT EXISTS read_cache (
+  cache_key TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  watermark TEXT NOT NULL DEFAULT '',
+  body JSONB NOT NULL,
+  computed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_read_cache_project ON read_cache(project_id, computed_at);
+
 -- ── THE BACKUP ROLE RUNS NO SECURITY DEFINER FUNCTION (keep this block LAST) ─────────────────────
 -- boss_backup (engine/boss_engine/db_roles.py) dumps the database: it reads every row (BYPASSRLS,
 -- pg_read_all_data) and must write none. A SECURITY DEFINER function runs as its owner, so one it

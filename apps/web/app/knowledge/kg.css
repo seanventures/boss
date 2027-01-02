@@ -764,3 +764,6 @@
    lands on the rulebook row, marked for a moment. */
 .kg-documents [data-focus-key] { scroll-margin: 24px; transition: box-shadow .3s ease; }
 .kg-documents [data-arrived] { box-shadow: 0 0 0 2px var(--accent-line); border-radius: var(--r); }
+
+/* Where the lifecycle card will be, before it reads (lib/use-in-view.ts): seen coming, not drawn. */
+.kg-life-spot { display: block; height: 1px; }

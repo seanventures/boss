@@ -10538,7 +10538,18 @@ paths:
 
         a 304. `tz` is the viewer''s zone (validated; unknown → UTC, and the body says which).
 
-        Composition only — see boss_engine.services.command_center_view.'
+
+        `include=apps,ambient,blockers,resources` adds the panels'' own reads to the same answer
+
+        (`apps`, `ambient`, `environment_blockers`, `resources`; console perf audit 2027-01-01): read
+
+        at the same time on their own connections, each withheld unless the caller could read it on
+
+        its own, and the whole answer shared for a few seconds through Postgres until the project''s
+
+        next event (services/command_center_page). Composition only — see
+
+        boss_engine.services.command_center_view.'
       operationId: get_v1_command_center_view_2d1a7f3f
       parameters:
       - name: project_id
@@ -10563,6 +10574,14 @@ paths:
           - type: string
           - type: 'null'
           title: Viewer
+      - name: include
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Include
       responses:
         '200':
           description: Successful Response

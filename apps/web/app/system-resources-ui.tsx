@@ -24,10 +24,13 @@ import {
 import { Go } from "./command-center/hero";
 
 /** GET /api/system-resources every `pollMs` while on screen; null until (or unless) it reads. */
-export function useSystemResources(pollMs = 30_000): ResourcesView | null {
+export function useSystemResources(pollMs = 30_000, fed?: { part: unknown } | null): ResourcesView | null {
   const [view, setView] = useState<ResourcesView | null>(null);
   const onScreen = useOnScreen();
+  const isFed = !!fed;
   useEffect(() => {
+    // Fed by the Command Center's view (`resources`): no read of its own (perf audit 2027-01-01).
+    if (isFed) return undefined;
     let alive = true;
     const read = async () => {
       try {
@@ -42,8 +45,10 @@ export function useSystemResources(pollMs = 30_000): ResourcesView | null {
     read();
     const timer = onScreen ? setInterval(read, pollMs) : undefined;
     return () => { alive = false; if (timer) clearInterval(timer); };
-  }, [pollMs, onScreen]);
-  return view;
+  }, [pollMs, onScreen, isFed]);
+  const part = fed?.part;
+  const fromView = React.useMemo(() => (part ? parseResources(part) : null), [part]);
+  return fed ? fromView : view;
 }
 
 function Reading({ k, v, testId }: { k: string; v: string; testId: string }) {
