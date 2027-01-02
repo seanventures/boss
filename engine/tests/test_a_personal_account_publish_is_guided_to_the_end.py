@@ -175,7 +175,7 @@ def test_cannot_create_then_created_by_hand_then_no_access_then_access_granted(m
     assert blocked["state"] == "needs_access", blocked
     assert blocked["fix_url"] == f"{github_urls.web_base()}/settings/installations/4242"
     assert f"add {REPO} to boss-demo App's access" in blocked["instruction"]
-    assert "every few seconds" in blocked["words"]
+    assert "come back to this tab" in blocked["words"]
     # asked again with nothing changed: still waiting (and never a cached "cannot see")
     assert ask(True)["state"] == "needs_access"
     # access granted on GitHub: the next ask reaches it, and the sheet publishes into it

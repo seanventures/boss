@@ -9,7 +9,8 @@
  *      private), then "I created it, continue";
  *   2. if the App can't see it (installed on selected repositories only), the exact fix: a link to
  *      the installation's configure page and one line ("add <repo> to BOSS's access"). The panel
- *      asks again every few seconds and when the person comes back to the tab;
+ *      asks again when the person comes back to the tab (for 10 minutes), or on "Check now" —
+ *      no timer;
  *   3. the moment BOSS reaches it, the sheet publishes into it on its own (onReady).
  *
  * Every answer is the engine's (GET …/github-repository/guide); nothing is remembered server-side.
@@ -19,8 +20,8 @@ import { ArrowSquareOut, Check, CircleNotch, Info } from "@phosphor-icons/react"
 
 import { GUIDE_WAITS, localFirstApi, type PublishGuide } from "../../lib/local-first";
 
-/** How often the panel asks again while it waits for access on GitHub. */
-export const GUIDE_POLL_MS = 5000;
+/** How long the panel keeps re-checking on return to the tab; after that only "Check now" asks. */
+export const GUIDE_WAIT_MS = 10 * 60 * 1000;
 
 export function PublishGuidePanel({ projectId, owner, repo, priv, startCreated = false, onReady }: {
   projectId: string; owner: string; repo: string; priv: boolean;
@@ -46,17 +47,27 @@ export function PublishGuidePanel({ projectId, owner, repo, priv, startCreated =
     void ask(ctl.signal);
     return () => ctl.abort();
   }, [ask]);
-  // Waiting on GitHub: ask again every few seconds, and the moment the person comes back.
+  // Waiting on GitHub: NO TIMER (the console's polling sites only go down). The person fixes it
+  // on github.com in another tab; coming back to this one (focus, or the tab shown again) asks
+  // again, for up to GUIDE_WAIT_MS while the sheet is open and waiting. Then "Check now" asks.
   const waiting = !!guide && GUIDE_WAITS.has(guide.state);
+  const [expired, setExpired] = useState(false);
   useEffect(() => {
     if (!waiting) return undefined;
     const ctl = new AbortController();
-    const again = () => { if (document.visibilityState !== "hidden") void ask(ctl.signal); };
-    const t = window.setInterval(again, GUIDE_POLL_MS);
+    const since = Date.now();
+    setExpired(false);
+    const again = () => {
+      if (document.visibilityState === "hidden") return;
+      if (Date.now() - since > GUIDE_WAIT_MS) { setExpired(true); return; }
+      void ask(ctl.signal);
+    };
     window.addEventListener("focus", again);
     document.addEventListener("visibilitychange", again);
-    return () => { ctl.abort(); window.clearInterval(t); window.removeEventListener("focus", again); document.removeEventListener("visibilitychange", again); };
-  }, [waiting, ask]);
+    return () => { ctl.abort(); window.removeEventListener("focus", again); document.removeEventListener("visibilitychange", again); };
+    // `ask` changes with `created` only; a new answer in the same wait keeps its clock.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waiting, created]);
   useEffect(() => {
     if (guide?.state === "ready" && !fired.current) { fired.current = true; onReady(); }
   }, [guide, onReady]);
@@ -89,7 +100,9 @@ export function PublishGuidePanel({ projectId, owner, repo, priv, startCreated =
             <button type="button" className="pub-link" data-testid="publish-guide-check" disabled={asking} onClick={() => void ask()}>Check now</button>
           </div>
           <small className="pub-faint" data-testid="publish-guide-waiting">
-            {asking ? <CircleNotch size={11} className="pub-spin" aria-hidden /> : null} Checking every few seconds; BOSS publishes as soon as it can see {repo}.</small>
+            {asking ? <CircleNotch size={11} className="pub-spin" aria-hidden /> : null}
+            {expired ? " Press Check now when you’ve saved it on GitHub."
+              : ` When you come back to this tab, BOSS checks again and publishes as soon as it can see ${repo}.`}</small>
         </>
       ) : null}
       {(guide.state === "needs_token" || guide.state === "blocked") ? (

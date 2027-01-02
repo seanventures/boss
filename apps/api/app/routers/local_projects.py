@@ -656,8 +656,8 @@ def github_repository_guide(project_id: str, request: Request, owner: str, repo:
                             private: bool = True, created: bool = False) -> dict[str, Any]:
     """Publish to a personal account, guided: the one next step for owner/repo (create it on
     GitHub prefilled, add it to the App's access, or publish into it). Reads only, remembers
-    nothing: the sheet asks again with `created` after "I created it", and every few seconds
-    while it waits for access (publish_guide)."""
+    nothing: the sheet asks again with `created` after "I created it", and when the
+    person returns to the tab while it waits for access (publish_guide)."""
     from boss_engine.services import publish_guide
 
     with begin(_engine) as connection:

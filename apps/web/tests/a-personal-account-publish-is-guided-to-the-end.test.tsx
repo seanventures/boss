@@ -5,7 +5,7 @@
  * The engine's guide (GET …/github-repository/guide) is mocked through its states, and the sheet
  * walks them: cannot create → "Create helpdesk on GitHub" (github.com/new prefilled, private) and
  * "I created it, continue" → no access → the installation's configure page and the one line
- * → access granted (asked again when the person comes back to the tab) → published, into the
+ * → access granted (asked again when the person comes back to the tab; no timer) → published, into the
  * existing repo (create: false), on its own. At 375 and 1280 px; the CSS lets the guide wrap.
  * Synthetic accounts only.
  */
@@ -105,7 +105,7 @@ describe("Publish to a personal GitHub account, guided", () => {
       expect($("publish-guide")?.getAttribute("data-state")).toBe("needs_access");
       expect(($("publish-guide-fix") as HTMLAnchorElement).getAttribute("href")).toBe(FIX_URL);
       expect($("publish-guide-instruction")?.textContent).toContain("add helpdesk to boss-demo App's access");
-      expect($("publish-guide-waiting")?.textContent).toContain("Checking every few seconds");
+      expect($("publish-guide-waiting")?.textContent).toContain("When you come back to this tab");
       // access granted on GitHub; the person comes back to the tab → asked again → published
       granted = true;
       await act(async () => { window.dispatchEvent(new Event("focus")); });
@@ -116,7 +116,7 @@ describe("Publish to a personal GitHub account, guided", () => {
     });
   }
 
-  it("Check now asks again without waiting for the timer", async () => {
+  it("Check now asks again at once", async () => {
     await render(1280);
     await act(async () => { $("publish-guide-created")!.click(); });
     await settle();
@@ -125,6 +125,27 @@ describe("Publish to a personal GitHub account, guided", () => {
     await settle();
     expect(asked.length).toBe(before + 1);
     expect(published).toEqual([]);
+  });
+
+  it("uses no timer, and after 10 minutes a return to the tab no longer asks: Check now does", async () => {
+    await render(1280);
+    await act(async () => { $("publish-guide-created")!.click(); });
+    await settle();
+    const src = fs.readFileSync(path.resolve(__dirname, "../app/projects/publish-guide.tsx"), "utf8");
+    expect(src).not.toMatch(/setInterval\(|setTimeout\(/);
+    const real = Date.now;
+    const later = real() + 11 * 60 * 1000;
+    Date.now = () => later;
+    try {
+      const before = asked.length;
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      await settle();
+      expect(asked.length).toBe(before);
+      expect($("publish-guide-waiting")?.textContent).toContain("Press Check now");
+      await act(async () => { $("publish-guide-check")!.click(); });
+      await settle();
+      expect(asked.length).toBe(before + 1);
+    } finally { Date.now = real; }
   });
 
   it("lets the guide shrink and wrap, so a phone never scrolls sideways", () => {

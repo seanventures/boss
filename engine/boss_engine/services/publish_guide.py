@@ -17,7 +17,7 @@ and continue on its own:
                   "I created it, continue" (the caller asks again with created=True)
   needs_access    it exists (or the person says so) but BOSS cannot see it: `fix_url` is the App
                   installation's configure page, `instruction` the one line ("Add repo to BOSS's
-                  access"); the sheet asks again every few seconds and on return
+                  access"); the sheet asks again when the person returns to the tab
   needs_install   the App is not installed on that account at all: `fix_url` installs it
   needs_token     no App is connected: a personal access token in Setup is the fix
   read_only       BOSS sees it but may not push
@@ -133,14 +133,14 @@ def guide(db: Any, settings: Any, project_id: str, *, owner: str, repo: str, pri
                                 f"{app['name']} has access to all of {owner}'s repositories: check the name "
                                 f"{full} is right, or give GitHub a moment."),
                 "words": (f"{app['name']} can't see {full} yet: it is installed on {owner} for selected "
-                          "repositories only. BOSS checks again every few seconds and publishes as soon as it "
-                          "can." if selected else
-                          f"BOSS can't see {full} yet. It checks again every few seconds.")}
+                          "repositories only. When you come back to this tab BOSS checks again, and publishes "
+                          "as soon as it can." if selected else
+                          f"BOSS can't see {full} yet. It checks again when you come back to this tab.")}
     if app["connected"]:
         return {**out, "state": "needs_install", "fix_url": app["install_url"],
                 "instruction": f"Install {app['name']} on {owner} and give it {repo} (or All repositories).",
                 "words": f"{app['name']} isn't installed on {owner}, so BOSS can't reach {full}. BOSS checks again "
-                         "every few seconds."}
+                         "when you come back to this tab."}
     return {**out, "state": "needs_token",
             "instruction": f"Connect GitHub in Setup › GitHub access (the BOSS App, or a personal access token "
                            f"for {owner} that can reach {repo}).",

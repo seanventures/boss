@@ -32,10 +32,7 @@ const WEB = join(__dirname, "..");
 // 130: + admission control's resources reading (app/system-resources-ui.tsx, one interval shared
 // by the System Doctor zone and the Command Center chip, Phase 0b-C): a machine reading
 // (memory, swap, PSI) has no live-stream event; it reads only while on screen.
-// 131: + the guided publish (app/projects/publish-guide.tsx): while the person adds the repo to
-// the GitHub App's access on github.com, it asks every 5 s (and on return to the tab) — a change
-// made on GitHub has no live-stream event; it stops the moment BOSS can see the repo.
-const CEILING = 131;
+const CEILING = 130;
 
 const SITE = /setInterval\(|(?<!function )\busePolled\(|(?<!function )\busePolledRead\(|(?<!function )\buseLiveRefresh\(|setTimeout\([^\n]*(?:\btick\b|POLL)/g;
 

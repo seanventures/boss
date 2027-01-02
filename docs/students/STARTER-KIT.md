@@ -292,8 +292,9 @@ repository there. BOSS says so, and shows the steps in the same window:
 3. If BOSS says it **can't see** the repository yet, BOSS's app was installed for *selected
    repositories only*. Click **Open BOSS's access on GitHub**. Under **Repository access**, add
    `idea-wall` (or choose **All repositories**), then click **Save**.
-4. Go back to BOSS. It checks again every few seconds and when you return to the tab, and
-   publishes on its own as soon as it can see the repository. You don't need to click Publish again.
+4. Go back to the BOSS tab. BOSS checks again when you return, and publishes on its own once it
+   can see the repository. You don't need to click Publish again. (After 10 minutes, click
+   **Check now** instead.)
 
 **All repositories or only selected ones?** With **All repositories**, every repository you create
 later works straight away. The trade-off: BOSS's app may read and write every repository in your
