@@ -1852,14 +1852,12 @@ def cancel_run(connection, run_id: str, project_id: str, *, actor: str,
                      kind="code_task")
     try:
         with connection.begin_nested():
-            # Take the rows only if nobody holds them; never queue behind the worker.
+            # Take the rows only if nobody holds them; never queue behind the worker. The
+            # job rows first, then the run row: the one order (_finalize_cancel).
+            connection.execute(sql(_LIVE_JOBS_OF_RUN + " FOR UPDATE NOWAIT"),
+                               {"p": project_id, "pat": f"%{run_id}%"})
             connection.execute(sql("SELECT id FROM code_task_runs WHERE id=:id FOR UPDATE NOWAIT"),
                                {"id": run_id})
-            connection.execute(
-                sql("SELECT id FROM jobs WHERE project_id=:p AND payload::text LIKE :pat "
-                    "AND status NOT IN ('succeeded','cancelled','deadlettered','failed') "
-                    "FOR UPDATE NOWAIT"),
-                {"p": project_id, "pat": f"%{run_id}%"})
             return _finalize_cancel(connection, run_id, project_id, actor=actor, reason=reason,
                                     phase=row.get("phase"))
     except Exception as exc:  # noqa: BLE001 — the driver's lock error (55P03), nothing else
@@ -1877,9 +1875,24 @@ def _lock_not_available(exc: Exception) -> bool:
     return code == "55P03" or "lock not available" in str(exc).lower()
 
 
+#: The run's live jobs, selected the way every other writer of a build takes them.
+_LIVE_JOBS_OF_RUN = ("SELECT id FROM jobs WHERE project_id=:p AND payload::text LIKE :pat "
+                     "AND status NOT IN ('succeeded','cancelled','deadlettered','failed') "
+                     "ORDER BY id")
+
+
 def _finalize_cancel(connection, run_id: str, project_id: str, *, actor: str, reason: str,
                      phase: Optional[str]) -> dict:
+    """ONE LOCK ORDER: THE JOB ROW, THEN THE RUN ROW. The worker's heartbeat, completion and
+    reclaim lock the job first and then touch the run; a stop that updated the run first and
+    the job second deadlocked with them (crun_72980ef5, 2027-01-02: every honour failed with
+    DeadlockDetected, the run stayed `running`, its job kept the one build slot, and each lease
+    reclaim started the stopped build again). So the jobs are locked first, in id order."""
     stamp = datetime.now(timezone.utc).isoformat()
+    jobs = connection.execute(
+        sql(_LIVE_JOBS_OF_RUN + " FOR UPDATE"),
+        {"p": project_id, "pat": f"%{run_id}%"},
+    ).mappings().all()
     connection.execute(
         sql("UPDATE code_task_runs SET status='cancelled', error=:e, updated_at=now(), "
             "finalize_ctx = COALESCE(finalize_ctx,'{}'::jsonb) || jsonb_build_object("
@@ -1908,11 +1921,6 @@ def _finalize_cancel(connection, run_id: str, project_id: str, *, actor: str, re
                                     actor=actor, why={"code_task_run_id": run_id})
     except Exception:  # noqa: BLE001 — the stop stands even if the question can't be closed
         logger.warning("could not withdraw the plan question of %s", run_id, exc_info=True)
-    jobs = connection.execute(
-        sql("SELECT id FROM jobs WHERE project_id=:p AND payload::text LIKE :pat "
-            "AND status NOT IN ('succeeded','cancelled','deadlettered','failed')"),
-        {"p": project_id, "pat": f"%{run_id}%"},
-    ).mappings().all()
     for j in jobs:
         connection.execute(
             sql("UPDATE jobs SET status='cancelled', updated_at=now() "
@@ -1965,6 +1973,46 @@ def honour_stop_request(connection, run_id: str) -> Optional[dict]:
     return _finalize_cancel(connection, run_id, str(req["project_id"]), actor=str(req["actor"]),
                             reason=str(req["reason"] or f"Stopped by {_who(req['actor'], connection)}"),
                             phase=req.get("phase"))
+
+
+#: A stop the executor honours is tried this many times, each in a fresh transaction.
+HONOUR_ATTEMPTS = 5
+
+
+def honour_stop_durably(engine, run_id: str, *, attempts: int = HONOUR_ATTEMPTS,
+                        pause_s: float = 1.0) -> Optional[dict]:
+    """THE EXECUTOR HAS STOPPED: MAKE THE STOP THE RUN'S STATUS, OR SAY WHY NOT. A lock
+    timeout or a deadlock with the worker's heartbeat is transient: it is tried again, each
+    time in its own transaction, with a growing pause. A stop that was swallowed left the run
+    `running` and its job holding the build slot until the lease lapsed, and the reclaim then
+    ran the stopped build again. Returns the finalized stop, or None when none is pending.
+    Raises the last error when every attempt failed (the caller logs it; the request stays
+    pending, so the next boundary, delivery or sweep honours it)."""
+    import time as _time
+
+    last: Optional[BaseException] = None
+    for attempt in range(max(1, attempts)):
+        try:
+            with _transaction(engine) as c:
+                return honour_stop_request(c, run_id)
+        except Exception as exc:  # noqa: BLE001 — only lock contention is retried
+            if not _lock_contention(exc):
+                raise
+            last = exc
+            logger.warning("stop_honour_contended run_id=%s attempt=%s — %s", run_id,
+                           attempt + 1, type(getattr(exc, "orig", exc)).__name__)
+            _time.sleep(pause_s * (attempt + 1))
+    assert last is not None
+    raise last
+
+
+def _lock_contention(exc: BaseException) -> bool:
+    """A lock timeout (55P03) or a deadlock (40P01): the rows were busy, nothing was wrong."""
+    orig = getattr(exc, "orig", None)
+    code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    text_ = str(exc).lower()
+    return (code in ("55P03", "40P01") or "lock not available" in text_
+            or "deadlock detected" in text_ or "lock timeout" in text_)
 
 
 def overlay_stop_requests(connection, runs: list[dict]) -> list[dict]:
@@ -3991,6 +4039,16 @@ def run_code_task(engine, settings: Settings, jobs, run_id: str,
             logger.warning("code_task_step_stood_down run_id=%s job_id=%s — its job was replaced",
                            run_id, job_id)
             return {"status": "cancelled", "done": True, "reason": "job_replaced"}
+        # A STOPPED BUILD IS NEVER STARTED AGAIN. A delivery (a lease reclaim after the stop
+        # could not be written) finishes the stop first and runs nothing.
+        stopped = _stopped_before_start(engine, run_id)
+        if stopped is not None:
+            return stopped
+        # STOP KILLS IN WHICHEVER PROCESS RUNS THE BUILD (stop_watch). The watch only sees the
+        # processes of its own process, and it was started only in the API, while builds run
+        # in a build host (BOSS_BUILD_HOST=runner): Stop wrote its request and the agent worked
+        # on to the end of its stage, holding the build slot (crun_a4bbaefb, 2027-01-02).
+        _watch_stops_here(engine)
         return _run_code_task_once(engine, settings, jobs, run_id, fencing_token=fencing_token)
 
     try:
@@ -4007,6 +4065,35 @@ def run_code_task(engine, settings: Settings, jobs, run_id: str,
         # job runs it.
         return run_liveness.run_once(engine, run_id, execute, on_join=_joined)
     return result
+
+
+def _watch_stops_here(engine) -> None:
+    """Start this process's stop watch (idempotent): its 2-second poll ends a stopped build's
+    processes mid-stage. Only for a real database engine."""
+    try:
+        from sqlalchemy.engine import Engine
+
+        if isinstance(engine, Engine):
+            from . import stop_watch
+
+            stop_watch.start(engine)
+    except Exception:  # noqa: BLE001 — the stage boundary still honours a stop
+        logger.warning("stop watch not started", exc_info=True)
+
+
+def _stopped_before_start(engine, run_id: str) -> Optional[dict]:
+    """A pending stop, honoured before any stage runs; None when there is none."""
+    try:
+        with _transaction(engine) as c:
+            if not pending_stop(c, run_id):
+                return None
+    except Exception:  # noqa: BLE001 — the stage boundary checks again
+        return None
+    try:
+        honour_stop_durably(engine, run_id)
+    except Exception:  # noqa: BLE001 — still pending: nothing runs, the next delivery retries
+        logger.warning("stop_not_finalized_before_start run_id=%s", run_id, exc_info=True)
+    return {"status": "cancelled", "done": True, "reason": "stopped before it started again"}
 
 
 def _job_still_ours(engine, job_id: str, fencing_token: str) -> bool:
