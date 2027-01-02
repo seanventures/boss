@@ -836,6 +836,18 @@ button.su-chip[aria-checked="true"] { color: var(--accent); border-color: var(--
 #su-embedding-model .su-field input { min-width: 0; width: 100%; }
 #su-embedding-model [data-testid="su-embedding-form"] .su-line > .su-field { flex: 1 1 280px; }
 .su-account-menu-gap { width: 1%; }
+/* Connect Claude: paste your token — one line like the embedding model inside Models; the
+   field takes the room it has and the button wraps under it on a phone. */
+.su-models-block #su-claude-token { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 12px; padding: 0; border: 0; }
+.su-models-block #su-claude-token > .su-row-label { flex: 0 0 auto; padding-top: 3px; }
+.su-models-block #su-claude-token > .su-row-label,
+.su-models-block #su-claude-token > .su-row-label * {
+  font: 400 var(--fs-ui)/1.4 var(--sans); letter-spacing: normal; text-transform: none; color: var(--faint);
+}
+.su-models-block #su-claude-token > .su-row-body { flex: 1 1 360px; min-width: 0; }
+#su-claude-token .su-claude-token-field { flex: 1 1 240px; min-width: 0; }
+#su-claude-token .su-claude-token-field input { min-width: 0; width: 100%; box-sizing: border-box; }
+#su-claude-token .su-claude-token-expired { color: var(--red, #b42318); }
 
 /* ── Setup sections: one fold per topic (2026-11-15, setup-section.tsx) ───────────── */
 .su-sec { border: 1px solid var(--border); border-radius: var(--r-xl); background: var(--surface); min-width: 0; scroll-margin: 80px; }
