@@ -83,6 +83,8 @@ export const API_READ_OPS: Readonly<Record<string, ApiRead>> = {
   "/api/govern": byView({ limits: "govern", spend: "govern/spend", envelopes: "govern/envelopes", daily: "budget/daily" }, "limits"),
   "/api/hardware/{...}": bySub({ places: "hardware/places", resolve: "hardware/resolve" }),
   "/api/host-advice": one("projects/{}/host-advice"),
+  "/api/prd-iteration/{...}": { op: (_u, sub) => (sub.endsWith("/diff") ? "diff" : ""),
+    ops: { "": "decisions/{}/prd-iteration", diff: "decisions/{}/prd-iteration/diff" } },
   "/api/kit": { op: (u) => (u.searchParams.get("ability") ? "ability" : ""), ops: { "": "kit", ability: "kit/{}" } },
   "/api/mcp": byView({ "": "mcp/servers", catalogue: "mcp/catalogue", grants: "role-mcp-servers",
                        connectors: "mcp/connectors", stdio_templates: "mcp/stdio-templates",

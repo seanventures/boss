@@ -1423,6 +1423,15 @@ class DecisionService:
                                     actor=actor, note=note)
             return
         if action == "execute_agent_tool":
+            if decision_actions.is_prd_publish(row):
+                # A PRD APPROVED PINS ITS VERSION (prd_iteration): the build below reads exactly
+                # the markdown of the version this card carries, or nothing is recorded.
+                from . import prd_iteration
+
+                try:
+                    prd_iteration.on_approved(connection, row, actor=actor)
+                except prd_iteration.PrdIterationError as refused:
+                    raise InvalidDecisionTransitionError(str(refused)) from refused
             # A high-risk agent tool call that was deferred for approval — run it now.
             from .agent_loop import execute_agent_tool
 

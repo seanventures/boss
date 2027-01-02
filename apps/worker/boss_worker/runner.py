@@ -418,6 +418,9 @@ def capabilities() -> list[str]:
         "plan.generate",
         "openai.plan",
         "meeting.step",
+        # A PRD author's turn (services/prd_iteration.py): the API answers a person's message on
+        # a PRD, or redrafts it, under this job. Declared here or the thread waits forever.
+        "prd.turn",
         "code.task",
         # BOSSAPP-1515: worker-side resumable recorded build steps (runs in worker, not API).
         "code.task.step",
@@ -960,6 +963,10 @@ def execute_job(job: LeasedJob, client: ControlPlaneClient) -> dict[str, Any]:
         )
         if result.get("status") == "failed":
             raise RuntimeError(result.get("message") or "OpenAI plan job failed.")
+        return result
+    if job.kind == "prd.turn":
+        result = client.run_prd_turn({"turn_id": job.payload["turn_id"]})
+        # A failed turn is already said on the thread, in words; retrying would answer twice.
         return result
     if job.kind == "meeting.step":
         result = client.run_meeting_step({"run_id": job.payload["run_id"]})

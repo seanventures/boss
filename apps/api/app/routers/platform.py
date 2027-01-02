@@ -663,6 +663,12 @@ def mount_platform_routers(app: FastAPI) -> None:
 
     app.include_router(solution_packs_router)
 
+    # PRD iteration: discuss a PRD with its author agent, redraft it, compare versions, approve
+    # one version (services/prd_iteration.py).
+    from .prd_iteration import router as prd_iteration_router
+
+    app.include_router(prd_iteration_router)
+
     # The build conversation (stream build-chat): ask the building agent a question or give it
     # guidance while it builds; its answers land in the build's thread (services/build_conversation.py).
     from .build_conversation import router as build_conversation_router

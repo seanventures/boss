@@ -204,7 +204,12 @@ def test_store_records_origin_and_renewal_never_the_value(monkeypatch):
                                     valid_days=365)
     assert stored_with == {"project": "home", "provider": "claude_code", "value": TOKEN,
                            "actor": "operator"}
-    assert put == {"BOSS_SUBSCRIPTION_CLAUDE_CODE_OAUTH_TOKEN_ORIGIN": cc._origin_marker(TOKEN)}
+    # The key is the store's injective name (secrets_service.ref_key_for, digest included).
+    from boss_engine.services.secrets_service import ref_key_for
+
+    key = ref_key_for(cli_harness.SUBSCRIPTION_SECRET_SCOPE, cc.ORIGIN_NAME)
+    assert key.startswith("BOSS_SUBSCRIPTION_CLAUDE_CODE_OAUTH_TOKEN_ORIGIN_")
+    assert put == {key: cc._origin_marker(TOKEN)}
     meta = json.loads(conn.statements[-1][1]["m"])
     assert meta["origin"] == cc.ORIGIN_BOSS_SETUP_TOKEN and meta["last4"] is None
     assert meta["expires_at"] > meta["obtained_at"]

@@ -14947,6 +14947,58 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/setup/claude-token:
+    delete:
+      tags:
+      - setup
+      summary: Delete Claude Token
+      description: Forget the stored Claude token (the vault value and its reference).
+      operationId: delete_v1_setup_claude_token_38e35850
+      parameters:
+      - name: project_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Project Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SetupView'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - setup
+      summary: Post Claude Token
+      description: Check the pasted Claude token, store it in the vault, record the subscription.
+      operationId: post_v1_setup_claude_token_7cd34d3c
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClaudeTokenBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SetupView'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/setup/holds/{receipt_id}/release:
     post:
       tags:
@@ -54406,6 +54458,172 @@ paths:
             application/json:
               schema:
                 title: Response Solution Pack Status V1 Solution Packs  Pack Id  Status Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/decisions/{decision_id}/prd-iteration:
+    get:
+      tags:
+      - prd-iteration
+      summary: Prd Iteration View
+      operationId: get_v1_decisions_decision_id_prd_iteration_21a20afc
+      parameters:
+      - name: decision_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Decision Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Prd Iteration View V1 Decisions  Decision Id  Prd Iteration Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/decisions/{decision_id}/prd-iteration/diff:
+    get:
+      tags:
+      - prd-iteration
+      summary: Prd Iteration Diff
+      operationId: get_v1_decisions_decision_id_prd_iteration_diff_345266c5
+      parameters:
+      - name: decision_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Decision Id
+      - name: from_version
+        in: query
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+          title: From Version
+      - name: to_version
+        in: query
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+          title: To Version
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Prd Iteration Diff V1 Decisions  Decision Id  Prd Iteration Diff Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/decisions/{decision_id}/prd-iteration/messages:
+    post:
+      tags:
+      - prd-iteration
+      summary: Prd Iteration Message
+      operationId: post_v1_decisions_decision_id_prd_iteration_messages_d26e723b
+      parameters:
+      - name: decision_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Decision Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrdMessageBody'
+      responses:
+        '202':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Prd Iteration Message V1 Decisions  Decision Id  Prd Iteration Messages
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/decisions/{decision_id}/prd-iteration/approve:
+    post:
+      tags:
+      - prd-iteration
+      summary: Prd Iteration Approve
+      description: 'Approve one version: only the newest, on its own open card. The card''s approval is
+        the
+
+        ordinary one (approve_decision_in: step-up, two-person rules, the build it starts).'
+      operationId: post_v1_decisions_decision_id_prd_iteration_approve_378d82d3
+      parameters:
+      - name: decision_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Decision Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrdApproveBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Prd Iteration Approve V1 Decisions  Decision Id  Prd Iteration Approve
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /v1/prd-turns/{turn_id}/run:
+    post:
+      tags:
+      - prd-iteration
+      summary: Prd Turn Run
+      description: 'Worker-invoked (the `prd.turn` job): the author answers one queued message. The model
+        is
+
+        called with no transaction open; the answer, and any new version and card, in one commit.'
+      operationId: post_v1_prd_turns_turn_id_run_388cd825
+      parameters:
+      - name: turn_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Turn Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                title: Response Prd Turn Run V1 Prd Turns  Turn Id  Run Post
         '422':
           description: Validation Error
           content:
@@ -97746,6 +97964,23 @@ components:
       description: 'Which credential Claude Code runs on first: the Claude subscription or the Anthropic
 
         API key (claude_credential). ''org'' (default: every project) or ''project''.'
+    ClaudeTokenBody:
+      properties:
+        project_id:
+          title: Project Id
+        token:
+          title: Token
+        actor:
+          title: Actor
+        scope:
+          title: Scope
+      type: object
+      title: ClaudeTokenBody
+      description: 'Setup › Models › Connect Claude: paste your token. Every field is optional and untyped
+
+        on purpose: a 422 from the validator quotes the body it refused, and that body holds a
+
+        credential. The route says what is missing in its own words instead.'
     CleanBody:
       properties:
         host_id:
@@ -121654,6 +121889,26 @@ components:
       - project_id
       - payload
       title: PrReviewLoopEventBody
+    PrdApproveBody:
+      properties:
+        version:
+          type: integer
+          minimum: 1.0
+          title: Version
+        note:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Note
+        actor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor
+      type: object
+      required:
+      - version
+      title: PrdApproveBody
     PrdDecomposeBody:
       properties:
         project_id:
@@ -121721,6 +121976,29 @@ components:
       required:
       - project_id
       title: PrdDecomposeBody
+    PrdMessageBody:
+      properties:
+        body:
+          type: string
+          maxLength: 4000
+          minLength: 1
+          title: Body
+        wants:
+          type: string
+          enum:
+          - discuss
+          - redraft
+          title: Wants
+          default: discuss
+        actor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Actor
+      type: object
+      required:
+      - body
+      title: PrdMessageBody
     PrecheckProposeBody:
       properties:
         project_id:
