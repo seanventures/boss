@@ -113,7 +113,7 @@ def test_in_a_sandboxed_run_the_context_file_is_0600_made_by_the_run_uid_and_rem
 
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    os.chmod(run_dir, 0o770)          # a directory its group may enter: the file is still 0600
+    os.chmod(run_dir, 0o750)          # a directory its group may enter: the file is still 0600
     monkeypatch.setattr(sandbox_identity, "current", lambda: _Ident(run_dir))
     monkeypatch.setattr(sandbox_identity, "helper_path", lambda: _fake_helper(tmp_path))
     token = code_agent._PROMPT_FILES.set([])
