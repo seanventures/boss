@@ -452,7 +452,10 @@ def receipt(connection, source_id: str, key: str, now: datetime,
     return got is not None
 
 
-def prune(connection, now: Optional[datetime] = None) -> None:
+def prune(connection, now: Optional[datetime] = None, *, points: bool = True) -> None:
+    """The ingest bookkeeping's retention, and (points=True, a direct caller) the metric floor's
+    in one go on this connection. The monitor's tick passes points=False and runs prune_points,
+    the background job that yields to interactive work (background_io)."""
     now = now or _now()
     connection.execute(sql("DELETE FROM signal_receipts WHERE seen_at < :c AND "
                            "receipt_key LIKE 'sig:%'"), {"c": now - NONCE_WINDOW})
@@ -460,15 +463,74 @@ def prune(connection, now: Optional[datetime] = None) -> None:
                        {"c": now - timedelta(days=2)})
     connection.execute(sql("DELETE FROM signal_source_counts WHERE hour < :c"),
                        {"c": now - timedelta(days=8)})
-    # The Vigil demo fleet holds 5 weeks for its baselines. Spared only when BOTH the series
-    # carries the label (which stamp() strips from every ingest) AND its service row is one the
-    # demo loader flagged (onboarding.vigil_demo, which no ingest path writes).
-    connection.execute(sql("DELETE FROM metric_points p WHERE p.t < :c AND NOT EXISTS ("
-                           "SELECT 1 FROM metric_series s JOIN monitored_services m "
-                           " ON m.id = s.service_id WHERE s.id = p.series_id "
-                           " AND s.labels ? 'vigil_demo' "
-                           " AND m.onboarding->>'vigil_demo' = 'true')"),
-                       {"c": now - FLOOR_RETENTION})
+    if points:
+        for series_id in expired_series(connection, now):
+            while _delete_points(connection, series_id, now - FLOOR_RETENTION, POINTS_BATCH) \
+                    >= POINTS_BATCH:
+                pass
+
+
+#: The Vigil demo fleet holds 5 weeks for its baselines. Spared only when BOTH the series carries
+#: the label (which stamp() strips from every ingest) AND its service row is one the demo loader
+#: flagged (onboarding.vigil_demo, which no ingest path writes).
+_SPARED = ("s.labels ? 'vigil_demo' AND EXISTS (SELECT 1 FROM monitored_services m "
+           " WHERE m.id = s.service_id AND m.onboarding->>'vigil_demo' = 'true')")
+POINTS_BATCH = 5000
+
+
+def expired_series(connection, now: datetime) -> list[str]:
+    """Series with a point past the floor's retention that the prune may touch. Each probe is an
+    index lookup on the primary key (series_id, t): the old single DELETE ... NOT EXISTS scanned
+    every row of metric_points on every tick (12.6 s on 6.29M rows, 3.4 GB, to delete nothing)."""
+    return [str(r[0]) for r in connection.execute(sql(
+        f"SELECT s.id FROM metric_series s WHERE NOT ({_SPARED}) AND EXISTS ("
+        " SELECT 1 FROM metric_points p WHERE p.series_id = s.id AND p.t < :c) ORDER BY s.id"),
+        {"c": now - FLOOR_RETENTION}).all()]
+
+
+def _delete_points(connection, series_id: str, cut: datetime, batch: int) -> int:
+    """At most `batch` of one series' expired points, oldest first, by the primary key."""
+    got = connection.execute(sql(
+        "DELETE FROM metric_points WHERE ctid = ANY(ARRAY("
+        " SELECT ctid FROM metric_points WHERE series_id = :s AND t < :c ORDER BY t LIMIT :n))"),
+        {"s": series_id, "c": cut, "n": int(batch)})
+    return int(got.rowcount or 0)
+
+
+def prune_points(engine, now: Optional[datetime] = None, *,
+                 budget_seconds: float = 60.0) -> dict[str, Any]:
+    """THE METRIC FLOOR'S RETENTION AS A BACKGROUND JOB (background_io): nothing starts while a
+    build or preview runs on a small host, batches of POINTS_BATCH rows each commit on their
+    own, with a pause and the gate asked again between them, and one pass stops after
+    `budget_seconds` (the rest goes next tick)."""
+    import time as _time
+
+    from . import background_io
+
+    now = now or _now()
+    verdict = background_io.gate(engine, "metric_retention")
+    out: dict[str, Any] = {"ran": verdict.run, "reason": verdict.reason, "rows": 0, "done": True}
+    if not verdict.run:
+        out["done"] = False
+        return out
+    started = _time.monotonic()
+    with engine.connect() as c:
+        series = expired_series(c, now)
+    for series_id in series:
+        while True:
+            with engine.begin() as c:
+                n = _delete_points(c, series_id, now - FLOOR_RETENTION, POINTS_BATCH)
+            out["rows"] += n
+            if n < POINTS_BATCH:
+                break
+            if _time.monotonic() - started > budget_seconds or \
+                    not background_io.may_continue(engine, "metric_retention"):
+                out["done"] = False
+                return out
+        if _time.monotonic() - started > budget_seconds:
+            out["done"] = False
+            return out
+    return out
 
 
 # --------------------------------------------------------------------------- #

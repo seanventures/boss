@@ -948,8 +948,10 @@ def items_of(results: Sequence[TableResult]) -> list[str]:
 def sweep(engine: Any, *, now: Optional[datetime] = None, dry_run: bool = False,
           days: Optional[Mapping[str, int]] = None, only: Optional[Sequence[str]] = None,
           budget_seconds: float = TABLE_BUDGET_SECONDS, batch: Optional[int] = None,
-          receipt: bool = True) -> dict[str, Any]:
+          receipt: bool = True, yield_to: Optional[str] = None) -> dict[str, Any]:
     """One pass. `only` (the executor's dry-run items) limits a real run to exactly those.
+    `yield_to` (the scheduled pass: a background_io job): between two batches it pauses and
+    stops, the rest next pass, once a build or preview runs on a small host.
     Returns {at, dry_run, tables: [...], rows, bytes, partitions, receipt_id}."""
     now = now or _now()
     with engine.connect() as c:
@@ -973,7 +975,7 @@ def sweep(engine: Any, *, now: Optional[datetime] = None, dry_run: bool = False,
                 _drop_partition(engine, p, part["name"], p.archive_sql or "false", archive_cols, r)
             if only is None or f"rows:{p.key}" in only:
                 _delete_rows(engine, p, pred, params, r, budget_seconds=budget_seconds,
-                             batch=int(batch or p.batch or BATCH))
+                             batch=int(batch or p.batch or BATCH), yield_to=yield_to)
         except Exception as exc:  # noqa: BLE001 — one table never stops the others
             _log.warning("telemetry retention: %s not finished", p.key, exc_info=True)
             r.error = f"{type(exc).__name__}: {exc}"[:300]
@@ -1023,7 +1025,7 @@ def _drop_partition(engine: Any, p: Policy, name: str, protect: str, cols: Seque
 
 
 def _delete_rows(engine: Any, p: Policy, pred: str, params: Mapping[str, Any], r: TableResult, *,
-                 budget_seconds: float, batch: int) -> None:
+                 budget_seconds: float, batch: int, yield_to: Optional[str] = None) -> None:
     started = time.monotonic()
     # Lock candidates, then delete in a SECOND statement. One statement shares a snapshot, so the
     # re-check could not see a receipt reference that committed after the snapshot and before the
@@ -1058,6 +1060,12 @@ def _delete_rows(engine: Any, p: Policy, pred: str, params: Mapping[str, Any], r
         if time.monotonic() - started > budget_seconds:
             r.done = False   # the rest next pass
             return
+        if yield_to:
+            from . import background_io
+
+            if not background_io.may_continue(engine, yield_to):
+                r.done = False   # interactive work started: the rest next pass
+                return
 
 
 def _report(results: Sequence[TableResult], *, now: datetime, dry_run: bool) -> dict[str, Any]:
@@ -1271,6 +1279,11 @@ def run_once(engine: Any, *, now: Optional[datetime] = None, convert: bool = Tru
     with leader_lock(engine) as held:
         if not held:
             return {"skipped": "busy"}
+        from . import background_io
+
+        verdict = background_io.gate(engine, "telemetry_retention")
+        if not verdict.run:
+            return {"skipped": verdict.reason}
         with background():
             # Index builds and compaction rewrite tables, which only the owner may: on an install
             # whose API is the app role they run in the owner's maintenance after each start
@@ -1279,7 +1292,7 @@ def run_once(engine: Any, *, now: Optional[datetime] = None, convert: bool = Tru
             report: dict[str, Any] = {"indexes": ensure_indexes(engine, now=now) if owner else []}
             if convert:
                 report["partitioning"] = ensure_partitioned(engine, now=now)
-            report["sweep"] = sweep(engine, now=now)
+            report["sweep"] = sweep(engine, now=now, yield_to="telemetry_retention")
             try:
                 report["compacted"] = compact(engine) if owner else []
             except Exception:  # noqa: BLE001 — compaction never fails the sweep
