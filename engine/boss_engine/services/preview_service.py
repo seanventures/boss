@@ -1270,6 +1270,59 @@ _PLAIN_PATH = re.compile(r"^[\w.\-/]+$")
 #: Written into a virtualenv only once its requirements installed: a venv a failed install left
 #: behind is installed into again on the next start, never trusted as ready.
 VENV_READY_MARKER = ".boss-deps-installed"
+#: A Python program at a command position (`python3 -m app.main`, `uvicorn app:app`,
+#: `exec gunicorn …`): the start runs Python, so the directory's Python dependencies are its own.
+_RUNS_PYTHON = re.compile(
+    r"(?:^|[\s;&|(])(?:exec\s+)?(?:python(?:3(?:\.\d+)?)?|uvicorn|gunicorn|hypercorn|flask|"
+    r"streamlit|daphne|waitress-serve)(?=\s|$)")
+#: The command installs Python dependencies itself.
+_INSTALLS_PYTHON = re.compile(r"\bpip3?\s+install\b|\buv\s+(?:pip|sync)\b|\bpoetry\s+install\b")
+#: Where BOSS puts the dependencies of a Python start that names no virtualenv of its own.
+PREVIEW_VENV = ".venv"
+
+
+def python_deps_install(directory: Path) -> Optional[str]:
+    """The pip arguments that install the Python dependencies `directory` declares, or None.
+
+    requirements.txt first; else an installable project (pyproject.toml with a [project],
+    [build-system] or [tool.poetry] table, or setup.py). A pyproject.toml holding only tool
+    settings (ruff, pytest) declares nothing to install.
+    """
+    if (directory / "requirements.txt").is_file():
+        return "-r requirements.txt"
+    try:
+        pyproject = (directory / "pyproject.toml").read_text(errors="ignore")
+    except OSError:
+        pyproject = ""
+    if re.search(r"(?m)^\[(?:project|build-system|tool\.poetry)\]", pyproject) \
+            or (directory / "setup.py").is_file():
+        return "."
+    return None
+
+
+def python_env_steps(directory: Path) -> list[str]:
+    """Steps that give a Python start the dependencies `directory` declares, or [].
+
+    THE CLASS (2027-01-01): a FastAPI app declared `python3 -m app.main` beside its
+    requirements.txt and a stub package.json. The recipe ran `npm install` for the stub and
+    nothing for Python, and every preview died on `No module named 'prometheus_client'`. Only
+    a command that NAMED a venv (`.venv/bin/python`) ever had its requirements installed; a
+    bare `python3`/`uvicorn`/`gunicorn` start relied on whatever the host happened to hold.
+
+    Now a Python start whose directory declares dependencies gets them in an isolated
+    `.venv` (with the host's site packages visible, so what the image ships still imports),
+    ready only once the install succeeded (VENV_READY_MARKER), and the command runs with that
+    venv's bin first on PATH, so its `python3`, `uvicorn`, … are the venv's.
+    """
+    args = python_deps_install(directory)
+    if args is None:
+        return []
+    v, marker = shlex.quote(PREVIEW_VENV), shlex.quote(f"{PREVIEW_VENV}/{VENV_READY_MARKER}")
+    pip = f"{v}/bin/python -m pip install --quiet --disable-pip-version-check"
+    return [f"{{ [ -f {marker} ] || {{ python3 -m venv --system-site-packages {v} && "
+            f"{pip} {args} && touch {marker}; }}; }}",
+            f'VIRTUAL_ENV="$PWD/{PREVIEW_VENV}" && PATH="$PWD/{PREVIEW_VENV}/bin:$PATH" && '
+            f"export VIRTUAL_ENV PATH"]
 
 
 def _manifest(directory: Path) -> dict:
@@ -1337,6 +1390,9 @@ def start_recipe(directory: Path, command: str) -> str:
         not there;
       * a Python virtualenv the command names (`.venv/bin/python`, `api/.venv/bin/python`) and
         the requirements beside it, until an install into it has succeeded (VENV_READY_MARKER).
+      * a Python start that names no venv (`python3 -m app.main`, `uvicorn …`) the
+        dependencies its directory declares, in a `.venv` put first on PATH (python_env_steps)
+        — whether or not a package.json sits beside it.
 
     THE COMMAND STAYS ONE COMMAND: the steps run first, joined with &&, and the command runs
     as written inside `{ …\\n}`, so a failed install stops the start and the command's own
@@ -1354,7 +1410,11 @@ def start_recipe(directory: Path, command: str) -> str:
         scripts = manifest.get("scripts") if isinstance(manifest.get("scripts"), dict) else {}
         deps = {**(manifest.get("dependencies") or {}), **(manifest.get("devDependencies") or {})}
         manager = node_package_manager(directory)
-        if not _INSTALLS.search(command):
+        # A Python start beside a package.json with nothing to install (a stub, scripts only)
+        # gets no npm install: that manifest is not what this app needs prepared.
+        stub_beside_python = bool(_RUNS_PYTHON.search(command)) and not (
+            deps or manifest.get("optionalDependencies") or manifest.get("workspaces"))
+        if not stub_beside_python and not _INSTALLS.search(command):
             steps.append(_node_install(manager))
         start_script = str(scripts.get("start") or "")
         through_script = bool(_RUNS_START_SCRIPT.search(command))
@@ -1365,6 +1425,10 @@ def start_recipe(directory: Path, command: str) -> str:
         if "next" in deps and starts_next and not builds:
             steps.append(f"{{ [ -f .next/BUILD_ID ] || "
                          f"{_node_build(manager, bool(scripts.get('build')))}; }}")
+    names_venv = bool(_VENV_BIN.search(command))
+    if not names_venv and _RUNS_PYTHON.search(command) and not _MAKES_VENV.search(command) \
+            and not _INSTALLS_PYTHON.search(command):
+        steps.extend(python_env_steps(directory))
     if not _MAKES_VENV.search(command):
         seen: set[str] = set()
         for found in _VENV_BIN.finditer(command):
@@ -2488,11 +2552,21 @@ def command_for_entry(workdir: Path, kind: str, value: str) -> Optional[list[str
         if pypaths:
             joined = ":".join(shlex.quote(str((workdir / p).resolve())) for p in pypaths)
             env_prefix = f"PYTHONPATH={joined}:${{PYTHONPATH:-}} "
+        # The same dependencies a declared Python start gets (python_env_steps): from the
+        # directory it runs in when that declares them, else the app's root.
+        body = f"{env_prefix}{shlex.join(argv)}"
+        enter = "" if run_dir == "." else f"cd {shlex.quote(run_dir)} && "
+        steps = python_env_steps(workdir / run_dir) if run_dir != "." else []
+        if steps:
+            return ["sh", "-lc", f"{enter}{' && '.join(steps)} && {body}"]
+        steps = python_env_steps(workdir)
+        if steps:
+            return ["sh", "-lc", f"{' && '.join(steps)} && {enter}{body}"]
         if run_dir == ".":
             if env_prefix:
-                return ["sh", "-lc", f"{env_prefix}{shlex.join(argv)}"]
+                return ["sh", "-lc", body]
             return argv
-        return ["sh", "-lc", f"cd {shlex.quote(run_dir)} && {env_prefix}{shlex.join(argv)}"]
+        return ["sh", "-lc", f"{enter}{body}"]
     if kind == "java":
         from . import toolchains
 
