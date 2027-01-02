@@ -127,6 +127,12 @@ BOSS_INFISICAL_ENVIRONMENT
 BOSS_TOOLCHAINS
 "
 
+# A memory cap is the LAST line, as compose reads it: host_mem_limits.sh appends a re-sized cap
+# when Docker's memory changes, so the first line is the stale one.
+old_last_val() {
+  grep -E "^${1}=" "$OLD" 2>/dev/null | tail -n 1 | cut -d= -f2- || true
+}
+
 old_val() {
   # First matching line, value may contain '='. Absent is empty, not an error.
   grep -E "^${1}=" "$OLD" 2>/dev/null | head -1 | cut -d= -f2- || true
@@ -178,7 +184,10 @@ for key in $FILL_IF_BLANK; do
   if [ "$LOCAL_CHAT_REPLACED" -eq 1 ] && [ "$key" = OPENAI_BASE_URL ]; then
     continue
   fi
-  old="$(old_val "$key")"
+  case "$key" in
+    *_MEM_LIMIT) old="$(old_last_val "$key")" ;;
+    *) old="$(old_val "$key")" ;;
+  esac
   [ -n "$old" ] || continue
   new="$(new_val "$key")"
   if [ -z "$new" ]; then
