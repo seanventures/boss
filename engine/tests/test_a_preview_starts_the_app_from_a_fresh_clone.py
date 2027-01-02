@@ -194,3 +194,73 @@ def test_the_preview_and_the_proof_start_the_same_command(tmp_path):
     preview = ps.local_preview_command(tmp_path / "repo", nested)
     assert preview == ps.how_app_runs(tmp_path / "repo", nested).command
     assert "{ [ -f .next/BUILD_ID ] || npm run build; } && {\nnpm start\n}" in preview[2]
+
+
+# --- A bare Python start gets its declared dependencies (2027-01-01) ---------------------------
+# A FastAPI app declared `python3 -m app.main` beside requirements.txt AND a stub package.json
+# (scripts only, "true"). The recipe ran `npm install` ("up to date") and installed nothing for
+# Python; the preview died on `ModuleNotFoundError: No module named 'prometheus_client'`.
+
+STUB_PACKAGE_JSON = {"name": "api", "private": True, "scripts": {
+    "build": "true", "typecheck": "true", "lint": "true",
+    "test": "pip install -q -r requirements.txt && pytest -q"}}
+
+
+def _python_app(root: Path, *, stub_package_json: bool) -> None:
+    (root / "app").mkdir(parents=True, exist_ok=True)
+    (root / "app" / "__init__.py").write_text("")
+    (root / "app" / "main.py").write_text("import sys\nprint(sys.prefix)\n")
+    (root / "requirements.txt").write_text("")
+    if stub_package_json:
+        (root / "package.json").write_text(json.dumps(STUB_PACKAGE_JSON))
+
+
+@pytest.mark.parametrize("stub_package_json", [True, False])
+def test_a_bare_python_start_installs_the_requirements_beside_it(tmp_path, stub_package_json):
+    _python_app(tmp_path, stub_package_json=stub_package_json)
+    recipe = ps.start_recipe(tmp_path, "python3 -m app.main")
+    assert "python3 -m venv --system-site-packages .venv" in recipe, recipe
+    assert "-r requirements.txt" in recipe and f"touch .venv/{ps.VENV_READY_MARKER}" in recipe
+    # A stub package.json with nothing to install is not what this app needs prepared.
+    assert NPM_INSTALL_CMD not in recipe
+    assert recipe.endswith("{\npython3 -m app.main\n}")
+    done = _sh(tmp_path, recipe)
+    # The command's python3 is the venv's: its dependencies are the ones that import.
+    assert done.returncode == 0, done
+    assert Path(done.stdout.strip()).resolve() == (tmp_path / ".venv").resolve(), done
+    assert (tmp_path / ".venv" / ps.VENV_READY_MARKER).exists()
+
+
+@pytest.mark.parametrize("declared", ["uvicorn app.main:app --port $PORT",
+                                      "exec gunicorn app.main:app", "python app/main.py",
+                                      "cd api && python3 -m app.main"])
+def test_every_python_launcher_gets_the_dependencies(tmp_path, declared):
+    _python_app(tmp_path, stub_package_json=True)
+    _python_app(tmp_path / "api", stub_package_json=False)
+    assert "-r requirements.txt" in ps.start_recipe(tmp_path, declared), declared
+
+
+def test_a_node_app_with_dependencies_is_still_installed(tmp_path):
+    (tmp_path / "package.json").write_text(json.dumps(
+        {"scripts": {"start": "node server.js"}, "dependencies": {"express": "4.19.2"}}))
+    (tmp_path / "requirements.txt").write_text("")       # a Python tool beside it
+    recipe = ps.start_recipe(tmp_path, "npm start")
+    assert recipe.startswith(NPM_INSTALL_CMD) and "venv" not in recipe, recipe
+
+
+def test_python_with_nothing_declared_or_its_own_install_is_left_alone(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[tool.ruff]\nline-length = 100\n")
+    assert ps.start_recipe(tmp_path, "python3 server.py") == "python3 server.py"
+    (tmp_path / "requirements.txt").write_text("")
+    own = "pip install -r requirements.txt && python3 server.py"
+    assert ps.start_recipe(tmp_path, own) == own
+
+
+def test_a_declared_py_entry_gets_the_same_dependencies(tmp_path):
+    """boss.preview.app = py:app/main.py goes through the same preparation as a declared command."""
+    _python_app(tmp_path, stub_package_json=True)
+    command = ps.command_for_entry(tmp_path, "py", "app/main.py")
+    assert command[:2] == ["sh", "-lc"] and "-r requirements.txt" in command[2], command
+    done = _sh(tmp_path, command[2])
+    assert done.returncode == 0, done
+    assert Path(done.stdout.strip()).resolve() == (tmp_path / ".venv").resolve(), done
