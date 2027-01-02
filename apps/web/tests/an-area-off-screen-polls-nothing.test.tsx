@@ -11,7 +11,8 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it } from "vitest";
 
-import { ActiveAreaContext, AreaFrame, holdsArea } from "../app/area-frame";
+import { ActiveAreaContext, AreaFrame, areaOf, holdsArea } from "../app/area-frame";
+import { KeptArea } from "../app/kept-area";
 import { useAreaShown } from "../lib/area-shown";
 import { codeOnly } from "./_helpers/source";
 
@@ -69,6 +70,65 @@ describe("the frame says which area is on screen", () => {
   it("holdsArea looks through the element tree", () => {
     expect(holdsArea(<div><p><b data-area="x" /></p></div>, "x")).toBe(true);
     expect(holdsArea(<div><p /></div>, "x")).toBe(false);
+  });
+});
+
+describe("an area page.tsx wraps in <KeptArea> is still that area (perf/hidden-areas-stay-quiet)", () => {
+  // page.tsx wraps EVERY area's section in a KeptArea, so the frame's children carry no
+  // data-area: every area was told it was on screen, and the Graph (rendered on every page)
+  // read the knowledge graph's setup, status and live view on the Projects page, 3-40 s each.
+  async function keptFrame(active: string, seen: Record<string, boolean>) {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <ActiveAreaContext.Provider value={active}>
+          <AreaFrame>
+            <KeptArea area="projects" part={1} kept={false} scope="s">
+              <section data-area="projects"><Probe name="projects" seen={seen} /></section>
+            </KeptArea>
+            <KeptArea area="knowledge" part={2} kept={false} scope="s">
+              <section data-area="knowledge"><Probe name="knowledge" seen={seen} /></section>
+            </KeptArea>
+            <KeptArea area="ops" part={3} kept={false} scope="s">
+              <section data-area="ops"><span data-area="org" /><Probe name="ops-holding-org" seen={seen} /></section>
+            </KeptArea>
+          </AreaFrame>
+        </ActiveAreaContext.Provider>,
+      );
+    });
+    return root;
+  }
+
+  it("the hidden Graph is not on screen while Projects is", async () => {
+    const seen: Record<string, boolean> = {};
+    const root = await keptFrame("projects", seen);
+    expect(seen).toEqual({ projects: true, knowledge: false, "ops-holding-org": false });
+    act(() => root.unmount());
+  });
+
+  it("a kept block holding the active area still counts as shown", async () => {
+    const seen: Record<string, boolean> = {};
+    const root = await keptFrame("org", seen);
+    expect(seen["ops-holding-org"]).toBe(true);
+    expect(seen.knowledge).toBe(false);
+    act(() => root.unmount());
+  });
+
+  it("a kept wrapper names its area even with nothing drawn yet", () => {
+    expect(areaOf(<KeptArea area="meetings" part={1} kept scope="s" />)).toBe("meetings");
+    expect(areaOf(<section data-area="x" />)).toBe("x");
+    expect(areaOf(<div />)).toBeUndefined();
+  });
+
+  it("every area page.tsx renders is wrapped by a KeptArea of the same area, or carries data-area itself", () => {
+    // The frame reads the wrapper's `area`; a wrapper naming another area would hide the wrong
+    // section (or show it), so the two must agree wherever page.tsx writes them.
+    const page = codeOnly("app/page.tsx");
+    const kept = [...page.matchAll(/<KeptArea area="([^"]+)"[^>]*>\{shows\("([^"]+)"\)/g)];
+    expect(kept.length).toBeGreaterThan(20);
+    for (const [, wrapper, shown] of kept) expect(shown, wrapper).toBe(wrapper);
   });
 });
 
