@@ -165,6 +165,9 @@ def _launch(payload: LaunchBody, request: Request, target_project_id: Optional[s
     except ValueError as error:
         return JSONResponse({"error": "invalid_launch", "message": str(error)}, status_code=422)
     if asked is not None:
+        again = _start_is_the_consent(request, auth, asked)
+        if again is not None:
+            return again
         # The flat body every console start reads (identity_agents.install_consent_handler).
         return JSONResponse(asked.body, status_code=409)
     return result
@@ -174,6 +177,29 @@ def _launch(payload: LaunchBody, request: Request, target_project_id: Optional[s
 @permit(P.WORKFLOW_RUN_START, scope=Scope.project(path="project_id"))
 def factory_resume(project_id: str, request: Request) -> Any:
     """Resume a kept Easy Mode launch after the person consents to its agents."""
+    return _resume(project_id, request, consent_again=True)
+
+
+def _start_is_the_consent(request: Request, auth: Any, asked: ConsentRequired) -> Any:
+    """EASY MODE: STARTING YOUR OWN WORK IS THE CONSENT (identity/consent_by_creation.py). The
+    launch (or its resume) asked for the person's consent to its agents and the project is kept:
+    when this start is their own consent — their project, a one-person install, an Owner or Admin
+    on another Owner's or Admin's — it is recorded (a grant for exactly what was asked, audited as
+    `delegation.consent_by_creation`) and the kept launch resumes once, so there is no "Waiting
+    for your consent" card. None: they must still be asked (someone else's project on a shared
+    install), and the 409 stands for the inline ask."""
+    from boss_engine.identity import consent_by_creation
+
+    body = dict(getattr(asked, "body", None) or {})
+    pid = str(body.get("project_id") or "")
+    if auth is None or not pid:
+        return None
+    if not consent_by_creation.consent_from_start(_engine, auth, body, project_id=pid):
+        return None
+    return _resume(pid, request, consent_again=False)
+
+
+def _resume(project_id: str, request: Request, *, consent_again: bool) -> Any:
     from boss_engine.services import factory_launch as launch_service
 
     if not database_is_reachable(_engine):
@@ -201,5 +227,8 @@ def factory_resume(project_id: str, request: Request) -> Any:
     except ValueError as error:
         return JSONResponse({"error": "invalid_launch", "message": str(error)}, status_code=422)
     if asked is not None:
+        again = _start_is_the_consent(request, auth, asked) if consent_again else None
+        if again is not None:
+            return again
         return JSONResponse(asked.body, status_code=409)
     return result

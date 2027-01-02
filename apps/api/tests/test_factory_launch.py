@@ -937,7 +937,7 @@ def test_kept_for_consent_project_surfaces_and_resumes_with_same_dedupe_key(
     assert summary.status_code == 200, summary.text
     card = next(item for item in summary.json()["items"] if item["id"] == pid)
     assert card["stage"] == "ready"
-    assert card["status_label"] == "Waiting for your consent"
+    assert card["status_label"] == "Ready to start"
     assert card["onboarding_active"] is False
     assert card["start_onboarding"] is None
     assert card["awaiting_consent"] == {"href": f"/v1/projects/{pid}/factory/resume", "method": "POST", "body": {}}
@@ -946,7 +946,7 @@ def test_kept_for_consent_project_surfaces_and_resumes_with_same_dedupe_key(
     assert overview.status_code == 200, overview.text
     ov_proj = overview.json()["project"]
     assert ov_proj["stage"] == "ready"
-    assert ov_proj["status_label"] == "Waiting for your consent"
+    assert ov_proj["status_label"] == "Ready to start"
     assert ov_proj["awaiting_consent"] == {"href": f"/v1/projects/{pid}/factory/resume", "method": "POST", "body": {}}
 
     # Resuming before consent re-asks 409 with the same project_id and dedupe_key.

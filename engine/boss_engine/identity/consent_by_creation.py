@@ -63,6 +63,41 @@ def _creator_principal(db: Any, creator: Optional[str]) -> Optional[str]:
     return None
 
 
+def project_creator(db: Any, project_id: str) -> Optional[str]:
+    """Who made the project: the actor of its `project.created` event (projects.create), or None."""
+    from sqlalchemy import text
+
+    try:
+        with db.begin_nested():
+            return db.execute(text(
+                "SELECT actor FROM events WHERE project_id = :p AND event_type = 'project.created' "
+                "ORDER BY created_at LIMIT 1"), {"p": project_id}).scalar()
+    except Exception:  # noqa: BLE001 — unknown maker: only the one-person and Owner rules apply
+        return None
+
+
+def consent_from_start(engine: Any, ctx: Any, body: Mapping[str, Any], *, project_id: str,
+                       creator: Optional[str] = None, just_created: bool = False) -> bool:
+    """THE ONE ENTRY for a start that met consent_required: when this start is the person's own
+    consent, record it (grant + audit, in its own transaction) and say True so the caller sends
+    the same start once more; False (nothing written) when they must still be asked inline."""
+    from ..db import begin
+    from .grants import GrantRefused
+
+    if not is_consent_request(body):
+        return False
+    try:
+        with begin(engine) as db:
+            if creator is None and not just_created:
+                creator = project_creator(db, project_id)
+            if not may_consent_by_creating(db, ctx, creator=creator, just_created=just_created):
+                return False
+            grant_from_creation(db, ctx, body, project_id=project_id)
+    except GrantRefused:
+        return False
+    return True
+
+
 def may_consent_by_creating(db: Any, ctx: Any, *, creator: Optional[str], just_created: bool) -> bool:
     """Is this start the person's own consent? Yes for the person who just made the project, for
     its creator starting it again, on a one-person install, and for an Owner or Admin starting a

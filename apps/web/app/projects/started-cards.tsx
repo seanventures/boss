@@ -18,9 +18,8 @@
 import React, { useEffect, useState } from "react";
 import { Check, CursorClick, FileText, Hand, Plus, Sliders, Rocket } from "@phosphor-icons/react";
 
-import { enc, idGet, idPost, IdentityError, refusalSentence } from "../../lib/identity/api";
-import { consentFromError, grantBodyFor, type ConsentRequest } from "../../lib/identity/consent";
-import { useGuardedCall } from "../../components/identity/identity-provider";
+import { enc, idGet, idPost } from "../../lib/identity/api";
+import { InlineConsent, useInlineConsentStart } from "../../components/identity/inline-consent";
 import { GatedButton } from "../../components/gated";
 import type { Brief } from "../../lib/add-project";
 import { consoleHref } from "../console-href";
@@ -150,57 +149,11 @@ export function StartedCards({ ctx }: { ctx: PxCtx }) {
  *  and "Allow for N days", then the same Start once more. Never a sheet to hunt for, never a
  *  dead end: "Not now" leaves the Start in place. */
 function NotStarted({ ctx, said, onStarted }: { ctx: PxCtx; said: NonNullable<Started["not_started"]>; onStarted: () => void }) {
-  const guarded = useGuardedCall();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [asked, setAsked] = useState<ConsentRequest | null>(null);
-  const send = () => idPost(`/v1/projects/${enc(ctx.projectId)}/add-project/start`, {});
-  const start = async () => {
-    setBusy(true); setError("");
-    try {
-      await guarded("Start the project.", send);
-      onStarted();
-    } catch (e) {
-      const consent = consentFromError(e);
-      if (consent) setAsked(consent);
-      else setError(e instanceof IdentityError && e.code === "step_up_cancelled" ? "Not started: you cancelled the check." : refusalSentence(e));
-    } finally { setBusy(false); }
-  };
-  const allow = async (duration: ConsentRequest["durations"][number]) => {
-    if (!asked) return;
-    setBusy(true); setError("");
-    try {
-      await guarded("Let your BOSS team act for you on this project.", async () => {
-        await idPost("/v1/identity/me/delegations", grantBodyFor(asked, duration));
-        return send();
-      });
-      setAsked(null);
-      onStarted();
-    } catch (e) {
-      setError(refusalSentence(e));
-    } finally { setBusy(false); }
-  };
+  const { start, allow, asked, busy, error, notNow } = useInlineConsentStart(
+    () => idPost(`/v1/projects/${enc(ctx.projectId)}/add-project/start`, {}), onStarted);
   if (asked) {
-    const who = asked.agents.map((a) => a.name).filter(Boolean);
-    return (
-      <section className="px-card" data-you aria-labelledby="px-st-consent" data-testid="px-started-consent">
-        <div className="px-card-h"><Ico icon={Rocket} c="amber" /><h2 id="px-st-consent">Let your BOSS team act for you on this project?</h2></div>
-        <details className="px-faint" style={{ margin: "0 0 10px" }} data-testid="px-started-consent-roles">
-          <summary>{who.length === 1 ? who[0] : `${who.length} roles`} will build it with your access, never more than you have</summary>
-          <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>{who.map((n) => <li key={n}>{n}</li>)}</ul>
-        </details>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {asked.durations.map((d, i) => (
-            <button key={d.kind} type="button" className="px-btn" data-kind={i === 0 ? "primary" : undefined} disabled={busy}
-                    data-testid={`px-started-consent-${d.kind}`} onClick={() => void allow(d)}>
-              {busy ? "Starting…" : d.kind === "task" ? "Allow for this run" : `Allow for ${d.days ?? 30} days`}
-            </button>
-          ))}
-          <button type="button" className="px-btn" disabled={busy} data-testid="px-started-consent-not-now" onClick={() => setAsked(null)}>Not now</button>
-        </div>
-        {error ? <p role="alert" className="px-faint" style={{ margin: "8px 0 0" }} data-testid="px-started-start-error">{error}</p> : null}
-      </section>
-    );
+    return <InlineConsent asked={asked} busy={busy} error={error} onAllow={(d) => void allow(d)} onNotNow={notNow}
+                          testId="px-started-consent" icon={<Ico icon={Rocket} c="amber" />} />;
   }
   return (
     <section className="px-card" data-you aria-labelledby="px-st-not" data-testid="px-started-not-started">

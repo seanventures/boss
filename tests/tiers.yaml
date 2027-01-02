@@ -547,6 +547,8 @@ P1:
   api:
     # Creating a project is the consent; its Start is decided by principal and permission
     - apps/api/tests/test_creating_a_project_is_the_consent.py
+    # Easy Mode: starting your own work is the consent (no separate consent card)
+    - apps/api/tests/test_easy_mode_start_is_the_consent.py
     # The bell counts only what someone can still act on (a laptop's bell said 72)
     - apps/api/tests/test_the_bell_counts_only_what_you_can_act_on.py
     # Regulatory change → controls over HTTP (Phase 3): gap list, refusals, the chain
@@ -615,6 +617,7 @@ P1:
     - apps/web/tests/a-claude-token-is-pasted-once-and-never-shown.test.tsx
     # A made project starts on one press; a consent still owed is asked inline on the card
     - apps/web/tests/a-kept-project-starts-with-one-press-and-its-prd-waits-for-the-panel.test.tsx
+    - apps/web/tests/easy-mode-consent-project-resume.test.tsx
     # The build chat on the running-build screen: thinking…, the answer's files into the code
     # browser, Ask and Guide, no guidance once the build ended
     - apps/web/tests/the-build-chat-answers-while-it-builds.test.tsx
