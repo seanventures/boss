@@ -56,6 +56,21 @@
 .pub-steps li[data-s="skipped"] .pub-step-l { text-decoration: line-through; color: var(--faint); }
 .pub-refused { padding: 8px 10px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--amber) 55%, transparent); background: color-mix(in srgb, var(--amber) 7%, var(--surface));
   color: var(--ink-soft); font-size: var(--fs-meta); overflow-wrap: anywhere; }
+/* the guided publish (publish-guide.tsx): create it on GitHub, then give BOSS access */
+.pub-guide { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 11px; border: 1px solid var(--accent-line);
+  background: color-mix(in srgb, var(--accent) 5%, var(--surface)); font-size: var(--fs-meta); color: var(--ink-soft); min-width: 0; overflow-wrap: anywhere; }
+.pub-guide p { margin: 0; }
+.pub-guide-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; }
+.pub-guide-steps li { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; }
+.pub-guide-steps small, .pub-guide-tip { font-size: var(--fs-tag); color: var(--faint); }
+.pub-guide-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
+.pub-guide-do { color: var(--ink); font-weight: 600; }
+.pub-guide-btn { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 6px 11px; border-radius: 8px; border: 1px solid var(--border-strong);
+  background: var(--surface-2); color: var(--ink); font: inherit; font-size: var(--fs-meta); font-weight: 600; text-decoration: none; cursor: pointer; overflow-wrap: anywhere; }
+.pub-guide-btn[data-kind="primary"] { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
+.pub-guide-btn:hover { border-color: var(--accent-line); }
+.pub-guide-tip { display: flex; gap: 5px; align-items: flex-start; }
+.pub-guide-tip > svg { flex: none; margin-top: 2px; }
 .pub-done { display: flex; gap: 6px; align-items: flex-start; padding: 8px 10px; border-radius: 10px; background: var(--green-soft); color: var(--ink); font-size: var(--fs-meta); }
 .pub-done > svg { flex: none; color: var(--green); margin-top: 2px; }
 .pub-decision { font-size: var(--fs-meta); display: flex; gap: 5px; align-items: center; }

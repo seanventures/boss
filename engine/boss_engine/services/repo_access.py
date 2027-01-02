@@ -235,7 +235,10 @@ def _probe(token: str, owner: str, repo: str, api_base: str,
     if hit and now < hit[0]:
         return hit[1]
     got = _probe_once(token, owner, repo, api_base, client)
-    if not got[0].startswith("failed"):
+    # "cannot see it" is never remembered: it is the answer that changes when the person adds
+    # the repository to the App's access, and the Publish sheet asks again every few seconds to
+    # continue the moment it does (publish_guide).
+    if not got[0].startswith("failed") and got[0] != "not_visible":
         ts = time.monotonic()
         if len(_PROBES) >= _PROBES_MAX:
             for k in [k for k, (exp, _) in _PROBES.items() if ts >= exp]:
