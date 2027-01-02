@@ -91,8 +91,10 @@ def world(pg_engine, tmp_path):
         (root / path).write_text(textwrap.dedent(body).lstrip())
     _git(root, "add", "-A")
     _git(root, "commit", "-qm", "first")
+    # Other tests' index jobs in the shared database must not take this one's slot (the cap on
+    # indexes in flight has its own tests: test_kg_index_fair_share_db.py).
     settings = get_settings().model_copy(update={"kg_index_dir": str(tmp_path / "work"),
-                                                 "kg_repo_index": 1})
+                                                 "kg_repo_index": 1, "kg_index_concurrency": 10_000})
     return {"project": pid, "settings": settings, "remote": root}
 
 

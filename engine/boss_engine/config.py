@@ -1448,6 +1448,16 @@ class Settings(BaseSettings):
     kg_index_timeout_seconds: int = Field(default=1800, alias="BOSS_KG_INDEX_TIMEOUT_SECONDS")
     # How often an indexed repository's base branch is looked at again (minutes).
     kg_index_recheck_minutes: int = Field(default=60, alias="BOSS_KG_INDEX_RECHECK_MINUTES")
+    # BACKGROUND WORK NEVER STARVES THE CONSOLE (repo_index.py). How many repository indexes run
+    # at once, install-wide: 0 = by the host's size (host_sizing profiles: 1 on an 8 GB machine,
+    # 2 on 16 GB, 3 on 32 GB). The indexer commits after every batch and pauses this long between
+    # batches; its sessions end a statement past the statement limit and a transaction idle past
+    # the idle limit (seconds; 0 = no limit).
+    kg_index_concurrency: int = Field(default=0, alias="BOSS_KG_INDEX_CONCURRENCY")
+    kg_index_yield_ms: int = Field(default=100, alias="BOSS_KG_INDEX_YIELD_MS")
+    kg_index_statement_timeout_seconds: int = Field(default=900, alias="BOSS_KG_INDEX_STATEMENT_TIMEOUT_SECONDS")
+    kg_index_idle_in_transaction_seconds: int = Field(default=120,
+                                                      alias="BOSS_KG_INDEX_IDLE_IN_TRANSACTION_SECONDS")
     # Where the shallow checkouts live between runs ("" = the system temp directory), so the next
     # run fetches one commit instead of cloning again.
     kg_index_dir: str = Field(default="", alias="BOSS_KG_INDEX_DIR")

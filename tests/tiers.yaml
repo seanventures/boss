@@ -331,6 +331,10 @@ P0:
 
 P1:
   engine:
+    # Background indexing never starves the console (8 GB laptop: 20 whole-tree KG indexes after
+    # an upgrade, Projects page ~1 min): an upgrade that loses the checkout indexes incrementally,
+    # admission control runs the host's share, console reads keep p95 < 500 ms beside an index.
+    - engine/tests/test_kg_index_fair_share_db.py
     # The reference deployments (Phase 6, docs/deploy/): sizing from host_sizing.py, the Helm chart
     # covers every compose service with Secret references only, the air-gap scripts make no
     # outbound call, install.sh's preloaded mode. Also run by CI's deploy job, with helm.
