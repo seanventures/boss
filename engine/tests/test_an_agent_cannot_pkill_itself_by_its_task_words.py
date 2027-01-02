@@ -86,3 +86,36 @@ def test_a_file_that_cannot_be_made_passes_the_context_inline(monkeypatch, tmp_p
 
 def test_a_writing_agent_is_told_to_stop_its_processes_by_pid():
     assert "Never `pkill -f`" in code_agent._WRITING_RULE
+
+
+class _Ident:
+    def __init__(self, run_dir: Path):
+        self.run_dir = run_dir
+
+
+def test_in_a_sandboxed_run_only_the_closed_run_directory_makes_it_readable(monkeypatch,
+                                                                          tmp_path):
+    """Inside a run directory no other uid can enter: readable by the run's uid ("other" to
+    BOSS's file), never group- or world-writable. A run directory others could enter: no file."""
+    import stat
+
+    from boss_engine.services import sandbox_identity
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    os.chmod(run_dir, 0o770)
+    monkeypatch.setattr(sandbox_identity, "current", lambda: _Ident(run_dir))
+    token = code_agent._PROMPT_FILES.set([])
+    try:
+        path = code_agent._system_prompt_file("TASK CONTEXT: app/main.py")
+        assert path and Path(path).read_text() == "TASK CONTEXT: app/main.py"
+        assert Path(path).parent.parent == run_dir
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o604
+        assert stat.S_IMODE(os.stat(Path(path).parent).st_mode) == 0o711
+        code_agent._drop_prompt_file(path)
+        assert not Path(path).parent.exists()
+        os.chmod(run_dir, 0o775)
+        assert code_agent._system_prompt_file("TASK CONTEXT") is None
+        assert [p.name for p in run_dir.iterdir()] == []
+    finally:
+        code_agent._PROMPT_FILES.reset(token)

@@ -156,9 +156,12 @@ def _system_prompt_file(text_: str) -> Optional[str]:
     """`text_` in a file the agent's CLI can read and BOSS alone writes; None when it cannot be
     made (the caller then passes it inline, as before: a build never fails over this).
 
-    In a sandboxed run the file lives in a fresh BOSS-owned 0755 directory inside the run's own
+    In a sandboxed run the file lives in a fresh BOSS-owned 0711 directory inside the run's own
     directory (sandbox_identity.make_run_dir), written through that directory's fd with
-    O_EXCL|O_NOFOLLOW, so the run's uid can read it and cannot swap it for a link."""
+    O_EXCL|O_NOFOLLOW, so the run's uid can read it and cannot swap it for a link. Its mode is
+    workspace_perms.shared_mode: readable by the run's uid only because the run directory admits
+    no other uid; a run directory that would admit others gets no file (inline, as before)."""
+    import shutil
     import tempfile
 
     data = (text_ or "").encode("utf-8", "ignore")
@@ -170,16 +173,25 @@ def _system_prompt_file(text_: str) -> Optional[str]:
         ident = None
     try:
         if ident is not None:
-            folder = sandbox_identity.make_run_dir(ident, ".boss-prompt-", 0o755)
+            from .workspace_perms import shared_mode
+
+            folder = sandbox_identity.make_run_dir(ident, ".boss-prompt-", 0o711)
+            mode = shared_mode(folder / "task-context.md", 0o604, ident=ident)
+            if not mode & 0o004:
+                # The run's uid could not read it: the context goes inline.
+                shutil.rmtree(folder, ignore_errors=True)
+                return None
             flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
             dfd = os.open(str(folder), flags)
             try:
                 fd = os.open("task-context.md",
-                             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644,
+                             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
                              dir_fd=dfd)
                 try:
-                    os.fchmod(fd, 0o644)
-                    os.write(fd, data)
+                    view = memoryview(data)
+                    while view:
+                        view = view[os.write(fd, view):]
+                    os.fchmod(fd, mode)
                 finally:
                     os.close(fd)
             finally:
@@ -188,7 +200,9 @@ def _system_prompt_file(text_: str) -> Optional[str]:
         else:
             fd, path = tempfile.mkstemp(prefix="boss-task-context-", suffix=".md")
             try:
-                os.write(fd, data)
+                view = memoryview(data)
+                while view:
+                    view = view[os.write(fd, view):]
             finally:
                 os.close(fd)
     except (OSError, RuntimeError, ValueError) as error:
