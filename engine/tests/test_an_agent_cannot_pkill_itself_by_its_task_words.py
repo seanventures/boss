@@ -91,31 +91,72 @@ def test_a_writing_agent_is_told_to_stop_its_processes_by_pid():
 class _Ident:
     def __init__(self, run_dir: Path):
         self.run_dir = run_dir
+        self.uid = os.getuid()
 
 
-def test_in_a_sandboxed_run_only_the_closed_run_directory_makes_it_readable(monkeypatch,
-                                                                          tmp_path):
-    """Inside a run directory no other uid can enter: readable by the run's uid ("other" to
-    BOSS's file), never group- or world-writable. A run directory others could enter: no file."""
+def _fake_helper(tmp_path: Path) -> Path:
+    """boss-sandbox-exec's shape (`run <uid> -- cmd…`), running cmd as this test's own uid."""
+    helper = tmp_path / "boss-sandbox-exec"
+    helper.write_text('#!/bin/sh\n[ "$1" = run ] && [ "$3" = -- ] || exit 64\nshift 3\nexec "$@"\n')
+    helper.chmod(0o755)
+    return helper
+
+
+def test_in_a_sandboxed_run_the_context_file_is_0600_made_by_the_run_uid_and_removed(
+        monkeypatch, tmp_path):
+    """CodeQL (high): the file was world-readable. It is now created BY the run's uid with
+    umask 077 and noclobber, so it is 0600 whatever the run directory's mode, and removed after
+    the stage."""
     import stat
 
     from boss_engine.services import sandbox_identity
 
     run_dir = tmp_path / "run"
     run_dir.mkdir()
-    os.chmod(run_dir, 0o770)
+    os.chmod(run_dir, 0o775)          # even a directory others could enter: the file is 0600
     monkeypatch.setattr(sandbox_identity, "current", lambda: _Ident(run_dir))
+    monkeypatch.setattr(sandbox_identity, "helper_path", lambda: _fake_helper(tmp_path))
     token = code_agent._PROMPT_FILES.set([])
     try:
         path = code_agent._system_prompt_file("TASK CONTEXT: app/main.py")
         assert path and Path(path).read_text() == "TASK CONTEXT: app/main.py"
-        assert Path(path).parent.parent == run_dir
-        assert stat.S_IMODE(os.stat(path).st_mode) == 0o604
-        assert stat.S_IMODE(os.stat(Path(path).parent).st_mode) == 0o711
+        assert Path(path).parent == run_dir
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+        assert code_agent._PROMPT_FILES.get() == [path]
         code_agent._drop_prompt_file(path)
-        assert not Path(path).parent.exists()
-        os.chmod(run_dir, 0o775)
-        assert code_agent._system_prompt_file("TASK CONTEXT") is None
-        assert [p.name for p in run_dir.iterdir()] == []
+        assert not Path(path).exists()
+        assert list(run_dir.iterdir()) == []
     finally:
         code_agent._PROMPT_FILES.reset(token)
+
+
+def test_no_helper_or_a_failed_write_passes_the_context_inline(monkeypatch, tmp_path):
+    from boss_engine.services import sandbox_identity
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    monkeypatch.setattr(sandbox_identity, "current", lambda: _Ident(run_dir))
+    monkeypatch.setattr(sandbox_identity, "helper_path", lambda: None)
+    assert code_agent._system_prompt_file("TASK CONTEXT") is None
+    broken = tmp_path / "broken-helper"
+    broken.write_text("#!/bin/sh\nexit 1\n")
+    broken.chmod(0o755)
+    monkeypatch.setattr(sandbox_identity, "helper_path", lambda: broken)
+    assert code_agent._system_prompt_file("TASK CONTEXT") is None
+    assert list(run_dir.iterdir()) == []
+
+
+def test_without_a_sandbox_the_context_file_is_0600():
+    import stat
+
+    from boss_engine.services import sandbox_identity
+
+    original = sandbox_identity.current
+    sandbox_identity.current = lambda: None
+    try:
+        path = code_agent._system_prompt_file("TASK CONTEXT")
+        assert path and stat.S_IMODE(os.stat(path).st_mode) == 0o600
+        code_agent._drop_prompt_file(path)
+        assert not Path(path).exists()
+    finally:
+        sandbox_identity.current = original

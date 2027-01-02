@@ -153,15 +153,14 @@ _PROMPT_FILES: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
 
 
 def _system_prompt_file(text_: str) -> Optional[str]:
-    """`text_` in a file the agent's CLI can read and BOSS alone writes; None when it cannot be
-    made (the caller then passes it inline, as before: a build never fails over this).
+    """`text_` in a 0600 file only the agent's own uid can read; None when it cannot be made (the
+    caller then passes it inline, as before: a build never fails over this).
 
-    In a sandboxed run the file lives in a fresh BOSS-owned 0711 directory inside the run's own
-    directory (sandbox_identity.make_run_dir), written through that directory's fd with
-    O_EXCL|O_NOFOLLOW, so the run's uid can read it and cannot swap it for a link. Its mode is
-    workspace_perms.shared_mode: readable by the run's uid only because the run directory admits
-    no other uid; a run directory that would admit others gets no file (inline, as before)."""
-    import shutil
+    In a sandboxed run the agent's CLI runs as the run's uid, so the file is created BY that uid
+    (through the sandbox helper, never as BOSS), with umask 077 and noclobber (O_EXCL), at a
+    random name in the run's own directory: owner-only, whatever the directory's mode. BOSS
+    removes it when the stage returns (_removes_prompt_files; the run directory's boss group may
+    unlink in it). Without an identity it is a mkstemp file (0600, BOSS's own uid runs the CLI)."""
     import tempfile
 
     data = (text_ or "").encode("utf-8", "ignore")
@@ -173,30 +172,20 @@ def _system_prompt_file(text_: str) -> Optional[str]:
         ident = None
     try:
         if ident is not None:
-            from .workspace_perms import shared_mode
+            from . import owned_process
 
-            folder = sandbox_identity.make_run_dir(ident, ".boss-prompt-", 0o711)
-            mode = shared_mode(folder / "task-context.md", 0o604, ident=ident)
-            if not mode & 0o004:
-                # The run's uid could not read it: the context goes inline.
-                shutil.rmtree(folder, ignore_errors=True)
+            helper = sandbox_identity.helper_path()
+            if helper is None:
                 return None
-            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-            dfd = os.open(str(folder), flags)
-            try:
-                fd = os.open("task-context.md",
-                             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
-                             dir_fd=dfd)
-                try:
-                    view = memoryview(data)
-                    while view:
-                        view = view[os.write(fd, view):]
-                    os.fchmod(fd, mode)
-                finally:
-                    os.close(fd)
-            finally:
-                os.close(dfd)
-            path = str(folder / "task-context.md")
+            path = str(Path(str(ident.run_dir)) / f".boss-task-context-{os.urandom(8).hex()}.md")
+            proc = owned_process.run(
+                [str(helper), "run", str(ident.uid), "--", "/bin/sh", "-c",
+                 'umask 077 && set -C && cat > "$1"', "sh", path],
+                input=data, capture_output=True, timeout=60, sandboxed=False, cwd="/")
+            if proc.returncode != 0:
+                with contextlib.suppress(OSError):
+                    Path(path).unlink(missing_ok=True)
+                return None
         else:
             fd, path = tempfile.mkstemp(prefix="boss-task-context-", suffix=".md")
             try:
@@ -205,7 +194,7 @@ def _system_prompt_file(text_: str) -> Optional[str]:
                     view = view[os.write(fd, view):]
             finally:
                 os.close(fd)
-    except (OSError, RuntimeError, ValueError) as error:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         _log.warning("task context file not made (%s); it is passed inline",
                      type(error).__name__)
         return None
@@ -216,14 +205,23 @@ def _system_prompt_file(text_: str) -> Optional[str]:
 
 
 def _drop_prompt_file(path: str) -> None:
-    import shutil
-
+    """Remove a task context file: BOSS unlinks it (the run directory's boss group may), else the
+    run's uid that made it does, through the sandbox helper. Never raises."""
     target = Path(path)
-    with contextlib.suppress(OSError):
-        if target.parent.name.startswith(".boss-prompt-"):
-            shutil.rmtree(target.parent, ignore_errors=True)
-        else:
-            target.unlink(missing_ok=True)
+    try:
+        target.unlink(missing_ok=True)
+        return
+    except OSError:
+        pass
+    try:
+        from . import sandbox_identity
+        from .workspace_perms import _as_run_uid
+
+        ident = sandbox_identity.current()
+        if ident is not None:
+            _as_run_uid(ident, 'rm -f -- "$1"', str(target))
+    except Exception:  # noqa: BLE001 — a leftover goes with the run directory
+        _log.info("task context file not removed: %s", target.name)
 
 
 def _removes_prompt_files(fn):
