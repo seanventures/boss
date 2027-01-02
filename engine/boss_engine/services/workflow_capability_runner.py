@@ -4661,6 +4661,24 @@ def _direct_change_ended(connection: Connection, key: str,
                     if sha:
                         decision["merged_sha"] = sha
             state = pr_merge.state(dict(run), decision)
+            if state != pr_merge.MERGED:
+                # THE LINEAGE'S CHANGE, NOT ONLY THE ADOPTED ATTEMPT'S: Word of the Day's first
+                # build died mid-run, its platform retry (crun_def35dc3) opened and merged #1, and
+                # the outer run, reading only the dead attempt, kept previewing "a run that has
+                # not opened a pull request yet" (laptop first run 2027-01-02).
+                merged = connection.execute(
+                    text("SELECT pull_request_number, pull_request_url, finalize_ctx "
+                         "FROM code_task_runs "
+                         "WHERE project_id = :p AND (id = :r OR finalize_ctx->>'root_run_id' "
+                         "= :r) AND COALESCE(finalize_ctx->'merge'->>'sha', '') <> '' "
+                         "ORDER BY created_at DESC LIMIT 1"),
+                    {"p": run["project_id"],
+                     "r": str((_as_dict(run["finalize_ctx"]).get("root_run_id"))
+                              or build.strip())}).mappings().first()
+                if merged and pr_merge.recorded_sha(dict(merged)):
+                    state = pr_merge.MERGED
+                    run = {**dict(run), "pull_request_url": merged["pull_request_url"],
+                           "pull_request_number": merged["pull_request_number"]}
     except Exception:  # noqa: BLE001 — unread: the step runs as it would have
         return None
     if state not in (pr_merge.MERGED, pr_merge.CLOSED):
@@ -5693,6 +5711,21 @@ def _start_deploy_fix(
     emit_event(connection, project_id, deploy_repair.FIX_EVENT, "boss", "workflow_run", run_id,
                {"step_id": step_id, **{k: v for k, v in fix.items() if k != "started_at"}})
     return fix, ""
+
+
+def _moot_by_merge(connection: Connection, project_id: str, build_run_id: str) -> str:
+    """The merged attempt a step should follow when its awaited build was stopped because the
+    lineage's change merged (moot_on_merge), or "" for any other build."""
+    from . import moot_on_merge
+
+    try:
+        with connection.begin_nested():
+            row = connection.execute(
+                text("SELECT finalize_ctx FROM code_task_runs WHERE id = :i AND project_id = :p"),
+                {"i": build_run_id, "p": project_id}).mappings().first()
+    except Exception:  # noqa: BLE001 — unread: judged as any other cancelled build
+        return ""
+    return moot_on_merge.merged_run_of(row["finalize_ctx"]) if row else ""
 
 
 def _start_recovery_build(
@@ -7738,6 +7771,22 @@ def resume_awaited(
             # on the live attempt rather than failing on the dead one.
             # BOTH KINDS, NOT ONE. The gate here used to read `kind == "code_task"`, which
             # is why a retried panel was never followed — see `_meeting_successor`.
+            # A REPAIR STOPPED BECAUSE ITS CHANGE MERGED (moot_on_merge) is the change landing:
+            # the step follows the attempt the merge holds (completed), never "the code_task it
+            # started finished as 'cancelled'".
+            merged_run = (_moot_by_merge(connection, project_id, awaited_id)
+                          if kind == "code_task" and status == "cancelled" else "")
+            if merged_run:
+                workflows.repoint_waiting_step(
+                    connection, project_id=project_id, step_run_id=step["id"],
+                    handle={**handle, "id": merged_run},
+                    note=(f"its change merged, so the repair {awaited_id} BOSS started before the "
+                          f"merge was stopped; this step now follows {merged_run}, the merged "
+                          "attempt"))
+                done.append({"run_id": run_id, "step_id": step["step_id"],
+                             "outcome": "following_merge", "awaited": kind,
+                             "was": awaited_id, "now": merged_run})
+                continue
             successor = (
                 _successor_attempt(connection, project_id, awaited_id, run_id)
                 if kind == "code_task"

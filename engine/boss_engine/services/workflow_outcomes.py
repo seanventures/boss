@@ -467,8 +467,17 @@ FAILURE_SHAPES: dict[str, tuple[dict[str, Any], ...]] = {
 
 def judge(key: str, result: Mapping[str, Any], inputs: Mapping[str, Any]) -> Verdict:
     """The verdict for capability `key`. Raises KeyError for a capability with none — which is
-    a defect the catalogue test exists to catch before it ships, never something to default."""
-    return VERDICTS[key](result, inputs or {})
+    a defect the catalogue test exists to catch before it ships, never something to default.
+
+    A DIRECT CHANGE THAT ENDED ENDS EVERY STEP AFTER IT (`direct_change_ended`, the runner's
+    _direct_change_ended): its change merged or closed, so the step has nothing to do and says
+    so. That is the run finishing, whatever the capability's own proof of work would be —
+    Idea Wall's Report step asked for a written record's id there and dead-lettered the run
+    of a merged, working change ("Build · failed", laptop first run 2027-01-02)."""
+    verdict = VERDICTS[key]
+    if result.get("direct_change_ended") is True and _status(result) == "not_applicable":
+        return Verdict(SUCCEEDED)
+    return verdict(result, inputs or {})
 
 
 def apply(key: str, result: dict[str, Any], inputs: Mapping[str, Any]) -> dict[str, Any]:

@@ -316,6 +316,12 @@ def latest_failures(connection: Any, project_ids: Iterable[str], *,
                     latest is not None and str(latest["status"]) in _LIVE_BUILD):
                 continue
             rid = str(run["id"])
+            if rid not in shipping and any(m.get("merged_sha") for m in members):
+                # ITS CHANGE IS MERGED: the work shipped. A step after the merge that did not
+                # finish (a report, a preview of a repair the merge made moot) is not a red
+                # "Build failed / BOSS is fixing it" on a merged, working app (Idea Wall, laptop
+                # first run 2027-01-02). A deploy after the merge that failed still reads so.
+                continue
             own = latest if latest is not None and str(latest["status"]) == "failed" else None
             error = (own or {}).get("error") or run["error"]
             word = "Deploy failed" if rid in shipping else "Build failed"

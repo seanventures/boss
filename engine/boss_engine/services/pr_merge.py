@@ -130,6 +130,11 @@ def record(connection: Any, run_id: str, sha: str, *, source: str) -> None:
     from .cleared_causes import on_pull_request_settled
 
     on_pull_request_settled(connection, run_id, MERGED)
+    # THE REPAIRS BOSS STARTED BEFORE THIS MERGE ARE MOOT (moot_on_merge): stopped, so none
+    # holds a build slot or reopens the merged change.
+    from .moot_on_merge import stop_moot_attempts
+
+    stop_moot_attempts(connection, run_id, sha)
     # A REGULATORY REMEDIATION'S MERGE IS ITS EVIDENCE: the change, its tests and its approval
     # are recorded against the obligation the build remediates (reg_change.evidence). Every
     # other build is untouched, and a failure here never un-records the merge (sync retries).

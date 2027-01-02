@@ -46,6 +46,7 @@ from .sandbox import SandboxError
 from .sandbox_provider import make_sandbox_provider
 from . import lineage_sandbox
 from . import lineage_cap as _lineage_cap
+from . import moot_on_merge as _moot_on_merge
 from . import build_base_branch as _build_base
 from .software_factory import SoftwareFactoryService
 
@@ -2878,6 +2879,9 @@ def retry_code_task(
                           # after the job is queued (a fast-failing attempt read it as 0).
                           **({"auto_infra_retry": int(auto_retry_attempt)}
                              if auto_retry_attempt else {}),
+                          # A REPAIR BOSS STARTS ON AN UNMERGED CHANGE ENDS WITH ITS MERGE
+                          # (moot_on_merge): merged first, it is stopped, never left queued.
+                          **_moot_on_merge.mark(automatic=automatic, recheck=recheck, prev=prev),
                           # RE-CHECK THIS CHANGE (change_recheck): every gate on the branch
                           # head, no code written, no repair round.
                           **({"recheck_only": True, "recheck_of": run_id} if recheck else {}),
