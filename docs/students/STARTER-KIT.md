@@ -277,9 +277,34 @@ in the same pull request. When you are happy, accept the change.
 
 1. On the project page, click **Publish to GitHub**.
 2. If BOSS asks, connect GitHub first: click **Connect GitHub**. GitHub opens with BOSS's app
-   filled in. Click **Create**, then pick the repository BOSS may use, then **Install**.
+   filled in. Click **Create**, then **Install**. When GitHub asks which repositories, choose
+   **All repositories** (recommended for your own account, see below).
 3. Pick your GitHub account as the owner, name the repository (for example `idea-wall`), and
    click **Publish**.
+
+If your owner is **your own (personal) GitHub account**, GitHub doesn't let an app create a
+repository there. BOSS says so, and shows the steps in the same window:
+
+1. Click **Create idea-wall on GitHub**. GitHub opens its *Create a new repository* page with the
+   name and **Private** already filled in. Don't add a README, a .gitignore or a licence: leave it
+   empty. Click **Create repository**.
+2. Go back to BOSS and click **I created it, continue**.
+3. If BOSS says it **can't see** the repository yet, BOSS's app was installed for *selected
+   repositories only*. Click **Open BOSS's access on GitHub**. Under **Repository access**, add
+   `idea-wall` (or choose **All repositories**), then click **Save**.
+4. Go back to BOSS. It checks again every few seconds and when you return to the tab, and
+   publishes on its own as soon as it can see the repository. You don't need to click Publish again.
+
+**All repositories or only selected ones?** With **All repositories**, every repository you create
+later works straight away. The trade-off: BOSS's app may read and write every repository in your
+account. (BOSS still only works on the repositories you add to a project.) With **Only select
+repositories**, BOSS sees less, but you must add each new repository by hand (step 3). GitHub
+doesn't let an app choose this for you; you pick it on GitHub's install page, and you can change
+it any time on the app's configure page.
+
+A GitHub token you added to **another** project is not used for this one, unless whoever manages
+that project shares it with your organisation on purpose. So BOSS never offers an account it
+then can't use.
 
 Your code is now on GitHub. Anyone can see a public repository, so check it holds no personal
 information first (see [Rules](#rules)).
@@ -395,7 +420,8 @@ boss doctor
 | 7 | **The setup link has expired**, or you lost it | Run `boss identity setup-link` again. It makes a new link. |
 | 8 | **The passkey does not work**, or BOSS asks you to sign in again and again | Open `http://localhost:3000`, exactly that. `127.0.0.1` is a different address to your browser. |
 | 9 | **No space left on device** | Free space on your disk (a first install needs about 21 GB). Then run `boss prune` to clear BOSS's old files, and run the command again. |
-| 10 | Windows only: *virtualization is not enabled*, *WSL needs updating*, *Python was not found*, or `$'\r': command not found` | **Virtualization:** restart the PC into its BIOS/UEFI settings and turn on *Intel VT-x* or *AMD-V / SVM* (ask an adult who knows the PC). **WSL:** run `wsl --update` in PowerShell. **Python:** run `winget install Python.Python.3.12`, then open a new PowerShell. **`$'\r'`:** delete the `boss-src` folder and clone it again. |
+| 10 | Publish says **a GitHub App cannot create repositories in a personal account**, or **can't see** the repository | Follow the steps in the Publish window: create the repository on GitHub (empty), click **I created it, continue**, then add it to BOSS's access on GitHub. See [Step 8](#step-8-publish-it-to-github). |
+| 11 | Windows only: *virtualization is not enabled*, *WSL needs updating*, *Python was not found*, or `$'\r': command not found` | **Virtualization:** restart the PC into its BIOS/UEFI settings and turn on *Intel VT-x* or *AMD-V / SVM* (ask an adult who knows the PC). **WSL:** run `wsl --update` in PowerShell. **Python:** run `winget install Python.Python.3.12`, then open a new PowerShell. **`$'\r'`:** delete the `boss-src` folder and clone it again. |
 
 To stop BOSS when you are done for the day: `boss stop`. To start it again: `boss start`.
 Your projects are kept.

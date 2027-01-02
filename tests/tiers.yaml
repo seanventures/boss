@@ -541,6 +541,10 @@ P1:
     # Pack ops schema (Phase 5): the Case Management ops and every template validate under
     # boss-pack-ops/v1, archetypes only, broken references named, dashboards + rules rendered
     - engine/tests/packs/test_pack_ops_schema.py
+    # First-run publish to a personal GitHub account: the owner picker and the check agree
+    # (another project's token only when shared on purpose), and the guide walks cannot create
+    # → created by hand → no access → access granted, GitHub mocked
+    - engine/tests/test_a_personal_account_publish_is_guided_to_the_end.py
   api:
     # Regulatory change → controls over HTTP (Phase 3): gap list, refusals, the chain
     - apps/api/tests/test_reg_change_api.py
@@ -651,6 +655,8 @@ P1:
     - apps/web/tests/start-card-estimate-range.test.ts
     # PRD iteration on the card: Update PRD sent once, BOSS writing, the new version, Compare
     - apps/web/tests/a-prd-is-discussed-and-redrafted-on-its-card.test.tsx
+    # Publish to a personal GitHub account, guided to the end at 375 and 1280 px
+    - apps/web/tests/a-personal-account-publish-is-guided-to-the-end.test.tsx
   # The rest of the worker suite (R3): job slots on a small host drain, never kill; the
   # stall clock, the ticks, the runtime ceiling, completion acks, credentials
   worker:

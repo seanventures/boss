@@ -281,11 +281,15 @@ def _connection_rows(db: Any, project_id: Optional[str],
                      actor: Optional[str] = None) -> list[dict[str, Any]]:
     """Personal-access-token connections, this project's first, then the rest of its org's.
 
-    ANOTHER PROJECT'S TOKEN IS A PERSON'S (#179 review): it is used here only when its owner
-    (`created_by`) is the person acting, or when the connection was explicitly shared with the
-    organisation (metadata `shared_with_org`). Each row says whether the acting person may see
-    whose it is (`visible`: a member of its project, or its owner); a row they may not is named
-    "a token from another project", never by its project or login."""
+    ANOTHER PROJECT'S TOKEN BELONGS TO THAT PROJECT (#179 review; first-run publish, 2027-01):
+    it is used here only when it was EXPLICITLY shared with the organisation (metadata
+    `shared_with_org`, set by `token_scope.share_with_org`, a person's audited decision). Being
+    the one who made it is not enough: the owner picker offered "Will create as paramg (access
+    token from project HelpDesk dry run)" for a brand-new project, and the publish refused. A
+    connection without a stored credential reference is never a candidate (it could not mint).
+    Each row says whether the acting person may see whose it is (`visible`: a member of its
+    project, or its owner); a row they may not is named "a token from another project", never by
+    its project or login."""
     sql = ("SELECT c.id, c.project_id, c.connection_label, c.account_login, c.api_base_url, c.status, "
            "       c.granted_permissions, c.missing_permissions, c.last_test_status, p.name AS project_name, "
            "       c.created_by, COALESCE(c.metadata->>'shared_with_org', '') = 'true' AS shared, "
@@ -293,7 +297,7 @@ def _connection_rows(db: Any, project_id: Optional[str],
            "               AND m.member_id = :a AND m.status = 'active') AS actor_member "
            "  FROM github_connections c JOIN projects p ON p.id = c.project_id "
            " WHERE c.auth_method = 'personal_access_token' AND c.status IN ('configured', 'active') "
-           "   AND c.account_login IS NOT NULL ")
+           "   AND c.account_login IS NOT NULL AND c.credential_ref IS NOT NULL ")
     if project_id:
         sql += ("AND p.workspace_id IN (SELECT w.id FROM workspaces w WHERE w.org_id = "
                 "(SELECT w2.org_id FROM projects p2 JOIN workspaces w2 ON w2.id = p2.workspace_id WHERE p2.id = :p)) "
@@ -308,7 +312,7 @@ def _connection_rows(db: Any, project_id: Optional[str],
     for r in rows:
         own = project_id is not None and str(r.get("project_id")) == str(project_id)
         mine = bool(actor) and str(r.get("created_by") or "") == str(actor)
-        if not (own or mine or r.get("shared")):
+        if not (own or r.get("shared")):
             continue
         r["own"] = own
         r["visible"] = own or mine or bool(r.get("actor_member"))
@@ -484,6 +488,10 @@ def repo_creation_credential(db: Any, settings: Any, owner: str, *, project_id: 
     the server token) is used when no confirmed one exists. `mint=False` decides without minting
     a token (the owner picker asks about many owners at once)."""
     owner = str(owner or "").strip()
+    # ONE OWNER TYPE FOR EVERY CALLER: the picker passed the type it knew and the publish passed
+    # none, so the two could pick different credentials for the same owner. When the caller
+    # does not say, it is what BOSS records for the owner (the App's installations).
+    owner_type = owner_type or owner_type_of(db, owner, project_id=project_id, actor=actor)
     found = candidates(db, settings, owner, project_id=project_id, owner_type=owner_type, probe=mint,
                        actor=actor)
     summaries = [c.summary() for c in found]
@@ -536,6 +544,18 @@ def known_owners(db: Any, project_id: Optional[str], actor: Optional[str] = None
     return list(out.values())
 
 
+def owner_type_of(db: Any, owner: str, *, project_id: Optional[str] = None,
+                  actor: Optional[str] = None) -> str:
+    """"User" | "Organization" | "" for `owner`, from what BOSS records (known_owners)."""
+    try:
+        for k in known_owners(db, project_id, actor):
+            if k["login"].lower() == str(owner or "").strip().lower():
+                return k["type"] or ""
+    except Exception:  # noqa: BLE001 — no identity tables: unknown
+        log.debug("repo creation: the owner's type is not recorded", exc_info=True)
+    return ""
+
+
 def creating_owners(db: Any, settings: Any, project_id: str, owners: Optional[list[str]] = None,
                     actor: Optional[str] = None) -> list[dict[str, Any]]:
     """Every owner the new-repo picker may list, each with its creating credential or its fixes:
@@ -559,4 +579,4 @@ def creating_owners(db: Any, settings: Any, project_id: str, owners: Optional[li
 
 
 __all__ = ["CREATE_PERMISSIONS", "Candidate", "FLOW_PERMISSIONS", "RepoCreationCredential", "candidates",
-           "creating_owners", "known_owners", "pat_abilities", "repo_creation_credential", "scopes_to_permissions"]
+           "creating_owners", "known_owners", "owner_type_of", "pat_abilities", "repo_creation_credential", "scopes_to_permissions"]

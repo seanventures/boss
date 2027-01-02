@@ -444,6 +444,15 @@ def installation_settings(installation_id: object, account: Account) -> Optional
     return f"{root}/installations/{inst}" if root and inst.isdigit() else None
 
 
+def new_repository(owner: str, name: str, *, private: bool = True) -> str:
+    """GitHub's "Create a new repository" page, prefilled with the owner, the name and the
+    visibility. Used when no credential BOSS holds may create in `owner` (a GitHub App cannot
+    create in a personal account): the person makes it, empty, in one click."""
+    params = {k: str(v).strip() for k, v in (("owner", owner), ("name", name)) if str(v or "").strip()}
+    params["visibility"] = "private" if private else "public"
+    return _q(f"{web_base()}/new", params)
+
+
 def app_public(slug: str) -> Optional[str]:
     """The App's public page: the same for every account type."""
     return f"{web_base()}/apps/{quote(slug, safe='')}" if slug else None

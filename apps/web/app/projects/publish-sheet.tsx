@@ -19,7 +19,8 @@ import { useGuardedCall } from "../../components/identity/identity-provider";
 import { IdentityError } from "../../lib/identity/api";
 import { addProjectApi, repoCheckFix, repoSlug, type RepoCheck } from "../../lib/add-project";
 import { accountsOf } from "../../lib/start-project";
-import { PUBLISH_STEPS, localFirstApi, publishSteps, type LocalRepo, type PublishRefusal, type PublishResult } from "../../lib/local-first";
+import { PUBLISH_STEPS, guideFor, localFirstApi, publishSteps, type LocalRepo, type PublishRefusal, type PublishResult } from "../../lib/local-first";
+import { PublishGuidePanel } from "./publish-guide";
 import { useRegistry } from "../start-project/import-repo";
 import "./publish.css";
 import { replaceUrl } from "../../lib/url-write";
@@ -71,11 +72,17 @@ export function PublishSheet({ projectId, local, prefill = "", onClose, onDone }
   const steps = publishSteps({ busy, create: mode === "new", result, refusal, openChanges: local?.open_change_sets ?? null });
   const fix = repoCheckFix(refusal ? { ok: false, full_name: `${owner}/${repo}`, reason: refusal.error } : check);
   const blocked = !owner ? "Pick the owner" : !repo ? "Name the repo" : check && !check.ok && check.full_name === `${owner}/${repo}` && !refusal ? check.words : "";
-  const press = async () => {
-    if (busy || blocked) return;
+  // NO DEAD END when BOSS can't create it or can't see it (a personal account, an App on selected
+  // repositories): the guide walks the person through GitHub and publishes when it can.
+  const guide = refusal ? guideFor(refusal.error)
+    : check && !check.ok && check.full_name === `${owner}/${repo}` ? guideFor(check.reason) : null;
+  const press = async (into?: "existing") => {
+    if (busy || (blocked && !into)) return;
+    const create = into ? false : mode === "new";
+    if (into) setMode("existing");
     setBusy(true); setError(null); setRefusal(null);
     try {
-      const r = await guarded("Publish this project to GitHub.", () => localFirstApi.publish(projectId, { owner, repo, private: priv, create: mode === "new" }));
+      const r = await guarded("Publish this project to GitHub.", () => localFirstApi.publish(projectId, { owner, repo, private: priv, create }));
       if (r.ok) { setResult(r.data); onDone(r.data); } else setRefusal(r.refusal);
     } catch (e) {
       setError(e instanceof IdentityError && e.code === "step_up_cancelled" ? "Not published: “Confirm it’s you” was closed."
@@ -131,7 +138,7 @@ export function PublishSheet({ projectId, local, prefill = "", onClose, onDone }
                 <label className="pub-check"><input type="checkbox" data-testid="publish-private" checked={priv} disabled={busy} onChange={(e) => setPriv(e.target.checked)} /><LockKey size={12} aria-hidden /> Private</label>
               ) : null}
               <p className="pub-said" data-testid="publish-check" data-ok={checking ? "checking" : check ? String(check.ok) : "unknown"} role="status">
-                {checking ? <span className="pub-faint">Asking GitHub…</span> : check ? <>{check.ok ? <Check size={12} weight="bold" aria-hidden /> : <Hand size={12} weight="fill" aria-hidden />}<span>{check.words}</span></> : null}
+                {checking ? <span className="pub-faint">Asking GitHub…</span> : check && !(guide && !refusal) ? <>{check.ok ? <Check size={12} weight="bold" aria-hidden /> : <Hand size={12} weight="fill" aria-hidden />}<span>{check.words}</span></> : null}
                 {check && !check.ok && check.reason === "exists" && mode === "new" ? <button type="button" className="pub-link" data-testid="publish-use-existing" onClick={() => setMode("existing")}>Publish into it ›</button> : null}
                 {check && !check.ok && check.reason === "failed" ? <button type="button" className="pub-link" data-testid="publish-ask-again" onClick={() => setAskAgain((n) => n + 1)}>Ask again</button> : null}
               </p>
@@ -148,9 +155,13 @@ export function PublishSheet({ projectId, local, prefill = "", onClose, onDone }
             ))}
           </ol>
 
+          {guide && !done && owner && repo ? (
+            <PublishGuidePanel key={`${owner}/${repo}/${guide}`} projectId={projectId} owner={owner} repo={repo} priv={priv}
+                               startCreated={guide === "access"} onReady={() => void press("existing")} />
+          ) : null}
           {refusal ? (
             <p className="pub-refused" role="alert" data-testid="publish-refusal">{refusal.message}
-              {fix ? <> <a className="pub-link" data-testid="publish-fix" href={fix.href} {...(fix.external ? { target: "_blank", rel: "noreferrer" } : {})}>{fix.label} ›</a></> : null}
+              {fix && !guide ? <> <a className="pub-link" data-testid="publish-fix" href={fix.href} {...(fix.external ? { target: "_blank", rel: "noreferrer" } : {})}>{fix.label} ›</a></> : null}
               <span className="pub-faint"> Pressing Publish again picks up where it stopped.</span></p>
           ) : null}
           {error ? <p className="pub-refused" role="alert" data-testid="publish-error">{error}</p> : null}

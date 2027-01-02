@@ -203,11 +203,16 @@ def test_a_connection_for_the_owner_is_found_with_its_recorded_scopes(monkeypatc
         assert got.ok and got.kind == "connection" and got.token == f"ghp_for_{cid}" and got.verified
         # this project's own token says so (BOSSAPP-1338: which project a credential is from)
         assert "paramg (access token, this project)" in got.words
-        # ANOTHER PROJECT'S TOKEN IS ITS OWNER'S (#179 review): not considered for anyone else …
-        stranger = repo_creation.repo_creation_credential(c, settings, "example-org-b", project_id=pid,
-                                                          actor="usr_someone")
-        assert not stranger.ok and not stranger.candidates and "example-org-b (access" not in stranger.words
-        # … and used for the person who made it.
+        # ANOTHER PROJECT'S TOKEN BELONGS TO THAT PROJECT: not considered for anyone else, not
+        # even the person who made it (first-run blocker, 2027-01) …
+        for who in ("usr_someone", "usr_example_b"):
+            stranger = repo_creation.repo_creation_credential(c, settings, "example-org-b", project_id=pid,
+                                                              actor=who)
+            assert not stranger.ok and not stranger.candidates and "example-org-b (access" not in stranger.words
+        # … until it is shared with the organisation on purpose (audited).
+        from boss_engine.services import publish_guide
+
+        publish_guide.share_with_org(c, other, cid2, shared=True, by="usr_example_b")
         no = repo_creation.repo_creation_credential(c, settings, "example-org-b", project_id=pid,
                                                     actor="usr_example_b")
         assert not no.ok and "missing: administration" in no.words and no.fixes

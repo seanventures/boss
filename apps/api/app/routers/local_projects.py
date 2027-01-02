@@ -650,6 +650,45 @@ def github_repository_owners(project_id: str, request: Request,
                                                         actor=_actor(request))}
 
 
+@router.get("/v1/projects/{project_id}/github-repository/guide")
+@permit(P.REPOSITORY_READ, scope=Scope.project(path="project_id"))
+def github_repository_guide(project_id: str, request: Request, owner: str, repo: str,
+                            private: bool = True, created: bool = False) -> dict[str, Any]:
+    """Publish to a personal account, guided: the one next step for owner/repo (create it on
+    GitHub prefilled, add it to the App's access, or publish into it). Reads only, remembers
+    nothing: the sheet asks again with `created` after "I created it", and every few seconds
+    while it waits for access (publish_guide)."""
+    from boss_engine.services import publish_guide
+
+    with begin(_engine) as connection:
+        _require(connection, project_id)
+        return publish_guide.guide(connection, _settings, project_id, owner=owner, repo=repo,
+                                   private=private, created=created, actor=_actor(request))
+
+
+class ShareTokenBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    connection_id: str = Field(..., max_length=80)
+    shared: bool
+
+
+@router.post("/v1/projects/{project_id}/github-repository/share-token")
+@permit(P.GITHUB_MANAGE, scope=Scope.project(path="project_id"))
+def github_repository_share_token(project_id: str, request: Request, payload: ShareTokenBody) -> Any:
+    """Share this project's access token with the organisation (or take it back): the ONE way
+    another project may create or push with it. A person's decision, audited."""
+    from boss_engine.services import publish_guide
+
+    _people_only(request, "Sharing an access token")
+    with begin(_engine) as connection:
+        _require(connection, project_id)
+        try:
+            return publish_guide.share_with_org(connection, project_id, payload.connection_id,
+                                                shared=payload.shared, by=_actor(request))
+        except publish_guide.ShareRefused as error:
+            return _refused(error)
+
+
 @router.get("/v1/projects/{project_id}/local-folders")
 @permit(P.REPOSITORY_READ, scope=Scope.project(path="project_id"))
 def local_folders(project_id: str, q: Optional[str] = None) -> dict[str, Any]:

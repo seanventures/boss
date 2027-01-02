@@ -254,19 +254,25 @@ def _row(**k):
     return {**base, **k}
 
 
-def test_another_projects_token_is_used_only_by_its_owner_or_when_shared():
+def test_another_projects_token_is_used_only_when_shared_on_purpose():
+    """First-run blocker (2027-01): the owner picker offered "Will create as <user> (access
+    token from project HelpDesk dry run)" for a new project — the acting person's own token of
+    ANOTHER project — and the publish refused. Another project's token is a candidate only when
+    it was explicitly shared with the organisation (publish_guide.share_with_org, audited)."""
     from boss_engine.services import repo_creation
 
     rows = [_row(id="own", project_id="fxquote", created_by="usr_teammate"),
             _row(id="private"),                                   # a teammate's, not shared
-            _row(id="mine", created_by="usr_me"),                 # the acting person's own
+            _row(id="mine", created_by="usr_me"),                 # the acting person's own, not shared
             _row(id="shared", shared=True)]                       # shared with the org
     got = {r["id"]: r for r in repo_creation._connection_rows(_Rows(rows), "fxquote", "usr_me")}
-    assert set(got) == {"own", "mine", "shared"}, "a teammate's private token is never borrowed"
-    assert got["own"]["visible"] and got["mine"]["visible"]
+    assert set(got) == {"own", "shared"}, "another project's token is never borrowed unless shared"
+    assert got["own"]["visible"]
     assert not got["shared"]["visible"]
     assert repo_creation.token_label(got["shared"]) == "a token from another project"
-    assert repo_creation.token_label(got["mine"]) == "teammate (access token from project Teammate's app)"
+    mine_shared = repo_creation._connection_rows(_Rows([_row(id="mine", created_by="usr_me", shared=True)]),
+                                                 "fxquote", "usr_me")
+    assert repo_creation.token_label(mine_shared[0]) == "teammate (access token from project Teammate's app)"
     member = repo_creation._connection_rows(_Rows([_row(id="shared", shared=True, actor_member=True)]),
                                             "fxquote", "usr_me")
     assert member[0]["visible"], "a member of that project may read whose token it is"
