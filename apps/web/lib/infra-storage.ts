@@ -615,7 +615,16 @@ export const incidentMarkdownUrl = (id: string) => `/v1/infra/storage/incidents/
 export const summaryUrl = (projectId: string, hostId?: string | null) => `/v1/infra/storage/summary${qs({ project_id: projectId, host_id: hostId })}`;
 export const decisionUrl = (projectId: string, id: string) => `/v1/decisions/${encodeURIComponent(id)}${qs({ project_id: projectId })}`;
 
-export const INCIDENT_POLL_MS = 10_000;
+/** The strip's read while the event stream is down (console perf audit 2027-01-01: it was every
+ *  10 s on every page). With the stream up, an incident's own events (storage.*, infra.*) ask at
+ *  once and INCIDENT_SAFETY_MS catches one raised in another project (incidents are install-wide). */
+export const INCIDENT_POLL_MS = 30_000;
+export const INCIDENT_SAFETY_MS = 60_000;
+const INCIDENT_EVENT = /^(storage\.|infra\.)/;
+const INCIDENT_LIVE = {
+  sources: ["event"] as const, safetyMs: INCIDENT_SAFETY_MS,
+  match: (row: { event_type?: string }) => INCIDENT_EVENT.test(String(row.event_type ?? "")),
+};
 export const SUMMARY_POLL_MS = 60_000;
 
 /** Where the incident's report lives in the console (Govern › Infrastructure). */
@@ -650,7 +659,8 @@ export function useInfraIncident(projectId: string | null): IncidentState {
 function usePolledIncident(projectId: string | null): IncidentState {
   const demo = useDemoMode();
   const [tick, setTick] = useState(0);
-  const polled = usePolled(projectId && !demo ? currentIncidentUrl(projectId) : null, parseCurrent, () => INCIDENT_POLL_MS);
+  const polled = usePolled(projectId && !demo ? currentIncidentUrl(projectId) : null, parseCurrent, () => INCIDENT_POLL_MS,
+                           undefined, typeof window !== "undefined" && typeof window.EventSource === "function" ? INCIDENT_LIVE : null);
   const [local, setLocal] = useState<CurrentIncidents | null>(null);
   useEffect(() => { if (demo) setLocal(demoIncident(demo, tick)); }, [demo, tick]);
   // Sample mode "cleans" a little every 10 s so the card visibly moves.

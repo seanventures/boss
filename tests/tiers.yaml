@@ -604,6 +604,10 @@ P1:
     # approve-pins-version, and a turn run by a second instance read back by the first
     - apps/api/tests/test_a_prd_is_discussed_redrafted_and_approved_by_version.py
   web:
+    # The top bar on an idle page reads at most 10 times a minute, nothing while hidden; the key
+    # pages paint their shell before their feeds (perf audit 2027-01-01)
+    - apps/web/tests/an-idle-page-polls-within-its-budget.test.tsx
+    - apps/web/tests/every-key-page-paints-its-shell-before-its-feeds.test.tsx
     # Connect Claude: paste your token — masked field, states, works at 375/768/1280 px
     - apps/web/tests/a-claude-token-is-pasted-once-and-never-shown.test.tsx
     # The build chat on the running-build screen: thinking…, the answer's files into the code

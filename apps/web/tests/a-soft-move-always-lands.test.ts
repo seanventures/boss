@@ -113,7 +113,9 @@ describe("the watchdog's rule (#519 measured: both page loads at 20 s, no re-pus
 
 describe("the kept-areas rule stays true to the page", () => {
   const page = readFileSync(join(__dirname, "../app/page.tsx"), "utf8");
-  const beforeRender = page.slice(0, page.indexOf("loadedAreas={[...loadedAreas]}"));
+  // What the server render reads: everything before the areas' JSX (inside the streamed
+  // `Areas`, page.tsx returns its JSX after the feed wave; the shell's JSX comes last).
+  const beforeRender = page.slice(0, page.indexOf("  return (\n      <>\n      <AreaFrame>"));
 
   it("names every area whose server render reads as server-fed, and no other", () => {
     const reading = new Set<string>();

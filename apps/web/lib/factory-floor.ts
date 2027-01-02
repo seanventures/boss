@@ -271,6 +271,9 @@ export type PolledLive<T> = {
   match?: (row: LiveRow) => boolean;
   /** The answer with this row folded in, or null when the row needs a read to show. */
   apply?: (data: T, row: LiveRow) => T | null;
+  /** With the stream up, still read this often (ms): for a change that emits no event in the
+   *  stream's project (an install-wide one). Omitted: no timer while the stream is up. */
+  safetyMs?: number;
 };
 
 /** Rows arriving within this window are one read. */
@@ -345,8 +348,9 @@ export function usePolled<T>(url: string | null, parse: (w: unknown) => T,
     const hub = liveKey ? liveHub() : null;
     let streamUp = hub ? hub.connected() : false;
     // Live and up: no timer at all. Live and down: the slow fallback.
+    const safety = liveOpts.current?.safetyMs ?? null;
     const nextWait = (ms: number): number | null =>
-      (hub ? (streamUp ? null : Math.max(ms, LIVE_FALLBACK_MS)) : ms);
+      (hub ? (streamUp ? safety : Math.max(ms, LIVE_FALLBACK_MS)) : ms);
 
     const tick = async (mine: number) => {
       if (stopped || mine !== gen) return;
@@ -415,7 +419,7 @@ export function usePolled<T>(url: string | null, parse: (w: unknown) => T,
         streamUp = up;
         // Down: the fallback poll starts now. Up: the next answer schedules no timer.
         if (!up) restart();
-        else if (timer) { clearTimeout(timer); timer = null; }
+        else if (timer && safety === null) { clearTimeout(timer); timer = null; }
       },
     }) : () => {};
     const onVis = () => restart();

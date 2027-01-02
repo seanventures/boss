@@ -174,7 +174,8 @@ export function ProjectStrip({ projectId, area, chip = false }: { projectId: str
   // Thirty seconds is slow enough to be free and fast enough that a gate does not sit unseen.
   useEffect(() => {
     if (!projectId) return;
-    const timer = setInterval(() => { void load("refresh"); }, 30_000);
+    // A hidden tab asks for nothing (console perf audit 2027-01-01); coming back asks at once.
+    const timer = setInterval(() => { if (!document.hidden) void load("refresh"); }, 30_000);
     // Coming back to the tab is the moment the answer is most likely to be stale, and the
     // moment somebody is actually looking at it.
     const onVisible = () => { if (!document.hidden) void load("refresh"); };

@@ -169,6 +169,7 @@ import { fetchSandboxFeed } from "../lib/sandboxes";
 import { SandboxesHome } from "./sandboxes-ui";
 import { AreaLink } from "./area-link";
 import { Suspense } from "react";
+import { AreaStreaming } from "./area-streaming";
 import { AreaFrame } from "./area-frame";
 import { fetchOrgs } from "../lib/orgs";
 import { OrgGate, OrgReconnect } from "./org-gate";
@@ -753,6 +754,33 @@ export default async function HomePage({ searchParams }: HomePageProps) {
     fetchCommandCenterApps(activeProjectId, needs("overview")),
   ] as const);
 
+  // THE SHELL'S OWN READS (console perf audit 2027-01-01): the rail, the top bar and who is
+  // acting need these five and nothing else, so they start here and the shell paints as soon
+  // as they answer. Each still holds its position in the feed wave below (same promise).
+  const statusP = fetchStatus(activeProjectId);
+  const deadlettersP = fetchDeadletterFeed(activeProjectId);
+  const membersP = fetchMemberFeed(activeProjectId);
+  const orgMembersP = fetchOrgMemberFeed(activeOrgId, activeProjectId, requestedActorId ?? "ceo", needs("org"));
+  const [shellStatus, shellDeadletters, shellMembers, shellOrgMembers, shellProjects, shellSetup] =
+    await Promise.all([statusP, deadlettersP, membersP, orgMembersP, projectsP, setupSummaryP]);
+  const shellActorOptions = [
+    ...shellMembers.items.map((member) => member.memberId),
+    ...shellOrgMembers.items.map((member) => member.memberId),
+  ];
+  const shellActorId = requestedActorId && shellActorOptions.includes(requestedActorId)
+    ? requestedActorId
+    : shellActorOptions.includes("executive_console") ? "executive_console"
+      : shellActorOptions[0] ?? "executive_console";
+  const shellActor = [...shellMembers.items, ...shellOrgMembers.items].find((m) => m.memberId === shellActorId);
+  const shellProject = shellProjects.items.find((project) => project.id === activeProjectId);
+  const editionId = process.env.BOSS_EDITION ?? "community";
+
+  // EVERY AREA STREAMS (console perf audit 2027-01-01). Projects, the project page, the build
+  // page, Approvals and Code Tasks waited for the whole feed wave, the slowest feed of it,
+  // before the shell drew at all. The areas are this async component inside a Suspense
+  // boundary: the shell (rail, top bar, project switcher) is on screen and usable while the
+  // area's feeds land, and the area's place shows a skeleton (AreaStreaming).
+  const Areas = async () => {
   const [workforceData, orgChartData] = await Promise.all([workforceP, orgChartP]);
 
   // GOVERN READS ITS OWN DATA (app/govern: one GET /v1/govern, then one per tab opened), so
@@ -842,7 +870,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
     workOrchestrationFeed,
   ] =
     await Promise.all([
-      fetchStatus(activeProjectId),
+      statusP,
       // EACH FEED BELOW IS READ ONLY INSIDE THE AREAS ITS `needs` NAMES (one-area-per-fetch.test.ts
       // keeps the map): the Factory render asked for twenty of them it never drew.
       gate(needs("work", "decisions"), () => fetchDecisionFeed(activeProjectId),
@@ -857,7 +885,7 @@ export default async function HomePage({ searchParams }: HomePageProps) {
            () => emptyActivityFeed(NOT_REQUESTED, activeProjectId)),
       fetchHealthSnapshotFeed(activeProjectId, needs("ops")),
       fetchOpsQueueFeed(activeProjectId, 8, needs("ops", "work")),
-      fetchDeadletterFeed(activeProjectId),
+      deadlettersP,
       gate(needs("org"), () => fetchPackFeed(activeProjectId),
            () => emptyPackFeed(NOT_REQUESTED, activeProjectId)),
       gate(needs("decisions", "meetings", "org"), () => fetchRoleFeed(activeProjectId),
@@ -885,13 +913,8 @@ export default async function HomePage({ searchParams }: HomePageProps) {
       fetchOutboxFeed(activeProjectId, 8, needs("comms")),
       gate(needs("comms", "decisions"), () => fetchInboxFeed(activeProjectId),
            () => emptyInboxFeed(NOT_REQUESTED, activeProjectId)),
-      fetchMemberFeed(activeProjectId),
-      fetchOrgMemberFeed(
-        activeOrgId,
-        activeProjectId,
-        requestedActorId ?? "ceo",
-        needs("org"),
-      ),
+      membersP,
+      orgMembersP,
       fetchMetatronQuery(
         metatronQuestion,
         metatronTaskId,
@@ -996,47 +1019,8 @@ export default async function HomePage({ searchParams }: HomePageProps) {
   const ccVerifiedToday = receipts.items.filter(
     (receipt) => Date.now() - Date.parse(receipt.createdAt) < 86_400_000,
   ).length;
-  const editionId = process.env.BOSS_EDITION ?? "community";
   return (
-    <ConsoleShell
-      status={{
-        // Online when the API answered at all: a refused status read is not an outage (lib/status).
-        apiReachable: controlPlaneOnline(status),
-        budgetState: status.budgetState,
-        deadletters: deadletterCount,
-        pendingDecisions: status.pendingDecisions,
-        setup: setupSummary?.badge ?? null,
-        getStarted: setupSummary?.get_started ?? false,
-        // Read here, on the server, because this is the URL the page's fetches actually use.
-        controlPlane: API_URL,
-      }}
-      scope={{
-        project: activeProject?.name ?? activeProjectId,
-        actor: activeActor?.displayName ?? activeActorId,
-        // The header shows names; anything that CALLS the API needs ids. The agent dock was
-        // handed the display name ("BOSS dogfood bootstrap") and every request came back
-        // "project not found", a label and an identifier are not interchangeable just
-        // because both are strings.
-        projectId: activeProjectId,
-        actorId: activeActorId,
-      }}
-      org={{ id: activeOrgId, name: activeOrgName }}
-      projects={{
-        items: projects.items.filter((p) => p.orgId === activeOrgId).map((p) => ({ id: p.id, name: p.name, type: p.projectType })),
-        homeId: selectedOrg.project_id,
-      }}
-      editionId={editionId}
-      initialArea={initialArea}
-      // Sign out only means something when the console has a password; without one the button
-      // led to a sign-in page that could only say authentication is not configured.
-      signOutAvailable={!networkTrustedConsole()}
-      identity={{ me: identity.me, org: identity.org, project: identity.project, stub: identityStubEnabled(), unavailable: identityUnavailable }}
-      loadedAreas={[...loadedAreas]}
-      renderedAreas={[...loadedAreas].filter((a) => fullAreas.has(a))}
-      keptScope={keptScope}
-      // Fresh on every render: the shell's signal that a refresh landed (ConsoleShell).
-      renderToken={`${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`}
-    >
+      <>
       <AreaFrame>
         {resolvedOwnerId ? (
           <OwnerSwitchBanner
@@ -3706,6 +3690,53 @@ export default async function HomePage({ searchParams }: HomePageProps) {
         </section>
         ) : null}</KeptArea>
       </AreaFrame>
+      </>
+  );
+  };
+
+  return (
+    <ConsoleShell
+      status={{
+        // Online when the API answered at all: a refused status read is not an outage (lib/status).
+        apiReachable: controlPlaneOnline(shellStatus),
+        budgetState: shellStatus.budgetState,
+        deadletters: shellDeadletters.items.length,
+        pendingDecisions: shellStatus.pendingDecisions,
+        setup: shellSetup?.badge ?? null,
+        getStarted: shellSetup?.get_started ?? false,
+        // Read here, on the server, because this is the URL the page's fetches actually use.
+        controlPlane: API_URL,
+      }}
+      scope={{
+        project: shellProject?.name ?? activeProjectId,
+        actor: shellActor?.displayName ?? shellActorId,
+        // The header shows names; anything that CALLS the API needs ids. The agent dock was
+        // handed the display name ("BOSS dogfood bootstrap") and every request came back
+        // "project not found", a label and an identifier are not interchangeable just
+        // because both are strings.
+        projectId: activeProjectId,
+        actorId: shellActorId,
+      }}
+      org={{ id: activeOrgId, name: activeOrgName }}
+      projects={{
+        items: shellProjects.items.filter((p) => p.orgId === activeOrgId).map((p) => ({ id: p.id, name: p.name, type: p.projectType })),
+        homeId: selectedOrg.project_id,
+      }}
+      editionId={editionId}
+      initialArea={initialArea}
+      // Sign out only means something when the console has a password; without one the button
+      // led to a sign-in page that could only say authentication is not configured.
+      signOutAvailable={!networkTrustedConsole()}
+      identity={{ me: identity.me, org: identity.org, project: identity.project, stub: identityStubEnabled(), unavailable: identityUnavailable }}
+      loadedAreas={[...loadedAreas]}
+      renderedAreas={[...loadedAreas].filter((a) => fullAreas.has(a))}
+      keptScope={keptScope}
+      // Fresh on every render: the shell's signal that a refresh landed (ConsoleShell).
+      renderToken={`${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`}
+    >
+      <Suspense fallback={<AreaStreaming area={initialArea ?? shownArea} />}>
+        <Areas />
+      </Suspense>
     </ConsoleShell>
   );
 }
