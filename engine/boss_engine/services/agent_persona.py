@@ -42,8 +42,12 @@ not a ban on writing "explains things like a good physics teacher".
 """
 from __future__ import annotations
 
+import copy
 import functools
+import json
 import re
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -625,6 +629,32 @@ def trusted_persona(persona: Any) -> dict[str, Any]:
     """
     if not isinstance(persona, dict):
         return {}
+    # THE SAME PERSONA IS LINTED ONCE (the lint is pure in the persona): every agent read lints
+    # every agent's persona, and making one project read them thousands of times (3 s of
+    # Create's seed on CI, first-run walk 2027-01-01).
+    try:
+        key = json.dumps(persona, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        return _trusted_persona(persona)
+    with _TRUSTED_LOCK:
+        if key in _TRUSTED:
+            _TRUSTED.move_to_end(key)
+            return copy.deepcopy(_TRUSTED[key])
+    out = _trusted_persona(persona)
+    with _TRUSTED_LOCK:
+        _TRUSTED[key] = copy.deepcopy(out)
+        while len(_TRUSTED) > _TRUSTED_CAP:
+            _TRUSTED.popitem(last=False)
+    return out
+
+
+#: Linted personas by their canonical JSON, newest last; at most _TRUSTED_CAP (LRU).
+_TRUSTED_CAP = 512
+_TRUSTED: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
+_TRUSTED_LOCK = threading.Lock()
+
+
+def _trusted_persona(persona: dict[str, Any]) -> dict[str, Any]:
     errors, _ = lint_persona(persona)
     if errors:
         return {k: v for k, v in persona.items() if k not in _PERSONA_TEXT_FIELDS}

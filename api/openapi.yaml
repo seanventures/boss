@@ -55262,6 +55262,35 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /v1/projects/seed/execute:
+    post:
+      summary: Project Seed Execute Endpoint
+      description: 'Worker-invoked: run one leased `project.seed` job here (bootstrap.execute_seed_job):
+        the
+
+        rest of a new project''s seed, after Create answered. Fenced by the lease.'
+      operationId: post_v1_projects_seed_execute_1cfaa1e0
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectSeedJobBody'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Project Seed Execute Endpoint V1 Projects Seed Execute Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /v1/code-tasks/{run_id}/cancel:
     post:
       summary: Code Task Cancel Endpoint
@@ -122209,6 +122238,23 @@ components:
       additionalProperties: true
       type: object
       title: ProjectRepoPutBody
+    ProjectSeedJobBody:
+      properties:
+        job_id:
+          type: string
+          title: Job Id
+        worker_id:
+          type: string
+          title: Worker Id
+        lease_token:
+          type: string
+          title: Lease Token
+      type: object
+      required:
+      - job_id
+      - worker_id
+      - lease_token
+      title: ProjectSeedJobBody
     ProjectSettingBody:
       properties:
         project_id:
@@ -135643,6 +135689,11 @@ components:
         type:
           type: string
           title: Error Type
+        input:
+          title: Input
+        ctx:
+          type: object
+          title: Context
       type: object
       required:
       - loc

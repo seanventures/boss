@@ -65,9 +65,12 @@ the workflow (`legacy_workflow_runner`). The same goes for a skill that calls an
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import copy
 import re
 from contextvars import ContextVar
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -333,8 +336,39 @@ def agent_keys(connection: Connection, project_id: str) -> list[str]:
     return [str(row["role_key"]) for row in _agent_rows(connection, project_id)]
 
 
+_READ_ONCE: "contextvars.ContextVar[Optional[dict[Any, Any]]]" = contextvars.ContextVar(
+    "boss_step_agents_read_once", default=None)
+
+
+@contextlib.contextmanager
+def agents_read_once() -> Iterator[None]:
+    """Inside it, `project_agents` reads each project's agents ONCE (per connection). For a
+    caller that publishes many workflows and changes no agent or grant meanwhile: the project
+    seed published ~50 workflows and each publish re-read and re-linted every agent (4.5 s of
+    Create's 8.9 s on CI, first-run walk 2027-01-01). Scoped to the block, never the process."""
+    if _READ_ONCE.get() is not None:
+        yield
+        return
+    token = _READ_ONCE.set({})
+    try:
+        yield
+    finally:
+        _READ_ONCE.reset(token)
+
+
 def project_agents(connection: Connection, project_id: str,
                    settings: Any = None) -> list[dict[str, Any]]:
+    memo = _READ_ONCE.get()
+    if memo is None:
+        return _project_agents(connection, project_id, settings)
+    key = (id(connection), project_id)
+    if key not in memo:
+        memo[key] = _project_agents(connection, project_id, settings)
+    return copy.deepcopy(memo[key])
+
+
+def _project_agents(connection: Connection, project_id: str,
+                    settings: Any = None) -> list[dict[str, Any]]:
     """Every agent this project has, with what it is for and what it holds.
 
     THE ROLES TABLE, NOT A CONSTANT. An agent made in Agent Studio is a `roles` row; the

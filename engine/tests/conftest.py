@@ -47,6 +47,8 @@ os.environ.setdefault("BOSS_REQUIRE_API_AUTH", "false")
 # The suite runs as a development install (a laptop). Unset, BOSS would read its public URL from
 # the database (production.resolve_install); the resolver tests unset this where they test that.
 os.environ.setdefault("BOSS_INSTALL_TIER", "dev")
+# A project made in a test is seeded whole (no worker runs the `project.seed` job here).
+os.environ.setdefault("BOSS_PROJECT_SEED_IN_BACKGROUND", "0")
 
 # A code task's build database arrives as a plain postgresql:// URL (build-services serves every
 # language, and node/psql want that form). SQLAlchemy reads that scheme as psycopg2, which BOSS

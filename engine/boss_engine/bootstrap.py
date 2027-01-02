@@ -179,6 +179,7 @@ def seed_project_defaults(
     specpack,
     actor="bootstrap",
     budget_policy_id=None,
+    later=False,
 ):
     """Seed the COMMON per-project defaults every org/project gets: a budget
     policy, default members, the core pack + default agent modules, entitlement
@@ -187,13 +188,122 @@ def seed_project_defaults(
 
     EVERY AGENT IT TOUCHES IS SEALED ONCE, at the end (agent_identity.sealing_once): a role
     installed and then given eight skills and two MCP servers is v1, not v11.
+
+    `later=True` seeds what a first run needs NOW and leaves the rest (LATER_PARTS) to
+    `seed_project_later`, run by the `project.seed` job: Create and start waited 8.9 s on CI
+    (minutes on a loaded laptop) for 33 governance workflows, the Agent Studio catalog and the
+    connector MCP grants nobody needs in the first minute (first-run walk 2027-01-01).
     """
     from .services.agent_identity import sealing_once
 
     with sealing_once():
         _seed_project_defaults(
             connection, settings, project_id, entitlements=entitlements, members=members,
-            specpack=specpack, actor=actor, budget_policy_id=budget_policy_id)
+            specpack=specpack, actor=actor, budget_policy_id=budget_policy_id, later=later)
+
+
+#: What `seed_project_later` seeds (and `seed_project_defaults(later=True)` leaves to it): the
+#: connector catalog and the MCP servers the roles name, the shipped cast's grants again (now that
+#: those servers exist), the spec pack's governance workflows, the Agent Studio catalog and the
+#: agents' templates. Each is idempotent, so running it twice changes nothing.
+LATER_PARTS = ("connectors", "role_mcp", "shipped_cast", "specpack_workflows", "agent_studio",
+               "agent_templates")
+
+
+def seed_project_later(connection, settings, project_id, *, specpack=None, actor="bootstrap"):
+    """The rest of a project's seed (LATER_PARTS), run by the `project.seed` job after Create
+    answered. Idempotent; sealed once like the seed itself."""
+    from .services.agent_identity import sealing_once
+
+    specpack = specpack or SpecPackService(settings)
+    with sealing_once():
+        _seed_connected(connection, settings, project_id, actor=actor)
+        _seed_shipped_cast(connection, settings, project_id, specpack=specpack, actor=actor)
+        _seed_catalogues(connection, settings, project_id, actor=actor)
+    return {"project_id": project_id, "seeded": list(LATER_PARTS)}
+
+
+def execute_seed_job(engine, settings, *, job_id, worker_id, lease_token):
+    """The worker's leased `project.seed` job, run here: seed_project_later for its project, in
+    one transaction. {status: succeeded|failed, retry}; a project that is gone is done."""
+    from .services.jobs import JobLeaseService, LeaseNotFoundError
+
+    with engine.begin() as connection:
+        try:
+            job = JobLeaseService(settings).require_active_lease(connection, worker_id, job_id,
+                                                                 lease_token)
+        except LeaseNotFoundError as exc:
+            return {"status": "failed", "retry": False, "error": f"lease: {exc}"}
+    project_id = str(job.get("project_id") or "")
+    try:
+        with engine.begin() as connection:
+            if connection.execute(text("SELECT 1 FROM projects WHERE id = :p"),
+                                  {"p": project_id}).first() is None:
+                return {"status": "succeeded", "project_id": project_id, "seeded": []}
+            done = seed_project_later(connection, settings, project_id, actor="boss")
+            emit_event(connection, project_id, "project.seed_finished", "boss", "project",
+                       project_id, {"parts": list(LATER_PARTS)})
+        return {"status": "succeeded", **done}
+    except Exception as error:  # noqa: BLE001 — the queue retries; the project works meanwhile
+        _log.warning("project seed: job %s failed", job_id, exc_info=True)
+        return {"status": "failed", "retry": True, "error": str(error)[:300]}
+
+
+def _seed_connected(connection, settings, project_id, *, actor):
+    # THE CONNECTOR CATALOG (BOSSAPP-849): a project made after boot gets the definitions now,
+    # not at the next restart. Idempotent; its own savepoints.
+    try:
+        from .services.connector_catalog import sync_project as sync_connectors
+
+        sync_connectors(connection, settings, project_id, actor=actor)
+    except Exception:  # noqa: BLE001 — a fresh project must still come up
+        _log.warning("connector_catalog_sync_failed", exc_info=True)
+    # AND THE MCP SERVERS THEIR ROLES NAME (permissions.mcp_servers), now that the built-in
+    # servers exist. The seed's half of the MCP grant: additive, and a server an operator took
+    # off an agent stays off (agents.sync_role_mcp asks seed_exclusions).
+    from .services.agents import sync_role_mcp
+
+    try:
+        with connection.begin_nested():
+            sync_role_mcp(connection, project_id=project_id, actor=actor)
+    except Exception:  # noqa: BLE001 — a fresh project must still come up
+        _log.warning("role_mcp_sync_failed", exc_info=True)
+
+
+def _seed_shipped_cast(connection, settings, project_id, *, specpack, actor):
+    # THE WHOLE SHIPPED CAST, AND EVERY AGENT IS SOMEBODY: the archetypes and any role of a
+    # baked pack this project has that the core install did not cover, their grants, and an
+    # agt_ id, a birth and a version for any role that predates Agent World. The same function
+    # the API runs on every boot for every project (shipped_cast.sync_project; idempotent).
+    from .services.shipped_cast import sync_project as sync_shipped_cast
+
+    try:
+        with connection.begin_nested():
+            sync_shipped_cast(connection, settings, project_id, specpack=specpack, actor=actor)
+    except Exception:  # noqa: BLE001
+        _log.warning("shipped_cast_sync_failed", exc_info=True)
+
+
+def _seed_catalogues(connection, settings, project_id, *, actor):
+    from .services.step_agents import agents_read_once
+
+    with agents_read_once():
+        seed_specpack_workflows(
+            connection,
+            project_id=project_id,
+            workflow_root=settings.specpack_root / "workflows",
+            actor=actor,
+        )
+    AgentStudioService(settings).seed_catalog(connection, project_id, actor)
+    # EVERY AGENT KNOWS ITS TEMPLATE (BOSSAPP-1564): the rule's pass, no spend; the decision
+    # model settles the ambiguous ones at boot (agent_templates.decide_all).
+    try:
+        from .services import agent_templates
+
+        with connection.begin_nested():
+            agent_templates.map_agents(connection, settings, project_id, actor=actor)
+    except Exception:  # noqa: BLE001 — a fresh project must still come up
+        _log.warning("agent_template_mapping_failed", exc_info=True)
 
 
 def _seed_project_defaults(
@@ -206,6 +316,7 @@ def _seed_project_defaults(
     specpack,
     actor="bootstrap",
     budget_policy_id=None,
+    later=False,
 ):
     bp_id = budget_policy_id or f"bp_{project_id}"
     connection.execute(
@@ -241,9 +352,13 @@ def _seed_project_defaults(
     # project; doing it HERE means any project that is ever seeded gets it, rather than only
     # the one the container was told about.
     try:
+        from .services.step_agents import agents_read_once
         from .services.workflow_catalogue import seed as seed_workflows
 
-        seed_workflows(connection, project_id, actor=actor)
+        # ONE READ OF THE PROJECT'S AGENTS for every workflow it publishes (nothing here changes
+        # an agent or a grant): each publish re-read and re-linted them all.
+        with agents_read_once():
+            seed_workflows(connection, project_id, actor=actor)
     except Exception as exc:  # noqa: BLE001 — a project must still be created without it
         _log.warning("delivery catalogue not seeded for %s: %s", project_id, exc)
     diagnostics = []
@@ -317,53 +432,13 @@ def _seed_project_defaults(
             # tier, and one they removed stays removed. See ensure_mcp_server.
             respect_operator=True, _seed=True,
         )
-    # THE CONNECTOR CATALOG (BOSSAPP-849): a project made after boot gets the definitions now,
-    # not at the next restart. Idempotent; its own savepoints.
-    try:
-        from .services.connector_catalog import sync_project as sync_connectors
-
-        sync_connectors(connection, settings, project_id, actor=actor)
-    except Exception:  # noqa: BLE001 — a fresh project must still come up
-        _log.warning("connector_catalog_sync_failed", exc_info=True)
-    # AND THE MCP SERVERS THEIR ROLES NAME (permissions.mcp_servers), now that the built-in
-    # servers exist. The seed's half of the MCP grant: additive, and a server an operator took
-    # off an agent stays off (agents.sync_role_mcp asks seed_exclusions).
-    from .services.agents import sync_role_mcp
-
-    try:
-        with connection.begin_nested():
-            sync_role_mcp(connection, project_id=project_id, actor=actor)
-    except Exception:  # noqa: BLE001 — a fresh project must still come up
-        _log.warning("role_mcp_sync_failed", exc_info=True)
-    # THE WHOLE SHIPPED CAST, AND EVERY AGENT IS SOMEBODY: the archetypes and any role of a
-    # baked pack this project has that the core install did not cover, their grants, and an
-    # agt_ id, a birth and a version for any role that predates Agent World. The same function
-    # the API runs on every boot for every project (shipped_cast.sync_project; idempotent).
-    from .services.shipped_cast import sync_project as sync_shipped_cast
-
-    try:
-        with connection.begin_nested():
-            sync_shipped_cast(connection, settings, project_id, specpack=specpack, actor=actor)
-    except Exception:  # noqa: BLE001
-        _log.warning("shipped_cast_sync_failed", exc_info=True)
+    if not later:
+        _seed_connected(connection, settings, project_id, actor=actor)
+    _seed_shipped_cast(connection, settings, project_id, specpack=specpack, actor=actor)
     seed_default_event_subscriptions(connection, project_id)
     FeatureCatalog(settings).seed_from_traceability(connection, project_id)
-    seed_specpack_workflows(
-        connection,
-        project_id=project_id,
-        workflow_root=settings.specpack_root / "workflows",
-        actor=actor,
-    )
-    AgentStudioService(settings).seed_catalog(connection, project_id, actor)
-    # EVERY AGENT KNOWS ITS TEMPLATE (BOSSAPP-1564): the rule's pass, no spend; the decision
-    # model settles the ambiguous ones at boot (agent_templates.decide_all).
-    try:
-        from .services import agent_templates
-
-        with connection.begin_nested():
-            agent_templates.map_agents(connection, settings, project_id, actor=actor)
-    except Exception:  # noqa: BLE001 — a fresh project must still come up
-        _log.warning("agent_template_mapping_failed", exc_info=True)
+    if not later:
+        _seed_catalogues(connection, settings, project_id, actor=actor)
     WorkOrchestrationService(settings).seed_defaults(connection, project_id, actor)
     a2a = A2AService(settings)
     for channel in (
@@ -520,9 +595,14 @@ def project_type_for(value, *, internal: bool = False) -> str:
     return chosen
 
 
+#: The job that finishes a new project's seed (seed_project_later), leased by the worker and run
+#: in the API (POST /v1/projects/seed/execute).
+PROJECT_SEED_JOB = "project.seed"
+
+
 def create_project(connection, settings, *, org_id, name, slug=None, description=None,
                    actor="boss", entitlements, members, specpack, project_type=None,
-                   internal_type: bool = False):
+                   internal_type: bool = False, background: bool | None = None):
     """A new project in an existing org, SEEDED EXACTLY LIKE THE DEFAULT ONE: the same
     `seed_project_defaults` that bootstrap runs for `boss-dogfood` and onboarding runs for a new
     org (budget policy, members, packs and agents, skills and their grants, MCP servers and their
@@ -566,10 +646,21 @@ def create_project(connection, settings, *, org_id, name, slug=None, description
         "VALUES (:id, :ws, :name, :slug, :description, :kind)"),
         {"id": project_slug, "ws": workspace_id, "name": name, "slug": project_slug,
          "description": description, "kind": kind})
+    # WHAT A FIRST RUN NEEDS NOW, THE REST IN THE BACKGROUND (`project_seed_in_background`): the
+    # `project.seed` job runs seed_project_later; it is queued in this transaction, so it exists
+    # exactly when the project does. `background=False` seeds everything here.
+    later = bool(getattr(settings, "project_seed_in_background", False)) if background is None \
+        else bool(background)
     seed_project_defaults(
         connection, settings, project_slug,
-        entitlements=entitlements, members=members, specpack=specpack, actor=actor,
+        entitlements=entitlements, members=members, specpack=specpack, actor=actor, later=later,
     )
+    if later:
+        from .services.jobs import enqueue_job
+
+        enqueue_job(connection, project_slug, PROJECT_SEED_JOB, {"project_id": project_slug},
+                    priority=10, dedupe_key=f"{PROJECT_SEED_JOB}:{project_slug}",
+                    role_key=None)
     # THE ORG'S MODELS FROM THE FIRST MINUTE (org_models): its connections are mirrored into
     # the new project; the model choices are read from the org already.
     from .services import org_models
@@ -587,7 +678,7 @@ def create_project(connection, settings, *, org_id, name, slug=None, description
         pass
     return {"project_id": project_slug, "workspace_id": workspace_id, "org_id": org_id,
             "name": name, "slug": project_slug, "description": description,
-            "project_type": kind}
+            "project_type": kind, "seed": "background" if later else "done"}
 
 
 def seed() -> None:

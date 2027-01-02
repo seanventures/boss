@@ -33871,6 +33871,28 @@ def workflow_staffing_execute_endpoint(payload: StaffingJobBody) -> dict:
                                          lease_token=payload.lease_token)
 
 
+class ProjectSeedJobBody(BaseModel):
+    job_id: str
+    worker_id: str
+    lease_token: str
+
+
+@app.post("/v1/projects/seed/execute")
+@permit(P.WORKER_LEASE)
+def project_seed_execute_endpoint(payload: ProjectSeedJobBody) -> dict:
+    """Worker-invoked: run one leased `project.seed` job here (bootstrap.execute_seed_job): the
+    rest of a new project's seed, after Create answered. Fenced by the lease."""
+    from boss_engine import bootstrap as _bootstrap
+
+    require_worker_principal()
+    if not database_is_reachable(engine):
+        raise HTTPException(status_code=503, detail="Postgres is not reachable.")
+    with background():
+        return _bootstrap.execute_seed_job(engine, get_settings(), job_id=payload.job_id,
+                                           worker_id=payload.worker_id,
+                                           lease_token=payload.lease_token)
+
+
 class CodeTaskCancelBody(BaseModel):
     actor: str
     reason: str = ""
