@@ -1919,15 +1919,26 @@ async def _lifespan(_: FastAPI, held: list):
         raise RuntimeError(f"invalid execution-substrate configuration: {exc}") from exc
     # On a laptop nothing else supervises the worker, and its absence is invisible: the console
     # looks healthy while the queue silently fills and meetings stall out ten minutes later.
+    # THE LOOPS RUN IN THE SCHEDULER PROCESS (perf/loops-off-api): under apps/api/serve.py this
+    # process is an API worker (BOSS_PROCESS_ROLE=api-worker) and keeps only its own process care
+    # (background_loops.CARE); serve.py's scheduler process runs every install-wide loop. Started
+    # any other way (no role) it runs both, as before.
+    from boss_engine.services.background_loops import runs_shared_loops as _runs_shared_loops
+
+    _shared_loops = _runs_shared_loops()
+    if not _shared_loops:
+        print("[lifespan] background loops: in the scheduler process (this is an API worker)")
     try:
-        from .local_supervisor import start as start_local_supervisor
-        start_local_supervisor()
+        if _shared_loops:
+            from .local_supervisor import start as start_local_supervisor
+            start_local_supervisor()
     except Exception as exc:  # noqa: BLE001 — never block startup on supervision
         print(f"[lifespan] local supervisor not started: {exc}")
     try:
         # Ownership ledger, Stop-kills watch, reaper and system doctor (stability spec §4).
         from boss_engine.services.system_threads import start_all as _start_system_threads
-        print(f"[lifespan] system threads: {_start_system_threads(engine, settings)}")
+        print(f"[lifespan] system threads: "
+              f"{_start_system_threads(engine, settings, shared=_shared_loops)}")
     except Exception as exc:  # noqa: BLE001 — never block startup on host care
         print(f"[lifespan] system threads not started: {exc}")
     _warm_read_paths()
@@ -2001,7 +2012,8 @@ async def _lifespan(_: FastAPI, held: list):
         _rekeyed = _identity_maintenance.rekey_at_boot(engine)   # N4: at boot only, never on a timer
         if _rekeyed:
             print(f"[identity] audit chain: {_rekeyed} rows from before the keyed chain re-keyed")
-        _identity_maintenance.start(engine)
+        if _shared_loops:
+            _identity_maintenance.start(engine)
     except (_identity_vault.BootRefused, _identity_signing_keys.SigningKeysMissing) as exc:
         print(f"[identity] REFUSING TO START: {exc}. Restore the master key file (or BOSS_MASTER_KEY) "
               "this vault was written with; BOSS never serves with a vault it cannot open.", flush=True)
@@ -2042,7 +2054,7 @@ async def _lifespan(_: FastAPI, held: list):
     try:
         from boss_engine.services import workflow_advancer as _workflow_advancer
 
-        if _workflow_advancer.start_for_api(engine, begin_with=begin) is not None:
+        if _shared_loops and _workflow_advancer.start_for_api(engine, begin_with=begin) is not None:
             print("[lifespan] workflow advancer started (runs advance on events)")
     except Exception as exc:  # noqa: BLE001 — the worker's tick still moves every run
         print(f"[lifespan] workflow advancer not started: {type(exc).__name__}: {exc}")
@@ -2064,7 +2076,10 @@ async def _lifespan(_: FastAPI, held: list):
     try:
         import asyncio as _asyncio
 
-        _claim_link_task = _asyncio.create_task(_keep_claim_link_announced())
+        # An API worker announces once at boot; the scheduler process keeps it announced.
+        _claim_link_task = _asyncio.create_task(
+            _keep_claim_link_announced() if _shared_loops
+            else _asyncio.to_thread(announce_claim_link_once))
     except Exception as exc:  # noqa: BLE001
         print(f"[identity] claim link not scheduled: {type(exc).__name__}")
     # The boot is done: the next API worker process may run its own.

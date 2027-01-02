@@ -1,4 +1,9 @@
-"""The threads that keep the host healthy, started once by the API (stability spec §4).
+"""The threads that keep the host healthy (stability spec §4).
+
+WHERE (perf/loops-off-api, background_loops.py): an API worker process starts only its own
+process care (the heartbeat, the Stop watch, its own children, memory and clock, the drain); the
+API's scheduler process (apps/api/scheduler.py, beside the workers in the same container) starts
+everything below, once, each still under its DB lease. Started with no role, a process runs both.
 
 They run in the API because that is where builds run: the worker's loop blocks for the whole of
 a job and is blind while one runs, which is exactly when the host needs watching.
@@ -29,12 +34,20 @@ Health screen lists them in one place.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Optional
 
 _log = logging.getLogger("boss.system_threads")
 
 
-def start_all(engine: Any, settings: Any) -> dict[str, bool]:
+def start_all(engine: Any, settings: Any, *, shared: Optional[bool] = None) -> dict[str, bool]:
+    """Start this process's system threads. Process care always (background_loops.CARE: its
+    heartbeat, Stop watch, own children, clock, memory, drain); the install-wide loops only when
+    `shared` (default: background_loops.runs_shared_loops(), False in an API worker process,
+    whose scheduler process runs them; perf/loops-off-api)."""
+    if shared is None:
+        from .background_loops import runs_shared_loops
+
+        shared = runs_shared_loops()
     started: dict[str, bool] = {}
     try:
         # FIRST: this process says it is alive (api_processes), so the jobs below that ask "is
@@ -63,16 +76,17 @@ def start_all(engine: Any, settings: Any) -> dict[str, bool]:
     except Exception:  # noqa: BLE001
         _log.warning("stop watch not started", exc_info=True)
         started["stop_watch"] = False
-    try:
-        # A Metatron turn nobody will finish (its runner's process died, its tool wait ran out)
-        # is ended by one process, by lease (metatron_turns.start_sweeper, BOSSAPP-1642).
-        from . import metatron_turns
+    if shared:
+        try:
+            # A Metatron turn nobody will finish (its runner's process died, its tool wait ran out)
+            # is ended by one process, by lease (metatron_turns.start_sweeper, BOSSAPP-1642).
+            from . import metatron_turns
 
-        metatron_turns.start_sweeper(engine)
-        started["metatron_turn_sweep"] = True
-    except Exception:  # noqa: BLE001
-        _log.warning("metatron turn sweep not started", exc_info=True)
-        started["metatron_turn_sweep"] = False
+            metatron_turns.start_sweeper(engine)
+            started["metatron_turn_sweep"] = True
+        except Exception:  # noqa: BLE001
+            _log.warning("metatron turn sweep not started", exc_info=True)
+            started["metatron_turn_sweep"] = False
     try:
         # A deploy drains instead of killing builds mid-turn (drain.py). Needs the main thread,
         # which the API's lifespan runs on.
@@ -85,37 +99,38 @@ def start_all(engine: Any, settings: Any) -> dict[str, bool]:
     try:
         from . import resource_reaper
 
-        resource_reaper.start(engine, settings)
+        resource_reaper.start(engine, settings, shared=shared)
         started["reaper"] = True
     except Exception:  # noqa: BLE001
         _log.warning("reaper not started", exc_info=True)
         started["reaper"] = False
-    try:
-        from . import claude_login
+    if shared:
+        try:
+            from . import claude_login
 
-        claude_login.start()
-        started["claude_login"] = True
-    except Exception:  # noqa: BLE001
-        _log.warning("Claude login refresher not started", exc_info=True)
-        started["claude_login"] = False
-    try:
-        from . import codex_login
+            claude_login.start()
+            started["claude_login"] = True
+        except Exception:  # noqa: BLE001
+            _log.warning("Claude login refresher not started", exc_info=True)
+            started["claude_login"] = False
+        try:
+            from . import codex_login
 
-        codex_login.start()
-        started["codex_login"] = True
-    except Exception:  # noqa: BLE001
-        _log.warning("Codex login refresher not started", exc_info=True)
-        started["codex_login"] = False
-    try:
-        # Environment blockers (BOSSAPP-1561): re-probe what parked work waits on (network, DNS,
-        # a login, a usage limit's reset, free disk, a host that slept) and wake it when clear.
-        from . import environment_blockers
+            codex_login.start()
+            started["codex_login"] = True
+        except Exception:  # noqa: BLE001
+            _log.warning("Codex login refresher not started", exc_info=True)
+            started["codex_login"] = False
+        try:
+            # Environment blockers (BOSSAPP-1561): re-probe what parked work waits on (network, DNS,
+            # a login, a usage limit's reset, free disk, a host that slept) and wake it when clear.
+            from . import environment_blockers
 
-        environment_blockers.start(engine, settings)
-        started["environment_blockers"] = True
-    except Exception:  # noqa: BLE001
-        _log.warning("environment blocker watch not started", exc_info=True)
-        started["environment_blockers"] = False
+            environment_blockers.start(engine, settings)
+            started["environment_blockers"] = True
+        except Exception:  # noqa: BLE001
+            _log.warning("environment blocker watch not started", exc_info=True)
+            started["environment_blockers"] = False
     try:
         # A HOST THAT SLEPT IS NOT A STALLED BUILD (host_suspend): a frozen process is said on
         # the timeline of every build it was executing.
@@ -126,146 +141,147 @@ def start_all(engine: Any, settings: Any) -> dict[str, bool]:
     except Exception:  # noqa: BLE001
         _log.warning("host suspension watch not started", exc_info=True)
         started["host_suspend"] = False
-    try:
-        from . import system_doctor
+    if shared:
+        try:
+            from . import system_doctor
 
-        system_doctor.start(engine, settings)
-        started["system_doctor"] = True
-    except Exception:  # noqa: BLE001
-        _log.warning("system doctor not started", exc_info=True)
-        started["system_doctor"] = False
-    try:
-        # The storage watch (Infra Agent, BOSSAPP-1157): host readings → forecast → one incident
-        # per host; the deterministic cleanup executor advances on its tick; the install-wide
-        # work hold auto-releases when stuck. Layer 1 runs whether or not the agent is up.
-        from . import storage_watch
+            system_doctor.start(engine, settings)
+            started["system_doctor"] = True
+        except Exception:  # noqa: BLE001
+            _log.warning("system doctor not started", exc_info=True)
+            started["system_doctor"] = False
+        try:
+            # The storage watch (Infra Agent, BOSSAPP-1157): host readings → forecast → one incident
+            # per host; the deterministic cleanup executor advances on its tick; the install-wide
+            # work hold auto-releases when stuck. Layer 1 runs whether or not the agent is up.
+            from . import storage_watch
 
-        if getattr(settings, "storage_watch_enabled", True):
-            storage_watch.start(engine, settings)
-            started["storage_watch"] = True
-        else:
+            if getattr(settings, "storage_watch_enabled", True):
+                storage_watch.start(engine, settings)
+                started["storage_watch"] = True
+            else:
+                started["storage_watch"] = False
+        except Exception:  # noqa: BLE001
+            _log.warning("storage watch not started", exc_info=True)
             started["storage_watch"] = False
-    except Exception:  # noqa: BLE001
-        _log.warning("storage watch not started", exc_info=True)
-        started["storage_watch"] = False
-    try:
-        # Telemetry retention (ST-8, BOSSAPP-1153): events in monthly partitions, per-table
-        # windows, batched deletes. Every API process starts it; an advisory lock lets one sweep.
-        from . import telemetry_retention
+        try:
+            # Telemetry retention (ST-8, BOSSAPP-1153): events in monthly partitions, per-table
+            # windows, batched deletes. Every API process starts it; an advisory lock lets one sweep.
+            from . import telemetry_retention
 
-        if getattr(settings, "telemetry_retention_enabled", True):
-            telemetry_retention.start(engine, settings)
-            started["telemetry_retention"] = True
-        else:
+            if getattr(settings, "telemetry_retention_enabled", True):
+                telemetry_retention.start(engine, settings)
+                started["telemetry_retention"] = True
+            else:
+                started["telemetry_retention"] = False
+        except Exception:  # noqa: BLE001
+            _log.warning("telemetry retention not started", exc_info=True)
             started["telemetry_retention"] = False
-    except Exception:  # noqa: BLE001
-        _log.warning("telemetry retention not started", exc_info=True)
-        started["telemetry_retention"] = False
-    try:
-        # Scheduled self-backups (BOSSAPP-838): every API process starts it; the DB lease lets
-        # exactly one of them back up.
-        from . import backup_scheduler
+        try:
+            # Scheduled self-backups (BOSSAPP-838): every API process starts it; the DB lease lets
+            # exactly one of them back up.
+            from . import backup_scheduler
 
-        if getattr(settings, "backup_schedule_enabled", False):
-            backup_scheduler.start(engine, settings)
-            started["backup_scheduler"] = True
-        else:
+            if getattr(settings, "backup_schedule_enabled", False):
+                backup_scheduler.start(engine, settings)
+                started["backup_scheduler"] = True
+            else:
+                started["backup_scheduler"] = False
+        except Exception:  # noqa: BLE001
+            _log.warning("backup scheduler not started", exc_info=True)
             started["backup_scheduler"] = False
-    except Exception:  # noqa: BLE001
-        _log.warning("backup scheduler not started", exc_info=True)
-        started["backup_scheduler"] = False
-    try:
-        # Skill sources (BOSSAPP-841): upstream changes become new versions or parked consents.
-        from . import skill_sources
+        try:
+            # Skill sources (BOSSAPP-841): upstream changes become new versions or parked consents.
+            from . import skill_sources
 
-        skill_sources.start(engine, settings)
-        started["skill_sources"] = True
-    except Exception:  # noqa: BLE001
-        _log.warning("skill source sync not started", exc_info=True)
-        started["skill_sources"] = False
-    try:
-        # Operation Vigil's retention (BOSSAPP-1675): expired run folders deleted and audited;
-        # every API process runs the loop, the lease `vigil.retention` lets one of them sweep.
-        from ..vigil.store import retention as vigil_retention
+            skill_sources.start(engine, settings)
+            started["skill_sources"] = True
+        except Exception:  # noqa: BLE001
+            _log.warning("skill source sync not started", exc_info=True)
+            started["skill_sources"] = False
+        try:
+            # Operation Vigil's retention (BOSSAPP-1675): expired run folders deleted and audited;
+            # every API process runs the loop, the lease `vigil.retention` lets one of them sweep.
+            from ..vigil.store import retention as vigil_retention
 
-        started["vigil_retention"] = vigil_retention.start(engine, settings)
-    except Exception:  # noqa: BLE001
-        _log.warning("vigil retention not started", exc_info=True)
-        started["vigil_retention"] = False
-    try:
-        # Extensions (BOSSAPP-861): scheduled jobs and event feeds; every API process ticks, the
-        # DB lease lets exactly one of them fire each.
-        from ..extensions import jobs as extension_jobs
+            started["vigil_retention"] = vigil_retention.start(engine, settings)
+        except Exception:  # noqa: BLE001
+            _log.warning("vigil retention not started", exc_info=True)
+            started["vigil_retention"] = False
+        try:
+            # Extensions (BOSSAPP-861): scheduled jobs and event feeds; every API process ticks, the
+            # DB lease lets exactly one of them fire each.
+            from ..extensions import jobs as extension_jobs
 
-        if getattr(settings, "extensions_scheduler_enabled", True):
-            extension_jobs.start(engine, settings)
-            started["extension_scheduler"] = True
-        else:
+            if getattr(settings, "extensions_scheduler_enabled", True):
+                extension_jobs.start(engine, settings)
+                started["extension_scheduler"] = True
+            else:
+                started["extension_scheduler"] = False
+        except Exception:  # noqa: BLE001
+            _log.warning("extension scheduler not started", exc_info=True)
             started["extension_scheduler"] = False
-    except Exception:  # noqa: BLE001
-        _log.warning("extension scheduler not started", exc_info=True)
-        started["extension_scheduler"] = False
-    try:
-        # Ticket systems (BOSSAPP-1047 B2): the inbound poller, answered pick-up/change cards and
-        # the write-back catch-up; every API process ticks, the DB lease fires each job once.
-        from . import ticket_sync
+        try:
+            # Ticket systems (BOSSAPP-1047 B2): the inbound poller, answered pick-up/change cards and
+            # the write-back catch-up; every API process ticks, the DB lease fires each job once.
+            from . import ticket_sync
 
-        if getattr(settings, "ticket_sync_scheduler_enabled", True):
-            ticket_sync.start(engine, settings)
-            started["ticket_sync"] = True
-        else:
+            if getattr(settings, "ticket_sync_scheduler_enabled", True):
+                ticket_sync.start(engine, settings)
+                started["ticket_sync"] = True
+            else:
+                started["ticket_sync"] = False
+        except Exception:  # noqa: BLE001
+            _log.warning("ticket sync scheduler not started", exc_info=True)
             started["ticket_sync"] = False
-    except Exception:  # noqa: BLE001
-        _log.warning("ticket sync scheduler not started", exc_info=True)
-        started["ticket_sync"] = False
-    try:
-        # Event intake (P9a, BOSSAPP-1093): the inbox processor — every API process runs one;
-        # rows are claimed SKIP LOCKED so two processes are competing consumers, never a race.
-        from . import event_intake
+        try:
+            # Event intake (P9a, BOSSAPP-1093): the inbox processor — every API process runs one;
+            # rows are claimed SKIP LOCKED so two processes are competing consumers, never a race.
+            from . import event_intake
 
-        if getattr(settings, "intake_processor_enabled", True):
-            event_intake.start(engine, settings)
-            started["intake_processor"] = True
-        else:
+            if getattr(settings, "intake_processor_enabled", True):
+                event_intake.start(engine, settings)
+                started["intake_processor"] = True
+            else:
+                started["intake_processor"] = False
+        except Exception:  # noqa: BLE001
+            _log.warning("event intake processor not started", exc_info=True)
             started["intake_processor"] = False
-    except Exception:  # noqa: BLE001
-        _log.warning("event intake processor not started", exc_info=True)
-        started["intake_processor"] = False
-    try:
-        # The chat reply outbox (P9a-6, BOSSAPP-1098): woken by NOTIFY at commit, so a reply goes
-        # out milliseconds after an agent writes it; every API process runs one (SKIP LOCKED).
-        from . import chat_reply
+        try:
+            # The chat reply outbox (P9a-6, BOSSAPP-1098): woken by NOTIFY at commit, so a reply goes
+            # out milliseconds after an agent writes it; every API process runs one (SKIP LOCKED).
+            from . import chat_reply
 
-        if getattr(settings, "chat_outbox_sender_enabled", True):
-            chat_reply.start(engine, settings)
-            started["chat_outbox_sender"] = True
-        else:
+            if getattr(settings, "chat_outbox_sender_enabled", True):
+                chat_reply.start(engine, settings)
+                started["chat_outbox_sender"] = True
+            else:
+                started["chat_outbox_sender"] = False
+        except Exception:  # noqa: BLE001
+            _log.warning("chat outbox sender not started", exc_info=True)
             started["chat_outbox_sender"] = False
-    except Exception:  # noqa: BLE001
-        _log.warning("chat outbox sender not started", exc_info=True)
-        started["chat_outbox_sender"] = False
-    try:
-        # Slack Socket Mode (P9a-3): one leased consumer per socket connection, install-wide.
-        from ..connectors.intake.slack import socket_mode
+        try:
+            # Slack Socket Mode (P9a-3): one leased consumer per socket connection, install-wide.
+            from ..connectors.intake.slack import socket_mode
 
-        if getattr(settings, "intake_processor_enabled", True):
-            socket_mode.start(engine, settings)
-            started["slack_socket_mode"] = True
-        else:
+            if getattr(settings, "intake_processor_enabled", True):
+                socket_mode.start(engine, settings)
+                started["slack_socket_mode"] = True
+            else:
+                started["slack_socket_mode"] = False
+        except Exception:  # noqa: BLE001
+            _log.warning("slack socket mode not started", exc_info=True)
             started["slack_socket_mode"] = False
-    except Exception:  # noqa: BLE001
-        _log.warning("slack socket mode not started", exc_info=True)
-        started["slack_socket_mode"] = False
-    try:
-        # The reflection agent's schedule (BOSSAPP-888): paused by default — a tick does work
-        # only for a project that turned reflection on, and it only ever proposes.
-        from . import reflection
+        try:
+            # The reflection agent's schedule (BOSSAPP-888): paused by default — a tick does work
+            # only for a project that turned reflection on, and it only ever proposes.
+            from . import reflection
 
-        reflection.start(engine, settings)
-        started["reflection"] = True
-    except Exception:  # noqa: BLE001
-        _log.warning("reflection schedule not started", exc_info=True)
-        started["reflection"] = False
+            reflection.start(engine, settings)
+            started["reflection"] = True
+        except Exception:  # noqa: BLE001
+            _log.warning("reflection schedule not started", exc_info=True)
+            started["reflection"] = False
     try:
         # Freed memory back to the machine (BOSSAPP-1506): without it every thread's malloc
         # arena kept its high-water mark and the API grew to 5 GB in a day (memory_trim).
