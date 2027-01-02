@@ -33,6 +33,7 @@ import { BuildSpeedRow } from "./build-speed-row";
 import { QualityBarRow, QualityGatesRow } from "./quality-bar-row";
 import { FeaturesRow } from "./features-row";
 import { AgentCapacityRow } from "./agent-capacity-row";
+import { ClaudeTokenRow } from "./claude-token-row";
 import { EmbeddingModelRow } from "./embedding-model-row";
 import { CapacityRow } from "./capacity-row";
 import { ModelsRow } from "./models-row";
@@ -469,6 +470,8 @@ export function SetupBoard({ projectId, actor, initialView = null, layout = "cla
                    onAddHandled={() => { setModelAddDone(true); setParams((p) => ({ ...p, add: null })); }}>
           {/* rc9 (BOSS-434/437): the model sources sit inside Models, one heading and panel. */}
           <CapacityRow ref={ref("capacity")} actor={actor} focused={focus === "capacity"} />
+          {/* Connect Claude: paste your token (a token from `claude setup-token`, e.g. an organiser's). */}
+          <ClaudeTokenRow />
           {/* The org's one embedding model (meaning search), set once for every project. */}
           <div ref={ref("embedding_model")} data-focused={focus === "embedding_model" || undefined}><EmbeddingModelRow startOpen={focus === "embedding_model"} /></div>
         </ModelsRow>
@@ -581,6 +584,7 @@ export function SetupBoard({ projectId, actor, initialView = null, layout = "cla
                      add={params.add ?? modelAdd} source={params.source}
                      onAddHandled={() => { setModelAddDone(true); setParams((p) => ({ ...p, add: null })); }}>
             <CapacityRow ref={ref("capacity")} actor={actor} focused={focus === "capacity"} />
+            <ClaudeTokenRow />
             <div ref={ref("embedding_model")} data-focused={focus === "embedding_model" || undefined}>
               <EmbeddingModelRow startOpen={focus === "embedding_model"} />
             </div>
