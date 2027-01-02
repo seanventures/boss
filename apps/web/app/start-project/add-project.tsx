@@ -52,9 +52,10 @@ import { templatesApi } from "../../lib/templates";
 import { ageShort, hostFolders, type FolderFacts, type FolderHost } from "../../lib/host-folder";
 import { KG_PRESETS, accountsOf, allPresets, createFresh, nameFromIdea, presetsBesideGallery, projectPageHref, type Preset } from "../../lib/start-project";
 import {
-  addProjectApi, bringChoices, creatingOwners, defaultWhere, detect, doorOf, estimateTip, estimateWords, hostPort, lineCount, nameFromTitle, newAppDots, nextFreeName, repoSlug,
+  addProjectApi, bringChoices, creatingOwners, helmReadingWords, defaultWhere, detect, doorOf, estimateTip, estimateWords, hostPort, lineCount, nameFromTitle, newAppDots, nextFreeName, repoSlug,
   type Brief, type BriefField, type Bring, type Door, type Kind, type LocalFolder, type OwnerCredential, type Preview, type RepoCheck, type RepoRead, type Understanding,
 } from "../../lib/add-project";
+import { useSecondsWhile } from "../../lib/use-seconds-while";
 import { normalizeChannel } from "../workflows/compose-plan";
 import { ReadinessPanel, asReadiness, startAnywayHint, unaccepted, type Readiness } from "../workflow-readiness-ui";
 import { useRegistry } from "./import-repo";
@@ -372,6 +373,8 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
   // ── Helm's understanding (an idea) ─────────────────────────────────────────────────────
   const [u, setU] = useState<Understanding | null>(null);
   const [reading, setReading] = useState(false);
+  // HOW LONG HELM HAS BEEN READING, shown against its budget (HELM_WAIT_S).
+  const readSecs = useSecondsWhile(reading);
   const [ok, setOk] = useState(false);
   const [fix, setFix] = useState<Brief | null>(null);
   const [pinned, setPinned] = useState<Partial<Record<BriefField, unknown>>>({});
@@ -939,7 +942,7 @@ export function AddProjectSheet({ projectId, homeId, startKind = "idea", initial
 
           {/* 2 PROJECT BRIEF (new app) · REPO SUMMARY (existing code) */}
           {door === "new" ? (
-            <IdeaCard text={ideaText} u={u} reading={reading} ok={ok} fix={fix}
+            <IdeaCard text={ideaText} u={u} reading={reading} readSecs={readSecs} ok={ok} fix={fix}
                       onOk={() => setOk(true)} onFix={() => brief && setFix({ ...brief })} onFixChange={setFix}
                       onSave={() => void saveFix()} onAnswer={answer}
                       onRewrite={(h) => { void understand({ hint: h, force: true }); }}
@@ -1105,8 +1108,8 @@ function BringChoice({ source, github, inRegistry, choices, bring, onBring, git,
 
 const HELM = { name: "Helm", role_key: "engineering_captain", avatar: "" };
 
-function IdeaCard({ text, u, reading, ok, fix, onOk, onFix, onFixChange, onSave, onAnswer, onRewrite, onRetry }: {
-  text: string; u: Understanding | null; reading: boolean; ok: boolean; fix: Brief | null;
+function IdeaCard({ text, u, reading, readSecs = 0, ok, fix, onOk, onFix, onFixChange, onSave, onAnswer, onRewrite, onRetry }: {
+  text: string; u: Understanding | null; reading: boolean; readSecs?: number; ok: boolean; fix: Brief | null;
   onOk: () => void; onFix: () => void; onFixChange: (b: Brief | null) => void; onSave: () => void;
   onAnswer: (i: number, a: string) => void; onRewrite: (hint: string) => void; onRetry: () => void;
 }) {
@@ -1191,7 +1194,7 @@ function IdeaCard({ text, u, reading, ok, fix, onOk, onFix, onFixChange, onSave,
                  chips={<>{b?.must_haves.length ? <span className="px-tag">{b.must_haves.length} must-haves</span> : null}
                    {b?.done_when ? <span className="px-tag" data-tone="green">done when set</span> : null}
                    {open ? <span className="px-tag" data-tone="amber">{open} open · to the PRD</span> : null}</>}
-                 reading={<>Helm is reading your {n} line{n === 1 ? "" : "s"}…</>}
+                 reading={<span data-testid="ap-ub-reading-words" data-secs={readSecs}>{helmReadingWords(n, readSecs)}</span>}
                  sub={state === "fallback" ? `${u?.message ?? "No model answered."}` : ok ? "Brief confirmed · it becomes the PRD’s first draft"
                    : f ? "Editing · change any line, or give a hint and Rewrite" : `From your ${n} line${n === 1 ? "" : "s"} · edit any line`}
                  live={reading && b ? <span className="px-tag" data-tone="blue"><span className="px-dot" data-s="now" aria-hidden /> rewriting</span> : undefined}

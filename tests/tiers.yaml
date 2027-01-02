@@ -333,6 +333,9 @@ P0:
 
 P1:
   engine:
+    # Helm's one read budget fits a real model (demo 2027-01-01: Talk it through and Add a
+    # project timed out at 15 s / 45 s while a CLI engine's brief took up to 43 s)
+    - engine/tests/test_helms_budget_fits_a_real_model.py
     # Connect Claude: paste your token — shape verdict, cheap auth check, nothing stored on a refusal
     - engine/tests/test_claude_token_paste.py
     # The reference deployments (Phase 6, docs/deploy/): sizing from host_sizing.py, the Helm chart
@@ -604,6 +607,7 @@ P1:
     # approve-pins-version, and a turn run by a second instance read back by the first
     - apps/api/tests/test_a_prd_is_discussed_redrafted_and_approved_by_version.py
   web:
+    - apps/web/tests/helm-reads-within-one-budget.test.ts
     # Connect Claude: paste your token — masked field, states, works at 375/768/1280 px
     - apps/web/tests/a-claude-token-is-pasted-once-and-never-shown.test.tsx
     # The build chat on the running-build screen: thinking…, the answer's files into the code

@@ -142,7 +142,7 @@ def test_helms_read_is_bounded_from_its_start(world, client, project, monkeypatc
     from boss_engine.services import agent_service
     from boss_engine.services.project_experience import understanding
 
-    assert understanding.READ_SECONDS <= 15.0
+    assert understanding.READ_SECONDS == understanding.HELM_READ_SECONDS
     real_area = understanding.code_area
     seen: dict = {}
 

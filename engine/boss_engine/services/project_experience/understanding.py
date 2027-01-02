@@ -42,14 +42,23 @@ from .common import agents, face, repos
 MAX_OWN_QUESTIONS = 3
 #: Quick replies offered with a question, at most.
 MAX_REPLIES = 4
+#: HELM'S BUDGET, ONE NUMBER FOR EVERY BOX A PERSON TYPES WORK INTO (New work, Talk it through,
+#: Add a project). Sized from MEASURED latency, not from a fast host: on a laptop install routed
+#: to a coding CLI's login (claude_code), a structured brief decision took 3-43 s (median 12 s,
+#: llm_calls.stage = agent_decision, 2027-01-01/02), and on a loaded host the reads before the
+#: model (the code graph, the issue, the roster) spent another 8-21 s. At the old 15 s New work
+#: read the model was left 7 s ("the turn's time ran out ... (7s for this call)") and Talk it
+#: through never asked its question; at 45 s Add a project's call was left 24 s. Start never
+#: waits on Helm (the person's words go as written), so the budget costs a person nothing but the
+#: progress bar they watch; too short a budget fails every read on a real model.
+HELM_READ_SECONDS = 60.0
 #: Seconds a turn may take before the console falls back to the person's words.
-TURN_SECONDS = 45.0
+TURN_SECONDS = HELM_READ_SECONDS
 #: HELM'S READ OF NEW WORK HAS A VISIBLE DEADLINE (re-walk 3, Q-2): the whole read — the code
 #: graph, the issue, the model — answers within this, else `no_model` and Start uses the words.
-#: A read that answers takes 9-15 s; at TURN_SECONDS a failing one sat 43-45 s with nothing to
-#: show for it. The console counts against the same number (apps/web/lib/new-work.ts
-#: READ_DEADLINE_S; a test keeps the two equal).
-READ_SECONDS = 15.0
+#: The console counts against the same number (apps/web/lib/new-work.ts READ_DEADLINE_S; a test
+#: keeps the two equal) and shows the time spent, so a long read is never a silent spinner.
+READ_SECONDS = HELM_READ_SECONDS
 #: Files from the code graph Helm is shown, at most.
 GRAPH_FILES = 30
 PRIORITIES = ("low", "normal", "high", "urgent")

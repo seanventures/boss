@@ -52,6 +52,7 @@ import type { PxCtx } from "./project-page";
 import { changeWords, projectIsLocal } from "../../lib/repo-links";
 import { importAndStart, ticketWorkflow } from "../../lib/tickets";
 import { RUN_PROFILES, profileWords, useDefaultProfile, type RunProfile } from "../../lib/run-profiles";
+import { useSecondsWhile } from "../../lib/use-seconds-while";
 import { NewWorkTicket, RecognisesLine, useResolvedTicket } from "./new-work-ticket";
 import { PRESET_ICON } from "../setup/quality-bar-row";
 import { StartCardAgents } from "./start-card-agents";
@@ -109,20 +110,6 @@ type By = "default" | "helm" | "you" | "ticket";
 
 /** THE WORK TAB's bar (the composer's place): click, press N, or start typing — the modal opens
  *  with your words. */
-/** Whole seconds since `on` became true (0 while off): one clock for every count on the card —
- *  Helm's reading and Start's press. */
-function useSecondsWhile(on: boolean): number {
-  const [secs, setSecs] = useState(0);
-  useEffect(() => {
-    setSecs(0);
-    if (!on) return undefined;
-    const t0 = Date.now();
-    const id = setInterval(() => setSecs(Math.floor((Date.now() - t0) / 1000)), 1000);
-    return () => clearInterval(id);
-  }, [on]);
-  return secs;
-}
-
 export function NewWorkBar({ ctx, said }: { ctx: PxCtx; said?: { text: string; tone?: "red" | "green" } }) {
   const gate = useGate("workflow_run:start", ctx.projectId);
   // WITHOUT workflow_run:start the bar still opens New work, read-only (start card F / G9): who
